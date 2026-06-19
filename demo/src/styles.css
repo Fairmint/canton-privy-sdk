@@ -182,6 +182,13 @@ h2 {
   margin: 18px 0;
 }
 
+.panel-copy {
+  color: #4b5563;
+  font-size: 14px;
+  line-height: 1.5;
+  margin: 0 0 14px;
+}
+
 .button {
   align-items: center;
   border: 1px solid transparent;
@@ -394,6 +401,17 @@ pre {
   justify-content: space-between;
   margin: 16px 0;
   padding: 13px 14px;
+}
+
+.result strong,
+.result small {
+  display: block;
+}
+
+.result small {
+  font-size: 12px;
+  font-weight: 700;
+  margin-top: 3px;
 }
 
 .result.success {

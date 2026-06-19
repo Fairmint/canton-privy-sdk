@@ -1,7 +1,6 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import {
   base64ToBytes,
-  buildCantonExternalPartyAuthorizationMessage,
   bytesToBase58,
   bytesToBase64,
   bytesToHex,
@@ -28,7 +27,6 @@ interface DemoWalletState {
 }
 
 interface PreparedOperation {
-  readonly authorizationMessage: string;
   readonly partyId: string;
   readonly payload: Record<string, unknown>;
   readonly preparedAt: string;
@@ -37,7 +35,10 @@ interface PreparedOperation {
 
 interface SubmittedOperation {
   readonly acceptedAt: string;
-  readonly backendReceived: readonly string[];
+  readonly checks: readonly {
+    readonly label: string;
+    readonly value: string;
+  }[];
   readonly updateId: string;
   readonly verified: boolean;
 }
@@ -203,13 +204,17 @@ function renderApprovePanel(): string {
 
 function renderSubmitPanel(): string {
   const canSubmit = state.wallet && state.prepared && state.signatureBase64;
+  const alreadySubmitted = state.submitted !== null;
   return `
     <div class="panel-header">
       <span class="eyebrow">Step 4</span>
       <h2>Submit and verify</h2>
     </div>
+    <p class="panel-copy">
+      This demo does not contact a Canton node. Clicking submit simulates the backend receiving the prepared hash and signature, then verifies the Ed25519 signature against the connected public key.
+    </p>
     <div class="action-row">
-      <button class="button primary" id="submitOperation" type="button" ${canSubmit ? "" : "disabled"}>Submit signed operation</button>
+      <button class="button primary" id="submitOperation" type="button" ${canSubmit ? "" : "disabled"}>${alreadySubmitted ? "Run verification again" : "Submit signed operation"}</button>
     </div>
     ${state.submitted ? renderSubmittedDetails(state.submitted) : renderEmptyState("Approve the prepared hash before submitting.")}
   `;
@@ -233,7 +238,7 @@ function renderBoundaryPanel(): string {
       <li>Private key stays in the browser wallet.</li>
       <li>SDK signs exact prepared hash bytes after approval.</li>
       <li>Backend receives public key, prepared id, and signature.</li>
-      <li>Canton submission is simulated in this demo.</li>
+      <li>Final submit is a local simulation that verifies the signature.</li>
     </ul>
     <div class="data-list">
       ${renderDataRow("Wallet", state.wallet?.solanaAddress ?? "Not connected")}
@@ -249,12 +254,11 @@ function renderPreparedDetails(prepared: PreparedOperation): string {
     <div class="details">
       ${renderWideValue("Party ID", prepared.partyId)}
       ${renderWideValue("Prepared hash hex", prepared.preparedHashHex)}
+      <p class="panel-copy">
+        In a real integration this hash comes from the Canton backend preparation step. The demo computes a deterministic hash from the payload below so the browser approval flow can run without Canton credentials.
+      </p>
       <label class="field">
-        <span>Authorization message</span>
-        <textarea readonly>${escapeHtml(prepared.authorizationMessage)}</textarea>
-      </label>
-      <label class="field">
-        <span>Prepared payload</span>
+        <span>Demo intent payload</span>
         <pre>${escapeHtml(JSON.stringify(prepared.payload, null, 2))}</pre>
       </label>
     </div>
@@ -264,12 +268,18 @@ function renderPreparedDetails(prepared: PreparedOperation): string {
 function renderSubmittedDetails(submitted: SubmittedOperation): string {
   return `
     <div class="result ${submitted.verified ? "success" : "error"}">
-      <strong>${submitted.verified ? "Signature verified" : "Signature rejected"}</strong>
+      <div>
+        <strong>${submitted.verified ? "Signature verified" : "Signature rejected"}</strong>
+        <small>${submitted.verified ? "The simulated backend accepted the signed prepared hash." : "The simulated backend rejected the signature."}</small>
+      </div>
       <span>${submitted.acceptedAt}</span>
     </div>
     ${renderWideValue("Update ID", submitted.updateId)}
+    <p class="panel-copy">
+      A real Canton submit would return a ledger update id. This demo update id is derived from the prepared hash to make the submit step visible without a network dependency.
+    </p>
     <div class="data-list">
-      ${submitted.backendReceived.map((item) => renderDataRow(item, "Received")).join("")}
+      ${submitted.checks.map((item) => renderDataRow(item.label, item.value)).join("")}
     </div>
   `;
 }
@@ -445,23 +455,12 @@ function prepareOperation(): void {
     publicKeyBase64: state.wallet.publicKeyBase64,
     publicKeyFingerprint: state.wallet.publicKeyFingerprint,
   };
-  const authorizationMessage = buildCantonExternalPartyAuthorizationMessage({
-    action: "external-party-prepare",
-    externalParty: partyPrefix,
-    network: "demo-devnet",
-    payload,
-    privyId: "did:privy:demo-user",
-    provider: "demo-validator",
-    userId: "demo-user",
-  });
   const preparedHashHex = hashCantonAuthorizationPayload({
-    authorizationMessage,
     payload,
     purpose: "canton-external-party-demo",
   });
 
   state.prepared = {
-    authorizationMessage,
     partyId,
     payload,
     preparedAt: new Date().toISOString(),
@@ -511,7 +510,12 @@ function submitOperation(): void {
   const verified = ed25519.verify(signature, message, state.wallet.publicKey);
   state.submitted = {
     acceptedAt: new Date().toISOString(),
-    backendReceived: ["party id", "public key", "prepared hash", "signature"],
+    checks: [
+      { label: "Prepared hash", value: "Received" },
+      { label: "Signature", value: state.signatureBase64 },
+      { label: "Public key", value: state.wallet.publicKeyBase64 },
+      { label: "Verification", value: verified ? "Passed" : "Failed" },
+    ],
     updateId: `demo-update-${state.prepared.preparedHashHex.slice(0, 16)}`,
     verified,
   };
