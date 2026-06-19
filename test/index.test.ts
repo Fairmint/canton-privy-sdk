@@ -1,0 +1,524 @@
+import { afterEach, describe, expect, test, vi } from "vitest";
+
+import {
+  base58ToBytes,
+  base64ToBytes,
+  buildCantonExternalPartyAuthorizationMessage,
+  buildCantonPartyAuthorizationMessage,
+  bytesToBase58,
+  bytesToBase64,
+  bytesToHex,
+  canonicalizeCantonAuthorizationPayload,
+  type CantonPrivyWalletCandidate,
+  type CantonWalletBalances,
+  chooseCantonSigningWallet,
+  createSolanaPrivyCantonWalletCandidate,
+  deriveCantonEd25519PublicKeyFingerprint,
+  deriveSolanaAddressFromEd25519PublicKeyBase64,
+  ed25519PublicKeyToDerX509Base64,
+  findCantonCoinBalance,
+  findPrivyLinkedSolanaWalletAccount,
+  hashCantonPartyAuthorizationPayload,
+  hexToBytes,
+  isPrivyLinkedSolanaPublicKey,
+  normalizeBase64Key,
+  normalizeCantonContractItem,
+  normalizeEd25519PublicKeyBase64,
+  solanaAddressToPublicKeyBase64,
+  withPrivySigningTimeout,
+} from "../src/index.js";
+
+const stellarWallet: CantonPrivyWalletCandidate = {
+  address: "GABC",
+  chainType: "stellar",
+  publicKeyBase64: "abc===",
+  signHashHex: async () => "signed-by-stellar",
+};
+
+const solanaWallet: CantonPrivyWalletCandidate = {
+  address: "So111",
+  chainType: "solana",
+  publicKeyBase64: "def",
+  signHashHex: async () => "signed-by-solana",
+};
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("canton-privy-sdk", () => {
+  test("normalizes base64 keys before comparing registered Canton signers", () => {
+    expect(normalizeBase64Key(" abc==\n")).toBe("abc");
+    expect(normalizeBase64Key("   ")).toBeNull();
+    expect(normalizeBase64Key("not a base64 key!")).toBeNull();
+  });
+
+  test("chooses the wallet matching the registered Canton public key", () => {
+    const selected = chooseCantonSigningWallet([stellarWallet, solanaWallet], {
+      registeredPublicKeyBase64: "def===",
+      preferredChainType: "stellar",
+    });
+    expect(selected).toBe(solanaWallet);
+  });
+
+  test("does not fall back to a different signer when a registered key is present", () => {
+    const selected = chooseCantonSigningWallet([stellarWallet, solanaWallet], {
+      registeredPublicKeyBase64: "missing",
+      preferredChainType: "stellar",
+    });
+    expect(selected).toBeNull();
+  });
+
+  test("does not fall back when registered signer data is malformed", () => {
+    const selected = chooseCantonSigningWallet([stellarWallet, solanaWallet], {
+      registeredPublicKeyBase64: "not a base64 key!",
+      preferredChainType: "stellar",
+    });
+    expect(selected).toBeNull();
+  });
+
+  test("fails closed when multiple wallets match the registered public key", () => {
+    const duplicateKeyWallet: CantonPrivyWalletCandidate = {
+      address: "So222",
+      chainType: "solana",
+      publicKeyBase64: "def===",
+      signHashHex: async () => "signed-by-duplicate",
+    };
+
+    expect(
+      chooseCantonSigningWallet([solanaWallet, duplicateKeyWallet], {
+        registeredPublicKeyBase64: "def",
+      }),
+    ).toBeNull();
+  });
+
+  test("chooses a single preferred chain signer when no registered public key is known", () => {
+    const selected = chooseCantonSigningWallet([stellarWallet, solanaWallet], {
+      preferredChainType: "stellar",
+    });
+    expect(selected).toBe(stellarWallet);
+    expect(chooseCantonSigningWallet([])).toBeNull();
+  });
+
+  test("fails closed when signer selection is ambiguous", () => {
+    const secondStellarWallet: CantonPrivyWalletCandidate = {
+      address: "GDEF",
+      chainType: "stellar",
+      publicKeyBase64: "ghi",
+      signHashHex: async () => "signed-by-second-stellar",
+    };
+
+    expect(chooseCantonSigningWallet([stellarWallet, solanaWallet])).toBeNull();
+    expect(
+      chooseCantonSigningWallet([stellarWallet, secondStellarWallet], {
+        preferredChainType: "stellar",
+      }),
+    ).toBeNull();
+  });
+
+  test("ignores wallet candidates without signing material", () => {
+    const missingSigner: CantonPrivyWalletCandidate = {
+      address: "GNOPE",
+      chainType: "stellar",
+      publicKeyBase64: "abc",
+    };
+
+    expect(
+      chooseCantonSigningWallet([missingSigner, solanaWallet], {
+        registeredPublicKeyBase64: "abc",
+      }),
+    ).toBeNull();
+    expect(chooseCantonSigningWallet([missingSigner, solanaWallet])).toBe(
+      solanaWallet,
+    );
+  });
+
+  test("encodes and decodes Canton signing bytes for Solana wallets", () => {
+    expect([...hexToBytes("0a0F")]).toEqual([10, 15]);
+    expect(bytesToHex(new Uint8Array([10, 15]))).toBe("0a0f");
+    expect(bytesToBase64(new Uint8Array([1, 2, 3]))).toBe("AQID");
+    expect([...base64ToBytes("AQID")]).toEqual([1, 2, 3]);
+    expect([...base58ToBytes("11111111111111111111111111111111")]).toEqual(
+      new Array(32).fill(0),
+    );
+    expect([...base58ToBytes("12")]).toEqual([0, 1]);
+    expect(bytesToBase58(new Uint8Array(32))).toBe(
+      "11111111111111111111111111111111",
+    );
+    const paddedPublicKey = new Uint8Array(32);
+    paddedPublicKey[31] = 1;
+    expect(solanaAddressToPublicKeyBase64("2")).toBe(
+      bytesToBase64(paddedPublicKey),
+    );
+    expect(
+      solanaAddressToPublicKeyBase64("11111111111111111111111111111111"),
+    ).toBe("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    expect(() =>
+      solanaAddressToPublicKeyBase64("111111111111111111111111111111111"),
+    ).toThrow("Solana public keys must decode to at most 32 bytes; got 33.");
+  });
+
+  test("derives Canton Ed25519 public key fingerprints without a node call", () => {
+    expect(
+      deriveCantonEd25519PublicKeyFingerprint(
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      ),
+    ).toBe(
+      "1220ea618da83b6c6b2c4557ffa17d722045169f52b8f50f3b31fc867e266de7e53d",
+    );
+  });
+
+  test("normalizes raw and DER-wrapped Ed25519 public keys", () => {
+    const rawPublicKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const derPublicKey = ed25519PublicKeyToDerX509Base64(rawPublicKey);
+    expect(normalizeEd25519PublicKeyBase64(derPublicKey)).toBe(rawPublicKey);
+    expect(deriveCantonEd25519PublicKeyFingerprint(derPublicKey)).toBe(
+      deriveCantonEd25519PublicKeyFingerprint(rawPublicKey),
+    );
+  });
+
+  test("converts Ed25519 public keys back to Solana addresses", () => {
+    expect(
+      deriveSolanaAddressFromEd25519PublicKeyBase64(
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      ),
+    ).toBe("11111111111111111111111111111111");
+  });
+
+  test("builds backend authorization messages signed by Privy", () => {
+    expect(
+      buildCantonPartyAuthorizationMessage({
+        userId: "app-user-1",
+        privyId: "did:privy:user-1",
+        provider: "5n",
+        network: "devnet",
+        partyId: "party::fingerprint",
+        action: "active-contracts",
+        payload: { limit: 20, templateIds: [], includeCreatedEventBlob: true },
+      }),
+    ).toBe(
+      [
+        "Canton wallet authorization",
+        "version:2",
+        "action:active-contracts",
+        "provider:5n",
+        "network:devnet",
+        "party:party::fingerprint",
+        "user:app-user-1",
+        "privy:did:privy:user-1",
+        `payloadSha256:${hashCantonPartyAuthorizationPayload({
+          limit: 20,
+          templateIds: [],
+          includeCreatedEventBlob: true,
+        })}`,
+      ].join("\n"),
+    );
+  });
+
+  test("builds external-party onboarding authorization messages signed by Privy", () => {
+    expect(
+      buildCantonExternalPartyAuthorizationMessage({
+        userId: "app-user-1",
+        privyId: "did:privy:user-1",
+        provider: "5n",
+        network: "devnet",
+        externalParty: "Nick",
+        action: "external-party-prepare",
+        payload: { partyName: "Nick", publicKeyBase64: "pub-key" },
+      }),
+    ).toBe(
+      [
+        "Canton wallet authorization",
+        "version:2",
+        "action:external-party-prepare",
+        "provider:5n",
+        "network:devnet",
+        "externalParty:Nick",
+        "user:app-user-1",
+        "privy:did:privy:user-1",
+        `payloadSha256:${hashCantonPartyAuthorizationPayload({
+          partyName: "Nick",
+          publicKeyBase64: "pub-key",
+        })}`,
+      ].join("\n"),
+    );
+  });
+
+  test("hashes Canton authorization payloads canonically", () => {
+    expect(
+      canonicalizeCantonAuthorizationPayload({ b: 2, a: { d: 4, c: 3 } }),
+    ).toBe('{"a":{"c":3,"d":4},"b":2}');
+    expect(
+      hashCantonPartyAuthorizationPayload({ b: 2, a: { d: 4, c: 3 } }),
+    ).toBe(hashCantonPartyAuthorizationPayload({ a: { c: 3, d: 4 }, b: 2 }));
+    expect(hashCantonPartyAuthorizationPayload({ amount: 1 })).not.toBe(
+      hashCantonPartyAuthorizationPayload({ amount: 2 }),
+    );
+  });
+
+  test("adapts a Privy Solana wallet to sign Canton hashes after browser approval", async () => {
+    const wallet = {
+      address: "11111111111111111111111111111111",
+      standardWallet: { name: "Privy" },
+    };
+    const calls: {
+      message: Uint8Array;
+      options?: { uiOptions?: { showWalletUIs?: boolean; title?: string } };
+      wallet: typeof wallet;
+    }[] = [];
+    const candidate = createSolanaPrivyCantonWalletCandidate(
+      wallet,
+      async (input) => {
+        calls.push(input);
+        return { signature: new Uint8Array([222, 173, 190, 239]) };
+      },
+    );
+
+    await expect(candidate.signHashHex?.("deadbeef")).resolves.toBe("3q2+7w==");
+    expect(candidate.publicKeyBase64).toBe(
+      "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    );
+    expect(candidate.label).toBe("Privy");
+    const firstCall = calls[0];
+    expect(firstCall).toBeDefined();
+    if (!firstCall) throw new Error("Expected first Privy signing call.");
+    expect([...firstCall.message]).toEqual([222, 173, 190, 239]);
+    expect(firstCall.wallet).toBe(wallet);
+    expect(firstCall.options?.uiOptions).toMatchObject({
+      showWalletUIs: true,
+      title: "Approve Canton signature",
+    });
+    await expect(
+      candidate.signHashHex?.("feedface", {
+        buttonText: "Sign and send CC",
+        description: "Approve sending 1 CC.",
+        title: "Send CC",
+      }),
+    ).resolves.toBe("3q2+7w==");
+    const secondCall = calls[1];
+    expect(secondCall).toBeDefined();
+    if (!secondCall) throw new Error("Expected second Privy signing call.");
+    expect(secondCall.options?.uiOptions).toMatchObject({
+      buttonText: "Sign and send CC",
+      description: "Approve sending 1 CC.",
+      showWalletUIs: true,
+      title: "Send CC",
+    });
+    expect(calls).toHaveLength(2);
+  });
+
+  test("times out stalled Privy signing prompts", async () => {
+    vi.useFakeTimers();
+
+    const signaturePromise = withPrivySigningTimeout(
+      new Promise<never>(() => {}),
+      5_000,
+    );
+    const assertion = expect(signaturePromise).rejects.toThrow(
+      "Privy signing did not complete. Check for the Privy prompt, approve or cancel it, then retry.",
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    await assertion;
+  });
+
+  test("checks whether a public key belongs to a linked Privy Solana wallet", () => {
+    const identity = {
+      linked_accounts: [
+        { type: "wallet", chain_type: "ethereum", address: "0x123" },
+        {
+          type: "wallet",
+          chain_type: "solana",
+          address: "11111111111111111111111111111111",
+        },
+      ],
+    };
+
+    expect(
+      isPrivyLinkedSolanaPublicKey(
+        identity,
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      ),
+    ).toBe(true);
+    expect(
+      findPrivyLinkedSolanaWalletAccount(
+        identity,
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      )?.address,
+    ).toBe("11111111111111111111111111111111");
+    expect(
+      isPrivyLinkedSolanaPublicKey(
+        identity,
+        bytesToBase64(new Uint8Array(32).fill(1)),
+      ),
+    ).toBe(false);
+  });
+
+  test("normalizes flat active contract items", () => {
+    expect(
+      normalizeCantonContractItem({
+        contractId: "cid",
+        templateId: "pkg:Module:Template",
+        createArgument: { owner: "party" },
+        createdEventBlob: "blob",
+      }),
+    ).toEqual({
+      contractId: "cid",
+      templateId: "pkg:Module:Template",
+      createArgument: { owner: "party" },
+      createdEventBlob: "blob",
+      createdAt: null,
+    });
+  });
+
+  test("normalizes wrapped ledger API active contract items", () => {
+    expect(
+      normalizeCantonContractItem({
+        workflowId: "",
+        contractEntry: {
+          JsActiveContract: {
+            createdEvent: {
+              contractId: "wrapped-cid",
+              templateId: "pkg:Wrapped:Template",
+              createArgument: { amount: "1" },
+              createdEventBlob: "wrapped-blob",
+              createdAt: "2026-06-15T00:00:00.000Z",
+            },
+          },
+        },
+      }),
+    ).toEqual({
+      contractId: "wrapped-cid",
+      templateId: "pkg:Wrapped:Template",
+      createArgument: { amount: "1" },
+      createdEventBlob: "wrapped-blob",
+      createdAt: "2026-06-15T00:00:00.000Z",
+    });
+  });
+
+  test("handles malformed active contract items defensively", () => {
+    expect(normalizeCantonContractItem(null)).toEqual({
+      contractId: "",
+      templateId: "",
+      createArgument: null,
+      createdEventBlob: null,
+      createdAt: null,
+    });
+
+    expect(
+      normalizeCantonContractItem({
+        contractEntry: {
+          JsActiveContract: {
+            createdEvent: {
+              contractId: 123,
+              templateId: null,
+              createArgument: Symbol("bad"),
+              createdEventBlob: 456,
+              createdAt: false,
+            },
+          },
+        },
+      }),
+    ).toEqual({
+      contractId: "",
+      templateId: "",
+      createArgument: null,
+      createdEventBlob: null,
+      createdAt: null,
+    });
+  });
+
+  test("finds Canton Coin balances by Amulet instrument id", () => {
+    const balances: CantonWalletBalances = {
+      partyId: "party",
+      fetchedAt: "2026-06-15T00:00:00.000Z",
+      tokens: [
+        {
+          instrumentId: { admin: "admin", id: "USDC" },
+          totalUnlockedBalance: "2",
+          totalLockedBalance: "0",
+          totalBalance: "2",
+          unlockedUtxos: [],
+          lockedUtxos: [],
+        },
+        {
+          instrumentId: { admin: "dso", id: "Amulet" },
+          totalUnlockedBalance: "1",
+          totalLockedBalance: "3",
+          totalBalance: "4",
+          unlockedUtxos: [],
+          lockedUtxos: [],
+        },
+      ],
+    };
+
+    expect(
+      findCantonCoinBalance(balances, { expectedAdmin: "dso" })?.totalBalance,
+    ).toBe("4");
+    expect(
+      findCantonCoinBalance(balances, { expectedAdmin: "unknown" }),
+    ).toBeNull();
+  });
+
+  test("prefers exact Amulet balances before case-insensitive fallbacks", () => {
+    const balances: CantonWalletBalances = {
+      partyId: "party",
+      fetchedAt: "2026-06-15T00:00:00.000Z",
+      tokens: [
+        {
+          instrumentId: { admin: "dso", id: "amulet" },
+          totalUnlockedBalance: "1",
+          totalLockedBalance: "0",
+          totalBalance: "1",
+          unlockedUtxos: [],
+          lockedUtxos: [],
+        },
+        {
+          instrumentId: { admin: "dso", id: "Amulet" },
+          totalUnlockedBalance: "4",
+          totalLockedBalance: "0",
+          totalBalance: "4",
+          unlockedUtxos: [],
+          lockedUtxos: [],
+        },
+      ],
+    };
+
+    expect(
+      findCantonCoinBalance(balances, { expectedAdmin: "dso" })?.totalBalance,
+    ).toBe("4");
+  });
+
+  test("does not match arbitrary token ids or admins containing amulet", () => {
+    const balances: CantonWalletBalances = {
+      partyId: "party",
+      fetchedAt: "2026-06-15T00:00:00.000Z",
+      tokens: [
+        {
+          instrumentId: { admin: "admin", id: "FakeAmuletCoin" },
+          totalUnlockedBalance: "999",
+          totalLockedBalance: "0",
+          totalBalance: "999",
+          unlockedUtxos: [],
+          lockedUtxos: [],
+        },
+        {
+          instrumentId: { admin: "dso", id: "amulet" },
+          totalUnlockedBalance: "1",
+          totalLockedBalance: "0",
+          totalBalance: "1",
+          unlockedUtxos: [],
+          lockedUtxos: [],
+        },
+      ],
+    };
+
+    expect(
+      findCantonCoinBalance(balances, { expectedAdmin: "dso" })?.totalBalance,
+    ).toBe("1");
+    expect(
+      findCantonCoinBalance(balances, { expectedAdmin: "admin" }),
+    ).toBeNull();
+    expect(findCantonCoinBalance(balances, { expectedAdmin: " " })).toBeNull();
+  });
+});

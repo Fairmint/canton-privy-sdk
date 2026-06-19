@@ -1,0 +1,63 @@
+{
+  "name": "canton-privy-sdk",
+  "version": "0.0.1",
+  "description": "Reusable TypeScript helpers for Privy-backed Canton external signing flows.",
+  "keywords": [
+    "canton",
+    "privy",
+    "sdk",
+    "typescript",
+    "wallet"
+  ],
+  "homepage": "https://github.com/Fairmint/canton-privy-sdk/wiki",
+  "bugs": {
+    "url": "https://github.com/Fairmint/canton-privy-sdk/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Fairmint/canton-privy-sdk.git"
+  },
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "clean": "rm -rf dist",
+    "format": "prettier --check .",
+    "format:fix": "prettier --write .",
+    "pack:check": "npm pack --dry-run --json",
+    "prepare-release": "node scripts/prepare-release.mjs",
+    "prepack": "npm run clean && npm run build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
+    "validate": "npm run format && npm run typecheck && npm run test"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "25.2.2",
+    "prettier": "3.8.1",
+    "typescript": "5.9.3",
+    "vitest": "4.1.9"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
