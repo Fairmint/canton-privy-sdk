@@ -15,7 +15,7 @@ import {
 
 import "./styles.css";
 
-type DemoStep = "connect" | "prepare" | "approve" | "submit";
+type DemoStep = "connect" | "approve";
 
 interface DemoWalletState {
   readonly candidate: CantonPrivyWalletCandidate;
@@ -78,17 +78,10 @@ const state: DemoState = {
   wallet: null,
 };
 
-const stepOrder: readonly DemoStep[] = [
-  "connect",
-  "prepare",
-  "approve",
-  "submit",
-];
+const stepOrder: readonly DemoStep[] = ["connect", "approve"];
 const stepLabels: Record<DemoStep, string> = {
-  approve: "Approve signature",
+  approve: "Approve Canton action",
   connect: "Connect wallet",
-  prepare: "Prepare Canton work",
-  submit: "Submit and verify",
 };
 
 render();
@@ -142,9 +135,7 @@ function renderStep(step: DemoStep, index: number): string {
 
 function renderPrimaryPanel(): string {
   if (state.step === "connect") return renderConnectPanel();
-  if (state.step === "prepare") return renderPreparePanel();
-  if (state.step === "approve") return renderApprovePanel();
-  return renderSubmitPanel();
+  return renderApprovePanel();
 }
 
 function renderConnectPanel(): string {
@@ -169,54 +160,31 @@ function renderConnectPanel(): string {
   `;
 }
 
-function renderPreparePanel(): string {
-  const disabled = state.wallet ? "" : "disabled";
+function renderApprovePanel(): string {
+  const disabled = state.wallet && !state.signing ? "" : "disabled";
+  const actionLabel = state.signing
+    ? "Waiting for Privy approval"
+    : state.submitted
+      ? "Run demo action again"
+      : "Start demo action";
   return `
     <div class="panel-header">
       <span class="eyebrow">Step 2</span>
-      <h2>Prepare Canton work</h2>
+      <h2>Approve one Canton action</h2>
     </div>
+    <p class="panel-copy">
+      One click simulates the backend preparing Canton work, asks the browser wallet for Privy approval, then verifies the signed prepared hash. In production, the backend would submit the user-approved signature to Canton and return the ledger update id.
+    </p>
     <label class="field">
       <span>Party ID prefix</span>
       <input id="partyPrefix" value="${escapeAttribute(state.partyPrefix)}" ${disabled} />
     </label>
     <div class="action-row">
-      <button class="button primary" id="prepareOperation" type="button" ${disabled}>Prepare external party allocation</button>
+      <button class="button primary" id="runOperation" type="button" ${disabled}>${actionLabel}</button>
     </div>
-    ${state.prepared ? renderPreparedDetails(state.prepared) : renderEmptyState("Connect a wallet, choose a prefix, then prepare a Canton operation.")}
-  `;
-}
-
-function renderApprovePanel(): string {
-  const canSign = state.prepared && state.wallet && !state.signing;
-  return `
-    <div class="panel-header">
-      <span class="eyebrow">Step 3</span>
-      <h2>Approve the prepared hash</h2>
-    </div>
-    ${state.prepared ? renderWideValue("Prepared hash hex", state.prepared.preparedHashHex) : renderEmptyState("Prepare a Canton operation first.")}
-    <div class="action-row">
-      <button class="button primary" id="signOperation" type="button" ${canSign ? "" : "disabled"}>${state.signing ? "Waiting for approval" : "Open Privy approval"}</button>
-    </div>
+    ${state.prepared ? renderPreparedDetails(state.prepared) : renderEmptyState("Connect a wallet, choose a party prefix, then start the demo action.")}
     ${state.signatureBase64 ? renderWideValue("Signature base64", state.signatureBase64) : ""}
-  `;
-}
-
-function renderSubmitPanel(): string {
-  const canSubmit = state.wallet && state.prepared && state.signatureBase64;
-  const alreadySubmitted = state.submitted !== null;
-  return `
-    <div class="panel-header">
-      <span class="eyebrow">Step 4</span>
-      <h2>Submit and verify</h2>
-    </div>
-    <p class="panel-copy">
-      This demo does not contact a Canton node. Clicking submit simulates the backend receiving the prepared hash and signature, then verifies the Ed25519 signature against the connected public key.
-    </p>
-    <div class="action-row">
-      <button class="button primary" id="submitOperation" type="button" ${canSubmit ? "" : "disabled"}>${alreadySubmitted ? "Run verification again" : "Submit signed operation"}</button>
-    </div>
-    ${state.submitted ? renderSubmittedDetails(state.submitted) : renderEmptyState("Approve the prepared hash before submitting.")}
+    ${state.submitted ? renderSubmittedDetails(state.submitted) : ""}
   `;
 }
 
@@ -236,15 +204,15 @@ function renderBoundaryPanel(): string {
     </div>
     <ul class="check-list">
       <li>Private key stays in the browser wallet.</li>
-      <li>SDK signs exact prepared hash bytes after approval.</li>
-      <li>Backend receives public key, prepared id, and signature.</li>
-      <li>Final submit is a local simulation that verifies the signature.</li>
+      <li>Backend preparation is not a user-facing approval step.</li>
+      <li>Privy asks the user to sign exact prepared hash bytes.</li>
+      <li>The demo verifies locally; production would submit to Canton.</li>
     </ul>
     <div class="data-list">
       ${renderDataRow("Wallet", state.wallet?.solanaAddress ?? "Not connected")}
       ${renderDataRow("Party", state.prepared?.partyId ?? "Not prepared")}
       ${renderDataRow("Signature", state.signatureBase64 ? "User approved" : "Missing")}
-      ${renderDataRow("Submit", state.submitted?.verified ? "Verified" : "Pending")}
+      ${renderDataRow("Result", state.submitted?.verified ? "Verified" : "Pending")}
     </div>
   `;
 }
@@ -255,7 +223,7 @@ function renderPreparedDetails(prepared: PreparedOperation): string {
       ${renderWideValue("Party ID", prepared.partyId)}
       ${renderWideValue("Prepared hash hex", prepared.preparedHashHex)}
       <p class="panel-copy">
-        In a real integration this hash comes from the Canton backend preparation step. The demo computes a deterministic hash from the payload below so the browser approval flow can run without Canton credentials.
+        This hash is what Privy signs. The demo computes it locally from the payload below so the flow can run without Canton credentials; a real integration receives this hash from the backend's Canton prepare call.
       </p>
       <label class="field">
         <span>Demo intent payload</span>
@@ -276,7 +244,7 @@ function renderSubmittedDetails(submitted: SubmittedOperation): string {
     </div>
     ${renderWideValue("Update ID", submitted.updateId)}
     <p class="panel-copy">
-      A real Canton submit would return a ledger update id. This demo update id is derived from the prepared hash to make the submit step visible without a network dependency.
+      A real Canton submit would return a ledger update id. This demo update id is derived from the prepared hash to show the final result without a Canton node dependency.
     </p>
     <div class="data-list">
       ${submitted.checks.map((item) => renderDataRow(item.label, item.value)).join("")}
@@ -346,14 +314,8 @@ function bindEvents(): void {
     ?.addEventListener("click", connectWallet);
   document.querySelector("#resetDemo")?.addEventListener("click", resetDemo);
   document
-    .querySelector("#prepareOperation")
-    ?.addEventListener("click", prepareOperation);
-  document
-    .querySelector("#signOperation")
-    ?.addEventListener("click", signOperation);
-  document
-    .querySelector("#submitOperation")
-    ?.addEventListener("click", submitOperation);
+    .querySelector("#runOperation")
+    ?.addEventListener("click", runDemoOperation);
   document
     .querySelector("#approveSignature")
     ?.addEventListener("click", () => resolveApproval(true));
@@ -423,7 +385,7 @@ function connectWallet(): void {
   state.prepared = null;
   state.signatureBase64 = null;
   state.submitted = null;
-  state.step = "prepare";
+  state.step = "approve";
   state.error = null;
   render();
 }
@@ -441,57 +403,36 @@ function resetDemo(): void {
   render();
 }
 
-function prepareOperation(): void {
+async function runDemoOperation(): Promise<void> {
   if (!state.wallet) return fail("Connect a demo wallet first.");
 
-  const partyPrefix = sanitizePartyPrefix(state.partyPrefix);
-  state.partyPrefix = partyPrefix;
-  const partyId = `${partyPrefix}::${state.wallet.publicKeyFingerprint}`;
-  const payload = {
-    network: "demo-devnet",
-    partyHint: partyPrefix,
-    partyId,
-    provider: "demo-validator",
-    publicKeyBase64: state.wallet.publicKeyBase64,
-    publicKeyFingerprint: state.wallet.publicKeyFingerprint,
-  };
-  const preparedHashHex = hashCantonAuthorizationPayload({
-    payload,
-    purpose: "canton-external-party-demo",
-  });
-
-  state.prepared = {
-    partyId,
-    payload,
-    preparedAt: new Date().toISOString(),
-    preparedHashHex,
-  };
+  const prepared = buildPreparedOperation(state.wallet);
+  state.prepared = prepared;
   state.signatureBase64 = null;
   state.submitted = null;
-  state.step = "approve";
-  state.error = null;
-  render();
-}
-
-async function signOperation(): Promise<void> {
-  if (!state.wallet || !state.prepared)
-    return fail("Prepare a Canton operation first.");
-
   state.signing = true;
   state.error = null;
   render();
 
   try {
-    state.signatureBase64 =
-      (await state.wallet.candidate.signHashHex?.(
-        state.prepared.preparedHashHex,
-        {
-          buttonText: "Approve signature",
-          description: `Sign the prepared Canton hash for ${state.prepared.partyId}.`,
-          title: "Approve Canton signature",
-        },
-      )) ?? null;
-    state.step = "submit";
+    const signatureBase64 = await state.wallet.candidate.signHashHex?.(
+      prepared.preparedHashHex,
+      {
+        buttonText: "Approve signature",
+        description: `Sign the prepared Canton hash for ${prepared.partyId}.`,
+        title: "Approve Canton signature",
+      },
+    );
+    if (!signatureBase64) {
+      throw new Error("The connected wallet did not return a signature.");
+    }
+
+    state.signatureBase64 = signatureBase64;
+    state.submitted = verifySubmittedOperation(
+      state.wallet,
+      prepared,
+      signatureBase64,
+    );
   } catch (error) {
     fail(error instanceof Error ? error.message : "Signature approval failed.");
   } finally {
@@ -500,29 +441,54 @@ async function signOperation(): Promise<void> {
   }
 }
 
-function submitOperation(): void {
-  if (!state.wallet || !state.prepared || !state.signatureBase64) {
-    return fail("Approve the prepared hash before submitting.");
-  }
+function buildPreparedOperation(wallet: DemoWalletState): PreparedOperation {
+  const partyPrefix = sanitizePartyPrefix(state.partyPrefix);
+  state.partyPrefix = partyPrefix;
+  const partyId = `${partyPrefix}::${wallet.publicKeyFingerprint}`;
+  const payload = {
+    network: "demo-devnet",
+    partyHint: partyPrefix,
+    partyId,
+    provider: "demo-validator",
+    publicKeyBase64: wallet.publicKeyBase64,
+    publicKeyFingerprint: wallet.publicKeyFingerprint,
+  };
+  const preparedHashHex = hashCantonAuthorizationPayload({
+    payload,
+    purpose: "canton-external-party-demo",
+  });
 
-  const signature = base64ToBytes(state.signatureBase64);
-  const message = hexToBytes(state.prepared.preparedHashHex);
-  const verified = ed25519.verify(signature, message, state.wallet.publicKey);
-  state.submitted = {
+  return {
+    partyId,
+    payload,
+    preparedAt: new Date().toISOString(),
+    preparedHashHex,
+  };
+}
+
+function verifySubmittedOperation(
+  wallet: DemoWalletState,
+  prepared: PreparedOperation,
+  signatureBase64: string,
+): SubmittedOperation {
+  const signature = base64ToBytes(signatureBase64);
+  const message = hexToBytes(prepared.preparedHashHex);
+  const verified = ed25519.verify(signature, message, wallet.publicKey);
+  const submitted = {
     acceptedAt: new Date().toISOString(),
     checks: [
       { label: "Prepared hash", value: "Received" },
-      { label: "Signature", value: state.signatureBase64 },
-      { label: "Public key", value: state.wallet.publicKeyBase64 },
+      { label: "Signature", value: signatureBase64 },
+      { label: "Public key", value: wallet.publicKeyBase64 },
       { label: "Verification", value: verified ? "Passed" : "Failed" },
     ],
-    updateId: `demo-update-${state.prepared.preparedHashHex.slice(0, 16)}`,
+    updateId: `demo-update-${prepared.preparedHashHex.slice(0, 16)}`,
     verified,
   };
   state.error = verified
     ? null
     : "The signature did not verify against the connected public key.";
-  render();
+  return submitted;
 }
 
 async function signMessage(input: {
@@ -569,16 +535,12 @@ function resolveApproval(approved: boolean): void {
 
 function isStepComplete(step: DemoStep): boolean {
   if (step === "connect") return state.wallet !== null;
-  if (step === "prepare") return state.prepared !== null;
-  if (step === "approve") return state.signatureBase64 !== null;
   return state.submitted?.verified === true;
 }
 
 function stepDescription(step: DemoStep): string {
   if (step === "connect") return "Create a browser-only signer.";
-  if (step === "prepare") return "Build a prepared Canton hash.";
-  if (step === "approve") return "Open the user approval prompt.";
-  return "Verify the signed operation.";
+  return "Prepare, sign, and verify.";
 }
 
 function sanitizePartyPrefix(value: string): string {
