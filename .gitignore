@@ -2,4 +2,5 @@ dist/
 node_modules/
 coverage/
 package-lock.json
+.vercel/
 *.tgz

@@ -27,3 +27,9 @@ jobs:
 
       - name: Check package contents
         run: npm run pack:check
+
+      - name: Install demo dependencies
+        run: npm --prefix demo install --package-lock=false
+
+      - name: Build demo
+        run: npm --prefix demo run build
