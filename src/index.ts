@@ -131,9 +131,29 @@ export interface CreateSolanaPrivyCantonWalletCandidateOptions {
   readonly signingTimeoutMs?: number;
 }
 
+export type CantonPrivySigningMode = "prompt" | "auto";
+
+export interface CreateSolanaPrivyCantonWalletCandidateForModeOptions extends CreateSolanaPrivyCantonWalletCandidateOptions {
+  readonly signingMode?: CantonPrivySigningMode;
+}
+
 export interface ChooseCantonSigningWalletOptions {
   readonly registeredPublicKeyBase64?: string | null;
   readonly preferredChainType?: CantonWalletChainType;
+}
+
+export interface CreateCantonPartyIdPrefixHintOptions {
+  readonly label?: string | null;
+  readonly walletAddress?: string | null;
+  readonly namespace?: string | null;
+  readonly fallback?: string;
+  readonly maxLength?: number;
+}
+
+export interface NormalizeCantonCcAmountOptions {
+  readonly failureMessage?: string;
+  readonly maxAmount?: string;
+  readonly maxAmountFailureMessage?: string;
 }
 
 export interface PrivyLinkedSolanaWalletAccount {
@@ -173,6 +193,8 @@ export const CANTON_BACKEND_INTEGRATION_REQUIREMENTS: readonly string[] = [
   "Verify submitted public keys are linked to the authenticated Privy identity.",
   "Submit only fresh user-approved signatures for the prepared Canton work.",
 ];
+
+export const CANTON_CC_AMOUNT_PATTERN = /^(?:0|[1-9]\d{0,8})(?:\.\d{1,6})?$/;
 
 const BASE58_ALPHABET =
   "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -480,6 +502,42 @@ export function createSolanaPrivyCantonWalletCandidate<
   };
 }
 
+export function createSolanaPrivyCantonWalletCandidateForMode<
+  TWallet extends SolanaPrivyWallet,
+>(
+  wallet: TWallet,
+  signMessage: SolanaPrivySignMessage<TWallet>,
+  options?: CreateSolanaPrivyCantonWalletCandidateForModeOptions,
+): CantonPrivyWalletCandidate {
+  const signingMode = options?.signingMode ?? "prompt";
+  const defaultUiOptions =
+    signingMode === "auto"
+      ? { ...CANTON_PRIVY_AUTO_SIGN_UI_OPTIONS, ...options?.defaultUiOptions }
+      : options?.defaultUiOptions;
+  const candidateOptions: CreateSolanaPrivyCantonWalletCandidateOptions = {
+    ...(defaultUiOptions !== undefined ? { defaultUiOptions } : {}),
+    ...(options?.label !== undefined ? { label: options.label } : {}),
+    ...(options?.signingTimeoutMs !== undefined
+      ? { signingTimeoutMs: options.signingTimeoutMs }
+      : {}),
+  };
+
+  return createSolanaPrivyCantonWalletCandidate(
+    wallet,
+    signMessage,
+    candidateOptions,
+  );
+}
+
+export function getCantonPrivySigningStatus(
+  action: string,
+  signingMode: CantonPrivySigningMode,
+): string {
+  return signingMode === "auto"
+    ? `Auto-signing ${action} with the logged-in Privy wallet.`
+    : `Open Privy to approve ${action}.`;
+}
+
 export function chooseCantonSigningWallet(
   wallets: readonly CantonPrivyWalletCandidate[],
   options?: ChooseCantonSigningWalletOptions,
@@ -506,6 +564,109 @@ export function chooseCantonSigningWallet(
   }
 
   return singleItemOrNull(signingWallets);
+}
+
+export function createCantonPartyIdPrefixHint(
+  options: CreateCantonPartyIdPrefixHintOptions,
+): string {
+  const namespace = normalizeIdentifierPart(options.namespace);
+  const fallback = normalizeIdentifierPart(options.fallback) || "privy-demo";
+  const base =
+    normalizeIdentifierPart(options.walletAddress) ||
+    normalizeIdentifierPart(options.label) ||
+    fallback;
+  const maxLength = Math.max(1, options.maxLength ?? 80);
+  const hint = namespace ? `${namespace}-${base}` : base;
+  return hint.slice(0, maxLength);
+}
+
+export function getCantonPartyIdPrefixError(value: string): string | null {
+  return value.includes("::")
+    ? 'Party ID prefix cannot include the reserved "::" separator.'
+    : null;
+}
+
+export function normalizeCantonPartyIdPrefix(value: string): string {
+  const prefix = value.trim();
+  if (!prefix) {
+    throw new Error(
+      "Enter a Party ID prefix before creating the Canton party.",
+    );
+  }
+  const error = getCantonPartyIdPrefixError(prefix);
+  if (error) throw new Error(error);
+  return prefix;
+}
+
+export function extractCantonPartyIdPrefix(partyId: string): string | null {
+  const separatorIndex = partyId.indexOf("::");
+  if (separatorIndex <= 0) return null;
+  return partyId.slice(0, separatorIndex);
+}
+
+export function buildCantonPartyId(
+  prefix: string,
+  publicKeyFingerprint: string,
+): string {
+  return `${prefix.trim()}::${publicKeyFingerprint}`;
+}
+
+export function shortenCantonIdentifier(
+  value: string,
+  options?: { readonly leading?: number; readonly trailing?: number },
+): string {
+  const leading = Math.max(0, options?.leading ?? 6);
+  const trailing = Math.max(0, options?.trailing ?? 6);
+  if (value.length <= leading + trailing + 3) return value;
+  return `${value.slice(0, leading)}...${value.slice(-trailing)}`;
+}
+
+export function shortenCantonPartyId(value: string): string {
+  const separatorIndex = value.indexOf("::");
+  if (separatorIndex <= 0) return shortenCantonIdentifier(value);
+  const prefix = value.slice(0, separatorIndex);
+  const fingerprint = value.slice(separatorIndex + 2);
+  if (fingerprint.length <= 12) return value;
+  return `${prefix}::...${fingerprint.slice(-4)}`;
+}
+
+export function normalizeCantonCcAmount(
+  value: string,
+  options?: NormalizeCantonCcAmountOptions,
+): string {
+  const amount = value.trim();
+  if (!CANTON_CC_AMOUNT_PATTERN.test(amount) || Number(amount) <= 0) {
+    throw new Error(
+      options?.failureMessage ??
+        "Enter a positive CC amount with up to 6 decimal places.",
+    );
+  }
+  if (
+    options?.maxAmount &&
+    parseCantonCcAmountMicros(amount) >
+      parseCantonCcAmountMicros(options.maxAmount)
+  ) {
+    throw new Error(
+      options.maxAmountFailureMessage ??
+        `CC amount must be less than or equal to ${options.maxAmount}.`,
+    );
+  }
+  return amount;
+}
+
+export function parseCantonCcAmountMicros(value: string): bigint {
+  const amount = value.trim();
+  if (!CANTON_CC_AMOUNT_PATTERN.test(amount) || Number(amount) < 0) {
+    throw new Error("Expected a CC amount with up to 6 decimal places.");
+  }
+  const [whole = "0", fraction = ""] = amount.split(".");
+  return BigInt(whole) * 1_000_000n + BigInt(fraction.padEnd(6, "0"));
+}
+
+export function normalizeCantonTransferDescription(
+  value: string | null | undefined,
+): string | null {
+  return value?.trim() || null;
 }
 
 export function isPrivyLinkedSolanaPublicKey(
@@ -574,6 +735,40 @@ export function findCantonCoinBalance(
   return partialMatch;
 }
 
+export function findCantonBalanceAmount(value: unknown): string | null {
+  if (!isRecord(value)) return null;
+  for (const key of [
+    "effective_unlocked_qty",
+    "effectiveUnlockedQty",
+    "total_unlocked_coin",
+    "totalUnlockedCoin",
+    "total_available_coin",
+    "totalAvailableCoin",
+    "unlocked_qty",
+    "unlockedQty",
+  ]) {
+    const amount = value[key];
+    if (typeof amount === "string" && amount.trim()) return amount.trim();
+    if (typeof amount === "number" && Number.isFinite(amount)) {
+      return String(amount);
+    }
+  }
+  for (const nested of ["balance", "walletBalance", "raw"]) {
+    const amount = findCantonBalanceAmount(value[nested]);
+    if (amount) return amount;
+  }
+  return null;
+}
+
+export function formatCantonBalance(
+  value: unknown,
+  options?: { readonly symbol?: string },
+): string | null {
+  const amount = findCantonBalanceAmount(value);
+  if (!amount) return null;
+  return `${amount} ${options?.symbol ?? "CC"}`;
+}
+
 function buildCantonAuthorizationMessage(
   input: CantonAuthorizationMessageInput,
   targetLines: readonly string[],
@@ -625,6 +820,10 @@ function normalizeCantonAuthorizationPayload(payload: unknown): unknown {
   throw new Error(
     "Canton authorization payload contains an unsupported value.",
   );
+}
+
+function normalizeIdentifierPart(value: string | null | undefined): string {
+  return (value ?? "").replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
 }
 
 function startsWithBytes(value: Uint8Array, prefix: Uint8Array): boolean {

@@ -5,6 +5,7 @@ import {
   base64ToBytes,
   buildCantonExternalPartyAuthorizationMessage,
   buildCantonPartyAuthorizationMessage,
+  buildCantonPartyId,
   bytesToBase58,
   bytesToBase64,
   bytesToHex,
@@ -13,18 +14,31 @@ import {
   type CantonPrivyWalletCandidate,
   type CantonWalletBalances,
   chooseCantonSigningWallet,
+  createCantonPartyIdPrefixHint,
   createSolanaPrivyCantonWalletCandidate,
+  createSolanaPrivyCantonWalletCandidateForMode,
   deriveCantonEd25519PublicKeyFingerprint,
   deriveSolanaAddressFromEd25519PublicKeyBase64,
   ed25519PublicKeyToDerX509Base64,
+  extractCantonPartyIdPrefix,
+  findCantonBalanceAmount,
   findCantonCoinBalance,
   findPrivyLinkedSolanaWalletAccount,
+  formatCantonBalance,
+  getCantonPartyIdPrefixError,
+  getCantonPrivySigningStatus,
   hashCantonPartyAuthorizationPayload,
   hexToBytes,
   isPrivyLinkedSolanaPublicKey,
   normalizeBase64Key,
+  normalizeCantonCcAmount,
   normalizeCantonContractItem,
+  normalizeCantonPartyIdPrefix,
+  normalizeCantonTransferDescription,
   normalizeEd25519PublicKeyBase64,
+  parseCantonCcAmountMicros,
+  shortenCantonIdentifier,
+  shortenCantonPartyId,
   solanaAddressToPublicKeyBase64,
   withPrivySigningTimeout,
 } from "../src/index.js";
@@ -344,6 +358,102 @@ describe("@fairmint/canton-privy-sdk", () => {
     });
   });
 
+  test("adapts a Privy Solana wallet by signing mode", async () => {
+    const wallet = {
+      address: "11111111111111111111111111111111",
+      standardWallet: { name: "Privy" },
+    };
+    const calls: {
+      options?: { uiOptions?: { showWalletUIs?: boolean; title?: string } };
+    }[] = [];
+    const candidate = createSolanaPrivyCantonWalletCandidateForMode(
+      wallet,
+      async (input) => {
+        calls.push(input);
+        return { signature: new Uint8Array([1, 2, 3]) };
+      },
+      {
+        signingMode: "auto",
+        defaultUiOptions: { title: "Auto Canton approval" },
+      },
+    );
+
+    await expect(candidate.signHashHex?.("deadbeef")).resolves.toBe("AQID");
+    expect(calls[0]?.options?.uiOptions).toMatchObject({
+      showWalletUIs: false,
+      title: "Auto Canton approval",
+    });
+    expect(
+      getCantonPrivySigningStatus("the prepared transfer hash", "auto"),
+    ).toBe(
+      "Auto-signing the prepared transfer hash with the logged-in Privy wallet.",
+    );
+    expect(
+      getCantonPrivySigningStatus("the prepared transfer hash", "prompt"),
+    ).toBe("Open Privy to approve the prepared transfer hash.");
+  });
+
+  test("normalizes Canton party prefixes and display labels", () => {
+    expect(
+      createCantonPartyIdPrefixHint({
+        namespace: "fairmint",
+        walletAddress: "Diz3 ajBku/NFDNYsCXwitEopUqzm8gwYkhjgLTuv5rrqK",
+        label: "ignored@example.com",
+      }),
+    ).toBe("fairmint-Diz3-ajBku-NFDNYsCXwitEopUqzm8gwYkhjgLTuv5rrqK");
+    expect(
+      createCantonPartyIdPrefixHint({ label: "Nick+demo@example.com" }),
+    ).toBe("Nick-demo-example-com");
+    expect(
+      createCantonPartyIdPrefixHint({ maxLength: 5, fallback: "fallback" }),
+    ).toBe("fallb");
+    expect(getCantonPartyIdPrefixError("bad::prefix")).toContain("reserved");
+    expect(normalizeCantonPartyIdPrefix("  test-prefix ")).toBe("test-prefix");
+    expect(() => normalizeCantonPartyIdPrefix(" ")).toThrow(
+      "Enter a Party ID prefix",
+    );
+    expect(() => normalizeCantonPartyIdPrefix("bad::prefix")).toThrow(
+      "reserved",
+    );
+    expect(extractCantonPartyIdPrefix("privy-test::1220abcd")).toBe(
+      "privy-test",
+    );
+    expect(extractCantonPartyIdPrefix("missing-separator")).toBeNull();
+    expect(buildCantonPartyId(" privy-test ", "1220abcd")).toBe(
+      "privy-test::1220abcd",
+    );
+    expect(shortenCantonIdentifier("1234567890abcdef")).toBe("123456...abcdef");
+    expect(shortenCantonPartyId("privy-test::12206f95ba6241f17199")).toBe(
+      "privy-test::...7199",
+    );
+  });
+
+  test("normalizes CC amounts and transfer descriptions", () => {
+    expect(normalizeCantonCcAmount(" 5.123456 ")).toBe("5.123456");
+    expect(parseCantonCcAmountMicros("5.1")).toBe(5_100_000n);
+    expect(parseCantonCcAmountMicros("0")).toBe(0n);
+    expect(
+      normalizeCantonCcAmount("5", {
+        maxAmount: "10",
+      }),
+    ).toBe("5");
+    expect(() =>
+      normalizeCantonCcAmount("10.000001", {
+        maxAmount: "10",
+        maxAmountFailureMessage: "Too much CC.",
+      }),
+    ).toThrow("Too much CC.");
+    expect(() => normalizeCantonCcAmount("0")).toThrow(
+      "Enter a positive CC amount",
+    );
+    expect(() => normalizeCantonCcAmount("1.1234567")).toThrow(
+      "Enter a positive CC amount",
+    );
+    expect(normalizeCantonTransferDescription(" memo ")).toBe("memo");
+    expect(normalizeCantonTransferDescription("   ")).toBeNull();
+    expect(normalizeCantonTransferDescription(undefined)).toBeNull();
+  });
+
   test("times out stalled Privy signing prompts", async () => {
     vi.useFakeTimers();
 
@@ -495,6 +605,26 @@ describe("@fairmint/canton-privy-sdk", () => {
     expect(
       findCantonCoinBalance(balances, { expectedAdmin: "unknown" }),
     ).toBeNull();
+  });
+
+  test("extracts raw validator balance amounts for display", () => {
+    expect(findCantonBalanceAmount({ effective_unlocked_qty: " 5.25 " })).toBe(
+      "5.25",
+    );
+    expect(
+      findCantonBalanceAmount({
+        raw: { walletBalance: { totalUnlockedCoin: 3 } },
+      }),
+    ).toBe("3");
+    expect(formatCantonBalance({ balance: { unlockedQty: "2" } })).toBe("2 CC");
+    expect(
+      formatCantonBalance(
+        { balance: { unlockedQty: "2" } },
+        { symbol: "Amulet" },
+      ),
+    ).toBe("2 Amulet");
+    expect(findCantonBalanceAmount({ amount: "not-supported" })).toBeNull();
+    expect(formatCantonBalance(null)).toBeNull();
   });
 
   test("prefers exact Amulet balances before case-insensitive fallbacks", () => {
