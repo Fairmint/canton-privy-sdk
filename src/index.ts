@@ -155,6 +155,11 @@ export const DEFAULT_CANTON_PRIVY_SIGNING_UI_OPTIONS: CantonPrivySigningUiOption
     title: "Approve Canton signature",
   };
 
+export const CANTON_PRIVY_AUTO_SIGN_UI_OPTIONS: CantonPrivySigningUiOptionsOverride =
+  {
+    showWalletUIs: false,
+  };
+
 export const CANTON_PRIVY_INTEGRATION_REQUIREMENTS: readonly string[] = [
   "Use the Privy browser session to authenticate application requests.",
   "Send the backend only public keys, prepared Canton hashes, and user-approved signatures.",

@@ -8,6 +8,7 @@ import {
   bytesToBase58,
   bytesToBase64,
   bytesToHex,
+  CANTON_PRIVY_AUTO_SIGN_UI_OPTIONS,
   canonicalizeCantonAuthorizationPayload,
   type CantonPrivyWalletCandidate,
   type CantonWalletBalances,
@@ -305,6 +306,42 @@ describe("canton-privy-sdk", () => {
       title: "Send CC",
     });
     expect(calls).toHaveLength(2);
+  });
+
+  test("passes Privy auto-sign UI options through to Solana signing", async () => {
+    const wallet = {
+      address: "11111111111111111111111111111111",
+      standardWallet: { name: "Privy" },
+    };
+    const calls: {
+      message: Uint8Array;
+      options?: { uiOptions?: { showWalletUIs?: boolean; title?: string } };
+      wallet: typeof wallet;
+    }[] = [];
+    const candidate = createSolanaPrivyCantonWalletCandidate(
+      wallet,
+      async (input) => {
+        calls.push(input);
+        return { signature: new Uint8Array([222, 173, 190, 239]) };
+      },
+      {
+        defaultUiOptions: CANTON_PRIVY_AUTO_SIGN_UI_OPTIONS,
+      },
+    );
+
+    await expect(
+      candidate.signHashHex?.("deadbeef", {
+        title: "Approve without wallet modal",
+      }),
+    ).resolves.toBe("3q2+7w==");
+    const firstCall = calls[0];
+    expect(firstCall).toBeDefined();
+    if (!firstCall) throw new Error("Expected first Privy signing call.");
+    expect([...firstCall.message]).toEqual([222, 173, 190, 239]);
+    expect(firstCall.options?.uiOptions).toMatchObject({
+      showWalletUIs: false,
+      title: "Approve without wallet modal",
+    });
   });
 
   test("times out stalled Privy signing prompts", async () => {
