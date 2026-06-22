@@ -52,6 +52,29 @@ export interface CantonPartyAuthorizationVerificationRequest extends CantonPrivy
   readonly publicKeyFingerprint: string;
 }
 
+export interface CantonPrivySignatureVerificationInput {
+  readonly publicKeyBase64: string;
+  readonly payload: Uint8Array;
+  readonly signatureBase64: string;
+  readonly failureMessage: string;
+}
+
+export type CantonPrivySignatureVerifier = (
+  input: CantonPrivySignatureVerificationInput,
+) => void;
+
+export interface CantonPartyAuthorizationSignatureInput extends CantonPartyAuthorizationVerificationRequestInput {
+  readonly authorizationSignatureBase64: string;
+  readonly signatureFailureMessage?: string;
+  readonly verifySignature: CantonPrivySignatureVerifier;
+}
+
+export interface CantonExternalPartyAuthorizationSignatureInput extends CantonExternalPartyAuthorizationVerificationRequestInput {
+  readonly authorizationSignatureBase64: string;
+  readonly signatureFailureMessage?: string;
+  readonly verifySignature: CantonPrivySignatureVerifier;
+}
+
 export function assertPrivyLinkedSolanaPublicKey({
   identityOrAccounts,
   publicKeyBase64,
@@ -119,6 +142,36 @@ export function createCantonExternalPartyAuthorizationVerificationRequest(
     message,
     payload: new TextEncoder().encode(message),
   };
+}
+
+export function assertCantonPartyAuthorizationSignature(
+  input: CantonPartyAuthorizationSignatureInput,
+): string {
+  const verification = createCantonPartyAuthorizationVerificationRequest(input);
+  input.verifySignature({
+    publicKeyBase64: input.publicKeyBase64,
+    payload: verification.payload,
+    signatureBase64: input.authorizationSignatureBase64,
+    failureMessage:
+      input.signatureFailureMessage ??
+      "Invalid Canton party authorization signature.",
+  });
+  return verification.publicKeyFingerprint;
+}
+
+export function assertCantonExternalPartyAuthorizationSignature(
+  input: CantonExternalPartyAuthorizationSignatureInput,
+): void {
+  const verification =
+    createCantonExternalPartyAuthorizationVerificationRequest(input);
+  input.verifySignature({
+    publicKeyBase64: input.publicKeyBase64,
+    payload: verification.payload,
+    signatureBase64: input.authorizationSignatureBase64,
+    failureMessage:
+      input.signatureFailureMessage ??
+      "Invalid Canton external-party authorization signature.",
+  });
 }
 
 function extractPublicKeyFingerprintFromPartyId(partyId: string): string {

@@ -469,21 +469,23 @@ export function createCantonWalletRouteSchemas<
     publicKeyFingerprint: z
       .string()
       .describe("Deterministic fingerprint for the selected key."),
-    parties: z.array(
-      z.object({
-        partyId: z.string().describe("External Canton party ID."),
-        publicKeyFingerprint: z
-          .string()
-          .describe("Fingerprint suffix extracted from partyId."),
-        source: walletPartySourceSchema.describe(
-          "Where the integration found this party.",
-        ),
-        createdAt: z
-          .string()
-          .nullable()
-          .describe("Stored creation timestamp, when available."),
-      }),
-    ),
+    parties: z
+      .array(
+        z.object({
+          partyId: z.string().describe("External Canton party ID."),
+          publicKeyFingerprint: z
+            .string()
+            .describe("Fingerprint suffix extracted from partyId."),
+          source: walletPartySourceSchema.describe(
+            "Where the integration found this party.",
+          ),
+          createdAt: z
+            .string()
+            .nullable()
+            .describe("Stored creation timestamp, when available."),
+        }),
+      )
+      .describe("Recovered Canton parties for this Privy-linked public key."),
     lookupError: z
       .string()
       .nullable()
