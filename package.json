@@ -1,5 +1,5 @@
 {
-  "name": "canton-privy-sdk",
+  "name": "@fairmint/canton-privy-sdk",
   "version": "0.0.1",
   "description": "Reusable TypeScript helpers for Privy-backed Canton external signing flows.",
   "keywords": [
@@ -15,7 +15,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/Fairmint/canton-privy-sdk.git"
+    "url": "git+https://github.com/Fairmint/canton-privy-sdk.git"
   },
   "license": "MIT",
   "type": "module",

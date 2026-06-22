@@ -11,7 +11,7 @@ import {
   type CantonPrivySigningUiOptionsOverride,
   type CantonPrivyWalletCandidate,
   type SolanaPrivyWallet,
-} from "canton-privy-sdk";
+} from "@fairmint/canton-privy-sdk";
 
 import "./styles.css";
 
@@ -91,7 +91,7 @@ function render(): void {
     <main class="shell">
       <header class="topbar">
         <div>
-          <h1>canton-privy-sdk demo</h1>
+          <h1>@fairmint/canton-privy-sdk demo</h1>
           <p>Browser-approved Canton signing with a Privy-style Solana wallet boundary.</p>
         </div>
         <a class="text-link" href="https://github.com/Fairmint/canton-privy-sdk/wiki" target="_blank" rel="noreferrer">Wiki</a>

@@ -24,11 +24,12 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: "22.14"
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
 
       - name: Upgrade npm
-        run: npm install --global npm@11.7.0
+        run: npm install --global npm@latest
 
       - name: Install dependencies
         run: npm install --package-lock=false
