@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { z } from "zod";
 
 import {
   base58ToBytes,
@@ -21,6 +22,7 @@ import {
   deriveSolanaAddressFromEd25519PublicKeyBase64,
   ed25519PublicKeyToDerX509Base64,
   extractCantonPartyIdPrefix,
+  extractCantonPartyIdPublicKeyFingerprint,
   findCantonBalanceAmount,
   findCantonCoinBalance,
   findPrivyLinkedSolanaWalletAccount,
@@ -37,6 +39,7 @@ import {
   normalizeCantonTransferDescription,
   normalizeEd25519PublicKeyBase64,
   parseCantonCcAmountMicros,
+  recoverCantonWalletParties,
   shortenCantonIdentifier,
   shortenCantonPartyId,
   solanaAddressToPublicKeyBase64,
@@ -430,6 +433,10 @@ describe("@fairmint/canton-privy-sdk", () => {
     expect(extractCantonPartyIdPrefix("privy-test::1220abcd")).toBe(
       "privy-test",
     );
+    expect(
+      extractCantonPartyIdPublicKeyFingerprint("privy-test::1220abcd"),
+    ).toBe("1220abcd");
+    expect(extractCantonPartyIdPublicKeyFingerprint("missing")).toBeNull();
     expect(extractCantonPartyIdPrefix("missing-separator")).toBeNull();
     expect(buildCantonPartyId(" privy-test ", "1220abcd")).toBe(
       "privy-test::1220abcd",
@@ -639,12 +646,57 @@ describe("@fairmint/canton-privy-sdk", () => {
     expect(formatCantonBalance(null)).toBeNull();
   });
 
+  test("merges stored and recovered Canton wallet parties", () => {
+    expect(
+      recoverCantonWalletParties({
+        publicKeyFingerprint: "1220primary",
+        storedWallets: [
+          {
+            partyId: "stored-other::1220other",
+            createdAt: "2026-06-01T00:00:00.000Z",
+          },
+          {
+            partyId: " stored-primary::1220primary ",
+            createdAt: "2026-06-02T00:00:00.000Z",
+          },
+          { partyId: "invalid", createdAt: "2026-06-03T00:00:00.000Z" },
+        ],
+        cantonPartyIds: ["stored-primary::1220primary", "canton-only::1220x"],
+      }),
+    ).toEqual([
+      {
+        partyId: "canton-only::1220x",
+        publicKeyFingerprint: "1220primary",
+        source: "canton",
+        createdAt: null,
+      },
+      {
+        partyId: "stored-primary::1220primary",
+        publicKeyFingerprint: "1220primary",
+        source: "stored+canton",
+        createdAt: "2026-06-02T00:00:00.000Z",
+      },
+      {
+        partyId: "stored-other::1220other",
+        publicKeyFingerprint: "1220other",
+        source: "stored",
+        createdAt: "2026-06-01T00:00:00.000Z",
+      },
+    ]);
+  });
+
   test("shares Canton wallet route schemas across backend and browser clients", () => {
+    const providerSchema = z.enum(["5n", "intellect"]).default("5n");
     const schemas = createCantonWalletRouteSchemas({
-      providerSchema:
-        createCantonWalletRouteSchemas().providerSchema.default("5n"),
+      providerSchema,
       providerTransferMaxAmount: "10",
     });
+    type Provider = z.infer<typeof schemas.providerSchema>;
+    const provider: Provider = schemas.connectedSynchronizersInputSchema.parse(
+      {},
+    ).provider;
+    const exactProvider: "5n" | "intellect" = provider;
+    expect(exactProvider).toBe("5n");
 
     expect(
       schemas.externalPartyPrepareInputSchema.parse({
