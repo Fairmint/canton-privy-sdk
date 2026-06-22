@@ -748,7 +748,7 @@ export function findCantonBalanceAmount(value: unknown): string | null {
     "unlockedQty",
   ]) {
     const amount = value[key];
-    if (typeof amount === "string" && amount.trim()) return amount;
+    if (typeof amount === "string" && amount.trim()) return amount.trim();
     if (typeof amount === "number" && Number.isFinite(amount)) {
       return String(amount);
     }

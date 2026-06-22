@@ -608,7 +608,7 @@ describe("@fairmint/canton-privy-sdk", () => {
   });
 
   test("extracts raw validator balance amounts for display", () => {
-    expect(findCantonBalanceAmount({ effective_unlocked_qty: "5.25" })).toBe(
+    expect(findCantonBalanceAmount({ effective_unlocked_qty: " 5.25 " })).toBe(
       "5.25",
     );
     expect(
