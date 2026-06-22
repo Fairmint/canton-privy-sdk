@@ -47,7 +47,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("canton-privy-sdk", () => {
+describe("@fairmint/canton-privy-sdk", () => {
   test("normalizes base64 keys before comparing registered Canton signers", () => {
     expect(normalizeBase64Key(" abc==\n")).toBe("abc");
     expect(normalizeBase64Key("   ")).toBeNull();

@@ -9,7 +9,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      "canton-privy-sdk": resolve(__dirname, "../src/index.ts"),
+      "@fairmint/canton-privy-sdk": resolve(__dirname, "../src/index.ts"),
     },
   },
 });
