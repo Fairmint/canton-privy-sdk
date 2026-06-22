@@ -42,6 +42,18 @@ import {
   solanaAddressToPublicKeyBase64,
   withPrivySigningTimeout,
 } from "../src/index.js";
+import { createCantonWalletClient } from "../src/client.js";
+import {
+  createCantonWalletRouteSchemas,
+  normalizeCantonWalletTransferDescription,
+} from "../src/contracts.js";
+import {
+  assertCantonPartyMatchesPublicKey,
+  assertPrivyLinkedSolanaPublicKey,
+  CantonPrivyServerAuthorizationError,
+  createCantonExternalPartyAuthorizationVerificationRequest,
+  createCantonPartyAuthorizationVerificationRequest,
+} from "../src/server.js";
 
 const stellarWallet: CantonPrivyWalletCandidate = {
   address: "GABC",
@@ -625,6 +637,164 @@ describe("@fairmint/canton-privy-sdk", () => {
     ).toBe("2 Amulet");
     expect(findCantonBalanceAmount({ amount: "not-supported" })).toBeNull();
     expect(formatCantonBalance(null)).toBeNull();
+  });
+
+  test("shares Canton wallet route schemas across backend and browser clients", () => {
+    const schemas = createCantonWalletRouteSchemas({
+      providerSchema:
+        createCantonWalletRouteSchemas().providerSchema.default("5n"),
+      providerTransferMaxAmount: "10",
+    });
+
+    expect(
+      schemas.externalPartyPrepareInputSchema.parse({
+        partyName: " privy-test ",
+        publicKeyBase64: "pub",
+      }),
+    ).toEqual({
+      provider: "5n",
+      partyName: "privy-test",
+      publicKeyBase64: "pub",
+    });
+    expect(
+      schemas.providerTransferPrepareInputSchema.safeParse({
+        provider: "5n",
+        receiverPartyId: "party::fingerprint",
+        amount: "10.000001",
+        publicKeyBase64: "pub",
+      }).success,
+    ).toBe(false);
+    expect(normalizeCantonWalletTransferDescription(" memo ")).toBe("memo");
+    expect(normalizeCantonWalletTransferDescription("   ")).toBeUndefined();
+    expect(
+      schemas.sessionOutputSchema.parse({
+        userId: "user-1",
+        privyId: "did:privy:user-1",
+        network: "devnet",
+        provider: "5n",
+        canPrepareProviderTransfers: true,
+        validatorConfigured: false,
+      }).provider,
+    ).toBe("5n");
+  });
+
+  test("creates a reusable Canton wallet route client", async () => {
+    const calls: {
+      path: string;
+      options: { method?: string; body?: unknown } | undefined;
+    }[] = [];
+    const client = createCantonWalletClient(
+      async (path, options) => {
+        calls.push({ path, options });
+        return { path } as never;
+      },
+      { basePath: "/api/investor" },
+    );
+
+    await expect(client.fetchCantonWalletSession("5n")).resolves.toEqual({
+      path: "/api/investor/canton-wallet/session?provider=5n",
+    });
+    await client.prepareCantonExternalParty({
+      provider: "5n",
+      partyName: "privy-test",
+      publicKeyBase64: "pub",
+    });
+
+    expect(calls).toEqual([
+      {
+        path: "/api/investor/canton-wallet/session?provider=5n",
+        options: undefined,
+      },
+      {
+        path: "/api/investor/canton-wallet/external-party-prepare",
+        options: {
+          method: "POST",
+          body: {
+            provider: "5n",
+            partyName: "privy-test",
+            publicKeyBase64: "pub",
+          },
+        },
+      },
+    ]);
+  });
+
+  test("builds reusable server-side Privy authorization verification requests", () => {
+    const publicKeyBase64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const partyId =
+      "privy-test::1220ea618da83b6c6b2c4557ffa17d722045169f52b8f50f3b31fc867e266de7e53d";
+    const identity = {
+      linked_accounts: [
+        {
+          type: "wallet",
+          chain_type: "solana",
+          address: "11111111111111111111111111111111",
+        },
+      ],
+    };
+
+    expect(
+      assertPrivyLinkedSolanaPublicKey({
+        identityOrAccounts: identity,
+        publicKeyBase64,
+      }).address,
+    ).toBe("11111111111111111111111111111111");
+    expect(
+      assertCantonPartyMatchesPublicKey({ partyId, publicKeyBase64 }),
+    ).toBe(
+      "1220ea618da83b6c6b2c4557ffa17d722045169f52b8f50f3b31fc867e266de7e53d",
+    );
+
+    const verification = createCantonPartyAuthorizationVerificationRequest({
+      partyId,
+      publicKeyBase64,
+      authorization: {
+        userId: "app-user-1",
+        privyId: "did:privy:user-1",
+        provider: "5n",
+        network: "devnet",
+        partyId,
+        action: "balance",
+        payload: { publicKeyBase64 },
+      },
+    });
+    expect(verification.publicKeyFingerprint).toBe(
+      "1220ea618da83b6c6b2c4557ffa17d722045169f52b8f50f3b31fc867e266de7e53d",
+    );
+    expect(verification.message).toContain("action:balance");
+    expect(new TextDecoder().decode(verification.payload)).toBe(
+      verification.message,
+    );
+
+    const externalPartyVerification =
+      createCantonExternalPartyAuthorizationVerificationRequest({
+        publicKeyBase64,
+        authorization: {
+          userId: "app-user-1",
+          privyId: "did:privy:user-1",
+          provider: "5n",
+          network: "devnet",
+          externalParty: "privy-test",
+          action: "external-party-prepare",
+          payload: { partyName: "privy-test", publicKeyBase64 },
+        },
+      });
+    expect(externalPartyVerification.message).toContain(
+      "externalParty:privy-test",
+    );
+
+    expect(() =>
+      assertPrivyLinkedSolanaPublicKey({
+        identityOrAccounts: { linked_accounts: [] },
+        publicKeyBase64,
+      }),
+    ).toThrow(CantonPrivyServerAuthorizationError);
+    expect(() =>
+      assertCantonPartyMatchesPublicKey({
+        partyId: "privy-test::bad",
+        publicKeyBase64,
+      }),
+    ).toThrow(CantonPrivyServerAuthorizationError);
   });
 
   test("prefers exact Amulet balances before case-insensitive fallbacks", () => {
