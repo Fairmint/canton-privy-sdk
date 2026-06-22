@@ -117,6 +117,38 @@ export interface CantonCoinBalanceLookupOptions {
   readonly expectedAdmin: string;
 }
 
+export type CantonWalletPartyAuthorizationAction =
+  | "active-contracts"
+  | "balance"
+  | "cc-transfer-prepare"
+  | "cc-transfer-submit"
+  | "provider-transfer-prepare"
+  | "provider-transfer-submit";
+
+export type CantonWalletExternalPartyAuthorizationAction =
+  | "external-party-prepare"
+  | "external-party-submit";
+
+export type CantonWalletPartySource = "stored" | "canton" | "stored+canton";
+
+export interface CantonStoredWalletParty {
+  readonly partyId: string;
+  readonly createdAt?: string | null;
+}
+
+export interface CantonRecoveredWalletParty {
+  readonly partyId: string;
+  readonly publicKeyFingerprint: string;
+  readonly source: CantonWalletPartySource;
+  readonly createdAt: string | null;
+}
+
+export interface RecoverCantonWalletPartiesOptions {
+  readonly publicKeyFingerprint: string;
+  readonly storedWallets: readonly CantonStoredWalletParty[];
+  readonly cantonPartyIds: readonly string[];
+}
+
 export interface CantonNormalizedContract {
   readonly contractId: string;
   readonly templateId: string;
@@ -193,6 +225,53 @@ export const CANTON_BACKEND_INTEGRATION_REQUIREMENTS: readonly string[] = [
   "Verify submitted public keys are linked to the authenticated Privy identity.",
   "Submit only fresh user-approved signatures for the prepared Canton work.",
 ];
+
+export const CANTON_WALLET_BACKEND_OPERATIONS: readonly string[] = [
+  "session",
+  "connectedSynchronizers",
+  "externalPartyPrepare",
+  "externalPartySubmit",
+  "parties",
+  "ccTransferPrepare",
+  "ccTransferSubmit",
+  "providerTransferSubmit",
+  "activeContracts",
+  "balance",
+];
+
+export interface CantonWalletReferencePattern {
+  readonly name: string;
+  readonly detail: string;
+}
+
+export const CANTON_WALLET_REFERENCE_PATTERNS: readonly CantonWalletReferencePattern[] =
+  [
+    {
+      name: "Manual onboarding",
+      detail:
+        "Authenticate with Privy first, then explicitly register a Canton wallet after the user signs.",
+    },
+    {
+      name: "SDK-backed backend bridge",
+      detail:
+        "Application routes should map configured Canton credentials and construct Canton SDK clients server-side.",
+    },
+    {
+      name: "Prepared transaction signing",
+      detail:
+        "Prepare a Canton transaction on the backend, ask Privy to sign the returned hash, and submit only that signature.",
+    },
+    {
+      name: "Registered signer matching",
+      detail:
+        "Prefer the wallet whose public key matches the Canton party record to avoid bad signatures.",
+    },
+    {
+      name: "Read-only wallet views",
+      detail:
+        "Wallet views can use application routes backed by Canton clients without asking for signing approval.",
+    },
+  ];
 
 export const CANTON_CC_AMOUNT_PATTERN = /^(?:0|[1-9]\d{0,8})(?:\.\d{1,6})?$/;
 
@@ -604,11 +683,71 @@ export function extractCantonPartyIdPrefix(partyId: string): string | null {
   return partyId.slice(0, separatorIndex);
 }
 
+export function extractCantonPartyIdPublicKeyFingerprint(
+  partyId: string,
+): string | null {
+  const separatorIndex = partyId.lastIndexOf("::");
+  if (separatorIndex === -1 || separatorIndex === partyId.length - 2) {
+    return null;
+  }
+  return partyId.slice(separatorIndex + 2);
+}
+
 export function buildCantonPartyId(
   prefix: string,
   publicKeyFingerprint: string,
 ): string {
   return `${prefix.trim()}::${publicKeyFingerprint}`;
+}
+
+export function recoverCantonWalletParties(
+  options: RecoverCantonWalletPartiesOptions,
+): CantonRecoveredWalletParty[] {
+  const byPartyId = new Map<string, CantonRecoveredWalletParty>();
+
+  for (const wallet of options.storedWallets) {
+    const partyId = wallet.partyId.trim();
+    if (!partyId) continue;
+    const publicKeyFingerprint =
+      extractCantonPartyIdPublicKeyFingerprint(partyId);
+    if (!publicKeyFingerprint) continue;
+    byPartyId.set(partyId, {
+      partyId,
+      publicKeyFingerprint,
+      source: "stored",
+      createdAt: wallet.createdAt ?? null,
+    });
+  }
+
+  for (const partyId of options.cantonPartyIds) {
+    const normalizedPartyId = partyId.trim();
+    if (!normalizedPartyId) continue;
+    const existing = byPartyId.get(normalizedPartyId);
+    if (existing) {
+      byPartyId.set(normalizedPartyId, {
+        ...existing,
+        source: "stored+canton",
+      });
+      continue;
+    }
+    byPartyId.set(normalizedPartyId, {
+      partyId: normalizedPartyId,
+      publicKeyFingerprint: options.publicKeyFingerprint,
+      source: "canton",
+      createdAt: null,
+    });
+  }
+
+  return [...byPartyId.values()].sort((left, right) => {
+    if (left.publicKeyFingerprint === options.publicKeyFingerprint) {
+      if (right.publicKeyFingerprint !== options.publicKeyFingerprint) {
+        return -1;
+      }
+    } else if (right.publicKeyFingerprint === options.publicKeyFingerprint) {
+      return 1;
+    }
+    return left.partyId.localeCompare(right.partyId);
+  });
 }
 
 export function shortenCantonIdentifier(

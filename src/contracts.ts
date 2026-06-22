@@ -13,8 +13,11 @@ export const cantonWalletPublicKeyBase64Schema = z
   .min(1)
   .describe("User-controlled Ed25519 public key as base64.");
 
-export interface CreateCantonWalletRouteSchemasOptions {
-  readonly providerSchema?: z.ZodType<string>;
+export interface CreateCantonWalletRouteSchemasOptions<
+  TProviderSchema extends z.ZodType<string> =
+    typeof cantonWalletProviderStringSchema,
+> {
+  readonly providerSchema?: TProviderSchema;
   readonly providerTransferMaxAmount?: string;
   readonly providerTransferMaxAmountMessage?: string;
 }
@@ -34,11 +37,13 @@ export function createCantonWalletCcAmountSchema(): z.ZodString {
     .describe("CC amount as a bounded decimal string.");
 }
 
-export function createCantonWalletRouteSchemas(
-  options: CreateCantonWalletRouteSchemasOptions = {},
-) {
+export function createCantonWalletRouteSchemas<
+  TProviderSchema extends z.ZodType<string> =
+    typeof cantonWalletProviderStringSchema,
+>(options: CreateCantonWalletRouteSchemasOptions<TProviderSchema> = {}) {
   const providerSchema =
-    options.providerSchema ?? cantonWalletProviderStringSchema;
+    options.providerSchema ??
+    (cantonWalletProviderStringSchema as unknown as TProviderSchema);
   const cantonCcAmountSchema = createCantonWalletCcAmountSchema();
   const providerTransferAmountSchema = createProviderTransferAmountSchema(
     cantonCcAmountSchema,
@@ -624,7 +629,7 @@ export function normalizeCantonWalletTransferDescription(
 
 function createProviderTransferAmountSchema(
   cantonCcAmountSchema: z.ZodString,
-  options: CreateCantonWalletRouteSchemasOptions,
+  options: CreateCantonWalletRouteSchemasOptions<z.ZodType<string>>,
 ) {
   if (!options.providerTransferMaxAmount) return cantonCcAmountSchema;
   const maxAmountMicros = parseCantonWalletCcAmountMicros(
