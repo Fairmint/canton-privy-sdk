@@ -28,6 +28,9 @@ jobs:
       - name: Check package contents
         run: npm run pack:check
 
+      - name: Smoke package exports
+        run: npm run smoke:package
+
       - name: Install demo dependencies
         run: npm --prefix demo install --package-lock=false
 

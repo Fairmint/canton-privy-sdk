@@ -370,6 +370,21 @@ pre {
   padding-left: 18px;
 }
 
+.compact-list {
+  font-size: 13px;
+  margin-bottom: 0;
+}
+
+.config-block {
+  margin-top: 16px;
+}
+
+.config-block h3 {
+  font-size: 14px;
+  line-height: 1.2;
+  margin: 0 0 10px;
+}
+
 .data-list {
   border: 1px solid #dfe4ec;
   border-radius: 7px;

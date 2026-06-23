@@ -234,7 +234,9 @@ export const CANTON_WALLET_BACKEND_OPERATIONS: readonly string[] = [
   "parties",
   "ccTransferPrepare",
   "ccTransferSubmit",
+  "providerTransferPrepare",
   "providerTransferSubmit",
+  "providerBalance",
   "activeContracts",
   "balance",
 ];
@@ -530,14 +532,12 @@ export function bytesToBase58(bytes: Uint8Array): string {
 
 export function solanaAddressToPublicKeyBase64(address: string): string {
   const decodedPublicKey = base58ToBytes(address);
-  if (decodedPublicKey.length > 32) {
+  if (decodedPublicKey.length !== 32) {
     throw new Error(
-      `Solana public keys must decode to at most 32 bytes; got ${String(decodedPublicKey.length)}.`,
+      `Solana public keys must decode to exactly 32 bytes; got ${String(decodedPublicKey.length)}.`,
     );
   }
-  const publicKey = new Uint8Array(32);
-  publicKey.set(decodedPublicKey, 32 - decodedPublicKey.length);
-  return bytesToBase64(publicKey);
+  return bytesToBase64(decodedPublicKey);
 }
 
 export function publicKeyBase64ToSolanaAddress(
@@ -722,6 +722,9 @@ export function recoverCantonWalletParties(
   for (const partyId of options.cantonPartyIds) {
     const normalizedPartyId = partyId.trim();
     if (!normalizedPartyId) continue;
+    const publicKeyFingerprint =
+      extractCantonPartyIdPublicKeyFingerprint(normalizedPartyId);
+    if (!publicKeyFingerprint) continue;
     const existing = byPartyId.get(normalizedPartyId);
     if (existing) {
       byPartyId.set(normalizedPartyId, {
@@ -732,7 +735,7 @@ export function recoverCantonWalletParties(
     }
     byPartyId.set(normalizedPartyId, {
       partyId: normalizedPartyId,
-      publicKeyFingerprint: options.publicKeyFingerprint,
+      publicKeyFingerprint,
       source: "canton",
       createdAt: null,
     });
@@ -822,7 +825,12 @@ export function findPrivyLinkedSolanaWalletAccount(
   identityOrAccounts: unknown,
   publicKeyBase64: string,
 ): PrivyLinkedSolanaWalletAccount | null {
-  const solanaAddress = publicKeyBase64ToSolanaAddress(publicKeyBase64);
+  let solanaAddress: string;
+  try {
+    solanaAddress = publicKeyBase64ToSolanaAddress(publicKeyBase64);
+  } catch {
+    return null;
+  }
   for (const account of getPrivyLinkedAccounts(identityOrAccounts)) {
     if (isMatchingPrivySolanaWalletAccount(account, solanaAddress)) {
       return account;

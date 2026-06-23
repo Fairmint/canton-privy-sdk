@@ -53,7 +53,9 @@ import {
 import {
   assertCantonPartyMatchesPublicKey,
   assertCantonExternalPartyAuthorizationSignature,
+  assertCantonExternalPartyAuthorizationSignatureAsync,
   assertCantonPartyAuthorizationSignature,
+  assertCantonPartyAuthorizationSignatureAsync,
   assertPrivyLinkedSolanaPublicKey,
   CantonPrivyServerAuthorizationError,
   createCantonExternalPartyAuthorizationVerificationRequest,
@@ -179,15 +181,20 @@ describe("@fairmint/canton-privy-sdk", () => {
     );
     const paddedPublicKey = new Uint8Array(32);
     paddedPublicKey[31] = 1;
-    expect(solanaAddressToPublicKeyBase64("2")).toBe(
+    const canonicalPaddedAddress = bytesToBase58(paddedPublicKey);
+    expect(canonicalPaddedAddress).toBe("11111111111111111111111111111112");
+    expect(solanaAddressToPublicKeyBase64(canonicalPaddedAddress)).toBe(
       bytesToBase64(paddedPublicKey),
     );
     expect(
       solanaAddressToPublicKeyBase64("11111111111111111111111111111111"),
     ).toBe("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    expect(() => solanaAddressToPublicKeyBase64("2")).toThrow(
+      "Solana public keys must decode to exactly 32 bytes; got 1.",
+    );
     expect(() =>
       solanaAddressToPublicKeyBase64("111111111111111111111111111111111"),
-    ).toThrow("Solana public keys must decode to at most 32 bytes; got 33.");
+    ).toThrow("Solana public keys must decode to exactly 32 bytes; got 33.");
   });
 
   test("derives Canton Ed25519 public key fingerprints without a node call", () => {
@@ -520,6 +527,9 @@ describe("@fairmint/canton-privy-sdk", () => {
         bytesToBase64(new Uint8Array(32).fill(1)),
       ),
     ).toBe(false);
+    expect(isPrivyLinkedSolanaPublicKey(identity, "not a base64 key!")).toBe(
+      false,
+    );
   });
 
   test("normalizes flat active contract items", () => {
@@ -663,20 +673,24 @@ describe("@fairmint/canton-privy-sdk", () => {
           },
           { partyId: "invalid", createdAt: "2026-06-03T00:00:00.000Z" },
         ],
-        cantonPartyIds: ["stored-primary::1220primary", "canton-only::1220x"],
+        cantonPartyIds: [
+          "stored-primary::1220primary",
+          "canton-only::1220x",
+          "invalid-canton-party",
+        ],
       }),
     ).toEqual([
-      {
-        partyId: "canton-only::1220x",
-        publicKeyFingerprint: "1220primary",
-        source: "canton",
-        createdAt: null,
-      },
       {
         partyId: "stored-primary::1220primary",
         publicKeyFingerprint: "1220primary",
         source: "stored+canton",
         createdAt: "2026-06-02T00:00:00.000Z",
+      },
+      {
+        partyId: "canton-only::1220x",
+        publicKeyFingerprint: "1220x",
+        source: "canton",
+        createdAt: null,
       },
       {
         partyId: "stored-other::1220other",
@@ -730,6 +744,11 @@ describe("@fairmint/canton-privy-sdk", () => {
         validatorConfigured: false,
       }).provider,
     ).toBe("5n");
+    expect(() =>
+      createCantonWalletRouteSchemas({
+        providerTransferMaxAmount: "not an amount",
+      }),
+    ).toThrow();
   });
 
   test("creates a reusable Canton wallet route client", async () => {
@@ -773,7 +792,7 @@ describe("@fairmint/canton-privy-sdk", () => {
     ]);
   });
 
-  test("builds reusable server-side Privy authorization verification requests", () => {
+  test("builds reusable server-side Privy authorization verification requests", async () => {
     const publicKeyBase64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     const partyId =
       "privy-test::1220ea618da83b6c6b2c4557ffa17d722045169f52b8f50f3b31fc867e266de7e53d";
@@ -903,6 +922,98 @@ describe("@fairmint/canton-privy-sdk", () => {
         publicKeyBase64,
       }),
     ).toThrow(CantonPrivyServerAuthorizationError);
+    expect(() =>
+      createCantonPartyAuthorizationVerificationRequest({
+        partyId,
+        publicKeyBase64,
+        authorization: {
+          userId: "app-user-1",
+          privyId: "did:privy:user-1",
+          provider: "5n",
+          network: "devnet",
+          partyId: "other-party::1220other",
+          action: "balance",
+          payload: { publicKeyBase64 },
+        },
+      }),
+    ).toThrow(CantonPrivyServerAuthorizationError);
+  });
+
+  test("supports asynchronous server-side signature verification variants", async () => {
+    const publicKeyBase64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const partyId =
+      "privy-test::1220ea618da83b6c6b2c4557ffa17d722045169f52b8f50f3b31fc867e266de7e53d";
+    const verifySignature = vi.fn(async () => {
+      await Promise.resolve();
+      throw new Error("async signature rejected");
+    });
+
+    await expect(
+      assertCantonPartyAuthorizationSignatureAsync({
+        partyId,
+        publicKeyBase64,
+        authorizationSignatureBase64: "party-signature",
+        verifySignature,
+        authorization: {
+          userId: "app-user-1",
+          privyId: "did:privy:user-1",
+          provider: "5n",
+          network: "devnet",
+          partyId,
+          action: "balance",
+          payload: { publicKeyBase64 },
+        },
+      }),
+    ).rejects.toThrow("async signature rejected");
+
+    expect(verifySignature).toHaveBeenCalledOnce();
+
+    await expect(
+      assertCantonExternalPartyAuthorizationSignatureAsync({
+        publicKeyBase64,
+        authorizationSignatureBase64: "external-signature",
+        verifySignature: async () => {
+          await Promise.resolve();
+        },
+        authorization: {
+          userId: "app-user-1",
+          privyId: "did:privy:user-1",
+          provider: "5n",
+          network: "devnet",
+          externalParty: "privy-test",
+          action: "external-party-prepare",
+          payload: { partyName: "privy-test", publicKeyBase64 },
+        },
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  test("keeps sync signature helpers from silently accepting async verifiers", () => {
+    const publicKeyBase64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const partyId =
+      "privy-test::1220ea618da83b6c6b2c4557ffa17d722045169f52b8f50f3b31fc867e266de7e53d";
+
+    expect(() =>
+      assertCantonPartyAuthorizationSignature({
+        partyId,
+        publicKeyBase64,
+        authorizationSignatureBase64: "party-signature",
+        verifySignature: async () => {
+          await Promise.resolve();
+        },
+        authorization: {
+          userId: "app-user-1",
+          privyId: "did:privy:user-1",
+          provider: "5n",
+          network: "devnet",
+          partyId,
+          action: "balance",
+          payload: { publicKeyBase64 },
+        },
+      }),
+    ).toThrow(
+      "verifySignature returned a Promise; use assertCantonPartyAuthorizationSignatureAsync",
+    );
   });
 
   test("prefers exact Amulet balances before case-insensitive fallbacks", () => {

@@ -1,7 +1,6 @@
 {
   "compilerOptions": {
     "declaration": true,
-    "declarationMap": true,
     "exactOptionalPropertyTypes": true,
     "isolatedModules": true,
     "lib": ["ES2022", "DOM"],

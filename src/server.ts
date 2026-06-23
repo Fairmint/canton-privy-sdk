@@ -9,6 +9,7 @@ import {
 } from "./index.js";
 
 export type CantonPrivyServerAuthorizationErrorCode =
+  | "CANTON_AUTHORIZATION_TARGET_MISMATCH"
   | "CANTON_PARTY_ID_INVALID"
   | "CANTON_PARTY_PUBLIC_KEY_MISMATCH"
   | "PRIVY_LINKED_SOLANA_KEY_REQUIRED";
@@ -59,17 +60,33 @@ export interface CantonPrivySignatureVerificationInput {
   readonly failureMessage: string;
 }
 
-export type CantonPrivySignatureVerifier = (
+export type CantonPrivySynchronousSignatureVerifier = (
   input: CantonPrivySignatureVerificationInput,
 ) => void;
 
+export type CantonPrivySignatureVerifier = (
+  input: CantonPrivySignatureVerificationInput,
+) => void | Promise<void>;
+
 export interface CantonPartyAuthorizationSignatureInput extends CantonPartyAuthorizationVerificationRequestInput {
+  readonly authorizationSignatureBase64: string;
+  readonly signatureFailureMessage?: string;
+  readonly verifySignature: CantonPrivySynchronousSignatureVerifier;
+}
+
+export interface CantonExternalPartyAuthorizationSignatureInput extends CantonExternalPartyAuthorizationVerificationRequestInput {
+  readonly authorizationSignatureBase64: string;
+  readonly signatureFailureMessage?: string;
+  readonly verifySignature: CantonPrivySynchronousSignatureVerifier;
+}
+
+export interface CantonPartyAuthorizationAsyncSignatureInput extends CantonPartyAuthorizationVerificationRequestInput {
   readonly authorizationSignatureBase64: string;
   readonly signatureFailureMessage?: string;
   readonly verifySignature: CantonPrivySignatureVerifier;
 }
 
-export interface CantonExternalPartyAuthorizationSignatureInput extends CantonExternalPartyAuthorizationVerificationRequestInput {
+export interface CantonExternalPartyAuthorizationAsyncSignatureInput extends CantonExternalPartyAuthorizationVerificationRequestInput {
   readonly authorizationSignatureBase64: string;
   readonly signatureFailureMessage?: string;
   readonly verifySignature: CantonPrivySignatureVerifier;
@@ -124,6 +141,12 @@ export function createCantonPartyAuthorizationVerificationRequest(
   input: CantonPartyAuthorizationVerificationRequestInput,
 ): CantonPartyAuthorizationVerificationRequest {
   const publicKeyFingerprint = assertCantonPartyMatchesPublicKey(input);
+  if (input.authorization.partyId !== input.partyId) {
+    throw new CantonPrivyServerAuthorizationError(
+      "CANTON_AUTHORIZATION_TARGET_MISMATCH",
+      "The Canton authorization partyId must match the verified partyId.",
+    );
+  }
   const message = buildCantonPartyAuthorizationMessage(input.authorization);
   return {
     message,
@@ -148,7 +171,45 @@ export function assertCantonPartyAuthorizationSignature(
   input: CantonPartyAuthorizationSignatureInput,
 ): string {
   const verification = createCantonPartyAuthorizationVerificationRequest(input);
-  input.verifySignature({
+  const verificationResult = input.verifySignature({
+    publicKeyBase64: input.publicKeyBase64,
+    payload: verification.payload,
+    signatureBase64: input.authorizationSignatureBase64,
+    failureMessage:
+      input.signatureFailureMessage ??
+      "Invalid Canton party authorization signature.",
+  });
+  assertSynchronousSignatureVerification(
+    verificationResult,
+    "assertCantonPartyAuthorizationSignatureAsync",
+  );
+  return verification.publicKeyFingerprint;
+}
+
+export function assertCantonExternalPartyAuthorizationSignature(
+  input: CantonExternalPartyAuthorizationSignatureInput,
+): void {
+  const verification =
+    createCantonExternalPartyAuthorizationVerificationRequest(input);
+  const verificationResult = input.verifySignature({
+    publicKeyBase64: input.publicKeyBase64,
+    payload: verification.payload,
+    signatureBase64: input.authorizationSignatureBase64,
+    failureMessage:
+      input.signatureFailureMessage ??
+      "Invalid Canton external-party authorization signature.",
+  });
+  assertSynchronousSignatureVerification(
+    verificationResult,
+    "assertCantonExternalPartyAuthorizationSignatureAsync",
+  );
+}
+
+export async function assertCantonPartyAuthorizationSignatureAsync(
+  input: CantonPartyAuthorizationAsyncSignatureInput,
+): Promise<string> {
+  const verification = createCantonPartyAuthorizationVerificationRequest(input);
+  await input.verifySignature({
     publicKeyBase64: input.publicKeyBase64,
     payload: verification.payload,
     signatureBase64: input.authorizationSignatureBase64,
@@ -159,12 +220,12 @@ export function assertCantonPartyAuthorizationSignature(
   return verification.publicKeyFingerprint;
 }
 
-export function assertCantonExternalPartyAuthorizationSignature(
-  input: CantonExternalPartyAuthorizationSignatureInput,
-): void {
+export async function assertCantonExternalPartyAuthorizationSignatureAsync(
+  input: CantonExternalPartyAuthorizationAsyncSignatureInput,
+): Promise<void> {
   const verification =
     createCantonExternalPartyAuthorizationVerificationRequest(input);
-  input.verifySignature({
+  await input.verifySignature({
     publicKeyBase64: input.publicKeyBase64,
     payload: verification.payload,
     signatureBase64: input.authorizationSignatureBase64,
@@ -183,4 +244,22 @@ function extractPublicKeyFingerprintFromPartyId(partyId: string): string {
     );
   }
   return partyId.slice(separatorIndex + 2);
+}
+
+function assertSynchronousSignatureVerification(
+  result: void | Promise<void>,
+  asyncFunctionName: string,
+): void {
+  if (!isPromiseLike(result)) return;
+  result.catch(() => undefined);
+  throw new TypeError(
+    `verifySignature returned a Promise; use ${asyncFunctionName} for asynchronous signature verification.`,
+  );
+}
+
+function isPromiseLike(value: void | Promise<void>): value is Promise<void> {
+  return (
+    value !== undefined &&
+    typeof (value as { readonly then?: unknown }).then === "function"
+  );
 }
