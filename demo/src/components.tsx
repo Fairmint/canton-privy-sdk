@@ -176,6 +176,7 @@ function PartyPanel({
   onStepChange,
   partyPrefix,
   prepared,
+  request,
   signatureBase64,
   signing,
   signingMode,
@@ -193,6 +194,7 @@ function PartyPanel({
   readonly onStepChange: (step: DemoStep) => void;
   readonly partyPrefix: string;
   readonly prepared: PreparedOperation | null;
+  readonly request: PreparedOperation | null;
   readonly signatureBase64: string | null;
   readonly signing: boolean;
   readonly signingMode: CantonPrivySigningMode;
@@ -256,6 +258,7 @@ function PartyPanel({
           value={partyPrefix}
         />
       </label>
+      {request ? <RequestDetails request={request} /> : null}
       <div className="action-row">
         <button
           className="button primary"
@@ -275,11 +278,12 @@ function PartyPanel({
           </button>
         ) : null}
       </div>
-      {prepared ? (
-        <PreparedDetails prepared={prepared} />
-      ) : (
+      {!request && !prepared ? (
         <div className="empty-state">{emptyState}</div>
-      )}
+      ) : null}
+      {prepared && prepared !== request ? (
+        <PreparedDetails prepared={prepared} />
+      ) : null}
       {signatureBase64
         ? renderWideValue("Signature base64", signatureBase64)
         : null}
@@ -297,6 +301,7 @@ function TransferPanel({
   onSigningModeChange,
   onStepChange,
   prepared,
+  request,
   signatureBase64,
   signing,
   signingMode,
@@ -311,6 +316,7 @@ function TransferPanel({
   readonly onSigningModeChange: (value: CantonPrivySigningMode) => void;
   readonly onStepChange: (step: DemoStep) => void;
   readonly prepared: PreparedOperation | null;
+  readonly request: PreparedOperation | null;
   readonly signatureBase64: string | null;
   readonly signing: boolean;
   readonly signingMode: CantonPrivySigningMode;
@@ -378,6 +384,7 @@ function TransferPanel({
         "AmuletRules contract",
         spliceDefaults.amuletRulesContractId,
       )}
+      {request ? <RequestDetails request={request} /> : null}
       <div className="action-row">
         <button
           className="button primary"
@@ -397,11 +404,12 @@ function TransferPanel({
           </button>
         ) : null}
       </div>
-      {prepared ? (
-        <PreparedDetails prepared={prepared} />
-      ) : (
+      {!request && !prepared ? (
         <div className="empty-state">{emptyState}</div>
-      )}
+      ) : null}
+      {prepared && prepared !== request ? (
+        <PreparedDetails prepared={prepared} />
+      ) : null}
       {signatureBase64
         ? renderWideValue("Signature base64", signatureBase64)
         : null}
@@ -421,6 +429,7 @@ function SendTransferPanel({
   onRun,
   onSigningModeChange,
   prepared,
+  request,
   signatureBase64,
   signing,
   signingMode,
@@ -438,6 +447,7 @@ function SendTransferPanel({
   readonly onRun: () => void;
   readonly onSigningModeChange: (value: CantonPrivySigningMode) => void;
   readonly prepared: PreparedOperation | null;
+  readonly request: PreparedOperation | null;
   readonly signatureBase64: string | null;
   readonly signing: boolean;
   readonly signingMode: CantonPrivySigningMode;
@@ -508,6 +518,7 @@ function SendTransferPanel({
         {renderValueCard("Validator method", "prepareTransferPreapprovalSend")}
       </div>
       {renderWideValue("Transfer command", transfer.contractId)}
+      {request ? <RequestDetails request={request} /> : null}
       <div className="action-row">
         <button
           className="button secondary"
@@ -527,11 +538,12 @@ function SendTransferPanel({
         </button>
       </div>
       {balance ? <BalanceDetails balance={balance} /> : null}
-      {prepared ? (
-        <PreparedDetails prepared={prepared} />
-      ) : (
+      {!request && !prepared ? (
         <div className="empty-state">{emptyState}</div>
-      )}
+      ) : null}
+      {prepared && prepared !== request ? (
+        <PreparedDetails prepared={prepared} />
+      ) : null}
       {signatureBase64
         ? renderWideValue("Signature base64", signatureBase64)
         : null}
@@ -643,6 +655,32 @@ function BoundaryPanel({
         </div>
       </div>
     </>
+  );
+}
+
+function RequestDetails({
+  request,
+}: {
+  readonly request: PreparedOperation;
+}): ReactElement {
+  return (
+    <details className="request-details">
+      <summary>
+        <span>
+          <strong>Request details</strong>
+          <small>{request.operationTitle}</small>
+        </span>
+        <code>{`${request.preparedHashHex.slice(0, 20)}...`}</code>
+      </summary>
+      <div className="request-details-body">
+        <div className="data-list">
+          {renderDataRow("Target party", request.partyId)}
+          {renderDataRow("Prepared", request.preparedAt)}
+        </div>
+        {renderWideValue("Prepared hash hex", request.preparedHashHex)}
+        <pre>{JSON.stringify(request.payload, null, 2)}</pre>
+      </div>
+    </details>
   );
 }
 

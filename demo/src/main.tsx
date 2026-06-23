@@ -213,6 +213,29 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
   const publicKeyFingerprint = candidate?.publicKeyBase64
     ? deriveCantonEd25519PublicKeyFingerprint(candidate.publicKeyBase64)
     : null;
+  const partyRequest = useMemo(
+    () =>
+      candidate
+        ? tryBuildPreparedOperation(() =>
+            buildPartyPreparedOperation(partyPrefix, candidate),
+          )
+        : null,
+    [candidate, partyPrefix],
+  );
+  const transferRequest = useMemo(
+    () =>
+      createdParty && candidate
+        ? buildTransferPreparedOperation(createdParty, candidate)
+        : null,
+    [candidate, createdParty],
+  );
+  const sendRequest = useMemo(
+    () =>
+      createdParty && candidate && balance
+        ? buildSendTransferPreparedOperation(createdParty, candidate, balance)
+        : null,
+    [balance, candidate, createdParty],
+  );
 
   const handleCreateWallet = async (): Promise<boolean> => {
     setCreatingWallet(true);
@@ -288,10 +311,9 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
     setError(null);
 
     try {
-      const nextPrepared = buildPartyPreparedOperation(
-        partyPrefix,
-        signingWallet.candidate,
-      );
+      const nextPrepared =
+        partyRequest ??
+        buildPartyPreparedOperation(partyPrefix, signingWallet.candidate);
       setPartyPrefix(extractPartyPrefix(nextPrepared));
       setPartyPrepared(nextPrepared);
 
@@ -345,10 +367,9 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
     setError(null);
 
     try {
-      const nextPrepared = buildTransferPreparedOperation(
-        createdParty,
-        signingWallet.candidate,
-      );
+      const nextPrepared =
+        transferRequest ??
+        buildTransferPreparedOperation(createdParty, signingWallet.candidate);
       setTransferPrepared(nextPrepared);
 
       const nextSignatureBase64 = await signingWallet.candidate.signHashHex?.(
@@ -430,11 +451,13 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
     setError(null);
 
     try {
-      const nextPrepared = buildSendTransferPreparedOperation(
-        createdParty,
-        signingWallet.candidate,
-        balanceBefore,
-      );
+      const nextPrepared =
+        sendRequest ??
+        buildSendTransferPreparedOperation(
+          createdParty,
+          signingWallet.candidate,
+          balanceBefore,
+        );
       setSendPrepared(nextPrepared);
 
       const nextSignatureBase64 = await signingWallet.candidate.signHashHex?.(
@@ -519,6 +542,7 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
           onStepChange={setStep}
           partyPrefix={partyPrefix}
           prepared={partyPrepared}
+          request={partyRequest}
           signatureBase64={partySignatureBase64}
           signing={signingStep === "party"}
           signingMode={signingMode}
@@ -541,6 +565,7 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
           onSigningModeChange={setSigningMode}
           onStepChange={setStep}
           prepared={transferPrepared}
+          request={transferRequest}
           signatureBase64={transferSignatureBase64}
           signing={signingStep === "transfer"}
           signingMode={signingMode}
@@ -573,6 +598,7 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
           onRun={sendTransfer}
           onSigningModeChange={setSigningMode}
           prepared={sendPrepared}
+          request={sendRequest}
           signatureBase64={sendSignatureBase64}
           signing={signingStep === "send"}
           signingMode={signingMode}
@@ -583,6 +609,16 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
       )}
     </DemoShell>
   );
+}
+
+function tryBuildPreparedOperation(
+  build: () => PreparedOperation,
+): PreparedOperation | null {
+  try {
+    return build();
+  } catch {
+    return null;
+  }
 }
 
 function UnconfiguredDemo(): ReactElement {
@@ -619,6 +655,33 @@ function UnconfiguredDemo(): ReactElement {
     null,
   );
   const [wallet, setWallet] = useState<LocalWalletState | null>(null);
+  const partyRequest = useMemo(
+    () =>
+      wallet
+        ? tryBuildPreparedOperation(() =>
+            buildPartyPreparedOperation(partyPrefix, wallet.candidate),
+          )
+        : null,
+    [partyPrefix, wallet],
+  );
+  const transferRequest = useMemo(
+    () =>
+      createdParty && wallet
+        ? buildTransferPreparedOperation(createdParty, wallet.candidate)
+        : null,
+    [createdParty, wallet],
+  );
+  const sendRequest = useMemo(
+    () =>
+      createdParty && wallet && balance
+        ? buildSendTransferPreparedOperation(
+            createdParty,
+            wallet.candidate,
+            balance,
+          )
+        : null,
+    [balance, createdParty, wallet],
+  );
 
   const createLocalWallet = (): void => {
     const secretKey = ed25519.utils.randomSecretKey();
@@ -670,10 +733,9 @@ function UnconfiguredDemo(): ReactElement {
     setError(null);
 
     try {
-      const preparedHash = buildPartyPreparedOperation(
-        partyPrefix,
-        wallet.candidate,
-      );
+      const preparedHash =
+        partyRequest ??
+        buildPartyPreparedOperation(partyPrefix, wallet.candidate);
       setPartyPrefix(extractPartyPrefix(preparedHash));
       setPartyPrepared(preparedHash);
 
@@ -724,10 +786,9 @@ function UnconfiguredDemo(): ReactElement {
     setSendSubmitted(null);
     setError(null);
 
-    const preparedHash = buildTransferPreparedOperation(
-      createdParty,
-      wallet.candidate,
-    );
+    const preparedHash =
+      transferRequest ??
+      buildTransferPreparedOperation(createdParty, wallet.candidate);
     setTransferPrepared(preparedHash);
 
     const nextSignatureBase64 = await wallet.candidate.signHashHex?.(
@@ -797,11 +858,13 @@ function UnconfiguredDemo(): ReactElement {
     setSendSubmitted(null);
     setError(null);
 
-    const preparedHash = buildSendTransferPreparedOperation(
-      createdParty,
-      wallet.candidate,
-      balanceBefore,
-    );
+    const preparedHash =
+      sendRequest ??
+      buildSendTransferPreparedOperation(
+        createdParty,
+        wallet.candidate,
+        balanceBefore,
+      );
     setSendPrepared(preparedHash);
 
     const nextSignatureBase64 = await wallet.candidate.signHashHex?.(
@@ -884,6 +947,7 @@ function UnconfiguredDemo(): ReactElement {
           onStepChange={setStep}
           partyPrefix={partyPrefix}
           prepared={partyPrepared}
+          request={partyRequest}
           signatureBase64={partySignatureBase64}
           signing={false}
           signingMode={signingMode}
@@ -900,6 +964,7 @@ function UnconfiguredDemo(): ReactElement {
           onSigningModeChange={setSigningMode}
           onStepChange={setStep}
           prepared={transferPrepared}
+          request={transferRequest}
           signatureBase64={transferSignatureBase64}
           signing={false}
           signingMode={signingMode}
@@ -919,6 +984,7 @@ function UnconfiguredDemo(): ReactElement {
           onRun={sendLocalTransfer}
           onSigningModeChange={setSigningMode}
           prepared={sendPrepared}
+          request={sendRequest}
           signatureBase64={sendSignatureBase64}
           signing={false}
           signingMode={signingMode}
