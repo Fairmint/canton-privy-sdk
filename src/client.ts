@@ -114,20 +114,29 @@ export function createCantonWalletClient(
     path: string,
     requestOptions?: CantonWalletClientRequestOptions,
   ) => request<TResult>(joinBasePath(options.basePath, path), requestOptions);
+  const queryPath = <TResult>(
+    path: string,
+    query: Record<string, string | undefined>,
+  ) => {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined) search.set(key, value);
+    }
+    return requestPath<TResult>(`${path}?${search.toString()}`);
+  };
   const post = <TResult>(path: string, body: unknown) =>
     requestPath<TResult>(path, { method: "POST", body });
 
   return {
     fetchCantonWalletSession(provider) {
-      const search = new URLSearchParams({ provider });
-      return requestPath<CantonWalletSessionResult>(
-        `${routePaths.session}?${search.toString()}`,
-      );
+      return queryPath<CantonWalletSessionResult>(routePaths.session, {
+        provider,
+      });
     },
     fetchCantonConnectedSynchronizers(input) {
-      return post<CantonConnectedSynchronizersResult>(
+      return queryPath<CantonConnectedSynchronizersResult>(
         routePaths.connectedSynchronizers,
-        input,
+        { provider: input.provider },
       );
     },
     prepareCantonExternalParty(input) {
@@ -173,7 +182,11 @@ export function createCantonWalletClient(
       );
     },
     fetchCantonWalletParties(input) {
-      return post<CantonWalletPartiesResult>(routePaths.parties, input);
+      return queryPath<CantonWalletPartiesResult>(routePaths.parties, {
+        provider: input.provider,
+        publicKeyBase64: input.publicKeyBase64,
+        partyName: input.partyName,
+      });
     },
     fetchCantonActiveContracts(input) {
       return post<CantonActiveContractsResult>(

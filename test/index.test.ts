@@ -734,6 +734,38 @@ describe("@fairmint/canton-privy-sdk", () => {
     ]);
   });
 
+  test("uses GET query parameters for read-only Canton wallet routes", async () => {
+    const calls: {
+      path: string;
+      options: { method?: string; body?: unknown } | undefined;
+    }[] = [];
+    const client = createCantonWalletClient(
+      async (path, options) => {
+        calls.push({ path, options });
+        return { path } as never;
+      },
+      { basePath: "/api/onchain/canton", routeBasePath: "/wallet" },
+    );
+
+    await client.fetchCantonConnectedSynchronizers({ provider: "5n" });
+    await client.fetchCantonWalletParties({
+      provider: "intellect",
+      publicKeyBase64: "pub+/=",
+      partyName: "privy-test",
+    });
+
+    expect(calls).toEqual([
+      {
+        path: "/api/onchain/canton/wallet/connected-synchronizers?provider=5n",
+        options: undefined,
+      },
+      {
+        path: "/api/onchain/canton/wallet/parties?provider=intellect&publicKeyBase64=pub%2B%2F%3D&partyName=privy-test",
+        options: undefined,
+      },
+    ]);
+  });
+
   test("mounts the Canton wallet route client under an integration path", async () => {
     expect(createCantonWalletRoutePaths("/wallet/").session).toBe(
       "/wallet/session",
