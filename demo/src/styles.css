@@ -312,20 +312,6 @@ pre {
   overflow-wrap: anywhere;
 }
 
-.copy {
-  align-self: start;
-  background: #ffffff;
-  border: 1px solid #cfd6e3;
-  border-radius: 5px;
-  color: #374151;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 800;
-  height: 28px;
-  padding: 0 9px;
-  width: fit-content;
-}
-
 .field {
   display: block;
   margin: 14px 0;
