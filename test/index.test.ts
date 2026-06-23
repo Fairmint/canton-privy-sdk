@@ -27,6 +27,9 @@ import {
   formatCantonBalance,
   getCantonPartyIdPrefixError,
   getCantonPrivySigningStatus,
+  getPrivyLinkedAccounts,
+  getVerifiedPrivyEmail,
+  getVerifiedPrivyLinkedAccountEmail,
   hashCantonPartyAuthorizationPayload,
   hexToBytes,
   isPrivyLinkedSolanaPublicKey,
@@ -500,17 +503,19 @@ describe("@fairmint/canton-privy-sdk", () => {
   });
 
   test("checks whether a public key belongs to a linked Privy Solana wallet", () => {
+    const linkedAccounts = [
+      { type: "wallet", chain_type: "ethereum", address: "0x123" },
+      {
+        type: "wallet",
+        chain_type: "solana",
+        address: "11111111111111111111111111111111",
+      },
+    ];
     const identity = {
-      linked_accounts: [
-        { type: "wallet", chain_type: "ethereum", address: "0x123" },
-        {
-          type: "wallet",
-          chain_type: "solana",
-          address: "11111111111111111111111111111111",
-        },
-      ],
+      linked_accounts: JSON.stringify(linkedAccounts),
     };
 
+    expect(getPrivyLinkedAccounts(identity)).toEqual(linkedAccounts);
     expect(
       isPrivyLinkedSolanaPublicKey(
         identity,
@@ -532,6 +537,47 @@ describe("@fairmint/canton-privy-sdk", () => {
     expect(isPrivyLinkedSolanaPublicKey(identity, "not a base64 key!")).toBe(
       false,
     );
+  });
+
+  test("extracts verified Privy linked account emails", () => {
+    const verifiedEmailAccount = {
+      type: "email",
+      address: " Nick@Fairmint.CO ",
+      email_verified: true,
+    };
+    const verifiedOAuthAccount = {
+      type: "google_oauth",
+      email: "investor@example.com",
+      lv: "172800",
+    };
+    const unverifiedEmailAccount = {
+      type: "email",
+      address: "unverified@fairmint.co",
+    };
+    const identity = {
+      linked_accounts: JSON.stringify([
+        unverifiedEmailAccount,
+        verifiedEmailAccount,
+        verifiedOAuthAccount,
+      ]),
+    };
+
+    expect(getVerifiedPrivyLinkedAccountEmail(verifiedEmailAccount)).toBe(
+      "nick@fairmint.co",
+    );
+    expect(getVerifiedPrivyLinkedAccountEmail(verifiedOAuthAccount)).toBe(
+      "investor@example.com",
+    );
+    expect(
+      getVerifiedPrivyLinkedAccountEmail(unverifiedEmailAccount),
+    ).toBeNull();
+    expect(getVerifiedPrivyEmail(identity)).toBe("nick@fairmint.co");
+    expect(
+      getVerifiedPrivyEmail(identity, { allowedDomain: "@example.com" }),
+    ).toBe("investor@example.com");
+    expect(
+      getVerifiedPrivyEmail(identity, { allowedDomain: "@missing.example" }),
+    ).toBeNull();
   });
 
   test("extracts raw validator balance amounts for display", () => {
