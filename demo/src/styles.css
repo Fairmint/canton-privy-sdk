@@ -295,6 +295,7 @@ pre {
 }
 
 .value-card span,
+.code-row span,
 .field span {
   color: #6b7280;
   display: block;
@@ -309,20 +310,6 @@ pre {
   color: #111827;
   font-size: 13px;
   overflow-wrap: anywhere;
-}
-
-.copy {
-  align-self: start;
-  background: #ffffff;
-  border: 1px solid #cfd6e3;
-  border-radius: 5px;
-  color: #374151;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 800;
-  height: 28px;
-  padding: 0 9px;
-  width: fit-content;
 }
 
 .field {
@@ -348,6 +335,10 @@ pre {
   justify-content: space-between;
   min-width: 0;
   padding: 12px;
+}
+
+.code-row > div {
+  min-width: 0;
 }
 
 textarea,
@@ -493,73 +484,6 @@ pre {
 .toast.error {
   background: #991b1b;
   color: #ffffff;
-}
-
-.modal-backdrop {
-  align-items: center;
-  background: rgba(15, 23, 42, 0.52);
-  display: flex;
-  inset: 0;
-  justify-content: center;
-  padding: 24px;
-  position: fixed;
-  z-index: 10;
-}
-
-.modal {
-  background: #ffffff;
-  border-radius: 8px;
-  box-shadow: 0 24px 70px rgba(15, 23, 42, 0.28);
-  max-width: 620px;
-  padding: 22px;
-  width: 100%;
-}
-
-.modal-header {
-  align-items: start;
-  display: grid;
-  gap: 12px;
-  grid-template-columns: 38px 1fr;
-  margin-bottom: 16px;
-}
-
-.modal-header h2 {
-  font-size: 21px;
-  margin-bottom: 6px;
-}
-
-.modal-header p {
-  color: #4b5563;
-  font-size: 14px;
-  line-height: 1.45;
-  margin: 0;
-}
-
-.wallet-dot {
-  background: #eef2ff;
-  border: 1px solid #c7d2fe;
-  border-radius: 999px;
-  height: 38px;
-  position: relative;
-  width: 38px;
-}
-
-.wallet-dot::after {
-  background: #4f46e5;
-  border-radius: 999px;
-  content: "";
-  height: 14px;
-  left: 11px;
-  position: absolute;
-  top: 11px;
-  width: 14px;
-}
-
-.modal-actions {
-  display: flex;
-  gap: 10px;
-  justify-content: flex-end;
-  margin-top: 18px;
 }
 
 @media (max-width: 1100px) {

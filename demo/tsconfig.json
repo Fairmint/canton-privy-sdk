@@ -3,11 +3,11 @@
     "exactOptionalPropertyTypes": true,
     "isolatedModules": true,
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
     "module": "ES2022",
     "moduleResolution": "Bundler",
     "noEmit": true,
     "noUncheckedIndexedAccess": true,
-    "baseUrl": ".",
     "paths": {
       "@fairmint/canton-privy-sdk": ["../src/index.ts"],
       "@fairmint/canton-privy-sdk/client": ["../src/client.ts"],
@@ -17,8 +17,9 @@
     "skipLibCheck": true,
     "strict": true,
     "target": "ES2022",
+    "types": ["vite/client"],
     "useDefineForClassFields": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["src/**/*.ts", "vite.config.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "vite.config.ts"]
 }
