@@ -4,7 +4,9 @@ import {
   base64ToBytes,
   buildCantonPartyId,
   bytesToHex,
+  bytesToBase64,
   deriveCantonEd25519PublicKeyFingerprint,
+  ed25519PublicKeyToDerX509Base64,
   hashCantonAuthorizationPayload,
   hexToBytes,
   type CantonPrivyWalletCandidate,
@@ -19,17 +21,33 @@ import type {
   SubmittedOperation,
 } from "./types";
 
+const CANTON_EXTERNAL_KEY_FORMAT =
+  "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO";
+const CANTON_SIGNING_ALGORITHM = "SIGNING_ALGORITHM_SPEC_ED25519";
+const CANTON_HASHING_SCHEME_VERSION = "HASHING_SCHEME_VERSION_V2";
+
 function buildPartyPreparedOperation(
   partyPrefix: string,
   candidate: CantonPrivyWalletCandidate,
 ): PreparedOperation {
   const normalizedPartyPrefix = sanitizePartyPrefix(partyPrefix);
   const publicKeyBase64 = candidate.publicKeyBase64 ?? "";
+  const publicKeyFingerprint =
+    deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64);
   const partyId = buildCantonPartyId(
     normalizedPartyPrefix,
-    deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+    publicKeyFingerprint,
   );
-  const payload = {
+  const topologyTransactions = [
+    buildMockPreparedTransactionBase64({
+      action: "external-party-topology-authorize",
+      partyId,
+      publicKeyBase64: ed25519PublicKeyToDerX509Base64(publicKeyBase64),
+      publicKeyFormat: CANTON_EXTERNAL_KEY_FORMAT,
+      synchronizerId: demoConfig.synchronizerId,
+    }),
+  ];
+  const preparePayload = {
     action: "external-party-create",
     network: demoConfig.cantonNetwork,
     partyHint: normalizedPartyPrefix,
@@ -37,21 +55,29 @@ function buildPartyPreparedOperation(
     provider: demoConfig.provider,
     providerPartyId: demoConfig.providerPartyId,
     publicKeyBase64,
-    publicKeyFingerprint:
-      deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+    publicKeyFingerprint,
+    publicKeyFormat: CANTON_EXTERNAL_KEY_FORMAT,
+    signingAlgorithmSpec: CANTON_SIGNING_ALGORITHM,
     solanaAddress: candidate.address,
     synchronizerId: demoConfig.synchronizerId,
+    topologyTransactions,
   };
+  const multiHashHex = toCantonSha256MultihashHex(
+    hashCantonAuthorizationPayload({
+      payload: preparePayload,
+      purpose: "canton-external-party-create-demo",
+    }),
+  );
 
   return {
     operationTitle: "Prepared party creation",
     partyId,
-    payload,
+    payload: {
+      ...preparePayload,
+      multiHashHex,
+    },
     preparedAt: new Date().toISOString(),
-    preparedHashHex: hashCantonAuthorizationPayload({
-      payload,
-      purpose: "canton-external-party-create-demo",
-    }),
+    preparedHashHex: multiHashHex,
   };
 }
 
@@ -66,6 +92,22 @@ function buildTransferPreparedOperation(
 ): PreparedOperation {
   const publicKeyBase64 = candidate.publicKeyBase64 ?? "";
   const expiresAt = buildPreapprovalExpiresAt();
+  const preparedTransaction = buildMockPreparedTransactionBase64({
+    action: "create-transfer-preapproval",
+    expiresAt,
+    partyId: party.partyId,
+    synchronizerId: demoConfig.synchronizerId,
+    transferPreapprovalContractId: spliceDefaults.transferPreapprovalContractId,
+  });
+  const preparedTransactionHashHex = hashCantonAuthorizationPayload({
+    payload: {
+      partyId: party.partyId,
+      preparedTransaction,
+      transferPreapprovalContractId:
+        spliceDefaults.transferPreapprovalContractId,
+    },
+    purpose: "splice-transfer-preapproval-prepared-transaction-demo",
+  });
   const payload = {
     action: "splice-transfer-preapproval-create",
     network: demoConfig.cantonNetwork,
@@ -74,6 +116,8 @@ function buildTransferPreparedOperation(
     publicKeyBase64,
     publicKeyFingerprint:
       deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+    preparedTransaction,
+    preparedTransactionHashHex,
     sdkCall: {
       import: "@fairmint/canton-node-sdk",
       name: "preApproveTransfers",
@@ -151,10 +195,7 @@ function buildTransferPreparedOperation(
     partyId: party.partyId,
     payload,
     preparedAt: new Date().toISOString(),
-    preparedHashHex: hashCantonAuthorizationPayload({
-      payload,
-      purpose: "splice-transfer-preapproval-create-demo",
-    }),
+    preparedHashHex: preparedTransactionHashHex,
   };
 }
 
@@ -168,6 +209,27 @@ function buildSendTransferPreparedOperation(
   const transferExpiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
   const transferAmount = parseCcDisplayAmount(sendTransferDefaults.amount);
   const nonce = 0;
+  const preparedTransaction = buildMockPreparedTransactionBase64({
+    action: "transfer-preapproval-send",
+    amount: sendTransferDefaults.amount,
+    description: sendTransferDefaults.memo,
+    expiresAt: transferExpiresAt,
+    nonce,
+    receiverPartyId: sendTransferDefaults.receiverPartyId,
+    senderPartyId: party.partyId,
+    transferCommandContractIdPrefix: sendTransferDefaults.contractId,
+  });
+  const preparedTransactionHashHex = hashCantonAuthorizationPayload({
+    payload: {
+      amount: sendTransferDefaults.amount,
+      nonce,
+      preparedTransaction,
+      receiverPartyId: sendTransferDefaults.receiverPartyId,
+      senderPartyId: party.partyId,
+      transferCommandContractIdPrefix: sendTransferDefaults.contractId,
+    },
+    purpose: "canton-coin-transfer-prepared-transaction-demo",
+  });
   const payload = {
     action: "splice-transfer-preapproval-send",
     balanceBefore,
@@ -200,16 +262,18 @@ function buildSendTransferPreparedOperation(
       verbose_hashing: false,
     },
     splicePrepareResponse: {
-      transaction: "mock-prepared-transfer-preapproval-send-base64",
+      hashing_scheme_version: CANTON_HASHING_SCHEME_VERSION,
+      transaction: preparedTransaction,
       transfer_command_contract_id_prefix: sendTransferDefaults.contractId,
-      tx_hash: "prepared hash shown above",
+      tx_hash: preparedTransactionHashHex,
     },
     spliceSubmitRequest: {
       submission: {
+        hashing_scheme_version: CANTON_HASHING_SCHEME_VERSION,
         party_id: party.partyId,
         public_key: bytesToHex(base64ToBytes(publicKeyBase64)),
-        signed_tx_hash: "Privy signature over prepared hash",
-        transaction: "mock-prepared-transfer-preapproval-send-base64",
+        signed_tx_hash: "Privy signature over tx_hash",
+        transaction: preparedTransaction,
       },
     },
     synchronizerId: demoConfig.synchronizerId,
@@ -221,10 +285,7 @@ function buildSendTransferPreparedOperation(
     partyId: party.partyId,
     payload,
     preparedAt: new Date().toISOString(),
-    preparedHashHex: hashCantonAuthorizationPayload({
-      payload,
-      purpose: "canton-coin-transfer-submit-demo",
-    }),
+    preparedHashHex: preparedTransactionHashHex,
   };
 }
 
@@ -257,6 +318,8 @@ function mockGetCantonBalance({
     : 0;
   const unlockedBalance = formatCcDisplayAmount(openingUnlocked - sentAmount);
   const lockedBalance = "0.00 CC";
+  const unlockedAmount = formatCcAmount(openingUnlocked - sentAmount);
+  const lockedAmount = "0.000000";
   const fetchedAt = new Date().toISOString();
 
   return {
@@ -281,9 +344,9 @@ function mockGetCantonBalance({
             admin: demoConfig.providerPartyId,
             id: demoConfig.cantonCoinInstrumentId,
           },
-          lockedBalance,
-          totalBalance: unlockedBalance,
-          totalUnlockedBalance: unlockedBalance,
+          lockedBalance: lockedAmount,
+          totalBalance: unlockedAmount,
+          totalUnlockedBalance: unlockedAmount,
         },
       ],
     },
@@ -359,10 +422,27 @@ function formatCcDisplayAmount(value: number): string {
   return `${value.toFixed(2)} CC`;
 }
 
+function formatCcAmount(value: number): string {
+  return value.toFixed(6);
+}
+
 function buildPreapprovalExpiresAt(): string {
   const expiresAt = new Date();
   expiresAt.setFullYear(expiresAt.getFullYear() + 1);
   return expiresAt.toISOString();
+}
+
+function toCantonSha256MultihashHex(hashHex: string): string {
+  const normalizedHashHex = hashHex.toLowerCase().replace(/^0x/, "");
+  return normalizedHashHex.startsWith("1220")
+    ? normalizedHashHex
+    : `1220${normalizedHashHex}`;
+}
+
+function buildMockPreparedTransactionBase64(
+  payload: Record<string, unknown>,
+): string {
+  return bytesToBase64(new TextEncoder().encode(JSON.stringify(payload)));
 }
 
 export {
