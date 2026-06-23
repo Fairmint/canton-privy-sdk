@@ -36,17 +36,6 @@ jobs:
       - name: Prepare release
         run: npm run prepare-release
 
-      - name: Commit prepared version
-        run: |
-          if ! git diff --quiet -- package.json; then
-            NEW_VERSION=$(node -p "require('./package.json').version")
-            git config --local user.email "action@github.com"
-            git config --local user.name "GitHub Action"
-            git add package.json
-            git commit -m "chore: release v$NEW_VERSION [skip ci]"
-            git push origin HEAD:main
-          fi
-
       - name: Smoke package exports
         run: npm run smoke:package
 
