@@ -45,7 +45,10 @@ import {
   solanaAddressToPublicKeyBase64,
   withPrivySigningTimeout,
 } from "../src/index.js";
-import { createCantonWalletClient } from "../src/client.js";
+import {
+  createCantonWalletClient,
+  createCantonWalletRoutePaths,
+} from "../src/client.js";
 import {
   createCantonWalletRouteSchemas,
   normalizeCantonWalletTransferDescription,
@@ -785,6 +788,54 @@ describe("@fairmint/canton-privy-sdk", () => {
           body: {
             provider: "5n",
             partyName: "privy-test",
+            publicKeyBase64: "pub",
+          },
+        },
+      },
+    ]);
+  });
+
+  test("mounts the Canton wallet route client under an integration path", async () => {
+    expect(createCantonWalletRoutePaths("/wallet/").session).toBe(
+      "/wallet/session",
+    );
+    expect(createCantonWalletRoutePaths("/").session).toBe("/session");
+
+    const calls: {
+      path: string;
+      options: { method?: string; body?: unknown } | undefined;
+    }[] = [];
+    const client = createCantonWalletClient(
+      async (path, options) => {
+        calls.push({ path, options });
+        return { path } as never;
+      },
+      { basePath: "/api/onchain/canton", routeBasePath: "/wallet" },
+    );
+
+    await expect(client.fetchCantonWalletSession("5n")).resolves.toEqual({
+      path: "/api/onchain/canton/wallet/session?provider=5n",
+    });
+    await client.prepareCantonProviderTransfer({
+      provider: "5n",
+      receiverPartyId: "privy-test::fingerprint",
+      amount: "1",
+      publicKeyBase64: "pub",
+    });
+
+    expect(calls).toEqual([
+      {
+        path: "/api/onchain/canton/wallet/session?provider=5n",
+        options: undefined,
+      },
+      {
+        path: "/api/onchain/canton/wallet/provider-transfer-prepare",
+        options: {
+          method: "POST",
+          body: {
+            provider: "5n",
+            receiverPartyId: "privy-test::fingerprint",
+            amount: "1",
             publicKeyBase64: "pub",
           },
         },
