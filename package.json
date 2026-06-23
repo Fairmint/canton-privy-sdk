@@ -42,8 +42,7 @@
   },
   "files": [
     "dist",
-    "LICENSE",
-    "README.md"
+    "LICENSE"
   ],
   "scripts": {
     "build": "tsc",
@@ -53,6 +52,7 @@
     "pack:check": "npm pack --dry-run --json",
     "prepare-release": "node scripts/prepare-release.mjs",
     "prepack": "npm run clean && npm run build",
+    "smoke:package": "node scripts/smoke-package.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
     "validate": "npm run format && npm run typecheck && npm run test"

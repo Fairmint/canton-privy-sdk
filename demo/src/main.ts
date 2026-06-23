@@ -1,9 +1,11 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import {
   base64ToBytes,
+  buildCantonPartyId,
   bytesToBase58,
   bytesToBase64,
   bytesToHex,
+  CANTON_BACKEND_INTEGRATION_REQUIREMENTS,
   createSolanaPrivyCantonWalletCandidate,
   deriveCantonEd25519PublicKeyFingerprint,
   hashCantonAuthorizationPayload,
@@ -78,6 +80,25 @@ const state: DemoState = {
   wallet: null,
 };
 
+const demoConfig = {
+  apiBasePath: "/api/investor",
+  cantonNetwork: "demo-devnet",
+  provider: "demo-validator",
+  privyAppId: "demo-privy-app-id",
+} as const;
+
+const realIntegrationSketch = [
+  "const api = createCantonWalletClient(authenticatedFetch, {",
+  `  basePath: "${demoConfig.apiBasePath}",`,
+  "});",
+  "",
+  "const prepared = await api.prepareCantonCcTransfer({ ...body });",
+  "const signatureBase64 = await wallet.signHashHex?.(",
+  "  prepared.preparedTransactionHashHex,",
+  ");",
+  "await api.submitCantonCcTransfer({ ...prepared, signatureBase64 });",
+].join("\n");
+
 const stepOrder: readonly DemoStep[] = ["connect", "approve"];
 const stepLabels: Record<DemoStep, string> = {
   approve: "Approve Canton action",
@@ -91,8 +112,8 @@ function render(): void {
     <main class="shell">
       <header class="topbar">
         <div>
-          <h1>@fairmint/canton-privy-sdk demo</h1>
-          <p>Browser-approved Canton signing with a Privy-style Solana wallet boundary.</p>
+          <h1>@fairmint/canton-privy-sdk simulated demo</h1>
+          <p>Local browser signing simulation for the Privy/Canton approval boundary.</p>
         </div>
         <a class="text-link" href="https://github.com/Fairmint/canton-privy-sdk/wiki" target="_blank" rel="noreferrer">Wiki</a>
       </header>
@@ -155,7 +176,7 @@ function renderConnectPanel(): string {
     </div>
     ${renderWideValue("Public key base64", wallet?.publicKeyBase64 ?? "Not connected")}
     <div class="note">
-      The demo key is generated in browser memory. The simulated backend receives public key material, prepared hashes, and user-approved signatures only.
+      This local demo generates an in-memory Ed25519 key instead of connecting to Privy. A real app passes a Privy Solana wallet and signMessage function into the same SDK adapter.
     </div>
   `;
 }
@@ -204,7 +225,7 @@ function renderBoundaryPanel(): string {
     </div>
     <ul class="check-list">
       <li>Private key stays in the browser wallet.</li>
-      <li>Backend preparation is not a user-facing approval step.</li>
+      <li>Backend preparation returns the exact Canton hash to approve.</li>
       <li>Privy asks the user to sign exact prepared hash bytes.</li>
       <li>The demo verifies locally; production would submit to Canton.</li>
     </ul>
@@ -214,6 +235,25 @@ function renderBoundaryPanel(): string {
       ${renderDataRow("Signature", state.signatureBase64 ? "User approved" : "Missing")}
       ${renderDataRow("Result", state.submitted?.verified ? "Verified" : "Pending")}
     </div>
+    <div class="config-block">
+      <h3>Frontend-safe config</h3>
+      <div class="data-list">
+        ${renderDataRow("Privy app", demoConfig.privyAppId)}
+        ${renderDataRow("API base", demoConfig.apiBasePath)}
+        ${renderDataRow("Network", demoConfig.cantonNetwork)}
+        ${renderDataRow("Provider", demoConfig.provider)}
+      </div>
+    </div>
+    <div class="config-block">
+      <h3>Backend duties</h3>
+      <ul class="check-list compact-list">
+        ${CANTON_BACKEND_INTEGRATION_REQUIREMENTS.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}
+      </ul>
+    </div>
+    <label class="field">
+      <span>Real app skeleton</span>
+      <pre>${escapeHtml(realIntegrationSketch)}</pre>
+    </label>
   `;
 }
 
@@ -221,9 +261,9 @@ function renderPreparedDetails(prepared: PreparedOperation): string {
   return `
     <div class="details">
       ${renderWideValue("Party ID", prepared.partyId)}
-      ${renderWideValue("Prepared hash hex", prepared.preparedHashHex)}
+      ${renderWideValue("Synthetic demo hash hex", prepared.preparedHashHex)}
       <p class="panel-copy">
-        This hash is what Privy signs. The demo computes it locally from the payload below so the flow can run without Canton credentials; a real integration receives this hash from the backend's Canton prepare call.
+        This local hash exists only so the demo can run without Canton credentials. Production integrations must sign hashes returned by backend Canton prepare calls, bound to the party, public key, amount, receiver, nonce, expiry, and provider.
       </p>
       <label class="field">
         <span>Demo intent payload</span>
@@ -244,7 +284,7 @@ function renderSubmittedDetails(submitted: SubmittedOperation): string {
     </div>
     ${renderWideValue("Update ID", submitted.updateId)}
     <p class="panel-copy">
-      A real Canton submit would return a ledger update id. This demo update id is derived from the prepared hash to show the final result without a Canton node dependency.
+      A real Canton submit would return a ledger update id. Signatures should be treated as bound approvals for fresh prepared operations, not as reusable credentials or values to log casually.
     </p>
     <div class="data-list">
       ${submitted.checks.map((item) => renderDataRow(item.label, item.value)).join("")}
@@ -444,12 +484,12 @@ async function runDemoOperation(): Promise<void> {
 function buildPreparedOperation(wallet: DemoWalletState): PreparedOperation {
   const partyPrefix = sanitizePartyPrefix(state.partyPrefix);
   state.partyPrefix = partyPrefix;
-  const partyId = `${partyPrefix}::${wallet.publicKeyFingerprint}`;
+  const partyId = buildCantonPartyId(partyPrefix, wallet.publicKeyFingerprint);
   const payload = {
-    network: "demo-devnet",
+    network: demoConfig.cantonNetwork,
     partyHint: partyPrefix,
     partyId,
-    provider: "demo-validator",
+    provider: demoConfig.provider,
     publicKeyBase64: wallet.publicKeyBase64,
     publicKeyFingerprint: wallet.publicKeyFingerprint,
   };

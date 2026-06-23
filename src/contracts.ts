@@ -634,9 +634,10 @@ function createProviderTransferAmountSchema(
   options: CreateCantonWalletRouteSchemasOptions<z.ZodType<string>>,
 ) {
   if (!options.providerTransferMaxAmount) return cantonCcAmountSchema;
-  const maxAmountMicros = parseCantonWalletCcAmountMicros(
+  const maxAmount = cantonCcAmountSchema.parse(
     options.providerTransferMaxAmount,
   );
+  const maxAmountMicros = parseCantonWalletCcAmountMicros(maxAmount);
   return cantonCcAmountSchema
     .refine(
       (value) => parseCantonWalletCcAmountMicros(value) <= maxAmountMicros,
@@ -647,7 +648,9 @@ function createProviderTransferAmountSchema(
 }
 
 function parseCantonWalletCcAmountMicros(value: string): bigint {
-  if (!CANTON_CC_AMOUNT_PATTERN.test(value)) return 0n;
+  if (!CANTON_CC_AMOUNT_PATTERN.test(value)) {
+    throw new Error("Expected a CC amount with up to 6 decimal places.");
+  }
   const [whole = "0", fraction = ""] = value.split(".");
   return BigInt(whole) * 1_000_000n + BigInt(fraction.padEnd(6, "0"));
 }
