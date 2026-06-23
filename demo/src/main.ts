@@ -5,7 +5,6 @@ import {
   bytesToBase58,
   bytesToBase64,
   bytesToHex,
-  CANTON_BACKEND_INTEGRATION_REQUIREMENTS,
   createSolanaPrivyCantonWalletCandidate,
   deriveCantonEd25519PublicKeyFingerprint,
   hashCantonAuthorizationPayload,
@@ -18,6 +17,7 @@ import {
 import "./styles.css";
 
 type DemoStep = "connect" | "approve";
+type DemoSigningMode = "auto" | "prompt";
 
 interface DemoWalletState {
   readonly candidate: CantonPrivyWalletCandidate;
@@ -59,6 +59,7 @@ interface DemoState {
   prepared: PreparedOperation | null;
   signatureBase64: string | null;
   signing: boolean;
+  signingMode: DemoSigningMode;
   step: DemoStep;
   submitted: SubmittedOperation | null;
   wallet: DemoWalletState | null;
@@ -75,33 +76,20 @@ const state: DemoState = {
   prepared: null,
   signatureBase64: null,
   signing: false,
+  signingMode: "auto",
   step: "connect",
   submitted: null,
   wallet: null,
 };
 
 const demoConfig = {
-  apiBasePath: "/api/investor",
   cantonNetwork: "demo-devnet",
   provider: "demo-validator",
-  privyAppId: "demo-privy-app-id",
 } as const;
-
-const realIntegrationSketch = [
-  "const api = createCantonWalletClient(authenticatedFetch, {",
-  `  basePath: "${demoConfig.apiBasePath}",`,
-  "});",
-  "",
-  "const prepared = await api.prepareCantonCcTransfer({ ...body });",
-  "const signatureBase64 = await wallet.signHashHex?.(",
-  "  prepared.preparedTransactionHashHex,",
-  ");",
-  "await api.submitCantonCcTransfer({ ...prepared, signatureBase64 });",
-].join("\n");
 
 const stepOrder: readonly DemoStep[] = ["connect", "approve"];
 const stepLabels: Record<DemoStep, string> = {
-  approve: "Approve Canton action",
+  approve: "Sign action",
   connect: "Connect wallet",
 };
 
@@ -112,8 +100,8 @@ function render(): void {
     <main class="shell">
       <header class="topbar">
         <div>
-          <h1>@fairmint/canton-privy-sdk simulated demo</h1>
-          <p>Local browser signing simulation for the Privy/Canton approval boundary.</p>
+          <h1>@fairmint/canton-privy-sdk demo</h1>
+          <p>Sign a prepared Canton hash with a Privy wallet.</p>
         </div>
         <a class="text-link" href="https://github.com/Fairmint/canton-privy-sdk/wiki" target="_blank" rel="noreferrer">Wiki</a>
       </header>
@@ -164,38 +152,38 @@ function renderConnectPanel(): string {
   return `
     <div class="panel-header">
       <span class="eyebrow">Step 1</span>
-      <h2>Connect a demo Privy Solana wallet</h2>
+      <h2>Connect a demo wallet</h2>
     </div>
     <div class="action-row">
       <button class="button primary" id="connectWallet" type="button">${wallet ? "Rotate demo wallet" : "Connect demo wallet"}</button>
       <button class="button secondary" id="resetDemo" type="button">Reset</button>
     </div>
     <div class="grid two">
-      ${renderValueCard("Solana address", wallet?.solanaAddress ?? "Not connected")}
+      ${renderValueCard("Wallet address", wallet?.solanaAddress ?? "Not connected")}
       ${renderValueCard("Canton fingerprint", wallet?.publicKeyFingerprint ?? "Not connected")}
     </div>
     ${renderWideValue("Public key base64", wallet?.publicKeyBase64 ?? "Not connected")}
-    <div class="note">
-      This local demo generates an in-memory Ed25519 key instead of connecting to Privy. A real app passes a Privy Solana wallet and signMessage function into the same SDK adapter.
-    </div>
+    <div class="note">Demo keys stay in browser memory.</div>
   `;
 }
 
 function renderApprovePanel(): string {
   const disabled = state.wallet && !state.signing ? "" : "disabled";
   const actionLabel = state.signing
-    ? "Waiting for Privy approval"
+    ? state.signingMode === "auto"
+      ? "Signing"
+      : "Waiting for approval"
     : state.submitted
       ? "Run demo action again"
-      : "Start demo action";
+      : state.signingMode === "auto"
+        ? "Auto-sign action"
+        : "Open approval prompt";
   return `
     <div class="panel-header">
       <span class="eyebrow">Step 2</span>
-      <h2>Approve one Canton action</h2>
+      <h2>Sign one Canton action</h2>
     </div>
-    <p class="panel-copy">
-      One click simulates the backend preparing Canton work, asks the browser wallet for Privy approval, then verifies the signed prepared hash. In production, the backend would submit the user-approved signature to Canton and return the ledger update id.
-    </p>
+    ${renderSigningModeControl()}
     <label class="field">
       <span>Party ID prefix</span>
       <input id="partyPrefix" value="${escapeAttribute(state.partyPrefix)}" ${disabled} />
@@ -203,9 +191,35 @@ function renderApprovePanel(): string {
     <div class="action-row">
       <button class="button primary" id="runOperation" type="button" ${disabled}>${actionLabel}</button>
     </div>
-    ${state.prepared ? renderPreparedDetails(state.prepared) : renderEmptyState("Connect a wallet, choose a party prefix, then start the demo action.")}
+    ${state.prepared ? renderPreparedDetails(state.prepared) : renderEmptyState(state.wallet ? "Choose a prefix, then sign." : "Connect a wallet first.")}
     ${state.signatureBase64 ? renderWideValue("Signature base64", state.signatureBase64) : ""}
     ${state.submitted ? renderSubmittedDetails(state.submitted) : ""}
+  `;
+}
+
+function renderSigningModeControl(): string {
+  const modes: readonly {
+    readonly label: string;
+    readonly mode: DemoSigningMode;
+    readonly summary: string;
+  }[] = [
+    { label: "Auto-sign", mode: "auto", summary: "No wallet popup" },
+    { label: "Prompt", mode: "prompt", summary: "Show approval modal" },
+  ];
+
+  return `
+    <div class="mode-control" role="group" aria-label="Signing mode">
+      ${modes
+        .map(
+          ({ label, mode, summary }) => `
+            <button class="mode-button ${state.signingMode === mode ? "active" : ""}" data-signing-mode="${mode}" type="button" ${state.signing ? "disabled" : ""}>
+              <strong>${label}</strong>
+              <span>${summary}</span>
+            </button>
+          `,
+        )
+        .join("")}
+    </div>
   `;
 }
 
@@ -213,7 +227,7 @@ function renderBoundaryPanel(): string {
   return `
     <div class="panel-header compact">
       <span class="eyebrow">Approval boundary</span>
-      <h2>What crosses the boundary</h2>
+      <h2>Boundary</h2>
     </div>
     <div class="boundary-map" aria-hidden="true">
       <div>Browser wallet</div>
@@ -224,36 +238,17 @@ function renderBoundaryPanel(): string {
       <div>Backend</div>
     </div>
     <ul class="check-list">
-      <li>Private key stays in the browser wallet.</li>
-      <li>Backend preparation returns the exact Canton hash to approve.</li>
-      <li>Privy asks the user to sign exact prepared hash bytes.</li>
-      <li>The demo verifies locally; production would submit to Canton.</li>
+      <li>Private key stays in the wallet.</li>
+      <li>Backend receives the prepared hash.</li>
+      <li>Browser returns the signature.</li>
     </ul>
     <div class="data-list">
       ${renderDataRow("Wallet", state.wallet?.solanaAddress ?? "Not connected")}
+      ${renderDataRow("Mode", state.signingMode === "auto" ? "Auto-sign" : "Prompt")}
       ${renderDataRow("Party", state.prepared?.partyId ?? "Not prepared")}
-      ${renderDataRow("Signature", state.signatureBase64 ? "User approved" : "Missing")}
+      ${renderDataRow("Signature", state.signatureBase64 ? "Received" : "Missing")}
       ${renderDataRow("Result", state.submitted?.verified ? "Verified" : "Pending")}
     </div>
-    <div class="config-block">
-      <h3>Frontend-safe config</h3>
-      <div class="data-list">
-        ${renderDataRow("Privy app", demoConfig.privyAppId)}
-        ${renderDataRow("API base", demoConfig.apiBasePath)}
-        ${renderDataRow("Network", demoConfig.cantonNetwork)}
-        ${renderDataRow("Provider", demoConfig.provider)}
-      </div>
-    </div>
-    <div class="config-block">
-      <h3>Backend duties</h3>
-      <ul class="check-list compact-list">
-        ${CANTON_BACKEND_INTEGRATION_REQUIREMENTS.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}
-      </ul>
-    </div>
-    <label class="field">
-      <span>Real app skeleton</span>
-      <pre>${escapeHtml(realIntegrationSketch)}</pre>
-    </label>
   `;
 }
 
@@ -261,12 +256,9 @@ function renderPreparedDetails(prepared: PreparedOperation): string {
   return `
     <div class="details">
       ${renderWideValue("Party ID", prepared.partyId)}
-      ${renderWideValue("Synthetic demo hash hex", prepared.preparedHashHex)}
-      <p class="panel-copy">
-        This local hash exists only so the demo can run without Canton credentials. Production integrations must sign hashes returned by backend Canton prepare calls, bound to the party, public key, amount, receiver, nonce, expiry, and provider.
-      </p>
+      ${renderWideValue("Prepared hash hex", prepared.preparedHashHex)}
       <label class="field">
-        <span>Demo intent payload</span>
+        <span>Payload</span>
         <pre>${escapeHtml(JSON.stringify(prepared.payload, null, 2))}</pre>
       </label>
     </div>
@@ -278,14 +270,11 @@ function renderSubmittedDetails(submitted: SubmittedOperation): string {
     <div class="result ${submitted.verified ? "success" : "error"}">
       <div>
         <strong>${submitted.verified ? "Signature verified" : "Signature rejected"}</strong>
-        <small>${submitted.verified ? "The simulated backend accepted the signed prepared hash." : "The simulated backend rejected the signature."}</small>
+        <small>${submitted.verified ? "Ready to submit to Canton." : "Check the signer."}</small>
       </div>
       <span>${submitted.acceptedAt}</span>
     </div>
     ${renderWideValue("Update ID", submitted.updateId)}
-    <p class="panel-copy">
-      A real Canton submit would return a ledger update id. Signatures should be treated as bound approvals for fresh prepared operations, not as reusable credentials or values to log casually.
-    </p>
     <div class="data-list">
       ${submitted.checks.map((item) => renderDataRow(item.label, item.value)).join("")}
     </div>
@@ -356,6 +345,15 @@ function bindEvents(): void {
   document
     .querySelector("#runOperation")
     ?.addEventListener("click", runDemoOperation);
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-signing-mode]")
+    .forEach((button) => {
+      button.addEventListener("click", () => {
+        state.signingMode = button.dataset.signingMode as DemoSigningMode;
+        state.error = null;
+        render();
+      });
+    });
   document
     .querySelector("#approveSignature")
     ?.addEventListener("click", () => resolveApproval(true));
@@ -437,6 +435,7 @@ function resetDemo(): void {
   state.prepared = null;
   state.signatureBase64 = null;
   state.signing = false;
+  state.signingMode = "auto";
   state.step = "connect";
   state.submitted = null;
   state.wallet = null;
@@ -458,9 +457,13 @@ async function runDemoOperation(): Promise<void> {
     const signatureBase64 = await state.wallet.candidate.signHashHex?.(
       prepared.preparedHashHex,
       {
-        buttonText: "Approve signature",
-        description: `Sign the prepared Canton hash for ${prepared.partyId}.`,
-        title: "Approve Canton signature",
+        buttonText: "Approve",
+        description: `Sign for ${prepared.partyId}.`,
+        showWalletUIs: state.signingMode === "prompt",
+        title:
+          state.signingMode === "auto"
+            ? "Auto-sign Canton action"
+            : "Approve Canton action",
       },
     );
     if (!signatureBase64) {
@@ -539,16 +542,18 @@ async function signMessage(input: {
 }): Promise<{ readonly signature: Uint8Array }> {
   if (!state.wallet) throw new Error("No demo wallet is connected.");
 
-  const approved = await requestApproval({
-    description:
-      input.options?.uiOptions?.description ??
-      "Approve the prepared Canton hash with the selected wallet.",
-    messageHex: bytesToHex(input.message),
-    title: input.options?.uiOptions?.title ?? "Approve Canton signature",
-  });
+  const showWalletUIs = input.options?.uiOptions?.showWalletUIs ?? true;
+  if (showWalletUIs) {
+    const approved = await requestApproval({
+      description:
+        input.options?.uiOptions?.description ?? "Sign the prepared hash.",
+      messageHex: bytesToHex(input.message),
+      title: input.options?.uiOptions?.title ?? "Approve Canton action",
+    });
 
-  if (!approved) {
-    throw new Error("The user cancelled the Privy signing prompt.");
+    if (!approved) {
+      throw new Error("The user cancelled the Privy signing prompt.");
+    }
   }
 
   return {

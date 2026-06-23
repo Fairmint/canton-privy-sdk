@@ -189,6 +189,59 @@ h2 {
   margin: 0 0 14px;
 }
 
+.mode-control {
+  background: #f3f6fa;
+  border: 1px solid #d9dee8;
+  border-radius: 8px;
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0 0 18px;
+  padding: 6px;
+}
+
+.mode-button {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: #4b5563;
+  cursor: pointer;
+  display: grid;
+  gap: 3px;
+  min-height: 58px;
+  padding: 9px 10px;
+  text-align: left;
+}
+
+.mode-button.active {
+  background: #ffffff;
+  border-color: #b9c4d6;
+  box-shadow: 0 8px 18px rgba(17, 24, 39, 0.08);
+  color: #111827;
+}
+
+.mode-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.mode-button strong,
+.mode-button span {
+  display: block;
+}
+
+.mode-button strong {
+  font-size: 14px;
+  line-height: 1.2;
+}
+
+.mode-button span {
+  color: #6b7280;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
 .button {
   align-items: center;
   border: 1px solid transparent;
@@ -370,21 +423,6 @@ pre {
   padding-left: 18px;
 }
 
-.compact-list {
-  font-size: 13px;
-  margin-bottom: 0;
-}
-
-.config-block {
-  margin-top: 16px;
-}
-
-.config-block h3 {
-  font-size: 14px;
-  line-height: 1.2;
-  margin: 0 0 10px;
-}
-
 .data-list {
   border: 1px solid #dfe4ec;
   border-radius: 7px;
@@ -555,7 +593,12 @@ pre {
   }
 
   .code-row,
+  .mode-control,
   .result {
     display: grid;
+  }
+
+  .mode-control {
+    grid-template-columns: 1fr;
   }
 }
