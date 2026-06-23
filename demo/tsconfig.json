@@ -8,7 +8,6 @@
     "moduleResolution": "Bundler",
     "noEmit": true,
     "noUncheckedIndexedAccess": true,
-    "baseUrl": ".",
     "paths": {
       "@fairmint/canton-privy-sdk": ["../src/index.ts"],
       "@fairmint/canton-privy-sdk/client": ["../src/client.ts"],

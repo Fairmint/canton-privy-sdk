@@ -1,3 +1,5 @@
+import "./polyfills";
+
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { PrivyProvider, useLogin, usePrivy } from "@privy-io/react-auth";
 import {
@@ -35,7 +37,7 @@ import {
 
 import "./styles.css";
 
-type DemoStep = "connect" | "party" | "transfer";
+type DemoStep = "connect" | "party" | "transfer" | "send";
 
 interface PreparedOperation {
   readonly operationTitle: string;
@@ -75,6 +77,15 @@ interface MockTransferInstruction {
   readonly templateId: string;
 }
 
+interface MockBalanceSnapshot {
+  readonly fetchedAt: string;
+  readonly lockedBalance: string;
+  readonly partyId: string;
+  readonly raw: Record<string, unknown>;
+  readonly totalBalance: string;
+  readonly unlockedBalance: string;
+}
+
 interface LocalWalletState {
   readonly candidate: CantonPrivyWalletCandidate;
   readonly publicKey: Uint8Array;
@@ -102,10 +113,19 @@ const transferDefaults = {
   templateId: "CantonCoin.TransferPreapproval:TransferInstruction",
 } as const;
 
-const stepOrder: readonly DemoStep[] = ["connect", "party", "transfer"];
+const sendTransferDefaults = {
+  amount: "5.00 CC",
+  contractId: "transfer-command-001::mock-canton-coin-send",
+  memo: "Demo outbound Canton Coin transfer",
+  receiverPartyId: "demo-recipient::1220demo-recipient",
+  templateId: "CantonCoin.TransferCommand:Create",
+} as const;
+
+const stepOrder: readonly DemoStep[] = ["connect", "party", "transfer", "send"];
 const stepLabels: Record<DemoStep, string> = {
   connect: "Privy session",
   party: "Create party",
+  send: "Send transfer",
   transfer: "Approve transfer",
 };
 
@@ -169,6 +189,17 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
   >(null);
   const [transferSubmitted, setTransferSubmitted] =
     useState<SubmittedOperation | null>(null);
+  const [balance, setBalance] = useState<MockBalanceSnapshot | null>(null);
+  const [checkingBalance, setCheckingBalance] = useState(false);
+  const [sendPrepared, setSendPrepared] = useState<PreparedOperation | null>(
+    null,
+  );
+  const [sendSignatureBase64, setSendSignatureBase64] = useState<string | null>(
+    null,
+  );
+  const [sendSubmitted, setSendSubmitted] = useState<SubmittedOperation | null>(
+    null,
+  );
   const [creatingWallet, setCreatingWallet] = useState(false);
 
   const { authenticated, logout, ready, user } = usePrivy();
@@ -268,6 +299,11 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
     setTransferPrepared(null);
     setTransferSignatureBase64(null);
     setTransferSubmitted(null);
+    setBalance(null);
+    setCheckingBalance(false);
+    setSendPrepared(null);
+    setSendSignatureBase64(null);
+    setSendSubmitted(null);
     setStep("connect");
   };
 
@@ -303,6 +339,10 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
     setTransferPrepared(null);
     setTransferSignatureBase64(null);
     setTransferSubmitted(null);
+    setBalance(null);
+    setSendPrepared(null);
+    setSendSignatureBase64(null);
+    setSendSubmitted(null);
     setSigningStep("party");
     setError(null);
 
@@ -360,6 +400,10 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
 
     setTransferSignatureBase64(null);
     setTransferSubmitted(null);
+    setBalance(null);
+    setSendPrepared(null);
+    setSendSignatureBase64(null);
+    setSendSubmitted(null);
     setSigningStep("transfer");
     setError(null);
 
@@ -397,6 +441,104 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
     }
   };
 
+  const refreshBalance = async (): Promise<void> => {
+    if (!createdParty) {
+      setError("Create a Canton party in Step 2 before reading balance.");
+      setStep("party");
+      return;
+    }
+
+    const signingWallet = await requireSigningWallet();
+    if (!signingWallet) return;
+
+    setCheckingBalance(true);
+    setError(null);
+
+    try {
+      setBalance(
+        mockGetCantonBalance({
+          candidate: signingWallet.candidate,
+          party: createdParty,
+          submittedSend: sendSubmitted,
+        }),
+      );
+      setStep("send");
+    } finally {
+      setCheckingBalance(false);
+    }
+  };
+
+  const sendTransfer = async (): Promise<void> => {
+    if (!createdParty) {
+      setError("Create a Canton party in Step 2 before sending transfers.");
+      setStep("party");
+      return;
+    }
+    if (!transferSubmitted?.verified) {
+      setError("Approve the pre-approved transfer in Step 3 before sending.");
+      setStep("transfer");
+      return;
+    }
+
+    const signingWallet = await requireSigningWallet();
+    if (!signingWallet) return;
+
+    const balanceBefore =
+      balance ??
+      mockGetCantonBalance({
+        candidate: signingWallet.candidate,
+        party: createdParty,
+        submittedSend: sendSubmitted,
+      });
+
+    setBalance(balanceBefore);
+    setSendSignatureBase64(null);
+    setSendSubmitted(null);
+    setSigningStep("send");
+    setError(null);
+
+    try {
+      const nextPrepared = buildSendTransferPreparedOperation(
+        createdParty,
+        signingWallet.candidate,
+        balanceBefore,
+      );
+      setSendPrepared(nextPrepared);
+
+      const nextSignatureBase64 = await signingWallet.candidate.signHashHex?.(
+        nextPrepared.preparedHashHex,
+        demoSigningUiOptions(
+          signingMode,
+          `the outbound Canton Coin transfer from ${createdParty.partyId}`,
+        ),
+      );
+      if (!nextSignatureBase64) {
+        throw new Error("Privy did not return a signature.");
+      }
+
+      const nextSubmitted = verifySubmittedOperation({
+        prepared: nextPrepared,
+        publicKey: base58ToBytes(signingWallet.activeWallet.address),
+        publicKeyBase64: signingWallet.candidate.publicKeyBase64 ?? "",
+        signatureBase64: nextSignatureBase64,
+      });
+
+      setSendSignatureBase64(nextSignatureBase64);
+      setSendSubmitted(nextSubmitted);
+      setBalance(
+        mockGetCantonBalance({
+          candidate: signingWallet.candidate,
+          party: createdParty,
+          submittedSend: nextSubmitted,
+        }),
+      );
+    } catch (signError) {
+      setError(readErrorMessage(signError, "Transfer send failed."));
+    } finally {
+      setSigningStep(null);
+    }
+  };
+
   return (
     <DemoShell
       error={error}
@@ -406,8 +548,10 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
         <BoundaryPanel
           appId={maskAppId(appId)}
           mode={`Real Privy, ${formatSigningMode(signingMode)}`}
+          balanceState={balance ? balance.totalBalance : "Not read"}
           partyState={createdParty ? "Created" : "Missing"}
-          transferState={transferSubmitted ? "Submitted" : "Missing"}
+          sendState={sendSubmitted ? "Submitted" : "Missing"}
+          transferState={transferSubmitted ? "Approved" : "Missing"}
           walletAddress={activeWallet?.address ?? null}
         />
       }
@@ -450,7 +594,7 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
           walletAddress={activeWallet?.address ?? null}
           walletsReady={walletsReady}
         />
-      ) : (
+      ) : step === "transfer" ? (
         <TransferPanel
           authenticated={authenticated}
           canRun={
@@ -463,11 +607,46 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
           createdParty={createdParty}
           onRun={approveTransfer}
           onSigningModeChange={setSigningMode}
+          onStepChange={setStep}
           prepared={transferPrepared}
           signatureBase64={transferSignatureBase64}
           signing={signingStep === "transfer"}
           signingMode={signingMode}
           submitted={transferSubmitted}
+          walletAddress={activeWallet?.address ?? null}
+          walletsReady={walletsReady}
+        />
+      ) : (
+        <SendTransferPanel
+          authenticated={authenticated}
+          balance={balance}
+          canRefreshBalance={
+            authenticated &&
+            Boolean(createdParty) &&
+            walletsReady &&
+            signingStep === null &&
+            !creatingWallet
+          }
+          canRun={
+            authenticated &&
+            Boolean(createdParty) &&
+            Boolean(transferSubmitted?.verified) &&
+            Boolean(balance) &&
+            walletsReady &&
+            signingStep === null &&
+            !creatingWallet
+          }
+          checkingBalance={checkingBalance}
+          createdParty={createdParty}
+          onRefreshBalance={refreshBalance}
+          onRun={sendTransfer}
+          onSigningModeChange={setSigningMode}
+          prepared={sendPrepared}
+          preapprovalSubmitted={transferSubmitted}
+          signatureBase64={sendSignatureBase64}
+          signing={signingStep === "send"}
+          signingMode={signingMode}
+          submitted={sendSubmitted}
           walletAddress={activeWallet?.address ?? null}
           walletsReady={walletsReady}
         />
@@ -498,6 +677,17 @@ function UnconfiguredDemo(): ReactElement {
   >(null);
   const [transferSubmitted, setTransferSubmitted] =
     useState<SubmittedOperation | null>(null);
+  const [balance, setBalance] = useState<MockBalanceSnapshot | null>(null);
+  const [checkingBalance, setCheckingBalance] = useState(false);
+  const [sendPrepared, setSendPrepared] = useState<PreparedOperation | null>(
+    null,
+  );
+  const [sendSignatureBase64, setSendSignatureBase64] = useState<string | null>(
+    null,
+  );
+  const [sendSubmitted, setSendSubmitted] = useState<SubmittedOperation | null>(
+    null,
+  );
   const [wallet, setWallet] = useState<LocalWalletState | null>(null);
 
   const createLocalWallet = (): void => {
@@ -526,6 +716,11 @@ function UnconfiguredDemo(): ReactElement {
     setTransferPrepared(null);
     setTransferSignatureBase64(null);
     setTransferSubmitted(null);
+    setBalance(null);
+    setCheckingBalance(false);
+    setSendPrepared(null);
+    setSendSignatureBase64(null);
+    setSendSubmitted(null);
     setError(null);
     setStep("party");
   };
@@ -542,6 +737,10 @@ function UnconfiguredDemo(): ReactElement {
     setTransferPrepared(null);
     setTransferSignatureBase64(null);
     setTransferSubmitted(null);
+    setBalance(null);
+    setSendPrepared(null);
+    setSendSignatureBase64(null);
+    setSendSubmitted(null);
     setError(null);
 
     try {
@@ -593,6 +792,10 @@ function UnconfiguredDemo(): ReactElement {
 
     setTransferSignatureBase64(null);
     setTransferSubmitted(null);
+    setBalance(null);
+    setSendPrepared(null);
+    setSendSignatureBase64(null);
+    setSendSubmitted(null);
     setError(null);
 
     const preparedHash = buildTransferPreparedOperation(
@@ -620,6 +823,92 @@ function UnconfiguredDemo(): ReactElement {
     );
   };
 
+  const refreshLocalBalance = (): void => {
+    if (!wallet) {
+      setError("Create the local smoke-test wallet first.");
+      return;
+    }
+    if (!createdParty) {
+      setError("Create a Canton party in Step 2 before reading balance.");
+      setStep("party");
+      return;
+    }
+
+    setCheckingBalance(true);
+    setError(null);
+    setBalance(
+      mockGetCantonBalance({
+        candidate: wallet.candidate,
+        party: createdParty,
+        submittedSend: sendSubmitted,
+      }),
+    );
+    setCheckingBalance(false);
+    setStep("send");
+  };
+
+  const sendLocalTransfer = async (): Promise<void> => {
+    if (!wallet) {
+      setError("Create the local smoke-test wallet first.");
+      return;
+    }
+    if (!createdParty) {
+      setError("Create a Canton party in Step 2 before sending transfers.");
+      setStep("party");
+      return;
+    }
+    if (!transferSubmitted?.verified) {
+      setError("Approve the pre-approved transfer in Step 3 before sending.");
+      setStep("transfer");
+      return;
+    }
+
+    const balanceBefore =
+      balance ??
+      mockGetCantonBalance({
+        candidate: wallet.candidate,
+        party: createdParty,
+        submittedSend: sendSubmitted,
+      });
+
+    setBalance(balanceBefore);
+    setSendSignatureBase64(null);
+    setSendSubmitted(null);
+    setError(null);
+
+    const preparedHash = buildSendTransferPreparedOperation(
+      createdParty,
+      wallet.candidate,
+      balanceBefore,
+    );
+    setSendPrepared(preparedHash);
+
+    const nextSignatureBase64 = await wallet.candidate.signHashHex?.(
+      preparedHash.preparedHashHex,
+    );
+    if (!nextSignatureBase64) {
+      setError("Local smoke-test wallet did not return a signature.");
+      return;
+    }
+
+    const nextSubmitted = verifySubmittedOperation({
+      prepared: preparedHash,
+      publicKey: wallet.publicKey,
+      publicKeyBase64: wallet.publicKeyBase64,
+      signatureBase64: nextSignatureBase64,
+    });
+
+    setSendSignatureBase64(nextSignatureBase64);
+    setSendSubmitted(nextSubmitted);
+    setBalance(
+      mockGetCantonBalance({
+        candidate: wallet.candidate,
+        party: createdParty,
+        submittedSend: nextSubmitted,
+      }),
+    );
+  };
+
   return (
     <DemoShell
       error={error}
@@ -629,8 +918,10 @@ function UnconfiguredDemo(): ReactElement {
         <BoundaryPanel
           appId="not configured"
           mode={`Local smoke test, ${formatSigningMode(signingMode)}`}
+          balanceState={balance ? balance.totalBalance : "Not read"}
           partyState={createdParty ? "Created" : "Missing"}
-          transferState={transferSubmitted ? "Submitted" : "Missing"}
+          sendState={sendSubmitted ? "Submitted" : "Missing"}
+          transferState={transferSubmitted ? "Approved" : "Missing"}
           walletAddress={wallet?.candidate.address ?? null}
         />
       }
@@ -679,18 +970,44 @@ function UnconfiguredDemo(): ReactElement {
           walletAddress={wallet?.candidate.address ?? null}
           walletsReady={true}
         />
-      ) : (
+      ) : step === "transfer" ? (
         <TransferPanel
           authenticated={Boolean(wallet)}
           canRun={Boolean(wallet) && Boolean(createdParty)}
           createdParty={createdParty}
           onRun={approveLocalTransfer}
           onSigningModeChange={setSigningMode}
+          onStepChange={setStep}
           prepared={transferPrepared}
           signatureBase64={transferSignatureBase64}
           signing={false}
           signingMode={signingMode}
           submitted={transferSubmitted}
+          walletAddress={wallet?.candidate.address ?? null}
+          walletsReady={true}
+        />
+      ) : (
+        <SendTransferPanel
+          authenticated={Boolean(wallet)}
+          balance={balance}
+          canRefreshBalance={Boolean(wallet) && Boolean(createdParty)}
+          canRun={
+            Boolean(wallet) &&
+            Boolean(createdParty) &&
+            Boolean(transferSubmitted?.verified) &&
+            Boolean(balance)
+          }
+          checkingBalance={checkingBalance}
+          createdParty={createdParty}
+          onRefreshBalance={refreshLocalBalance}
+          onRun={sendLocalTransfer}
+          onSigningModeChange={setSigningMode}
+          prepared={sendPrepared}
+          preapprovalSubmitted={transferSubmitted}
+          signatureBase64={sendSignatureBase64}
+          signing={false}
+          signingMode={signingMode}
+          submitted={sendSubmitted}
           walletAddress={wallet?.candidate.address ?? null}
           walletsReady={true}
         />
@@ -718,8 +1035,8 @@ function DemoShell({
         <div>
           <h1>@fairmint/canton-privy-sdk demo</h1>
           <p>
-            Create a Canton party, then approve a mocked Canton Coin transfer
-            with Privy.
+            Create a Canton party, approve pre-approved transfers, then send a
+            mocked Canton Coin transfer with Privy.
           </p>
         </div>
         <a
@@ -949,7 +1266,7 @@ function PartyPanel({
             onClick={() => onStepChange("transfer")}
             type="button"
           >
-            Continue to transfer
+            Continue to approval
           </button>
         ) : null}
       </div>
@@ -973,6 +1290,7 @@ function TransferPanel({
   createdParty,
   onRun,
   onSigningModeChange,
+  onStepChange,
   prepared,
   signatureBase64,
   signing,
@@ -986,6 +1304,7 @@ function TransferPanel({
   readonly createdParty: CreatedParty | null;
   readonly onRun: () => void;
   readonly onSigningModeChange: (value: CantonPrivySigningMode) => void;
+  readonly onStepChange: (step: DemoStep) => void;
   readonly prepared: PreparedOperation | null;
   readonly signatureBase64: string | null;
   readonly signing: boolean;
@@ -1007,15 +1326,15 @@ function TransferPanel({
           ? "Create Solana wallet"
           : submitted
             ? signingMode === "auto"
-              ? "Auto-sign another transfer"
+              ? "Auto-sign approval again"
               : "Open Privy prompt again"
             : signingMode === "auto"
-              ? "Auto-sign transfer"
+              ? "Auto-sign approval"
               : "Open Privy prompt";
   const emptyState = !authenticated
     ? "Log in with Privy in Step 1 before approving a transfer."
     : !createdParty
-      ? "Create the Canton party in Step 2 before submitting transfer work."
+      ? "Create the Canton party in Step 2 before approving transfer work."
       : !walletAddress
         ? walletsReady
           ? "Create a Privy Solana wallet before approving the transfer."
@@ -1029,11 +1348,11 @@ function TransferPanel({
     <section>
       <div className="panel-header">
         <span className="eyebrow">Step 3</span>
-        <h2>Approve a Canton Coin transfer</h2>
+        <h2>Approve pre-approved transfers</h2>
       </div>
       <p className="panel-copy">
         This mocks a standard transfer-preapproval contract returned by the
-        backend, then signs the prepared submit hash with Privy.
+        backend, then signs the prepared approval hash with Privy.
       </p>
       <SigningModeControl
         disabled={signing}
@@ -1058,7 +1377,148 @@ function TransferPanel({
         >
           {actionLabel}
         </button>
+        {submitted ? (
+          <button
+            className="button secondary"
+            onClick={() => onStepChange("send")}
+            type="button"
+          >
+            Continue to send
+          </button>
+        ) : null}
       </div>
+      {prepared ? (
+        <PreparedDetails prepared={prepared} />
+      ) : (
+        <div className="empty-state">{emptyState}</div>
+      )}
+      {signatureBase64
+        ? renderWideValue("Signature base64", signatureBase64)
+        : null}
+      {submitted ? <SubmittedDetails submitted={submitted} /> : null}
+    </section>
+  );
+}
+
+function SendTransferPanel({
+  authenticated,
+  balance,
+  canRefreshBalance,
+  canRun,
+  checkingBalance,
+  createdParty,
+  onRefreshBalance,
+  onRun,
+  onSigningModeChange,
+  prepared,
+  preapprovalSubmitted,
+  signatureBase64,
+  signing,
+  signingMode,
+  submitted,
+  walletAddress,
+  walletsReady,
+}: {
+  readonly authenticated: boolean;
+  readonly balance: MockBalanceSnapshot | null;
+  readonly canRefreshBalance: boolean;
+  readonly canRun: boolean;
+  readonly checkingBalance: boolean;
+  readonly createdParty: CreatedParty | null;
+  readonly onRefreshBalance: () => void;
+  readonly onRun: () => void;
+  readonly onSigningModeChange: (value: CantonPrivySigningMode) => void;
+  readonly prepared: PreparedOperation | null;
+  readonly preapprovalSubmitted: SubmittedOperation | null;
+  readonly signatureBase64: string | null;
+  readonly signing: boolean;
+  readonly signingMode: CantonPrivySigningMode;
+  readonly submitted: SubmittedOperation | null;
+  readonly walletAddress: string | null;
+  readonly walletsReady: boolean;
+}): ReactElement {
+  const transfer = buildMockSendTransferInstruction(createdParty);
+  const actionLabel = signing
+    ? signingMode === "auto"
+      ? "Signing with Privy"
+      : "Waiting for Privy prompt"
+    : !authenticated
+      ? "Log in on Step 1"
+      : !createdParty
+        ? "Create party first"
+        : !preapprovalSubmitted?.verified
+          ? "Approve transfer first"
+          : !walletAddress
+            ? "Create Solana wallet"
+            : !balance
+              ? "Get balance first"
+              : submitted
+                ? signingMode === "auto"
+                  ? "Auto-sign another send"
+                  : "Open Privy prompt again"
+                : signingMode === "auto"
+                  ? "Auto-sign send"
+                  : "Open Privy prompt";
+  const emptyState = !authenticated
+    ? "Log in with Privy in Step 1 before sending a transfer."
+    : !createdParty
+      ? "Create the Canton party in Step 2 before sending a transfer."
+      : !preapprovalSubmitted?.verified
+        ? "Approve the pre-approved transfer in Step 3 before sending."
+        : !walletAddress
+          ? walletsReady
+            ? "Create a Privy Solana wallet before sending a transfer."
+            : "Privy wallet state is still loading."
+          : !balance
+            ? "Read the mocked Canton Coin balance before preparing the transfer."
+            : getCantonPrivySigningStatus(
+                "the outbound Canton Coin transfer hash",
+                signingMode,
+              );
+
+  return (
+    <section>
+      <div className="panel-header">
+        <span className="eyebrow">Step 4</span>
+        <h2>Send a Canton Coin transfer</h2>
+      </div>
+      <p className="panel-copy">
+        This mocks the wallet balance read, transfer prepare, user signature,
+        and submit sequence for an external Canton party.
+      </p>
+      <SigningModeControl
+        disabled={signing}
+        onChange={onSigningModeChange}
+        signingMode={signingMode}
+      />
+      <div className="grid two">
+        {renderValueCard("Amount", transfer.amount)}
+        {renderValueCard("Receiver party", transfer.receiverPartyId)}
+      </div>
+      <div className="grid two">
+        {renderValueCard("Sender party", createdParty?.partyId ?? "Missing")}
+        {renderValueCard("Template", transfer.templateId)}
+      </div>
+      {renderWideValue("Transfer command", transfer.contractId)}
+      <div className="action-row">
+        <button
+          className="button secondary"
+          disabled={!canRefreshBalance || checkingBalance || signing}
+          onClick={onRefreshBalance}
+          type="button"
+        >
+          {checkingBalance ? "Reading balance" : "Get balance"}
+        </button>
+        <button
+          className="button primary"
+          disabled={!canRun}
+          onClick={onRun}
+          type="button"
+        >
+          {actionLabel}
+        </button>
+      </div>
+      {balance ? <BalanceDetails balance={balance} /> : null}
       {prepared ? (
         <PreparedDetails prepared={prepared} />
       ) : (
@@ -1144,14 +1604,18 @@ function formatSigningMode(signingMode: CantonPrivySigningMode): string {
 
 function BoundaryPanel({
   appId,
+  balanceState,
   mode,
   partyState,
+  sendState,
   transferState,
   walletAddress,
 }: {
   readonly appId: string;
+  readonly balanceState: string;
   readonly mode: string;
   readonly partyState: string;
+  readonly sendState: string;
   readonly transferState: string;
   readonly walletAddress: string | null;
 }): ReactElement {
@@ -1171,8 +1635,12 @@ function BoundaryPanel({
       </div>
       <ul className="check-list">
         <li>Privy owns login and wallet confirmation UI.</li>
-        <li>The browser signs prepared party and transfer hash bytes.</li>
-        <li>The backend receives public keys and user-approved signatures.</li>
+        <li>
+          The browser signs prepared party, approval, and transfer hashes.
+        </li>
+        <li>
+          The backend receives public keys, balance reads, and signatures.
+        </li>
       </ul>
       <div className="config-block">
         <h3>Demo state</h3>
@@ -1181,7 +1649,9 @@ function BoundaryPanel({
           {renderDataRow("Privy app", appId)}
           {renderDataRow("Wallet", walletAddress ?? "Not connected")}
           {renderDataRow("Party", partyState)}
-          {renderDataRow("Transfer", transferState)}
+          {renderDataRow("Approval", transferState)}
+          {renderDataRow("Balance", balanceState)}
+          {renderDataRow("Send", sendState)}
           {renderDataRow("Network", demoConfig.cantonNetwork)}
           {renderDataRow("Provider", demoConfig.provider)}
           {renderDataRow("Synchronizer", demoConfig.synchronizerId)}
@@ -1224,6 +1694,25 @@ function CreatedPartyDetails({
         {renderDataRow("Fingerprint", party.publicKeyFingerprint)}
         {renderDataRow("Created", party.createdAt)}
         {renderDataRow("Update", party.updateId)}
+      </div>
+    </div>
+  );
+}
+
+function BalanceDetails({
+  balance,
+}: {
+  readonly balance: MockBalanceSnapshot;
+}): ReactElement {
+  return (
+    <div className="config-block">
+      <h3>Mock getBalance response</h3>
+      <div className="data-list">
+        {renderDataRow("Party", balance.partyId)}
+        {renderDataRow("Unlocked", balance.unlockedBalance)}
+        {renderDataRow("Locked", balance.lockedBalance)}
+        {renderDataRow("Total", balance.totalBalance)}
+        {renderDataRow("Fetched", balance.fetchedAt)}
       </div>
     </div>
   );
@@ -1306,7 +1795,7 @@ function buildTransferPreparedOperation(
   const publicKeyBase64 = candidate.publicKeyBase64 ?? "";
   const transfer = buildMockTransferInstruction(party);
   const payload = {
-    action: "canton-coin-transfer-submit",
+    action: "canton-coin-transfer-preapproval-approve",
     network: demoConfig.cantonNetwork,
     partyId: party.partyId,
     provider: demoConfig.provider,
@@ -1319,7 +1808,40 @@ function buildTransferPreparedOperation(
   };
 
   return {
-    operationTitle: "Prepared transfer submit",
+    operationTitle: "Prepared transfer preapproval",
+    partyId: party.partyId,
+    payload,
+    preparedAt: new Date().toISOString(),
+    preparedHashHex: hashCantonAuthorizationPayload({
+      payload,
+      purpose: "canton-coin-transfer-preapproval-demo",
+    }),
+  };
+}
+
+function buildSendTransferPreparedOperation(
+  party: CreatedParty,
+  candidate: CantonPrivyWalletCandidate,
+  balanceBefore: MockBalanceSnapshot,
+): PreparedOperation {
+  const publicKeyBase64 = candidate.publicKeyBase64 ?? "";
+  const transfer = buildMockSendTransferInstruction(party);
+  const payload = {
+    action: "canton-coin-transfer-submit",
+    balanceBefore,
+    network: demoConfig.cantonNetwork,
+    partyId: party.partyId,
+    provider: demoConfig.provider,
+    publicKeyBase64,
+    publicKeyFingerprint:
+      deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+    signerAddress: candidate.address,
+    synchronizerId: demoConfig.synchronizerId,
+    transfer,
+  };
+
+  return {
+    operationTitle: "Prepared transfer send",
     partyId: party.partyId,
     payload,
     preparedAt: new Date().toISOString(),
@@ -1341,6 +1863,63 @@ function buildMockTransferInstruction(
     receiverPartyId: transferDefaults.receiverPartyId,
     templateId: transferDefaults.templateId,
     ...(party ? { senderPartyId: party.partyId } : {}),
+  };
+}
+
+function buildMockSendTransferInstruction(
+  party: CreatedParty | null,
+): MockTransferInstruction {
+  return {
+    amount: sendTransferDefaults.amount,
+    contractId: sendTransferDefaults.contractId,
+    instrumentId: demoConfig.cantonCoinInstrumentId,
+    memo: sendTransferDefaults.memo,
+    receiverPartyId: sendTransferDefaults.receiverPartyId,
+    templateId: sendTransferDefaults.templateId,
+    ...(party ? { senderPartyId: party.partyId } : {}),
+  };
+}
+
+function mockGetCantonBalance({
+  candidate,
+  party,
+  submittedSend,
+}: {
+  readonly candidate: CantonPrivyWalletCandidate;
+  readonly party: CreatedParty;
+  readonly submittedSend: SubmittedOperation | null;
+}): MockBalanceSnapshot {
+  const openingUnlocked = 125;
+  const sentAmount = submittedSend
+    ? parseCcDisplayAmount(sendTransferDefaults.amount)
+    : 0;
+  const unlockedBalance = formatCcDisplayAmount(openingUnlocked - sentAmount);
+  const lockedBalance = "0.00 CC";
+  const fetchedAt = new Date().toISOString();
+
+  return {
+    fetchedAt,
+    lockedBalance,
+    partyId: party.partyId,
+    raw: {
+      fetchedAt,
+      partyId: party.partyId,
+      publicKeyBase64: candidate.publicKeyBase64 ?? "",
+      route: "/canton-wallet/balance",
+      tokens: [
+        {
+          instrumentId: {
+            admin: demoConfig.providerPartyId,
+            id: demoConfig.cantonCoinInstrumentId,
+          },
+          lockedBalance,
+          totalBalance: unlockedBalance,
+          totalUnlockedBalance: unlockedBalance,
+        },
+      ],
+    },
+    totalBalance: unlockedBalance,
+    unlockedBalance,
   };
 }
 
@@ -1478,8 +2057,17 @@ function maskAppId(appId: string): string {
   return `${appId.slice(0, 4)}...${appId.slice(-4)}`;
 }
 
+function parseCcDisplayAmount(value: string): number {
+  return Number(value.replace(/\s*CC$/i, ""));
+}
+
+function formatCcDisplayAmount(value: number): string {
+  return `${value.toFixed(2)} CC`;
+}
+
 function stepDescription(step: DemoStep): string {
   if (step === "connect") return "Login and select the Solana signer.";
   if (step === "party") return "Sign the mocked party creation request.";
-  return "Sign the mocked transfer submit request.";
+  if (step === "transfer") return "Sign the mocked preapproval request.";
+  return "Read balance, then sign and submit the mocked transfer.";
 }
