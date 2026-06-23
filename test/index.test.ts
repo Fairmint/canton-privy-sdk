@@ -56,6 +56,8 @@ import {
   assertCantonExternalPartyAuthorizationSignatureAsync,
   assertCantonPartyAuthorizationSignature,
   assertCantonPartyAuthorizationSignatureAsync,
+  assertPrivyIdentityLinkedSolanaPublicKey,
+  assertPrivyIdentityToken,
   assertPrivyLinkedSolanaPublicKey,
   CantonPrivyServerAuthorizationError,
   createCantonExternalPartyAuthorizationVerificationRequest,
@@ -755,6 +757,13 @@ describe("@fairmint/canton-privy-sdk", () => {
       }).address,
     ).toBe("11111111111111111111111111111111");
     expect(
+      assertPrivyIdentityLinkedSolanaPublicKey({
+        identity,
+        publicKeyBase64,
+      }).address,
+    ).toBe("11111111111111111111111111111111");
+    expect(assertPrivyIdentityToken(identity)).toBe(identity);
+    expect(
       assertCantonPartyMatchesPublicKey({ partyId, publicKeyBase64 }),
     ).toBe(
       "1220ea618da83b6c6b2c4557ffa17d722045169f52b8f50f3b31fc867e266de7e53d",
@@ -858,6 +867,30 @@ describe("@fairmint/canton-privy-sdk", () => {
         publicKeyBase64,
       }),
     ).toThrow(CantonPrivyServerAuthorizationError);
+    expect(() =>
+      assertPrivyLinkedSolanaPublicKey({
+        identityOrAccounts: { linked_accounts: [] },
+        publicKeyBase64,
+        failureMessage: "Custom linked wallet failure.",
+      }),
+    ).toThrow("Custom linked wallet failure.");
+    expect(() => assertPrivyIdentityToken(null)).toThrow(
+      "Privy identity token is required for Canton wallet actions.",
+    );
+    expect(() =>
+      assertPrivyIdentityLinkedSolanaPublicKey({
+        identity: null,
+        publicKeyBase64,
+        identityRequiredMessage: "Custom identity failure.",
+      }),
+    ).toThrow("Custom identity failure.");
+    expect(() =>
+      assertPrivyIdentityLinkedSolanaPublicKey({
+        identity: { linked_accounts: [] },
+        publicKeyBase64,
+        linkedPublicKeyRequiredMessage: "Custom linked wallet failure.",
+      }),
+    ).toThrow("Custom linked wallet failure.");
     expect(() =>
       assertCantonPartyMatchesPublicKey({
         partyId: "privy-test::bad",
