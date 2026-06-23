@@ -12,6 +12,7 @@ export type CantonPrivyServerAuthorizationErrorCode =
   | "CANTON_AUTHORIZATION_TARGET_MISMATCH"
   | "CANTON_PARTY_ID_INVALID"
   | "CANTON_PARTY_PUBLIC_KEY_MISMATCH"
+  | "PRIVY_IDENTITY_REQUIRED"
   | "PRIVY_LINKED_SOLANA_KEY_REQUIRED";
 
 export class CantonPrivyServerAuthorizationError extends Error {
@@ -27,6 +28,14 @@ export class CantonPrivyServerAuthorizationError extends Error {
 export interface AssertPrivyLinkedSolanaPublicKeyInput {
   readonly identityOrAccounts: unknown;
   readonly publicKeyBase64: string;
+  readonly failureMessage?: string;
+}
+
+export interface AssertPrivyIdentityLinkedSolanaPublicKeyInput {
+  readonly identity: unknown | null | undefined;
+  readonly publicKeyBase64: string;
+  readonly identityRequiredMessage?: string;
+  readonly linkedPublicKeyRequiredMessage?: string;
 }
 
 export interface AssertCantonPartyMatchesPublicKeyInput {
@@ -95,6 +104,7 @@ export interface CantonExternalPartyAuthorizationAsyncSignatureInput extends Can
 export function assertPrivyLinkedSolanaPublicKey({
   identityOrAccounts,
   publicKeyBase64,
+  failureMessage,
 }: AssertPrivyLinkedSolanaPublicKeyInput): PrivyLinkedSolanaWalletAccount {
   const account = findPrivyLinkedSolanaWalletAccount(
     identityOrAccounts,
@@ -103,10 +113,42 @@ export function assertPrivyLinkedSolanaPublicKey({
   if (!account) {
     throw new CantonPrivyServerAuthorizationError(
       "PRIVY_LINKED_SOLANA_KEY_REQUIRED",
-      "The Canton public key must belong to a linked Privy Solana wallet.",
+      failureMessage ??
+        "The Canton public key must belong to a linked Privy Solana wallet.",
     );
   }
   return account;
+}
+
+export function assertPrivyIdentityToken<TIdentity>(
+  identity: TIdentity | null | undefined,
+  message = "Privy identity token is required for Canton wallet actions.",
+): TIdentity {
+  if (identity == null) {
+    throw new CantonPrivyServerAuthorizationError(
+      "PRIVY_IDENTITY_REQUIRED",
+      message,
+    );
+  }
+  return identity;
+}
+
+export function assertPrivyIdentityLinkedSolanaPublicKey({
+  identity,
+  publicKeyBase64,
+  identityRequiredMessage,
+  linkedPublicKeyRequiredMessage,
+}: AssertPrivyIdentityLinkedSolanaPublicKeyInput): PrivyLinkedSolanaWalletAccount {
+  return assertPrivyLinkedSolanaPublicKey({
+    identityOrAccounts: assertPrivyIdentityToken(
+      identity,
+      identityRequiredMessage,
+    ),
+    publicKeyBase64,
+    ...(linkedPublicKeyRequiredMessage
+      ? { failureMessage: linkedPublicKeyRequiredMessage }
+      : {}),
+  });
 }
 
 export function assertCantonPartyMatchesPublicKey({

@@ -790,14 +790,107 @@ export function findPrivyLinkedSolanaWalletAccount(
 export function getPrivyLinkedAccounts(
   identityOrAccounts: unknown,
 ): readonly unknown[] {
-  if (Array.isArray(identityOrAccounts)) return identityOrAccounts;
+  if (
+    Array.isArray(identityOrAccounts) ||
+    typeof identityOrAccounts === "string"
+  ) {
+    return parsePrivyLinkedAccounts(identityOrAccounts);
+  }
   if (!isRecord(identityOrAccounts)) return [];
 
   const snakeCaseAccounts = identityOrAccounts.linked_accounts;
-  if (Array.isArray(snakeCaseAccounts)) return snakeCaseAccounts;
+  const parsedSnakeCaseAccounts = parsePrivyLinkedAccounts(snakeCaseAccounts);
+  if (parsedSnakeCaseAccounts.length > 0 || Array.isArray(snakeCaseAccounts)) {
+    return parsedSnakeCaseAccounts;
+  }
 
   const camelCaseAccounts = identityOrAccounts.linkedAccounts;
-  return Array.isArray(camelCaseAccounts) ? camelCaseAccounts : [];
+  return parsePrivyLinkedAccounts(camelCaseAccounts);
+}
+
+export interface GetVerifiedPrivyEmailOptions {
+  readonly allowedDomain?: string;
+}
+
+export function getVerifiedPrivyEmail(
+  identityOrAccounts: unknown,
+  options: GetVerifiedPrivyEmailOptions = {},
+): string | null {
+  for (const account of getPrivyLinkedAccounts(identityOrAccounts)) {
+    const email = getVerifiedPrivyLinkedAccountEmail(account);
+    if (!email) continue;
+    if (!options.allowedDomain || email.endsWith(options.allowedDomain)) {
+      return email;
+    }
+  }
+  return null;
+}
+
+export function getVerifiedPrivyLinkedAccountEmail(
+  account: unknown,
+): string | null {
+  if (!isRecord(account) || Array.isArray(account)) return null;
+  const type = account.type;
+  if (
+    !isPrivyEmailProviderLinkedAccount(type) ||
+    !isPrivyLinkedAccountEmailVerified(account)
+  ) {
+    return null;
+  }
+
+  const emailSource = type === "email" ? account.address : account.email;
+  return normalizePrivyLinkedAccountEmail(emailSource);
+}
+
+function parsePrivyLinkedAccounts(value: unknown): readonly unknown[] {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== "string") return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function isPrivyEmailProviderLinkedAccount(type: unknown): boolean {
+  return (
+    type === "email" ||
+    type === "google_oauth" ||
+    type === "oauth" ||
+    type === "oidc" ||
+    type === "custom_auth"
+  );
+}
+
+function isPrivyLinkedAccountEmailVerified(
+  account: Record<string, unknown>,
+): boolean {
+  return (
+    account.email_verified === true ||
+    account.emailVerified === true ||
+    account.verified === true ||
+    hasPrivyLinkedAccountVerificationTimestamp(account)
+  );
+}
+
+function hasPrivyLinkedAccountVerificationTimestamp(
+  account: Record<string, unknown>,
+): boolean {
+  const lastVerifiedAt = account.lv;
+  if (typeof lastVerifiedAt === "number") {
+    return Number.isFinite(lastVerifiedAt) && lastVerifiedAt > 0;
+  }
+  if (typeof lastVerifiedAt === "string") {
+    return /^[1-9]\d*$/.test(lastVerifiedAt.trim());
+  }
+  return false;
+}
+
+function normalizePrivyLinkedAccountEmail(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const email = value.trim().toLowerCase();
+  return email ? email : null;
 }
 
 export function findCantonBalanceAmount(value: unknown): string | null {

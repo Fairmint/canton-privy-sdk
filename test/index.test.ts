@@ -27,6 +27,9 @@ import {
   formatCantonBalance,
   getCantonPartyIdPrefixError,
   getCantonPrivySigningStatus,
+  getPrivyLinkedAccounts,
+  getVerifiedPrivyEmail,
+  getVerifiedPrivyLinkedAccountEmail,
   hashCantonPartyAuthorizationPayload,
   hexToBytes,
   isPrivyLinkedSolanaPublicKey,
@@ -56,6 +59,8 @@ import {
   assertCantonExternalPartyAuthorizationSignatureAsync,
   assertCantonPartyAuthorizationSignature,
   assertCantonPartyAuthorizationSignatureAsync,
+  assertPrivyIdentityLinkedSolanaPublicKey,
+  assertPrivyIdentityToken,
   assertPrivyLinkedSolanaPublicKey,
   CantonPrivyServerAuthorizationError,
   createCantonExternalPartyAuthorizationVerificationRequest,
@@ -498,17 +503,19 @@ describe("@fairmint/canton-privy-sdk", () => {
   });
 
   test("checks whether a public key belongs to a linked Privy Solana wallet", () => {
+    const linkedAccounts = [
+      { type: "wallet", chain_type: "ethereum", address: "0x123" },
+      {
+        type: "wallet",
+        chain_type: "solana",
+        address: "11111111111111111111111111111111",
+      },
+    ];
     const identity = {
-      linked_accounts: [
-        { type: "wallet", chain_type: "ethereum", address: "0x123" },
-        {
-          type: "wallet",
-          chain_type: "solana",
-          address: "11111111111111111111111111111111",
-        },
-      ],
+      linked_accounts: JSON.stringify(linkedAccounts),
     };
 
+    expect(getPrivyLinkedAccounts(identity)).toEqual(linkedAccounts);
     expect(
       isPrivyLinkedSolanaPublicKey(
         identity,
@@ -530,6 +537,47 @@ describe("@fairmint/canton-privy-sdk", () => {
     expect(isPrivyLinkedSolanaPublicKey(identity, "not a base64 key!")).toBe(
       false,
     );
+  });
+
+  test("extracts verified Privy linked account emails", () => {
+    const verifiedEmailAccount = {
+      type: "email",
+      address: " Nick@Fairmint.CO ",
+      email_verified: true,
+    };
+    const verifiedOAuthAccount = {
+      type: "google_oauth",
+      email: "investor@example.com",
+      lv: "172800",
+    };
+    const unverifiedEmailAccount = {
+      type: "email",
+      address: "unverified@fairmint.co",
+    };
+    const identity = {
+      linked_accounts: JSON.stringify([
+        unverifiedEmailAccount,
+        verifiedEmailAccount,
+        verifiedOAuthAccount,
+      ]),
+    };
+
+    expect(getVerifiedPrivyLinkedAccountEmail(verifiedEmailAccount)).toBe(
+      "nick@fairmint.co",
+    );
+    expect(getVerifiedPrivyLinkedAccountEmail(verifiedOAuthAccount)).toBe(
+      "investor@example.com",
+    );
+    expect(
+      getVerifiedPrivyLinkedAccountEmail(unverifiedEmailAccount),
+    ).toBeNull();
+    expect(getVerifiedPrivyEmail(identity)).toBe("nick@fairmint.co");
+    expect(
+      getVerifiedPrivyEmail(identity, { allowedDomain: "@example.com" }),
+    ).toBe("investor@example.com");
+    expect(
+      getVerifiedPrivyEmail(identity, { allowedDomain: "@missing.example" }),
+    ).toBeNull();
   });
 
   test("extracts raw validator balance amounts for display", () => {
@@ -686,6 +734,38 @@ describe("@fairmint/canton-privy-sdk", () => {
     ]);
   });
 
+  test("uses GET query parameters for read-only Canton wallet routes", async () => {
+    const calls: {
+      path: string;
+      options: { method?: string; body?: unknown } | undefined;
+    }[] = [];
+    const client = createCantonWalletClient(
+      async (path, options) => {
+        calls.push({ path, options });
+        return { path } as never;
+      },
+      { basePath: "/api/onchain/canton", routeBasePath: "/wallet" },
+    );
+
+    await client.fetchCantonConnectedSynchronizers({ provider: "5n" });
+    await client.fetchCantonWalletParties({
+      provider: "intellect",
+      publicKeyBase64: "pub+/=",
+      partyName: "privy-test",
+    });
+
+    expect(calls).toEqual([
+      {
+        path: "/api/onchain/canton/wallet/connected-synchronizers?provider=5n",
+        options: undefined,
+      },
+      {
+        path: "/api/onchain/canton/wallet/parties?provider=intellect&publicKeyBase64=pub%2B%2F%3D&partyName=privy-test",
+        options: undefined,
+      },
+    ]);
+  });
+
   test("mounts the Canton wallet route client under an integration path", async () => {
     expect(createCantonWalletRoutePaths("/wallet/").session).toBe(
       "/wallet/session",
@@ -754,6 +834,13 @@ describe("@fairmint/canton-privy-sdk", () => {
         publicKeyBase64,
       }).address,
     ).toBe("11111111111111111111111111111111");
+    expect(
+      assertPrivyIdentityLinkedSolanaPublicKey({
+        identity,
+        publicKeyBase64,
+      }).address,
+    ).toBe("11111111111111111111111111111111");
+    expect(assertPrivyIdentityToken(identity)).toBe(identity);
     expect(
       assertCantonPartyMatchesPublicKey({ partyId, publicKeyBase64 }),
     ).toBe(
@@ -858,6 +945,30 @@ describe("@fairmint/canton-privy-sdk", () => {
         publicKeyBase64,
       }),
     ).toThrow(CantonPrivyServerAuthorizationError);
+    expect(() =>
+      assertPrivyLinkedSolanaPublicKey({
+        identityOrAccounts: { linked_accounts: [] },
+        publicKeyBase64,
+        failureMessage: "Custom linked wallet failure.",
+      }),
+    ).toThrow("Custom linked wallet failure.");
+    expect(() => assertPrivyIdentityToken(null)).toThrow(
+      "Privy identity token is required for Canton wallet actions.",
+    );
+    expect(() =>
+      assertPrivyIdentityLinkedSolanaPublicKey({
+        identity: null,
+        publicKeyBase64,
+        identityRequiredMessage: "Custom identity failure.",
+      }),
+    ).toThrow("Custom identity failure.");
+    expect(() =>
+      assertPrivyIdentityLinkedSolanaPublicKey({
+        identity: { linked_accounts: [] },
+        publicKeyBase64,
+        linkedPublicKeyRequiredMessage: "Custom linked wallet failure.",
+      }),
+    ).toThrow("Custom linked wallet failure.");
     expect(() =>
       assertCantonPartyMatchesPublicKey({
         partyId: "privy-test::bad",
