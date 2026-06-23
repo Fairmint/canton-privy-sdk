@@ -52,6 +52,8 @@ import {
 } from "../src/contracts.js";
 import {
   assertCantonPartyMatchesPublicKey,
+  assertCantonExternalPartyAuthorizationSignature,
+  assertCantonPartyAuthorizationSignature,
   assertPrivyLinkedSolanaPublicKey,
   CantonPrivyServerAuthorizationError,
   createCantonExternalPartyAuthorizationVerificationRequest,
@@ -834,6 +836,60 @@ describe("@fairmint/canton-privy-sdk", () => {
     expect(externalPartyVerification.message).toContain(
       "externalParty:privy-test",
     );
+
+    const verifySignature = vi.fn();
+    expect(
+      assertCantonPartyAuthorizationSignature({
+        partyId,
+        publicKeyBase64,
+        authorizationSignatureBase64: "party-signature",
+        verifySignature,
+        authorization: {
+          userId: "app-user-1",
+          privyId: "did:privy:user-1",
+          provider: "5n",
+          network: "devnet",
+          partyId,
+          action: "balance",
+          payload: { publicKeyBase64 },
+        },
+      }),
+    ).toBe(
+      "1220ea618da83b6c6b2c4557ffa17d722045169f52b8f50f3b31fc867e266de7e53d",
+    );
+    expect(verifySignature).toHaveBeenCalledWith({
+      publicKeyBase64,
+      payload: expect.any(Uint8Array),
+      signatureBase64: "party-signature",
+      failureMessage: "Invalid Canton party authorization signature.",
+    });
+    const partySignatureCall = verifySignature.mock.calls[0]?.[0];
+    expect(partySignatureCall).toBeDefined();
+    expect(new TextDecoder().decode(partySignatureCall?.payload)).toContain(
+      "party:privy-test::",
+    );
+
+    assertCantonExternalPartyAuthorizationSignature({
+      publicKeyBase64,
+      authorizationSignatureBase64: "external-signature",
+      signatureFailureMessage: "Custom failure.",
+      verifySignature,
+      authorization: {
+        userId: "app-user-1",
+        privyId: "did:privy:user-1",
+        provider: "5n",
+        network: "devnet",
+        externalParty: "privy-test",
+        action: "external-party-prepare",
+        payload: { partyName: "privy-test", publicKeyBase64 },
+      },
+    });
+    expect(verifySignature).toHaveBeenLastCalledWith({
+      publicKeyBase64,
+      payload: expect.any(Uint8Array),
+      signatureBase64: "external-signature",
+      failureMessage: "Custom failure.",
+    });
 
     expect(() =>
       assertPrivyLinkedSolanaPublicKey({
