@@ -13,7 +13,6 @@ import {
   CANTON_PRIVY_AUTO_SIGN_UI_OPTIONS,
   canonicalizeCantonAuthorizationPayload,
   type CantonPrivyWalletCandidate,
-  type CantonWalletBalances,
   chooseCantonSigningWallet,
   createCantonPartyIdPrefixHint,
   createSolanaPrivyCantonWalletCandidate,
@@ -24,7 +23,6 @@ import {
   extractCantonPartyIdPrefix,
   extractCantonPartyIdPublicKeyFingerprint,
   findCantonBalanceAmount,
-  findCantonCoinBalance,
   findPrivyLinkedSolanaWalletAccount,
   formatCantonBalance,
   getCantonPartyIdPrefixError,
@@ -34,7 +32,6 @@ import {
   isPrivyLinkedSolanaPublicKey,
   normalizeBase64Key,
   normalizeCantonCcAmount,
-  normalizeCantonContractItem,
   normalizeCantonPartyIdPrefix,
   normalizeCantonTransferDescription,
   normalizeEd25519PublicKeyBase64,
@@ -535,112 +532,6 @@ describe("@fairmint/canton-privy-sdk", () => {
     );
   });
 
-  test("normalizes flat active contract items", () => {
-    expect(
-      normalizeCantonContractItem({
-        contractId: "cid",
-        templateId: "pkg:Module:Template",
-        createArgument: { owner: "party" },
-        createdEventBlob: "blob",
-      }),
-    ).toEqual({
-      contractId: "cid",
-      templateId: "pkg:Module:Template",
-      createArgument: { owner: "party" },
-      createdEventBlob: "blob",
-      createdAt: null,
-    });
-  });
-
-  test("normalizes wrapped ledger API active contract items", () => {
-    expect(
-      normalizeCantonContractItem({
-        workflowId: "",
-        contractEntry: {
-          JsActiveContract: {
-            createdEvent: {
-              contractId: "wrapped-cid",
-              templateId: "pkg:Wrapped:Template",
-              createArgument: { amount: "1" },
-              createdEventBlob: "wrapped-blob",
-              createdAt: "2026-06-15T00:00:00.000Z",
-            },
-          },
-        },
-      }),
-    ).toEqual({
-      contractId: "wrapped-cid",
-      templateId: "pkg:Wrapped:Template",
-      createArgument: { amount: "1" },
-      createdEventBlob: "wrapped-blob",
-      createdAt: "2026-06-15T00:00:00.000Z",
-    });
-  });
-
-  test("handles malformed active contract items defensively", () => {
-    expect(normalizeCantonContractItem(null)).toEqual({
-      contractId: "",
-      templateId: "",
-      createArgument: null,
-      createdEventBlob: null,
-      createdAt: null,
-    });
-
-    expect(
-      normalizeCantonContractItem({
-        contractEntry: {
-          JsActiveContract: {
-            createdEvent: {
-              contractId: 123,
-              templateId: null,
-              createArgument: Symbol("bad"),
-              createdEventBlob: 456,
-              createdAt: false,
-            },
-          },
-        },
-      }),
-    ).toEqual({
-      contractId: "",
-      templateId: "",
-      createArgument: null,
-      createdEventBlob: null,
-      createdAt: null,
-    });
-  });
-
-  test("finds Canton Coin balances by Amulet instrument id", () => {
-    const balances: CantonWalletBalances = {
-      partyId: "party",
-      fetchedAt: "2026-06-15T00:00:00.000Z",
-      tokens: [
-        {
-          instrumentId: { admin: "admin", id: "USDC" },
-          totalUnlockedBalance: "2",
-          totalLockedBalance: "0",
-          totalBalance: "2",
-          unlockedUtxos: [],
-          lockedUtxos: [],
-        },
-        {
-          instrumentId: { admin: "dso", id: "Amulet" },
-          totalUnlockedBalance: "1",
-          totalLockedBalance: "3",
-          totalBalance: "4",
-          unlockedUtxos: [],
-          lockedUtxos: [],
-        },
-      ],
-    };
-
-    expect(
-      findCantonCoinBalance(balances, { expectedAdmin: "dso" })?.totalBalance,
-    ).toBe("4");
-    expect(
-      findCantonCoinBalance(balances, { expectedAdmin: "unknown" }),
-    ).toBeNull();
-  });
-
   test("extracts raw validator balance amounts for display", () => {
     expect(findCantonBalanceAmount({ effective_unlocked_qty: " 5.25 " })).toBe(
       "5.25",
@@ -1065,67 +956,5 @@ describe("@fairmint/canton-privy-sdk", () => {
     ).toThrow(
       "verifySignature returned a Promise; use assertCantonPartyAuthorizationSignatureAsync",
     );
-  });
-
-  test("prefers exact Amulet balances before case-insensitive fallbacks", () => {
-    const balances: CantonWalletBalances = {
-      partyId: "party",
-      fetchedAt: "2026-06-15T00:00:00.000Z",
-      tokens: [
-        {
-          instrumentId: { admin: "dso", id: "amulet" },
-          totalUnlockedBalance: "1",
-          totalLockedBalance: "0",
-          totalBalance: "1",
-          unlockedUtxos: [],
-          lockedUtxos: [],
-        },
-        {
-          instrumentId: { admin: "dso", id: "Amulet" },
-          totalUnlockedBalance: "4",
-          totalLockedBalance: "0",
-          totalBalance: "4",
-          unlockedUtxos: [],
-          lockedUtxos: [],
-        },
-      ],
-    };
-
-    expect(
-      findCantonCoinBalance(balances, { expectedAdmin: "dso" })?.totalBalance,
-    ).toBe("4");
-  });
-
-  test("does not match arbitrary token ids or admins containing amulet", () => {
-    const balances: CantonWalletBalances = {
-      partyId: "party",
-      fetchedAt: "2026-06-15T00:00:00.000Z",
-      tokens: [
-        {
-          instrumentId: { admin: "admin", id: "FakeAmuletCoin" },
-          totalUnlockedBalance: "999",
-          totalLockedBalance: "0",
-          totalBalance: "999",
-          unlockedUtxos: [],
-          lockedUtxos: [],
-        },
-        {
-          instrumentId: { admin: "dso", id: "amulet" },
-          totalUnlockedBalance: "1",
-          totalLockedBalance: "0",
-          totalBalance: "1",
-          unlockedUtxos: [],
-          lockedUtxos: [],
-        },
-      ],
-    };
-
-    expect(
-      findCantonCoinBalance(balances, { expectedAdmin: "dso" })?.totalBalance,
-    ).toBe("1");
-    expect(
-      findCantonCoinBalance(balances, { expectedAdmin: "admin" }),
-    ).toBeNull();
-    expect(findCantonCoinBalance(balances, { expectedAdmin: " " })).toBeNull();
   });
 });

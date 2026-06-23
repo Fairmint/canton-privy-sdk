@@ -2,13 +2,6 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { utf8ToBytes } from "@noble/hashes/utils.js";
 
 export type CantonWalletChainType = "solana" | "stellar";
-export type CantonContractCreateArgument =
-  | readonly unknown[]
-  | Record<string, unknown>
-  | string
-  | number
-  | boolean
-  | null;
 
 export interface CantonPrivySigningUiOptions {
   readonly buttonText: string;
@@ -80,43 +73,6 @@ export interface CantonExternalPartyAuthorizationMessageInput extends CantonAuth
   readonly externalParty: string;
 }
 
-export interface CantonInstrumentId {
-  readonly admin: string;
-  readonly id: string;
-}
-
-export interface CantonUnlockedUtxo {
-  readonly contractId: string;
-  readonly amount: string;
-  readonly metadata?: Record<string, unknown>;
-}
-
-export interface CantonLockedUtxo {
-  readonly contractId: string;
-  readonly amount: string;
-  readonly lock?: Record<string, unknown>;
-  readonly metadata?: Record<string, unknown>;
-}
-
-export interface CantonTokenBalance {
-  readonly instrumentId: CantonInstrumentId;
-  readonly totalUnlockedBalance: string;
-  readonly totalLockedBalance: string;
-  readonly totalBalance: string;
-  readonly unlockedUtxos: readonly CantonUnlockedUtxo[];
-  readonly lockedUtxos: readonly CantonLockedUtxo[];
-}
-
-export interface CantonWalletBalances {
-  readonly partyId: string;
-  readonly fetchedAt: string;
-  readonly tokens: readonly CantonTokenBalance[];
-}
-
-export interface CantonCoinBalanceLookupOptions {
-  readonly expectedAdmin: string;
-}
-
 export type CantonWalletPartyAuthorizationAction =
   | "active-contracts"
   | "balance"
@@ -147,14 +103,6 @@ export interface RecoverCantonWalletPartiesOptions {
   readonly publicKeyFingerprint: string;
   readonly storedWallets: readonly CantonStoredWalletParty[];
   readonly cantonPartyIds: readonly string[];
-}
-
-export interface CantonNormalizedContract {
-  readonly contractId: string;
-  readonly templateId: string;
-  readonly createArgument: CantonContractCreateArgument;
-  readonly createdEventBlob: string | null;
-  readonly createdAt: string | null;
 }
 
 export interface CreateSolanaPrivyCantonWalletCandidateOptions {
@@ -852,36 +800,6 @@ export function getPrivyLinkedAccounts(
   return Array.isArray(camelCaseAccounts) ? camelCaseAccounts : [];
 }
 
-export function normalizeCantonContractItem(
-  item: unknown,
-): CantonNormalizedContract {
-  if (!isRecord(item)) {
-    return emptyNormalizedContract();
-  }
-
-  return contractFromCreatedEvent(findCreatedEventPayload(item));
-}
-
-export function findCantonCoinBalance(
-  balances: CantonWalletBalances | null | undefined,
-  options: CantonCoinBalanceLookupOptions,
-): CantonTokenBalance | null {
-  const expectedAdmin = options.expectedAdmin.trim();
-  if (!expectedAdmin) return null;
-
-  let partialMatch: CantonTokenBalance | null = null;
-  for (const token of balances?.tokens ?? []) {
-    if (token.instrumentId.admin !== expectedAdmin) continue;
-
-    const instrumentId = token.instrumentId.id;
-    if (instrumentId === "Amulet") return token;
-    if (!partialMatch && instrumentId.toLowerCase() === "amulet") {
-      partialMatch = token;
-    }
-  }
-  return partialMatch;
-}
-
 export function findCantonBalanceAmount(value: unknown): string | null {
   if (!isRecord(value)) return null;
   for (const key of [
@@ -1014,15 +932,6 @@ function isMatchingPrivySolanaWalletAccount(
   );
 }
 
-function findCreatedEventPayload(
-  item: Record<string, unknown>,
-): Record<string, unknown> {
-  const contractEntry = toRecord(item.contractEntry);
-  const activeContract = toRecord(contractEntry?.JsActiveContract);
-  const createdEvent = toRecord(activeContract?.createdEvent);
-  return createdEvent ?? item;
-}
-
 function hasCantonSigningMaterial(wallet: CantonPrivyWalletCandidate): boolean {
   return (
     normalizeBase64Key(wallet.publicKeyBase64) !== null &&
@@ -1034,54 +943,6 @@ function singleItemOrNull<T>(items: readonly T[]): T | null {
   return items.length === 1 ? (items[0] ?? null) : null;
 }
 
-function contractFromCreatedEvent(
-  createdEvent: Record<string, unknown>,
-): CantonNormalizedContract {
-  return {
-    contractId: toStringField(createdEvent.contractId),
-    templateId: toStringField(createdEvent.templateId),
-    createArgument: toCreateArgument(createdEvent.createArgument),
-    createdEventBlob: toNullableStringField(createdEvent.createdEventBlob),
-    createdAt: toNullableStringField(createdEvent.createdAt),
-  };
-}
-
-function emptyNormalizedContract(): CantonNormalizedContract {
-  return {
-    contractId: "",
-    templateId: "",
-    createArgument: null,
-    createdEventBlob: null,
-    createdAt: null,
-  };
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function toRecord(value: unknown): Record<string, unknown> | null {
-  return isRecord(value) ? value : null;
-}
-
-function toCreateArgument(value: unknown): CantonContractCreateArgument {
-  if (value == null) return null;
-  if (Array.isArray(value)) return value;
-  if (isRecord(value)) return value;
-  if (
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean"
-  ) {
-    return value;
-  }
-  return null;
-}
-
-function toStringField(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
-function toNullableStringField(value: unknown): string | null {
-  return typeof value === "string" ? value : null;
 }
