@@ -19,6 +19,10 @@ import type {
   CantonProviderTransferPrepareResult,
   CantonProviderTransferSubmitInput,
   CantonProviderTransferSubmitResult,
+  CantonTransferPreapprovalPrepareInput,
+  CantonTransferPreapprovalPrepareResult,
+  CantonTransferPreapprovalSubmitInput,
+  CantonTransferPreapprovalSubmitResult,
   CantonWalletPartiesInput,
   CantonWalletPartiesResult,
   CantonWalletSessionResult,
@@ -66,6 +70,12 @@ export interface CantonWalletClient {
   readonly submitCantonProviderTransfer: (
     input: CantonProviderTransferSubmitInput,
   ) => Promise<CantonProviderTransferSubmitResult>;
+  readonly prepareCantonTransferPreapproval: (
+    input: CantonTransferPreapprovalPrepareInput,
+  ) => Promise<CantonTransferPreapprovalPrepareResult>;
+  readonly submitCantonTransferPreapproval: (
+    input: CantonTransferPreapprovalSubmitInput,
+  ) => Promise<CantonTransferPreapprovalSubmitResult>;
   readonly fetchCantonProviderBalance: (
     input: CantonProviderBalanceInput,
   ) => Promise<CantonProviderBalanceResult>;
@@ -96,6 +106,8 @@ export function createCantonWalletRoutePaths(routeBasePath = "/canton-wallet") {
     providerTransferPrepare: route("provider-transfer-prepare"),
     providerTransferSubmit: route("provider-transfer-submit"),
     session: route("session"),
+    transferPreapprovalPrepare: route("transfer-preapproval-prepare"),
+    transferPreapprovalSubmit: route("transfer-preapproval-submit"),
   } as const;
 }
 
@@ -118,6 +130,8 @@ export const CANTON_WALLET_ROUTE_METHODS = {
   providerTransferPrepare: "POST",
   providerTransferSubmit: "POST",
   session: "GET",
+  transferPreapprovalPrepare: "POST",
+  transferPreapprovalSubmit: "POST",
 } as const satisfies Record<CantonWalletRouteName, CantonWalletRequestMethod>;
 
 export function createCantonWalletClient(
@@ -210,6 +224,20 @@ export function createCantonWalletClient(
       return post<CantonProviderTransferSubmitResult>(
         "providerTransferSubmit",
         routePaths.providerTransferSubmit,
+        input,
+      );
+    },
+    prepareCantonTransferPreapproval(input) {
+      return post<CantonTransferPreapprovalPrepareResult>(
+        "transferPreapprovalPrepare",
+        routePaths.transferPreapprovalPrepare,
+        input,
+      );
+    },
+    submitCantonTransferPreapproval(input) {
+      return post<CantonTransferPreapprovalSubmitResult>(
+        "transferPreapprovalSubmit",
+        routePaths.transferPreapprovalSubmit,
         input,
       );
     },

@@ -4,6 +4,8 @@ import { z } from "zod";
 import {
   base58ToBytes,
   base64ToBytes,
+  CANTON_PRIVY_ACCESS_TOKEN_HEADER,
+  CANTON_PRIVY_IDENTITY_TOKEN_HEADER,
   buildCantonExternalPartyAuthorizationMessage,
   buildCantonPartyAuthorizationMessage,
   buildCantonPartyId,
@@ -12,8 +14,11 @@ import {
   bytesToHex,
   CANTON_PRIVY_AUTO_SIGN_UI_OPTIONS,
   canonicalizeCantonAuthorizationPayload,
+  assertCantonSigningWallet,
   type CantonPrivyWalletCandidate,
   chooseCantonSigningWallet,
+  chooseRecoveredCantonWalletParty,
+  createCantonPrivyAuthHeaders,
   createCantonPartyIdPrefixHint,
   createSolanaPrivyCantonWalletCandidate,
   createSolanaPrivyCantonWalletCandidateForMode,
@@ -38,10 +43,14 @@ import {
   normalizeCantonPartyIdPrefix,
   normalizeCantonTransferDescription,
   normalizeEd25519PublicKeyBase64,
+  normalizePrivySignatureResult,
+  normalizePrivySignatureResultBytes,
+  normalizePrivyUserIdentity,
   parseCantonCcAmountMicros,
   recoverCantonWalletParties,
   shortenCantonIdentifier,
   shortenCantonPartyId,
+  signCantonHashWithPrivy,
   solanaAddressToPublicKeyBase64,
   withPrivySigningTimeout,
 } from "../src/index.js";
@@ -352,6 +361,48 @@ describe("@fairmint/canton-privy-sdk", () => {
     expect(calls).toHaveLength(2);
   });
 
+  test("asserts and signs with Canton signing wallet candidates", async () => {
+    const signHashHex = vi.fn(async () => "c2lnbmF0dXJl");
+    const wallet: CantonPrivyWalletCandidate = {
+      address: "So111",
+      chainType: "solana",
+      publicKeyBase64: "pub",
+      signHashHex,
+    };
+
+    expect(assertCantonSigningWallet(wallet)).toBe(wallet);
+    await expect(
+      signCantonHashWithPrivy(wallet, "deadbeef", { title: "Send CC" }),
+    ).resolves.toEqual({
+      publicKeyBase64: "pub",
+      signatureBase64: "c2lnbmF0dXJl",
+    });
+    expect(signHashHex).toHaveBeenCalledWith("deadbeef", { title: "Send CC" });
+    expect(() =>
+      assertCantonSigningWallet({
+        address: "So222",
+        chainType: "solana",
+        publicKeyBase64: null,
+      }),
+    ).toThrow("Select a Canton signing wallet");
+  });
+
+  test("normalizes Privy signature results from common return shapes", () => {
+    expect(
+      normalizePrivySignatureResult({ signature: new Uint8Array([1, 2, 3]) }),
+    ).toBe("AQID");
+    expect(normalizePrivySignatureResult([255, 0])).toBe("/wA=");
+    expect(normalizePrivySignatureResult("AQID")).toBe("AQID");
+    expect([
+      ...normalizePrivySignatureResultBytes(
+        new Uint8Array([222, 173, 190, 239]).buffer,
+      ),
+    ]).toEqual([222, 173, 190, 239]);
+    expect(() => normalizePrivySignatureResult({})).toThrow(
+      "Privy signature result did not include signature bytes.",
+    );
+  });
+
   test("passes Privy auto-sign UI options through to Solana signing", async () => {
     const wallet = {
       address: "11111111111111111111111111111111",
@@ -581,6 +632,43 @@ describe("@fairmint/canton-privy-sdk", () => {
     ).toBeNull();
   });
 
+  test("creates Privy auth headers and normalizes user identities", () => {
+    expect(
+      createCantonPrivyAuthHeaders({
+        accessToken: " access-token ",
+        identityToken: " identity-token ",
+      }),
+    ).toEqual({
+      [CANTON_PRIVY_ACCESS_TOKEN_HEADER]: "access-token",
+      [CANTON_PRIVY_IDENTITY_TOKEN_HEADER]: "identity-token",
+    });
+    expect(
+      createCantonPrivyAuthHeaders({
+        accessToken: "access-token",
+        identityToken: " ",
+      }),
+    ).toEqual({
+      [CANTON_PRIVY_ACCESS_TOKEN_HEADER]: "access-token",
+    });
+    expect(() => createCantonPrivyAuthHeaders({ accessToken: " " })).toThrow(
+      "Privy access token is required",
+    );
+
+    const linkedAccounts = [{ type: "wallet", chain_type: "solana" }];
+    expect(
+      normalizePrivyUserIdentity({
+        id: " did:privy:user-1 ",
+        linkedAccounts,
+        custom_metadata: { role: "demo" },
+      }),
+    ).toEqual({
+      id: "did:privy:user-1",
+      linked_accounts: linkedAccounts,
+      custom_metadata: { role: "demo" },
+    });
+    expect(normalizePrivyUserIdentity({ id: "" })).toBeNull();
+  });
+
   test("extracts raw validator balance amounts for display", () => {
     expect(findCantonBalanceAmount({ effective_unlocked_qty: " 5.25 " })).toBe(
       "5.25",
@@ -602,27 +690,26 @@ describe("@fairmint/canton-privy-sdk", () => {
   });
 
   test("merges stored and recovered Canton wallet parties", () => {
-    expect(
-      recoverCantonWalletParties({
-        publicKeyFingerprint: "1220primary",
-        storedWallets: [
-          {
-            partyId: "stored-other::1220other",
-            createdAt: "2026-06-01T00:00:00.000Z",
-          },
-          {
-            partyId: " stored-primary::1220primary ",
-            createdAt: "2026-06-02T00:00:00.000Z",
-          },
-          { partyId: "invalid", createdAt: "2026-06-03T00:00:00.000Z" },
-        ],
-        cantonPartyIds: [
-          "stored-primary::1220primary",
-          "canton-only::1220x",
-          "invalid-canton-party",
-        ],
-      }),
-    ).toEqual([
+    const recovered = recoverCantonWalletParties({
+      publicKeyFingerprint: "1220primary",
+      storedWallets: [
+        {
+          partyId: "stored-other::1220other",
+          createdAt: "2026-06-01T00:00:00.000Z",
+        },
+        {
+          partyId: " stored-primary::1220primary ",
+          createdAt: "2026-06-02T00:00:00.000Z",
+        },
+        { partyId: "invalid", createdAt: "2026-06-03T00:00:00.000Z" },
+      ],
+      cantonPartyIds: [
+        "stored-primary::1220primary",
+        "canton-only::1220x",
+        "invalid-canton-party",
+      ],
+    });
+    expect(recovered).toEqual([
       {
         partyId: "stored-primary::1220primary",
         publicKeyFingerprint: "1220primary",
@@ -642,6 +729,24 @@ describe("@fairmint/canton-privy-sdk", () => {
         createdAt: "2026-06-01T00:00:00.000Z",
       },
     ]);
+    expect(
+      chooseRecoveredCantonWalletParty(
+        { publicKeyFingerprint: "1220primary", parties: recovered },
+        { partyPrefix: " stored-primary " },
+      )?.partyId,
+    ).toBe("stored-primary::1220primary");
+    expect(
+      chooseRecoveredCantonWalletParty({
+        publicKeyFingerprint: "1220primary",
+        parties: recovered.slice(0, 1),
+      })?.partyId,
+    ).toBe("stored-primary::1220primary");
+    expect(
+      chooseRecoveredCantonWalletParty({
+        publicKeyFingerprint: "1220primary",
+        parties: recovered,
+      }),
+    ).toBeNull();
   });
 
   test("shares Canton wallet route schemas across backend and browser clients", () => {
@@ -711,6 +816,24 @@ describe("@fairmint/canton-privy-sdk", () => {
         expiresAt: "2026-06-25T00:00:00.000Z",
         prepareToken: "prepare-token",
         signatureBase64: "not base64!",
+      }).success,
+    ).toBe(false);
+    expect(
+      schemas.transferPreapprovalPrepareInputSchema.parse({
+        provider: "5n",
+        partyId: "party::1220abcd",
+        publicKeyBase64: "pub",
+      }).partyId,
+    ).toBe("party::1220abcd");
+    expect(
+      schemas.transferPreapprovalSubmitInputSchema.safeParse({
+        provider: "5n",
+        partyId: "party::1220abcd",
+        publicKeyBase64: "pub",
+        setupProposalContractId: "proposal-contract-id",
+        preparedTransaction: "dHg=",
+        preparedTransactionHashHex: "abc",
+        signatureBase64: "c2ln",
       }).success,
     ).toBe(false);
     expect(
@@ -809,6 +932,8 @@ describe("@fairmint/canton-privy-sdk", () => {
       externalPartyPrepare: "POST",
       parties: "GET",
       session: "GET",
+      transferPreapprovalPrepare: "POST",
+      transferPreapprovalSubmit: "POST",
     });
     expect(calls).toEqual([
       {
@@ -849,6 +974,20 @@ describe("@fairmint/canton-privy-sdk", () => {
       amount: "1",
       publicKeyBase64: "pub",
     });
+    await client.prepareCantonTransferPreapproval({
+      provider: "5n",
+      partyId: "privy-test::fingerprint",
+      publicKeyBase64: "pub",
+    });
+    await client.submitCantonTransferPreapproval({
+      provider: "5n",
+      partyId: "privy-test::fingerprint",
+      publicKeyBase64: "pub",
+      setupProposalContractId: "setup-proposal-contract-id",
+      preparedTransaction: "dHg=",
+      preparedTransactionHashHex: "deadbeef",
+      signatureBase64: "c2ln",
+    });
 
     expect(calls).toEqual([
       {
@@ -864,6 +1003,32 @@ describe("@fairmint/canton-privy-sdk", () => {
             receiverPartyId: "privy-test::fingerprint",
             amount: "1",
             publicKeyBase64: "pub",
+          },
+        },
+      },
+      {
+        path: "/api/onchain/canton/wallet/transfer-preapproval-prepare",
+        options: {
+          method: "POST",
+          body: {
+            provider: "5n",
+            partyId: "privy-test::fingerprint",
+            publicKeyBase64: "pub",
+          },
+        },
+      },
+      {
+        path: "/api/onchain/canton/wallet/transfer-preapproval-submit",
+        options: {
+          method: "POST",
+          body: {
+            provider: "5n",
+            partyId: "privy-test::fingerprint",
+            publicKeyBase64: "pub",
+            setupProposalContractId: "setup-proposal-contract-id",
+            preparedTransaction: "dHg=",
+            preparedTransactionHashHex: "deadbeef",
+            signatureBase64: "c2ln",
           },
         },
       },
