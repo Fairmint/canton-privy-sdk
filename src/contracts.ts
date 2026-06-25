@@ -266,6 +266,27 @@ export function createCantonWalletRouteSchemas<
     ),
     publicKeyBase64: cantonWalletPublicKeyBase64Schema,
   });
+  const transferPreapprovalPrepareInputSchema = balanceInputSchema;
+  const transferPreapprovalSubmitInputSchema =
+    transferPreapprovalPrepareInputSchema.extend({
+      publicKeyFingerprint: publicKeyFingerprintSchema
+        .optional()
+        .describe(
+          "Fingerprint of the public key that signed the setup-proposal hash.",
+        ),
+      setupProposalContractId: createCantonWalletNonEmptyStringSchema(
+        "ExternalPartySetupProposal contract ID.",
+      ),
+      preparedTransaction: createCantonWalletBase64StringSchema(
+        "Prepared setup-proposal acceptance blob.",
+      ),
+      preparedTransactionHashHex: createCantonWalletHexStringSchema(
+        "Prepared setup-proposal acceptance hash signed by the browser.",
+      ),
+      signatureBase64: createCantonWalletBase64StringSchema(
+        "User-approved Ed25519 signature over the prepared acceptance hash.",
+      ),
+    });
   const connectedSynchronizersInputSchema = z.object({
     provider: providerSchema,
   });
@@ -507,6 +528,65 @@ export function createCantonWalletRouteSchemas<
     ).describe("ISO timestamp when the balance response was fetched."),
     raw: z.unknown().describe("Raw balance response."),
   });
+  const transferPreapprovalPrepareOutputSchema = z.object({
+    partyId: partyIdSchema.describe(
+      "External Canton party that will receive direct transfers.",
+    ),
+    publicKeyFingerprint: publicKeyFingerprintSchema.describe(
+      "Fingerprint suffix extracted from the party ID.",
+    ),
+    setupProposalContractId: createCantonWalletNonEmptyStringSchema(
+      "ExternalPartySetupProposal contract ID to accept.",
+    )
+      .nullable()
+      .describe(
+        "ExternalPartySetupProposal contract ID to accept, when prepare is needed.",
+      ),
+    alreadyPreapproved: z
+      .boolean()
+      .describe(
+        "Whether this party already has a TransferPreapproval contract.",
+      ),
+    transferPreapprovalContractId: createCantonWalletNonEmptyStringSchema(
+      "Existing TransferPreapproval contract ID.",
+    )
+      .nullable()
+      .describe(
+        "Existing TransferPreapproval contract ID, when one is already present.",
+      ),
+    preparedTransaction: createCantonWalletBase64StringSchema(
+      "Base64 prepared setup-proposal acceptance transaction for approval.",
+    )
+      .nullable()
+      .describe(
+        "Base64 prepared setup-proposal acceptance transaction for approval.",
+      ),
+    preparedTransactionHashHex: createCantonWalletHexStringSchema(
+      "Hex hash the user must sign.",
+    )
+      .nullable()
+      .describe("Hex hash the user must sign."),
+    hashingDetails: createCantonWalletNonEmptyStringSchema(
+      "Verbose hashing details, when present.",
+    )
+      .nullable()
+      .describe("Verbose hashing details, when present."),
+    raw: z.unknown().describe("Raw validator setup-proposal response."),
+  });
+  const transferPreapprovalSubmitOutputSchema = z.object({
+    partyId: partyIdSchema.describe(
+      "External Canton party that accepted the setup proposal.",
+    ),
+    transferPreapprovalContractId: createCantonWalletNonEmptyStringSchema(
+      "Created TransferPreapproval contract ID.",
+    ),
+    updateId: createCantonWalletNonEmptyStringSchema(
+      "Canton update ID returned by submit.",
+    ),
+    raw: z
+      .unknown()
+      .describe("Raw validator setup-proposal acceptance response."),
+  });
   const connectedSynchronizersOutputSchema = z.object({
     synchronizerId: createCantonWalletNonEmptyStringSchema(
       "First synchronizer ID parsed from the response.",
@@ -540,6 +620,10 @@ export function createCantonWalletRouteSchemas<
     providerTransferSubmitInputSchema,
     providerTransferSubmitOutputSchema,
     sessionOutputSchema,
+    transferPreapprovalPrepareInputSchema,
+    transferPreapprovalPrepareOutputSchema,
+    transferPreapprovalSubmitInputSchema,
+    transferPreapprovalSubmitOutputSchema,
     walletPartiesInputSchema,
     walletPartiesOutputSchema,
     walletPartySourceSchema,
@@ -594,6 +678,18 @@ export type CantonProviderTransferSubmitInput = z.infer<
 >;
 export type CantonProviderTransferSubmitResult = z.infer<
   CantonWalletRouteSchemas["providerTransferSubmitOutputSchema"]
+>;
+export type CantonTransferPreapprovalPrepareInput = z.infer<
+  CantonWalletRouteSchemas["transferPreapprovalPrepareInputSchema"]
+>;
+export type CantonTransferPreapprovalPrepareResult = z.infer<
+  CantonWalletRouteSchemas["transferPreapprovalPrepareOutputSchema"]
+>;
+export type CantonTransferPreapprovalSubmitInput = z.infer<
+  CantonWalletRouteSchemas["transferPreapprovalSubmitInputSchema"]
+>;
+export type CantonTransferPreapprovalSubmitResult = z.infer<
+  CantonWalletRouteSchemas["transferPreapprovalSubmitOutputSchema"]
 >;
 export type CantonProviderBalanceInput = z.infer<
   CantonWalletRouteSchemas["providerBalanceInputSchema"]

@@ -41,6 +41,16 @@ export interface SolanaPrivyWallet {
   readonly standardWallet?: { readonly name?: string | null };
 }
 
+export type CantonPrivySignatureValue =
+  | Uint8Array
+  | ArrayBuffer
+  | readonly number[]
+  | string;
+
+export interface CantonPrivySignatureResult {
+  readonly signature: CantonPrivySignatureValue;
+}
+
 export interface SolanaPrivySignMessageInput<
   TWallet extends SolanaPrivyWallet,
 > {
@@ -53,7 +63,7 @@ export interface SolanaPrivySignMessageInput<
 
 export type SolanaPrivySignMessage<TWallet extends SolanaPrivyWallet> = (
   input: SolanaPrivySignMessageInput<TWallet>,
-) => Promise<{ readonly signature: Uint8Array }>;
+) => Promise<CantonPrivySignatureResult>;
 
 export interface CantonAuthorizationMessageInput {
   readonly action: string;
@@ -79,7 +89,9 @@ export type CantonWalletPartyAuthorizationAction =
   | "cc-transfer-prepare"
   | "cc-transfer-submit"
   | "provider-transfer-prepare"
-  | "provider-transfer-submit";
+  | "provider-transfer-submit"
+  | "transfer-preapproval-prepare"
+  | "transfer-preapproval-submit";
 
 export type CantonWalletExternalPartyAuthorizationAction =
   | "external-party-prepare"
@@ -97,6 +109,15 @@ export interface CantonRecoveredWalletParty {
   readonly publicKeyFingerprint: string;
   readonly source: CantonWalletPartySource;
   readonly createdAt: string | null;
+}
+
+export interface CantonRecoveredWalletPartiesResult {
+  readonly publicKeyFingerprint: string;
+  readonly parties: readonly CantonRecoveredWalletParty[];
+}
+
+export interface ChooseRecoveredCantonWalletPartyOptions {
+  readonly partyPrefix?: string | null;
 }
 
 export interface RecoverCantonWalletPartiesOptions {
@@ -144,6 +165,32 @@ export interface PrivyLinkedSolanaWalletAccount {
   readonly [key: string]: unknown;
 }
 
+export interface CantonPrivyNormalizedIdentity {
+  readonly id: string;
+  readonly linked_accounts: readonly unknown[];
+  readonly custom_metadata?: unknown;
+}
+
+export interface CreateCantonPrivyAuthHeadersInput {
+  readonly accessToken: string | null | undefined;
+  readonly identityToken?: string | null | undefined;
+}
+
+export type CantonPrivyAuthHeaders = Record<string, string>;
+
+export interface CantonPrivySigningWalletCandidate extends CantonPrivyWalletCandidate {
+  readonly publicKeyBase64: string;
+  readonly signHashHex: (
+    hashHex: string,
+    uiOptions?: CantonPrivySigningUiOptionsOverride,
+  ) => Promise<string>;
+}
+
+export interface CantonPrivyHashSignature {
+  readonly publicKeyBase64: string;
+  readonly signatureBase64: string;
+}
+
 export const PRIVY_SIGNING_TIMEOUT_MS = 30_000;
 export const DEFAULT_CANTON_PRIVY_SIGNING_UI_OPTIONS: CantonPrivySigningUiOptions =
   {
@@ -167,6 +214,9 @@ export const CANTON_PRIVY_INTEGRATION_REQUIREMENTS: readonly string[] = [
   "Never export private keys or perform unattended signing on the backend.",
 ];
 
+export const CANTON_PRIVY_ACCESS_TOKEN_HEADER = "x-privy-access-token";
+export const CANTON_PRIVY_IDENTITY_TOKEN_HEADER = "privy-id-token";
+
 export const CANTON_BACKEND_INTEGRATION_REQUIREMENTS: readonly string[] = [
   "Prepare Canton topology transactions and interactive submissions server-side.",
   "Return the exact hash bytes that the Privy wallet must sign.",
@@ -184,6 +234,8 @@ export const CANTON_WALLET_BACKEND_OPERATIONS: readonly string[] = [
   "ccTransferSubmit",
   "providerTransferPrepare",
   "providerTransferSubmit",
+  "transferPreapprovalPrepare",
+  "transferPreapprovalSubmit",
   "providerBalance",
   "activeContracts",
   "balance",
@@ -287,6 +339,37 @@ export function bytesToBase64(bytes: Uint8Array): string {
     output += third === undefined ? "=" : BASE64_ALPHABET[triple & 0x3f];
   }
   return output;
+}
+
+export function normalizePrivySignatureResult(result: unknown): string {
+  return bytesToBase64(normalizePrivySignatureResultBytes(result));
+}
+
+export function normalizePrivySignatureResultBytes(
+  result: unknown,
+): Uint8Array {
+  if (isRecord(result) && "signature" in result) {
+    return normalizePrivySignatureResultBytes(result.signature);
+  }
+  if (result instanceof Uint8Array) return result;
+  if (result instanceof ArrayBuffer) return new Uint8Array(result);
+  if (Array.isArray(result)) {
+    if (
+      result.every(
+        (value) =>
+          typeof value === "number" &&
+          Number.isInteger(value) &&
+          value >= 0 &&
+          value <= 255,
+      )
+    ) {
+      return Uint8Array.from(result);
+    }
+  }
+  if (typeof result === "string") {
+    return base64ToBytes(result);
+  }
+  throw new Error("Privy signature result did not include signature bytes.");
 }
 
 export function base64ToBytes(value: string): Uint8Array {
@@ -404,6 +487,22 @@ export async function withPrivySigningTimeout<T>(
   }
 }
 
+export function createCantonPrivyAuthHeaders(
+  input: CreateCantonPrivyAuthHeadersInput,
+): CantonPrivyAuthHeaders {
+  const accessToken = input.accessToken?.trim();
+  if (!accessToken) {
+    throw new Error("Privy access token is required for Canton wallet routes.");
+  }
+  const identityToken = input.identityToken?.trim();
+  return {
+    [CANTON_PRIVY_ACCESS_TOKEN_HEADER]: accessToken,
+    ...(identityToken
+      ? { [CANTON_PRIVY_IDENTITY_TOKEN_HEADER]: identityToken }
+      : {}),
+  };
+}
+
 export function hexToBytes(hex: string): Uint8Array {
   const normalized = hex.trim();
   if (!/^[0-9a-fA-F]+$/.test(normalized) || normalized.length % 2 !== 0) {
@@ -510,7 +609,7 @@ export function createSolanaPrivyCantonWalletCandidate<
     publicKeyBase64: solanaAddressToPublicKeyBase64(wallet.address),
     label: options?.label ?? wallet.standardWallet?.name ?? "Solana wallet",
     signHashHex: async (hashHex, uiOptions) => {
-      const { signature } = await withPrivySigningTimeout(
+      const signatureResult = await withPrivySigningTimeout(
         signMessage({
           message: hexToBytes(hashHex),
           options: {
@@ -524,7 +623,7 @@ export function createSolanaPrivyCantonWalletCandidate<
         }),
         options?.signingTimeoutMs,
       );
-      return bytesToBase64(signature);
+      return normalizePrivySignatureResult(signatureResult);
     },
   };
 }
@@ -591,6 +690,28 @@ export function chooseCantonSigningWallet(
   }
 
   return singleItemOrNull(signingWallets);
+}
+
+export function assertCantonSigningWallet(
+  wallet: CantonPrivyWalletCandidate | null | undefined,
+  failureMessage = "Select a Canton signing wallet before continuing.",
+): CantonPrivySigningWalletCandidate {
+  if (!wallet || !hasCantonSigningMaterial(wallet)) {
+    throw new Error(failureMessage);
+  }
+  return wallet as CantonPrivySigningWalletCandidate;
+}
+
+export async function signCantonHashWithPrivy(
+  wallet: CantonPrivyWalletCandidate | null | undefined,
+  hashHex: string,
+  uiOptions?: CantonPrivySigningUiOptionsOverride,
+): Promise<CantonPrivyHashSignature> {
+  const signingWallet = assertCantonSigningWallet(wallet);
+  return {
+    publicKeyBase64: signingWallet.publicKeyBase64,
+    signatureBase64: await signingWallet.signHashHex(hashHex, uiOptions),
+  };
 }
 
 export function createCantonPartyIdPrefixHint(
@@ -699,6 +820,18 @@ export function recoverCantonWalletParties(
     }
     return left.partyId.localeCompare(right.partyId);
   });
+}
+
+export function chooseRecoveredCantonWalletParty(
+  result: CantonRecoveredWalletPartiesResult,
+  options: ChooseRecoveredCantonWalletPartyOptions = {},
+): CantonRecoveredWalletParty | null {
+  const exactParty = findRecoveredCantonWalletPartyByPrefix(
+    result,
+    options.partyPrefix,
+  );
+  if (exactParty) return exactParty;
+  return result.parties.length === 1 ? (result.parties[0] ?? null) : null;
 }
 
 export function shortenCantonIdentifier(
@@ -842,6 +975,21 @@ export function getVerifiedPrivyLinkedAccountEmail(
   return normalizePrivyLinkedAccountEmail(emailSource);
 }
 
+export function normalizePrivyUserIdentity(
+  user: unknown,
+): CantonPrivyNormalizedIdentity | null {
+  if (!isRecord(user)) return null;
+  const id = user.id;
+  if (typeof id !== "string" || !id.trim()) return null;
+  return {
+    id: id.trim(),
+    linked_accounts: [...getPrivyLinkedAccounts(user)],
+    ...(user.custom_metadata !== undefined
+      ? { custom_metadata: user.custom_metadata }
+      : {}),
+  };
+}
+
 function parsePrivyLinkedAccounts(value: unknown): readonly unknown[] {
   if (Array.isArray(value)) return value;
   if (typeof value !== "string") return [];
@@ -891,6 +1039,26 @@ function normalizePrivyLinkedAccountEmail(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const email = value.trim().toLowerCase();
   return email ? email : null;
+}
+
+function findRecoveredCantonWalletPartyByPrefix(
+  result: CantonRecoveredWalletPartiesResult,
+  prefix: string | null | undefined,
+): CantonRecoveredWalletParty | null {
+  if (!prefix) return null;
+  let normalizedPrefix: string;
+  try {
+    normalizedPrefix = normalizeCantonPartyIdPrefix(prefix);
+  } catch {
+    return null;
+  }
+  const expectedPartyId = buildCantonPartyId(
+    normalizedPrefix,
+    result.publicKeyFingerprint,
+  );
+  return (
+    result.parties.find((party) => party.partyId === expectedPartyId) ?? null
+  );
 }
 
 export function findCantonBalanceAmount(value: unknown): string | null {
