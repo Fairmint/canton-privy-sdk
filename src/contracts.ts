@@ -91,10 +91,10 @@ export function createCantonWalletRouteSchemas<
     publicKeyBase64: cantonWalletPublicKeyBase64Schema,
     multiHashHex: createCantonWalletHexStringSchema(
       "Hex-encoded multiHash returned by prepare.",
-    ).describe("Hex-encoded multiHash returned by prepare."),
+    ),
     synchronizerId: createCantonWalletNonEmptyStringSchema(
       "Connected synchronizer returned by prepare.",
-    ).describe("Connected synchronizer returned by prepare."),
+    ),
     topologyTransactions: z
       .array(
         createCantonWalletNonEmptyStringSchema(
@@ -105,7 +105,7 @@ export function createCantonWalletRouteSchemas<
       .describe("Unsigned topology transactions returned by prepare."),
     multiHashSignatureBase64: createCantonWalletBase64StringSchema(
       "User-approved Ed25519 signature over the prepare multiHash.",
-    ).describe("User-approved Ed25519 signature over the prepare multiHash."),
+    ),
     publicKeyFingerprint: publicKeyFingerprintSchema
       .optional()
       .describe("Fingerprint of the public key that signed the multiHash."),
@@ -138,13 +138,13 @@ export function createCantonWalletRouteSchemas<
       .describe("Fingerprint of the public key that signed the transfer hash."),
     preparedTransaction: createCantonWalletBase64StringSchema(
       "Prepared CC transfer transaction blob.",
-    ).describe("Prepared CC transfer transaction blob."),
+    ),
     preparedTransactionHashHex: createCantonWalletHexStringSchema(
       "Prepared CC transfer transaction hash signed by the browser.",
-    ).describe("Prepared CC transfer transaction hash signed by the browser."),
+    ),
     transferCommandContractIdPrefix: createCantonWalletNonEmptyStringSchema(
       "TransferCommand contract ID prefix returned by prepare.",
-    ).describe("TransferCommand contract ID prefix returned by prepare."),
+    ),
     nonce: z
       .number()
       .int()
@@ -152,13 +152,11 @@ export function createCantonWalletRouteSchemas<
       .describe("Transfer command nonce returned by prepare."),
     expiresAt: createCantonWalletNonEmptyStringSchema(
       "Prepared transaction expiry returned by prepare.",
-    ).describe("Prepared transaction expiry returned by prepare."),
+    ),
     prepareToken: createCantonWalletNonEmptyStringSchema(
       "Server-signed token binding the prepared transfer.",
-    ).describe("Server-signed token binding the prepared transfer."),
+    ),
     signatureBase64: createCantonWalletBase64StringSchema(
-      "User-approved Ed25519 signature over the prepared transaction hash.",
-    ).describe(
       "User-approved Ed25519 signature over the prepared transaction hash.",
     ),
   });
@@ -188,7 +186,7 @@ export function createCantonWalletRouteSchemas<
       ),
     offerContractId: createCantonWalletNonEmptyStringSchema(
       "Provider-created TransferOffer contract ID.",
-    ).describe("Provider-created TransferOffer contract ID."),
+    ),
     offerUpdateId: createCantonWalletNonEmptyStringSchema(
       "Canton update ID for the provider-created offer.",
     )
@@ -198,16 +196,14 @@ export function createCantonWalletRouteSchemas<
       ),
     commandId: createCantonWalletNonEmptyStringSchema(
       "Command ID used for the prepared acceptance.",
-    ).describe("Command ID used for the prepared acceptance."),
+    ),
     synchronizerId: createCantonWalletNonEmptyStringSchema(
       "Synchronizer used for the prepared acceptance.",
-    ).describe("Synchronizer used for the prepared acceptance."),
+    ),
     preparedTransaction: createCantonWalletBase64StringSchema(
       "Prepared TransferOffer_Accept transaction.",
-    ).describe("Prepared TransferOffer_Accept transaction."),
+    ),
     preparedTransactionHashHex: createCantonWalletHexStringSchema(
-      "Prepared TransferOffer_Accept transaction hash signed by the browser.",
-    ).describe(
       "Prepared TransferOffer_Accept transaction hash signed by the browser.",
     ),
     hashingSchemeVersion: createCantonWalletNonEmptyStringSchema(
@@ -219,12 +215,8 @@ export function createCantonWalletRouteSchemas<
       ),
     prepareToken: createCantonWalletNonEmptyStringSchema(
       "Server-signed token binding the prepared provider-funded acceptance.",
-    ).describe(
-      "Server-signed token binding the prepared provider-funded acceptance.",
     ),
     signatureBase64: createCantonWalletBase64StringSchema(
-      "User-approved Ed25519 signature over the prepared accept hash.",
-    ).describe(
       "User-approved Ed25519 signature over the prepared accept hash.",
     ),
   });
@@ -656,7 +648,7 @@ function createCantonWalletBase64StringSchema(
 ): z.ZodString {
   return createCantonWalletNonEmptyStringSchema(description).regex(
     CANTON_BASE64_VALUE_PATTERN,
-    "Expected a base64-encoded string.",
+    "Expected a base64 or base64url-encoded string.",
   );
 }
 
