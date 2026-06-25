@@ -1,17 +1,18 @@
 import { z } from "zod";
 
 const CANTON_CC_AMOUNT_PATTERN = /^(?:0|[1-9]\d{0,8})(?:\.\d{1,6})?$/;
+const CANTON_HEX_STRING_PATTERN = /^(?:[0-9a-fA-F]{2})+$/;
+const CANTON_BASE64_VALUE_PATTERN = /^[A-Za-z0-9+/_-]+={0,2}$/;
 
 export const cantonWalletJsonRecordSchema = z.record(z.string(), z.unknown());
-export const cantonWalletProviderStringSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .describe("Canton provider identifier selected by the integration.");
-export const cantonWalletPublicKeyBase64Schema = z
-  .string()
-  .min(1)
-  .describe("User-controlled Ed25519 public key as base64.");
+export const cantonWalletProviderStringSchema =
+  createCantonWalletNonEmptyStringSchema(
+    "Canton provider identifier selected by the integration.",
+  );
+export const cantonWalletPublicKeyBase64Schema =
+  createCantonWalletBase64StringSchema(
+    "User-controlled Ed25519 public key as base64.",
+  );
 
 export interface CreateCantonWalletRouteSchemasOptions<
   TProviderSchema extends z.ZodType<string> =
@@ -67,6 +68,12 @@ export function createCantonWalletRouteSchemas<
       (value) => !value.includes("::"),
       'Canton party prefix cannot include the reserved "::" separator.',
     );
+  const partyIdSchema = createCantonWalletNonEmptyStringSchema(
+    "External Canton party ID.",
+  );
+  const publicKeyFingerprintSchema = createCantonWalletHexStringSchema(
+    "Canton Ed25519 public-key fingerprint.",
+  );
 
   const externalPartyPrepareInputSchema = z.object({
     provider: providerSchema,
@@ -78,42 +85,38 @@ export function createCantonWalletRouteSchemas<
 
   const externalPartySubmitInputSchema = z.object({
     provider: providerSchema,
-    partyId: z
-      .string()
-      .min(1)
-      .describe("External Canton party ID returned by prepare."),
+    partyId: partyIdSchema.describe(
+      "External Canton party ID returned by prepare.",
+    ),
     publicKeyBase64: cantonWalletPublicKeyBase64Schema,
-    multiHashHex: z
-      .string()
-      .trim()
-      .min(1)
-      .describe("Hex-encoded multiHash returned by prepare."),
-    synchronizerId: z
-      .string()
-      .min(1)
-      .describe("Connected synchronizer returned by prepare."),
+    multiHashHex: createCantonWalletHexStringSchema(
+      "Hex-encoded multiHash returned by prepare.",
+    ).describe("Hex-encoded multiHash returned by prepare."),
+    synchronizerId: createCantonWalletNonEmptyStringSchema(
+      "Connected synchronizer returned by prepare.",
+    ).describe("Connected synchronizer returned by prepare."),
     topologyTransactions: z
-      .array(z.string().min(1))
+      .array(
+        createCantonWalletNonEmptyStringSchema(
+          "Unsigned topology transaction returned by prepare.",
+        ),
+      )
       .min(1)
       .describe("Unsigned topology transactions returned by prepare."),
-    multiHashSignatureBase64: z
-      .string()
-      .min(1)
-      .describe("User-approved Ed25519 signature over the prepare multiHash."),
-    publicKeyFingerprint: z
-      .string()
-      .min(1)
+    multiHashSignatureBase64: createCantonWalletBase64StringSchema(
+      "User-approved Ed25519 signature over the prepare multiHash.",
+    ).describe("User-approved Ed25519 signature over the prepare multiHash."),
+    publicKeyFingerprint: publicKeyFingerprintSchema
       .optional()
       .describe("Fingerprint of the public key that signed the multiHash."),
   });
 
   const ccTransferPrepareInputSchema = z.object({
     provider: providerSchema,
-    senderPartyId: z
-      .string()
-      .min(1)
-      .describe("External Canton party sending CC."),
-    receiverPartyId: z.string().min(1).describe("Canton party receiving CC."),
+    senderPartyId: partyIdSchema.describe("External Canton party sending CC."),
+    receiverPartyId: createCantonWalletNonEmptyStringSchema(
+      "Canton party receiving CC.",
+    ),
     amount: cantonCcAmountSchema,
     description: descriptionSchema,
     publicKeyBase64: cantonWalletPublicKeyBase64Schema,
@@ -121,58 +124,50 @@ export function createCantonWalletRouteSchemas<
 
   const ccTransferSubmitInputSchema = z.object({
     provider: providerSchema,
-    senderPartyId: z
-      .string()
-      .min(1)
-      .describe("External Canton party that approved the transfer."),
-    receiverPartyId: z.string().min(1).describe("Canton party receiving CC."),
+    senderPartyId: partyIdSchema.describe(
+      "External Canton party that approved the transfer.",
+    ),
+    receiverPartyId: createCantonWalletNonEmptyStringSchema(
+      "Canton party receiving CC.",
+    ),
     amount: cantonCcAmountSchema,
     description: descriptionSchema,
     publicKeyBase64: cantonWalletPublicKeyBase64Schema,
-    publicKeyFingerprint: z
-      .string()
-      .min(1)
+    publicKeyFingerprint: publicKeyFingerprintSchema
       .optional()
       .describe("Fingerprint of the public key that signed the transfer hash."),
-    preparedTransaction: z
-      .string()
-      .min(1)
-      .describe("Prepared CC transfer transaction blob."),
-    preparedTransactionHashHex: z
-      .string()
-      .min(1)
-      .describe("Prepared CC transfer transaction hash signed by the browser."),
-    transferCommandContractIdPrefix: z
-      .string()
-      .min(1)
-      .describe("TransferCommand contract ID prefix returned by prepare."),
+    preparedTransaction: createCantonWalletBase64StringSchema(
+      "Prepared CC transfer transaction blob.",
+    ).describe("Prepared CC transfer transaction blob."),
+    preparedTransactionHashHex: createCantonWalletHexStringSchema(
+      "Prepared CC transfer transaction hash signed by the browser.",
+    ).describe("Prepared CC transfer transaction hash signed by the browser."),
+    transferCommandContractIdPrefix: createCantonWalletNonEmptyStringSchema(
+      "TransferCommand contract ID prefix returned by prepare.",
+    ).describe("TransferCommand contract ID prefix returned by prepare."),
     nonce: z
       .number()
       .int()
       .nonnegative()
       .describe("Transfer command nonce returned by prepare."),
-    expiresAt: z
-      .string()
-      .min(1)
-      .describe("Prepared transaction expiry returned by prepare."),
-    prepareToken: z
-      .string()
-      .min(1)
-      .describe("Server-signed token binding the prepared transfer."),
-    signatureBase64: z
-      .string()
-      .min(1)
-      .describe(
-        "User-approved Ed25519 signature over the prepared transaction hash.",
-      ),
+    expiresAt: createCantonWalletNonEmptyStringSchema(
+      "Prepared transaction expiry returned by prepare.",
+    ).describe("Prepared transaction expiry returned by prepare."),
+    prepareToken: createCantonWalletNonEmptyStringSchema(
+      "Server-signed token binding the prepared transfer.",
+    ).describe("Server-signed token binding the prepared transfer."),
+    signatureBase64: createCantonWalletBase64StringSchema(
+      "User-approved Ed25519 signature over the prepared transaction hash.",
+    ).describe(
+      "User-approved Ed25519 signature over the prepared transaction hash.",
+    ),
   });
 
   const providerTransferPrepareInputSchema = z.object({
     provider: providerSchema,
-    receiverPartyId: z
-      .string()
-      .min(1)
-      .describe("External Canton party receiving provider CC."),
+    receiverPartyId: partyIdSchema.describe(
+      "External Canton party receiving provider CC.",
+    ),
     amount: providerTransferAmountSchema,
     description: descriptionSchema,
     publicKeyBase64: cantonWalletPublicKeyBase64Schema,
@@ -180,68 +175,58 @@ export function createCantonWalletRouteSchemas<
 
   const providerTransferSubmitInputSchema = z.object({
     provider: providerSchema,
-    receiverPartyId: z
-      .string()
-      .min(1)
-      .describe("External Canton party receiving provider CC."),
+    receiverPartyId: partyIdSchema.describe(
+      "External Canton party receiving provider CC.",
+    ),
     amount: providerTransferAmountSchema,
     description: descriptionSchema,
     publicKeyBase64: cantonWalletPublicKeyBase64Schema,
-    publicKeyFingerprint: z
-      .string()
-      .min(1)
+    publicKeyFingerprint: publicKeyFingerprintSchema
       .optional()
       .describe(
         "Fingerprint of the public key that signed the provider-funded accept hash.",
       ),
-    offerContractId: z
-      .string()
-      .min(1)
-      .describe("Provider-created TransferOffer contract ID."),
-    offerUpdateId: z
-      .string()
-      .min(1)
+    offerContractId: createCantonWalletNonEmptyStringSchema(
+      "Provider-created TransferOffer contract ID.",
+    ).describe("Provider-created TransferOffer contract ID."),
+    offerUpdateId: createCantonWalletNonEmptyStringSchema(
+      "Canton update ID for the provider-created offer.",
+    )
       .nullable()
       .describe(
         "Canton update ID for the provider-created offer, when reported.",
       ),
-    commandId: z
-      .string()
-      .min(1)
-      .describe("Command ID used for the prepared acceptance."),
-    synchronizerId: z
-      .string()
-      .min(1)
-      .describe("Synchronizer used for the prepared acceptance."),
-    preparedTransaction: z
-      .string()
-      .min(1)
-      .describe("Prepared TransferOffer_Accept transaction."),
-    preparedTransactionHashHex: z
-      .string()
-      .min(1)
-      .describe(
-        "Prepared TransferOffer_Accept transaction hash signed by the browser.",
-      ),
-    hashingSchemeVersion: z
-      .string()
-      .min(1)
+    commandId: createCantonWalletNonEmptyStringSchema(
+      "Command ID used for the prepared acceptance.",
+    ).describe("Command ID used for the prepared acceptance."),
+    synchronizerId: createCantonWalletNonEmptyStringSchema(
+      "Synchronizer used for the prepared acceptance.",
+    ).describe("Synchronizer used for the prepared acceptance."),
+    preparedTransaction: createCantonWalletBase64StringSchema(
+      "Prepared TransferOffer_Accept transaction.",
+    ).describe("Prepared TransferOffer_Accept transaction."),
+    preparedTransactionHashHex: createCantonWalletHexStringSchema(
+      "Prepared TransferOffer_Accept transaction hash signed by the browser.",
+    ).describe(
+      "Prepared TransferOffer_Accept transaction hash signed by the browser.",
+    ),
+    hashingSchemeVersion: createCantonWalletNonEmptyStringSchema(
+      "Hashing scheme version returned by interactive submission prepare.",
+    )
       .optional()
       .describe(
         "Hashing scheme version returned by interactive submission prepare.",
       ),
-    prepareToken: z
-      .string()
-      .min(1)
-      .describe(
-        "Server-signed token binding the prepared provider-funded acceptance.",
-      ),
-    signatureBase64: z
-      .string()
-      .min(1)
-      .describe(
-        "User-approved Ed25519 signature over the prepared accept hash.",
-      ),
+    prepareToken: createCantonWalletNonEmptyStringSchema(
+      "Server-signed token binding the prepared provider-funded acceptance.",
+    ).describe(
+      "Server-signed token binding the prepared provider-funded acceptance.",
+    ),
+    signatureBase64: createCantonWalletBase64StringSchema(
+      "User-approved Ed25519 signature over the prepared accept hash.",
+    ).describe(
+      "User-approved Ed25519 signature over the prepared accept hash.",
+    ),
   });
 
   const providerBalanceInputSchema = z.object({ provider: providerSchema });
@@ -256,13 +241,16 @@ export function createCantonWalletRouteSchemas<
   });
   const activeContractsInputSchema = z.object({
     provider: providerSchema,
-    partyId: z
-      .string()
-      .min(1)
-      .describe("Canton party whose active contracts should be listed."),
+    partyId: partyIdSchema.describe(
+      "Canton party whose active contracts should be listed.",
+    ),
     publicKeyBase64: cantonWalletPublicKeyBase64Schema,
     templateIds: z
-      .array(z.string().min(1))
+      .array(
+        createCantonWalletNonEmptyStringSchema(
+          "Ledger template ID to filter server-side.",
+        ),
+      )
       .default([])
       .describe("Optional template IDs to filter server-side."),
     includeCreatedEventBlob: z
@@ -281,10 +269,9 @@ export function createCantonWalletRouteSchemas<
   });
   const balanceInputSchema = z.object({
     provider: providerSchema,
-    partyId: z
-      .string()
-      .min(1)
-      .describe("External Canton party whose balance should be read."),
+    partyId: partyIdSchema.describe(
+      "External Canton party whose balance should be read.",
+    ),
     publicKeyBase64: cantonWalletPublicKeyBase64Schema,
   });
   const connectedSynchronizersInputSchema = z.object({
@@ -292,14 +279,18 @@ export function createCantonWalletRouteSchemas<
   });
 
   const sessionOutputSchema = z.object({
-    userId: z
-      .string()
-      .describe("Application user resolved from the Privy bearer token."),
-    privyId: z.string().describe("Privy DID resolved from the bearer token."),
-    network: z.string().describe("Canton network selected by the integration."),
-    provider: z
-      .string()
-      .describe("Canton provider selected for this bridge request."),
+    userId: createCantonWalletNonEmptyStringSchema(
+      "Application user resolved from the Privy bearer token.",
+    ).describe("Application user resolved from the Privy bearer token."),
+    privyId: createCantonWalletNonEmptyStringSchema(
+      "Privy DID resolved from the bearer token.",
+    ),
+    network: createCantonWalletNonEmptyStringSchema(
+      "Canton network selected by the integration.",
+    ),
+    provider: createCantonWalletNonEmptyStringSchema(
+      "Canton provider selected for this bridge request.",
+    ).describe("Canton provider selected for this bridge request."),
     canPrepareProviderTransfers: z
       .boolean()
       .describe(
@@ -310,107 +301,122 @@ export function createCantonWalletRouteSchemas<
       .describe("Whether validator API credentials are available."),
   });
   const externalPartyPrepareOutputSchema = z.object({
-    partyId: z.string().describe("Generated external Canton party ID."),
-    publicKeyFingerprint: z
-      .string()
-      .describe("Fingerprint suffix extracted from the party ID."),
-    multiHashHex: z
-      .string()
-      .describe("Hex-encoded multiHash that the user must sign."),
-    synchronizerId: z
-      .string()
-      .describe("Provider-connected Canton synchronizer used for prepare."),
+    partyId: partyIdSchema.describe("Generated external Canton party ID."),
+    publicKeyFingerprint: publicKeyFingerprintSchema.describe(
+      "Fingerprint suffix extracted from the party ID.",
+    ),
+    multiHashHex: createCantonWalletHexStringSchema(
+      "Hex-encoded multiHash that the user must sign.",
+    ).describe("Hex-encoded multiHash that the user must sign."),
+    synchronizerId: createCantonWalletNonEmptyStringSchema(
+      "Provider-connected Canton synchronizer used for prepare.",
+    ).describe("Provider-connected Canton synchronizer used for prepare."),
     topologyTransactions: z
-      .array(z.string())
+      .array(
+        createCantonWalletNonEmptyStringSchema(
+          "Topology transaction to submit.",
+        ),
+      )
+      .min(1)
       .describe("Topology transactions to submit."),
-    publicKeyFormat: z
-      .string()
-      .describe("Canton public key format sent to Ledger JSON API."),
-    signingAlgorithmSpec: z
-      .string()
-      .describe("Canton signature algorithm expected for submit."),
+    publicKeyFormat: createCantonWalletNonEmptyStringSchema(
+      "Canton public key format sent to Ledger JSON API.",
+    ).describe("Canton public key format sent to Ledger JSON API."),
+    signingAlgorithmSpec: createCantonWalletNonEmptyStringSchema(
+      "Canton signature algorithm expected for submit.",
+    ).describe("Canton signature algorithm expected for submit."),
   });
   const externalPartySubmitOutputSchema = z.object({
-    partyId: z.string().describe("Allocated external Canton party ID."),
+    partyId: partyIdSchema.describe("Allocated external Canton party ID."),
     raw: cantonWalletJsonRecordSchema.describe(
       "Raw external-party onboarding response.",
     ),
   });
   const ccTransferPrepareOutputSchema = z.object({
-    senderPartyId: z.string().describe("External Canton party sending CC."),
-    receiverPartyId: z.string().describe("Canton party receiving CC."),
+    senderPartyId: partyIdSchema.describe("External Canton party sending CC."),
+    receiverPartyId: createCantonWalletNonEmptyStringSchema(
+      "Canton party receiving CC.",
+    ),
     amount: cantonCcAmountSchema,
     description: z
       .string()
+      .trim()
       .nullable()
       .describe("Optional memo for the transfer command."),
-    preparedTransaction: z
-      .string()
-      .describe("Base64 prepared transaction for approval."),
-    preparedTransactionHashHex: z
-      .string()
-      .describe("Hex hash the user must sign."),
-    transferCommandContractIdPrefix: z
-      .string()
-      .describe("Prefix for the TransferCommand contract created by Canton."),
+    preparedTransaction: createCantonWalletBase64StringSchema(
+      "Base64 prepared transaction for approval.",
+    ).describe("Base64 prepared transaction for approval."),
+    preparedTransactionHashHex: createCantonWalletHexStringSchema(
+      "Hex hash the user must sign.",
+    ).describe("Hex hash the user must sign."),
+    transferCommandContractIdPrefix: createCantonWalletNonEmptyStringSchema(
+      "Prefix for the TransferCommand contract created by Canton.",
+    ).describe("Prefix for the TransferCommand contract created by Canton."),
     nonce: z
       .number()
       .int()
       .nonnegative()
       .describe("Transfer command nonce used for prepare."),
-    expiresAt: z.string().describe("Prepared transaction expiry timestamp."),
-    prepareToken: z
-      .string()
-      .describe("Server-signed token binding the prepared transfer."),
-    hashingDetails: z
-      .string()
+    expiresAt: createCantonWalletNonEmptyStringSchema(
+      "Prepared transaction expiry timestamp.",
+    ),
+    prepareToken: createCantonWalletNonEmptyStringSchema(
+      "Server-signed token binding the prepared transfer.",
+    ).describe("Server-signed token binding the prepared transfer."),
+    hashingDetails: createCantonWalletNonEmptyStringSchema(
+      "Verbose hashing details, when present.",
+    )
       .nullable()
       .describe("Verbose hashing details, when present."),
   });
   const ccTransferSubmitOutputSchema = z.object({
-    senderPartyId: z
-      .string()
-      .describe("External Canton party that submitted the transfer."),
-    updateId: z.string().describe("Canton update ID returned by submit."),
+    senderPartyId: partyIdSchema.describe(
+      "External Canton party that submitted the transfer.",
+    ),
+    updateId: createCantonWalletNonEmptyStringSchema(
+      "Canton update ID returned by submit.",
+    ),
     raw: cantonWalletJsonRecordSchema.describe("Raw validator response."),
   });
   const providerTransferPrepareOutputSchema = z.object({
-    sourcePartyId: z
-      .string()
-      .describe("Provider primary party that sent the CC."),
-    receiverPartyId: z
-      .string()
-      .describe("External Canton party that can accept the CC."),
+    sourcePartyId: partyIdSchema.describe(
+      "Provider primary party that sent the CC.",
+    ),
+    receiverPartyId: partyIdSchema.describe(
+      "External Canton party that can accept the CC.",
+    ),
     amount: cantonCcAmountSchema,
     description: z
       .string()
+      .trim()
       .nullable()
       .describe("Optional memo for the provider-funded transfer."),
-    offerContractId: z
-      .string()
-      .describe("Provider-created TransferOffer contract ID."),
-    offerUpdateId: z
-      .string()
+    offerContractId: createCantonWalletNonEmptyStringSchema(
+      "Provider-created TransferOffer contract ID.",
+    ).describe("Provider-created TransferOffer contract ID."),
+    offerUpdateId: createCantonWalletNonEmptyStringSchema(
+      "Canton update ID for the provider-created offer.",
+    )
       .nullable()
       .describe("Canton update ID for the provider-created offer."),
-    commandId: z
-      .string()
-      .describe("Command ID used for the prepared acceptance."),
-    synchronizerId: z
-      .string()
-      .describe("Synchronizer used for the prepared acceptance."),
-    preparedTransaction: z
-      .string()
-      .describe("Base64 prepared TransferOffer_Accept transaction."),
-    preparedTransactionHashHex: z
-      .string()
-      .describe("Hex hash the user must sign."),
-    hashingSchemeVersion: z
-      .string()
-      .describe("Hashing scheme version for the prepared acceptance."),
-    prepareToken: z
-      .string()
-      .describe("Server-signed token binding the prepared acceptance."),
+    commandId: createCantonWalletNonEmptyStringSchema(
+      "Command ID used for the prepared acceptance.",
+    ).describe("Command ID used for the prepared acceptance."),
+    synchronizerId: createCantonWalletNonEmptyStringSchema(
+      "Synchronizer used for the prepared acceptance.",
+    ).describe("Synchronizer used for the prepared acceptance."),
+    preparedTransaction: createCantonWalletBase64StringSchema(
+      "Base64 prepared TransferOffer_Accept transaction.",
+    ).describe("Base64 prepared TransferOffer_Accept transaction."),
+    preparedTransactionHashHex: createCantonWalletHexStringSchema(
+      "Hex hash the user must sign.",
+    ).describe("Hex hash the user must sign."),
+    hashingSchemeVersion: createCantonWalletNonEmptyStringSchema(
+      "Hashing scheme version for the prepared acceptance.",
+    ).describe("Hashing scheme version for the prepared acceptance."),
+    prepareToken: createCantonWalletNonEmptyStringSchema(
+      "Server-signed token binding the prepared acceptance.",
+    ).describe("Server-signed token binding the prepared acceptance."),
     sourceBalanceBefore: z
       .unknown()
       .describe("Provider wallet balance read before submit."),
@@ -423,30 +429,32 @@ export function createCantonWalletRouteSchemas<
     ),
   });
   const providerTransferSubmitOutputSchema = z.object({
-    sourcePartyId: z
-      .string()
-      .describe("Provider primary party that sent the CC."),
-    receiverPartyId: z
-      .string()
-      .describe("External Canton party that accepted the CC."),
+    sourcePartyId: partyIdSchema.describe(
+      "Provider primary party that sent the CC.",
+    ),
+    receiverPartyId: partyIdSchema.describe(
+      "External Canton party that accepted the CC.",
+    ),
     amount: cantonCcAmountSchema,
     description: z
       .string()
+      .trim()
       .nullable()
       .describe("Optional memo for the provider-funded transfer."),
-    offerContractId: z
-      .string()
-      .describe("Provider-created TransferOffer contract ID."),
-    offerUpdateId: z
-      .string()
+    offerContractId: createCantonWalletNonEmptyStringSchema(
+      "Provider-created TransferOffer contract ID.",
+    ).describe("Provider-created TransferOffer contract ID."),
+    offerUpdateId: createCantonWalletNonEmptyStringSchema(
+      "Canton update ID for the provider-created offer.",
+    )
       .nullable()
       .describe("Canton update ID for the provider-created offer."),
-    acceptUpdateId: z
-      .string()
-      .describe("Canton update ID for the user-approved acceptance."),
-    updateId: z
-      .string()
-      .describe("Alias of acceptUpdateId for summary/link compatibility."),
+    acceptUpdateId: createCantonWalletNonEmptyStringSchema(
+      "Canton update ID for the user-approved acceptance.",
+    ).describe("Canton update ID for the user-approved acceptance."),
+    updateId: createCantonWalletNonEmptyStringSchema(
+      "Alias of acceptUpdateId for summary/link compatibility.",
+    ).describe("Alias of acceptUpdateId for summary/link compatibility."),
     sourceBalanceAfter: z
       .unknown()
       .nullable()
@@ -456,26 +464,26 @@ export function createCantonWalletRouteSchemas<
     ),
   });
   const providerBalanceOutputSchema = z.object({
-    sourcePartyId: z
-      .string()
-      .describe("Provider primary party that funds demo transfers."),
-    fetchedAt: z
-      .string()
-      .describe("ISO timestamp when the balance response was fetched."),
+    sourcePartyId: partyIdSchema.describe(
+      "Provider primary party that funds demo transfers.",
+    ),
+    fetchedAt: createCantonWalletNonEmptyStringSchema(
+      "ISO timestamp when the balance response was fetched.",
+    ).describe("ISO timestamp when the balance response was fetched."),
     raw: z.unknown().describe("Raw Validator API wallet balance response."),
   });
   const walletPartySourceSchema = z.enum(["stored", "canton", "stored+canton"]);
   const walletPartiesOutputSchema = z.object({
-    publicKeyFingerprint: z
-      .string()
-      .describe("Deterministic fingerprint for the selected key."),
+    publicKeyFingerprint: publicKeyFingerprintSchema.describe(
+      "Deterministic fingerprint for the selected key.",
+    ),
     parties: z
       .array(
         z.object({
-          partyId: z.string().describe("External Canton party ID."),
-          publicKeyFingerprint: z
-            .string()
-            .describe("Fingerprint suffix extracted from partyId."),
+          partyId: partyIdSchema.describe("External Canton party ID."),
+          publicKeyFingerprint: publicKeyFingerprintSchema.describe(
+            "Fingerprint suffix extracted from partyId.",
+          ),
           source: walletPartySourceSchema.describe(
             "Where the integration found this party.",
           ),
@@ -499,17 +507,18 @@ export function createCantonWalletRouteSchemas<
       .describe("Raw Ledger JSON API active contract entries."),
   });
   const balanceOutputSchema = z.object({
-    partyId: z
-      .string()
-      .describe("External Canton party whose balance was read."),
-    fetchedAt: z
-      .string()
-      .describe("ISO timestamp when the balance response was fetched."),
+    partyId: partyIdSchema.describe(
+      "External Canton party whose balance was read.",
+    ),
+    fetchedAt: createCantonWalletNonEmptyStringSchema(
+      "ISO timestamp when the balance response was fetched.",
+    ).describe("ISO timestamp when the balance response was fetched."),
     raw: z.unknown().describe("Raw balance response."),
   });
   const connectedSynchronizersOutputSchema = z.object({
-    synchronizerId: z
-      .string()
+    synchronizerId: createCantonWalletNonEmptyStringSchema(
+      "First synchronizer ID parsed from the response.",
+    )
       .nullable()
       .describe("First synchronizer ID parsed from the response."),
     raw: z.unknown().describe("Raw connected synchronizers response."),
@@ -627,6 +636,28 @@ export function normalizeCantonWalletTransferDescription(
 ): string | undefined {
   const normalized = description?.trim();
   return normalized ? normalized : undefined;
+}
+
+function createCantonWalletNonEmptyStringSchema(
+  description: string,
+): z.ZodString {
+  return z.string().trim().min(1).describe(description);
+}
+
+function createCantonWalletHexStringSchema(description: string): z.ZodString {
+  return createCantonWalletNonEmptyStringSchema(description).regex(
+    CANTON_HEX_STRING_PATTERN,
+    "Expected an even-length hex string.",
+  );
+}
+
+function createCantonWalletBase64StringSchema(
+  description: string,
+): z.ZodString {
+  return createCantonWalletNonEmptyStringSchema(description).regex(
+    CANTON_BASE64_VALUE_PATTERN,
+    "Expected a base64-encoded string.",
+  );
 }
 
 function createProviderTransferAmountSchema(

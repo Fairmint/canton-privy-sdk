@@ -3,13 +3,13 @@ import {
   buildCantonPartyAuthorizationMessage,
   deriveCantonEd25519PublicKeyFingerprint,
   findPrivyLinkedSolanaWalletAccount,
+  type CantonAuthorizationMessageInput,
   type CantonExternalPartyAuthorizationMessageInput,
   type CantonPartyAuthorizationMessageInput,
   type PrivyLinkedSolanaWalletAccount,
 } from "./index.js";
 
 export type CantonPrivyServerAuthorizationErrorCode =
-  | "CANTON_AUTHORIZATION_TARGET_MISMATCH"
   | "CANTON_PARTY_ID_INVALID"
   | "CANTON_PARTY_PUBLIC_KEY_MISMATCH"
   | "PRIVY_IDENTITY_REQUIRED"
@@ -44,13 +44,14 @@ export interface AssertCantonPartyMatchesPublicKeyInput {
   readonly publicKeyFingerprint?: string | null | undefined;
 }
 
-export interface CantonPartyAuthorizationVerificationRequestInput extends AssertCantonPartyMatchesPublicKeyInput {
-  readonly authorization: CantonPartyAuthorizationMessageInput;
-}
+export interface CantonPartyAuthorizationVerificationRequestInput
+  extends
+    AssertCantonPartyMatchesPublicKeyInput,
+    CantonAuthorizationMessageInput {}
 
-export interface CantonExternalPartyAuthorizationVerificationRequestInput {
+export interface CantonExternalPartyAuthorizationVerificationRequestInput extends CantonAuthorizationMessageInput {
+  readonly externalParty: string;
   readonly publicKeyBase64: string;
-  readonly authorization: CantonExternalPartyAuthorizationMessageInput;
 }
 
 export interface CantonPrivyAuthorizationVerificationRequest {
@@ -183,13 +184,19 @@ export function createCantonPartyAuthorizationVerificationRequest(
   input: CantonPartyAuthorizationVerificationRequestInput,
 ): CantonPartyAuthorizationVerificationRequest {
   const publicKeyFingerprint = assertCantonPartyMatchesPublicKey(input);
-  if (input.authorization.partyId !== input.partyId) {
-    throw new CantonPrivyServerAuthorizationError(
-      "CANTON_AUTHORIZATION_TARGET_MISMATCH",
-      "The Canton authorization partyId must match the verified partyId.",
-    );
-  }
-  const message = buildCantonPartyAuthorizationMessage(input.authorization);
+  const authorization: CantonPartyAuthorizationMessageInput = {
+    action: input.action,
+    network: input.network,
+    partyId: input.partyId,
+    privyId: input.privyId,
+    provider: input.provider,
+    userId: input.userId,
+    ...(input.messageTitle !== undefined
+      ? { messageTitle: input.messageTitle }
+      : {}),
+    ...(input.payload !== undefined ? { payload: input.payload } : {}),
+  };
+  const message = buildCantonPartyAuthorizationMessage(authorization);
   return {
     message,
     payload: new TextEncoder().encode(message),
@@ -200,9 +207,19 @@ export function createCantonPartyAuthorizationVerificationRequest(
 export function createCantonExternalPartyAuthorizationVerificationRequest(
   input: CantonExternalPartyAuthorizationVerificationRequestInput,
 ): CantonPrivyAuthorizationVerificationRequest {
-  const message = buildCantonExternalPartyAuthorizationMessage(
-    input.authorization,
-  );
+  const authorization: CantonExternalPartyAuthorizationMessageInput = {
+    action: input.action,
+    externalParty: input.externalParty,
+    network: input.network,
+    privyId: input.privyId,
+    provider: input.provider,
+    userId: input.userId,
+    ...(input.messageTitle !== undefined
+      ? { messageTitle: input.messageTitle }
+      : {}),
+    ...(input.payload !== undefined ? { payload: input.payload } : {}),
+  };
+  const message = buildCantonExternalPartyAuthorizationMessage(authorization);
   return {
     message,
     payload: new TextEncoder().encode(message),
