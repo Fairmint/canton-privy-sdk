@@ -90,7 +90,6 @@ export type CantonWalletPartyAuthorizationAction =
   | "cc-transfer-submit"
   | "provider-transfer-prepare"
   | "provider-transfer-submit"
-  | "provider-transfer-fund"
   | "transfer-preapproval-prepare"
   | "transfer-preapproval-submit";
 
