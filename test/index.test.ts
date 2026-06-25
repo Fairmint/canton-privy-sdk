@@ -46,6 +46,7 @@ import {
   withPrivySigningTimeout,
 } from "../src/index.js";
 import {
+  CANTON_WALLET_ROUTE_METHODS,
   createCantonWalletClient,
   createCantonWalletRoutePaths,
 } from "../src/client.js";
@@ -659,7 +660,7 @@ describe("@fairmint/canton-privy-sdk", () => {
     expect(
       schemas.externalPartyPrepareInputSchema.parse({
         partyName: " privy-test ",
-        publicKeyBase64: "pub",
+        publicKeyBase64: " pub ",
       }),
     ).toEqual({
       provider: "5n",
@@ -674,6 +675,55 @@ describe("@fairmint/canton-privy-sdk", () => {
         publicKeyBase64: "pub",
       }).success,
     ).toBe(false);
+    expect(
+      schemas.externalPartySubmitInputSchema.safeParse({
+        provider: "5n",
+        partyId: "party::1220abcd",
+        publicKeyBase64: "pub",
+        multiHashHex: "not-hex",
+        synchronizerId: "sync::id",
+        topologyTransactions: ["topology-transaction"],
+        multiHashSignatureBase64: "c2ln",
+      }).success,
+    ).toBe(false);
+    expect(
+      schemas.externalPartySubmitInputSchema.safeParse({
+        provider: "5n",
+        partyId: "party::1220abcd",
+        publicKeyBase64: "pub",
+        multiHashHex: "deadbeef",
+        synchronizerId: "sync::id",
+        topologyTransactions: [],
+        multiHashSignatureBase64: "c2ln",
+      }).success,
+    ).toBe(false);
+    expect(
+      schemas.ccTransferSubmitInputSchema.safeParse({
+        provider: "5n",
+        senderPartyId: "sender::1220abcd",
+        receiverPartyId: "receiver::1220abcd",
+        amount: "1",
+        publicKeyBase64: "pub",
+        preparedTransaction: "dHg=",
+        preparedTransactionHashHex: "abc",
+        transferCommandContractIdPrefix: "transfer-command-prefix",
+        nonce: 0,
+        expiresAt: "2026-06-25T00:00:00.000Z",
+        prepareToken: "prepare-token",
+        signatureBase64: "not base64!",
+      }).success,
+    ).toBe(false);
+    expect(
+      schemas.externalPartyPrepareOutputSchema.parse({
+        partyId: "party::1220abcd",
+        publicKeyFingerprint: "1220abcd",
+        multiHashHex: "deadbeef",
+        synchronizerId: "sync::id",
+        topologyTransactions: ["topology-transaction"],
+        publicKeyFormat: "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+        signingAlgorithmSpec: "SIGNING_ALGORITHM_SPEC_ED25519",
+      }).multiHashHex,
+    ).toBe("deadbeef");
     expect(normalizeCantonWalletTransferDescription(" memo ")).toBe("memo");
     expect(normalizeCantonWalletTransferDescription("   ")).toBeUndefined();
     expect(
@@ -718,7 +768,7 @@ describe("@fairmint/canton-privy-sdk", () => {
     expect(calls).toEqual([
       {
         path: "/api/investor/canton-wallet/session?provider=5n",
-        options: undefined,
+        options: { method: "GET" },
       },
       {
         path: "/api/investor/canton-wallet/external-party-prepare",
@@ -754,14 +804,20 @@ describe("@fairmint/canton-privy-sdk", () => {
       partyName: "privy-test",
     });
 
+    expect(CANTON_WALLET_ROUTE_METHODS).toMatchObject({
+      connectedSynchronizers: "GET",
+      externalPartyPrepare: "POST",
+      parties: "GET",
+      session: "GET",
+    });
     expect(calls).toEqual([
       {
         path: "/api/onchain/canton/wallet/connected-synchronizers?provider=5n",
-        options: undefined,
+        options: { method: "GET" },
       },
       {
         path: "/api/onchain/canton/wallet/parties?provider=intellect&publicKeyBase64=pub%2B%2F%3D&partyName=privy-test",
-        options: undefined,
+        options: { method: "GET" },
       },
     ]);
   });
@@ -797,7 +853,7 @@ describe("@fairmint/canton-privy-sdk", () => {
     expect(calls).toEqual([
       {
         path: "/api/onchain/canton/wallet/session?provider=5n",
-        options: undefined,
+        options: { method: "GET" },
       },
       {
         path: "/api/onchain/canton/wallet/provider-transfer-prepare",
@@ -818,6 +874,12 @@ describe("@fairmint/canton-privy-sdk", () => {
     const publicKeyBase64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     const partyId =
       "privy-test::1220ea618da83b6c6b2c4557ffa17d722045169f52b8f50f3b31fc867e266de7e53d";
+    const authorizationContext = {
+      userId: "app-user-1",
+      privyId: "did:privy:user-1",
+      provider: "5n",
+      network: "devnet",
+    };
     const identity = {
       linked_accounts: [
         {
@@ -850,20 +912,26 @@ describe("@fairmint/canton-privy-sdk", () => {
     const verification = createCantonPartyAuthorizationVerificationRequest({
       partyId,
       publicKeyBase64,
-      authorization: {
-        userId: "app-user-1",
-        privyId: "did:privy:user-1",
-        provider: "5n",
-        network: "devnet",
-        partyId,
-        action: "balance",
-        payload: { publicKeyBase64 },
-      },
+      ...authorizationContext,
+      action: "balance",
+      payload: { publicKeyBase64 },
     });
     expect(verification.publicKeyFingerprint).toBe(
       "1220ea618da83b6c6b2c4557ffa17d722045169f52b8f50f3b31fc867e266de7e53d",
     );
-    expect(verification.message).toContain("action:balance");
+    expect(verification.message).toBe(
+      buildCantonPartyAuthorizationMessage({
+        partyId,
+        ...authorizationContext,
+        action: "balance",
+        payload: { publicKeyBase64 },
+      }),
+    );
+    expect(verification.message).toContain(
+      `payloadSha256:${hashCantonPartyAuthorizationPayload({
+        publicKeyBase64,
+      })}`,
+    );
     expect(new TextDecoder().decode(verification.payload)).toBe(
       verification.message,
     );
@@ -871,18 +939,18 @@ describe("@fairmint/canton-privy-sdk", () => {
     const externalPartyVerification =
       createCantonExternalPartyAuthorizationVerificationRequest({
         publicKeyBase64,
-        authorization: {
-          userId: "app-user-1",
-          privyId: "did:privy:user-1",
-          provider: "5n",
-          network: "devnet",
-          externalParty: "privy-test",
-          action: "external-party-prepare",
-          payload: { partyName: "privy-test", publicKeyBase64 },
-        },
+        ...authorizationContext,
+        externalParty: "privy-test",
+        action: "external-party-prepare",
+        payload: { partyName: "privy-test", publicKeyBase64 },
       });
-    expect(externalPartyVerification.message).toContain(
-      "externalParty:privy-test",
+    expect(externalPartyVerification.message).toBe(
+      buildCantonExternalPartyAuthorizationMessage({
+        ...authorizationContext,
+        externalParty: "privy-test",
+        action: "external-party-prepare",
+        payload: { partyName: "privy-test", publicKeyBase64 },
+      }),
     );
 
     const verifySignature = vi.fn();
@@ -890,17 +958,11 @@ describe("@fairmint/canton-privy-sdk", () => {
       assertCantonPartyAuthorizationSignature({
         partyId,
         publicKeyBase64,
+        ...authorizationContext,
+        action: "balance",
+        payload: { publicKeyBase64 },
         authorizationSignatureBase64: "party-signature",
         verifySignature,
-        authorization: {
-          userId: "app-user-1",
-          privyId: "did:privy:user-1",
-          provider: "5n",
-          network: "devnet",
-          partyId,
-          action: "balance",
-          payload: { publicKeyBase64 },
-        },
       }),
     ).toBe(
       "1220ea618da83b6c6b2c4557ffa17d722045169f52b8f50f3b31fc867e266de7e53d",
@@ -919,18 +981,13 @@ describe("@fairmint/canton-privy-sdk", () => {
 
     assertCantonExternalPartyAuthorizationSignature({
       publicKeyBase64,
+      ...authorizationContext,
+      externalParty: "privy-test",
+      action: "external-party-prepare",
+      payload: { partyName: "privy-test", publicKeyBase64 },
       authorizationSignatureBase64: "external-signature",
       signatureFailureMessage: "Custom failure.",
       verifySignature,
-      authorization: {
-        userId: "app-user-1",
-        privyId: "did:privy:user-1",
-        provider: "5n",
-        network: "devnet",
-        externalParty: "privy-test",
-        action: "external-party-prepare",
-        payload: { partyName: "privy-test", publicKeyBase64 },
-      },
     });
     expect(verifySignature).toHaveBeenLastCalledWith({
       publicKeyBase64,
@@ -979,15 +1036,10 @@ describe("@fairmint/canton-privy-sdk", () => {
       createCantonPartyAuthorizationVerificationRequest({
         partyId,
         publicKeyBase64,
-        authorization: {
-          userId: "app-user-1",
-          privyId: "did:privy:user-1",
-          provider: "5n",
-          network: "devnet",
-          partyId: "other-party::1220other",
-          action: "balance",
-          payload: { publicKeyBase64 },
-        },
+        ...authorizationContext,
+        action: "balance",
+        publicKeyFingerprint: "1220bad",
+        payload: { publicKeyBase64 },
       }),
     ).toThrow(CantonPrivyServerAuthorizationError);
   });
@@ -996,6 +1048,12 @@ describe("@fairmint/canton-privy-sdk", () => {
     const publicKeyBase64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     const partyId =
       "privy-test::1220ea618da83b6c6b2c4557ffa17d722045169f52b8f50f3b31fc867e266de7e53d";
+    const authorizationContext = {
+      userId: "app-user-1",
+      privyId: "did:privy:user-1",
+      provider: "5n",
+      network: "devnet",
+    };
     const verifySignature = vi.fn(async () => {
       await Promise.resolve();
       throw new Error("async signature rejected");
@@ -1005,17 +1063,11 @@ describe("@fairmint/canton-privy-sdk", () => {
       assertCantonPartyAuthorizationSignatureAsync({
         partyId,
         publicKeyBase64,
+        ...authorizationContext,
+        action: "balance",
+        payload: { publicKeyBase64 },
         authorizationSignatureBase64: "party-signature",
         verifySignature,
-        authorization: {
-          userId: "app-user-1",
-          privyId: "did:privy:user-1",
-          provider: "5n",
-          network: "devnet",
-          partyId,
-          action: "balance",
-          payload: { publicKeyBase64 },
-        },
       }),
     ).rejects.toThrow("async signature rejected");
 
@@ -1024,18 +1076,13 @@ describe("@fairmint/canton-privy-sdk", () => {
     await expect(
       assertCantonExternalPartyAuthorizationSignatureAsync({
         publicKeyBase64,
+        ...authorizationContext,
+        externalParty: "privy-test",
+        action: "external-party-prepare",
+        payload: { partyName: "privy-test", publicKeyBase64 },
         authorizationSignatureBase64: "external-signature",
         verifySignature: async () => {
           await Promise.resolve();
-        },
-        authorization: {
-          userId: "app-user-1",
-          privyId: "did:privy:user-1",
-          provider: "5n",
-          network: "devnet",
-          externalParty: "privy-test",
-          action: "external-party-prepare",
-          payload: { partyName: "privy-test", publicKeyBase64 },
         },
       }),
     ).resolves.toBeUndefined();
@@ -1045,23 +1092,23 @@ describe("@fairmint/canton-privy-sdk", () => {
     const publicKeyBase64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     const partyId =
       "privy-test::1220ea618da83b6c6b2c4557ffa17d722045169f52b8f50f3b31fc867e266de7e53d";
+    const authorizationContext = {
+      userId: "app-user-1",
+      privyId: "did:privy:user-1",
+      provider: "5n",
+      network: "devnet",
+    };
 
     expect(() =>
       assertCantonPartyAuthorizationSignature({
         partyId,
         publicKeyBase64,
+        ...authorizationContext,
+        action: "balance",
+        payload: { publicKeyBase64 },
         authorizationSignatureBase64: "party-signature",
         verifySignature: async () => {
           await Promise.resolve();
-        },
-        authorization: {
-          userId: "app-user-1",
-          privyId: "did:privy:user-1",
-          provider: "5n",
-          network: "devnet",
-          partyId,
-          action: "balance",
-          payload: { publicKeyBase64 },
         },
       }),
     ).toThrow(
