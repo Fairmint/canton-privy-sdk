@@ -931,8 +931,9 @@ function UnconfiguredDemo(): ReactElement {
             </button>
           </div>
           <div className="note">
-            Add <code>VITE_PRIVY_APP_ID</code> to the Vercel project and to
-            local <code>demo/.env.local</code> when testing the real overlay.
+            Add <code>VITE_PRIVY_APP_ID</code> to the GitHub Actions variables
+            or secrets and to local <code>demo/.env.local</code> when testing
+            the real overlay.
           </div>
         </section>
       ) : step === "party" ? (
