@@ -1,10 +1,8 @@
-import { env } from "node:process";
 import { resolve } from "node:path";
 
 import { defineConfig } from "vite";
 
 export default defineConfig({
-  base: env.DEMO_BASE_PATH || "/",
   build: {
     emptyOutDir: true,
     outDir: "dist",
