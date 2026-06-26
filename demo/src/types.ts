@@ -38,6 +38,7 @@ export interface MockTransferInstruction {
   readonly receiverPartyId: string;
   readonly senderPartyId?: string;
   readonly templateId: string;
+  readonly transferPreapprovalContractId: string;
 }
 
 export interface MockBalanceSnapshot {

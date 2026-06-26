@@ -40,8 +40,8 @@ function DemoShell({
         <div>
           <h1>@fairmint/canton-privy-sdk demo</h1>
           <p>
-            Create a Canton party, create its Splice transfer preapproval, then
-            send a mocked Canton Coin transfer with Privy.
+            Create a Canton party, enable receive preapproval, then send a
+            mocked Amulet transfer with Privy.
           </p>
         </div>
         <a
@@ -350,7 +350,7 @@ function TransferPanel({
           ? "Create a Privy Solana wallet before approving the transfer."
           : "Privy wallet state is still loading."
         : getCantonPrivySigningStatus(
-            "the Splice transfer preapproval hash",
+            "the receive preapproval hash",
             signingMode,
           );
 
@@ -358,11 +358,12 @@ function TransferPanel({
     <section>
       <div className="panel-header">
         <span className="eyebrow">Step 3</span>
-        <h2>Create Splice transfer preapproval</h2>
+        <h2>Enable receive preapproval</h2>
       </div>
       <p className="panel-copy">
-        This mirrors the onboarding setup call that creates a
-        TransferPreapproval contract after party creation.
+        This mirrors apiv2's external-party setup proposal flow: prepare the
+        proposal acceptance, sign it with Privy, then create the
+        TransferPreapproval contract.
       </p>
       <SigningModeControl
         disabled={signing}
@@ -370,19 +371,16 @@ function TransferPanel({
         signingMode={signingMode}
       />
       <div className="grid two">
-        {renderValueCard("SDK call", "preApproveTransfers")}
-        {renderValueCard(
-          "Splice choice",
-          "AmuletRules_CreateTransferPreapproval",
-        )}
+        {renderValueCard("Validator route", "setup-proposal/prepare-accept")}
+        {renderValueCard("Splice choice", "ExternalPartySetupProposal_Accept")}
       </div>
       <div className="grid two">
         {renderValueCard("Receiver", createdParty?.partyId ?? "Missing")}
-        {renderValueCard("Provider", createdParty?.partyId ?? "Missing")}
+        {renderValueCard("Provider", demoConfig.providerPartyId)}
       </div>
       {renderWideValue(
-        "AmuletRules contract",
-        spliceDefaults.amuletRulesContractId,
+        "Setup proposal contract",
+        spliceDefaults.externalPartySetupProposalContractId,
       )}
       {request ? <RequestDetails request={request} /> : null}
       <div className="action-row">
@@ -484,9 +482,9 @@ function SendTransferPanel({
           ? "Create a Privy Solana wallet before sending a transfer."
           : "Privy wallet state is still loading."
         : !balance
-          ? "Read the mocked Canton Coin balance before preparing the transfer."
+          ? "Read the mocked Amulet balance before preparing the transfer."
           : getCantonPrivySigningStatus(
-              "the outbound Canton Coin transfer hash",
+              "the outbound CC transfer hash",
               signingMode,
             );
 
@@ -494,7 +492,7 @@ function SendTransferPanel({
     <section>
       <div className="panel-header">
         <span className="eyebrow">Step 4</span>
-        <h2>Send a Canton Coin transfer</h2>
+        <h2>Send a CC transfer</h2>
       </div>
       <p className="panel-copy">
         This mirrors the Splice external-party transfer flow: read balance,
@@ -517,6 +515,10 @@ function SendTransferPanel({
         {renderValueCard("Sender party", createdParty?.partyId ?? "Missing")}
         {renderValueCard("Validator method", "prepareTransferPreapprovalSend")}
       </div>
+      {renderWideValue(
+        "Receiver preapproval",
+        transfer.transferPreapprovalContractId,
+      )}
       {renderWideValue("Transfer command", transfer.contractId)}
       {request ? <RequestDetails request={request} /> : null}
       <div className="action-row">

@@ -376,7 +376,7 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
         nextPrepared.preparedHashHex,
         demoSigningUiOptions(
           signingMode,
-          `the Splice transfer preapproval for ${createdParty.partyId}`,
+          `the receive preapproval for ${createdParty.partyId}`,
         ),
       );
       if (!nextSignatureBase64) {
@@ -393,7 +393,7 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
         }),
       );
     } catch (signError) {
-      setError(readErrorMessage(signError, "Transfer preapproval failed."));
+      setError(readErrorMessage(signError, "Receive preapproval failed."));
     } finally {
       setSigningStep(null);
     }
@@ -464,7 +464,7 @@ function PrivyDemo({ appId }: { readonly appId: string }): ReactElement {
         nextPrepared.preparedHashHex,
         demoSigningUiOptions(
           signingMode,
-          `the outbound Canton Coin transfer from ${createdParty.partyId}`,
+          `the outbound CC transfer from ${createdParty.partyId}`,
         ),
       );
       if (!nextSignatureBase64) {
