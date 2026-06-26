@@ -12,12 +12,12 @@ const SPLICE_AMULET_PACKAGE_ID =
   "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
 const SPLICE_ROUND_PACKAGE_ID =
   "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b";
-const CANTON_COIN_PACKAGE_ID =
+const SPLICE_WALLET_PACKAGE_ID =
   "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c";
 
 export const demoConfig = {
   cantonNetwork: "devnet",
-  cantonCoinInstrumentId: "CantonCoin",
+  cantonCoinInstrumentId: "Amulet",
   providerPartyId: `fairmint-provider::${PROVIDER_PARTY_FINGERPRINT}`,
   provider: "5n",
   synchronizerId: `global-domain::${SYNCHRONIZER_FINGERPRINT}`,
@@ -28,6 +28,9 @@ export const spliceDefaults = {
     "00a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
   amuletRulesTemplateId: `${SPLICE_AMULET_PACKAGE_ID}:Splice.AmuletRules:AmuletRules`,
   dsoPartyId: `DSO::${DSO_PARTY_FINGERPRINT}`,
+  externalPartySetupProposalContractId:
+    "00a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9",
+  externalPartySetupProposalTemplateId: `${SPLICE_AMULET_PACKAGE_ID}:Splice.AmuletRules:ExternalPartySetupProposal`,
   featuredAppRightContractId:
     "00b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
   inputAmuletContractId:
@@ -37,6 +40,8 @@ export const spliceDefaults = {
   openMiningRoundTemplateId: `${SPLICE_ROUND_PACKAGE_ID}:Splice.Round:OpenMiningRound`,
   transferPreapprovalContractId:
     "00e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+  receiverTransferPreapprovalContractId:
+    "00e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7",
   transferPreapprovalTemplateId: `${SPLICE_AMULET_PACKAGE_ID}:Splice.AmuletRules:TransferPreapproval`,
 } as const;
 
@@ -46,7 +51,7 @@ export const sendTransferDefaults = {
     "00f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6",
   memo: "Privy Canton demo transfer",
   receiverPartyId: `demo-recipient::${RECIPIENT_PARTY_FINGERPRINT}`,
-  templateId: `${CANTON_COIN_PACKAGE_ID}:Splice.Amulet:TransferCommand`,
+  templateId: `${SPLICE_WALLET_PACKAGE_ID}:Splice.Wallet.TransferCommand:TransferCommand`,
 } as const;
 
 export const stepOrder: readonly DemoStep[] = [
@@ -60,12 +65,12 @@ export const stepLabels: Record<DemoStep, string> = {
   connect: "Privy session",
   party: "Create party",
   send: "Send transfer",
-  transfer: "Pre-approve transfers",
+  transfer: "Enable receives",
 };
 
 export function stepDescription(step: DemoStep): string {
   if (step === "connect") return "Login and select the Solana signer.";
   if (step === "party") return "Sign the mocked party creation request.";
-  if (step === "transfer") return "Create the Splice transfer preapproval.";
+  if (step === "transfer") return "Accept the external-party setup proposal.";
   return "Read balance, then sign and submit the mocked transfer.";
 }

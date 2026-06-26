@@ -91,107 +91,95 @@ function buildTransferPreparedOperation(
   candidate: CantonPrivyWalletCandidate,
 ): PreparedOperation {
   const publicKeyBase64 = candidate.publicKeyBase64 ?? "";
+  const publicKeyFingerprint =
+    deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64);
   const expiresAt = buildPreapprovalExpiresAt();
+  const validFrom = new Date().toISOString();
   const preparedTransaction = buildMockPreparedTransactionBase64({
-    action: "create-transfer-preapproval",
-    expiresAt,
+    action: "external-party-setup-proposal-accept",
     partyId: party.partyId,
+    setupProposalContractId:
+      spliceDefaults.externalPartySetupProposalContractId,
     synchronizerId: demoConfig.synchronizerId,
-    transferPreapprovalContractId: spliceDefaults.transferPreapprovalContractId,
   });
   const preparedTransactionHashHex = hashCantonAuthorizationPayload({
     payload: {
       partyId: party.partyId,
       preparedTransaction,
-      transferPreapprovalContractId:
-        spliceDefaults.transferPreapprovalContractId,
+      setupProposalContractId:
+        spliceDefaults.externalPartySetupProposalContractId,
     },
-    purpose: "splice-transfer-preapproval-prepared-transaction-demo",
+    purpose: "splice-external-party-setup-proposal-accept-demo",
   });
   const payload = {
-    action: "splice-transfer-preapproval-create",
+    action: "splice-external-party-setup-proposal-accept",
     network: demoConfig.cantonNetwork,
     partyId: party.partyId,
     provider: demoConfig.provider,
     publicKeyBase64,
-    publicKeyFingerprint:
-      deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+    publicKeyFingerprint,
     preparedTransaction,
     preparedTransactionHashHex,
-    sdkCall: {
-      import: "@fairmint/canton-node-sdk",
-      name: "preApproveTransfers",
-      params: {
-        receiverPartyId: party.partyId,
+    validatorRoutes: {
+      createProposal: "/api/validator/v0/admin/external-party/setup-proposal",
+      lookupPreapproval:
+        "/api/validator/v0/scan-proxy/transfer-preapproval/by-party/:partyId",
+      prepareAccept:
+        "/api/validator/v0/admin/external-party/setup-proposal/prepare-accept",
+      submitAccept:
+        "/api/validator/v0/admin/external-party/setup-proposal/submit-accept",
+    },
+    createSetupProposalRequest: {
+      user_party_id: party.partyId,
+    },
+    setupProposalContract: {
+      contract_id: spliceDefaults.externalPartySetupProposalContractId,
+      domain_id: demoConfig.synchronizerId,
+      template_id: spliceDefaults.externalPartySetupProposalTemplateId,
+      payload: {
+        provider: demoConfig.providerPartyId,
+        user: party.partyId,
+      },
+    },
+    prepareAcceptRequest: {
+      contract_id: spliceDefaults.externalPartySetupProposalContractId,
+      user_party_id: party.partyId,
+      verbose_hashing: false,
+    },
+    prepareAcceptResponse: {
+      hashing_details: null,
+      transaction: preparedTransaction,
+      tx_hash: preparedTransactionHashHex,
+    },
+    submitAcceptRequest: {
+      submission: {
+        party_id: party.partyId,
+        public_key: bytesToHex(base64ToBytes(publicKeyBase64)),
+        signed_tx_hash: "hex-encoded Privy signature over tx_hash",
+        transaction: preparedTransaction,
       },
     },
     signerAddress: candidate.address,
-    spliceCommand: {
-      commands: [
-        {
-          ExerciseCommand: {
-            choice: "AmuletRules_CreateTransferPreapproval",
-            choiceArgument: {
-              context: {
-                amuletRules: spliceDefaults.amuletRulesContractId,
-                context: {
-                  featuredAppRight: spliceDefaults.featuredAppRightContractId,
-                  issuingMiningRounds: [],
-                  openMiningRound: spliceDefaults.openMiningRoundContractId,
-                  validatorRights: [],
-                },
-              },
-              expectedDso: spliceDefaults.dsoPartyId,
-              expiresAt,
-              inputs: [
-                {
-                  tag: "InputAmulet",
-                  value: spliceDefaults.inputAmuletContractId,
-                },
-              ],
-              provider: party.partyId,
-              receiver: party.partyId,
-            },
-            contractId: spliceDefaults.amuletRulesContractId,
-            templateId: spliceDefaults.amuletRulesTemplateId,
-          },
-        },
-      ],
-      actAs: [party.partyId],
-      commandId: `create-preapproval-${party.partyId}`,
-      disclosedContracts: [
-        {
-          contractId: spliceDefaults.amuletRulesContractId,
-          createdEventBlob: "mock-amulet-rules-created-event-blob",
-          synchronizerId: demoConfig.synchronizerId,
-          templateId: spliceDefaults.amuletRulesTemplateId,
-        },
-        {
-          contractId: spliceDefaults.openMiningRoundContractId,
-          createdEventBlob: "mock-open-mining-round-created-event-blob",
-          synchronizerId: demoConfig.synchronizerId,
-          templateId: spliceDefaults.openMiningRoundTemplateId,
-        },
-      ],
-    },
     createdTransferPreapproval: {
-      contractId: spliceDefaults.transferPreapprovalContractId,
-      domainId: demoConfig.synchronizerId,
-      templateId: spliceDefaults.transferPreapprovalTemplateId,
+      contract: {
+        contract_id: spliceDefaults.transferPreapprovalContractId,
+        created_event_blob: "mock-transfer-preapproval-created-event-blob",
+        template_id: spliceDefaults.transferPreapprovalTemplateId,
+      },
+      domain_id: demoConfig.synchronizerId,
       payload: {
         dso: spliceDefaults.dsoPartyId,
         expiresAt,
-        lastRenewedAt: new Date().toISOString(),
-        provider: party.partyId,
+        provider: demoConfig.providerPartyId,
         receiver: party.partyId,
-        validFrom: new Date().toISOString(),
+        validFrom,
       },
     },
     synchronizerId: demoConfig.synchronizerId,
   };
 
   return {
-    operationTitle: "Prepared Splice transfer preapproval",
+    operationTitle: "Prepared receive preapproval",
     partyId: party.partyId,
     payload,
     preparedAt: new Date().toISOString(),
@@ -269,15 +257,31 @@ function buildSendTransferPreparedOperation(
     },
     spliceSubmitRequest: {
       submission: {
-        hashing_scheme_version: CANTON_HASHING_SCHEME_VERSION,
         party_id: party.partyId,
         public_key: bytesToHex(base64ToBytes(publicKeyBase64)),
-        signed_tx_hash: "Privy signature over tx_hash",
+        signed_tx_hash: "hex-encoded Privy signature over tx_hash",
         transaction: preparedTransaction,
       },
     },
     synchronizerId: demoConfig.synchronizerId,
     transfer,
+    transferPreapprovalLookup: {
+      transfer_preapproval: {
+        contract: {
+          contract_id: spliceDefaults.receiverTransferPreapprovalContractId,
+          created_event_blob: "mock-receiver-preapproval-created-event-blob",
+          payload: {
+            dso: spliceDefaults.dsoPartyId,
+            expiresAt: buildPreapprovalExpiresAt(),
+            provider: demoConfig.providerPartyId,
+            receiver: sendTransferDefaults.receiverPartyId,
+            validFrom: new Date().toISOString(),
+          },
+          template_id: spliceDefaults.transferPreapprovalTemplateId,
+        },
+        domain_id: demoConfig.synchronizerId,
+      },
+    },
   };
 
   return {
@@ -299,6 +303,8 @@ function buildMockSendTransferInstruction(
     memo: sendTransferDefaults.memo,
     receiverPartyId: sendTransferDefaults.receiverPartyId,
     templateId: sendTransferDefaults.templateId,
+    transferPreapprovalContractId:
+      spliceDefaults.receiverTransferPreapprovalContractId,
     ...(party ? { senderPartyId: party.partyId } : {}),
   };
 }
@@ -331,6 +337,11 @@ function mockGetCantonBalance({
       partyId: party.partyId,
       publicKeyBase64: candidate.publicKeyBase64 ?? "",
       route: "/api/validator/v0/admin/external-party/balance",
+      balance: {
+        effective_unlocked_qty: unlockedAmount,
+        locked_qty: lockedAmount,
+        total_qty: unlockedAmount,
+      },
       sdkCall: {
         import: "@fairmint/canton-node-sdk",
         name: "validatorClient.getExternalPartyBalance",
@@ -341,12 +352,20 @@ function mockGetCantonBalance({
       tokens: [
         {
           instrumentId: {
-            admin: demoConfig.providerPartyId,
+            admin: spliceDefaults.dsoPartyId,
             id: demoConfig.cantonCoinInstrumentId,
           },
-          lockedBalance: lockedAmount,
+          lockedUtxos: [],
+          totalLockedBalance: lockedAmount,
           totalBalance: unlockedAmount,
           totalUnlockedBalance: unlockedAmount,
+          unlockedUtxos: [
+            {
+              amount: unlockedAmount,
+              contractId: spliceDefaults.inputAmuletContractId,
+              synchronizerId: demoConfig.synchronizerId,
+            },
+          ],
         },
       ],
     },
