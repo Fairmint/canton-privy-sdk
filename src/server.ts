@@ -485,10 +485,7 @@ export async function assertCantonExternalPartyAuthorizationSignatureAsync(
 export function buildCantonPrivyStakeholderWalletExternalId(
   input: BuildCantonPrivyStakeholderWalletExternalIdInput,
 ): string {
-  const maxLength = Math.max(
-    1,
-    input.maxLength ?? CANTON_PRIVY_STAKEHOLDER_WALLET_EXTERNAL_ID_MAX_LENGTH,
-  );
+  const maxLength = normalizeExternalIdMaxLength(input.maxLength);
   const namespace = normalizeExternalIdPart(
     input.namespace ?? CANTON_PRIVY_STAKEHOLDER_WALLET_EXTERNAL_ID_NAMESPACE,
     "Privy wallet external ID namespace",
@@ -510,7 +507,11 @@ export function buildCantonPrivyStakeholderWalletExternalId(
   if (!nonce) return base.slice(0, maxLength);
 
   const suffix = `_${nonce}`;
-  if (suffix.length >= maxLength) return suffix.slice(-maxLength);
+  if (suffix.length >= maxLength) {
+    throw new Error(
+      `Privy wallet external ID maxLength must be greater than nonce suffix length (${suffix.length}).`,
+    );
+  }
   return `${base.slice(0, maxLength - suffix.length)}${suffix}`;
 }
 
@@ -677,6 +678,11 @@ export async function ensureCantonPrivyStakeholderWallet<
       ? (input.wallet?.authorizationKeyPair ??
         (await generateCantonPrivyAuthorizationKeyPair()))
       : null;
+  if (requireAuthorizationPrivateKey && !authorizationKeyPair) {
+    throw new Error(
+      "Privy wallet authorization private key is required; enable createAuthorizationKeyQuorum or provide authorizationKeyPair.",
+    );
+  }
   let keyQuorumId = normalizePrivyWalletId(input.wallet?.ownerId);
   if (createAuthorizationKeyQuorum) {
     const keyQuorums = input.privyClient.keyQuorums?.();
@@ -1008,6 +1014,17 @@ function normalizeExternalIdPart(value: string, label: string): string {
   const normalized = value.trim().replace(/[^A-Za-z0-9_-]+/g, "_");
   if (!normalized) throw new Error(`${label} is required.`);
   return normalized;
+}
+
+function normalizeExternalIdMaxLength(value: number | undefined): number {
+  const maxLength =
+    value ?? CANTON_PRIVY_STAKEHOLDER_WALLET_EXTERNAL_ID_MAX_LENGTH;
+  if (!Number.isSafeInteger(maxLength) || maxLength < 1) {
+    throw new Error(
+      "Privy wallet external ID maxLength must be a positive safe integer.",
+    );
+  }
+  return maxLength;
 }
 
 function normalizeOptionalExternalIdPart(

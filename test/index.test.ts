@@ -1265,6 +1265,15 @@ describe("@fairmint/canton-privy-sdk", () => {
       "canton_kq2_devnet_5n_owner1",
       "canton_kq2_devnet_5n_owner1_retry1",
     ]);
+    expect(() =>
+      buildCantonPrivyStakeholderWalletExternalId({
+        network: "devnet",
+        provider: "5n",
+        ownerId: "owner-1",
+        nonce: "retry1",
+        maxLength: 7,
+      }),
+    ).toThrow("maxLength must be greater than nonce suffix length");
   });
 
   test("reuses an existing stakeholder Privy wallet without creating key quorum resources", async () => {
@@ -1404,6 +1413,38 @@ describe("@fairmint/canton-privy-sdk", () => {
       keyQuorumId: "key-quorum-1",
       authorizationPrivateKey: "authorization-private-key",
     });
+  });
+
+  test("fails closed when required authorization private key cannot be returned", async () => {
+    const wallets = {
+      list: vi.fn(async function* () {}),
+      create: vi.fn(),
+    };
+    const keyQuorums = {
+      create: vi.fn(),
+    };
+
+    await expect(
+      ensureCantonPrivyStakeholderWallet({
+        stakeholder: {
+          stakeholderId: "stakeholder-1",
+          ownerId: "owner-1",
+        },
+        network: "devnet",
+        provider: "5n",
+        privyUserId: "did:privy:user-1",
+        privyClient: {
+          wallets: () => wallets,
+          keyQuorums: () => keyQuorums,
+        },
+        wallet: {
+          createAuthorizationKeyQuorum: false,
+          requireAuthorizationPrivateKey: true,
+        },
+      }),
+    ).rejects.toThrow("Privy wallet authorization private key is required");
+    expect(wallets.create).not.toHaveBeenCalled();
+    expect(keyQuorums.create).not.toHaveBeenCalled();
   });
 
   test("fails closed when deterministic stakeholder Privy wallets cannot be reused", async () => {
