@@ -1,9 +1,12 @@
 import {
   buildCantonExternalPartyAuthorizationMessage,
   buildCantonPartyAuthorizationMessage,
+  base64ToBytes,
   bytesToBase64,
+  bytesToHex,
   deriveCantonEd25519PublicKeyFingerprint,
   findPrivyLinkedSolanaWalletAccount,
+  hexToBytes,
   normalizePrivyUserId,
   normalizePrivyUserIdentity,
   normalizePrivyWalletExternalId,
@@ -23,6 +26,12 @@ const CANTON_PRIVY_STAKEHOLDER_WALLET_RECOVERY_NONCES: readonly string[] = [
   "retry1",
   "retry2",
 ];
+const CANTON_PRIVY_EXTERNAL_PARTY_SIGNING_IDEMPOTENCY_PREFIX =
+  "canton_party_v2";
+const STELLAR_ED25519_PUBLIC_KEY_VERSION_BYTE = 6 << 3;
+const STELLAR_PUBLIC_KEY_RE = /^G[A-Z2-7]{55}$/i;
+const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const BASE64_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
 
 export type CantonPrivyServerAuthorizationErrorCode =
   | "CANTON_PARTY_ID_INVALID"
@@ -120,6 +129,35 @@ export interface CantonExternalPartyAuthorizationAsyncSignatureInput extends Can
 export type CantonPrivyManagedWalletChainType = "solana" | "stellar";
 export type CantonPrivyStakeholderUserSource = "provided" | "found" | "created";
 export type CantonPrivyStakeholderWalletSource = "existing" | "created";
+export type CantonPrivyExternalPartySigningErrorCode =
+  | "PRIVY_STELLAR_WALLET_REQUIRED"
+  | "PRIVY_STELLAR_PUBLIC_KEY_REQUIRED"
+  | "PRIVY_STELLAR_PUBLIC_KEY_MISMATCH"
+  | "PRIVY_WALLET_ID_REQUIRED"
+  | "PRIVY_RAW_SIGN_FAILED"
+  | "PRIVY_RAW_SIGN_INVALID_SIGNATURE";
+
+export interface CantonPrivyExternalPartySigningErrorContext {
+  readonly walletId?: string;
+  readonly walletChainType?: string;
+  readonly multiHashBytes?: number;
+}
+
+export class CantonPrivyExternalPartySigningError extends Error {
+  readonly code: CantonPrivyExternalPartySigningErrorCode;
+  readonly context: CantonPrivyExternalPartySigningErrorContext;
+
+  constructor(
+    code: CantonPrivyExternalPartySigningErrorCode,
+    message: string,
+    context: CantonPrivyExternalPartySigningErrorContext = {},
+  ) {
+    super(message);
+    this.name = "CantonPrivyExternalPartySigningError";
+    this.code = code;
+    this.context = context;
+  }
+}
 
 export interface CantonPrivyStakeholderReference {
   readonly stakeholderId: string;
@@ -154,6 +192,57 @@ export interface CantonPrivyManagedWallet {
     readonly [key: string]: unknown;
   } | null;
   readonly [key: string]: unknown;
+}
+
+export interface CantonPrivyRawSignRequest {
+  readonly params: { readonly hash: `0x${string}` };
+  readonly idempotency_key: string;
+  readonly authorization_context?: {
+    readonly authorization_private_keys: readonly string[];
+  };
+}
+
+export interface CantonPrivyRawSignResult {
+  readonly signature: string;
+  readonly encoding?: string;
+}
+
+export interface CantonPrivyRawSignWalletsApi {
+  readonly rawSign: (
+    walletId: string,
+    request: CantonPrivyRawSignRequest,
+  ) => Promise<CantonPrivyRawSignResult>;
+}
+
+export interface CantonPrivyExternalPartyHashSigningRequest {
+  readonly partyId: string;
+  readonly publicKeyFingerprint?: string;
+  readonly multiHashHex: string;
+}
+
+export interface CantonPrivyExternalPartyHashSigningResult {
+  readonly signatureHex: string;
+}
+
+export interface CantonPrivyExternalPartySigner {
+  readonly walletId: string;
+  readonly publicKeyBase64: string;
+  readonly signMultiHash: (
+    request: CantonPrivyExternalPartyHashSigningRequest,
+  ) => Promise<CantonPrivyExternalPartyHashSigningResult>;
+}
+
+export interface CreateCantonPrivyExternalPartySignerInput<
+  TWallet extends CantonPrivyManagedWallet = CantonPrivyManagedWallet,
+> {
+  readonly wallet: TWallet;
+  readonly wallets: CantonPrivyRawSignWalletsApi;
+  readonly walletId?: string | null;
+  readonly authorizationPrivateKey?: string | null;
+  readonly idempotencyKeyPrefix?: string;
+  readonly onSigningError?: (
+    context: CantonPrivyExternalPartySigningErrorContext,
+  ) => void | Promise<void>;
 }
 
 export interface CantonPrivyListStakeholderWalletsRequest {
@@ -561,6 +650,183 @@ export function getCantonPrivyWalletAuthorizationPrivateKey(
       hasNonEmptyStringValue,
     );
   return camelCaseKey?.trim() ?? null;
+}
+
+export function decodeCantonPrivyStellarPublicKey(
+  publicKeyOrAddress: string,
+): Uint8Array {
+  const value = publicKeyOrAddress.trim();
+  if (isRawEd25519Hex(value)) return hexToBytes(stripHexPrefix(value));
+
+  const base64PublicKey = decodeRawEd25519Base64(value);
+  if (base64PublicKey) return base64PublicKey;
+
+  if (!STELLAR_PUBLIC_KEY_RE.test(value)) {
+    throw new Error(
+      "Privy Stellar public key must be a 32-byte hex/base64 Ed25519 key or a Stellar G... address.",
+    );
+  }
+
+  const decoded = base32Decode(value);
+  if (decoded.length !== 35) {
+    throw new Error(`Invalid Stellar public key length: ${decoded.length}.`);
+  }
+  if (decoded[0] !== STELLAR_ED25519_PUBLIC_KEY_VERSION_BYTE) {
+    throw new Error("Stellar key is not an Ed25519 public key.");
+  }
+
+  const payload = decoded.slice(0, 33);
+  const checksum = decoded[33]! | (decoded[34]! << 8);
+  if (crc16Xmodem(payload) !== checksum) {
+    throw new Error("Invalid Stellar public key checksum.");
+  }
+
+  return decoded.slice(1, 33);
+}
+
+export function getCantonPrivyStellarWalletPublicKeyBase64(
+  wallet: CantonPrivyManagedWallet,
+): string {
+  const chainType = normalizePrivyWalletChainType(wallet);
+  if (chainType !== null && chainType !== "stellar") {
+    throw new CantonPrivyExternalPartySigningError(
+      "PRIVY_STELLAR_WALLET_REQUIRED",
+      "Privy managed wallet must be a Stellar wallet.",
+      { walletId: privyWalletDebugId(wallet), walletChainType: chainType },
+    );
+  }
+
+  const failures: string[] = [];
+  const decodedKeys: Array<{ field: string; publicKey: Uint8Array }> = [];
+  const publicKeySources: ReadonlyArray<
+    readonly [string, string | null | undefined]
+  > = [
+    ["public_key", wallet.public_key ?? wallet.publicKey],
+    ["address", wallet.address],
+  ];
+  for (const [field, source] of publicKeySources) {
+    const value = source?.trim();
+    if (!value) continue;
+    try {
+      decodedKeys.push({
+        field,
+        publicKey: decodeCantonPrivyStellarPublicKey(value),
+      });
+    } catch (error) {
+      failures.push(`${field}: ${errorMessage(error)}`);
+    }
+  }
+
+  const [firstKey, ...otherKeys] = decodedKeys;
+  if (!firstKey) {
+    throw new CantonPrivyExternalPartySigningError(
+      "PRIVY_STELLAR_PUBLIC_KEY_REQUIRED",
+      failures.length > 0
+        ? `Privy Stellar wallet ${privyWalletDebugId(
+            wallet,
+          )} did not include a usable public key: ${failures.join("; ")}.`
+        : `Privy Stellar wallet ${privyWalletDebugId(
+            wallet,
+          )} did not include a usable public key.`,
+      {
+        walletId: privyWalletDebugId(wallet),
+        ...(chainType ? { walletChainType: chainType } : {}),
+      },
+    );
+  }
+
+  const mismatchedKey = otherKeys.find(
+    (key) => bytesToHex(key.publicKey) !== bytesToHex(firstKey.publicKey),
+  );
+  if (mismatchedKey) {
+    throw new CantonPrivyExternalPartySigningError(
+      "PRIVY_STELLAR_PUBLIC_KEY_MISMATCH",
+      `Privy wallet ${privyWalletDebugId(
+        wallet,
+      )} returned mismatched Stellar public keys in ${firstKey.field} and ${
+        mismatchedKey.field
+      }.`,
+      {
+        walletId: privyWalletDebugId(wallet),
+        ...(chainType ? { walletChainType: chainType } : {}),
+      },
+    );
+  }
+
+  return bytesToBase64(firstKey.publicKey);
+}
+
+export function createCantonPrivyExternalPartySigner<
+  TWallet extends CantonPrivyManagedWallet = CantonPrivyManagedWallet,
+>(
+  input: CreateCantonPrivyExternalPartySignerInput<TWallet>,
+): CantonPrivyExternalPartySigner {
+  const publicKeyBase64 = getCantonPrivyStellarWalletPublicKeyBase64(
+    input.wallet,
+  );
+  const walletId =
+    normalizePrivyWalletId(input.walletId) ??
+    normalizePrivyWalletId(input.wallet.id);
+  if (!walletId) {
+    throw new CantonPrivyExternalPartySigningError(
+      "PRIVY_WALLET_ID_REQUIRED",
+      "Privy managed wallet ID is required to sign Canton external-party topology.",
+      { walletId: privyWalletDebugId(input.wallet) },
+    );
+  }
+  const authorizationPrivateKey =
+    input.authorizationPrivateKey?.trim() ||
+    getCantonPrivyWalletAuthorizationPrivateKey(input.wallet);
+  const walletChainType = normalizePrivyWalletChainType(input.wallet);
+  const idempotencyKeyPrefix =
+    input.idempotencyKeyPrefix ??
+    CANTON_PRIVY_EXTERNAL_PARTY_SIGNING_IDEMPOTENCY_PREFIX;
+
+  return {
+    walletId,
+    publicKeyBase64,
+    async signMultiHash(
+      request: CantonPrivyExternalPartyHashSigningRequest,
+    ): Promise<CantonPrivyExternalPartyHashSigningResult> {
+      const multiHashHex = normalizeHexWithoutPrefix(
+        request.multiHashHex,
+        "Canton external-party multiHashHex",
+      );
+      const context: CantonPrivyExternalPartySigningErrorContext = {
+        walletId,
+        ...(walletChainType ? { walletChainType } : {}),
+        multiHashBytes: multiHashHex.length / 2,
+      };
+      let signature: CantonPrivyRawSignResult;
+      try {
+        signature = await input.wallets.rawSign(walletId, {
+          params: { hash: `0x${multiHashHex}` },
+          idempotency_key: buildCantonPrivyIdempotencyKey(
+            idempotencyKeyPrefix,
+            request.partyId,
+          ),
+          ...(authorizationPrivateKey
+            ? {
+                authorization_context: {
+                  authorization_private_keys: [authorizationPrivateKey],
+                },
+              }
+            : {}),
+        });
+      } catch {
+        await input.onSigningError?.(context);
+        throw new CantonPrivyExternalPartySigningError(
+          "PRIVY_RAW_SIGN_FAILED",
+          "Privy raw_sign failed: external signing request failed.",
+          context,
+        );
+      }
+
+      return {
+        signatureHex: normalizePrivyRawSignSignatureHex(signature, context),
+      };
+    },
+  };
 }
 
 export async function generateCantonPrivyAuthorizationKeyPair(): Promise<CantonPrivyAuthorizationKeyPair> {
@@ -1008,6 +1274,101 @@ function isAsyncIterable<T>(value: unknown): value is AsyncIterable<T> {
   return (
     value !== null && typeof value === "object" && Symbol.asyncIterator in value
   );
+}
+
+function privyWalletDebugId(wallet: CantonPrivyManagedWallet): string {
+  return (
+    normalizePrivyWalletId(wallet.id) ??
+    normalizePrivyWalletExternalId(wallet.external_id ?? wallet.externalId) ??
+    "unknown"
+  );
+}
+
+function normalizePrivyWalletChainType(
+  wallet: CantonPrivyManagedWallet,
+): string | null {
+  const chainType = (wallet.chain_type ?? wallet.chainType)?.trim();
+  return chainType ? chainType.toLowerCase() : null;
+}
+
+function stripHexPrefix(value: string): string {
+  return value.startsWith("0x") || value.startsWith("0X")
+    ? value.slice(2)
+    : value;
+}
+
+function isRawEd25519Hex(value: string): boolean {
+  return /^[0-9a-fA-F]{64}$/.test(stripHexPrefix(value));
+}
+
+function decodeRawEd25519Base64(value: string): Uint8Array | null {
+  if (!BASE64_RE.test(value) || value.length < 43) return null;
+  try {
+    const bytes = base64ToBytes(value);
+    return bytes.length === 32 ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+function base32Decode(value: string): Uint8Array {
+  let buffer = 0;
+  let bits = 0;
+  const bytes: number[] = [];
+
+  for (const char of value.toUpperCase()) {
+    const index = BASE32_ALPHABET.indexOf(char);
+    if (index === -1) throw new Error("Invalid base32 character.");
+    buffer = (buffer << 5) | index;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((buffer >> bits) & 0xff);
+    }
+  }
+
+  return Uint8Array.from(bytes);
+}
+
+function crc16Xmodem(bytes: Uint8Array): number {
+  let crc = 0;
+  for (const byte of bytes) {
+    crc ^= byte << 8;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+    }
+  }
+  return crc & 0xffff;
+}
+
+function normalizeHexWithoutPrefix(value: string, label: string): string {
+  const normalized = stripHexPrefix(value.trim()).toLowerCase();
+  if (!/^[0-9a-f]+$/.test(normalized) || normalized.length % 2 !== 0) {
+    throw new Error(`${label} must be an even-length hex string.`);
+  }
+  return normalized;
+}
+
+function normalizePrivyRawSignSignatureHex(
+  signature: CantonPrivyRawSignResult,
+  context: CantonPrivyExternalPartySigningErrorContext,
+): string {
+  const signatureHex = normalizeHexWithoutPrefix(
+    signature.signature,
+    "Privy raw_sign signature",
+  );
+  if (signatureHex.length !== 128) {
+    throw new CantonPrivyExternalPartySigningError(
+      "PRIVY_RAW_SIGN_INVALID_SIGNATURE",
+      "Privy raw_sign must return a 64-byte Ed25519 signature.",
+      context,
+    );
+  }
+  return signatureHex;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function normalizeExternalIdPart(value: string, label: string): string {

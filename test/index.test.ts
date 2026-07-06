@@ -77,10 +77,14 @@ import {
   assertPrivyLinkedSolanaPublicKey,
   buildCantonPrivyStakeholderWalletExternalId,
   buildCantonPrivyStakeholderWalletExternalIdCandidates,
+  CantonPrivyExternalPartySigningError,
   CantonPrivyServerAuthorizationError,
+  createCantonPrivyExternalPartySigner,
   createCantonExternalPartyAuthorizationVerificationRequest,
   createCantonPartyAuthorizationVerificationRequest,
+  decodeCantonPrivyStellarPublicKey,
   ensureCantonPrivyStakeholderWallet,
+  getCantonPrivyStellarWalletPublicKeyBase64,
 } from "../src/server.js";
 
 const stellarWallet: CantonPrivyWalletCandidate = {
@@ -1274,6 +1278,148 @@ describe("@fairmint/canton-privy-sdk", () => {
         maxLength: 7,
       }),
     ).toThrow("maxLength must be greater than nonce suffix length");
+  });
+
+  test("decodes Privy Stellar wallet public keys from address, public_key, and raw encodings", () => {
+    const zeroPublicKeyBase64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const zeroStellarAddress =
+      "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+
+    expect(
+      bytesToBase64(decodeCantonPrivyStellarPublicKey("00".repeat(32))),
+    ).toBe(zeroPublicKeyBase64);
+    expect(
+      bytesToBase64(decodeCantonPrivyStellarPublicKey(zeroPublicKeyBase64)),
+    ).toBe(zeroPublicKeyBase64);
+    expect(
+      bytesToBase64(decodeCantonPrivyStellarPublicKey(zeroStellarAddress)),
+    ).toBe(zeroPublicKeyBase64);
+    expect(
+      getCantonPrivyStellarWalletPublicKeyBase64({
+        id: "wallet-1",
+        address: zeroStellarAddress,
+        chain_type: "stellar",
+        public_key: "0x" + "00".repeat(32),
+      }),
+    ).toBe(zeroPublicKeyBase64);
+    expect(() =>
+      getCantonPrivyStellarWalletPublicKeyBase64({
+        id: "wallet-1",
+        address: zeroStellarAddress,
+        chain_type: "stellar",
+        public_key: "11".repeat(32),
+      }),
+    ).toThrow(CantonPrivyExternalPartySigningError);
+    expect(() =>
+      getCantonPrivyStellarWalletPublicKeyBase64({
+        id: "wallet-1",
+        chain_type: "solana",
+        public_key: "00".repeat(32),
+      }),
+    ).toThrow("must be a Stellar wallet");
+  });
+
+  test("creates an idempotent Privy rawSign adapter for Canton external parties", async () => {
+    const rawSign = vi.fn(async () => ({
+      signature: "0x" + "ab".repeat(64),
+      encoding: "hex",
+    }));
+    const signer = createCantonPrivyExternalPartySigner({
+      wallet: {
+        id: "wallet-1",
+        chain_type: "stellar",
+        public_key: "00".repeat(32),
+        authorization_context: {
+          authorization_private_keys: [" auth-private-key "],
+        },
+      },
+      wallets: { rawSign },
+    });
+
+    expect(signer).toMatchObject({
+      walletId: "wallet-1",
+      publicKeyBase64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    });
+    await expect(
+      signer.signMultiHash({
+        partyId: "external::fingerprint",
+        publicKeyFingerprint: "fingerprint",
+        multiHashHex: "0xdeadbeef",
+      }),
+    ).resolves.toEqual({ signatureHex: "ab".repeat(64) });
+    expect(rawSign).toHaveBeenCalledWith("wallet-1", {
+      params: { hash: "0xdeadbeef" },
+      idempotency_key: "canton_party_v2_external_fingerprint",
+      authorization_context: {
+        authorization_private_keys: ["auth-private-key"],
+      },
+    });
+  });
+
+  test("sanitizes Privy rawSign failures from the external-party signer", async () => {
+    const onSigningError = vi.fn();
+    const signer = createCantonPrivyExternalPartySigner({
+      wallet: {
+        id: "wallet-1",
+        chain_type: "stellar",
+        public_key: "00".repeat(32),
+      },
+      wallets: {
+        rawSign: vi.fn(async () => {
+          throw new Error("secret Privy failure details");
+        }),
+      },
+      onSigningError,
+    });
+
+    await expect(
+      signer.signMultiHash({
+        partyId: "external::fingerprint",
+        multiHashHex: "deadbeef",
+      }),
+    ).rejects.toMatchObject({
+      code: "PRIVY_RAW_SIGN_FAILED",
+      message: "Privy raw_sign failed: external signing request failed.",
+      context: {
+        walletId: "wallet-1",
+        walletChainType: "stellar",
+        multiHashBytes: 4,
+      },
+    });
+    await expect(
+      signer.signMultiHash({
+        partyId: "external::fingerprint",
+        multiHashHex: "deadbeef",
+      }),
+    ).rejects.not.toThrow("secret Privy failure details");
+    expect(onSigningError).toHaveBeenCalledWith({
+      walletId: "wallet-1",
+      walletChainType: "stellar",
+      multiHashBytes: 4,
+    });
+  });
+
+  test("rejects invalid Privy rawSign signatures before submitting to Canton", async () => {
+    const signer = createCantonPrivyExternalPartySigner({
+      wallet: {
+        id: "wallet-1",
+        chain_type: "stellar",
+        public_key: "00".repeat(32),
+      },
+      wallets: {
+        rawSign: vi.fn(async () => ({ signature: "abcd", encoding: "hex" })),
+      },
+    });
+
+    await expect(
+      signer.signMultiHash({
+        partyId: "external::fingerprint",
+        multiHashHex: "deadbeef",
+      }),
+    ).rejects.toMatchObject({
+      code: "PRIVY_RAW_SIGN_INVALID_SIGNATURE",
+      message: "Privy raw_sign must return a 64-byte Ed25519 signature.",
+    });
   });
 
   test("reuses an existing stakeholder Privy wallet without creating key quorum resources", async () => {
