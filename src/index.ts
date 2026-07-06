@@ -171,6 +171,14 @@ export interface CantonPrivyNormalizedIdentity {
   readonly custom_metadata?: unknown;
 }
 
+export interface CantonPrivyNormalizedWalletIdentity {
+  readonly id: string | null;
+  readonly address: string | null;
+  readonly chain_type: string | null;
+  readonly external_id: string | null;
+  readonly public_key?: string | null;
+}
+
 export interface CreateCantonPrivyAuthHeadersInput {
   readonly accessToken: string | null | undefined;
   readonly identityToken?: string | null | undefined;
@@ -975,18 +983,72 @@ export function getVerifiedPrivyLinkedAccountEmail(
   return normalizePrivyLinkedAccountEmail(emailSource);
 }
 
+export function normalizePrivyUserId(
+  value: string | null | undefined,
+): string | null {
+  return normalizePrivyStringIdentifier(value);
+}
+
+export function normalizePrivyWalletId(
+  value: string | null | undefined,
+): string | null {
+  return normalizePrivyStringIdentifier(value);
+}
+
+export function normalizePrivyWalletAddress(
+  value: string | null | undefined,
+): string | null {
+  return normalizePrivyStringIdentifier(value);
+}
+
+export function normalizePrivyWalletExternalId(
+  value: string | null | undefined,
+): string | null {
+  return normalizePrivyStringIdentifier(value);
+}
+
 export function normalizePrivyUserIdentity(
   user: unknown,
 ): CantonPrivyNormalizedIdentity | null {
   if (!isRecord(user)) return null;
-  const id = user.id;
-  if (typeof id !== "string" || !id.trim()) return null;
+  const id = getPrivyUserId(user);
+  if (!id) return null;
   return {
-    id: id.trim(),
+    id,
     linked_accounts: [...getPrivyLinkedAccounts(user)],
     ...(user.custom_metadata !== undefined
       ? { custom_metadata: user.custom_metadata }
       : {}),
+  };
+}
+
+export function normalizePrivyWalletIdentity(
+  wallet: unknown,
+): CantonPrivyNormalizedWalletIdentity | null {
+  if (!isRecord(wallet)) return null;
+  const id = normalizePrivyWalletId(readStringField(wallet, "id"));
+  const address = normalizePrivyWalletAddress(
+    readStringField(wallet, "address"),
+  );
+  const chainType =
+    normalizePrivyStringIdentifier(
+      readStringField(wallet, "chain_type") ??
+        readStringField(wallet, "chainType"),
+    )?.toLowerCase() ?? null;
+  const externalId = normalizePrivyWalletExternalId(
+    readStringField(wallet, "external_id") ??
+      readStringField(wallet, "externalId"),
+  );
+  const publicKey = normalizePrivyStringIdentifier(
+    readStringField(wallet, "public_key") ??
+      readStringField(wallet, "publicKey"),
+  );
+  return {
+    id,
+    address,
+    chain_type: chainType,
+    external_id: externalId,
+    ...(publicKey ? { public_key: publicKey } : {}),
   };
 }
 
@@ -1039,6 +1101,29 @@ function normalizePrivyLinkedAccountEmail(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const email = value.trim().toLowerCase();
   return email ? email : null;
+}
+
+function normalizePrivyStringIdentifier(
+  value: string | null | undefined,
+): string | null {
+  const normalized = value?.trim() ?? "";
+  return normalized.length > 0 ? normalized : null;
+}
+
+function getPrivyUserId(user: Record<string, unknown>): string | null {
+  for (const key of ["id", "userId", "user_id", "privyId", "privy_id", "did"]) {
+    const id = normalizePrivyUserId(readStringField(user, key));
+    if (id) return id;
+  }
+  return null;
+}
+
+function readStringField(
+  value: Record<string, unknown>,
+  key: string,
+): string | undefined {
+  const field = value[key];
+  return typeof field === "string" ? field : undefined;
 }
 
 function findRecoveredCantonWalletPartyByPrefix(

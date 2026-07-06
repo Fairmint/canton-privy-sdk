@@ -46,6 +46,9 @@ import {
   normalizePrivySignatureResult,
   normalizePrivySignatureResultBytes,
   normalizePrivyUserIdentity,
+  normalizePrivyUserId,
+  normalizePrivyWalletExternalId,
+  normalizePrivyWalletIdentity,
   parseCantonCcAmountMicros,
   recoverCantonWalletParties,
   shortenCantonIdentifier,
@@ -72,9 +75,12 @@ import {
   assertPrivyIdentityLinkedSolanaPublicKey,
   assertPrivyIdentityToken,
   assertPrivyLinkedSolanaPublicKey,
+  buildCantonPrivyStakeholderWalletExternalId,
+  buildCantonPrivyStakeholderWalletExternalIdCandidates,
   CantonPrivyServerAuthorizationError,
   createCantonExternalPartyAuthorizationVerificationRequest,
   createCantonPartyAuthorizationVerificationRequest,
+  ensureCantonPrivyStakeholderWallet,
 } from "../src/server.js";
 
 const stellarWallet: CantonPrivyWalletCandidate = {
@@ -655,6 +661,8 @@ describe("@fairmint/canton-privy-sdk", () => {
     );
 
     const linkedAccounts = [{ type: "wallet", chain_type: "solana" }];
+    expect(normalizePrivyUserId(" did:privy:user-1 ")).toBe("did:privy:user-1");
+    expect(normalizePrivyWalletExternalId(" external-id ")).toBe("external-id");
     expect(
       normalizePrivyUserIdentity({
         id: " did:privy:user-1 ",
@@ -666,7 +674,28 @@ describe("@fairmint/canton-privy-sdk", () => {
       linked_accounts: linkedAccounts,
       custom_metadata: { role: "demo" },
     });
+    expect(
+      normalizePrivyUserIdentity({ privy_id: " did:privy:user-2 " }),
+    ).toEqual({
+      id: "did:privy:user-2",
+      linked_accounts: [],
+    });
     expect(normalizePrivyUserIdentity({ id: "" })).toBeNull();
+    expect(
+      normalizePrivyWalletIdentity({
+        id: " wallet-1 ",
+        address: " GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ",
+        chainType: " Stellar ",
+        externalId: " external-1 ",
+        publicKey: " pub-key ",
+      }),
+    ).toEqual({
+      id: "wallet-1",
+      address: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      chain_type: "stellar",
+      external_id: "external-1",
+      public_key: "pub-key",
+    });
   });
 
   test("extracts raw validator balance amounts for display", () => {
@@ -1207,6 +1236,223 @@ describe("@fairmint/canton-privy-sdk", () => {
         payload: { publicKeyBase64 },
       }),
     ).toThrow(CantonPrivyServerAuthorizationError);
+  });
+
+  test("builds deterministic stakeholder Privy wallet external IDs", () => {
+    expect(
+      buildCantonPrivyStakeholderWalletExternalId({
+        network: "devnet",
+        provider: "5n",
+        ownerId: "00000000-0000-4000-8000-000000000101",
+      }),
+    ).toBe("canton_kq2_devnet_5n_00000000000040008000000000000101");
+    expect(
+      buildCantonPrivyStakeholderWalletExternalId({
+        network: "devnet",
+        provider: "5n",
+        ownerId: "00000000-0000-4000-8000-000000000101",
+        nonce: "retry1",
+      }),
+    ).toBe("canton_kq2_devnet_5n_00000000000040008000000000000101_retry1");
+    expect(
+      buildCantonPrivyStakeholderWalletExternalIdCandidates({
+        network: "devnet",
+        provider: "5n",
+        ownerId: "owner-1",
+        recoveryNonces: ["retry1"],
+      }),
+    ).toEqual([
+      "canton_kq2_devnet_5n_owner1",
+      "canton_kq2_devnet_5n_owner1_retry1",
+    ]);
+  });
+
+  test("reuses an existing stakeholder Privy wallet without creating key quorum resources", async () => {
+    const externalId = buildCantonPrivyStakeholderWalletExternalId({
+      network: "devnet",
+      provider: "5n",
+      ownerId: "owner-1",
+    });
+    const wallets = {
+      list: vi.fn(async function* () {
+        yield {
+          id: " wallet-existing ",
+          address: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          chain_type: "stellar",
+          external_id: externalId,
+          authorization_context: {
+            authorization_private_keys: [" existing-auth-private-key "],
+          },
+        };
+      }),
+      create: vi.fn(),
+    };
+    const keyQuorums = {
+      create: vi.fn(),
+    };
+
+    const result = await ensureCantonPrivyStakeholderWallet({
+      stakeholder: {
+        stakeholderId: " stakeholder-1 ",
+        ownerId: " owner-1 ",
+        email: " Nick@Fairmint.CO ",
+      },
+      network: "devnet",
+      provider: "5n",
+      privyUserId: " did:privy:user-1 ",
+      privyClient: {
+        wallets: () => wallets,
+        keyQuorums: () => keyQuorums,
+      },
+    });
+
+    expect(wallets.list).toHaveBeenCalledWith({
+      chain_type: "stellar",
+      external_id: externalId,
+    });
+    expect(keyQuorums.create).not.toHaveBeenCalled();
+    expect(wallets.create).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      stakeholder: {
+        stakeholderId: "stakeholder-1",
+        ownerId: "owner-1",
+        email: "nick@fairmint.co",
+      },
+      user: {
+        id: "did:privy:user-1",
+        source: "provided",
+      },
+      wallet: {
+        id: "wallet-existing",
+        source: "existing",
+        externalId,
+        authorizationPrivateKey: "existing-auth-private-key",
+      },
+    });
+  });
+
+  test("creates a stakeholder Privy user and wallet with idempotent wallet requests", async () => {
+    const authKeyPair = {
+      publicKey: "authorization-public-key",
+      privateKey: "authorization-private-key",
+    };
+    const externalId = buildCantonPrivyStakeholderWalletExternalId({
+      network: "devnet",
+      provider: "5n",
+      ownerId: "owner-1",
+    });
+    const createUser = vi
+      .fn()
+      .mockResolvedValue({ userId: " did:privy:created-user " });
+    const wallets = {
+      list: vi.fn(async function* () {}),
+      create: vi.fn().mockResolvedValue({
+        id: "wallet-created",
+        address: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        chain_type: "stellar",
+        external_id: externalId,
+      }),
+    };
+    const keyQuorums = {
+      create: vi.fn().mockResolvedValue({ id: "key-quorum-1" }),
+    };
+
+    const result = await ensureCantonPrivyStakeholderWallet({
+      stakeholder: {
+        stakeholderId: "stakeholder-1",
+        ownerId: "owner-1",
+        displayName: "Stakeholder One",
+      },
+      network: "devnet",
+      provider: "5n",
+      createUser,
+      privyClient: {
+        wallets: () => wallets,
+        keyQuorums: () => keyQuorums,
+      },
+      wallet: {
+        displayName: "Fairmint Canton settlement",
+        authorizationKeyPair: authKeyPair,
+      },
+    });
+
+    expect(createUser).toHaveBeenCalledWith({
+      stakeholder: {
+        stakeholderId: "stakeholder-1",
+        ownerId: "owner-1",
+        displayName: "Stakeholder One",
+      },
+      idempotencyKey: "privy_user_owner-1_stakeholder-1",
+    });
+    expect(keyQuorums.create).toHaveBeenCalledWith({
+      authorization_threshold: 1,
+      display_name: "Fairmint Canton settlement",
+      public_keys: ["authorization-public-key"],
+      user_ids: ["did:privy:created-user"],
+    });
+    expect(wallets.create).toHaveBeenCalledWith({
+      chain_type: "stellar",
+      display_name: "Fairmint Canton settlement",
+      external_id: externalId,
+      idempotency_key: externalId,
+      owner_id: "key-quorum-1",
+    });
+    expect(result.user.source).toBe("created");
+    expect(result.wallet).toMatchObject({
+      id: "wallet-created",
+      source: "created",
+      keyQuorumId: "key-quorum-1",
+      authorizationPrivateKey: "authorization-private-key",
+    });
+  });
+
+  test("fails closed when deterministic stakeholder Privy wallets cannot be reused", async () => {
+    const externalId = buildCantonPrivyStakeholderWalletExternalId({
+      network: "devnet",
+      provider: "5n",
+      ownerId: "owner-1",
+    });
+    const wallets = {
+      list: vi.fn(async function* (query: { external_id: string }) {
+        if (query.external_id === externalId) {
+          yield {
+            id: "wallet-stranded",
+            chain_type: "stellar",
+            external_id: externalId,
+          };
+        }
+      }),
+      create: vi.fn(),
+    };
+    const keyQuorums = {
+      create: vi.fn(),
+    };
+
+    await expect(
+      ensureCantonPrivyStakeholderWallet({
+        stakeholder: {
+          stakeholderId: "stakeholder-1",
+          ownerId: "owner-1",
+        },
+        network: "devnet",
+        provider: "5n",
+        privyUserId: "did:privy:user-1",
+        privyClient: {
+          wallets: () => wallets,
+          keyQuorums: () => keyQuorums,
+        },
+        wallet: {
+          authorizationKeyPair: {
+            publicKey: "authorization-public-key",
+            privateKey: "authorization-private-key",
+          },
+        },
+      }),
+    ).rejects.toThrow(
+      "Existing Privy wallet(s) wallet-stranded cannot be reused",
+    );
+    expect(wallets.create).not.toHaveBeenCalled();
+    expect(keyQuorums.create).not.toHaveBeenCalled();
   });
 
   test("supports asynchronous server-side signature verification variants", async () => {

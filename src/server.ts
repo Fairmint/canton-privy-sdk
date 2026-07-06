@@ -1,13 +1,28 @@
 import {
   buildCantonExternalPartyAuthorizationMessage,
   buildCantonPartyAuthorizationMessage,
+  bytesToBase64,
   deriveCantonEd25519PublicKeyFingerprint,
   findPrivyLinkedSolanaWalletAccount,
+  normalizePrivyUserId,
+  normalizePrivyUserIdentity,
+  normalizePrivyWalletExternalId,
+  normalizePrivyWalletId,
+  normalizePrivyWalletIdentity,
   type CantonAuthorizationMessageInput,
   type CantonExternalPartyAuthorizationMessageInput,
   type CantonPartyAuthorizationMessageInput,
+  type CantonPrivyNormalizedIdentity,
+  type CantonPrivyNormalizedWalletIdentity,
   type PrivyLinkedSolanaWalletAccount,
 } from "./index.js";
+
+const CANTON_PRIVY_STAKEHOLDER_WALLET_EXTERNAL_ID_NAMESPACE = "canton_kq2";
+const CANTON_PRIVY_STAKEHOLDER_WALLET_EXTERNAL_ID_MAX_LENGTH = 64;
+const CANTON_PRIVY_STAKEHOLDER_WALLET_RECOVERY_NONCES: readonly string[] = [
+  "retry1",
+  "retry2",
+];
 
 export type CantonPrivyServerAuthorizationErrorCode =
   | "CANTON_PARTY_ID_INVALID"
@@ -100,6 +115,179 @@ export interface CantonExternalPartyAuthorizationAsyncSignatureInput extends Can
   readonly authorizationSignatureBase64: string;
   readonly signatureFailureMessage?: string;
   readonly verifySignature: CantonPrivySignatureVerifier;
+}
+
+export type CantonPrivyManagedWalletChainType = "solana" | "stellar";
+export type CantonPrivyStakeholderUserSource = "provided" | "found" | "created";
+export type CantonPrivyStakeholderWalletSource = "existing" | "created";
+
+export interface CantonPrivyStakeholderReference {
+  readonly stakeholderId: string;
+  readonly ownerId: string;
+  readonly email?: string | null;
+  readonly displayName?: string | null;
+  readonly metadata?: Record<string, unknown>;
+}
+
+export interface CantonPrivyStakeholderUserLookupRequest {
+  readonly stakeholder: CantonPrivyStakeholderReference;
+  readonly idempotencyKey: string;
+}
+
+export interface CantonPrivyStakeholderUserCreateRequest extends CantonPrivyStakeholderUserLookupRequest {}
+
+export interface CantonPrivyManagedWallet {
+  readonly id?: string | null;
+  readonly address?: string | null;
+  readonly chain_type?: string | null;
+  readonly chainType?: string | null;
+  readonly external_id?: string | null;
+  readonly externalId?: string | null;
+  readonly public_key?: string | null;
+  readonly publicKey?: string | null;
+  readonly authorization_context?: {
+    readonly authorization_private_keys?: readonly string[] | null;
+    readonly [key: string]: unknown;
+  } | null;
+  readonly authorizationContext?: {
+    readonly authorizationPrivateKeys?: readonly string[] | null;
+    readonly [key: string]: unknown;
+  } | null;
+  readonly [key: string]: unknown;
+}
+
+export interface CantonPrivyListStakeholderWalletsRequest {
+  readonly chain_type: CantonPrivyManagedWalletChainType;
+  readonly external_id: string;
+}
+
+export interface CantonPrivyCreateStakeholderWalletRequest {
+  readonly chain_type: CantonPrivyManagedWalletChainType;
+  readonly display_name: string;
+  readonly external_id: string;
+  readonly idempotency_key: string;
+  readonly owner_id?: string;
+}
+
+export type CantonPrivyStakeholderWalletListResponse<TWallet> =
+  | AsyncIterable<TWallet>
+  | Iterable<TWallet>;
+
+export interface CantonPrivyStakeholderWalletsApi<
+  TWallet extends CantonPrivyManagedWallet = CantonPrivyManagedWallet,
+> {
+  readonly list?: (
+    request: CantonPrivyListStakeholderWalletsRequest,
+  ) =>
+    | CantonPrivyStakeholderWalletListResponse<TWallet>
+    | Promise<CantonPrivyStakeholderWalletListResponse<TWallet>>;
+  readonly create: (
+    request: CantonPrivyCreateStakeholderWalletRequest,
+  ) => Promise<TWallet>;
+}
+
+export interface CantonPrivyCreateKeyQuorumRequest {
+  readonly authorization_threshold: 1;
+  readonly display_name: string;
+  readonly public_keys: readonly string[];
+  readonly user_ids: readonly string[];
+}
+
+export interface CantonPrivyKeyQuorum {
+  readonly id?: string | null;
+  readonly [key: string]: unknown;
+}
+
+export interface CantonPrivyStakeholderKeyQuorumsApi {
+  readonly create: (
+    request: CantonPrivyCreateKeyQuorumRequest,
+  ) => Promise<CantonPrivyKeyQuorum>;
+}
+
+export interface CantonPrivyStakeholderWalletClient<
+  TWallet extends CantonPrivyManagedWallet = CantonPrivyManagedWallet,
+> {
+  readonly wallets: () => CantonPrivyStakeholderWalletsApi<TWallet>;
+  readonly keyQuorums?: () => CantonPrivyStakeholderKeyQuorumsApi;
+}
+
+export interface CantonPrivyAuthorizationKeyPair {
+  readonly publicKey: string;
+  readonly privateKey: string;
+}
+
+export interface BuildCantonPrivyStakeholderWalletExternalIdInput {
+  readonly network: string;
+  readonly provider: string;
+  readonly ownerId: string;
+  readonly namespace?: string;
+  readonly nonce?: string | null;
+  readonly maxLength?: number;
+}
+
+export interface BuildCantonPrivyStakeholderWalletExternalIdCandidatesInput extends BuildCantonPrivyStakeholderWalletExternalIdInput {
+  readonly recoveryNonces?: readonly string[];
+}
+
+export interface CantonPrivyStakeholderWalletOptions {
+  readonly chainType?: CantonPrivyManagedWalletChainType;
+  readonly displayName?: string | null;
+  readonly externalIds?: readonly string[];
+  readonly recoveryNonces?: readonly string[];
+  readonly createAuthorizationKeyQuorum?: boolean;
+  readonly requireAuthorizationPrivateKey?: boolean;
+  readonly authorizationKeyPair?: CantonPrivyAuthorizationKeyPair;
+  readonly ownerId?: string | null;
+}
+
+export interface EnsureCantonPrivyStakeholderWalletInput<
+  TUser = unknown,
+  TWallet extends CantonPrivyManagedWallet = CantonPrivyManagedWallet,
+> {
+  readonly stakeholder: CantonPrivyStakeholderReference;
+  readonly network: string;
+  readonly provider: string;
+  readonly privyUserId?: string | null;
+  readonly existingUser?: TUser | null;
+  readonly findUser?: (
+    request: CantonPrivyStakeholderUserLookupRequest,
+  ) => Promise<TUser | null | undefined>;
+  readonly createUser?: (
+    request: CantonPrivyStakeholderUserCreateRequest,
+  ) => Promise<TUser>;
+  readonly privyClient: CantonPrivyStakeholderWalletClient<TWallet>;
+  readonly wallet?: CantonPrivyStakeholderWalletOptions;
+}
+
+export interface CantonPrivyStakeholderUserResult<TUser = unknown> {
+  readonly id: string;
+  readonly source: CantonPrivyStakeholderUserSource;
+  readonly identity: CantonPrivyNormalizedIdentity | null;
+  readonly raw: TUser | null;
+}
+
+export interface CantonPrivyStakeholderWalletResult<
+  TWallet extends CantonPrivyManagedWallet = CantonPrivyManagedWallet,
+> {
+  readonly id: string;
+  readonly address: string | null;
+  readonly chainType: CantonPrivyManagedWalletChainType;
+  readonly externalId: string;
+  readonly source: CantonPrivyStakeholderWalletSource;
+  readonly identity: CantonPrivyNormalizedWalletIdentity;
+  readonly authorizationPrivateKey: string | null;
+  readonly keyQuorumId: string | null;
+  readonly raw: TWallet;
+}
+
+export interface CantonPrivyStakeholderWalletOnboardingResult<
+  TUser = unknown,
+  TWallet extends CantonPrivyManagedWallet = CantonPrivyManagedWallet,
+> {
+  readonly stakeholder: CantonPrivyStakeholderReference;
+  readonly user: CantonPrivyStakeholderUserResult<TUser>;
+  readonly wallet: CantonPrivyStakeholderWalletResult<TWallet>;
+  readonly externalIdCandidates: readonly string[];
 }
 
 export function assertPrivyLinkedSolanaPublicKey({
@@ -294,6 +482,246 @@ export async function assertCantonExternalPartyAuthorizationSignatureAsync(
   });
 }
 
+export function buildCantonPrivyStakeholderWalletExternalId(
+  input: BuildCantonPrivyStakeholderWalletExternalIdInput,
+): string {
+  const maxLength = Math.max(
+    1,
+    input.maxLength ?? CANTON_PRIVY_STAKEHOLDER_WALLET_EXTERNAL_ID_MAX_LENGTH,
+  );
+  const namespace = normalizeExternalIdPart(
+    input.namespace ?? CANTON_PRIVY_STAKEHOLDER_WALLET_EXTERNAL_ID_NAMESPACE,
+    "Privy wallet external ID namespace",
+  );
+  const network = normalizeExternalIdPart(
+    input.network,
+    "Canton network identifier",
+  );
+  const provider = normalizeExternalIdPart(
+    input.provider,
+    "Canton provider identifier",
+  );
+  const compactOwnerId = normalizeExternalIdPart(
+    input.ownerId.replace(/-/g, ""),
+    "stakeholder owner identifier",
+  );
+  const base = `${namespace}_${network}_${provider}_${compactOwnerId}`;
+  const nonce = normalizeOptionalExternalIdPart(input.nonce)?.slice(0, 12);
+  if (!nonce) return base.slice(0, maxLength);
+
+  const suffix = `_${nonce}`;
+  if (suffix.length >= maxLength) return suffix.slice(-maxLength);
+  return `${base.slice(0, maxLength - suffix.length)}${suffix}`;
+}
+
+export function buildCantonPrivyStakeholderWalletExternalIdCandidates(
+  input: BuildCantonPrivyStakeholderWalletExternalIdCandidatesInput,
+): string[] {
+  const recoveryNonces =
+    input.recoveryNonces ?? CANTON_PRIVY_STAKEHOLDER_WALLET_RECOVERY_NONCES;
+  return [
+    buildCantonPrivyStakeholderWalletExternalId(input),
+    ...recoveryNonces.map((nonce) =>
+      buildCantonPrivyStakeholderWalletExternalId({ ...input, nonce }),
+    ),
+  ];
+}
+
+export function buildCantonPrivyIdempotencyKey(
+  prefix: string,
+  value: string,
+  maxLength = 64,
+): string {
+  const normalizedPrefix = normalizeExternalIdPart(
+    prefix,
+    "Privy idempotency key prefix",
+  );
+  const normalizedValue = normalizeExternalIdPart(
+    value,
+    "Privy idempotency key value",
+  );
+  return `${normalizedPrefix}_${normalizedValue}`.slice(
+    0,
+    Math.max(1, maxLength),
+  );
+}
+
+export function getCantonPrivyWalletAuthorizationPrivateKey(
+  wallet: CantonPrivyManagedWallet,
+): string | null {
+  const snakeCaseKey =
+    wallet.authorization_context?.authorization_private_keys?.find(
+      hasNonEmptyStringValue,
+    );
+  if (snakeCaseKey) return snakeCaseKey.trim();
+
+  const camelCaseKey =
+    wallet.authorizationContext?.authorizationPrivateKeys?.find(
+      hasNonEmptyStringValue,
+    );
+  return camelCaseKey?.trim() ?? null;
+}
+
+export async function generateCantonPrivyAuthorizationKeyPair(): Promise<CantonPrivyAuthorizationKeyPair> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    throw new Error(
+      "WebCrypto subtle crypto is required to create Privy wallet authorization keys.",
+    );
+  }
+
+  const keyPair = await subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"],
+  );
+  if (!("publicKey" in keyPair) || !("privateKey" in keyPair)) {
+    throw new Error("WebCrypto did not return an extractable key pair.");
+  }
+
+  const [publicKeyDer, privateKeyDer] = await Promise.all([
+    subtle.exportKey("spki", keyPair.publicKey),
+    subtle.exportKey("pkcs8", keyPair.privateKey),
+  ]);
+
+  return {
+    publicKey: bytesToBase64(new Uint8Array(publicKeyDer)),
+    privateKey: bytesToBase64(new Uint8Array(privateKeyDer)),
+  };
+}
+
+export async function ensureCantonPrivyStakeholderWallet<
+  TUser = unknown,
+  TWallet extends CantonPrivyManagedWallet = CantonPrivyManagedWallet,
+>(
+  input: EnsureCantonPrivyStakeholderWalletInput<TUser, TWallet>,
+): Promise<CantonPrivyStakeholderWalletOnboardingResult<TUser, TWallet>> {
+  const stakeholder = normalizeStakeholderReference(input.stakeholder);
+  const userIdempotencyKey = buildCantonPrivyIdempotencyKey(
+    "privy_user",
+    `${stakeholder.ownerId}_${stakeholder.stakeholderId}`,
+  );
+  const user = await resolveCantonPrivyStakeholderUser({
+    stakeholder,
+    idempotencyKey: userIdempotencyKey,
+    ...(input.privyUserId !== undefined
+      ? { privyUserId: input.privyUserId }
+      : {}),
+    ...(input.existingUser !== undefined
+      ? { existingUser: input.existingUser }
+      : {}),
+    ...(input.findUser ? { findUser: input.findUser } : {}),
+    ...(input.createUser ? { createUser: input.createUser } : {}),
+  });
+  const chainType = input.wallet?.chainType ?? "stellar";
+  const displayName =
+    input.wallet?.displayName?.trim() || "Canton stakeholder wallet";
+  const externalIdCandidates = normalizeWalletExternalIdCandidates(
+    input.wallet?.externalIds ??
+      buildCantonPrivyStakeholderWalletExternalIdCandidates({
+        network: input.network,
+        provider: input.provider,
+        ownerId: stakeholder.ownerId,
+        ...(input.wallet?.recoveryNonces !== undefined
+          ? { recoveryNonces: input.wallet.recoveryNonces }
+          : {}),
+      }),
+  );
+  const wallets = input.privyClient.wallets();
+  const createAuthorizationKeyQuorum =
+    input.wallet?.createAuthorizationKeyQuorum ?? true;
+  const requireAuthorizationPrivateKey =
+    input.wallet?.requireAuthorizationPrivateKey ??
+    createAuthorizationKeyQuorum;
+
+  const existingWallet = await findReusableCantonPrivyStakeholderWallet({
+    wallets,
+    chainType,
+    externalIdCandidates,
+    requireAuthorizationPrivateKey,
+  });
+  if (existingWallet.wallet) {
+    const existingExternalId = existingWallet.externalId;
+    if (!existingExternalId) {
+      throw new Error("Existing Privy wallet did not include an external ID.");
+    }
+    return {
+      stakeholder,
+      user,
+      wallet: createStakeholderWalletResult({
+        wallet: existingWallet.wallet,
+        chainType,
+        externalId: existingExternalId,
+        source: "existing",
+        authorizationPrivateKey: existingWallet.authorizationPrivateKey,
+        keyQuorumId: null,
+      }),
+      externalIdCandidates,
+    };
+  }
+  if (existingWallet.strandedWalletIds.length > 0) {
+    throw new Error(
+      `Existing Privy wallet(s) ${existingWallet.strandedWalletIds.join(
+        ", ",
+      )} cannot be reused because Privy did not return authorization_private_keys; manual recovery or durable authorization-state persistence is required before retrying.`,
+    );
+  }
+
+  const externalId = existingWallet.firstAvailableExternalId;
+  if (!externalId) {
+    throw new Error("No available Privy wallet external ID was found.");
+  }
+
+  const authorizationKeyPair =
+    createAuthorizationKeyQuorum || input.wallet?.authorizationKeyPair
+      ? (input.wallet?.authorizationKeyPair ??
+        (await generateCantonPrivyAuthorizationKeyPair()))
+      : null;
+  let keyQuorumId = normalizePrivyWalletId(input.wallet?.ownerId);
+  if (createAuthorizationKeyQuorum) {
+    const keyQuorums = input.privyClient.keyQuorums?.();
+    if (!keyQuorums) {
+      throw new Error("Privy client does not expose keyQuorums().");
+    }
+    if (!authorizationKeyPair) {
+      throw new Error("Privy wallet authorization key pair is required.");
+    }
+    const keyQuorum = await keyQuorums.create({
+      authorization_threshold: 1,
+      display_name: displayName,
+      public_keys: [authorizationKeyPair.publicKey],
+      user_ids: [user.id],
+    });
+    keyQuorumId = normalizePrivyWalletId(keyQuorum.id);
+    if (!keyQuorumId) {
+      throw new Error("No key quorum ID returned from Privy.");
+    }
+  }
+
+  const walletCreateRequest: CantonPrivyCreateStakeholderWalletRequest = {
+    chain_type: chainType,
+    display_name: displayName,
+    external_id: externalId,
+    idempotency_key: externalId,
+    ...(keyQuorumId ? { owner_id: keyQuorumId } : {}),
+  };
+  const createdWallet = await wallets.create(walletCreateRequest);
+
+  return {
+    stakeholder,
+    user,
+    wallet: createStakeholderWalletResult({
+      wallet: createdWallet,
+      chainType,
+      externalId,
+      source: "created",
+      authorizationPrivateKey: authorizationKeyPair?.privateKey ?? null,
+      keyQuorumId,
+    }),
+    externalIdCandidates,
+  };
+}
+
 function extractPublicKeyFingerprintFromPartyId(partyId: string): string {
   const separatorIndex = partyId.lastIndexOf("::");
   if (separatorIndex === -1 || separatorIndex === partyId.length - 2) {
@@ -321,4 +749,274 @@ function isPromiseLike(value: void | Promise<void>): value is Promise<void> {
     value !== undefined &&
     typeof (value as { readonly then?: unknown }).then === "function"
   );
+}
+
+function normalizeStakeholderReference(
+  stakeholder: CantonPrivyStakeholderReference,
+): CantonPrivyStakeholderReference {
+  const stakeholderId = normalizePrivyUserId(stakeholder.stakeholderId);
+  if (!stakeholderId) {
+    throw new Error(
+      "Privy stakeholder wallet onboarding requires stakeholderId.",
+    );
+  }
+  const ownerId = normalizePrivyUserId(stakeholder.ownerId);
+  if (!ownerId) {
+    throw new Error("Privy stakeholder wallet onboarding requires ownerId.");
+  }
+  const email = stakeholder.email?.trim().toLowerCase() || null;
+  const displayName = stakeholder.displayName?.trim() || null;
+  return {
+    stakeholderId,
+    ownerId,
+    ...(email ? { email } : {}),
+    ...(displayName ? { displayName } : {}),
+    ...(stakeholder.metadata !== undefined
+      ? { metadata: stakeholder.metadata }
+      : {}),
+  };
+}
+
+async function resolveCantonPrivyStakeholderUser<TUser>({
+  stakeholder,
+  idempotencyKey,
+  privyUserId,
+  existingUser,
+  findUser,
+  createUser,
+}: {
+  readonly stakeholder: CantonPrivyStakeholderReference;
+  readonly idempotencyKey: string;
+  readonly privyUserId?: string | null;
+  readonly existingUser?: TUser | null;
+  readonly findUser?: (
+    request: CantonPrivyStakeholderUserLookupRequest,
+  ) => Promise<TUser | null | undefined>;
+  readonly createUser?: (
+    request: CantonPrivyStakeholderUserCreateRequest,
+  ) => Promise<TUser>;
+}): Promise<CantonPrivyStakeholderUserResult<TUser>> {
+  const providedUserId = normalizePrivyUserId(privyUserId);
+  if (providedUserId) {
+    return {
+      id: providedUserId,
+      source: "provided",
+      identity: null,
+      raw: existingUser === undefined ? null : existingUser,
+    };
+  }
+
+  const existingIdentity = normalizePrivyUserIdentity(existingUser);
+  if (existingIdentity) {
+    return {
+      id: existingIdentity.id,
+      source: "provided",
+      identity: existingIdentity,
+      raw: existingUser === undefined ? null : existingUser,
+    };
+  }
+
+  const request = { stakeholder, idempotencyKey };
+  if (findUser) {
+    const foundUser = await findUser(request);
+    const foundIdentity = normalizePrivyUserIdentity(foundUser);
+    if (foundIdentity) {
+      return {
+        id: foundIdentity.id,
+        source: "found",
+        identity: foundIdentity,
+        raw: foundUser === undefined ? null : foundUser,
+      };
+    }
+  }
+
+  if (createUser) {
+    const createdUser = await createUser(request);
+    const createdIdentity = normalizePrivyUserIdentity(createdUser);
+    if (!createdIdentity) {
+      throw new Error("Created Privy user did not include a usable user ID.");
+    }
+    return {
+      id: createdIdentity.id,
+      source: "created",
+      identity: createdIdentity,
+      raw: createdUser,
+    };
+  }
+
+  throw new Error(
+    "Privy stakeholder wallet onboarding requires a Privy user ID, existing Privy user, findUser callback, or createUser callback.",
+  );
+}
+
+async function findReusableCantonPrivyStakeholderWallet<
+  TWallet extends CantonPrivyManagedWallet,
+>({
+  wallets,
+  chainType,
+  externalIdCandidates,
+  requireAuthorizationPrivateKey,
+}: {
+  readonly wallets: CantonPrivyStakeholderWalletsApi<TWallet>;
+  readonly chainType: CantonPrivyManagedWalletChainType;
+  readonly externalIdCandidates: readonly string[];
+  readonly requireAuthorizationPrivateKey: boolean;
+}): Promise<{
+  readonly wallet: TWallet | null;
+  readonly externalId: string | null;
+  readonly authorizationPrivateKey: string | null;
+  readonly firstAvailableExternalId: string | null;
+  readonly strandedWalletIds: readonly string[];
+}> {
+  let firstAvailableExternalId: string | null = null;
+  const strandedWalletIds: string[] = [];
+  for (const externalId of externalIdCandidates) {
+    const wallet = await findExistingCantonPrivyStakeholderWallet({
+      wallets,
+      chainType,
+      externalId,
+    });
+    if (!wallet) {
+      firstAvailableExternalId ??= externalId;
+      continue;
+    }
+
+    const authorizationPrivateKey =
+      getCantonPrivyWalletAuthorizationPrivateKey(wallet);
+    if (!requireAuthorizationPrivateKey || authorizationPrivateKey) {
+      return {
+        wallet,
+        externalId,
+        authorizationPrivateKey,
+        firstAvailableExternalId,
+        strandedWalletIds,
+      };
+    }
+
+    strandedWalletIds.push(
+      normalizePrivyWalletId(wallet.id) ??
+        normalizePrivyWalletExternalId(
+          wallet.external_id ?? wallet.externalId,
+        ) ??
+        externalId,
+    );
+  }
+
+  return {
+    wallet: null,
+    externalId: null,
+    authorizationPrivateKey: null,
+    firstAvailableExternalId,
+    strandedWalletIds,
+  };
+}
+
+async function findExistingCantonPrivyStakeholderWallet<
+  TWallet extends CantonPrivyManagedWallet,
+>({
+  wallets,
+  chainType,
+  externalId,
+}: {
+  readonly wallets: CantonPrivyStakeholderWalletsApi<TWallet>;
+  readonly chainType: CantonPrivyManagedWalletChainType;
+  readonly externalId: string;
+}): Promise<TWallet | null> {
+  if (!wallets.list) return null;
+  const listedWallets = wallets.list({
+    chain_type: chainType,
+    external_id: externalId,
+  });
+  for await (const wallet of toAsyncIterable(await listedWallets)) {
+    const identity = normalizePrivyWalletIdentity(wallet);
+    if (!identity) continue;
+    if (identity.external_id !== externalId) continue;
+    if (identity.chain_type != null && identity.chain_type !== chainType) {
+      continue;
+    }
+    return wallet;
+  }
+  return null;
+}
+
+function createStakeholderWalletResult<
+  TWallet extends CantonPrivyManagedWallet,
+>({
+  wallet,
+  chainType,
+  externalId,
+  source,
+  authorizationPrivateKey,
+  keyQuorumId,
+}: {
+  readonly wallet: TWallet;
+  readonly chainType: CantonPrivyManagedWalletChainType;
+  readonly externalId: string;
+  readonly source: CantonPrivyStakeholderWalletSource;
+  readonly authorizationPrivateKey: string | null;
+  readonly keyQuorumId: string | null;
+}): CantonPrivyStakeholderWalletResult<TWallet> {
+  const identity = normalizePrivyWalletIdentity(wallet);
+  const id = identity?.id ?? normalizePrivyWalletId(wallet.id);
+  if (!id) {
+    throw new Error("Privy wallet did not include a usable wallet ID.");
+  }
+  return {
+    id,
+    address: identity?.address ?? null,
+    chainType,
+    externalId,
+    source,
+    identity: identity ?? {
+      id,
+      address: null,
+      chain_type: chainType,
+      external_id: externalId,
+    },
+    authorizationPrivateKey,
+    keyQuorumId,
+    raw: wallet,
+  };
+}
+
+function normalizeWalletExternalIdCandidates(
+  externalIds: readonly string[],
+): string[] {
+  const normalized = externalIds
+    .map((externalId) => normalizePrivyWalletExternalId(externalId))
+    .filter((externalId): externalId is string => externalId !== null);
+  return [...new Set(normalized)];
+}
+
+async function* toAsyncIterable<T>(
+  value: CantonPrivyStakeholderWalletListResponse<T>,
+): AsyncIterable<T> {
+  if (isAsyncIterable(value)) {
+    for await (const item of value) yield item;
+    return;
+  }
+  for (const item of value) yield item;
+}
+
+function isAsyncIterable<T>(value: unknown): value is AsyncIterable<T> {
+  return (
+    value !== null && typeof value === "object" && Symbol.asyncIterator in value
+  );
+}
+
+function normalizeExternalIdPart(value: string, label: string): string {
+  const normalized = value.trim().replace(/[^A-Za-z0-9_-]+/g, "_");
+  if (!normalized) throw new Error(`${label} is required.`);
+  return normalized;
+}
+
+function normalizeOptionalExternalIdPart(
+  value: string | null | undefined,
+): string | null {
+  const normalized = value?.trim().replace(/[^A-Za-z0-9_-]+/g, "_") ?? "";
+  return normalized ? normalized : null;
+}
+
+function hasNonEmptyStringValue(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
 }
