@@ -1,6 +1,6 @@
 {
   "name": "@fairmint/canton-privy-sdk",
-  "version": "0.0.2",
+  "version": "0.1.0-rc.1",
   "description": "Reusable TypeScript helpers for Privy-backed Canton external signing flows.",
   "keywords": [
     "canton",
@@ -27,13 +27,9 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./client": {
-      "types": "./dist/client.d.ts",
-      "import": "./dist/client.js"
-    },
-    "./contracts": {
-      "types": "./dist/contracts.d.ts",
-      "import": "./dist/contracts.js"
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "import": "./dist/browser.js"
     },
     "./server": {
       "types": "./dist/server.d.ts",
@@ -46,6 +42,7 @@
   ],
   "scripts": {
     "build": "tsc",
+    "check:boundaries": "npm run build && node scripts/check-entry-boundaries.mjs",
     "clean": "rm -rf dist",
     "format": "prettier --check .",
     "format:fix": "prettier --write .",
@@ -53,7 +50,7 @@
     "prepare-release": "node scripts/prepare-release.mjs",
     "prepack": "npm run clean && npm run build",
     "smoke:package": "node scripts/smoke-package.mjs",
-    "test": "vitest run",
+    "test": "vitest run && node --test scripts/prepare-release.test.mjs",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
     "validate": "npm run format && npm run typecheck && npm run test"
   },

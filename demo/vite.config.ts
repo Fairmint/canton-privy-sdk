@@ -8,20 +8,19 @@ export default defineConfig({
     outDir: "dist",
   },
   resolve: {
-    alias: {
-      "@fairmint/canton-privy-sdk": resolve(__dirname, "../src/index.ts"),
-      "@fairmint/canton-privy-sdk/client": resolve(
-        __dirname,
-        "../src/client.ts",
-      ),
-      "@fairmint/canton-privy-sdk/contracts": resolve(
-        __dirname,
-        "../src/contracts.ts",
-      ),
-      "@fairmint/canton-privy-sdk/server": resolve(
-        __dirname,
-        "../src/server.ts",
-      ),
-    },
+    alias: [
+      {
+        find: "@fairmint/canton-privy-sdk/browser",
+        replacement: resolve(__dirname, "../src/browser.ts"),
+      },
+      {
+        find: "@fairmint/canton-privy-sdk/server",
+        replacement: resolve(__dirname, "../src/server.ts"),
+      },
+      {
+        find: "@fairmint/canton-privy-sdk",
+        replacement: resolve(__dirname, "../src/index.ts"),
+      },
+    ],
   },
 });

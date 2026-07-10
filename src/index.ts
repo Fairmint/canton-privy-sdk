@@ -1,1294 +1,811 @@
 import { sha256 } from "@noble/hashes/sha2.js";
-import { utf8ToBytes } from "@noble/hashes/utils.js";
+import { z } from "zod";
 
-export type CantonWalletChainType = "solana" | "stellar";
+export type CantonSigningPurpose =
+  | "external-party-topology"
+  | "interactive-submission";
 
-export interface CantonPrivySigningUiOptions {
-  readonly buttonText: string;
-  readonly description: string;
-  readonly isCancellable: boolean;
-  readonly showWalletUIs: boolean;
-  readonly title: string;
-}
+export type CantonSigningContextValue = string | number | boolean | null;
 
-export type CantonPrivySigningUiOptionsOverride =
-  Partial<CantonPrivySigningUiOptions>;
-
-export interface CantonPrivyWalletCandidate {
-  readonly address: string;
-  readonly chainType: CantonWalletChainType;
-  readonly publicKeyBase64: string | null;
-  readonly label?: string | null;
-  readonly signHashHex?: (
-    hashHex: string,
-    uiOptions?: CantonPrivySigningUiOptionsOverride,
-  ) => Promise<string>;
-  readonly exportWallet?: () => Promise<void>;
-}
-
-export interface PrivyCantonSession {
-  readonly ready: boolean;
-  readonly authenticated: boolean;
-  readonly userLabel: string | null;
-  readonly wallets: readonly CantonPrivyWalletCandidate[];
-  readonly getAccessToken: () => Promise<string | null>;
-  readonly login: () => void;
-  readonly logout: () => Promise<void>;
-}
-
-export interface SolanaPrivyWallet {
-  readonly address: string;
-  readonly standardWallet?: { readonly name?: string | null };
-}
-
-export type CantonPrivySignatureValue =
-  | Uint8Array
-  | ArrayBuffer
-  | readonly number[]
-  | string;
-
-export interface CantonPrivySignatureResult {
-  readonly signature: CantonPrivySignatureValue;
-}
-
-export interface SolanaPrivySignMessageInput<
-  TWallet extends SolanaPrivyWallet,
-> {
-  readonly message: Uint8Array;
-  readonly options?: {
-    readonly uiOptions?: CantonPrivySigningUiOptionsOverride;
-  };
-  readonly wallet: TWallet;
-}
-
-export type SolanaPrivySignMessage<TWallet extends SolanaPrivyWallet> = (
-  input: SolanaPrivySignMessageInput<TWallet>,
-) => Promise<CantonPrivySignatureResult>;
-
-export interface CantonAuthorizationMessageInput {
-  readonly action: string;
-  readonly provider: string;
-  readonly network: string;
-  readonly userId: string;
-  readonly privyId: string;
-  readonly payload?: unknown;
-  readonly messageTitle?: string;
-}
-
-export interface CantonPartyAuthorizationMessageInput extends CantonAuthorizationMessageInput {
+export interface CantonEd25519SigningRequest {
+  readonly operationId: string;
+  readonly purpose: CantonSigningPurpose;
   readonly partyId: string;
-}
-
-export interface CantonExternalPartyAuthorizationMessageInput extends CantonAuthorizationMessageInput {
-  readonly externalParty: string;
-}
-
-export type CantonWalletPartyAuthorizationAction =
-  | "active-contracts"
-  | "balance"
-  | "cc-transfer-prepare"
-  | "cc-transfer-submit"
-  | "provider-transfer-prepare"
-  | "provider-transfer-submit"
-  | "transfer-preapproval-prepare"
-  | "transfer-preapproval-submit";
-
-export type CantonWalletExternalPartyAuthorizationAction =
-  | "external-party-prepare"
-  | "external-party-submit";
-
-export type CantonWalletPartySource = "stored" | "canton" | "stored+canton";
-
-export interface CantonStoredWalletParty {
-  readonly partyId: string;
-  readonly createdAt?: string | null;
-}
-
-export interface CantonRecoveredWalletParty {
-  readonly partyId: string;
-  readonly publicKeyFingerprint: string;
-  readonly source: CantonWalletPartySource;
-  readonly createdAt: string | null;
-}
-
-export interface CantonRecoveredWalletPartiesResult {
-  readonly publicKeyFingerprint: string;
-  readonly parties: readonly CantonRecoveredWalletParty[];
-}
-
-export interface ChooseRecoveredCantonWalletPartyOptions {
-  readonly partyPrefix?: string | null;
-}
-
-export interface RecoverCantonWalletPartiesOptions {
-  readonly publicKeyFingerprint: string;
-  readonly storedWallets: readonly CantonStoredWalletParty[];
-  readonly cantonPartyIds: readonly string[];
-}
-
-export interface CreateSolanaPrivyCantonWalletCandidateOptions {
-  readonly defaultUiOptions?: CantonPrivySigningUiOptionsOverride;
-  readonly label?: string | null;
-  readonly signingTimeoutMs?: number;
-}
-
-export type CantonPrivySigningMode = "prompt" | "auto";
-
-export interface CreateSolanaPrivyCantonWalletCandidateForModeOptions extends CreateSolanaPrivyCantonWalletCandidateOptions {
-  readonly signingMode?: CantonPrivySigningMode;
-}
-
-export interface ChooseCantonSigningWalletOptions {
-  readonly registeredPublicKeyBase64?: string | null;
-  readonly preferredChainType?: CantonWalletChainType;
-}
-
-export interface CreateCantonPartyIdPrefixHintOptions {
-  readonly label?: string | null;
-  readonly walletAddress?: string | null;
-  readonly namespace?: string | null;
-  readonly fallback?: string;
-  readonly maxLength?: number;
-}
-
-export interface NormalizeCantonCcAmountOptions {
-  readonly failureMessage?: string;
-  readonly maxAmount?: string;
-  readonly maxAmountFailureMessage?: string;
-}
-
-export interface PrivyLinkedSolanaWalletAccount {
-  readonly type: "wallet";
-  readonly address: string;
-  readonly chain_type?: "solana";
-  readonly chainType?: "solana";
-  readonly [key: string]: unknown;
-}
-
-export interface CantonPrivyNormalizedIdentity {
-  readonly id: string;
-  readonly linked_accounts: readonly unknown[];
-  readonly custom_metadata?: unknown;
-}
-
-export interface CantonPrivyNormalizedWalletIdentity {
-  readonly id: string | null;
-  readonly address: string | null;
-  readonly chain_type: string | null;
-  readonly external_id: string | null;
-  readonly public_key?: string | null;
-}
-
-export interface CreateCantonPrivyAuthHeadersInput {
-  readonly accessToken: string | null | undefined;
-  readonly identityToken?: string | null | undefined;
-}
-
-export type CantonPrivyAuthHeaders = Record<string, string>;
-
-export interface CantonPrivySigningWalletCandidate extends CantonPrivyWalletCandidate {
   readonly publicKeyBase64: string;
-  readonly signHashHex: (
-    hashHex: string,
-    uiOptions?: CantonPrivySigningUiOptionsOverride,
-  ) => Promise<string>;
+  readonly publicKeyFingerprint: string;
+  readonly synchronizerId: string;
+  readonly payloadHex: string;
+  readonly payloadBase64: string;
+  readonly issuedAt: string;
+  readonly expiresAt: string;
+  readonly context?: Readonly<Record<string, CantonSigningContextValue>>;
 }
 
-export interface CantonPrivyHashSignature {
-  readonly publicKeyBase64: string;
+export interface CantonEd25519Signature {
   readonly signatureBase64: string;
 }
 
-export const PRIVY_SIGNING_TIMEOUT_MS = 30_000;
-export const DEFAULT_CANTON_PRIVY_SIGNING_UI_OPTIONS: CantonPrivySigningUiOptions =
-  {
-    buttonText: "Approve signature",
-    description:
-      "This signature will be used only for the current Canton action.",
-    isCancellable: true,
-    showWalletUIs: true,
-    title: "Approve Canton signature",
-  };
-
-export const CANTON_PRIVY_AUTO_SIGN_UI_OPTIONS: CantonPrivySigningUiOptionsOverride =
-  {
-    showWalletUIs: false,
-  };
-
-export const CANTON_PRIVY_INTEGRATION_REQUIREMENTS: readonly string[] = [
-  "Use the Privy browser session to authenticate application requests.",
-  "Send the backend only public keys, prepared Canton hashes, and user-approved signatures.",
-  "Use Privy Solana signMessage prompts for Ed25519 signatures over prepared Canton hashes.",
-  "Never export private keys or perform unattended signing on the backend.",
-];
-
-export const CANTON_PRIVY_ACCESS_TOKEN_HEADER = "x-privy-access-token";
-export const CANTON_PRIVY_IDENTITY_TOKEN_HEADER = "privy-id-token";
-
-export const CANTON_BACKEND_INTEGRATION_REQUIREMENTS: readonly string[] = [
-  "Prepare Canton topology transactions and interactive submissions server-side.",
-  "Return the exact hash bytes that the Privy wallet must sign.",
-  "Verify submitted public keys are linked to the authenticated Privy identity.",
-  "Submit only fresh user-approved signatures for the prepared Canton work.",
-];
-
-export const CANTON_WALLET_BACKEND_OPERATIONS: readonly string[] = [
-  "session",
-  "connectedSynchronizers",
-  "externalPartyPrepare",
-  "externalPartySubmit",
-  "parties",
-  "ccTransferPrepare",
-  "ccTransferSubmit",
-  "providerTransferPrepare",
-  "providerTransferSubmit",
-  "transferPreapprovalPrepare",
-  "transferPreapprovalSubmit",
-  "providerBalance",
-  "activeContracts",
-  "balance",
-];
-
-export interface CantonWalletReferencePattern {
-  readonly name: string;
-  readonly detail: string;
+export interface CantonEd25519Signer {
+  readonly publicKeyBase64: string;
+  readonly signCantonPayload: (
+    request: CantonEd25519SigningRequest,
+    options?: { readonly signal?: AbortSignal },
+  ) => Promise<CantonEd25519Signature>;
 }
 
-export const CANTON_WALLET_REFERENCE_PATTERNS: readonly CantonWalletReferencePattern[] =
-  [
-    {
-      name: "Manual onboarding",
-      detail:
-        "Authenticate with Privy first, then explicitly register a Canton wallet after the user signs.",
-    },
-    {
-      name: "SDK-backed backend bridge",
-      detail:
-        "Application routes should map configured Canton credentials and construct Canton SDK clients server-side.",
-    },
-    {
-      name: "Prepared transaction signing",
-      detail:
-        "Prepare a Canton transaction on the backend, ask Privy to sign the returned hash, and submit only that signature.",
-    },
-    {
-      name: "Registered signer matching",
-      detail:
-        "Prefer the wallet whose public key matches the Canton party record to avoid bad signatures.",
-    },
-    {
-      name: "Read-only wallet views",
-      detail:
-        "Wallet views can use application routes backed by Canton clients without asking for signing approval.",
-    },
-  ];
-
-export const CANTON_CC_AMOUNT_PATTERN = /^(?:0|[1-9]\d{0,8})(?:\.\d{1,6})?$/;
-
-const BASE58_ALPHABET =
-  "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-const BASE64_ALPHABET =
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const CANTON_AUTHORIZATION_MESSAGE_TITLE = "Canton wallet authorization";
-const CANTON_PUBLIC_KEY_FINGERPRINT_HASH_PURPOSE = 12;
-const CANTON_SHA256_MULTIHASH_PREFIX_HEX = "1220";
-const ED25519_DER_X509_PREFIX_HEX = "302a300506032b6570032100";
-
-export function buildCantonPartyAuthorizationMessage(
-  input: CantonPartyAuthorizationMessageInput,
-): string {
-  return buildCantonAuthorizationMessage(input, [`party:${input.partyId}`]);
+export interface CantonPrivyApprovalPrompt {
+  readonly title: string;
+  readonly description: string;
+  readonly buttonText: string;
 }
 
-export function buildCantonExternalPartyAuthorizationMessage(
-  input: CantonExternalPartyAuthorizationMessageInput,
-): string {
-  return buildCantonAuthorizationMessage(input, [
-    `externalParty:${input.externalParty}`,
-  ]);
+export interface CantonPrivyPreparedOperation {
+  readonly protocol: "canton-privy";
+  readonly version: 1;
+  readonly audience: string;
+  readonly operationId: string;
+  readonly requestId: string;
+  readonly purpose: CantonSigningPurpose;
+  readonly partyId: string;
+  readonly publicKeyBase64: string;
+  readonly publicKeyFingerprint: string;
+  readonly synchronizerId: string;
+  readonly payloadHex: string;
+  readonly payloadBase64: string;
+  readonly issuedAt: string;
+  readonly expiresAt: string;
+  readonly bindingToken: string;
+  readonly context?: Readonly<Record<string, CantonSigningContextValue>>;
 }
 
-export function hashCantonPartyAuthorizationPayload(payload: unknown): string {
-  return hashCantonAuthorizationPayload(payload);
+export interface CantonPrivyOperationReceipt {
+  readonly operationId: string;
+  readonly requestId: string;
+  readonly partyId: string;
+  readonly outcome: "created" | "already-existed" | "submitted";
+  readonly completedAt: string;
+  readonly result?: unknown;
 }
 
-export function hashCantonAuthorizationPayload(payload: unknown): string {
-  return bytesToHex(
-    sha256(utf8ToBytes(canonicalizeCantonAuthorizationPayload(payload))),
-  );
-}
+export type CantonPrivyErrorPhase =
+  | "input"
+  | "identity"
+  | "browser-sign"
+  | "state"
+  | "authorization-key"
+  | "wallet"
+  | "policy"
+  | "raw-sign"
+  | "verify"
+  | "transport";
 
-export function canonicalizeCantonAuthorizationPayload(
-  payload: unknown,
-): string {
-  return JSON.stringify(normalizeCantonAuthorizationPayload(payload));
-}
+export type CantonPrivyErrorCode =
+  | "INVALID_SIGNING_REQUEST"
+  | "SIGNING_REQUEST_EXPIRED"
+  | "SIGNER_PARTY_MISMATCH"
+  | "PRIVY_IDENTITY_REQUIRED"
+  | "PRIVY_LINKED_WALLET_REQUIRED"
+  | "USER_REJECTED"
+  | "SIGNING_ABORTED"
+  | "SIGNING_TIMEOUT"
+  | "PRIVY_SIGNING_FAILED"
+  | "PRIVY_SIGNATURE_INVALID"
+  | "MANAGED_POLICY_DENIED"
+  | "MANAGED_POLICY_INVALID"
+  | "MANAGED_POLICY_MISMATCH"
+  | "MANAGED_WALLET_REQUIRES_RECOVERY"
+  | "AUTHORIZATION_KEY_UNAVAILABLE"
+  | "WALLET_OWNERSHIP_MISMATCH"
+  | "WALLET_POLICY_MISMATCH"
+  | "WALLET_PUBLIC_KEY_MISMATCH"
+  | "STATE_CONFLICT"
+  | "PRIVY_UNAVAILABLE"
+  | "PRIVY_INVALID_RESPONSE"
+  | "TRANSPORT_FAILED"
+  | "TRANSPORT_INVALID_RESPONSE";
 
-export function normalizeBase64Key(
-  value: string | null | undefined,
-): string | null {
-  const normalized = value?.replace(/\s/g, "").replace(/=+$/, "") ?? "";
-  if (normalized.length === 0) return null;
-  return /^[A-Za-z0-9+/_-]+$/.test(normalized) ? normalized : null;
-}
+export type CantonPrivySafeContext = Readonly<
+  Record<string, string | number | boolean>
+>;
 
-export function bytesToBase64(bytes: Uint8Array): string {
-  let output = "";
-  for (let index = 0; index < bytes.length; index += 3) {
-    const first = bytes[index] ?? 0;
-    const second = bytes[index + 1];
-    const third = bytes[index + 2];
-    const triple = (first << 16) | ((second ?? 0) << 8) | (third ?? 0);
+export class CantonPrivyError extends Error {
+  readonly code: CantonPrivyErrorCode;
+  readonly phase: CantonPrivyErrorPhase;
+  readonly retryable: boolean;
+  readonly safeContext: CantonPrivySafeContext;
+  declare readonly cause?: unknown;
 
-    output += BASE64_ALPHABET[(triple >> 18) & 0x3f];
-    output += BASE64_ALPHABET[(triple >> 12) & 0x3f];
-    output +=
-      second === undefined ? "=" : BASE64_ALPHABET[(triple >> 6) & 0x3f];
-    output += third === undefined ? "=" : BASE64_ALPHABET[triple & 0x3f];
-  }
-  return output;
-}
-
-export function normalizePrivySignatureResult(result: unknown): string {
-  return bytesToBase64(normalizePrivySignatureResultBytes(result));
-}
-
-export function normalizePrivySignatureResultBytes(
-  result: unknown,
-): Uint8Array {
-  if (isRecord(result) && "signature" in result) {
-    return normalizePrivySignatureResultBytes(result.signature);
-  }
-  if (result instanceof Uint8Array) return result;
-  if (result instanceof ArrayBuffer) return new Uint8Array(result);
-  if (Array.isArray(result)) {
-    if (
-      result.every(
-        (value) =>
-          typeof value === "number" &&
-          Number.isInteger(value) &&
-          value >= 0 &&
-          value <= 255,
-      )
-    ) {
-      return Uint8Array.from(result);
+  constructor(
+    code: CantonPrivyErrorCode,
+    phase: CantonPrivyErrorPhase,
+    message: string,
+    options: {
+      readonly retryable?: boolean;
+      readonly safeContext?: CantonPrivySafeContext;
+      readonly cause?: unknown;
+    } = {},
+  ) {
+    super(
+      message,
+      options.cause === undefined ? undefined : { cause: options.cause },
+    );
+    this.name = "CantonPrivyError";
+    this.code = code;
+    this.phase = phase;
+    this.retryable = options.retryable ?? false;
+    this.safeContext = Object.freeze({ ...(options.safeContext ?? {}) });
+    if (options.cause !== undefined) {
+      Object.defineProperty(this, "cause", {
+        configurable: true,
+        enumerable: false,
+        value: options.cause,
+      });
     }
   }
-  if (typeof result === "string") {
-    return base64ToBytes(result);
-  }
-  throw new Error("Privy signature result did not include signature bytes.");
 }
 
-export function base64ToBytes(value: string): Uint8Array {
-  const withoutWhitespace = value.replace(/\s/g, "");
-  const normalized = withoutWhitespace.replace(/-/g, "+").replace(/_/g, "/");
-  if (normalized.length === 0) return new Uint8Array();
-  if (/[^A-Za-z0-9+/=]/.test(normalized)) {
-    throw new Error("Expected a base64-encoded value.");
+export function isCantonPrivyError(value: unknown): value is CantonPrivyError {
+  return value instanceof CantonPrivyError;
+}
+
+export function toSafeCantonPrivyError(error: unknown): {
+  readonly code: CantonPrivyErrorCode;
+  readonly phase: CantonPrivyErrorPhase;
+  readonly retryable: boolean;
+  readonly message: string;
+  readonly safeContext: CantonPrivySafeContext;
+} {
+  if (isCantonPrivyError(error)) {
+    return {
+      code: error.code,
+      phase: error.phase,
+      retryable: error.retryable,
+      message: error.message,
+      safeContext: error.safeContext,
+    };
+  }
+  return {
+    code: "PRIVY_UNAVAILABLE",
+    phase: "transport",
+    retryable: true,
+    message: "The Privy-backed Canton operation failed.",
+    safeContext: {},
+  };
+}
+
+const contextValueSchema = z.union([
+  z.string(),
+  z.number().finite(),
+  z.boolean(),
+  z.null(),
+]);
+const boundedIdentifierSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(256)
+  .refine((value) => !/[\r\n]/u.test(value), "Must not contain CR or LF.");
+const publicKeySchema = z.string().trim().min(1).max(256);
+const fingerprintSchema = z
+  .string()
+  .trim()
+  .regex(/^1220[0-9a-f]{64}$/u, "Expected a Canton SHA-256 fingerprint.");
+const payloadHexSchema = z
+  .string()
+  .trim()
+  .min(2)
+  .max(131_072)
+  .regex(/^(?:[0-9a-fA-F]{2})+$/u, "Expected even-length hexadecimal bytes.");
+const timestampSchema = z.iso.datetime({ offset: true });
+
+export const cantonEd25519SigningRequestSchema = z
+  .object({
+    operationId: boundedIdentifierSchema,
+    purpose: z.enum(["external-party-topology", "interactive-submission"]),
+    partyId: boundedIdentifierSchema,
+    publicKeyBase64: publicKeySchema,
+    publicKeyFingerprint: fingerprintSchema,
+    synchronizerId: boundedIdentifierSchema,
+    payloadHex: payloadHexSchema,
+    payloadBase64: z.string().trim().min(1).max(131_072),
+    issuedAt: timestampSchema,
+    expiresAt: timestampSchema,
+    context: z.record(z.string(), contextValueSchema).optional(),
+  })
+  .strict();
+
+export const cantonPrivyPreparedOperationSchema = z
+  .object({
+    protocol: z.literal("canton-privy"),
+    version: z.literal(1),
+    audience: boundedIdentifierSchema,
+    operationId: boundedIdentifierSchema,
+    requestId: boundedIdentifierSchema,
+    purpose: z.enum(["external-party-topology", "interactive-submission"]),
+    partyId: boundedIdentifierSchema,
+    publicKeyBase64: publicKeySchema,
+    publicKeyFingerprint: fingerprintSchema,
+    synchronizerId: boundedIdentifierSchema,
+    payloadHex: payloadHexSchema,
+    payloadBase64: z.string().trim().min(1).max(131_072),
+    issuedAt: timestampSchema,
+    expiresAt: timestampSchema,
+    bindingToken: z.string().trim().min(1).max(262_144),
+    context: z.record(z.string(), contextValueSchema).optional(),
+  })
+  .strict();
+
+export const cantonPrivyOperationReceiptSchema = z
+  .object({
+    operationId: boundedIdentifierSchema,
+    requestId: boundedIdentifierSchema,
+    partyId: boundedIdentifierSchema,
+    outcome: z.enum(["created", "already-existed", "submitted"]),
+    completedAt: timestampSchema,
+    result: z.unknown().optional(),
+  })
+  .strict();
+
+export function parseCantonPrivyPreparedOperation(
+  value: unknown,
+): CantonPrivyPreparedOperation {
+  try {
+    const parsed = cantonPrivyPreparedOperationSchema.parse(value);
+    return {
+      protocol: parsed.protocol,
+      version: parsed.version,
+      audience: parsed.audience,
+      operationId: parsed.operationId,
+      requestId: parsed.requestId,
+      purpose: parsed.purpose,
+      partyId: parsed.partyId,
+      publicKeyBase64: parsed.publicKeyBase64,
+      publicKeyFingerprint: parsed.publicKeyFingerprint,
+      synchronizerId: parsed.synchronizerId,
+      payloadHex: parsed.payloadHex,
+      payloadBase64: parsed.payloadBase64,
+      issuedAt: parsed.issuedAt,
+      expiresAt: parsed.expiresAt,
+      bindingToken: parsed.bindingToken,
+      ...(parsed.context ? { context: parsed.context } : {}),
+    };
+  } catch (cause) {
+    throw new CantonPrivyError(
+      "TRANSPORT_INVALID_RESPONSE",
+      "transport",
+      "The backend returned an invalid prepared Canton operation.",
+      { cause },
+    );
+  }
+}
+
+export function parseCantonPrivyOperationReceipt(
+  value: unknown,
+): CantonPrivyOperationReceipt {
+  try {
+    return cantonPrivyOperationReceiptSchema.parse(value);
+  } catch (cause) {
+    throw new CantonPrivyError(
+      "TRANSPORT_INVALID_RESPONSE",
+      "transport",
+      "The backend returned an invalid Canton operation receipt.",
+      { cause },
+    );
+  }
+}
+
+export function validateCantonSigningRequest(
+  request: CantonEd25519SigningRequest,
+  options: {
+    readonly publicKeyBase64: string;
+    readonly now?: () => number;
+    readonly maxTtlMs?: number;
+  },
+): CantonEd25519SigningRequest {
+  let parsed: CantonEd25519SigningRequest;
+  try {
+    const value = cantonEd25519SigningRequestSchema.parse(request);
+    parsed = {
+      operationId: value.operationId,
+      purpose: value.purpose,
+      partyId: value.partyId,
+      publicKeyBase64: value.publicKeyBase64,
+      publicKeyFingerprint: value.publicKeyFingerprint,
+      synchronizerId: value.synchronizerId,
+      payloadHex: value.payloadHex,
+      payloadBase64: value.payloadBase64,
+      issuedAt: value.issuedAt,
+      expiresAt: value.expiresAt,
+      ...(value.context ? { context: value.context } : {}),
+    };
+  } catch (cause) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "The Canton signing request is invalid.",
+      { cause },
+    );
   }
 
-  const firstPaddingIndex = normalized.indexOf("=");
+  const issuedAt = Date.parse(parsed.issuedAt);
+  const expiresAt = Date.parse(parsed.expiresAt);
+  const now = (options.now ?? Date.now)();
+  if (issuedAt > now + 30_000) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "The Canton signing request issue time is too far in the future.",
+    );
+  }
+  if (issuedAt >= expiresAt) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "The Canton signing request expiry must follow its issue time.",
+    );
+  }
   if (
-    firstPaddingIndex !== -1 &&
-    !/^=+$/.test(normalized.slice(firstPaddingIndex)) &&
-    firstPaddingIndex < normalized.length
+    options.maxTtlMs !== undefined &&
+    expiresAt - issuedAt > options.maxTtlMs
   ) {
-    throw new Error("Expected base64 padding only at the end of the value.");
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "The Canton signing request exceeds the allowed lifetime.",
+    );
+  }
+  if (now >= expiresAt) {
+    throw new CantonPrivyError(
+      "SIGNING_REQUEST_EXPIRED",
+      "input",
+      "The Canton signing request has expired.",
+    );
   }
 
-  const unpadded = normalized.replace(/=+$/, "");
-  if (unpadded.length % 4 === 1) {
-    throw new Error("Expected a valid base64-encoded value.");
-  }
-
-  const padded = unpadded.padEnd(
-    unpadded.length + ((4 - (unpadded.length % 4)) % 4),
-    "=",
+  const expectedPublicKeyBase64 = normalizeEd25519PublicKeyForCanton(
+    options.publicKeyBase64,
   );
-  const bytes: number[] = [];
-  for (let index = 0; index < padded.length; index += 4) {
-    const first = base64CharToValue(padded[index]);
-    const second = base64CharToValue(padded[index + 1]);
-    const third =
-      padded[index + 2] === "=" ? 0 : base64CharToValue(padded[index + 2]);
-    const fourth =
-      padded[index + 3] === "=" ? 0 : base64CharToValue(padded[index + 3]);
-    const triple = (first << 18) | (second << 12) | (third << 6) | fourth;
-
-    bytes.push((triple >> 16) & 0xff);
-    if (padded[index + 2] !== "=") bytes.push((triple >> 8) & 0xff);
-    if (padded[index + 3] !== "=") bytes.push(triple & 0xff);
+  const requestPublicKeyBase64 = normalizeEd25519PublicKeyForCanton(
+    parsed.publicKeyBase64,
+  );
+  const expectedFingerprint = deriveCantonEd25519PublicKeyFingerprint(
+    expectedPublicKeyBase64,
+  );
+  const partyFingerprint = readPartyFingerprint(parsed.partyId);
+  if (
+    requestPublicKeyBase64 !== expectedPublicKeyBase64 ||
+    parsed.publicKeyFingerprint !== expectedFingerprint ||
+    partyFingerprint !== expectedFingerprint
+  ) {
+    throw new CantonPrivyError(
+      "SIGNER_PARTY_MISMATCH",
+      "input",
+      "The Canton party and signing key do not match.",
+      {
+        safeContext: {
+          operationId: parsed.operationId,
+          partyId: parsed.partyId,
+        },
+      },
+    );
   }
-  return Uint8Array.from(bytes);
+  const payloadHex = parsed.payloadHex.toLowerCase();
+  const payloadBase64 = bytesToBase64(hexToBytes(payloadHex));
+  if (bytesToBase64(base64ToBytes(parsed.payloadBase64)) !== payloadBase64) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "The Canton payload encodings do not match.",
+    );
+  }
+  return {
+    ...parsed,
+    publicKeyBase64: expectedPublicKeyBase64,
+    payloadHex,
+    payloadBase64,
+  };
 }
 
 export function deriveCantonEd25519PublicKeyFingerprint(
   publicKeyBase64: string,
 ): string {
-  const rawPublicKey = extractRawEd25519PublicKey(publicKeyBase64);
+  const raw = decodeEd25519PublicKey(publicKeyBase64);
   const purpose = new Uint8Array(4);
-  new DataView(purpose.buffer).setInt32(
-    0,
-    CANTON_PUBLIC_KEY_FINGERPRINT_HASH_PURPOSE,
-    false,
-  );
-  const payload = new Uint8Array(purpose.length + rawPublicKey.length);
+  new DataView(purpose.buffer).setInt32(0, 12, false);
+  const payload = new Uint8Array(purpose.length + raw.length);
   payload.set(purpose);
-  payload.set(rawPublicKey, purpose.length);
-  return `${CANTON_SHA256_MULTIHASH_PREFIX_HEX}${bytesToHex(sha256(payload))}`;
+  payload.set(raw, purpose.length);
+  return `1220${bytesToHex(sha256(payload))}`;
 }
 
-export function extractRawEd25519PublicKey(
-  publicKeyBase64: string,
-): Uint8Array {
-  const publicKey = base64ToBytes(publicKeyBase64);
-  if (publicKey.length === 32) return publicKey;
-  const derPrefix = hexToBytes(ED25519_DER_X509_PREFIX_HEX);
-  if (
-    publicKey.length === derPrefix.length + 32 &&
-    startsWithBytes(publicKey, derPrefix)
-  ) {
-    return publicKey.slice(derPrefix.length);
+export function solanaAddressToEd25519PublicKeyBase64(address: string): string {
+  const bytes = base58ToBytes(address.trim());
+  if (bytes.length !== 32) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "The Privy Solana wallet address is not a 32-byte Ed25519 key.",
+    );
   }
-  throw new Error(
-    `Ed25519 public keys must decode to 32 raw bytes or 44 DER-wrapped bytes; got ${String(publicKey.length)}.`,
-  );
+  return normalizeEd25519PublicKeyForCanton(bytesToBase64(bytes));
 }
 
-export function ed25519PublicKeyToDerX509Base64(
+/** Returns the canonical Canton DER/X.509 encoding for a raw or DER Ed25519 public key. */
+export function normalizeEd25519PublicKeyForCanton(value: string): string {
+  const raw = decodeEd25519PublicKey(value);
+  const derPrefix = hexToBytes("302a300506032b6570032100");
+  const der = new Uint8Array(derPrefix.length + raw.length);
+  der.set(derPrefix);
+  der.set(raw, derPrefix.length);
+  return bytesToBase64(der);
+}
+
+export function ed25519PublicKeyBase64ToSolanaAddress(
   publicKeyBase64: string,
 ): string {
-  const rawPublicKey = extractRawEd25519PublicKey(publicKeyBase64);
-  const derPrefix = hexToBytes(ED25519_DER_X509_PREFIX_HEX);
-  const derPublicKey = new Uint8Array(derPrefix.length + rawPublicKey.length);
-  derPublicKey.set(derPrefix);
-  derPublicKey.set(rawPublicKey, derPrefix.length);
-  return bytesToBase64(derPublicKey);
+  return bytesToBase58(decodeEd25519PublicKey(publicKeyBase64));
 }
 
-export function normalizeEd25519PublicKeyBase64(
+/** Converts a raw or DER Ed25519 public key to a Stellar StrKey public address. */
+export function ed25519PublicKeyBase64ToStellarAddress(
   publicKeyBase64: string,
 ): string {
-  return bytesToBase64(extractRawEd25519PublicKey(publicKeyBase64));
+  const raw = decodeEd25519PublicKey(publicKeyBase64);
+  const versioned = new Uint8Array(1 + raw.length);
+  versioned[0] = 6 << 3;
+  versioned.set(raw, 1);
+  const checksum = crc16Xmodem(versioned);
+  const encoded = new Uint8Array(versioned.length + 2);
+  encoded.set(versioned);
+  encoded[versioned.length] = checksum & 0xff;
+  encoded[versioned.length + 1] = checksum >> 8;
+  return bytesToBase32(encoded);
 }
 
-export async function withPrivySigningTimeout<T>(
-  signaturePromise: Promise<T>,
-  timeoutMs = PRIVY_SIGNING_TIMEOUT_MS,
-): Promise<T> {
-  let timeoutId: ReturnType<typeof setTimeout> | null = null;
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timeoutId = setTimeout(() => {
-      reject(
-        new Error(
-          "Privy signing did not complete. Check for the Privy prompt, approve or cancel it, then retry.",
-        ),
-      );
-    }, timeoutMs);
-  });
-
+export async function verifyCantonEd25519Signature(input: {
+  readonly publicKeyBase64: string;
+  readonly payloadHex: string;
+  readonly signatureBase64: string;
+}): Promise<boolean> {
+  const publicKey = decodeEd25519PublicKey(input.publicKeyBase64);
+  const payload = hexToBytes(input.payloadHex);
+  const signature = base64ToBytes(input.signatureBase64);
+  if (signature.length !== 64) return false;
   try {
-    return await Promise.race([signaturePromise, timeoutPromise]);
-  } finally {
-    if (timeoutId) clearTimeout(timeoutId);
-  }
-}
-
-export function createCantonPrivyAuthHeaders(
-  input: CreateCantonPrivyAuthHeadersInput,
-): CantonPrivyAuthHeaders {
-  const accessToken = input.accessToken?.trim();
-  if (!accessToken) {
-    throw new Error("Privy access token is required for Canton wallet routes.");
-  }
-  const identityToken = input.identityToken?.trim();
-  return {
-    [CANTON_PRIVY_ACCESS_TOKEN_HEADER]: accessToken,
-    ...(identityToken
-      ? { [CANTON_PRIVY_IDENTITY_TOKEN_HEADER]: identityToken }
-      : {}),
-  };
-}
-
-export function hexToBytes(hex: string): Uint8Array {
-  const normalized = hex.trim();
-  if (!/^[0-9a-fA-F]+$/.test(normalized) || normalized.length % 2 !== 0) {
-    throw new Error("Expected an even-length hex string.");
-  }
-  const bytes = new Uint8Array(normalized.length / 2);
-  for (let index = 0; index < bytes.length; index += 1) {
-    bytes[index] = Number.parseInt(
-      normalized.slice(index * 2, index * 2 + 2),
-      16,
+    const cryptoKey = await globalThis.crypto.subtle.importKey(
+      "raw",
+      toArrayBuffer(publicKey),
+      { name: "Ed25519" },
+      false,
+      ["verify"],
     );
+    return globalThis.crypto.subtle.verify(
+      { name: "Ed25519" },
+      cryptoKey,
+      toArrayBuffer(signature),
+      toArrayBuffer(payload),
+    );
+  } catch {
+    return false;
   }
-  return bytes;
 }
 
-export function bytesToHex(bytes: Uint8Array): string {
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-export function base58ToBytes(value: string): Uint8Array {
-  const normalized = value.trim();
-  if (!normalized) {
-    throw new Error("Expected a base58-encoded Solana address.");
+export function normalizePrivySignatureBytes(value: unknown): Uint8Array {
+  if (isRecord(value) && "signature" in value) {
+    return normalizePrivySignatureBytes(value.signature);
   }
-
-  let leadingZeroCount = 0;
-  while (
-    leadingZeroCount < normalized.length &&
-    normalized[leadingZeroCount] === "1"
+  if (isRecord(value) && "data" in value) {
+    return normalizePrivySignatureBytes(value.data);
+  }
+  if (value instanceof Uint8Array) return new Uint8Array(value);
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (
+    Array.isArray(value) &&
+    value.every(
+      (item) =>
+        typeof item === "number" &&
+        Number.isInteger(item) &&
+        item >= 0 &&
+        item <= 255,
+    )
   ) {
-    leadingZeroCount += 1;
+    return Uint8Array.from(value);
   }
-  if (leadingZeroCount === normalized.length) {
-    return new Uint8Array(leadingZeroCount);
-  }
-
-  let decoded = 0n;
-  for (const char of normalized.slice(leadingZeroCount)) {
-    const charIndex = BASE58_ALPHABET.indexOf(char);
-    if (charIndex === -1) {
-      throw new Error("Expected a base58-encoded Solana address.");
-    }
-    decoded = decoded * 58n + BigInt(charIndex);
-  }
-
-  return new Uint8Array([
-    ...new Array(leadingZeroCount).fill(0),
-    ...bigintToBytes(decoded),
-  ]);
-}
-
-export function bytesToBase58(bytes: Uint8Array): string {
-  if (bytes.length === 0) return "";
-
-  let leadingZeroCount = 0;
-  while (leadingZeroCount < bytes.length && bytes[leadingZeroCount] === 0) {
-    leadingZeroCount += 1;
-  }
-
-  let value = 0n;
-  for (const byte of bytes) {
-    value = (value << 8n) + BigInt(byte);
-  }
-
-  let encoded = "";
-  while (value > 0n) {
-    const remainder = Number(value % 58n);
-    encoded = `${BASE58_ALPHABET[remainder]}${encoded}`;
-    value /= 58n;
-  }
-
-  return `${"1".repeat(leadingZeroCount)}${encoded}`;
-}
-
-export function solanaAddressToPublicKeyBase64(address: string): string {
-  const decodedPublicKey = base58ToBytes(address);
-  if (decodedPublicKey.length !== 32) {
-    throw new Error(
-      `Solana public keys must decode to exactly 32 bytes; got ${String(decodedPublicKey.length)}.`,
-    );
-  }
-  return bytesToBase64(decodedPublicKey);
-}
-
-export function publicKeyBase64ToSolanaAddress(
-  publicKeyBase64: string,
-): string {
-  return bytesToBase58(extractRawEd25519PublicKey(publicKeyBase64));
-}
-
-export const deriveSolanaAddressFromEd25519PublicKeyBase64 =
-  publicKeyBase64ToSolanaAddress;
-
-export function createSolanaPrivyCantonWalletCandidate<
-  TWallet extends SolanaPrivyWallet,
->(
-  wallet: TWallet,
-  signMessage: SolanaPrivySignMessage<TWallet>,
-  options?: CreateSolanaPrivyCantonWalletCandidateOptions,
-): CantonPrivyWalletCandidate {
-  return {
-    address: wallet.address,
-    chainType: "solana",
-    publicKeyBase64: solanaAddressToPublicKeyBase64(wallet.address),
-    label: options?.label ?? wallet.standardWallet?.name ?? "Solana wallet",
-    signHashHex: async (hashHex, uiOptions) => {
-      const signatureResult = await withPrivySigningTimeout(
-        signMessage({
-          message: hexToBytes(hashHex),
-          options: {
-            uiOptions: {
-              ...DEFAULT_CANTON_PRIVY_SIGNING_UI_OPTIONS,
-              ...options?.defaultUiOptions,
-              ...uiOptions,
-            },
-          },
-          wallet,
-        }),
-        options?.signingTimeoutMs,
-      );
-      return normalizePrivySignatureResult(signatureResult);
-    },
-  };
-}
-
-export function createSolanaPrivyCantonWalletCandidateForMode<
-  TWallet extends SolanaPrivyWallet,
->(
-  wallet: TWallet,
-  signMessage: SolanaPrivySignMessage<TWallet>,
-  options?: CreateSolanaPrivyCantonWalletCandidateForModeOptions,
-): CantonPrivyWalletCandidate {
-  const signingMode = options?.signingMode ?? "prompt";
-  const defaultUiOptions =
-    signingMode === "auto"
-      ? { ...CANTON_PRIVY_AUTO_SIGN_UI_OPTIONS, ...options?.defaultUiOptions }
-      : options?.defaultUiOptions;
-  const candidateOptions: CreateSolanaPrivyCantonWalletCandidateOptions = {
-    ...(defaultUiOptions !== undefined ? { defaultUiOptions } : {}),
-    ...(options?.label !== undefined ? { label: options.label } : {}),
-    ...(options?.signingTimeoutMs !== undefined
-      ? { signingTimeoutMs: options.signingTimeoutMs }
-      : {}),
-  };
-
-  return createSolanaPrivyCantonWalletCandidate(
-    wallet,
-    signMessage,
-    candidateOptions,
+  if (typeof value === "string") return base64ToBytes(value);
+  throw new CantonPrivyError(
+    "PRIVY_INVALID_RESPONSE",
+    "verify",
+    "Privy did not return signature bytes.",
   );
 }
 
-export function getCantonPrivySigningStatus(
-  action: string,
-  signingMode: CantonPrivySigningMode,
-): string {
-  return signingMode === "auto"
-    ? `Auto-signing ${action} with the logged-in Privy wallet.`
-    : `Open Privy to approve ${action}.`;
-}
-
-export function chooseCantonSigningWallet(
-  wallets: readonly CantonPrivyWalletCandidate[],
-  options?: ChooseCantonSigningWalletOptions,
-): CantonPrivyWalletCandidate | null {
-  const signingWallets = wallets.filter(hasCantonSigningMaterial);
-  const registeredPublicKey = options?.registeredPublicKeyBase64;
-  const hasRegisteredPublicKey =
-    registeredPublicKey != null && registeredPublicKey.trim().length > 0;
-  const registeredKey = normalizeBase64Key(registeredPublicKey);
-  if (hasRegisteredPublicKey && !registeredKey) return null;
-
-  if (registeredKey) {
-    const matchedWallets = signingWallets.filter(
-      (wallet) => normalizeBase64Key(wallet.publicKeyBase64) === registeredKey,
-    );
-    return singleItemOrNull(matchedWallets);
-  }
-
-  if (options?.preferredChainType) {
-    const preferredWallets = signingWallets.filter(
-      (wallet) => wallet.chainType === options.preferredChainType,
-    );
-    return singleItemOrNull(preferredWallets);
-  }
-
-  return singleItemOrNull(signingWallets);
-}
-
-export function assertCantonSigningWallet(
-  wallet: CantonPrivyWalletCandidate | null | undefined,
-  failureMessage = "Select a Canton signing wallet before continuing.",
-): CantonPrivySigningWalletCandidate {
-  if (!wallet || !hasCantonSigningMaterial(wallet)) {
-    throw new Error(failureMessage);
-  }
-  return wallet as CantonPrivySigningWalletCandidate;
-}
-
-export async function signCantonHashWithPrivy(
-  wallet: CantonPrivyWalletCandidate | null | undefined,
-  hashHex: string,
-  uiOptions?: CantonPrivySigningUiOptionsOverride,
-): Promise<CantonPrivyHashSignature> {
-  const signingWallet = assertCantonSigningWallet(wallet);
-  return {
-    publicKeyBase64: signingWallet.publicKeyBase64,
-    signatureBase64: await signingWallet.signHashHex(hashHex, uiOptions),
-  };
-}
-
-export function createCantonPartyIdPrefixHint(
-  options: CreateCantonPartyIdPrefixHintOptions,
-): string {
-  const namespace = normalizeIdentifierPart(options.namespace);
-  const fallback = normalizeIdentifierPart(options.fallback) || "privy-demo";
-  const base =
-    normalizeIdentifierPart(options.walletAddress) ||
-    normalizeIdentifierPart(options.label) ||
-    fallback;
-  const maxLength = Math.max(1, options.maxLength ?? 80);
-  const hint = namespace ? `${namespace}-${base}` : base;
-  return hint.slice(0, maxLength);
-}
-
-export function getCantonPartyIdPrefixError(value: string): string | null {
-  return value.includes("::")
-    ? 'Party ID prefix cannot include the reserved "::" separator.'
-    : null;
-}
-
-export function normalizeCantonPartyIdPrefix(value: string): string {
-  const prefix = value.trim();
-  if (!prefix) {
-    throw new Error(
-      "Enter a Party ID prefix before creating the Canton party.",
-    );
-  }
-  const error = getCantonPartyIdPrefixError(prefix);
-  if (error) throw new Error(error);
-  return prefix;
-}
-
-export function extractCantonPartyIdPrefix(partyId: string): string | null {
-  const separatorIndex = partyId.indexOf("::");
-  if (separatorIndex <= 0) return null;
-  return partyId.slice(0, separatorIndex);
-}
-
-export function extractCantonPartyIdPublicKeyFingerprint(
-  partyId: string,
-): string | null {
-  const separatorIndex = partyId.lastIndexOf("::");
-  if (separatorIndex === -1 || separatorIndex === partyId.length - 2) {
-    return null;
-  }
-  return partyId.slice(separatorIndex + 2);
-}
-
-export function buildCantonPartyId(
+export function deriveCantonPrivyStableId(
   prefix: string,
-  publicKeyFingerprint: string,
+  parts: readonly string[],
 ): string {
-  return `${prefix.trim()}::${publicKeyFingerprint}`;
-}
-
-export function recoverCantonWalletParties(
-  options: RecoverCantonWalletPartiesOptions,
-): CantonRecoveredWalletParty[] {
-  const byPartyId = new Map<string, CantonRecoveredWalletParty>();
-
-  for (const wallet of options.storedWallets) {
-    const partyId = wallet.partyId.trim();
-    if (!partyId) continue;
-    const publicKeyFingerprint =
-      extractCantonPartyIdPublicKeyFingerprint(partyId);
-    if (!publicKeyFingerprint) continue;
-    byPartyId.set(partyId, {
-      partyId,
-      publicKeyFingerprint,
-      source: "stored",
-      createdAt: wallet.createdAt ?? null,
-    });
-  }
-
-  for (const partyId of options.cantonPartyIds) {
-    const normalizedPartyId = partyId.trim();
-    if (!normalizedPartyId) continue;
-    const publicKeyFingerprint =
-      extractCantonPartyIdPublicKeyFingerprint(normalizedPartyId);
-    if (!publicKeyFingerprint) continue;
-    const existing = byPartyId.get(normalizedPartyId);
-    if (existing) {
-      byPartyId.set(normalizedPartyId, {
-        ...existing,
-        source: "stored+canton",
-      });
-      continue;
-    }
-    byPartyId.set(normalizedPartyId, {
-      partyId: normalizedPartyId,
-      publicKeyFingerprint,
-      source: "canton",
-      createdAt: null,
-    });
-  }
-
-  return [...byPartyId.values()].sort((left, right) => {
-    if (left.publicKeyFingerprint === options.publicKeyFingerprint) {
-      if (right.publicKeyFingerprint !== options.publicKeyFingerprint) {
-        return -1;
-      }
-    } else if (right.publicKeyFingerprint === options.publicKeyFingerprint) {
-      return 1;
-    }
-    return left.partyId.localeCompare(right.partyId);
-  });
-}
-
-export function chooseRecoveredCantonWalletParty(
-  result: CantonRecoveredWalletPartiesResult,
-  options: ChooseRecoveredCantonWalletPartyOptions = {},
-): CantonRecoveredWalletParty | null {
-  const exactParty = findRecoveredCantonWalletPartyByPrefix(
-    result,
-    options.partyPrefix,
-  );
-  if (exactParty) return exactParty;
-  return result.parties.length === 1 ? (result.parties[0] ?? null) : null;
-}
-
-export function shortenCantonIdentifier(
-  value: string,
-  options?: { readonly leading?: number; readonly trailing?: number },
-): string {
-  const leading = Math.max(0, options?.leading ?? 6);
-  const trailing = Math.max(0, options?.trailing ?? 6);
-  if (value.length <= leading + trailing + 3) return value;
-  return `${value.slice(0, leading)}...${value.slice(-trailing)}`;
-}
-
-export function shortenCantonPartyId(value: string): string {
-  const separatorIndex = value.indexOf("::");
-  if (separatorIndex <= 0) return shortenCantonIdentifier(value);
-  const prefix = value.slice(0, separatorIndex);
-  const fingerprint = value.slice(separatorIndex + 2);
-  if (fingerprint.length <= 12) return value;
-  return `${prefix}::...${fingerprint.slice(-4)}`;
-}
-
-export function normalizeCantonCcAmount(
-  value: string,
-  options?: NormalizeCantonCcAmountOptions,
-): string {
-  const amount = value.trim();
-  if (!CANTON_CC_AMOUNT_PATTERN.test(amount) || Number(amount) <= 0) {
-    throw new Error(
-      options?.failureMessage ??
-        "Enter a positive CC amount with up to 6 decimal places.",
+  const normalizedPrefix = prefix
+    .trim()
+    .replace(/[^A-Za-z0-9_-]+/gu, "_")
+    .slice(0, 20);
+  if (!normalizedPrefix) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "A stable identifier prefix is required.",
     );
   }
-  if (
-    options?.maxAmount &&
-    parseCantonCcAmountMicros(amount) >
-      parseCantonCcAmountMicros(options.maxAmount)
-  ) {
-    throw new Error(
-      options.maxAmountFailureMessage ??
-        `CC amount must be less than or equal to ${options.maxAmount}.`,
+  const chunks: Uint8Array[] = [];
+  for (const part of parts) {
+    const bytes = new TextEncoder().encode(part);
+    const length = new Uint8Array(4);
+    new DataView(length.buffer).setUint32(0, bytes.length, false);
+    chunks.push(length, bytes);
+  }
+  const size = chunks.reduce((total, chunk) => total + chunk.length, 0);
+  const input = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    input.set(chunk, offset);
+    offset += chunk.length;
+  }
+  const digest = bytesToBase64Url(sha256(input));
+  return `${normalizedPrefix}_${digest}`;
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+export function base64ToBytes(value: string): Uint8Array {
+  const normalized = value.trim().replace(/-/gu, "+").replace(/_/gu, "/");
+  if (!normalized || !/^[A-Za-z0-9+/]+={0,2}$/u.test(normalized)) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "Expected a base64-encoded value.",
     );
   }
-  return amount;
-}
-
-export function parseCantonCcAmountMicros(value: string): bigint {
-  const amount = value.trim();
-  if (!CANTON_CC_AMOUNT_PATTERN.test(amount) || Number(amount) < 0) {
-    throw new Error("Expected a CC amount with up to 6 decimal places.");
+  const unpadded = normalized.replace(/=+$/u, "");
+  if (unpadded.length % 4 === 1) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "Expected a valid base64-encoded value.",
+    );
   }
-  const [whole = "0", fraction = ""] = amount.split(".");
-  return BigInt(whole) * 1_000_000n + BigInt(fraction.padEnd(6, "0"));
-}
-
-export function normalizeCantonTransferDescription(
-  value: string | null | undefined,
-): string | null {
-  return value?.trim() || null;
-}
-
-export function isPrivyLinkedSolanaPublicKey(
-  identityOrAccounts: unknown,
-  publicKeyBase64: string,
-): boolean {
-  return (
-    findPrivyLinkedSolanaWalletAccount(identityOrAccounts, publicKeyBase64) !==
-    null
+  const padded = unpadded.padEnd(
+    unpadded.length + ((4 - (unpadded.length % 4)) % 4),
+    "=",
   );
-}
-
-export function findPrivyLinkedSolanaWalletAccount(
-  identityOrAccounts: unknown,
-  publicKeyBase64: string,
-): PrivyLinkedSolanaWalletAccount | null {
-  let solanaAddress: string;
+  let binary: string;
   try {
-    solanaAddress = publicKeyBase64ToSolanaAddress(publicKeyBase64);
-  } catch {
-    return null;
+    binary = atob(padded);
+  } catch (cause) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "Expected a valid base64-encoded value.",
+      { cause },
+    );
   }
-  for (const account of getPrivyLinkedAccounts(identityOrAccounts)) {
-    if (isMatchingPrivySolanaWalletAccount(account, solanaAddress)) {
-      return account;
-    }
-  }
-  return null;
+  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
 }
 
-export function getPrivyLinkedAccounts(
-  identityOrAccounts: unknown,
-): readonly unknown[] {
+export function hexToBytes(value: string): Uint8Array {
+  const parsed = payloadHexSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "Expected even-length hexadecimal bytes.",
+      { cause: parsed.error },
+    );
+  }
+  return Uint8Array.from({ length: parsed.data.length / 2 }, (_, index) =>
+    Number.parseInt(parsed.data.slice(index * 2, index * 2 + 2), 16),
+  );
+}
+
+function decodeEd25519PublicKey(value: string): Uint8Array {
+  const bytes = base64ToBytes(value);
+  if (bytes.length === 32) {
+    assertCanonicalEd25519PublicKey(bytes);
+    return bytes;
+  }
+  const derPrefix = hexToBytes("302a300506032b6570032100");
   if (
-    Array.isArray(identityOrAccounts) ||
-    typeof identityOrAccounts === "string"
+    bytes.length === 44 &&
+    derPrefix.every((byte, index) => bytes[index] === byte)
   ) {
-    return parsePrivyLinkedAccounts(identityOrAccounts);
+    const raw = bytes.slice(derPrefix.length);
+    assertCanonicalEd25519PublicKey(raw);
+    return raw;
   }
-  if (!isRecord(identityOrAccounts)) return [];
-
-  const snakeCaseAccounts = identityOrAccounts.linked_accounts;
-  const parsedSnakeCaseAccounts = parsePrivyLinkedAccounts(snakeCaseAccounts);
-  if (parsedSnakeCaseAccounts.length > 0 || Array.isArray(snakeCaseAccounts)) {
-    return parsedSnakeCaseAccounts;
-  }
-
-  const camelCaseAccounts = identityOrAccounts.linkedAccounts;
-  return parsePrivyLinkedAccounts(camelCaseAccounts);
+  throw new CantonPrivyError(
+    "INVALID_SIGNING_REQUEST",
+    "input",
+    "Ed25519 public keys must contain 32 raw bytes or 44 DER bytes.",
+  );
 }
 
-export interface GetVerifiedPrivyEmailOptions {
-  readonly allowedDomain?: string;
-}
+const ED25519_FIELD_PRIME_LE = hexToBytes(
+  "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+);
+const ED25519_SMALL_ORDER_PUBLIC_KEYS_HEX = new Set([
+  "0000000000000000000000000000000000000000000000000000000000000000",
+  "0100000000000000000000000000000000000000000000000000000000000000",
+  "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+  "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+  "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39cccecfd7792ac037a900",
+  "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39cccecfd7792ac037a980",
+  "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+  "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+]);
 
-export function getVerifiedPrivyEmail(
-  identityOrAccounts: unknown,
-  options: GetVerifiedPrivyEmailOptions = {},
-): string | null {
-  for (const account of getPrivyLinkedAccounts(identityOrAccounts)) {
-    const email = getVerifiedPrivyLinkedAccountEmail(account);
-    if (!email) continue;
-    if (!options.allowedDomain || email.endsWith(options.allowedDomain)) {
-      return email;
-    }
+function assertCanonicalEd25519PublicKey(raw: Uint8Array): void {
+  if (ED25519_SMALL_ORDER_PUBLIC_KEYS_HEX.has(bytesToHex(raw))) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "The Ed25519 public key is not safe for Canton signing.",
+    );
   }
-  return null;
+  const encodedY = Uint8Array.from(raw);
+  encodedY[31] = (encodedY[31] ?? 0) & 0x7f;
+  if (compareLittleEndian(encodedY, ED25519_FIELD_PRIME_LE) >= 0) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "The Ed25519 public key is not canonically encoded.",
+    );
+  }
 }
 
-export function getVerifiedPrivyLinkedAccountEmail(
-  account: unknown,
-): string | null {
-  if (!isRecord(account) || Array.isArray(account)) return null;
-  const type = account.type;
-  if (
-    !isPrivyEmailProviderLinkedAccount(type) ||
-    !isPrivyLinkedAccountEmailVerified(account)
+function compareLittleEndian(left: Uint8Array, right: Uint8Array): number {
+  for (
+    let index = Math.max(left.length, right.length) - 1;
+    index >= 0;
+    index -= 1
   ) {
-    return null;
+    const leftByte = left[index] ?? 0;
+    const rightByte = right[index] ?? 0;
+    if (leftByte !== rightByte) return leftByte - rightByte;
   }
-
-  const emailSource = type === "email" ? account.address : account.email;
-  return normalizePrivyLinkedAccountEmail(emailSource);
+  return 0;
 }
 
-export function normalizePrivyUserId(
-  value: string | null | undefined,
-): string | null {
-  return normalizePrivyStringIdentifier(value);
-}
-
-export function normalizePrivyWalletId(
-  value: string | null | undefined,
-): string | null {
-  return normalizePrivyStringIdentifier(value);
-}
-
-export function normalizePrivyWalletAddress(
-  value: string | null | undefined,
-): string | null {
-  return normalizePrivyStringIdentifier(value);
-}
-
-export function normalizePrivyWalletExternalId(
-  value: string | null | undefined,
-): string | null {
-  return normalizePrivyStringIdentifier(value);
-}
-
-export function normalizePrivyUserIdentity(
-  user: unknown,
-): CantonPrivyNormalizedIdentity | null {
-  if (!isRecord(user)) return null;
-  const id = getPrivyUserId(user);
-  if (!id) return null;
-  return {
-    id,
-    linked_accounts: [...getPrivyLinkedAccounts(user)],
-    ...(user.custom_metadata !== undefined
-      ? { custom_metadata: user.custom_metadata }
-      : {}),
-  };
-}
-
-export function normalizePrivyWalletIdentity(
-  wallet: unknown,
-): CantonPrivyNormalizedWalletIdentity | null {
-  if (!isRecord(wallet)) return null;
-  const id = normalizePrivyWalletId(readStringField(wallet, "id"));
-  const address = normalizePrivyWalletAddress(
-    readStringField(wallet, "address"),
-  );
-  const chainType =
-    normalizePrivyStringIdentifier(
-      readStringField(wallet, "chain_type") ??
-        readStringField(wallet, "chainType"),
-    )?.toLowerCase() ?? null;
-  const externalId = normalizePrivyWalletExternalId(
-    readStringField(wallet, "external_id") ??
-      readStringField(wallet, "externalId"),
-  );
-  const publicKey = normalizePrivyStringIdentifier(
-    readStringField(wallet, "public_key") ??
-      readStringField(wallet, "publicKey"),
-  );
-  return {
-    id,
-    address,
-    chain_type: chainType,
-    external_id: externalId,
-    ...(publicKey ? { public_key: publicKey } : {}),
-  };
-}
-
-function parsePrivyLinkedAccounts(value: unknown): readonly unknown[] {
-  if (Array.isArray(value)) return value;
-  if (typeof value !== "string") return [];
-  try {
-    const parsed = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+function readPartyFingerprint(partyId: string): string {
+  const parts = partyId.split("::");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "Expected a Canton party ID with one fingerprint suffix.",
+    );
   }
+  return parts[1];
 }
 
-function isPrivyEmailProviderLinkedAccount(type: unknown): boolean {
-  return (
-    type === "email" ||
-    type === "google_oauth" ||
-    type === "oauth" ||
-    type === "oidc" ||
-    type === "custom_auth"
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
   );
 }
 
-function isPrivyLinkedAccountEmailVerified(
-  account: Record<string, unknown>,
-): boolean {
-  return (
-    account.email_verified === true ||
-    account.emailVerified === true ||
-    account.verified === true ||
-    hasPrivyLinkedAccountVerificationTimestamp(account)
-  );
+function bytesToBase64Url(bytes: Uint8Array): string {
+  return bytesToBase64(bytes)
+    .replace(/\+/gu, "-")
+    .replace(/\//gu, "_")
+    .replace(/=+$/u, "");
 }
 
-function hasPrivyLinkedAccountVerificationTimestamp(
-  account: Record<string, unknown>,
-): boolean {
-  const lastVerifiedAt = account.lv;
-  if (typeof lastVerifiedAt === "number") {
-    return Number.isFinite(lastVerifiedAt) && lastVerifiedAt > 0;
+const BASE58_ALPHABET =
+  "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+function base58ToBytes(value: string): Uint8Array {
+  if (!value) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "A Privy Solana wallet address is required.",
+    );
   }
-  if (typeof lastVerifiedAt === "string") {
-    return /^[1-9]\d*$/.test(lastVerifiedAt.trim());
-  }
-  return false;
-}
-
-function normalizePrivyLinkedAccountEmail(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const email = value.trim().toLowerCase();
-  return email ? email : null;
-}
-
-function normalizePrivyStringIdentifier(
-  value: string | null | undefined,
-): string | null {
-  const normalized = value?.trim() ?? "";
-  return normalized.length > 0 ? normalized : null;
-}
-
-function getPrivyUserId(user: Record<string, unknown>): string | null {
-  for (const key of ["id", "userId", "user_id", "privyId", "privy_id", "did"]) {
-    const id = normalizePrivyUserId(readStringField(user, key));
-    if (id) return id;
-  }
-  return null;
-}
-
-function readStringField(
-  value: Record<string, unknown>,
-  key: string,
-): string | undefined {
-  const field = value[key];
-  return typeof field === "string" ? field : undefined;
-}
-
-function findRecoveredCantonWalletPartyByPrefix(
-  result: CantonRecoveredWalletPartiesResult,
-  prefix: string | null | undefined,
-): CantonRecoveredWalletParty | null {
-  if (!prefix) return null;
-  let normalizedPrefix: string;
-  try {
-    normalizedPrefix = normalizeCantonPartyIdPrefix(prefix);
-  } catch {
-    return null;
-  }
-  const expectedPartyId = buildCantonPartyId(
-    normalizedPrefix,
-    result.publicKeyFingerprint,
-  );
-  return (
-    result.parties.find((party) => party.partyId === expectedPartyId) ?? null
-  );
-}
-
-export function findCantonBalanceAmount(value: unknown): string | null {
-  if (!isRecord(value)) return null;
-  for (const key of [
-    "effective_unlocked_qty",
-    "effectiveUnlockedQty",
-    "total_unlocked_coin",
-    "totalUnlockedCoin",
-    "total_available_coin",
-    "totalAvailableCoin",
-    "unlocked_qty",
-    "unlockedQty",
-  ]) {
-    const amount = value[key];
-    if (typeof amount === "string" && amount.trim()) return amount.trim();
-    if (typeof amount === "number" && Number.isFinite(amount)) {
-      return String(amount);
-    }
-  }
-  for (const nested of ["balance", "walletBalance", "raw"]) {
-    const amount = findCantonBalanceAmount(value[nested]);
-    if (amount) return amount;
-  }
-  return null;
-}
-
-export function formatCantonBalance(
-  value: unknown,
-  options?: { readonly symbol?: string },
-): string | null {
-  const amount = findCantonBalanceAmount(value);
-  if (!amount) return null;
-  return `${amount} ${options?.symbol ?? "CC"}`;
-}
-
-function buildCantonAuthorizationMessage(
-  input: CantonAuthorizationMessageInput,
-  targetLines: readonly string[],
-): string {
-  return [
-    input.messageTitle ?? CANTON_AUTHORIZATION_MESSAGE_TITLE,
-    "version:2",
-    `action:${input.action}`,
-    `provider:${input.provider}`,
-    `network:${input.network}`,
-    ...targetLines,
-    `user:${input.userId}`,
-    `privy:${input.privyId}`,
-    `payloadSha256:${hashCantonAuthorizationPayload(input.payload ?? null)}`,
-  ].join("\n");
-}
-
-function normalizeCantonAuthorizationPayload(payload: unknown): unknown {
-  if (payload === undefined) return null;
-  if (
-    payload === null ||
-    typeof payload === "string" ||
-    typeof payload === "boolean"
-  ) {
-    return payload;
-  }
-  if (typeof payload === "number") {
-    if (!Number.isFinite(payload)) {
-      throw new Error(
-        "Canton authorization payload contains a non-finite number.",
+  const output: number[] = [];
+  for (const character of value) {
+    const digit = BASE58_ALPHABET.indexOf(character);
+    if (digit < 0) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        "The Privy Solana wallet address is not valid base58.",
       );
     }
-    return payload;
+    let carry = digit;
+    for (let index = 0; index < output.length; index += 1) {
+      const current = output[index] ?? 0;
+      const next = current * 58 + carry;
+      output[index] = next & 0xff;
+      carry = next >> 8;
+    }
+    while (carry > 0) {
+      output.push(carry & 0xff);
+      carry >>= 8;
+    }
   }
-  if (Array.isArray(payload)) {
-    return payload.map((item) => normalizeCantonAuthorizationPayload(item));
+  for (const character of value) {
+    if (character !== "1") break;
+    output.push(0);
   }
-  if (isRecord(payload)) {
-    return Object.fromEntries(
-      Object.entries(payload)
-        .filter(([, value]) => value !== undefined)
-        .sort(([left], [right]) => left.localeCompare(right))
-        .map(([key, value]) => [
-          key,
-          normalizeCantonAuthorizationPayload(value),
-        ]),
-    );
-  }
-  throw new Error(
-    "Canton authorization payload contains an unsupported value.",
-  );
+  return Uint8Array.from(output.reverse());
 }
 
-function normalizeIdentifierPart(value: string | null | undefined): string {
-  return (value ?? "").replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
-}
-
-function startsWithBytes(value: Uint8Array, prefix: Uint8Array): boolean {
-  if (value.length < prefix.length) return false;
-  return prefix.every((byte, index) => value[index] === byte);
-}
-
-function base64CharToValue(char: string | undefined): number {
-  if (!char || char === "=") return 0;
-  const charIndex = BASE64_ALPHABET.indexOf(char);
-  if (charIndex === -1) {
-    throw new Error("Expected a base64-encoded value.");
+function bytesToBase58(bytes: Uint8Array): string {
+  if (bytes.length === 0) return "";
+  const digits: number[] = [];
+  for (const byte of bytes) {
+    let carry = byte;
+    for (let index = 0; index < digits.length; index += 1) {
+      const current = digits[index] ?? 0;
+      const next = current * 256 + carry;
+      digits[index] = next % 58;
+      carry = Math.floor(next / 58);
+    }
+    while (carry > 0) {
+      digits.push(carry % 58);
+      carry = Math.floor(carry / 58);
+    }
   }
-  return charIndex;
-}
-
-function bigintToBytes(value: bigint): number[] {
-  if (value === 0n) return [0];
-  const bytes: number[] = [];
-  let remaining = value;
-  while (remaining > 0n) {
-    bytes.unshift(Number(remaining & 0xffn));
-    remaining >>= 8n;
+  let leadingZeroes = 0;
+  while (leadingZeroes < bytes.length && bytes[leadingZeroes] === 0) {
+    leadingZeroes += 1;
   }
-  return bytes;
-}
-
-function isMatchingPrivySolanaWalletAccount(
-  account: unknown,
-  solanaAddress: string,
-): account is PrivyLinkedSolanaWalletAccount {
-  if (!isRecord(account)) return false;
-  if (account.type !== "wallet") return false;
-
-  const chainType = account.chain_type ?? account.chainType;
-  if (chainType !== "solana") return false;
-
   return (
-    typeof account.address === "string" &&
-    account.address.trim() === solanaAddress
+    "1".repeat(leadingZeroes) +
+    digits
+      .reverse()
+      .map((digit) => BASE58_ALPHABET[digit])
+      .join("")
   );
 }
 
-function hasCantonSigningMaterial(wallet: CantonPrivyWalletCandidate): boolean {
-  return (
-    normalizeBase64Key(wallet.publicKeyBase64) !== null &&
-    typeof wallet.signHashHex === "function"
-  );
+const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+function bytesToBase32(bytes: Uint8Array): string {
+  let output = "";
+  let buffer = 0;
+  let bits = 0;
+  for (const byte of bytes) {
+    buffer = (buffer << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      output += BASE32_ALPHABET[(buffer >> bits) & 31];
+    }
+  }
+  if (bits > 0) output += BASE32_ALPHABET[(buffer << (5 - bits)) & 31];
+  return output;
 }
 
-function singleItemOrNull<T>(items: readonly T[]): T | null {
-  return items.length === 1 ? (items[0] ?? null) : null;
+function crc16Xmodem(bytes: Uint8Array): number {
+  let crc = 0;
+  for (const byte of bytes) {
+    crc ^= byte << 8;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc =
+        (crc & 0x8000) !== 0
+          ? ((crc << 1) ^ 0x1021) & 0xffff
+          : (crc << 1) & 0xffff;
+    }
+  }
+  return crc;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  return Uint8Array.from(bytes).buffer;
 }
