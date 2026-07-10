@@ -960,7 +960,10 @@ export function getVerifiedPrivyEmail(
   for (const account of getPrivyLinkedAccounts(identityOrAccounts)) {
     const email = getVerifiedPrivyLinkedAccountEmail(account);
     if (!email) continue;
-    if (!options.allowedDomain || email.endsWith(options.allowedDomain)) {
+    if (
+      !options.allowedDomain ||
+      isEmailInAllowedDomain(email, options.allowedDomain)
+    ) {
       return email;
     }
   }
@@ -1184,7 +1187,7 @@ function buildCantonAuthorizationMessage(
   input: CantonAuthorizationMessageInput,
   targetLines: readonly string[],
 ): string {
-  return [
+  const lines = [
     input.messageTitle ?? CANTON_AUTHORIZATION_MESSAGE_TITLE,
     "version:2",
     `action:${input.action}`,
@@ -1194,7 +1197,23 @@ function buildCantonAuthorizationMessage(
     `user:${input.userId}`,
     `privy:${input.privyId}`,
     `payloadSha256:${hashCantonAuthorizationPayload(input.payload ?? null)}`,
-  ].join("\n");
+  ];
+  if (lines.some((line) => /[\r\n]/.test(line))) {
+    throw new Error(
+      "Canton authorization message fields must not contain carriage returns or newlines.",
+    );
+  }
+  return lines.join("\n");
+}
+
+function isEmailInAllowedDomain(email: string, allowedDomain: string): boolean {
+  const normalizedDomain = allowedDomain.trim().toLowerCase().replace(/^@/, "");
+  if (!normalizedDomain || normalizedDomain.includes("@")) return false;
+
+  const separatorIndex = email.lastIndexOf("@");
+  return (
+    separatorIndex > 0 && email.slice(separatorIndex + 1) === normalizedDomain
+  );
 }
 
 function normalizeCantonAuthorizationPayload(payload: unknown): unknown {
