@@ -101,6 +101,14 @@ const solanaWallet: CantonPrivyWalletCandidate = {
   signHashHex: async () => "signed-by-solana",
 };
 
+const ZERO_ED25519_PUBLIC_KEY_HEX = "00".repeat(32);
+const ZERO_ED25519_PUBLIC_KEY_BASE64 = bytesToBase64(
+  hexToBytes(ZERO_ED25519_PUBLIC_KEY_HEX),
+);
+const ZERO_ED25519_PARTY_ID = `external::${deriveCantonEd25519PublicKeyFingerprint(
+  ZERO_ED25519_PUBLIC_KEY_BASE64,
+)}`;
+
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -306,6 +314,41 @@ describe("@fairmint/canton-privy-sdk", () => {
         })}`,
       ].join("\n"),
     );
+  });
+
+  test("rejects line breaks in legacy authorization-message fields", () => {
+    const input = {
+      userId: "app-user-1",
+      privyId: "did:privy:user-1",
+      provider: "5n",
+      network: "devnet",
+      partyId: "party::fingerprint",
+      action: "balance",
+      payload: { note: "payloads may contain\nline breaks" },
+    };
+
+    expect(buildCantonPartyAuthorizationMessage(input)).toContain(
+      "action:balance\nprovider:5n",
+    );
+    for (const invalidInput of [
+      { ...input, action: "balance\nprovider:attacker" },
+      { ...input, provider: "5n\rnetwork:attacker" },
+      { ...input, network: "devnet\nparty:attacker" },
+      { ...input, partyId: "party::fingerprint\ruser:attacker" },
+      { ...input, userId: "app-user-1\nprivy:attacker" },
+      { ...input, privyId: "did:privy:user-1\rpayloadSha256:attacker" },
+      { ...input, messageTitle: "Canton wallet authorization\nversion:3" },
+    ]) {
+      expect(() => buildCantonPartyAuthorizationMessage(invalidInput)).toThrow(
+        "must not contain carriage returns or newlines",
+      );
+    }
+    expect(() =>
+      buildCantonExternalPartyAuthorizationMessage({
+        ...input,
+        externalParty: "external\nuser:attacker",
+      }),
+    ).toThrow("must not contain carriage returns or newlines");
   });
 
   test("hashes Canton authorization payloads canonically", () => {
@@ -637,6 +680,23 @@ describe("@fairmint/canton-privy-sdk", () => {
     expect(
       getVerifiedPrivyEmail(identity, { allowedDomain: "@example.com" }),
     ).toBe("investor@example.com");
+    expect(
+      getVerifiedPrivyEmail(identity, { allowedDomain: " FAIRmint.co " }),
+    ).toBe("nick@fairmint.co");
+    expect(
+      getVerifiedPrivyEmail(
+        {
+          linked_accounts: [
+            {
+              type: "email",
+              address: "attacker@evilfairmint.co",
+              email_verified: true,
+            },
+          ],
+        },
+        { allowedDomain: "fairmint.co" },
+      ),
+    ).toBeNull();
     expect(
       getVerifiedPrivyEmail(identity, { allowedDomain: "@missing.example" }),
     ).toBeNull();
@@ -1320,15 +1380,32 @@ describe("@fairmint/canton-privy-sdk", () => {
   });
 
   test("creates an idempotent Privy rawSign adapter for Canton external parties", async () => {
-    const rawSign = vi.fn(async () => ({
-      signature: "0x" + "ab".repeat(64),
-      encoding: "hex",
-    }));
+    const publicKeyHex =
+      "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
+    const publicKeyBase64 = bytesToBase64(hexToBytes(publicKeyHex));
+    const publicKeyFingerprint =
+      deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64);
+    const partyId = `external::${publicKeyFingerprint}`;
+    const idempotencyKeys: string[] = [];
+    const rawSign = vi.fn(
+      async (
+        _walletId: string,
+        request: { readonly idempotency_key: string },
+      ) => {
+        idempotencyKeys.push(request.idempotency_key);
+        return {
+          signature:
+            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da" +
+            "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+          encoding: "hex",
+        };
+      },
+    );
     const signer = createCantonPrivyExternalPartySigner({
       wallet: {
         id: "wallet-1",
         chain_type: "stellar",
-        public_key: "00".repeat(32),
+        public_key: publicKeyHex,
         authorization_context: {
           authorization_private_keys: [" auth-private-key "],
         },
@@ -1338,22 +1415,63 @@ describe("@fairmint/canton-privy-sdk", () => {
 
     expect(signer).toMatchObject({
       walletId: "wallet-1",
-      publicKeyBase64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      publicKeyBase64,
     });
     await expect(
       signer.signMultiHash({
-        partyId: "external::fingerprint",
-        publicKeyFingerprint: "fingerprint",
-        multiHashHex: "0xdeadbeef",
+        partyId,
+        publicKeyFingerprint,
+        multiHashHex: "0x72",
       }),
-    ).resolves.toEqual({ signatureHex: "ab".repeat(64) });
+    ).resolves.toEqual({
+      signatureHex:
+        "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da" +
+        "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+    });
     expect(rawSign).toHaveBeenCalledWith("wallet-1", {
-      params: { hash: "0xdeadbeef" },
-      idempotency_key: "canton_party_v2_external_fingerprint",
+      params: { hash: "0x72" },
+      idempotency_key: expect.stringMatching(/^canton_party_v2_[0-9a-f]{48}$/),
       authorization_context: {
         authorization_private_keys: ["auth-private-key"],
       },
     });
+
+    await signer.signMultiHash({ partyId, multiHashHex: "72" });
+    await expect(
+      signer.signMultiHash({ partyId, multiHashHex: "73" }),
+    ).rejects.toMatchObject({ code: "PRIVY_RAW_SIGN_INVALID_SIGNATURE" });
+    expect(idempotencyKeys[0]).toBe(idempotencyKeys[1]);
+    expect(idempotencyKeys[2]).not.toBe(idempotencyKeys[0]);
+  });
+
+  test("binds managed Privy signing to the wallet key, fingerprint, and party", async () => {
+    const rawSign = vi.fn(async () => ({
+      signature: "ab".repeat(64),
+      encoding: "hex",
+    }));
+    const signer = createCantonPrivyExternalPartySigner({
+      wallet: {
+        id: "wallet-1",
+        chain_type: "stellar",
+        public_key: ZERO_ED25519_PUBLIC_KEY_HEX,
+      },
+      wallets: { rawSign },
+    });
+
+    await expect(
+      signer.signMultiHash({
+        partyId: "external::wrong-fingerprint",
+        multiHashHex: "deadbeef",
+      }),
+    ).rejects.toMatchObject({ code: "CANTON_PARTY_PUBLIC_KEY_MISMATCH" });
+    await expect(
+      signer.signMultiHash({
+        partyId: ZERO_ED25519_PARTY_ID,
+        publicKeyFingerprint: "wrong-fingerprint",
+        multiHashHex: "deadbeef",
+      }),
+    ).rejects.toMatchObject({ code: "CANTON_PARTY_PUBLIC_KEY_MISMATCH" });
+    expect(rawSign).not.toHaveBeenCalled();
   });
 
   test("sanitizes Privy rawSign failures from the external-party signer", async () => {
@@ -1374,7 +1492,7 @@ describe("@fairmint/canton-privy-sdk", () => {
 
     await expect(
       signer.signMultiHash({
-        partyId: "external::fingerprint",
+        partyId: ZERO_ED25519_PARTY_ID,
         multiHashHex: "deadbeef",
       }),
     ).rejects.toMatchObject({
@@ -1388,7 +1506,7 @@ describe("@fairmint/canton-privy-sdk", () => {
     });
     await expect(
       signer.signMultiHash({
-        partyId: "external::fingerprint",
+        partyId: ZERO_ED25519_PARTY_ID,
         multiHashHex: "deadbeef",
       }),
     ).rejects.not.toThrow("secret Privy failure details");
@@ -1413,7 +1531,7 @@ describe("@fairmint/canton-privy-sdk", () => {
 
     await expect(
       signer.signMultiHash({
-        partyId: "external::fingerprint",
+        partyId: ZERO_ED25519_PARTY_ID,
         multiHashHex: "deadbeef",
       }),
     ).rejects.toMatchObject({
@@ -1684,6 +1802,63 @@ describe("@fairmint/canton-privy-sdk", () => {
         },
       }),
     ).resolves.toBeUndefined();
+  });
+
+  test("fails closed when signature verifiers explicitly return false", async () => {
+    const publicKeyBase64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const partyId =
+      "privy-test::1220ea618da83b6c6b2c4557ffa17d722045169f52b8f50f3b31fc867e266de7e53d";
+    const authorizationContext = {
+      userId: "app-user-1",
+      privyId: "did:privy:user-1",
+      provider: "5n",
+      network: "devnet",
+    };
+
+    expect(() =>
+      assertCantonPartyAuthorizationSignature({
+        partyId,
+        publicKeyBase64,
+        ...authorizationContext,
+        action: "balance",
+        authorizationSignatureBase64: "party-signature",
+        signatureFailureMessage: "Sync party signature rejected.",
+        verifySignature: () => false,
+      }),
+    ).toThrow("Sync party signature rejected.");
+    expect(() =>
+      assertCantonExternalPartyAuthorizationSignature({
+        publicKeyBase64,
+        ...authorizationContext,
+        externalParty: "privy-test",
+        action: "external-party-prepare",
+        authorizationSignatureBase64: "external-signature",
+        signatureFailureMessage: "Sync external signature rejected.",
+        verifySignature: () => false,
+      }),
+    ).toThrow("Sync external signature rejected.");
+    await expect(
+      assertCantonPartyAuthorizationSignatureAsync({
+        partyId,
+        publicKeyBase64,
+        ...authorizationContext,
+        action: "balance",
+        authorizationSignatureBase64: "party-signature",
+        signatureFailureMessage: "Async party signature rejected.",
+        verifySignature: async () => false as never,
+      }),
+    ).rejects.toThrow("Async party signature rejected.");
+    await expect(
+      assertCantonExternalPartyAuthorizationSignatureAsync({
+        publicKeyBase64,
+        ...authorizationContext,
+        externalParty: "privy-test",
+        action: "external-party-prepare",
+        authorizationSignatureBase64: "external-signature",
+        signatureFailureMessage: "Async external signature rejected.",
+        verifySignature: async () => false as never,
+      }),
+    ).rejects.toThrow("Async external signature rejected.");
   });
 
   test("keeps sync signature helpers from silently accepting async verifiers", () => {

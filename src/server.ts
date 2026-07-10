@@ -6,6 +6,7 @@ import {
   bytesToHex,
   deriveCantonEd25519PublicKeyFingerprint,
   findPrivyLinkedSolanaWalletAccount,
+  hashCantonAuthorizationPayload,
   hexToBytes,
   normalizePrivyUserId,
   normalizePrivyUserIdentity,
@@ -507,17 +508,19 @@ export function assertCantonPartyAuthorizationSignature(
   input: CantonPartyAuthorizationSignatureInput,
 ): string {
   const verification = createCantonPartyAuthorizationVerificationRequest(input);
+  const failureMessage =
+    input.signatureFailureMessage ??
+    "Invalid Canton party authorization signature.";
   const verificationResult = input.verifySignature({
     publicKeyBase64: input.publicKeyBase64,
     payload: verification.payload,
     signatureBase64: input.authorizationSignatureBase64,
-    failureMessage:
-      input.signatureFailureMessage ??
-      "Invalid Canton party authorization signature.",
+    failureMessage,
   });
   assertSynchronousSignatureVerification(
     verificationResult,
     "assertCantonPartyAuthorizationSignatureAsync",
+    failureMessage,
   );
   return verification.publicKeyFingerprint;
 }
@@ -527,17 +530,19 @@ export function assertCantonExternalPartyAuthorizationSignature(
 ): void {
   const verification =
     createCantonExternalPartyAuthorizationVerificationRequest(input);
+  const failureMessage =
+    input.signatureFailureMessage ??
+    "Invalid Canton external-party authorization signature.";
   const verificationResult = input.verifySignature({
     publicKeyBase64: input.publicKeyBase64,
     payload: verification.payload,
     signatureBase64: input.authorizationSignatureBase64,
-    failureMessage:
-      input.signatureFailureMessage ??
-      "Invalid Canton external-party authorization signature.",
+    failureMessage,
   });
   assertSynchronousSignatureVerification(
     verificationResult,
     "assertCantonExternalPartyAuthorizationSignatureAsync",
+    failureMessage,
   );
 }
 
@@ -545,14 +550,16 @@ export async function assertCantonPartyAuthorizationSignatureAsync(
   input: CantonPartyAuthorizationAsyncSignatureInput,
 ): Promise<string> {
   const verification = createCantonPartyAuthorizationVerificationRequest(input);
-  await input.verifySignature({
+  const failureMessage =
+    input.signatureFailureMessage ??
+    "Invalid Canton party authorization signature.";
+  const verificationResult = await input.verifySignature({
     publicKeyBase64: input.publicKeyBase64,
     payload: verification.payload,
     signatureBase64: input.authorizationSignatureBase64,
-    failureMessage:
-      input.signatureFailureMessage ??
-      "Invalid Canton party authorization signature.",
+    failureMessage,
   });
+  assertSignatureVerificationResult(verificationResult, failureMessage);
   return verification.publicKeyFingerprint;
 }
 
@@ -561,14 +568,16 @@ export async function assertCantonExternalPartyAuthorizationSignatureAsync(
 ): Promise<void> {
   const verification =
     createCantonExternalPartyAuthorizationVerificationRequest(input);
-  await input.verifySignature({
+  const failureMessage =
+    input.signatureFailureMessage ??
+    "Invalid Canton external-party authorization signature.";
+  const verificationResult = await input.verifySignature({
     publicKeyBase64: input.publicKeyBase64,
     payload: verification.payload,
     signatureBase64: input.authorizationSignatureBase64,
-    failureMessage:
-      input.signatureFailureMessage ??
-      "Invalid Canton external-party authorization signature.",
+    failureMessage,
   });
+  assertSignatureVerificationResult(verificationResult, failureMessage);
 }
 
 export function buildCantonPrivyStakeholderWalletExternalId(
@@ -792,6 +801,13 @@ export function createCantonPrivyExternalPartySigner<
         request.multiHashHex,
         "Canton external-party multiHashHex",
       );
+      assertCantonPartyMatchesPublicKey({
+        partyId: request.partyId,
+        publicKeyBase64,
+        ...(request.publicKeyFingerprint !== undefined
+          ? { publicKeyFingerprint: request.publicKeyFingerprint }
+          : {}),
+      });
       const context: CantonPrivyExternalPartySigningErrorContext = {
         walletId,
         ...(walletChainType ? { walletChainType } : {}),
@@ -801,9 +817,10 @@ export function createCantonPrivyExternalPartySigner<
       try {
         signature = await input.wallets.rawSign(walletId, {
           params: { hash: `0x${multiHashHex}` },
-          idempotency_key: buildCantonPrivyIdempotencyKey(
+          idempotency_key: buildCantonPrivyRawSignIdempotencyKey(
             idempotencyKeyPrefix,
             request.partyId,
+            multiHashHex,
           ),
           ...(authorizationPrivateKey
             ? {
@@ -822,9 +839,24 @@ export function createCantonPrivyExternalPartySigner<
         );
       }
 
-      return {
-        signatureHex: normalizePrivyRawSignSignatureHex(signature, context),
-      };
+      const signatureHex = normalizePrivyRawSignSignatureHex(
+        signature,
+        context,
+      );
+      const signatureIsValid = await verifyCantonPrivyEd25519Signature({
+        publicKeyBase64,
+        payloadHex: multiHashHex,
+        signatureHex,
+      });
+      if (!signatureIsValid) {
+        throw new CantonPrivyExternalPartySigningError(
+          "PRIVY_RAW_SIGN_INVALID_SIGNATURE",
+          "Privy raw_sign returned a signature that does not match the wallet public key and Canton hash.",
+          context,
+        );
+      }
+
+      return { signatureHex };
     },
   };
 }
@@ -1006,19 +1038,30 @@ function extractPublicKeyFingerprintFromPartyId(partyId: string): string {
 }
 
 function assertSynchronousSignatureVerification(
-  result: void | Promise<void>,
+  result: unknown,
   asyncFunctionName: string,
+  failureMessage: string,
 ): void {
-  if (!isPromiseLike(result)) return;
-  result.catch(() => undefined);
-  throw new TypeError(
-    `verifySignature returned a Promise; use ${asyncFunctionName} for asynchronous signature verification.`,
-  );
+  if (isPromiseLike(result)) {
+    result.catch(() => undefined);
+    throw new TypeError(
+      `verifySignature returned a Promise; use ${asyncFunctionName} for asynchronous signature verification.`,
+    );
+  }
+  assertSignatureVerificationResult(result, failureMessage);
 }
 
-function isPromiseLike(value: void | Promise<void>): value is Promise<void> {
+function assertSignatureVerificationResult(
+  result: unknown,
+  failureMessage: string,
+): void {
+  if (result === false) throw new Error(failureMessage);
+}
+
+function isPromiseLike(value: unknown): value is Promise<unknown> {
   return (
-    value !== undefined &&
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
     typeof (value as { readonly then?: unknown }).then === "function"
   );
 }
@@ -1365,6 +1408,56 @@ function normalizePrivyRawSignSignatureHex(
     );
   }
   return signatureHex;
+}
+
+function buildCantonPrivyRawSignIdempotencyKey(
+  prefix: string,
+  partyId: string,
+  multiHashHex: string,
+): string {
+  const normalizedPrefix = normalizeExternalIdPart(
+    prefix,
+    "Privy idempotency key prefix",
+  ).slice(0, 15);
+  const payloadDigest = hashCantonAuthorizationPayload({
+    multiHashHex,
+    partyId,
+  });
+  return `${normalizedPrefix}_${payloadDigest.slice(
+    0,
+    64 - normalizedPrefix.length - 1,
+  )}`;
+}
+
+async function verifyCantonPrivyEd25519Signature(input: {
+  readonly publicKeyBase64: string;
+  readonly payloadHex: string;
+  readonly signatureHex: string;
+}): Promise<boolean> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return false;
+
+  try {
+    const publicKey = await subtle.importKey(
+      "raw",
+      toArrayBuffer(base64ToBytes(input.publicKeyBase64)),
+      "Ed25519",
+      false,
+      ["verify"],
+    );
+    return await subtle.verify(
+      "Ed25519",
+      publicKey,
+      toArrayBuffer(hexToBytes(input.signatureHex)),
+      toArrayBuffer(hexToBytes(input.payloadHex)),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  return Uint8Array.from(bytes).buffer;
 }
 
 function errorMessage(error: unknown): string {
