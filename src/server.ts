@@ -851,7 +851,7 @@ export function createCantonPrivyExternalPartySigner<
       if (!signatureIsValid) {
         throw new CantonPrivyExternalPartySigningError(
           "PRIVY_RAW_SIGN_INVALID_SIGNATURE",
-          "Privy raw_sign returned a signature that does not match the wallet public key and Canton hash.",
+          "Privy raw_sign returned a signature that could not be verified against the wallet public key and Canton hash.",
           context,
         );
       }
