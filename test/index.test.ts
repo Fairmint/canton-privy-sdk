@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   CantonPrivyError,
+  base64ToBytes,
   bytesToBase64,
   deriveCantonEd25519PublicKeyFingerprint,
   deriveCantonPrivyStableId,
@@ -496,6 +497,36 @@ describe("server identity", () => {
 });
 
 describe("managed signer", () => {
+  it("rejects malformed P-256 authorization public keys before wallet lookup", async () => {
+    const invalidDer = new Uint8Array(91);
+    invalidDer.set(base64ToBytes("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE"));
+    const findWalletByExternalIds = vi.fn();
+
+    await expect(
+      ensurePrivyManagedCantonSigner({
+        resourceKey: "devnet/5n/invalid-authorization-key",
+        chainType: "stellar",
+        displayName: "Invalid authorization key",
+        authorizationKey: {
+          keyRef: "ssm://stage/invalid-canton-key",
+          publicKeyDerBase64: bytesToBase64(invalidDer),
+        },
+        privy: {
+          findWalletByExternalIds,
+          createWallet: vi.fn(),
+          rawSign: vi.fn(),
+        },
+        policy: {
+          id: "managed-canton",
+          privyPolicyIds: ["policy-1"],
+          authorize: vi.fn(),
+        },
+        allowCreate: false,
+      }),
+    ).rejects.toMatchObject({ code: "AUTHORIZATION_KEY_UNAVAILABLE" });
+    expect(findWalletByExternalIds).not.toHaveBeenCalled();
+  });
+
   it("finds or creates idempotently, applies policy, signs, and verifies", async () => {
     const key = await createKey();
     const authorizationKey = await createAuthorizationKey();

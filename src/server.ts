@@ -154,7 +154,9 @@ export async function ensurePrivyManagedCantonSigner(options: {
     options.policy.privyPolicyIds,
     "policy.privyPolicyIds",
   );
-  const authorizationKey = validateAuthorizationKey(options.authorizationKey);
+  const authorizationKey = await validateAuthorizationKey(
+    options.authorizationKey,
+  );
   const now = options.now ?? Date.now;
   const externalId = deriveCantonPrivyStableId("canton_privy", [
     resourceKey,
@@ -407,9 +409,9 @@ function assertManagedWallet(
   }
 }
 
-function validateAuthorizationKey(
+async function validateAuthorizationKey(
   value: PrivyManagedAuthorizationKeyRef,
-): PrivyManagedAuthorizationKeyRef {
+): Promise<PrivyManagedAuthorizationKeyRef> {
   const keyRef = validateRequiredString(value.keyRef, "authorization keyRef");
   const publicKeyDerBase64 = validateRequiredString(
     value.publicKeyDerBase64,
@@ -425,6 +427,22 @@ function validateAuthorizationKey(
       "AUTHORIZATION_KEY_UNAVAILABLE",
       "authorization-key",
       "The Privy authorization key must be a P-256 SPKI public key.",
+    );
+  }
+  try {
+    await globalThis.crypto.subtle.importKey(
+      "spki",
+      Uint8Array.from(der).buffer,
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"],
+    );
+  } catch (cause) {
+    throw new CantonPrivyError(
+      "AUTHORIZATION_KEY_UNAVAILABLE",
+      "authorization-key",
+      "The Privy authorization key must be a valid P-256 SPKI public key.",
+      { cause },
     );
   }
   return { keyRef, publicKeyDerBase64: bytesToBase64(der) };
