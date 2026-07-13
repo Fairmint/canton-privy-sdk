@@ -2,8 +2,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { z } from "zod";
 
 export type CantonSigningPurpose =
-  | "external-party-topology"
-  | "interactive-submission";
+  "external-party-topology" | "interactive-submission";
 
 export type CantonSigningContextValue = string | number | boolean | null;
 
