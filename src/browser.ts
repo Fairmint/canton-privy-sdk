@@ -289,6 +289,13 @@ export function createCantonPrivyBrowserClient(options: {
     async prepareParty(input, callOptions) {
       const requestId = validateIdentifier(input.requestId, "requestId");
       const partyHint = validateIdentifier(input.partyHint, "partyHint");
+      if (partyHint.includes("::")) {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "partyHint must not contain the Canton party separator (::).",
+        );
+      }
       return validatePrepared(
         await options.transport.prepareParty({
           audience,

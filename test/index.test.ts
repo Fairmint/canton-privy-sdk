@@ -389,6 +389,35 @@ describe("browser signer and client", () => {
     }
   });
 
+  it("rejects a reserved Canton party separator before preparing", async () => {
+    const key = await createKey();
+    const prepareParty = vi.fn();
+    const client = createCantonPrivyBrowserClient({
+      audience: "fairmint-apiv2",
+      signer: createPrivyBrowserCantonSigner({
+        wallet: { address: key.address },
+        signMessage: vi.fn(),
+        prompt: () => ({
+          title: "Create party",
+          description: "Create the requested Canton party.",
+          buttonText: "Approve",
+        }),
+      }),
+      transport: {
+        prepareParty,
+        submitOperation: vi.fn(),
+      },
+    });
+
+    await expect(
+      client.prepareParty({
+        requestId: "request-1",
+        partyHint: "alice::reserved",
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    expect(prepareParty).not.toHaveBeenCalled();
+  });
+
   it("rejects a generic submission receipt for a party operation", async () => {
     const key = await createKey();
     const prepared = preparedFor(key);

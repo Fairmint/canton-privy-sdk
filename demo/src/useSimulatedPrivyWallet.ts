@@ -55,7 +55,7 @@ export function useSimulatedPrivyWallet(): SimulatedPrivyWallet {
     setLoading(true);
     const keyPair = (await globalThis.crypto.subtle.generateKey(
       { name: "Ed25519" },
-      false,
+      true,
       ["sign", "verify"],
     )) as CryptoKeyPair;
     const rawPublicKey = new Uint8Array(
