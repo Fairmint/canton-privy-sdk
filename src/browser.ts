@@ -1,6 +1,7 @@
 import {
   CantonPrivyError,
   bytesToBase64,
+  normalizePrivySignatureBytes,
   normalizeEd25519PublicKeyForCanton,
   parseCantonPrivyOperationReceipt,
   parseCantonPrivyPreparedOperation,
@@ -468,7 +469,7 @@ function toSigningRequest(
 }
 
 function normalizeSignature(value: unknown): Uint8Array {
-  const signature = normalizePrivySignature(value);
+  const signature = normalizePrivySignatureBytes(value);
   if (signature.length !== 64) {
     throw new CantonPrivyError(
       "PRIVY_SIGNATURE_INVALID",
@@ -477,48 +478,6 @@ function normalizeSignature(value: unknown): Uint8Array {
     );
   }
   return signature;
-}
-
-function normalizePrivySignature(value: unknown): Uint8Array {
-  if (isRecord(value) && "signature" in value) {
-    return normalizePrivySignature(value.signature);
-  }
-  if (isRecord(value) && "data" in value) {
-    return normalizePrivySignature(value.data);
-  }
-  if (value instanceof Uint8Array) return new Uint8Array(value);
-  if (value instanceof ArrayBuffer) return new Uint8Array(value);
-  if (
-    Array.isArray(value) &&
-    value.every(
-      (item) =>
-        typeof item === "number" &&
-        Number.isInteger(item) &&
-        item >= 0 &&
-        item <= 255,
-    )
-  ) {
-    return Uint8Array.from(value);
-  }
-  if (typeof value === "string") {
-    const normalized = value.replace(/-/gu, "+").replace(/_/gu, "/");
-    const padded = normalized.padEnd(
-      normalized.length + ((4 - (normalized.length % 4)) % 4),
-      "=",
-    );
-    try {
-      return Uint8Array.from(atob(padded), (character) =>
-        character.charCodeAt(0),
-      );
-    } catch {
-      // Fall through to the typed invalid-response error below.
-    }
-  }
-  throw new CantonPrivyError(
-    "PRIVY_INVALID_RESPONSE",
-    "verify",
-    "Privy did not return signature bytes.",
-  );
 }
 
 function validatePrompt(
@@ -594,8 +553,4 @@ function hexToBytes(hex: string): Uint8Array {
   return Uint8Array.from({ length: hex.length / 2 }, (_, index) =>
     Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16),
   );
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

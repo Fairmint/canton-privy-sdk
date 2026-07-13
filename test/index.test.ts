@@ -8,6 +8,7 @@ import {
   ed25519PublicKeyBase64ToSolanaAddress,
   ed25519PublicKeyBase64ToStellarAddress,
   normalizeEd25519PublicKeyForCanton,
+  normalizePrivySignatureBytes,
   parseCantonPrivyPreparedOperation,
   validateCantonSigningRequest,
   verifyCantonEd25519Signature,
@@ -212,6 +213,20 @@ describe("root protocol", () => {
         version: 2,
       }),
     ).toThrowError(/invalid prepared/u);
+  });
+
+  it("rejects malformed and cyclic Privy signature wrappers with typed errors", () => {
+    const cyclic: { signature?: unknown } = {};
+    cyclic.signature = cyclic;
+
+    for (const response of [cyclic, { signature: "not base64!" }]) {
+      expect(() => normalizePrivySignatureBytes(response)).toThrowError(
+        expect.objectContaining({
+          code: "PRIVY_INVALID_RESPONSE",
+          phase: "verify",
+        }),
+      );
+    }
   });
 });
 
@@ -553,6 +568,37 @@ describe("server identity", () => {
 });
 
 describe("managed signer", () => {
+  it("stops before wallet access when signer setup is already cancelled", async () => {
+    const controller = new AbortController();
+    const findWalletByExternalIds = vi.fn();
+    controller.abort();
+
+    await expect(
+      ensurePrivyManagedCantonSigner({
+        resourceKey: "devnet/5n/cancelled-setup",
+        chainType: "stellar",
+        displayName: "Cancelled setup",
+        authorizationKey: {
+          keyRef: "unused",
+          publicKeyDerBase64: "unused",
+        },
+        privy: {
+          findWalletByExternalIds,
+          createWallet: vi.fn(),
+          rawSign: vi.fn(),
+        },
+        policy: {
+          id: "managed-canton",
+          privyPolicyIds: ["policy-1"],
+          authorize: vi.fn(),
+        },
+        allowCreate: false,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ code: "SIGNING_ABORTED", phase: "wallet" });
+    expect(findWalletByExternalIds).not.toHaveBeenCalled();
+  });
+
   it("rejects malformed P-256 authorization public keys before wallet lookup", async () => {
     const invalidDer = new Uint8Array(91);
     invalidDer.set(base64ToBytes("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE"));
@@ -581,6 +627,143 @@ describe("managed signer", () => {
       }),
     ).rejects.toMatchObject({ code: "AUTHORIZATION_KEY_UNAVAILABLE" });
     expect(findWalletByExternalIds).not.toHaveBeenCalled();
+  });
+
+  it("maps malformed managed-wallet metadata to a typed Privy response error", async () => {
+    const authorizationKey = await createAuthorizationKey();
+    const malformedWallet = {
+      walletId: 42,
+      externalId: "wallet-external-id",
+      chainType: "stellar",
+      address: "invalid",
+      publicKeyBase64: "invalid",
+      ownerAuthorizationPublicKeyDerBase64: authorizationKey.publicKeyDerBase64,
+      policyIds: ["policy-1"],
+    } as unknown as PrivyManagedCantonWallet;
+
+    await expect(
+      ensurePrivyManagedCantonSigner({
+        resourceKey: "devnet/5n/malformed-wallet",
+        chainType: "stellar",
+        displayName: "Malformed wallet",
+        authorizationKey,
+        privy: {
+          findWalletByExternalIds: async () => malformedWallet,
+          createWallet: vi.fn(),
+          rawSign: vi.fn(),
+        },
+        policy: {
+          id: "managed-canton",
+          privyPolicyIds: ["policy-1"],
+          authorize: vi.fn(),
+        },
+        allowCreate: false,
+      }),
+    ).rejects.toMatchObject({
+      code: "PRIVY_INVALID_RESPONSE",
+      phase: "wallet",
+    });
+  });
+
+  it("maps malformed raw-sign responses to a typed Privy response error", async () => {
+    const key = await createKey();
+    const authorizationKey = await createAuthorizationKey();
+    const signer = await ensurePrivyManagedCantonSigner({
+      resourceKey: "devnet/5n/malformed-signature",
+      chainType: "stellar",
+      displayName: "Malformed signature",
+      authorizationKey,
+      privy: {
+        findWalletByExternalIds: async ({ externalIds }) => ({
+          walletId: "wallet-malformed-signature",
+          externalId: externalIds[0],
+          chainType: "stellar",
+          address: ed25519PublicKeyBase64ToStellarAddress(key.publicKeyBase64),
+          publicKeyBase64: key.publicKeyBase64,
+          ownerAuthorizationPublicKeyDerBase64:
+            authorizationKey.publicKeyDerBase64,
+          policyIds: ["policy-1"],
+        }),
+        createWallet: vi.fn(),
+        rawSign: async () =>
+          ({ signatureHex: 42 }) as unknown as {
+            readonly signatureHex: string;
+          },
+      },
+      policy: {
+        id: "managed-canton",
+        privyPolicyIds: ["policy-1"],
+        authorize: async () => ({
+          allow: true,
+          decisionId: "decision-invalid",
+        }),
+      },
+      allowCreate: false,
+      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
+    });
+
+    await expect(
+      signer.signCantonPayload(requestFor(key)),
+    ).rejects.toMatchObject({
+      code: "PRIVY_INVALID_RESPONSE",
+      phase: "verify",
+    });
+  });
+
+  it("propagates cancellation signals through wallet, policy, and raw-sign adapters", async () => {
+    const key = await createKey();
+    const authorizationKey = await createAuthorizationKey();
+    const controller = new AbortController();
+    const findWalletByExternalIds = vi.fn(async ({ externalIds }) => ({
+      walletId: "wallet-signal",
+      externalId: externalIds[0],
+      chainType: "stellar" as const,
+      address: ed25519PublicKeyBase64ToStellarAddress(key.publicKeyBase64),
+      publicKeyBase64: key.publicKeyBase64,
+      ownerAuthorizationPublicKeyDerBase64: authorizationKey.publicKeyDerBase64,
+      policyIds: ["policy-1"] as const,
+    }));
+    const authorize = vi.fn(async () => ({
+      allow: true as const,
+      decisionId: "decision-signal",
+    }));
+    const rawSign = vi.fn(async ({ payloadHex }) => ({
+      signatureHex: Array.from(await key.sign(payloadHex), (byte) =>
+        byte.toString(16).padStart(2, "0"),
+      ).join(""),
+    }));
+    const signer = await ensurePrivyManagedCantonSigner({
+      resourceKey: "devnet/5n/signal",
+      chainType: "stellar",
+      displayName: "Signal propagation",
+      authorizationKey,
+      privy: {
+        findWalletByExternalIds,
+        createWallet: vi.fn(),
+        rawSign,
+      },
+      policy: {
+        id: "managed-canton",
+        privyPolicyIds: ["policy-1"],
+        authorize,
+      },
+      allowCreate: false,
+      signal: controller.signal,
+      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
+    });
+    await signer.signCantonPayload(requestFor(key), {
+      signal: controller.signal,
+    });
+
+    expect(findWalletByExternalIds).toHaveBeenCalledWith(
+      expect.objectContaining({ signal: controller.signal }),
+    );
+    expect(authorize).toHaveBeenCalledWith(expect.any(Object), {
+      signal: controller.signal,
+    });
+    expect(rawSign).toHaveBeenCalledWith(
+      expect.objectContaining({ signal: controller.signal }),
+    );
   });
 
   it("finds or creates idempotently, applies policy, signs, and verifies", async () => {
