@@ -252,6 +252,33 @@ describe("browser signer and client", () => {
     );
   });
 
+  it("rechecks expiry after browser signature verification", async () => {
+    const key = await createKey();
+    const validNow = Date.parse("2026-07-09T12:01:00.000Z");
+    const expiredNow = Date.parse("2026-07-09T12:05:00.000Z");
+    let clockReads = 0;
+    const signer = createPrivyBrowserCantonSigner({
+      wallet: { address: key.address },
+      signMessage: async ({ message }) => ({
+        signature: await key.sign(
+          Array.from(message, (byte) =>
+            byte.toString(16).padStart(2, "0"),
+          ).join(""),
+        ),
+      }),
+      prompt: () => ({
+        title: "Create party",
+        description: "Create the requested Canton party.",
+        buttonText: "Approve",
+      }),
+      now: () => (++clockReads < 4 ? validNow : expiredNow),
+    });
+
+    await expect(
+      signer.signCantonPayload(requestFor(key)),
+    ).rejects.toMatchObject({ code: "SIGNING_REQUEST_EXPIRED" });
+  });
+
   it("fails closed on a wrong signature", async () => {
     const key = await createKey();
     const wrong = await createKey();

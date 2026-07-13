@@ -13,6 +13,7 @@ import {
 
 import {
   SIMULATION_AUDIENCE,
+  assertReceiptMatchesPrepared,
   createManagedParty,
   getSimulationState,
   prepareBrowserNote,
@@ -168,13 +169,16 @@ export function App() {
             const signed = await wallet.signer.signCantonPayload(
               toSigningRequest(prepared),
             );
-            const receipt = await transport.submitOperation({
-              operationId: prepared.operationId,
-              requestId: prepared.requestId,
-              bindingToken: prepared.bindingToken,
-              publicKeyBase64: wallet.signer.publicKeyBase64,
-              signatureBase64: signed.signatureBase64,
-            });
+            const receipt = assertReceiptMatchesPrepared(
+              prepared,
+              await transport.submitOperation({
+                operationId: prepared.operationId,
+                requestId: prepared.requestId,
+                bindingToken: prepared.bindingToken,
+                publicKeyBase64: wallet.signer.publicKeyBase64,
+                signatureBase64: signed.signatureBase64,
+              }),
+            );
             result = { mode: "browser", prepared, receipt };
           }
         } else {

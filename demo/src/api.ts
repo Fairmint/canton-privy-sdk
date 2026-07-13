@@ -1,5 +1,7 @@
 import {
+  parseCantonPrivyOperationReceipt,
   parseCantonPrivyPreparedOperation,
+  type CantonPrivyOperationReceipt,
   type CantonPrivyPreparedOperation,
 } from "@fairmint/canton-privy-sdk";
 
@@ -27,6 +29,26 @@ export async function prepareBrowserNote(input: {
       ...input,
     }),
   );
+}
+
+export function assertReceiptMatchesPrepared(
+  prepared: Pick<
+    CantonPrivyPreparedOperation,
+    "operationId" | "requestId" | "partyId"
+  >,
+  value: unknown,
+): CantonPrivyOperationReceipt {
+  const receipt = parseCantonPrivyOperationReceipt(value);
+  if (
+    receipt.operationId !== prepared.operationId ||
+    receipt.requestId !== prepared.requestId ||
+    receipt.partyId !== prepared.partyId
+  ) {
+    throw new Error(
+      "The local operation receipt does not match the signed request.",
+    );
+  }
+  return receipt;
 }
 
 export async function createManagedParty(input: {

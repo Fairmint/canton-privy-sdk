@@ -175,6 +175,18 @@ export function createPrivyBrowserCantonSigner<
             "Privy returned a signature that does not match the selected wallet.",
           );
         }
+        if (signOptions?.signal?.aborted) {
+          throw new CantonPrivyError(
+            "SIGNING_ABORTED",
+            "browser-sign",
+            "Privy signing was cancelled.",
+          );
+        }
+        validateCantonSigningRequest(currentRequest, {
+          publicKeyBase64,
+          maxTtlMs: maxRequestTtlMs,
+          now,
+        });
         return { signatureBase64 };
       } finally {
         if (timeout !== undefined) clearTimeout(timeout);
