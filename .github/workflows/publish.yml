@@ -5,6 +5,15 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      confirm_published_version:
+        description: "Rare recovery only: exact version already verified as published in private npm"
+        required: false
+        type: string
+
+concurrency:
+  group: npm-publish-${{ github.repository }}
+  cancel-in-progress: false
 
 jobs:
   publish:
@@ -28,8 +37,8 @@ jobs:
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
 
-      - name: Upgrade npm
-        run: npm install --global npm@latest
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
 
       - name: Install dependencies
         run: npm install --package-lock=false
@@ -37,20 +46,33 @@ jobs:
       - name: Validate
         run: npm run validate
 
+      - name: Check browser/server boundaries
+        run: npm run check:boundaries
+
       - name: Prepare release
+        id: release
         run: npm run prepare-release
+        env:
+          CONFIRM_PUBLISHED_VERSION: ${{ inputs.confirm_published_version || '' }}
 
       - name: Smoke package exports
         run: npm run smoke:package
 
       # Publishes via npm Trusted Publisher (OIDC); do not set NODE_AUTH_TOKEN here.
       - name: Publish to NPM
-        run: npm publish
+        if: steps.release.outputs.should_publish == 'true'
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if [[ "$VERSION" == *-* ]]; then
+            npm publish --tag next
+          else
+            npm publish
+          fi
 
       - name: Create and push git tag
+        if: steps.release.outputs.should_tag == 'true'
         run: |
-          NEW_VERSION=$(node -p "require('./package.json').version")
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git tag -a "v$NEW_VERSION" -m "Release v$NEW_VERSION"
-          git push origin "v$NEW_VERSION"
+          git tag -a "v${{ steps.release.outputs.version }}" -m "Release v${{ steps.release.outputs.version }}"
+          git push origin "v${{ steps.release.outputs.version }}"

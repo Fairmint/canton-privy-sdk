@@ -1,83 +1,186 @@
-import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { appendFileSync, readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 
-const packageJsonPath = new URL("../package.json", import.meta.url);
-const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf8"));
-const packageName = packageJson.name;
-const currentVersion = packageJson.version;
-const publishedVersion = getLatestKnownVersion(packageName);
-
-if (publishedVersion && compareSemver(currentVersion, publishedVersion) <= 0) {
-  packageJson.version = incrementPatch(publishedVersion);
-  writeFileSync(packageJsonPath, `${JSON.stringify(packageJson, null, 2)}\n`);
-  console.log(`Prepared ${packageName}@${packageJson.version}`);
-} else {
-  console.log(`Prepared ${packageName}@${currentVersion}`);
+export function prepareRelease() {
+  const packageJson = JSON.parse(
+    readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+  );
+  const version = packageJson.version;
+  const confirmedPublishedVersion =
+    process.env.CONFIRM_PUBLISHED_VERSION?.trim() || undefined;
+  const taggedVersions = getTaggedVersions();
+  if (taggedVersions.includes(version)) {
+    assertCurrentReleaseTag(version);
+  }
+  const plan = planRelease(version, taggedVersions, {
+    confirmedPublishedVersion,
+  });
+  const message =
+    plan.shouldPublish || plan.shouldTag ? "Prepared" : "Already released";
+  console.log(`${message} ${packageJson.name}@${version}`);
+  if (confirmedPublishedVersion === version && plan.shouldTag) {
+    console.log(
+      `Human-confirmed ${packageJson.name}@${version} is already published; the workflow will create only the missing tag.`,
+    );
+  }
+  writeGitHubOutput("version", version);
+  writeGitHubOutput("should_publish", String(plan.shouldPublish));
+  writeGitHubOutput("should_tag", String(plan.shouldTag));
+  return plan;
 }
 
-function getLatestKnownVersion(name) {
-  const versions = [getPublishedVersion(name), getLatestTaggedVersion()].filter(
-    Boolean,
-  );
-  return versions.reduce(
-    (latest, version) =>
-      !latest || compareSemver(version, latest) > 0 ? version : latest,
+export function assertReleaseTagIntegrity(
+  version,
+  taggedPackageVersion,
+  isAncestor,
+) {
+  if (taggedPackageVersion !== version) {
+    throw new Error(
+      `Release tag v${version} points to package version ${String(taggedPackageVersion)}.`,
+    );
+  }
+  if (!isAncestor) {
+    throw new Error(`Release tag v${version} is not an ancestor of HEAD.`);
+  }
+}
+
+export function planRelease(currentVersion, taggedVersions, options = {}) {
+  parseSemver(currentVersion);
+  const tagged = new Set(taggedVersions.filter(Boolean));
+  const confirmedPublishedVersion = options.confirmedPublishedVersion?.trim();
+  if (
+    confirmedPublishedVersion &&
+    confirmedPublishedVersion !== currentVersion
+  ) {
+    throw new Error(
+      `Confirmed published version ${confirmedPublishedVersion} does not match package version ${currentVersion}.`,
+    );
+  }
+  const latest = [...tagged].reduce(
+    (selected, version) =>
+      !selected || compareSemver(version, selected) > 0 ? version : selected,
     null,
   );
+  if (latest !== null && compareSemver(currentVersion, latest) < 0) {
+    throw new Error(
+      `Refusing to auto-version ${currentVersion}; set an explicit version newer than ${latest}.`,
+    );
+  }
+  return {
+    version: currentVersion,
+    shouldPublish:
+      !tagged.has(currentVersion) &&
+      confirmedPublishedVersion !== currentVersion,
+    shouldTag: !tagged.has(currentVersion),
+  };
 }
 
-function getPublishedVersion(name) {
+function getTaggedVersions() {
+  return execFileSync("git", ["tag", "--list", "v[0-9]*"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "inherit"],
+  })
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((tag) => tag.replace(/^v/, ""));
+}
+
+function assertCurrentReleaseTag(version) {
+  const tag = `v${version}`;
+  let taggedPackageVersion;
   try {
-    const output = execFileSync("npm", ["view", name, "version", "--json"], {
+    taggedPackageVersion = JSON.parse(
+      execFileSync("git", ["show", `${tag}:package.json`], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "inherit"],
+      }),
+    ).version;
+  } catch (cause) {
+    throw new Error(`Could not validate package.json at release tag ${tag}.`, {
+      cause,
+    });
+  }
+  const ancestor = spawnSync(
+    "git",
+    ["merge-base", "--is-ancestor", `${tag}^{commit}`, "HEAD"],
+    {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    return JSON.parse(output);
-  } catch {
-    return null;
+    },
+  );
+  if (ancestor.error) throw ancestor.error;
+  if (ancestor.status !== 0 && ancestor.status !== 1) {
+    throw new Error(
+      `Could not determine whether release tag ${tag} is an ancestor of HEAD.`,
+    );
   }
+  assertReleaseTagIntegrity(
+    version,
+    taggedPackageVersion,
+    ancestor.status === 0,
+  );
 }
 
-function getLatestTaggedVersion() {
-  try {
-    const output = execFileSync(
-      "git",
-      ["tag", "--list", "v[0-9]*", "--sort=-v:refname"],
-      {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      },
-    )
-      .trim()
-      .split("\n")
-      .find(Boolean);
-    return output ? output.replace(/^v/, "") : null;
-  } catch {
-    return null;
-  }
-}
-
-function compareSemver(left, right) {
-  const leftParts = parseSemver(left);
-  const rightParts = parseSemver(right);
-
+export function compareSemver(left, right) {
+  const leftVersion = parseSemver(left);
+  const rightVersion = parseSemver(right);
   for (let index = 0; index < 3; index += 1) {
-    if (leftParts[index] !== rightParts[index]) {
-      return leftParts[index] > rightParts[index] ? 1 : -1;
+    if (leftVersion.core[index] !== rightVersion.core[index]) {
+      return leftVersion.core[index] > rightVersion.core[index] ? 1 : -1;
     }
+  }
+  if (leftVersion.prerelease === null && rightVersion.prerelease === null)
+    return 0;
+  if (leftVersion.prerelease === null) return 1;
+  if (rightVersion.prerelease === null) return -1;
+  return comparePrerelease(leftVersion.prerelease, rightVersion.prerelease);
+}
+
+function parseSemver(version) {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(version);
+  if (!match) throw new Error(`Expected a semver version, got ${version}`);
+  return {
+    core: match.slice(1, 4).map((part) => Number.parseInt(part, 10)),
+    prerelease: match[4] ?? null,
+  };
+}
+
+function comparePrerelease(left, right) {
+  const leftParts = left.split(".");
+  const rightParts = right.split(".");
+  const length = Math.max(leftParts.length, rightParts.length);
+  for (let index = 0; index < length; index += 1) {
+    const leftPart = leftParts[index];
+    const rightPart = rightParts[index];
+    if (leftPart === undefined) return -1;
+    if (rightPart === undefined) return 1;
+    if (leftPart === rightPart) continue;
+    const leftNumber = /^\d+$/.test(leftPart)
+      ? Number.parseInt(leftPart, 10)
+      : null;
+    const rightNumber = /^\d+$/.test(rightPart)
+      ? Number.parseInt(rightPart, 10)
+      : null;
+    if (leftNumber !== null && rightNumber !== null)
+      return leftNumber > rightNumber ? 1 : -1;
+    if (leftNumber !== null) return -1;
+    if (rightNumber !== null) return 1;
+    return leftPart > rightPart ? 1 : -1;
   }
   return 0;
 }
 
-function incrementPatch(version) {
-  const [major, minor, patch] = parseSemver(version);
-  return `${major}.${minor}.${patch + 1}`;
+function writeGitHubOutput(name, value) {
+  if (process.env.GITHUB_OUTPUT) {
+    appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
+  }
 }
 
-function parseSemver(version) {
-  const match = /^(\d+)\.(\d+)\.(\d+)(?:-.+)?$/.exec(version);
-  if (!match) {
-    throw new Error(`Expected a semver version, got ${version}`);
-  }
-  return match.slice(1).map((part) => Number.parseInt(part, 10));
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  prepareRelease();
 }

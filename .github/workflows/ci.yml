@@ -25,6 +25,9 @@ jobs:
       - name: Validate
         run: npm run validate
 
+      - name: Check browser/server boundaries
+        run: npm run check:boundaries
+
       - name: Check package contents
         run: npm run pack:check
 
@@ -33,6 +36,9 @@ jobs:
 
       - name: Install demo dependencies
         run: npm --prefix demo install --package-lock=false
+
+      - name: Test local simulation
+        run: npm --prefix demo test
 
       - name: Build demo
         run: npm --prefix demo run build

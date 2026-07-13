@@ -27,14 +27,12 @@ try {
     join(smokeDir, "smoke.mjs"),
     [
       'import * as root from "@fairmint/canton-privy-sdk";',
-      'import * as client from "@fairmint/canton-privy-sdk/client";',
-      'import * as contracts from "@fairmint/canton-privy-sdk/contracts";',
+      'import * as browser from "@fairmint/canton-privy-sdk/browser";',
       'import * as server from "@fairmint/canton-privy-sdk/server";',
       "",
-      'if (typeof root.createSolanaPrivyCantonWalletCandidate !== "function") throw new Error("Missing root export.");',
-      'if (typeof client.createCantonWalletClient !== "function") throw new Error("Missing client export.");',
-      'if (typeof contracts.createCantonWalletRouteSchemas !== "function") throw new Error("Missing contracts export.");',
-      'if (typeof server.assertPrivyLinkedSolanaPublicKey !== "function") throw new Error("Missing server export.");',
+      'if (typeof root.deriveCantonEd25519PublicKeyFingerprint !== "function") throw new Error("Missing root export.");',
+      'if (typeof browser.createPrivyBrowserCantonSigner !== "function") throw new Error("Missing browser export.");',
+      'if (typeof server.assertPrivyIdentityLinkedSolanaKey !== "function") throw new Error("Missing server export.");',
       "",
     ].join("\n"),
   );

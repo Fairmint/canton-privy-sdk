@@ -1,57 +1,48 @@
-import type { CantonPrivyWalletCandidate } from "@fairmint/canton-privy-sdk";
+import type {
+  CantonPrivyOperationReceipt,
+  CantonPrivyPreparedOperation,
+} from "@fairmint/canton-privy-sdk";
 
-export type DemoStep = "connect" | "party" | "transfer" | "send";
+export type ControlMode = "browser" | "managed";
 
-export interface PreparedOperation {
-  readonly operationTitle: string;
+export interface SimulationParty {
   readonly partyId: string;
-  readonly payload: Record<string, unknown>;
-  readonly preparedAt: string;
-  readonly preparedHashHex: string;
-}
-
-export interface SubmittedOperation {
-  readonly acceptedAt: string;
-  readonly checks: readonly {
-    readonly label: string;
-    readonly value: string;
-  }[];
-  readonly updateId: string;
-  readonly verified: boolean;
-}
-
-export interface CreatedParty {
-  readonly createdAt: string;
-  readonly partyId: string;
-  readonly providerPartyId: string;
-  readonly publicKeyFingerprint: string;
-  readonly signerAddress: string;
-  readonly synchronizerId: string;
-  readonly updateId: string;
-}
-
-export interface MockTransferInstruction {
-  readonly amount: string;
-  readonly contractId: string;
-  readonly instrumentId: string;
-  readonly memo: string;
-  readonly receiverPartyId: string;
-  readonly senderPartyId?: string;
-  readonly templateId: string;
-  readonly transferPreapprovalContractId: string;
-}
-
-export interface MockBalanceSnapshot {
-  readonly fetchedAt: string;
-  readonly lockedBalance: string;
-  readonly partyId: string;
-  readonly raw: Record<string, unknown>;
-  readonly totalBalance: string;
-  readonly unlockedBalance: string;
-}
-
-export interface LocalWalletState {
-  readonly candidate: CantonPrivyWalletCandidate;
-  readonly publicKey: Uint8Array;
+  readonly partyHint: string;
   readonly publicKeyBase64: string;
+  readonly controlMode: ControlMode;
+  readonly createdAt: string;
+}
+
+export interface SimulationNote {
+  readonly noteId: string;
+  readonly partyId: string;
+  readonly text: string;
+  readonly controlMode: ControlMode;
+  readonly recordedAt: string;
+}
+
+export interface SimulationState {
+  readonly simulationOnly: true;
+  readonly parties: readonly SimulationParty[];
+  readonly notes: readonly SimulationNote[];
+  readonly operationCount: number;
+}
+
+export interface ManagedOperationResult {
+  readonly prepared: CantonPrivyPreparedOperation;
+  readonly receipt: CantonPrivyOperationReceipt;
+  readonly signer: {
+    readonly controlMode: "server";
+    readonly walletId: string;
+    readonly address: string;
+    readonly publicKeyBase64: string;
+    readonly policyId: string;
+  };
+}
+
+export interface ActivityItem {
+  readonly id: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly tone: "success" | "neutral";
 }
