@@ -42,10 +42,7 @@ export interface SolanaPrivyWallet {
 }
 
 export type CantonPrivySignatureValue =
-  | Uint8Array
-  | ArrayBuffer
-  | readonly number[]
-  | string;
+  Uint8Array | ArrayBuffer | readonly number[] | string;
 
 export interface CantonPrivySignatureResult {
   readonly signature: CantonPrivySignatureValue;
@@ -94,8 +91,7 @@ export type CantonWalletPartyAuthorizationAction =
   | "transfer-preapproval-submit";
 
 export type CantonWalletExternalPartyAuthorizationAction =
-  | "external-party-prepare"
-  | "external-party-submit";
+  "external-party-prepare" | "external-party-submit";
 
 export type CantonWalletPartySource = "stored" | "canton" | "stored+canton";
 
