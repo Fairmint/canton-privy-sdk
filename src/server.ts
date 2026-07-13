@@ -260,8 +260,7 @@ export interface CantonPrivyCreateStakeholderWalletRequest {
 }
 
 export type CantonPrivyStakeholderWalletListResponse<TWallet> =
-  | AsyncIterable<TWallet>
-  | Iterable<TWallet>;
+  AsyncIterable<TWallet> | Iterable<TWallet>;
 
 export interface CantonPrivyStakeholderWalletsApi<
   TWallet extends CantonPrivyManagedWallet = CantonPrivyManagedWallet,
