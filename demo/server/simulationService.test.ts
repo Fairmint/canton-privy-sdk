@@ -2,10 +2,15 @@ import { generateKeyPairSync, sign } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
 
+import {
+  InMemoryAuthorizationKeyStore,
+  InMemoryPrivyAdapter,
+} from "./inMemoryPrivy.js";
 import { SimulationRuntime } from "./runtime.js";
 import {
   CantonSimulationService,
   SIMULATION_AUDIENCE,
+  decodeSimulationPathname,
 } from "./simulationService.js";
 
 function createUserKey() {
@@ -93,6 +98,80 @@ describe("CantonSimulationService", () => {
     expect(() =>
       service.prepareParty({ ...input, partyHint: "second-party" }),
     ).toThrow("already used with different inputs");
+  });
+
+  it("rechecks expiry after async signature verification", async () => {
+    const preparedAt = Date.parse("2031-04-05T06:07:08.000Z");
+    let now = preparedAt;
+    const service = new CantonSimulationService({
+      now: () => now,
+      verifySignature: async () => {
+        now = preparedAt + 5 * 60_000 + 1;
+        return true;
+      },
+    });
+    const key = createUserKey();
+    const prepared = service.prepareParty({
+      audience: SIMULATION_AUDIENCE,
+      requestId: "expires-during-verification",
+      partyHint: "browser-party",
+      publicKeyBase64: key.publicKeyBase64,
+      controlMode: "browser",
+    });
+
+    await expect(
+      service.submit({
+        operationId: prepared.operationId,
+        requestId: prepared.requestId,
+        bindingToken: prepared.bindingToken,
+        publicKeyBase64: key.publicKeyBase64,
+        signatureBase64: "unused-by-injected-verifier",
+      }),
+    ).rejects.toMatchObject({ code: "SIGNING_REQUEST_EXPIRED" });
+    expect(service.getState().parties).toHaveLength(0);
+  });
+
+  it("maps malformed request URL encoding to a client error", () => {
+    expect(() => decodeSimulationPathname("/%zz")).toThrow(
+      "request URL is malformed",
+    );
+    try {
+      decodeSimulationPathname("/%zz");
+    } catch (error) {
+      expect(error).toMatchObject({ status: 400 });
+    }
+  });
+});
+
+describe("InMemoryPrivyAdapter", () => {
+  it("fails closed when an existing external ID has different metadata", async () => {
+    const authorizationKeys = new InMemoryAuthorizationKeyStore();
+    const adapter = new InMemoryPrivyAdapter(authorizationKeys);
+    const authorizationKey = authorizationKeys.get();
+    const input = {
+      externalId: "managed-wallet-1",
+      chainType: "solana" as const,
+      displayName: "Managed wallet",
+      ownerAuthorizationPublicKeyDerBase64: authorizationKey.publicKeyDerBase64,
+      policyIds: ["policy-1"] as const,
+      idempotencyKey: "create-wallet-1",
+    };
+    await adapter.createWallet(input);
+
+    await expect(
+      adapter.createWallet({
+        ...input,
+        chainType: "stellar",
+        idempotencyKey: "create-wallet-2",
+      }),
+    ).rejects.toThrow("metadata conflict");
+    await expect(
+      adapter.createWallet({
+        ...input,
+        ownerAuthorizationPublicKeyDerBase64: "different-owner",
+        idempotencyKey: "create-wallet-3",
+      }),
+    ).rejects.toThrow("metadata conflict");
   });
 });
 

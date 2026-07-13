@@ -14,7 +14,10 @@ import {
 import { createServer as createViteServer, type ViteDevServer } from "vite";
 
 import { SimulationRuntime } from "./runtime.js";
-import { SimulationHttpError } from "./simulationService.js";
+import {
+  SimulationHttpError,
+  decodeSimulationPathname,
+} from "./simulationService.js";
 
 const root = process.cwd();
 const production = process.argv.includes("--production");
@@ -219,9 +222,7 @@ async function serveBuiltApp(
   response: ServerResponse,
 ): Promise<void> {
   const dist = resolve(root, "dist");
-  const pathname = decodeURIComponent(
-    new URL(request.url ?? "/", "http://localhost").pathname,
-  );
+  const pathname = decodeSimulationPathname(request.url);
   const requested = pathname === "/" ? "index.html" : pathname.slice(1);
   let file = resolve(dist, requested);
   if (file !== dist && !file.startsWith(`${dist}${sep}`)) {

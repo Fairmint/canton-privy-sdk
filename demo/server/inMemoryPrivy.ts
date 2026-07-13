@@ -91,7 +91,21 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
       return prior.wallet;
     }
     const existing = this.#walletsByExternalId.get(input.externalId);
-    if (existing) return existing.wallet;
+    if (existing) {
+      if (
+        existing.wallet.chainType !== input.chainType ||
+        existing.wallet.ownerAuthorizationPublicKeyDerBase64 !==
+          input.ownerAuthorizationPublicKeyDerBase64 ||
+        !sameStrings(existing.wallet.policyIds, input.policyIds)
+      ) {
+        throw new Error("Managed wallet metadata conflict.");
+      }
+      this.#walletCreates.set(input.idempotencyKey, {
+        externalId: input.externalId,
+        identity: createIdentity,
+      });
+      return existing.wallet;
+    }
 
     const authorizationKey = this.#authorizationKeys.get();
     if (
@@ -171,4 +185,13 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
     this.#walletCreates.clear();
     this.#signatures.clear();
   }
+}
+
+function sameStrings(
+  left: readonly string[],
+  right: readonly string[],
+): boolean {
+  const a = [...left].sort();
+  const b = [...right].sort();
+  return a.length === b.length && a.every((value, index) => value === b[index]);
 }

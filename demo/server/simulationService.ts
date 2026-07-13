@@ -63,13 +63,21 @@ export class SimulationHttpError extends Error {
 
 export class CantonSimulationService {
   readonly #now: () => number;
+  readonly #verifySignature: typeof verifyCantonEd25519Signature;
   readonly #operations = new Map<string, PreparedRecord>();
   readonly #requests = new Map<string, string>();
   readonly #parties = new Map<string, SimulationParty>();
   readonly #notes = new Map<string, SimulationNote>();
 
-  constructor(options: { readonly now?: () => number } = {}) {
+  constructor(
+    options: {
+      readonly now?: () => number;
+      readonly verifySignature?: typeof verifyCantonEd25519Signature;
+    } = {},
+  ) {
     this.#now = options.now ?? Date.now;
+    this.#verifySignature =
+      options.verifySignature ?? verifyCantonEd25519Signature;
   }
 
   prepareParty(input: {
@@ -216,7 +224,7 @@ export class CantonSimulationService {
       now: this.#now,
       maxTtlMs: 5 * 60_000,
     });
-    const valid = await verifyCantonEd25519Signature({
+    const valid = await this.#verifySignature({
       publicKeyBase64: input.publicKeyBase64,
       payloadHex: operation.prepared.payloadHex,
       signatureBase64: input.signatureBase64,
@@ -227,6 +235,11 @@ export class CantonSimulationService {
         "The backend rejected the Ed25519 signature.",
       );
     }
+    validateCantonSigningRequest(signingRequest, {
+      publicKeyBase64: input.publicKeyBase64,
+      now: this.#now,
+      maxTtlMs: 5 * 60_000,
+    });
 
     const completedAt = new Date(this.#now()).toISOString();
     let outcome: CantonPrivyOperationReceipt["outcome"] = "submitted";
@@ -413,6 +426,18 @@ export function toSigningRequest(
     expiresAt: prepared.expiresAt,
     ...(prepared.context ? { context: prepared.context } : {}),
   };
+}
+
+export function decodeSimulationPathname(
+  requestUrl: string | undefined,
+): string {
+  try {
+    return decodeURIComponent(
+      new URL(requestUrl ?? "/", "http://localhost").pathname,
+    );
+  } catch {
+    throw new SimulationHttpError(400, "The request URL is malformed.");
+  }
 }
 
 function requestKey(
