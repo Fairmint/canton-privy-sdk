@@ -1,7 +1,6 @@
 import {
   CantonPrivyError,
   bytesToBase64,
-  deriveCantonEd25519PublicKeyFingerprint,
   normalizeEd25519PublicKeyForCanton,
   parseCantonPrivyOperationReceipt,
   parseCantonPrivyPreparedOperation,
