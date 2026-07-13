@@ -490,31 +490,53 @@ export async function verifyCantonEd25519Signature(input: {
 }
 
 export function normalizePrivySignatureBytes(value: unknown): Uint8Array {
-  if (isRecord(value) && "signature" in value) {
-    return normalizePrivySignatureBytes(value.signature);
+  const seen = new Set<object>();
+  let candidate = value;
+  try {
+    for (let depth = 0; depth < 8; depth += 1) {
+      if (isRecord(candidate)) {
+        if (seen.has(candidate)) break;
+        seen.add(candidate);
+        if ("signature" in candidate) {
+          candidate = candidate.signature;
+          continue;
+        }
+        if ("data" in candidate) {
+          candidate = candidate.data;
+          continue;
+        }
+      }
+      if (candidate instanceof Uint8Array) {
+        return new Uint8Array(candidate);
+      }
+      if (candidate instanceof ArrayBuffer) return new Uint8Array(candidate);
+      if (
+        Array.isArray(candidate) &&
+        candidate.every(
+          (item) =>
+            typeof item === "number" &&
+            Number.isInteger(item) &&
+            item >= 0 &&
+            item <= 255,
+        )
+      ) {
+        return Uint8Array.from(candidate);
+      }
+      if (typeof candidate === "string") return base64ToBytes(candidate);
+      break;
+    }
+  } catch (cause) {
+    throw invalidPrivySignatureResponse(cause);
   }
-  if (isRecord(value) && "data" in value) {
-    return normalizePrivySignatureBytes(value.data);
-  }
-  if (value instanceof Uint8Array) return new Uint8Array(value);
-  if (value instanceof ArrayBuffer) return new Uint8Array(value);
-  if (
-    Array.isArray(value) &&
-    value.every(
-      (item) =>
-        typeof item === "number" &&
-        Number.isInteger(item) &&
-        item >= 0 &&
-        item <= 255,
-    )
-  ) {
-    return Uint8Array.from(value);
-  }
-  if (typeof value === "string") return base64ToBytes(value);
-  throw new CantonPrivyError(
+  throw invalidPrivySignatureResponse();
+}
+
+function invalidPrivySignatureResponse(cause?: unknown): CantonPrivyError {
+  return new CantonPrivyError(
     "PRIVY_INVALID_RESPONSE",
     "verify",
     "Privy did not return signature bytes.",
+    cause === undefined ? {} : { cause },
   );
 }
 

@@ -12,6 +12,7 @@ import {
   type CantonEd25519Signer,
   type CantonEd25519SigningRequest,
   type CantonPrivyErrorCode,
+  type CantonPrivyErrorPhase,
 } from "./index.js";
 
 export interface PrivyLinkedSolanaWallet {
@@ -92,6 +93,7 @@ export interface PrivyManagedWalletAdapter {
   readonly findWalletByExternalIds: (input: {
     readonly externalIds: NonEmptyStrings;
     readonly chainType: PrivyManagedEd25519Chain;
+    readonly signal?: AbortSignal;
   }) => Promise<PrivyManagedCantonWallet | null>;
   readonly createWallet: (input: {
     readonly externalId: string;
@@ -100,6 +102,7 @@ export interface PrivyManagedWalletAdapter {
     readonly ownerAuthorizationPublicKeyDerBase64: string;
     readonly policyIds: NonEmptyStrings;
     readonly idempotencyKey: string;
+    readonly signal?: AbortSignal;
   }) => Promise<PrivyManagedCantonWallet>;
   readonly rawSign: (input: {
     readonly walletId: string;
@@ -107,6 +110,7 @@ export interface PrivyManagedWalletAdapter {
     readonly payloadHex: string;
     readonly idempotencyKey: string;
     readonly expiresAt: string;
+    readonly signal?: AbortSignal;
   }) => Promise<{ readonly signatureHex: string }>;
 }
 
@@ -119,6 +123,7 @@ export interface PrivyManagedCantonPolicy {
   readonly privyPolicyIds: NonEmptyStrings;
   readonly authorize: (
     request: CantonEd25519SigningRequest,
+    options?: { readonly signal?: AbortSignal },
   ) => Promise<PrivyManagedPolicyDecision>;
 }
 
@@ -140,7 +145,9 @@ export async function ensurePrivyManagedCantonSigner(options: {
   /** Must be explicitly true only for a new lifecycle; use false for any legacy or uncertain resource. */
   readonly allowCreate: boolean;
   readonly now?: () => number;
+  readonly signal?: AbortSignal;
 }): Promise<PrivyServerCantonSigner> {
+  throwIfAborted(options.signal, "wallet");
   const resourceKey = validateRequiredString(
     options.resourceKey,
     "resourceKey",
@@ -153,10 +160,12 @@ export async function ensurePrivyManagedCantonSigner(options: {
   const policyIds = normalizeNonEmptyStrings(
     options.policy.privyPolicyIds,
     "policy.privyPolicyIds",
+    { code: "MANAGED_POLICY_INVALID", phase: "policy" },
   );
   const authorizationKey = await validateAuthorizationKey(
     options.authorizationKey,
   );
+  throwIfAborted(options.signal, "wallet");
   const now = options.now ?? Date.now;
   const externalId = deriveCantonPrivyStableId("canton_privy", [
     resourceKey,
@@ -165,15 +174,20 @@ export async function ensurePrivyManagedCantonSigner(options: {
   const externalIds = normalizeNonEmptyStrings(
     [externalId, ...(options.legacyExternalIds ?? [])],
     "externalIds",
+    { code: "INVALID_SIGNING_REQUEST", phase: "input" },
   );
 
   let wallet: PrivyManagedCantonWallet | null;
   try {
-    wallet = await options.privy.findWalletByExternalIds({
+    const recovered = await options.privy.findWalletByExternalIds({
       externalIds,
       chainType: options.chainType,
+      ...(options.signal ? { signal: options.signal } : {}),
     });
+    throwIfAborted(options.signal, "wallet");
+    wallet = recovered === null ? null : parseManagedWallet(recovered);
   } catch (cause) {
+    throwIfAborted(options.signal, "wallet");
     throw wrapManagedError(
       cause,
       "PRIVY_UNAVAILABLE",
@@ -192,7 +206,7 @@ export async function ensurePrivyManagedCantonSigner(options: {
       );
     }
     try {
-      wallet = await options.privy.createWallet({
+      const created = await options.privy.createWallet({
         externalId,
         chainType: options.chainType,
         displayName,
@@ -203,8 +217,12 @@ export async function ensurePrivyManagedCantonSigner(options: {
           resourceKey,
           externalId,
         ]),
+        ...(options.signal ? { signal: options.signal } : {}),
       });
+      throwIfAborted(options.signal, "wallet");
+      wallet = parseManagedWallet(created);
     } catch (cause) {
+      throwIfAborted(options.signal, "wallet");
       throw wrapManagedError(
         cause,
         "PRIVY_UNAVAILABLE",
@@ -248,25 +266,24 @@ function createManagedSigner(options: {
     wallet: options.wallet,
     policyId: options.policyId,
     async signCantonPayload(request, signOptions) {
-      const checkpoint = () => {
-        if (signOptions?.signal?.aborted) {
-          throw new CantonPrivyError(
-            "SIGNING_ABORTED",
-            "raw-sign",
-            "Managed Privy signing was cancelled.",
-          );
-        }
+      const checkpoint = (phase: "policy" | "raw-sign") => {
+        throwIfAborted(signOptions?.signal, phase);
         return validateCantonSigningRequest(request, {
           publicKeyBase64: options.wallet.publicKeyBase64,
           maxTtlMs: 15 * 60_000,
           now: options.now,
         });
       };
-      const parsed = checkpoint();
+      const parsed = checkpoint("policy");
       let decision: PrivyManagedPolicyDecision;
       try {
-        decision = await options.policy.authorize(parsed);
+        throwIfAborted(signOptions?.signal, "policy");
+        decision = await options.policy.authorize(
+          parsed,
+          signOptions?.signal ? { signal: signOptions.signal } : undefined,
+        );
       } catch (cause) {
+        throwIfAborted(signOptions?.signal, "policy");
         throw new CantonPrivyError(
           "MANAGED_POLICY_INVALID",
           "policy",
@@ -290,11 +307,11 @@ function createManagedSigner(options: {
       }
       validateRequiredString(decision.decisionId, "policy decisionId");
 
-      const currentRequest = checkpoint();
+      const currentRequest = checkpoint("raw-sign");
 
       let response: { readonly signatureHex: string };
       try {
-        response = await options.privy.rawSign({
+        const rawResponse = await options.privy.rawSign({
           walletId: options.wallet.walletId,
           authorizationKeyRef: options.authorizationKey.keyRef,
           payloadHex: currentRequest.payloadHex,
@@ -309,8 +326,11 @@ function createManagedSigner(options: {
             currentRequest.payloadHex,
           ]),
           expiresAt: currentRequest.expiresAt,
+          ...(signOptions?.signal ? { signal: signOptions.signal } : {}),
         });
+        response = parseRawSignResponse(rawResponse);
       } catch (cause) {
+        throwIfAborted(signOptions?.signal, "raw-sign");
         throw wrapManagedError(
           cause,
           "PRIVY_UNAVAILABLE",
@@ -320,7 +340,7 @@ function createManagedSigner(options: {
         );
       }
 
-      checkpoint();
+      checkpoint("raw-sign");
       const signatureBase64 = signatureHexToBase64(response.signatureHex);
       if (
         !(await verifyCantonEd25519Signature({
@@ -335,7 +355,7 @@ function createManagedSigner(options: {
           "Privy returned an invalid managed-wallet signature.",
         );
       }
-      checkpoint();
+      checkpoint("raw-sign");
       return { signatureBase64 };
     },
   };
@@ -482,16 +502,30 @@ function parseAccountCollection(value: unknown): readonly unknown[] {
 }
 
 function normalizeNonEmptyStrings(
-  values: readonly string[],
+  values: unknown,
   label: string,
+  error: {
+    readonly code: CantonPrivyErrorCode;
+    readonly phase: CantonPrivyErrorPhase;
+  },
 ): NonEmptyStrings {
+  if (
+    !Array.isArray(values) ||
+    values.some((value) => typeof value !== "string")
+  ) {
+    throw new CantonPrivyError(
+      error.code,
+      error.phase,
+      `${label} must contain only strings.`,
+    );
+  }
   const normalized = Array.from(
     new Set(values.map((value) => value.trim()).filter(Boolean)),
   );
   if (normalized.length === 0) {
     throw new CantonPrivyError(
-      "MANAGED_POLICY_INVALID",
-      "input",
+      error.code,
+      error.phase,
       `${label} must contain at least one value.`,
     );
   }
@@ -517,8 +551,8 @@ function isPolicyDecision(value: unknown): value is PrivyManagedPolicyDecision {
   return typeof value.reason === "string";
 }
 
-function validateRequiredString(value: string, label: string): string {
-  const normalized = value?.trim();
+function validateRequiredString(value: unknown, label: string): string {
+  const normalized = typeof value === "string" ? value.trim() : "";
   if (!normalized || normalized.length > 512 || /[\r\n]/u.test(normalized)) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
@@ -527,6 +561,86 @@ function validateRequiredString(value: string, label: string): string {
     );
   }
   return normalized;
+}
+
+function parseManagedWallet(value: unknown): PrivyManagedCantonWallet {
+  if (!isRecord(value)) throw invalidManagedWalletResponse();
+  const walletId = readManagedWalletString(value, "walletId");
+  const externalId = readManagedWalletString(value, "externalId");
+  const address = readManagedWalletString(value, "address");
+  const publicKeyBase64 = readManagedWalletString(value, "publicKeyBase64");
+  const ownerAuthorizationPublicKeyDerBase64 = readManagedWalletString(
+    value,
+    "ownerAuthorizationPublicKeyDerBase64",
+  );
+  const chainType = value.chainType;
+  if (chainType !== "solana" && chainType !== "stellar") {
+    throw invalidManagedWalletResponse();
+  }
+  const policyIds = normalizeNonEmptyStrings(
+    value.policyIds,
+    "wallet.policyIds",
+    { code: "PRIVY_INVALID_RESPONSE", phase: "wallet" },
+  );
+  return {
+    walletId,
+    externalId,
+    chainType,
+    address,
+    publicKeyBase64,
+    ownerAuthorizationPublicKeyDerBase64,
+    policyIds,
+  };
+}
+
+function readManagedWalletString(
+  wallet: Record<string, unknown>,
+  key: string,
+): string {
+  const value = wallet[key];
+  if (
+    typeof value !== "string" ||
+    !value.trim() ||
+    value.length > 512 ||
+    /[\r\n]/u.test(value)
+  ) {
+    throw invalidManagedWalletResponse();
+  }
+  return value.trim();
+}
+
+function invalidManagedWalletResponse(): CantonPrivyError {
+  return new CantonPrivyError(
+    "PRIVY_INVALID_RESPONSE",
+    "wallet",
+    "Privy returned invalid managed-wallet metadata.",
+  );
+}
+
+function parseRawSignResponse(value: unknown): {
+  readonly signatureHex: string;
+} {
+  if (!isRecord(value) || typeof value.signatureHex !== "string") {
+    throw new CantonPrivyError(
+      "PRIVY_INVALID_RESPONSE",
+      "verify",
+      "Privy raw signing returned an invalid response.",
+    );
+  }
+  return { signatureHex: value.signatureHex };
+}
+
+function throwIfAborted(
+  signal: AbortSignal | undefined,
+  phase: "wallet" | "policy" | "raw-sign",
+): void {
+  if (signal?.aborted) {
+    throw new CantonPrivyError(
+      "SIGNING_ABORTED",
+      phase,
+      "The Privy operation was cancelled.",
+    );
+  }
 }
 
 function wrapManagedError(

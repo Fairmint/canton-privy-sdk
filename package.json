@@ -1,6 +1,6 @@
 {
   "name": "@fairmint/canton-privy-sdk",
-  "version": "0.1.0-rc.1",
+  "version": "0.1.0-rc.2",
   "description": "Reusable TypeScript helpers for Privy-backed Canton external signing flows.",
   "keywords": [
     "canton",
@@ -43,6 +43,7 @@
   "scripts": {
     "build": "tsc",
     "check:boundaries": "npm run build && node scripts/check-entry-boundaries.mjs",
+    "check:node-sdk-compat": "node scripts/check-canton-node-sdk-compatibility.mjs",
     "clean": "rm -rf dist",
     "format": "prettier --check .",
     "format:fix": "prettier --write .",
