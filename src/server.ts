@@ -266,23 +266,18 @@ function createManagedSigner(options: {
     wallet: options.wallet,
     policyId: options.policyId,
     async signCantonPayload(request, signOptions) {
-      const checkpoint = () => {
-        if (signOptions?.signal?.aborted) {
-          throw new CantonPrivyError(
-            "SIGNING_ABORTED",
-            "raw-sign",
-            "Managed Privy signing was cancelled.",
-          );
-        }
+      const checkpoint = (phase: "policy" | "raw-sign") => {
+        throwIfAborted(signOptions?.signal, phase);
         return validateCantonSigningRequest(request, {
           publicKeyBase64: options.wallet.publicKeyBase64,
           maxTtlMs: 15 * 60_000,
           now: options.now,
         });
       };
-      const parsed = checkpoint();
+      const parsed = checkpoint("policy");
       let decision: PrivyManagedPolicyDecision;
       try {
+        throwIfAborted(signOptions?.signal, "policy");
         decision = await options.policy.authorize(
           parsed,
           signOptions?.signal ? { signal: signOptions.signal } : undefined,
@@ -312,7 +307,7 @@ function createManagedSigner(options: {
       }
       validateRequiredString(decision.decisionId, "policy decisionId");
 
-      const currentRequest = checkpoint();
+      const currentRequest = checkpoint("raw-sign");
 
       let response: { readonly signatureHex: string };
       try {
@@ -345,7 +340,7 @@ function createManagedSigner(options: {
         );
       }
 
-      checkpoint();
+      checkpoint("raw-sign");
       const signatureBase64 = signatureHexToBase64(response.signatureHex);
       if (
         !(await verifyCantonEd25519Signature({
@@ -360,7 +355,7 @@ function createManagedSigner(options: {
           "Privy returned an invalid managed-wallet signature.",
         );
       }
-      checkpoint();
+      checkpoint("raw-sign");
       return { signatureBase64 };
     },
   };

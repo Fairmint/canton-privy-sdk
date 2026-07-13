@@ -766,6 +766,50 @@ describe("managed signer", () => {
     );
   });
 
+  it("rejects an already-cancelled signing request before policy evaluation", async () => {
+    const key = await createKey();
+    const authorizationKey = await createAuthorizationKey();
+    const authorize = vi.fn();
+    const rawSign = vi.fn();
+    const signer = await ensurePrivyManagedCantonSigner({
+      resourceKey: "devnet/5n/cancelled-signing",
+      chainType: "stellar",
+      displayName: "Cancelled signing",
+      authorizationKey,
+      privy: {
+        findWalletByExternalIds: async ({ externalIds }) => ({
+          walletId: "wallet-cancelled-signing",
+          externalId: externalIds[0],
+          chainType: "stellar",
+          address: ed25519PublicKeyBase64ToStellarAddress(key.publicKeyBase64),
+          publicKeyBase64: key.publicKeyBase64,
+          ownerAuthorizationPublicKeyDerBase64:
+            authorizationKey.publicKeyDerBase64,
+          policyIds: ["policy-1"],
+        }),
+        createWallet: vi.fn(),
+        rawSign,
+      },
+      policy: {
+        id: "managed-canton",
+        privyPolicyIds: ["policy-1"],
+        authorize,
+      },
+      allowCreate: false,
+      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
+    });
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      signer.signCantonPayload(requestFor(key), {
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ code: "SIGNING_ABORTED", phase: "policy" });
+    expect(authorize).not.toHaveBeenCalled();
+    expect(rawSign).not.toHaveBeenCalled();
+  });
+
   it("finds or creates idempotently, applies policy, signs, and verifies", async () => {
     const key = await createKey();
     const authorizationKey = await createAuthorizationKey();
