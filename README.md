@@ -12,9 +12,8 @@ See [`package.json`](package.json) and [`src/index.ts`](src/index.ts) for the ex
 
 ## Developer documentation
 
-- [Integration flow](docs/integration.md)
-- [Security boundary](docs/security.md)
-- [Public API map](docs/api.md)
+- [Public wiki](https://github.com/Fairmint/canton-privy-sdk/wiki) — integration flow, security
+  boundary, public API map, and testing guidance
 
 The [demo](demo/) is a local simulation of browser-approved and managed signing. It is not evidence
 of production identity, policy, key-storage, persistence, or replay guarantees.
