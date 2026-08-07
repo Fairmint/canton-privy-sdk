@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "echo 'skip install: static wiki redirect only'",
+  "buildCommand": "echo 'skip build: static wiki redirect only'",
+  "outputDirectory": "vercel-static",
+  "redirects": [
+    {
+      "source": "/(.*)",
+      "destination": "https://github.com/Fairmint/canton-privy-sdk/wiki",
+      "permanent": false
+    }
+  ]
+}

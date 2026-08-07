@@ -15,8 +15,9 @@ See [`package.json`](package.json) and [`src/index.ts`](src/index.ts) for the ex
 - [Public wiki](https://github.com/Fairmint/canton-privy-sdk/wiki) — integration flow, security
   boundary, public API map, and testing guidance
 
-The [demo](demo/) is a local simulation of browser-approved and managed signing. It is not evidence
-of production identity, policy, key-storage, persistence, or replay guarantees.
+Any hosted `*.vercel.app` URL for this repo is not a product surface; it redirects to the wiki. The
+[demo](demo/) is a local simulation of browser-approved and managed signing. It is not evidence of
+production identity, policy, key-storage, persistence, or replay guarantees.
 
 ## Install
 
