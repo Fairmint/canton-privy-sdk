@@ -6,20 +6,10 @@ import {
   type CantonPrivyOperationReceipt,
   type CantonPrivyPreparedOperation,
 } from "@fairmint/canton-privy-sdk";
-import {
-  createCantonPrivyBrowserClient,
-  createCantonPrivyFetchTransport,
-} from "@fairmint/canton-privy-sdk/browser";
+import { createCantonPrivyBrowserClient } from "@fairmint/canton-privy-sdk/browser";
 
-import {
-  SIMULATION_AUDIENCE,
-  assertReceiptMatchesPrepared,
-  createManagedParty,
-  getSimulationState,
-  prepareBrowserNote,
-  recordManagedNote,
-  resetSimulation,
-} from "./api";
+import { SIMULATION_AUDIENCE, assertReceiptMatchesPrepared } from "./api";
+import { createDemoBackend } from "./backend";
 import type {
   ActivityItem,
   ControlMode,
@@ -62,6 +52,7 @@ const emptyState: SimulationState = {
 };
 
 export function App() {
+  const backend = useMemo(() => createDemoBackend(), []);
   const wallet = useSimulatedPrivyWallet();
   const [mode, setMode] = useState<ControlMode>("browser");
   const [browserHint, setBrowserHint] = useState("browser-party");
@@ -78,14 +69,7 @@ export function App() {
   >(null);
   const [activity, setActivity] = useState<readonly ActivityItem[]>([]);
 
-  const transport = useMemo(
-    () =>
-      createCantonPrivyFetchTransport({
-        preparePartyUrl: "/api/browser/party/prepare",
-        submitOperationUrl: "/api/browser/operations/submit",
-      }),
-    [],
-  );
+  const transport = backend.transport;
   const browserClient = useMemo(
     () =>
       wallet.signer
@@ -99,8 +83,8 @@ export function App() {
   );
 
   const refreshState = useCallback(async () => {
-    setState(await getSimulationState());
-  }, []);
+    setState(await backend.getSimulationState());
+  }, [backend]);
 
   useEffect(() => {
     void refreshState()
@@ -152,7 +136,7 @@ export function App() {
             const receipt = await browserClient.approveAndSubmit(prepared);
             result = { mode: "browser", prepared, receipt };
           } else {
-            const prepared = await prepareBrowserNote({
+            const prepared = await backend.prepareBrowserNote({
               requestId: action.requestId,
               partyId: action.partyId,
               note: action.note,
@@ -184,11 +168,11 @@ export function App() {
         } else {
           const managed =
             action.action === "create-party"
-              ? await createManagedParty({
+              ? await backend.createManagedParty({
                   requestId: action.requestId,
                   partyHint: action.partyHint,
                 })
-              : await recordManagedNote({
+              : await backend.recordManagedNote({
                   requestId: action.requestId,
                   partyId: action.partyId,
                   note: action.note,
@@ -215,7 +199,14 @@ export function App() {
         setBusy(false);
       }
     },
-    [addActivity, browserClient, refreshState, transport, wallet.signer],
+    [
+      addActivity,
+      backend,
+      browserClient,
+      refreshState,
+      transport,
+      wallet.signer,
+    ],
   );
 
   const handleCreateParty = () => {
@@ -249,7 +240,7 @@ export function App() {
     setBusy(true);
     setError(null);
     try {
-      const next = await resetSimulation();
+      const next = await backend.resetSimulation();
       await wallet.rotate();
       setState(next);
       setLatest(null);
@@ -277,10 +268,15 @@ export function App() {
     <div className="app-shell">
       <div className="simulation-banner" role="status">
         <WarningIcon />
-        <strong>Local simulation only</strong>
+        <strong>
+          {backend.simulated
+            ? "Simulation only — not production"
+            : "Local simulation only"}
+        </strong>
         <span>
-          No Privy account or Canton node is contacted. All state and keys are
-          in memory.
+          {backend.simulated
+            ? "This hosted demo runs entirely in your browser. No real Privy account, Canton node, or backend server is contacted. All keys and state are in memory and clear on reload."
+            : "No Privy account or Canton node is contacted. All state and keys are in memory."}
         </span>
       </div>
 
@@ -474,7 +470,11 @@ export function App() {
           ) : null}
         </section>
 
-        <ServerStatePanel loading={loadingState} state={state} />
+        <ServerStatePanel
+          loading={loadingState}
+          simulated={backend.simulated}
+          state={state}
+        />
       </main>
 
       {wallet.pendingApproval ? (
@@ -671,23 +671,26 @@ function ActivityPanel({ items }: { readonly items: readonly ActivityItem[] }) {
 
 function ServerStatePanel({
   loading,
+  simulated,
   state,
 }: {
   readonly loading: boolean;
+  readonly simulated: boolean;
   readonly state: SimulationState;
 }) {
   return (
     <aside className="server-state">
       <div className="server-state-heading">
         <div>
-          <span>Local server memory</span>
+          <span>{simulated ? "In-browser memory" : "Local server memory"}</span>
           <h2>Verified state</h2>
         </div>
         <span className="memory-count">{state.operationCount} ops</span>
       </div>
       <p>
-        This is only what the localhost server accepted after Ed25519
-        verification.
+        {simulated
+          ? "This is only what the in-browser simulation accepted after Ed25519 verification."
+          : "This is only what the localhost server accepted after Ed25519 verification."}
       </p>
       <StateSection
         title="Parties"
@@ -714,8 +717,9 @@ function ServerStatePanel({
         ))}
       </StateSection>
       <div className="state-footnote">
-        Restarting the process or pressing Reset all permanently clears this
-        panel.
+        {simulated
+          ? "Reloading the page or pressing Reset all permanently clears this panel."
+          : "Restarting the process or pressing Reset all permanently clears this panel."}
       </div>
     </aside>
   );
