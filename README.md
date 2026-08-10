@@ -15,8 +15,29 @@ See [`package.json`](package.json) and [`src/index.ts`](src/index.ts) for the ex
 - [Public wiki](https://github.com/Fairmint/canton-privy-sdk/wiki) — integration flow, security
   boundary, public API map, and testing guidance
 
-The [demo](demo/) is a local simulation of browser-approved and managed signing. It is not evidence
-of production identity, policy, key-storage, persistence, or replay guarantees.
+The [demo](demo/) is a simulation of browser-approved and managed signing. It is not evidence of
+production identity, policy, key-storage, persistence, or replay guarantees.
+
+## Demo
+
+The [demo](demo/) illustrates where browser and backend signing responsibilities split. It is a
+simulation only — no real Privy account, Canton node, or backend is contacted, and every key and
+record lives in memory.
+
+- **Hosted:** <https://fairmint.github.io/canton-privy-sdk/> — a static, in-browser build published
+  by [`.github/workflows/pages.yml`](.github/workflows/pages.yml) on every push to `main`. It runs
+  the whole simulation client-side with no server. (This URL may 301-redirect through the
+  organization's custom domain until GitHub Pages is (re)enabled for the repo.)
+- **Local:** `npm --prefix demo run dev` after installing its dependencies. This runs the Node
+  simulation server, which exposes the `/api/*` routes and performs Ed25519 verification server-side
+  for the fullest local walkthrough.
+
+Build a static copy for another host with `DEMO_BASE_PATH` (the workflow uses `/canton-privy-sdk/`;
+it defaults to `/`):
+
+```bash
+DEMO_BASE_PATH=/canton-privy-sdk/ npm --prefix demo run build
+```
 
 ## Install
 
@@ -34,4 +55,4 @@ npm run check:node-sdk-compat
 npm run smoke:package
 ```
 
-Run the demo locally with `npm --prefix demo run dev` after installing its dependencies.
+See [Demo](#demo) for the hosted simulation and local run instructions.
