@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-
 import {
   bytesToBase64,
   deriveCantonEd25519PublicKeyFingerprint,
@@ -362,7 +360,7 @@ export class CantonSimulationService {
       payloadBase64: bytesToBase64(payloadBytes),
       issuedAt,
       expiresAt,
-      bindingToken: randomUUID(),
+      bindingToken: globalThis.crypto.randomUUID(),
       context: {
         audience: SIMULATION_AUDIENCE,
         action: input.action,
