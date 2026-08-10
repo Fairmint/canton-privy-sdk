@@ -39,9 +39,9 @@ jobs:
       - name: Install demo dependencies
         run: npm --prefix demo install --package-lock=false
 
+      # Custom domain (privy.canton.fairmint.com) serves at the site root, so
+      # leave DEMO_BASE_PATH unset — vite.config.ts defaults to `/`.
       - name: Build static demo
-        env:
-          DEMO_BASE_PATH: /canton-privy-sdk/
         run: npm --prefix demo run build
 
       - name: Upload Pages artifact
