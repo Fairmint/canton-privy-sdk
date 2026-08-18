@@ -43,7 +43,7 @@ npm install @fairmint/canton-privy-sdk
 ## Repository checks
 
 ```bash
-npm install --package-lock=false --legacy-peer-deps
+npm install --package-lock=false
 npm run validate
 npm run check:boundaries
 npm run check:node-sdk-compat

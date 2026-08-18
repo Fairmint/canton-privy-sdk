@@ -19,8 +19,11 @@ jobs:
         with:
           node-version: "22.14"
 
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
       - name: Install dependencies
-        run: npm install --package-lock=false --legacy-peer-deps
+        run: npm install --package-lock=false
 
       - name: Validate
         run: npm run validate
@@ -38,7 +41,7 @@ jobs:
         run: npm run smoke:package
 
       - name: Install demo dependencies
-        run: npm --prefix demo install --package-lock=false --legacy-peer-deps
+        run: npm --prefix demo install --package-lock=false
 
       - name: Test local simulation
         run: npm --prefix demo test
