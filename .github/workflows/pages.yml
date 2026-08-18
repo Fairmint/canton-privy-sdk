@@ -34,10 +34,10 @@ jobs:
         uses: actions/configure-pages@v6
 
       - name: Install package dependencies
-        run: npm install --package-lock=false
+        run: npm install --package-lock=false --legacy-peer-deps
 
       - name: Install demo dependencies
-        run: npm --prefix demo install --package-lock=false
+        run: npm --prefix demo install --package-lock=false --legacy-peer-deps
 
       # Custom domain (privy.canton.fairmint.com) serves at the site root, so
       # leave DEMO_BASE_PATH unset — vite.config.ts defaults to `/`.

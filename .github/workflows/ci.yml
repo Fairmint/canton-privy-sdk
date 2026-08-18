@@ -20,7 +20,7 @@ jobs:
           node-version: "22.14"
 
       - name: Install dependencies
-        run: npm install --package-lock=false
+        run: npm install --package-lock=false --legacy-peer-deps
 
       - name: Validate
         run: npm run validate
@@ -38,7 +38,7 @@ jobs:
         run: npm run smoke:package
 
       - name: Install demo dependencies
-        run: npm --prefix demo install --package-lock=false
+        run: npm --prefix demo install --package-lock=false --legacy-peer-deps
 
       - name: Test local simulation
         run: npm --prefix demo test
