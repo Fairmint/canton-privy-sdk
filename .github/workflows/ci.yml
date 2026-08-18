@@ -19,6 +19,9 @@ jobs:
         with:
           node-version: "22.14"
 
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
       - name: Install dependencies
         run: npm install --package-lock=false
 
