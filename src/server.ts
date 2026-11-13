@@ -689,33 +689,29 @@ export type CantonPrivyJsonValue =
 
 /**
  * Records operations that were already submitted. `claim` must atomically return true the first time an operation ID
- * is claimed and false afterwards, at least until `expiresAt`. Use a shared store (a database row, Redis `SET NX`)
- * when the backend runs on more than one instance.
+ * is claimed and false every time after that.
+ *
+ * A claim must not lapse when the submitted token expires. The signature covers only the payload, and `issue` gives the
+ * same request and payload the same operation ID, so a token issued later for that operation would accept the old
+ * signature again. Keep claims permanently, or at least as long as the payload could still be accepted by the ledger.
+ * Use a shared store (a database row with a unique key, Redis `SET NX` without expiry) when the backend runs on more
+ * than one instance.
  */
 export interface CantonPrivyReplayStore {
-  readonly claim: (input: {
-    readonly operationId: string;
-    readonly expiresAt: string;
-  }) => Promise<boolean>;
+  readonly claim: (input: { readonly operationId: string }) => Promise<boolean>;
 }
 
 /**
- * A replay store for one process. It does not protect a backend that runs on several instances (serverless
- * functions, several containers); pair it with a ledger-side guard such as a command ID derived from the operation ID.
+ * A replay store for one process. It keeps every claim for the life of the process. It does not protect a backend
+ * that runs on several instances (serverless functions, several containers) or across restarts; pair it with a
+ * ledger-side guard such as a command ID derived from the operation ID.
  */
-export function createInMemoryCantonPrivyReplayStore(
-  options: { readonly now?: () => number } = {},
-): CantonPrivyReplayStore {
-  const now = options.now ?? Date.now;
-  const claimed = new Map<string, number>();
+export function createInMemoryCantonPrivyReplayStore(): CantonPrivyReplayStore {
+  const claimed = new Set<string>();
   return {
-    async claim({ operationId, expiresAt }) {
-      const current = now();
-      for (const [id, until] of claimed) {
-        if (until <= current) claimed.delete(id);
-      }
+    async claim({ operationId }) {
       if (claimed.has(operationId)) return false;
-      claimed.set(operationId, Date.parse(expiresAt));
+      claimed.add(operationId);
       return true;
     },
   };
@@ -864,7 +860,10 @@ export async function createCantonPrivyOperationIssuer(options: {
       };
       const body = bytesToBase64Url(
         new TextEncoder().encode(
-          JSON.stringify({ operation: unsigned, state: input.state ?? null }),
+          JSON.stringify({
+            operation: unsigned,
+            ...(input.state === undefined ? {} : { state: input.state }),
+          }),
         ),
       );
       const signed = `${BINDING_TOKEN_PREFIX}.${body}`;
@@ -957,11 +956,15 @@ export async function createCantonPrivyOperationIssuer(options: {
         bindingToken: _bindingToken,
         ...signingRequest
       } = operation;
-      validateCantonSigningRequest(signingRequest, {
-        publicKeyBase64: submittedKey,
-        maxTtlMs: 15 * 60_000,
-        now,
-      });
+      // Rechecked after each await below: verification and the replay store are asynchronous, and nothing
+      // expired may be returned as verified.
+      const assertCurrent = () =>
+        validateCantonSigningRequest(signingRequest, {
+          publicKeyBase64: submittedKey,
+          maxTtlMs: 15 * 60_000,
+          now,
+        });
+      assertCurrent();
       const signatureBase64 =
         typeof submission.signatureBase64 === "string"
           ? submission.signatureBase64.trim()
@@ -980,9 +983,9 @@ export async function createCantonPrivyOperationIssuer(options: {
           { safeContext: { operationId: operation.operationId } },
         );
       }
+      assertCurrent();
       const first = await options.replayStore.claim({
         operationId: operation.operationId,
-        expiresAt: operation.expiresAt,
       });
       if (!first) {
         throw new CantonPrivyError(
@@ -992,9 +995,11 @@ export async function createCantonPrivyOperationIssuer(options: {
           { safeContext: { operationId: operation.operationId } },
         );
       }
+      // Claimed but expired meanwhile: the operation stays consumed and the client prepares a new one.
+      assertCurrent();
       return {
         operation,
-        state: (decoded.state ?? undefined) as TState,
+        state: decoded.state as TState,
         signatureBase64: bytesToBase64(base64ToBytes(signatureBase64)),
       };
     },

@@ -390,8 +390,7 @@ export function createCantonPrivyBrowserClient(options: {
       return client.approveAndSubmit(prepared, callOptions);
     },
     async prepareTransaction(input, callOptions) {
-      const prepareTransaction = options.transport.prepareTransaction;
-      if (!prepareTransaction) {
+      if (!options.transport.prepareTransaction) {
         throw new CantonPrivyError(
           "INVALID_SIGNING_REQUEST",
           "input",
@@ -401,7 +400,8 @@ export function createCantonPrivyBrowserClient(options: {
       const requestId = validateIdentifier(input.requestId, "requestId");
       const partyId = validateIdentifier(input.partyId, "partyId");
       return validatePrepared(
-        await prepareTransaction({
+        // Called as a method, so a transport that uses `this` keeps its receiver.
+        await options.transport.prepareTransaction({
           audience,
           requestId,
           partyId,

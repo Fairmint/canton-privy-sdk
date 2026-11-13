@@ -60,7 +60,7 @@ async function issuerAt(clock: { now: number }, audience = "explorer") {
   return createCantonPrivyOperationIssuer({
     audience,
     secret: SECRET,
-    replayStore: createInMemoryCantonPrivyReplayStore({ now: () => clock.now }),
+    replayStore: createInMemoryCantonPrivyReplayStore(),
     now: () => clock.now,
   });
 }
@@ -117,6 +117,82 @@ describe("operation issuer", () => {
     await expect(issuer.verifySubmission(submission)).rejects.toMatchObject({
       code: "STATE_CONFLICT",
     });
+  });
+
+  it("refuses an old signature on a token reissued after the first one expired", async () => {
+    const clock = { now: START };
+    const issuer = await issuerAt(clock);
+    const key = await createKey();
+    const first = await issueFor(issuer, key);
+    const signatureBase64 = await key.signHex(first.payloadHex);
+    await issuer.verifySubmission({
+      ...(await submissionFor(key, first)),
+      signatureBase64,
+    });
+    clock.now = Date.parse(first.expiresAt) + 60_000;
+    const reissued = await issueFor(issuer, key);
+    expect(reissued.operationId).toBe(first.operationId);
+    expect(Date.parse(reissued.expiresAt)).toBeGreaterThan(clock.now);
+    await expect(
+      issuer.verifySubmission({
+        operationId: reissued.operationId,
+        requestId: reissued.requestId,
+        bindingToken: reissued.bindingToken,
+        publicKeyBase64: key.publicKeyBase64,
+        signatureBase64,
+      }),
+    ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
+  });
+
+  it("refuses a submission that expires while the replay store answers", async () => {
+    const clock = { now: START };
+    const key = await createKey();
+    let prepared: CantonPrivyPreparedOperation | undefined;
+    const issuer = await createCantonPrivyOperationIssuer({
+      audience: "explorer",
+      secret: SECRET,
+      replayStore: {
+        async claim() {
+          clock.now = Date.parse(prepared?.expiresAt ?? "") + 1;
+          return true;
+        },
+      },
+      now: () => clock.now,
+    });
+    prepared = await issueFor(issuer, key);
+    await expect(
+      issuer.verifySubmission(await submissionFor(key, prepared)),
+    ).rejects.toMatchObject({ code: "SIGNING_REQUEST_EXPIRED" });
+  });
+
+  it("returns explicit null state and omitted state as given", async () => {
+    const clock = { now: START };
+    const issuer = await issuerAt(clock);
+    const key = await createKey();
+    const base = {
+      purpose: "interactive-submission" as const,
+      partyId: key.partyId,
+      publicKeyBase64: key.publicKeyBase64,
+      synchronizerId: "global-domain::1220abcd",
+      payloadHex: HASH_HEX,
+    };
+    const withNull = await issuer.issue({
+      ...base,
+      requestId: "null-state",
+      state: null,
+    });
+    const verifiedNull = await issuer.verifySubmission<null>(
+      await submissionFor(key, withNull),
+    );
+    expect(verifiedNull.state).toBeNull();
+    const withoutState = await issuer.issue({
+      ...base,
+      requestId: "no-state",
+    });
+    const verifiedWithout = await issuer.verifySubmission(
+      await submissionFor(key, withoutState),
+    );
+    expect(verifiedWithout.state).toBeUndefined();
   });
 
   it("derives the same operation ID for the same request and payload", async () => {
@@ -337,6 +413,53 @@ describe("browser transaction client", () => {
         intent: { action: "x" },
       }),
     ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
+  });
+
+  it("calls prepareTransaction as a method of the transport", async () => {
+    const clock = { now: START };
+    const issuer = await issuerAt(clock);
+    const key = await createKey();
+    class ClassTransport implements CantonPrivyBrowserTransport {
+      private readonly synchronizerId = "global-domain::1220abcd";
+      prepareParty(): Promise<CantonPrivyPreparedOperation> {
+        return Promise.reject(new Error("unused"));
+      }
+      prepareTransaction(input: {
+        readonly requestId: string;
+        readonly partyId: string;
+        readonly publicKeyBase64: string;
+      }): Promise<CantonPrivyPreparedOperation> {
+        return issuer.issue({
+          requestId: input.requestId,
+          purpose: "interactive-submission",
+          partyId: input.partyId,
+          publicKeyBase64: input.publicKeyBase64,
+          synchronizerId: this.synchronizerId,
+          payloadHex: HASH_HEX,
+        });
+      }
+      submitOperation(): Promise<CantonPrivyOperationReceipt> {
+        return Promise.reject(new Error("unused"));
+      }
+    }
+    const client = createCantonPrivyBrowserClient({
+      audience: "explorer",
+      signer: createPrivyBrowserCantonSigner({
+        wallet: { address: key.address },
+        signMessage: async () => ({}),
+        prompt: () => ({ title: "t", description: "d", buttonText: "b" }),
+        now: () => clock.now,
+      }),
+      transport: new ClassTransport(),
+      now: () => clock.now,
+    });
+    await expect(
+      client.prepareTransaction({
+        requestId: "r",
+        partyId: key.partyId,
+        intent: {},
+      }),
+    ).resolves.toMatchObject({ synchronizerId: "global-domain::1220abcd" });
   });
 
   it("fails clearly when the transport cannot prepare transactions", async () => {

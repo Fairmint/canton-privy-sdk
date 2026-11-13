@@ -22,9 +22,10 @@ See [`package.json`](package.json) and [`src/index.ts`](src/index.ts) for the ex
    signature covers the exact payload it issued, and claims the operation in a replay store, so each operation is
    accepted once. Then it allocates the party or executes the transaction.
 
-The state in a binding token is signed, not encrypted: never put secrets in it. The in-memory replay store protects one
-process only; on several instances use a shared store, or a ledger-side guard such as a command ID derived from the
-operation ID.
+The state in a binding token is signed, not encrypted: never put secrets in it. The signature covers only the
+payload, and re-issuing the same request and payload gives the same operation ID, so replay claims must not lapse when
+a token expires: keep them permanently. The in-memory replay store does, but protects one process only; on several
+instances use a shared store, or a ledger-side guard such as a command ID derived from the operation ID.
 
 ## Developer documentation
 
