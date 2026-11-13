@@ -6,10 +6,16 @@ import {
   deriveCantonPrivyStableId,
   ed25519PublicKeyBase64ToSolanaAddress,
   ed25519PublicKeyBase64ToStellarAddress,
+  hexToBytes,
   normalizeEd25519PublicKeyForCanton,
+  parseCantonPrivyPreparedOperation,
   validateCantonSigningRequest,
   verifyCantonEd25519Signature,
+  CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH,
   type CantonEd25519Signer,
+  type CantonPrivyPreparedOperation,
+  type CantonSigningContextValue,
+  type CantonSigningPurpose,
   type CantonEd25519SigningRequest,
   type CantonPrivyErrorCode,
   type CantonPrivyErrorPhase,
@@ -667,4 +673,337 @@ function readString(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// ---------------------------------------------------------------------------
+// Prepared-operation binding: issue, verify, and reject replays.
+
+/** JSON the issuer can carry, signed, inside a binding token. */
+export type CantonPrivyJsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly CantonPrivyJsonValue[]
+  | { readonly [key: string]: CantonPrivyJsonValue };
+
+/**
+ * Records operations that were already submitted. `claim` must atomically return true the first time an operation ID
+ * is claimed and false afterwards, at least until `expiresAt`. Use a shared store (a database row, Redis `SET NX`)
+ * when the backend runs on more than one instance.
+ */
+export interface CantonPrivyReplayStore {
+  readonly claim: (input: {
+    readonly operationId: string;
+    readonly expiresAt: string;
+  }) => Promise<boolean>;
+}
+
+/**
+ * A replay store for one process. It does not protect a backend that runs on several instances (serverless
+ * functions, several containers); pair it with a ledger-side guard such as a command ID derived from the operation ID.
+ */
+export function createInMemoryCantonPrivyReplayStore(
+  options: { readonly now?: () => number } = {},
+): CantonPrivyReplayStore {
+  const now = options.now ?? Date.now;
+  const claimed = new Map<string, number>();
+  return {
+    async claim({ operationId, expiresAt }) {
+      const current = now();
+      for (const [id, until] of claimed) {
+        if (until <= current) claimed.delete(id);
+      }
+      if (claimed.has(operationId)) return false;
+      claimed.set(operationId, Date.parse(expiresAt));
+      return true;
+    },
+  };
+}
+
+export interface IssueCantonPrivyOperationInput<
+  TState extends CantonPrivyJsonValue | undefined = undefined,
+> {
+  /** The client's idempotency key for this request. */
+  readonly requestId: string;
+  readonly purpose: CantonSigningPurpose;
+  readonly partyId: string;
+  readonly publicKeyBase64: string;
+  readonly synchronizerId: string;
+  /** The exact bytes the key must sign: the topology multi-hash or the prepared transaction hash. */
+  readonly payloadHex: string;
+  /** Shown to the signer (for example to build the approval prompt). Signed with the operation. */
+  readonly context?: Readonly<Record<string, CantonSigningContextValue>>;
+  /**
+   * What the backend needs to finish the operation once it is signed (for example the prepared transaction or the
+   * topology transactions). It is signed but not encrypted: the browser can read it, so never put secrets in it.
+   */
+  readonly state?: TState;
+}
+
+export interface CantonPrivySignedSubmission {
+  readonly operationId: string;
+  readonly requestId: string;
+  readonly bindingToken: string;
+  readonly publicKeyBase64: string;
+  readonly signatureBase64: string;
+}
+
+export interface VerifiedCantonPrivySubmission<
+  TState extends CantonPrivyJsonValue | undefined = undefined,
+> {
+  /** The operation as the issuer prepared it. */
+  readonly operation: CantonPrivyPreparedOperation;
+  readonly state: TState;
+  /** Verified against `operation.payloadHex` and the party's key. */
+  readonly signatureBase64: string;
+}
+
+export interface CantonPrivyOperationIssuer {
+  readonly audience: string;
+  /** Wraps a prepared Canton payload, and the backend's state, in a signed binding token. */
+  readonly issue: <TState extends CantonPrivyJsonValue | undefined = undefined>(
+    input: IssueCantonPrivyOperationInput<TState>,
+  ) => Promise<CantonPrivyPreparedOperation>;
+  /**
+   * Checks that the binding token is this issuer's, unexpired and unaltered, that the submission names the same
+   * operation and key, and that the signature covers the exact payload issued. Then claims the operation in the
+   * replay store, so each operation is accepted once.
+   */
+  readonly verifySubmission: <
+    TState extends CantonPrivyJsonValue | undefined = undefined,
+  >(
+    submission: CantonPrivySignedSubmission,
+  ) => Promise<VerifiedCantonPrivySubmission<TState>>;
+}
+
+const BINDING_TOKEN_PREFIX = "cpb1";
+const MIN_SECRET_BYTES = 32;
+
+/**
+ * Creates the server half of the canton-privy protocol for one audience. The binding token is stateless: an HMAC-SHA256
+ * over the operation and the backend's state, so any instance holding `secret` can verify a submission.
+ */
+export async function createCantonPrivyOperationIssuer(options: {
+  readonly audience: string;
+  /** At least 32 bytes of secret key material, shared by every instance that verifies submissions. */
+  readonly secret: string | Uint8Array;
+  readonly replayStore: CantonPrivyReplayStore;
+  /** How long a prepared operation stays signable. Defaults to 5 minutes; at most 15 minutes. */
+  readonly ttlMs?: number;
+  readonly now?: () => number;
+}): Promise<CantonPrivyOperationIssuer> {
+  const audience = validateRequiredString(options.audience, "audience");
+  const secret =
+    typeof options.secret === "string"
+      ? new TextEncoder().encode(options.secret)
+      : Uint8Array.from(options.secret);
+  if (secret.length < MIN_SECRET_BYTES) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      `The binding secret must hold at least ${String(MIN_SECRET_BYTES)} bytes.`,
+    );
+  }
+  const ttlMs = options.ttlMs ?? 5 * 60_000;
+  if (!Number.isSafeInteger(ttlMs) || ttlMs < 1_000 || ttlMs > 15 * 60_000) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "The prepared operation lifetime must be between 1 second and 15 minutes.",
+    );
+  }
+  const now = options.now ?? Date.now;
+  const key = await globalThis.crypto.subtle.importKey(
+    "raw",
+    secret.buffer as ArrayBuffer,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"],
+  );
+
+  return {
+    audience,
+    async issue(input) {
+      const requestId = validateRequiredString(input.requestId, "requestId");
+      const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
+        input.publicKeyBase64,
+      );
+      const payloadHex = input.payloadHex.trim().toLowerCase();
+      const issuedAtMs = now();
+      const operationId = deriveCantonPrivyStableId("op", [
+        audience,
+        requestId,
+        input.purpose,
+        input.partyId,
+        payloadHex,
+      ]);
+      const request = validateCantonSigningRequest(
+        {
+          operationId,
+          purpose: input.purpose,
+          partyId: input.partyId,
+          publicKeyBase64,
+          publicKeyFingerprint:
+            deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+          synchronizerId: input.synchronizerId,
+          payloadHex,
+          payloadBase64: bytesToBase64(hexToBytes(payloadHex)),
+          issuedAt: new Date(issuedAtMs).toISOString(),
+          expiresAt: new Date(issuedAtMs + ttlMs).toISOString(),
+          ...(input.context ? { context: input.context } : {}),
+        },
+        { publicKeyBase64, maxTtlMs: ttlMs, now: () => issuedAtMs },
+      );
+      const unsigned = {
+        protocol: "canton-privy" as const,
+        version: 1 as const,
+        audience,
+        requestId,
+        ...request,
+      };
+      const body = bytesToBase64Url(
+        new TextEncoder().encode(
+          JSON.stringify({ operation: unsigned, state: input.state ?? null }),
+        ),
+      );
+      const signed = `${BINDING_TOKEN_PREFIX}.${body}`;
+      const mac = new Uint8Array(
+        await globalThis.crypto.subtle.sign(
+          "HMAC",
+          key,
+          new TextEncoder().encode(signed),
+        ),
+      );
+      const bindingToken = `${signed}.${bytesToBase64Url(mac)}`;
+      if (bindingToken.length > CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH) {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "The prepared operation state is too large for a binding token.",
+        );
+      }
+      return parseCantonPrivyPreparedOperation({ ...unsigned, bindingToken });
+    },
+
+    async verifySubmission<TState extends CantonPrivyJsonValue | undefined>(
+      submission: CantonPrivySignedSubmission,
+    ): Promise<VerifiedCantonPrivySubmission<TState>> {
+      const invalid = (message: string) =>
+        new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
+      const token =
+        typeof submission.bindingToken === "string"
+          ? submission.bindingToken.trim()
+          : "";
+      const parts = token.split(".");
+      if (
+        token.length > CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH ||
+        parts.length !== 3 ||
+        parts[0] !== BINDING_TOKEN_PREFIX
+      ) {
+        throw invalid("The binding token is malformed.");
+      }
+      const [, body = "", macPart = ""] = parts;
+      let mac: Uint8Array;
+      try {
+        mac = base64ToBytes(macPart);
+      } catch {
+        throw invalid("The binding token is malformed.");
+      }
+      const authentic = await globalThis.crypto.subtle.verify(
+        "HMAC",
+        key,
+        Uint8Array.from(mac).buffer,
+        new TextEncoder().encode(`${BINDING_TOKEN_PREFIX}.${body}`),
+      );
+      if (!authentic) {
+        throw invalid("The binding token was not issued by this backend.");
+      }
+      let decoded: { operation?: unknown; state?: unknown };
+      try {
+        decoded = JSON.parse(
+          new TextDecoder().decode(base64ToBytes(body)),
+        ) as typeof decoded;
+      } catch {
+        throw invalid("The binding token is malformed.");
+      }
+      const operation = parseCantonPrivyPreparedOperation({
+        ...(isRecord(decoded.operation) ? decoded.operation : {}),
+        bindingToken: token,
+      });
+      if (operation.audience !== audience) {
+        throw invalid("The binding token belongs to another audience.");
+      }
+      if (
+        submission.operationId !== operation.operationId ||
+        submission.requestId !== operation.requestId
+      ) {
+        throw invalid("The submission does not match the prepared operation.");
+      }
+      let submittedKey: string;
+      try {
+        submittedKey = normalizeEd25519PublicKeyForCanton(
+          submission.publicKeyBase64,
+        );
+      } catch {
+        throw invalid("The submitted public key is invalid.");
+      }
+      // Rechecks expiry and that the party, key and fingerprint agree.
+      const {
+        protocol: _protocol,
+        version: _version,
+        audience: _audience,
+        requestId: _requestId,
+        bindingToken: _bindingToken,
+        ...signingRequest
+      } = operation;
+      validateCantonSigningRequest(signingRequest, {
+        publicKeyBase64: submittedKey,
+        maxTtlMs: 15 * 60_000,
+        now,
+      });
+      const signatureBase64 =
+        typeof submission.signatureBase64 === "string"
+          ? submission.signatureBase64.trim()
+          : "";
+      if (
+        !(await verifyCantonEd25519Signature({
+          publicKeyBase64: operation.publicKeyBase64,
+          payloadHex: operation.payloadHex,
+          signatureBase64,
+        }))
+      ) {
+        throw new CantonPrivyError(
+          "PRIVY_SIGNATURE_INVALID",
+          "verify",
+          "The signature does not cover the prepared operation.",
+          { safeContext: { operationId: operation.operationId } },
+        );
+      }
+      const first = await options.replayStore.claim({
+        operationId: operation.operationId,
+        expiresAt: operation.expiresAt,
+      });
+      if (!first) {
+        throw new CantonPrivyError(
+          "STATE_CONFLICT",
+          "state",
+          "This prepared operation was already submitted.",
+          { safeContext: { operationId: operation.operationId } },
+        );
+      }
+      return {
+        operation,
+        state: (decoded.state ?? undefined) as TState,
+        signatureBase64: bytesToBase64(base64ToBytes(signatureBase64)),
+      };
+    },
+  };
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  return bytesToBase64(bytes)
+    .replace(/\+/gu, "-")
+    .replace(/\//gu, "_")
+    .replace(/=+$/u, "");
 }

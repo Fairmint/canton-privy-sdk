@@ -13,7 +13,13 @@ import {
   type CantonPrivyApprovalPrompt,
   type CantonPrivyOperationReceipt,
   type CantonPrivyPreparedOperation,
+  type CantonSigningContextValue,
 } from "./index.js";
+
+/** What the application asks its backend to prepare. Its meaning is the application's. */
+export type CantonPrivyTransactionIntent = Readonly<
+  Record<string, CantonSigningContextValue>
+>;
 
 export interface PrivySolanaBrowserWallet {
   readonly address: string;
@@ -205,6 +211,15 @@ export interface CantonPrivyBrowserTransport {
     readonly publicKeyBase64: string;
     readonly signal?: AbortSignal;
   }) => Promise<CantonPrivyPreparedOperation>;
+  /** Asks the backend to prepare a Canton transaction for the party to sign (purpose `interactive-submission`). */
+  readonly prepareTransaction?: (input: {
+    readonly audience: string;
+    readonly requestId: string;
+    readonly partyId: string;
+    readonly publicKeyBase64: string;
+    readonly intent: CantonPrivyTransactionIntent;
+    readonly signal?: AbortSignal;
+  }) => Promise<CantonPrivyPreparedOperation>;
   readonly submitOperation: (input: {
     readonly operationId: string;
     readonly requestId: string;
@@ -228,6 +243,23 @@ export interface CantonPrivyBrowserClient {
     input: { readonly requestId: string; readonly partyHint: string },
     options?: { readonly signal?: AbortSignal },
   ) => Promise<CantonPrivyOperationReceipt>;
+  /** Requires `transport.prepareTransaction`. */
+  readonly prepareTransaction: (
+    input: CantonPrivyTransactionInput,
+    options?: { readonly signal?: AbortSignal },
+  ) => Promise<CantonPrivyPreparedOperation>;
+  /** Prepares a transaction, asks the user to approve it in Privy, and submits the signature. */
+  readonly submitTransaction: (
+    input: CantonPrivyTransactionInput,
+    options?: { readonly signal?: AbortSignal },
+  ) => Promise<CantonPrivyOperationReceipt>;
+}
+
+export interface CantonPrivyTransactionInput {
+  readonly requestId: string;
+  /** The signer's party. The prepared transaction must act as this party. */
+  readonly partyId: string;
+  readonly intent: CantonPrivyTransactionIntent;
 }
 
 export function createCantonPrivyBrowserClient(options: {
@@ -245,10 +277,17 @@ export function createCantonPrivyBrowserClient(options: {
 
   const validatePrepared = (
     input: CantonPrivyPreparedOperation,
-    expected?: {
-      readonly requestId: string;
-      readonly partyHint: string;
-    },
+    expected?:
+      | {
+          readonly purpose: "external-party-topology";
+          readonly requestId: string;
+          readonly partyHint: string;
+        }
+      | {
+          readonly purpose: "interactive-submission";
+          readonly requestId: string;
+          readonly partyId: string;
+        },
   ): CantonPrivyPreparedOperation => {
     const prepared = parseCantonPrivyPreparedOperation(input);
     if (prepared.audience !== audience) {
@@ -268,17 +307,13 @@ export function createCantonPrivyBrowserClient(options: {
         "The prepared Canton operation targets another Privy wallet.",
       );
     }
-    if (prepared.purpose !== "external-party-topology") {
-      throw new CantonPrivyError(
-        "INVALID_SIGNING_REQUEST",
-        "input",
-        "The party client only accepts external-party topology operations.",
-      );
-    }
     if (
       expected &&
-      (prepared.requestId !== expected.requestId ||
-        prepared.partyId.split("::", 1)[0] !== expected.partyHint)
+      (prepared.purpose !== expected.purpose ||
+        prepared.requestId !== expected.requestId ||
+        (expected.purpose === "external-party-topology"
+          ? prepared.partyId.split("::", 1)[0] !== expected.partyHint
+          : prepared.partyId !== expected.partyId))
     ) {
       throw new CantonPrivyError(
         "INVALID_SIGNING_REQUEST",
@@ -316,7 +351,7 @@ export function createCantonPrivyBrowserClient(options: {
           publicKeyBase64: options.signer.publicKeyBase64,
           ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
         }),
-        { requestId, partyHint },
+        { purpose: "external-party-topology", requestId, partyHint },
       );
     },
     async approveAndSubmit(input, callOptions) {
@@ -339,7 +374,8 @@ export function createCantonPrivyBrowserClient(options: {
         receipt.operationId !== prepared.operationId ||
         receipt.requestId !== prepared.requestId ||
         receipt.partyId !== prepared.partyId ||
-        receipt.outcome === "submitted"
+        (prepared.purpose === "interactive-submission") !==
+          (receipt.outcome === "submitted")
       ) {
         throw new CantonPrivyError(
           "TRANSPORT_INVALID_RESPONSE",
@@ -353,12 +389,41 @@ export function createCantonPrivyBrowserClient(options: {
       const prepared = await client.prepareParty(input, callOptions);
       return client.approveAndSubmit(prepared, callOptions);
     },
+    async prepareTransaction(input, callOptions) {
+      const prepareTransaction = options.transport.prepareTransaction;
+      if (!prepareTransaction) {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "The transport cannot prepare transactions.",
+        );
+      }
+      const requestId = validateIdentifier(input.requestId, "requestId");
+      const partyId = validateIdentifier(input.partyId, "partyId");
+      return validatePrepared(
+        await prepareTransaction({
+          audience,
+          requestId,
+          partyId,
+          publicKeyBase64: options.signer.publicKeyBase64,
+          intent: input.intent,
+          ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+        }),
+        { purpose: "interactive-submission", requestId, partyId },
+      );
+    },
+    async submitTransaction(input, callOptions) {
+      const prepared = await client.prepareTransaction(input, callOptions);
+      return client.approveAndSubmit(prepared, callOptions);
+    },
   };
   return client;
 }
 
 export function createCantonPrivyFetchTransport(options: {
   readonly preparePartyUrl: string;
+  /** Enables `prepareTransaction`. */
+  readonly prepareTransactionUrl?: string;
   readonly submitOperationUrl: string;
   readonly getHeaders?: () =>
     | Readonly<Record<string, string>>
@@ -395,10 +460,11 @@ export function createCantonPrivyFetchTransport(options: {
       );
     }
     if (!response.ok) {
+      const detail = await readErrorDetail(response);
       throw new CantonPrivyError(
         "TRANSPORT_FAILED",
         "transport",
-        `The Canton application API rejected the request (${String(response.status)}).`,
+        `The Canton application API rejected the request (${String(response.status)})${detail ? `: ${detail}` : "."}`,
         {
           retryable: response.status >= 500,
           safeContext: { status: response.status },
@@ -432,6 +498,32 @@ export function createCantonPrivyFetchTransport(options: {
         ),
       );
     },
+    ...(options.prepareTransactionUrl
+      ? {
+          async prepareTransaction(input: {
+            readonly audience: string;
+            readonly requestId: string;
+            readonly partyId: string;
+            readonly publicKeyBase64: string;
+            readonly intent: CantonPrivyTransactionIntent;
+            readonly signal?: AbortSignal;
+          }) {
+            return parseCantonPrivyPreparedOperation(
+              await request(
+                options.prepareTransactionUrl as string,
+                {
+                  audience: input.audience,
+                  requestId: input.requestId,
+                  partyId: input.partyId,
+                  publicKeyBase64: input.publicKeyBase64,
+                  intent: input.intent,
+                },
+                input.signal,
+              ),
+            );
+          },
+        }
+      : {}),
     async submitOperation(input) {
       return parseCantonPrivyOperationReceipt(
         await request(
@@ -553,4 +645,19 @@ function hexToBytes(hex: string): Uint8Array {
   return Uint8Array.from({ length: hex.length / 2 }, (_, index) =>
     Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16),
   );
+}
+
+/** The `error` or `message` string of a JSON error body, bounded, or null. */
+async function readErrorDetail(response: Response): Promise<string | null> {
+  try {
+    const body: unknown = await response.json();
+    if (typeof body !== "object" || body === null) return null;
+    const record = body as Record<string, unknown>;
+    const value = record.error ?? record.message;
+    if (typeof value !== "string" || !value.trim()) return null;
+    const text = value.trim().replace(/[\r\n]+/gu, " ");
+    return text.length > 300 ? `${text.slice(0, 300)}…` : text;
+  } catch {
+    return null;
+  }
 }

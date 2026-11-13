@@ -197,6 +197,12 @@ const payloadHexSchema = z
   .regex(/^(?:[0-9a-fA-F]{2})+$/u, "Expected even-length hexadecimal bytes.");
 const timestampSchema = z.iso.datetime({ offset: true });
 
+/**
+ * Upper bound for an opaque binding token. A server issuer may carry its own signed state (for example a prepared
+ * Canton transaction) in the token, so the bound is generous.
+ */
+export const CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH = 1_048_576;
+
 export const cantonEd25519SigningRequestSchema = z
   .object({
     operationId: boundedIdentifierSchema,
@@ -229,7 +235,11 @@ export const cantonPrivyPreparedOperationSchema = z
     payloadBase64: z.string().trim().min(1).max(131_072),
     issuedAt: timestampSchema,
     expiresAt: timestampSchema,
-    bindingToken: z.string().trim().min(1).max(262_144),
+    bindingToken: z
+      .string()
+      .trim()
+      .min(1)
+      .max(CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH),
     context: z.record(z.string(), contextValueSchema).optional(),
   })
   .strict();

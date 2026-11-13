@@ -10,6 +10,22 @@ The package has three supported entrypoints:
 
 See [`package.json`](package.json) and [`src/index.ts`](src/index.ts) for the exact public surface.
 
+## Signing flow
+
+1. The backend prepares a Canton payload (an external-party topology multi-hash, or an interactive-submission
+   transaction hash) and wraps it with `createCantonPrivyOperationIssuer(...).issue(...)` from `/server`. The
+   returned prepared operation carries an HMAC-signed `bindingToken` that also holds the backend's own state
+   (for example the prepared transaction), so the backend can be stateless.
+2. The browser validates the prepared operation, asks the user to approve it in Privy, and posts the signature:
+   `createCantonPrivyBrowserClient(...).createParty(...)` for a party, `.submitTransaction(...)` for a transaction.
+3. The backend calls `issuer.verifySubmission(...)`. It checks the token is its own, unexpired and unaltered, that the
+   signature covers the exact payload it issued, and claims the operation in a replay store, so each operation is
+   accepted once. Then it allocates the party or executes the transaction.
+
+The state in a binding token is signed, not encrypted: never put secrets in it. The in-memory replay store protects one
+process only; on several instances use a shared store, or a ledger-side guard such as a command ID derived from the
+operation ID.
+
 ## Developer documentation
 
 - [Project wiki](https://github.com/Fairmint/canton-privy-sdk/wiki) — integration flow, security
