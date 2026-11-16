@@ -144,6 +144,34 @@ describe("operation issuer", () => {
     ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
   });
 
+  it("gives one operation ID to a party ID with surrounding whitespace", async () => {
+    const clock = { now: START };
+    const issuer = await issuerAt(clock);
+    const key = await createKey();
+    const plain = await issueFor(issuer, key);
+    const padded = await issuer.issue({
+      requestId: "request-1",
+      purpose: "interactive-submission",
+      partyId: `  ${key.partyId}\t`,
+      publicKeyBase64: key.publicKeyBase64,
+      synchronizerId: "global-domain::1220abcd",
+      payloadHex: HASH_HEX,
+    });
+    expect(padded.operationId).toBe(plain.operationId);
+    expect(padded.partyId).toBe(key.partyId);
+    const signatureBase64 = await key.signHex(HASH_HEX);
+    await issuer.verifySubmission({
+      ...(await submissionFor(key, plain)),
+      signatureBase64,
+    });
+    await expect(
+      issuer.verifySubmission({
+        ...(await submissionFor(key, padded)),
+        signatureBase64,
+      }),
+    ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
+  });
+
   it("refuses a submission that expires while the replay store answers", async () => {
     const clock = { now: START };
     const key = await createKey();

@@ -825,20 +825,22 @@ export async function createCantonPrivyOperationIssuer(options: {
       const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
         input.publicKeyBase64,
       );
+      // Normalized as the request validation below does, so every spelling of one operation hashes to one ID.
+      const partyId = validateRequiredString(input.partyId, "partyId");
       const payloadHex = input.payloadHex.trim().toLowerCase();
       const issuedAtMs = now();
       const operationId = deriveCantonPrivyStableId("op", [
         audience,
         requestId,
         input.purpose,
-        input.partyId,
+        partyId,
         payloadHex,
       ]);
       const request = validateCantonSigningRequest(
         {
           operationId,
           purpose: input.purpose,
-          partyId: input.partyId,
+          partyId,
           publicKeyBase64,
           publicKeyFingerprint:
             deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
