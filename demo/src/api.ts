@@ -1,6 +1,5 @@
 import {
   parseCantonPrivyOperationReceipt,
-  parseCantonPrivyPreparedOperation,
   type CantonPrivyOperationReceipt,
   type CantonPrivyPreparedOperation,
 } from "@fairmint/canton-privy-sdk";
@@ -15,20 +14,6 @@ export async function getSimulationState(): Promise<SimulationState> {
 
 export async function resetSimulation(): Promise<SimulationState> {
   return requestJson<SimulationState>("/api/reset", {});
-}
-
-export async function prepareBrowserNote(input: {
-  readonly requestId: string;
-  readonly partyId: string;
-  readonly publicKeyBase64: string;
-  readonly note: string;
-}): Promise<CantonPrivyPreparedOperation> {
-  return parseCantonPrivyPreparedOperation(
-    await requestJson<unknown>("/api/browser/note/prepare", {
-      audience: SIMULATION_AUDIENCE,
-      ...input,
-    }),
-  );
 }
 
 export function assertReceiptMatchesPrepared(

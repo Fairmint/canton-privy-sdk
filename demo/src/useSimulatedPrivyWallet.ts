@@ -87,29 +87,28 @@ export function useSimulatedPrivyWallet(): SimulatedPrivyWallet {
         address: wallet.address,
         standardWallet: { name: "In-memory Privy stand-in" },
       },
-      prompt(request) {
-        return request.purpose === "external-party-topology"
-          ? {
-              title: "Approve simulated party creation",
-              description:
-                "Your in-memory browser key will sign the prepared bytes. No Canton node is contacted.",
-              buttonText: "Approve signature",
-            }
-          : {
-              title: "Approve simulated note",
-              description:
-                "Your in-memory browser key will sign this note payload.",
-              buttonText: "Approve signature",
-            };
+      approval: {
+        mode: "privy-prompt",
+        // The browser signer signs party topology only; transactions go through the CIP-0103 provider.
+        prompt: () => ({
+          title: "Approve simulated party creation",
+          description:
+            "Your in-memory browser key will sign the prepared bytes. No Canton node is contacted.",
+          buttonText: "Approve signature",
+        }),
       },
       async signMessage(input) {
         if (pendingRef.current) {
           throw new Error("Another approval request is already open.");
         }
+        const uiOptions = input.options.uiOptions;
+        if (!uiOptions.showWalletUIs) {
+          throw new Error("The simulated wallet always shows its approval UI.");
+        }
         return new Promise<{ readonly signature: Uint8Array }>(
           (resolve, reject) => {
             const next: PendingApprovalInternal = {
-              prompt: input.options.uiOptions,
+              prompt: uiOptions,
               message: new Uint8Array(input.message),
               resolve,
               reject,

@@ -2,13 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
   toSafeCantonPrivyError,
-  type CantonEd25519SigningRequest,
   type CantonPrivyOperationReceipt,
   type CantonPrivyPreparedOperation,
 } from "@fairmint/canton-privy-sdk";
 import { createCantonPrivyBrowserClient } from "@fairmint/canton-privy-sdk/browser";
 
-import { SIMULATION_AUDIENCE, assertReceiptMatchesPrepared } from "./api";
+import { SIMULATION_AUDIENCE } from "./api";
 import { createDemoBackend } from "./backend";
 import type {
   ActivityItem,
@@ -136,34 +135,11 @@ export function App() {
             const receipt = await browserClient.approveAndSubmit(prepared);
             result = { mode: "browser", prepared, receipt };
           } else {
-            const prepared = await backend.prepareBrowserNote({
-              requestId: action.requestId,
-              partyId: action.partyId,
-              note: action.note,
-              publicKeyBase64: wallet.signer.publicKeyBase64,
-            });
-            setLatest((current) => ({
-              mode: "browser",
-              prepared,
-              receipt:
-                current?.prepared.operationId === prepared.operationId
-                  ? current.receipt
-                  : null,
-            }));
-            const signed = await wallet.signer.signCantonPayload(
-              toSigningRequest(prepared),
+            // The browser signer signs party topology only: a browser wallet's Canton transactions go through
+            // the SDK's CIP-0103 provider, which this simulation does not run.
+            throw new Error(
+              "Browser mode creates parties only; its transactions go through the CIP-0103 provider.",
             );
-            const receipt = assertReceiptMatchesPrepared(
-              prepared,
-              await transport.submitOperation({
-                operationId: prepared.operationId,
-                requestId: prepared.requestId,
-                bindingToken: prepared.bindingToken,
-                publicKeyBase64: wallet.signer.publicKeyBase64,
-                signatureBase64: signed.signatureBase64,
-              }),
-            );
-            result = { mode: "browser", prepared, receipt };
           }
         } else {
           const managed =
@@ -199,14 +175,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [
-      addActivity,
-      backend,
-      browserClient,
-      refreshState,
-      transport,
-      wallet.signer,
-    ],
+    [addActivity, backend, browserClient, refreshState, wallet.signer],
   );
 
   const handleCreateParty = () => {
@@ -410,7 +379,11 @@ export function App() {
                 <PanelHeading
                   number="02"
                   title="Record a local note"
-                  copy="This exercises the same signer boundary with an interactive-submission payload. It does not create a Canton contract."
+                  copy={
+                    mode === "browser"
+                      ? "Managed mode only. A browser wallet signs Canton transactions through the SDK's CIP-0103 provider (createCantonPrivyCip103Provider), not through this simulation."
+                      : "The managed signer signs an interactive-submission payload under its policy. It does not create a Canton contract."
+                  }
                 />
                 {activeParty ? (
                   <div className="selected-party">
@@ -438,7 +411,9 @@ export function App() {
                 </label>
                 <button
                   className="button button-primary"
-                  disabled={busy || !activeParty || !note.trim()}
+                  disabled={
+                    busy || mode === "browser" || !activeParty || !note.trim()
+                  }
                   onClick={handleRecordNote}
                 >
                   Prepare note
@@ -828,24 +803,6 @@ function ApprovalDialog({
       </section>
     </div>
   );
-}
-
-function toSigningRequest(
-  prepared: CantonPrivyPreparedOperation,
-): CantonEd25519SigningRequest {
-  return {
-    operationId: prepared.operationId,
-    purpose: prepared.purpose,
-    partyId: prepared.partyId,
-    publicKeyBase64: prepared.publicKeyBase64,
-    publicKeyFingerprint: prepared.publicKeyFingerprint,
-    synchronizerId: prepared.synchronizerId,
-    payloadHex: prepared.payloadHex,
-    payloadBase64: prepared.payloadBase64,
-    issuedAt: prepared.issuedAt,
-    expiresAt: prepared.expiresAt,
-    ...(prepared.context ? { context: prepared.context } : {}),
-  };
 }
 
 function readError(value: unknown): string {

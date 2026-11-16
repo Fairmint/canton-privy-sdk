@@ -3,15 +3,9 @@ import {
   bytesToBase64,
   deriveCantonEd25519PublicKeyFingerprint,
   ed25519PublicKeyBase64ToSolanaAddress,
-  type CantonPrivyOperationReceipt,
   type CantonPrivyPreparedOperation,
 } from "../src/index.js";
-import {
-  createCantonPrivyBrowserClient,
-  createCantonPrivyFetchTransport,
-  createPrivyBrowserCantonSigner,
-  type CantonPrivyBrowserTransport,
-} from "../src/browser.js";
+import { createCantonPrivyFetchTransport } from "../src/browser.js";
 import {
   createCantonPrivyOperationIssuer,
   createInMemoryCantonPrivyReplayStore,
@@ -327,233 +321,26 @@ describe("operation issuer", () => {
   });
 });
 
-describe("browser transaction client", () => {
-  async function setup(
-    overrides: {
-      readonly prepare?: (
-        prepared: CantonPrivyPreparedOperation,
-      ) => CantonPrivyPreparedOperation;
-      readonly receipt?: Partial<CantonPrivyOperationReceipt>;
-    } = {},
-  ) {
-    const clock = { now: START };
-    const issuer = await issuerAt(clock);
+describe("party fetch transport", () => {
+  it("surfaces the backend's error message", async () => {
     const key = await createKey();
-    const prompts: string[] = [];
-    const signer = createPrivyBrowserCantonSigner({
-      wallet: { address: key.address },
-      signMessage: async ({ message, options }) => {
-        prompts.push(options.uiOptions.title);
-        return { signature: await key.sign(message) };
-      },
-      prompt: (request) => ({
-        title: `Approve ${String(request.context?.action)}`,
-        description: "Sign the prepared Canton transaction.",
-        buttonText: "Approve",
-      }),
-      now: () => clock.now,
-    });
-    const transport: CantonPrivyBrowserTransport = {
-      prepareParty: () => Promise.reject(new Error("unused")),
-      async prepareTransaction(input) {
-        const prepared = await issuer.issue({
-          requestId: input.requestId,
-          purpose: "interactive-submission",
-          partyId: input.partyId,
-          publicKeyBase64: input.publicKeyBase64,
-          synchronizerId: "global-domain::1220abcd",
-          payloadHex: HASH_HEX,
-          context: { action: String(input.intent.action) },
-        });
-        return overrides.prepare ? overrides.prepare(prepared) : prepared;
-      },
-      async submitOperation(input) {
-        const { operation } = await issuer.verifySubmission(input);
-        return {
-          operationId: operation.operationId,
-          requestId: operation.requestId,
-          partyId: operation.partyId,
-          outcome: "submitted",
-          completedAt: new Date(clock.now).toISOString(),
-          result: { updateId: "update-1" },
-          ...overrides.receipt,
-        };
-      },
-    };
-    const client = createCantonPrivyBrowserClient({
-      audience: "explorer",
-      signer,
-      transport,
-      now: () => clock.now,
-    });
-    return { client, key, prompts };
-  }
-
-  it("prepares, approves in Privy, and submits a transaction", async () => {
-    const { client, key, prompts } = await setup();
-    const receipt = await client.submitTransaction({
-      requestId: "request-1",
-      partyId: key.partyId,
-      intent: { action: "accept-mint-offer", contractId: "00abc" },
-    });
-    expect(receipt).toMatchObject({
-      outcome: "submitted",
-      partyId: key.partyId,
-      result: { updateId: "update-1" },
-    });
-    expect(prompts).toEqual(["Approve accept-mint-offer"]);
-  });
-
-  it("rejects a prepared transaction for another party or purpose", async () => {
-    const other = await createKey();
-    const { client, key } = await setup({
-      prepare: (prepared) => ({ ...prepared, partyId: other.partyId }),
-    });
-    await expect(
-      client.prepareTransaction({
-        requestId: "request-1",
-        partyId: key.partyId,
-        intent: { action: "x" },
-      }),
-    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
-
-    const topology = await setup({
-      prepare: (prepared) => ({
-        ...prepared,
-        purpose: "external-party-topology",
-      }),
-    });
-    await expect(
-      topology.client.prepareTransaction({
-        requestId: "request-1",
-        partyId: topology.key.partyId,
-        intent: { action: "x" },
-      }),
-    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
-  });
-
-  it("rejects a party receipt for a transaction", async () => {
-    const { client, key } = await setup({ receipt: { outcome: "created" } });
-    await expect(
-      client.submitTransaction({
-        requestId: "request-1",
-        partyId: key.partyId,
-        intent: { action: "x" },
-      }),
-    ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
-  });
-
-  it("calls prepareTransaction as a method of the transport", async () => {
-    const clock = { now: START };
-    const issuer = await issuerAt(clock);
-    const key = await createKey();
-    class ClassTransport implements CantonPrivyBrowserTransport {
-      private readonly synchronizerId = "global-domain::1220abcd";
-      prepareParty(): Promise<CantonPrivyPreparedOperation> {
-        return Promise.reject(new Error("unused"));
-      }
-      prepareTransaction(input: {
-        readonly requestId: string;
-        readonly partyId: string;
-        readonly publicKeyBase64: string;
-      }): Promise<CantonPrivyPreparedOperation> {
-        return issuer.issue({
-          requestId: input.requestId,
-          purpose: "interactive-submission",
-          partyId: input.partyId,
-          publicKeyBase64: input.publicKeyBase64,
-          synchronizerId: this.synchronizerId,
-          payloadHex: HASH_HEX,
-        });
-      }
-      submitOperation(): Promise<CantonPrivyOperationReceipt> {
-        return Promise.reject(new Error("unused"));
-      }
-    }
-    const client = createCantonPrivyBrowserClient({
-      audience: "explorer",
-      signer: createPrivyBrowserCantonSigner({
-        wallet: { address: key.address },
-        signMessage: async () => ({}),
-        prompt: () => ({ title: "t", description: "d", buttonText: "b" }),
-        now: () => clock.now,
-      }),
-      transport: new ClassTransport(),
-      now: () => clock.now,
-    });
-    await expect(
-      client.prepareTransaction({
-        requestId: "r",
-        partyId: key.partyId,
-        intent: {},
-      }),
-    ).resolves.toMatchObject({ synchronizerId: "global-domain::1220abcd" });
-  });
-
-  it("fails clearly when the transport cannot prepare transactions", async () => {
-    const key = await createKey();
-    const client = createCantonPrivyBrowserClient({
-      audience: "explorer",
-      signer: createPrivyBrowserCantonSigner({
-        wallet: { address: key.address },
-        signMessage: async () => ({}),
-        prompt: () => ({ title: "t", description: "d", buttonText: "b" }),
-      }),
-      transport: createCantonPrivyFetchTransport({
-        preparePartyUrl: "/party",
-        submitOperationUrl: "/submit",
-        fetch: () => Promise.reject(new Error("unused")),
-      }),
-    });
-    await expect(
-      client.prepareTransaction({
-        requestId: "r",
-        partyId: key.partyId,
-        intent: {},
-      }),
-    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
-  });
-
-  it("posts the intent and surfaces the backend's error message", async () => {
-    const key = await createKey();
-    const calls: { url: string; body: unknown }[] = [];
     const transport = createCantonPrivyFetchTransport({
       preparePartyUrl: "/party",
-      prepareTransactionUrl: "/transaction",
       submitOperationUrl: "/submit",
-      fetch: async (url, init) => {
-        calls.push({
-          url: String(url),
-          body: JSON.parse(String(init?.body)) as unknown,
-        });
-        return new Response(
-          JSON.stringify({ error: "The mint offer has expired." }),
-          { status: 409 },
-        );
-      },
+      fetch: async () =>
+        new Response(JSON.stringify({ error: "The party hint is taken." }), {
+          status: 409,
+        }),
     });
     await expect(
-      transport.prepareTransaction?.({
+      transport.prepareParty({
         audience: "explorer",
         requestId: "r",
-        partyId: key.partyId,
+        partyHint: "alice",
         publicKeyBase64: key.publicKeyBase64,
-        intent: { action: "accept-mint-offer" },
       }),
     ).rejects.toThrow(
-      "The Canton application API rejected the request (409): The mint offer has expired.",
+      "The Canton application API rejected the request (409): The party hint is taken.",
     );
-    expect(calls).toEqual([
-      {
-        url: "/transaction",
-        body: {
-          audience: "explorer",
-          requestId: "r",
-          partyId: key.partyId,
-          publicKeyBase64: key.publicKeyBase64,
-          intent: { action: "accept-mint-offer" },
-        },
-      },
-    ]);
   });
 });
