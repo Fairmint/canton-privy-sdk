@@ -166,6 +166,23 @@ describe("operation issuer", () => {
     ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
   });
 
+  it("reports a replay store failure as a conflict, never as unsubmitted", async () => {
+    const clock = { now: START };
+    const key = await createKey();
+    const issuer = await createCantonPrivyOperationIssuer({
+      audience: "explorer",
+      secret: SECRET,
+      replayStore: {
+        claim: () => Promise.reject(new Error("connection reset")),
+      },
+      now: () => clock.now,
+    });
+    const prepared = await issueFor(issuer, key);
+    await expect(
+      issuer.verifySubmission(await submissionFor(key, prepared)),
+    ).rejects.toMatchObject({ code: "STATE_CONFLICT", retryable: false });
+  });
+
   it("refuses a submission that expires while the replay store answers", async () => {
     const clock = { now: START };
     const key = await createKey();
@@ -207,9 +224,11 @@ describe("operation issuer", () => {
       await submissionFor(key, withNull),
     );
     expect(verifiedNull.state).toBeNull();
+    // Another payload: the same payload would be the same, already claimed, operation.
     const withoutState = await issuer.issue({
       ...base,
       requestId: "no-state",
+      payloadHex: "cd".repeat(32),
     });
     const verifiedWithout = await issuer.verifySubmission(
       await submissionFor(key, withoutState),
@@ -217,13 +236,48 @@ describe("operation issuer", () => {
     expect(verifiedWithout.state).toBeUndefined();
   });
 
-  it("derives the same operation ID for the same request and payload", async () => {
+  it("derives the same operation ID for the same payload", async () => {
     const clock = { now: START };
     const issuer = await issuerAt(clock);
     const key = await createKey();
     const first = await issueFor(issuer, key);
     clock.now += 1_000;
     expect((await issueFor(issuer, key)).operationId).toBe(first.operationId);
+  });
+
+  it("accepts one payload signature once, whatever request ID it is issued under", async () => {
+    const clock = { now: START };
+    const issuer = await issuerAt(clock);
+    const key = await createKey();
+    const first = await issueFor(issuer, key);
+    const second = await issuer.issue({
+      requestId: "request-2",
+      purpose: "interactive-submission",
+      partyId: key.partyId,
+      publicKeyBase64: key.publicKeyBase64,
+      synchronizerId: "global-domain::1220abcd",
+      payloadHex: HASH_HEX,
+    });
+    expect(second.requestId).toBe("request-2");
+    expect(second.operationId).toBe(first.operationId);
+    const signatureBase64 = await key.signHex(HASH_HEX);
+    await issuer.verifySubmission({
+      ...(await submissionFor(key, first)),
+      signatureBase64,
+    });
+    await expect(
+      issuer.verifySubmission({
+        ...(await submissionFor(key, second)),
+        signatureBase64,
+      }),
+    ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
+    // The request ID is still bound: the second token does not accept the first request's ID.
+    await expect(
+      issuer.verifySubmission({
+        ...(await submissionFor(key, second)),
+        requestId: "request-1",
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
   });
 
   it("rejects an altered binding token", async () => {

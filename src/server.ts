@@ -709,8 +709,8 @@ export type CantonPrivyJsonValue =
  * is claimed and false every time after that.
  *
  * A claim must not lapse when the submitted token expires. The signature covers only the payload, and `issue` gives the
- * same request and payload the same operation ID, so a token issued later for that operation would accept the old
- * signature again. Keep claims permanently, or at least as long as the payload could still be accepted by the ledger.
+ * same payload (for the same audience, purpose and party) the same operation ID whatever its request ID, so a token
+ * issued later for that payload would accept the old signature again. Keep claims permanently, or at least as long as the payload could still be accepted by the ledger.
  * Use a shared store (a database row with a unique key, Redis `SET NX` without expiry) when the backend runs on more
  * than one instance.
  */
@@ -776,7 +776,8 @@ export interface CantonPrivyOperationIssuer {
    * Checks that the binding token is this issuer's, unexpired and unaltered, that the submission names the same
    * operation and key, that the signature covers the exact payload issued, and that the operation is the `expected`
    * one. Only then claims the operation in the replay store, so each operation is accepted once and a submission
-   * refused for any of these reasons leaves it unclaimed.
+   * refused for any of these reasons leaves it unclaimed. An operation already claimed, or a claim the replay store
+   * failed to answer, is `STATE_CONFLICT`: it may already have been accepted, so never treat it as unsubmitted.
    */
   readonly verifySubmission: <
     TState extends CantonPrivyJsonValue | undefined = undefined,
@@ -852,9 +853,10 @@ export async function createCantonPrivyOperationIssuer(options: {
       const partyId = validateRequiredString(input.partyId, "partyId");
       const payloadHex = input.payloadHex.trim().toLowerCase();
       const issuedAtMs = now();
+      // Independent of the request ID: the signature covers only the payload, so one payload must be one operation
+      // (one replay claim) however many requests name it. The request ID stays bound in the token.
       const operationId = deriveCantonPrivyStableId("op", [
         audience,
-        requestId,
         input.purpose,
         partyId,
         payloadHex,
@@ -1030,9 +1032,21 @@ export async function createCantonPrivyOperationIssuer(options: {
           { safeContext: { operationId: operation.operationId } },
         );
       }
-      const first = await options.replayStore.claim({
-        operationId: operation.operationId,
-      });
+      let first: boolean;
+      try {
+        first = await options.replayStore.claim({
+          operationId: operation.operationId,
+        });
+      } catch (error) {
+        // The claim may have been recorded before the store failed, so this may be a retry of an operation that was
+        // already accepted: reported as a conflict, never as a submission that can be retried.
+        throw new CantonPrivyError(
+          "STATE_CONFLICT",
+          "state",
+          "The replay store could not claim the prepared operation; it may already have been submitted.",
+          { cause: error, safeContext: { operationId: operation.operationId } },
+        );
+      }
       if (!first) {
         throw new CantonPrivyError(
           "STATE_CONFLICT",
@@ -1409,7 +1423,8 @@ export function createCantonPrivyCip103Backend<TAuth>(options: {
 
   /**
    * An `execute` failure found before the ledger was asked to execute: marked `submitted: false`, so the provider
-   * reports it as not submitted. -32002 stays as it is: it means an earlier request may have submitted the operation.
+   * reports it as not submitted. -32002 stays as it is: it means an earlier request may have submitted the operation
+   * (a replayed operation, or one whose token expired).
    */
   function notSubmitted(error: unknown): CantonPrivyCip103Error {
     const failure =
@@ -1710,11 +1725,14 @@ export function createCantonPrivyCip103Backend<TAuth>(options: {
     return { commandId, updateId, completionOffset };
   }
 
-  function outcomeUnknown(commandId: string): CantonPrivyCip103Error {
+  function outcomeUnknown(
+    commandId: string | undefined,
+    message = "The transaction outcome is unknown; do not automatically resubmit.",
+  ): CantonPrivyCip103Error {
     return fail(
       CODES.resourceUnavailable,
-      "The transaction outcome is unknown; do not automatically resubmit.",
-      { commandId },
+      message,
+      commandId === undefined ? undefined : { commandId },
     );
   }
 
@@ -1723,15 +1741,18 @@ export function createCantonPrivyCip103Backend<TAuth>(options: {
       return fail(CODES.internalError, "The submission could not be verified.");
     }
     switch (error.code) {
+      // Already claimed, or the replay store could not answer the claim: it may have executed earlier.
       case "STATE_CONFLICT":
-        return fail(
-          CODES.resourceUnavailable,
-          "This operation was already submitted; its outcome is unknown.",
+        return outcomeUnknown(
+          undefined,
+          "This operation may already have been submitted; its outcome is unknown.",
         );
+      // Expiry is checked before the replay store, so an expired token cannot show that the operation was never
+      // executed: a retry of an executed operation looks the same. Outcome unknown, never "not submitted".
       case "SIGNING_REQUEST_EXPIRED":
-        return fail(
-          CODES.internalError,
-          "The prepared operation expired; prepare it again.",
+        return outcomeUnknown(
+          undefined,
+          "The prepared operation expired and may already have been submitted; its outcome is unknown.",
         );
       case "PRIVY_SIGNATURE_INVALID":
         return badParams(
@@ -1895,7 +1916,8 @@ export function createCantonPrivyCip103Backend<TAuth>(options: {
           ? { verbose: eventFormat["verbose"] }
           : {}),
       },
-      ...(pageSize !== undefined ? { maxPageSize: pageSize } : {}),
+      // A paged read always carries a page size, so an omitted one cannot bypass the configured cap.
+      ...(paged ? { maxPageSize: pageSize ?? maxPageSize } : {}),
       ...(pageToken !== undefined ? { pageToken } : {}),
     };
   }

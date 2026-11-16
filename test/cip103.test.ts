@@ -136,12 +136,15 @@ async function createBackend(
       claimed: CantonPrivyCip103Account,
     ) => Promise<CantonPrivyCip103Account | null>;
     readonly now?: () => number;
+    readonly replayStore?: Parameters<
+      typeof createCantonPrivyOperationIssuer
+    >[0]["replayStore"];
   } = {},
 ) {
   const issuer = await createCantonPrivyOperationIssuer({
     audience: options.audience ?? AUDIENCE,
     secret: SECRET,
-    replayStore: createInMemoryCantonPrivyReplayStore(),
+    replayStore: options.replayStore ?? createInMemoryCantonPrivyReplayStore(),
     ...(options.now ? { now: options.now } : {}),
   });
   const ledger = options.ledger ?? createLedger();
@@ -219,12 +222,14 @@ async function setup(
       inner: CantonPrivyCip103Client,
     ) => CantonPrivyCip103Client;
     readonly signingTimeoutMs?: number;
+    readonly backendNow?: () => number;
   } = {},
 ) {
   const key = await createKey();
-  const { backend, ledger } = await createBackend(
-    options.ledger ? { ledger: options.ledger } : {},
-  );
+  const { backend, ledger } = await createBackend({
+    ...(options.ledger ? { ledger: options.ledger } : {}),
+    ...(options.backendNow ? { now: options.backendNow } : {}),
+  });
   const privy = privyWallet(key);
   const inner = createCantonPrivyCip103FetchClient({
     url: "/api/canton",
@@ -624,6 +629,192 @@ describe("CIP-0103 provider", () => {
     });
     for (const { ledger } of [badSignature, badToken]) {
       expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+    }
+  });
+
+  it("reports an operation that expired before execute as -32002, not as not submitted", async () => {
+    let clock = Date.now();
+    const { provider, ledger } = await setup({
+      backendNow: () => clock,
+      hook: async (op, _body, forward) => {
+        if (op === "execute") clock += 6 * 60_000;
+        return forward();
+      },
+    });
+    const failure = await provider
+      .request(prepareExecute({ commandId: "cmd-e" }))
+      .then(
+        () => undefined,
+        (error: unknown) => error as CantonPrivyCip103Error,
+      );
+    expect(failure).toMatchObject({
+      code: -32002,
+      data: { commandId: "cmd-e" },
+    });
+    expect(failure?.data?.["submitted"]).toBeUndefined();
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("marks parameter errors as not submitted", async () => {
+    const other = await createKey("bob");
+    const { provider, ledger } = await setup();
+    for (const params of [
+      { commands: [] },
+      prepareExecute({ actAs: [other.partyId] }).params,
+      prepareExecute({ commandId: " cmd-1" }).params,
+      prepareExecute({ commandId: "cmd-1 " }).params,
+      prepareExecute({ commandId: "cmd\n1" }).params,
+    ]) {
+      await expect(
+        provider.request({ method: "prepareExecuteAndWait", params }),
+        JSON.stringify(params),
+      ).rejects.toMatchObject({ code: -32602, data: { submitted: false } });
+    }
+    expect(ledger.mocks.prepareSubmission).not.toHaveBeenCalled();
+  });
+
+  it("prepares the command as parsed, whatever the caller changes during approval", async () => {
+    const command = mintOfferCommand();
+    const body = command.ExerciseCommand as Record<string, unknown>;
+    const preference = ["pkg-a"];
+    const { provider, ledger } = await setup({
+      approval: {
+        mode: "app-confirm",
+        confirm: async (request) => {
+          body["choice"] = "Transfer";
+          (body["choiceArgument"] as Record<string, unknown>)["amount"] = "1e9";
+          preference[0] = "pkg-b";
+          expect(Object.isFrozen(request)).toBe(true);
+          if (request.kind === "transaction") {
+            expect(Object.isFrozen(request.command.ExerciseCommand)).toBe(true);
+          }
+          return true;
+        },
+      },
+    });
+    await provider.request({
+      method: "prepareExecuteAndWait",
+      params: {
+        commands: [command],
+        packageIdSelectionPreference: preference,
+      },
+    });
+    expect(ledger.mocks.prepareSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: mintOfferCommand(),
+        packageIdSelectionPreference: ["pkg-a"],
+      }),
+    );
+
+    // Values that are not plain JSON are refused rather than copied.
+    for (const value of [undefined, () => 1, new Date(0), Number.NaN, 1n]) {
+      await expect(
+        provider.request({
+          method: "prepareExecuteAndWait",
+          params: {
+            commands: [
+              {
+                ExerciseCommand: {
+                  ...mintOfferCommand().ExerciseCommand,
+                  value,
+                },
+              },
+            ],
+          },
+        }),
+      ).rejects.toMatchObject({ code: -32602 });
+    }
+  });
+
+  it("refuses unreadable params as not submitted, and sends the preference it checked", async () => {
+    const { provider, ledger } = await setup();
+    const throwing = { commands: [mintOfferCommand()] };
+    Object.defineProperty(throwing, "commandId", {
+      enumerable: true,
+      get() {
+        throw new Error("getter");
+      },
+    });
+    await expect(
+      provider.request({ method: "prepareExecuteAndWait", params: throwing }),
+    ).rejects.toMatchObject({ code: -32602, data: { submitted: false } });
+    expect(ledger.mocks.prepareSubmission).not.toHaveBeenCalled();
+
+    // A getter that answers differently on each read: the value checked is the value sent.
+    let reads = 0;
+    const preference: string[] = [];
+    Object.defineProperty(preference, 0, {
+      enumerable: true,
+      get: () => (reads++ === 0 ? "pkg-a" : ""),
+    });
+    await provider.request({
+      method: "prepareExecuteAndWait",
+      params: {
+        commands: [mintOfferCommand()],
+        packageIdSelectionPreference: preference,
+      },
+    });
+    expect(ledger.mocks.prepareSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({ packageIdSelectionPreference: ["pkg-a"] }),
+    );
+  });
+
+  it("keeps a __proto__ field as a field, so the approval sees what is signed", async () => {
+    const raw = JSON.parse(
+      `{"ExerciseCommand":{"templateId":"${MINT_OFFER}","contractId":"00mint","choice":"MintOffer_Accept","choiceArgument":{"__proto__":{"receiver":"Alice"},"extraArgs":{"context":{"values":{}},"meta":{"values":{}}}}}}`,
+    ) as CantonPrivyCip103Command;
+    let seen: Record<string, unknown> | undefined;
+    const { provider, ledger } = await setup({
+      approval: {
+        mode: "app-confirm",
+        confirm: async (request) => {
+          if (request.kind === "transaction") {
+            seen = (request.command.ExerciseCommand as Record<string, unknown>)[
+              "choiceArgument"
+            ] as Record<string, unknown>;
+          }
+          return true;
+        },
+      },
+    });
+    await provider.request({
+      method: "prepareExecuteAndWait",
+      params: { commands: [raw] },
+    });
+    expect(seen).toBeDefined();
+    expect(Object.getPrototypeOf(seen)).toBe(Object.prototype);
+    expect("receiver" in (seen ?? {})).toBe(false);
+    expect(Object.keys(seen ?? {})).toContain("__proto__");
+    const sent = ledger.mocks.prepareSubmission.mock.calls[0]?.[0] as {
+      command: unknown;
+    };
+    expect(JSON.stringify(sent.command)).toBe(JSON.stringify(raw));
+  });
+
+  it("swallows a confirmation that rejects after disconnect won the race", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const { provider } = await setup({
+        approval: {
+          mode: "app-confirm",
+          confirm: (_request, { signal }) =>
+            new Promise<boolean>((_resolve, reject) => {
+              signal.addEventListener("abort", () => {
+                setTimeout(() => reject(new Error("modal torn down")), 0);
+              });
+            }),
+        },
+      });
+      const pending = provider.request(prepareExecute());
+      await Promise.resolve();
+      await provider.request({ method: "disconnect" });
+      await expect(pending).rejects.toMatchObject({ code: 4900 });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
     }
   });
 
@@ -1301,6 +1492,25 @@ describe("CIP-0103 backend", () => {
     };
   }
 
+  it("reports a replay claim the store could not answer as -32002, not as not submitted", async () => {
+    const { key, account: alice } = await account();
+    const ledger = createLedger();
+    const { backend } = await createBackend({
+      ledger,
+      replayStore: {
+        claim: () => Promise.reject(new Error("connection reset")),
+      },
+    });
+    const op = await prepareOp(backend, alice);
+    const response = (await backend.handle(
+      envelope("execute", alice, await signedSubmission(key, op)),
+      SESSION,
+    )) as { body: { error: { code: number; data?: unknown } } };
+    expect(response.body.error.code).toBe(-32002);
+    expect(response.body.error.data).toBeUndefined();
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
   it("refuses another account's operation without using it up", async () => {
     const { key, account: alice } = await account();
     const { account: bob } = await account("bob");
@@ -1370,23 +1580,23 @@ describe("CIP-0103 backend", () => {
       backend.handle(envelope("execute", alice, good), SESSION),
     ).resolves.toMatchObject({ status: 200 });
 
+    // Expired: the backend cannot tell a never-executed operation from a retry of an executed one (expiry is checked
+    // before the replay store), so the outcome is unknown, never "not submitted".
     const expiring = await prepareOp(backend, alice);
     clock += 6 * 60_000;
-    await expect(
-      backend.handle(
-        envelope("execute", alice, await signedSubmission(key, expiring)),
-        SESSION,
-      ),
-    ).resolves.toMatchObject({
+    const expired = (await backend.handle(
+      envelope("execute", alice, await signedSubmission(key, expiring)),
+      SESSION,
+    )) as { status: number; body: { error: Record<string, unknown> } };
+    expect(expired).toMatchObject({
       status: 500,
-      body: {
-        error: {
-          code: -32603,
-          message: "The prepared operation expired; prepare it again.",
-          data: { submitted: false },
-        },
-      },
+      body: { error: { code: -32002 } },
     });
+    expect(expired.body.error["data"]).toBeUndefined();
+    // The executed operation, retried after its token expired: the same answer.
+    await expect(
+      backend.handle(envelope("execute", alice, good), SESSION),
+    ).resolves.toMatchObject({ body: { error: { code: -32002 } } });
     expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
   });
 
@@ -1583,6 +1793,47 @@ describe("CIP-0103 backend", () => {
       status: 429,
       body: { error: { code: -32005 } },
     });
+  });
+
+  it("caps a paged read that omits maxPageSize at the configured page size", async () => {
+    const { account: alice } = await account();
+    const ledger = createLedger();
+    const { backend } = await createBackend({ ledger });
+    const { maxPageSize: _size, ...withoutSize } = acsBody(alice.partyId);
+    await expect(
+      backend.handle(
+        envelope("ledgerApi", alice, {
+          requestMethod: "post",
+          resource: ACS_PAGE,
+          body: withoutSize,
+        }),
+        SESSION,
+      ),
+    ).resolves.toMatchObject({ status: 200 });
+    const forwarded = ledger.mocks.read.mock.calls[0]?.[0] as Extract<
+      CantonPrivyCip103Read,
+      { requestMethod: "post" }
+    >;
+    expect(forwarded.body["maxPageSize"]).toBe(1_000);
+  });
+
+  it("refuses a command ID with surrounding whitespace", async () => {
+    const { account: alice } = await account();
+    const ledger = createLedger();
+    const { backend } = await createBackend({ ledger });
+    for (const commandId of [" cmd", "cmd ", "cmd\n"]) {
+      await expect(
+        backend.handle(
+          envelope("prepare", alice, {
+            commandId,
+            command: mintOfferCommand(),
+          }),
+          SESSION,
+        ),
+        JSON.stringify(commandId),
+      ).resolves.toMatchObject({ body: { error: { code: -32602 } } });
+    }
+    expect(ledger.mocks.prepareSubmission).not.toHaveBeenCalled();
   });
 
   it("maps CIP-0103 codes to HTTP statuses", () => {

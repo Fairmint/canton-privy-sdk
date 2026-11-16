@@ -38,7 +38,10 @@ export const CIP103_COMMAND_KINDS: readonly CantonPrivyCip103CommandKind[] = [
   "ExerciseByKeyCommand",
 ];
 
-/** Canton command IDs: 1-255 of letters, digits and `. _ : - # /` and space. */
+/**
+ * Canton command IDs: 1-255 of letters, digits and `. _ : - # /` and space, with no leading or trailing space (the
+ * issuer trims the request ID it binds, so a padded ID would not match the operation it prepared).
+ */
 const COMMAND_ID_PATTERN = /^[A-Za-z0-9._:\-#/ ]{1,255}$/u;
 const MAX_IDENTIFIER_LENGTH = 512;
 const MAX_DISCLOSED_CONTRACTS = 100;
@@ -62,7 +65,11 @@ export function hasOnlyKeys(
 }
 
 export function isCip103CommandId(value: unknown): value is string {
-  return typeof value === "string" && COMMAND_ID_PATTERN.test(value);
+  return (
+    typeof value === "string" &&
+    COMMAND_ID_PATTERN.test(value) &&
+    value.trim() === value
+  );
 }
 
 export function isBoundedIdentifier(value: unknown): value is string {
@@ -85,6 +92,9 @@ export function boundedText(value: unknown): string | null {
 /**
  * One command with exactly one known key and an object value, at most {@link MAX_COMMAND_DEPTH} levels deep and
  * {@link MAX_COMMAND_JSON_LENGTH} characters of JSON, or null.
+ *
+ * The result is a frozen deep copy of plain JSON (anything else is refused), so the caller cannot change what was
+ * approved, prepared and signed after it was parsed.
  */
 export function parseCip103Command(
   value: unknown,
@@ -94,24 +104,60 @@ export function parseCip103Command(
   if (keys.length !== 1) return null;
   const kind = keys[0] as CantonPrivyCip103CommandKind;
   if (!CIP103_COMMAND_KINDS.includes(kind)) return null;
-  const body = value[kind];
-  if (!isRecord(body) || !withinDepth(body, MAX_COMMAND_DEPTH)) return null;
-  let length: number;
+  let body: unknown;
   try {
-    length = JSON.stringify(body).length;
+    body = snapshotJson(value[kind], MAX_COMMAND_DEPTH);
   } catch {
     return null;
   }
-  if (length > MAX_COMMAND_JSON_LENGTH) return null;
-  return { [kind]: body } as CantonPrivyCip103Command;
+  if (!isRecord(body)) return null;
+  if (JSON.stringify(body).length > MAX_COMMAND_JSON_LENGTH) return null;
+  return Object.freeze({ [kind]: body }) as CantonPrivyCip103Command;
 }
 
-/** Whether `value` nests at most `depth` levels of objects and arrays. Stops at the limit, so it never recurses deeper. */
-function withinDepth(value: unknown, depth: number): boolean {
-  if (typeof value !== "object" || value === null) return true;
-  if (depth === 0) return false;
-  const children = Array.isArray(value) ? value : Object.values(value);
-  return children.every((child) => withinDepth(child, depth - 1));
+/**
+ * A frozen deep copy of `value` if it is plain JSON nesting at most `depth` levels of objects and arrays; throws
+ * otherwise (functions, `undefined`, symbols, bigints, non-finite numbers, sparse arrays, objects that are not plain,
+ * or too deep). It stops at the limit, so it never recurses deeper.
+ */
+function snapshotJson(value: unknown, depth: number): unknown {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean"
+  ) {
+    return value;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new TypeError("Not JSON.");
+    return value;
+  }
+  if (typeof value !== "object" || depth === 0)
+    throw new TypeError("Not JSON.");
+  if (Array.isArray(value)) {
+    const copy: unknown[] = [];
+    for (let index = 0; index < value.length; index += 1) {
+      if (!(index in value)) throw new TypeError("Not JSON.");
+      copy.push(snapshotJson(value[index], depth - 1));
+    }
+    return Object.freeze(copy);
+  }
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new TypeError("Not JSON.");
+  }
+  const copy: Record<string, unknown> = {};
+  for (const key of Object.keys(value)) {
+    // Defined, not assigned: assigning an own `__proto__` key (JSON.parse makes them) would set the copy's prototype,
+    // hiding the field from JSON.stringify while property reads still saw it.
+    Object.defineProperty(copy, key, {
+      value: snapshotJson((value as Record<string, unknown>)[key], depth - 1),
+      enumerable: true,
+      writable: false,
+      configurable: false,
+    });
+  }
+  return Object.freeze(copy);
 }
 
 /** The command's kind and body (it holds exactly one key once parsed). */
@@ -163,16 +209,22 @@ export function parseCip103DisclosedContracts(
     for (const field of [templateId, contractId, synchronizerId]) {
       if (field !== undefined && !isBoundedIdentifier(field)) return null;
     }
-    contracts.push({
-      createdEventBlob,
-      ...(templateId !== undefined ? { templateId: templateId as string } : {}),
-      ...(contractId !== undefined ? { contractId: contractId as string } : {}),
-      ...(synchronizerId !== undefined
-        ? { synchronizerId: synchronizerId as string }
-        : {}),
-    });
+    contracts.push(
+      Object.freeze({
+        createdEventBlob,
+        ...(templateId !== undefined
+          ? { templateId: templateId as string }
+          : {}),
+        ...(contractId !== undefined
+          ? { contractId: contractId as string }
+          : {}),
+        ...(synchronizerId !== undefined
+          ? { synchronizerId: synchronizerId as string }
+          : {}),
+      }),
+    );
   }
-  return contracts;
+  return Object.freeze(contracts);
 }
 
 /** The namespace of a `hint::namespace` party ID, or null. */

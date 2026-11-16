@@ -312,8 +312,14 @@ async function approve<TRequest>(
   const cleanup = linkAbortSignal(signal, controller);
   let confirmed: unknown;
   try {
-    confirmed = await Promise.race([
+    const confirmation = Promise.resolve(
       approval.confirm(request, { signal: controller.signal }),
+    );
+    // If the abort wins the race, a later rejection of the confirmation must not go unhandled. It cannot change the
+    // outcome: the race already settled.
+    confirmation.catch(() => undefined);
+    confirmed = await Promise.race([
+      confirmation,
       abortPromise(controller.signal),
     ]);
   } catch (error) {
@@ -838,11 +844,12 @@ export function createCantonPrivyCip103Provider<
     connection: connection(),
     network: { networkId },
   });
-  const requireConnected = () => {
+  const requireConnected = (data?: Readonly<Record<string, unknown>>) => {
     if (!connected) {
       throw fail(
         CODES.disconnected,
         "The Privy Canton provider is disconnected.",
+        data,
       );
     }
   };
@@ -956,65 +963,98 @@ export function createCantonPrivyCip103Provider<
   }
 
   async function prepareExecuteAndWait(params: unknown): Promise<unknown> {
-    requireConnected();
-    const badParams = (message: string) => fail(CODES.invalidParams, message);
-    if (!isRecord(params) || !hasOnlyKeys(params, PREPARE_EXECUTE_KEYS)) {
-      throw badParams(
-        "prepareExecuteAndWait takes { commands, commandId?, actAs?, readAs?, disclosedContracts?, synchronizerId?, packageIdSelectionPreference? }.",
-      );
-    }
-    const commands = params["commands"];
-    const command =
-      Array.isArray(commands) && commands.length === 1
-        ? parseCip103Command(commands[0])
-        : null;
-    if (!command) {
-      throw badParams("commands must hold exactly one Ledger API command.");
-    }
-    if (
-      params["commandId"] !== undefined &&
-      !isCip103CommandId(params["commandId"])
-    ) {
-      throw badParams(
-        "commandId must be 1-255 characters of [A-Za-z0-9._:-#/ ].",
-      );
-    }
-    for (const key of ["actAs", "readAs"] as const) {
-      const parties = params[key];
-      if (parties === undefined) continue;
+    // Every failure here, before anything was prepared, carries `submitted: false` as the later ones do.
+    requireConnected({ submitted: false });
+    const badParams = (message: string) =>
+      fail(CODES.invalidParams, message, { submitted: false });
+    function readParams() {
+      if (!isRecord(params) || !hasOnlyKeys(params, PREPARE_EXECUTE_KEYS)) {
+        throw badParams(
+          "prepareExecuteAndWait takes { commands, commandId?, actAs?, readAs?, disclosedContracts?, synchronizerId?, packageIdSelectionPreference? }.",
+        );
+      }
+      const commands = params["commands"];
+      const command =
+        Array.isArray(commands) && commands.length === 1
+          ? parseCip103Command(commands[0])
+          : null;
+      if (!command) {
+        throw badParams("commands must hold exactly one Ledger API command.");
+      }
+      const rawCommandId = params["commandId"];
+      if (rawCommandId !== undefined && !isCip103CommandId(rawCommandId)) {
+        throw badParams(
+          "commandId must be 1-255 characters of [A-Za-z0-9._:-#/ ], with no leading or trailing space.",
+        );
+      }
+      for (const key of ["actAs", "readAs"] as const) {
+        const parties = params[key];
+        if (parties === undefined) continue;
+        if (
+          !Array.isArray(parties) ||
+          !parties.every((party) => typeof party === "string")
+        ) {
+          throw badParams(`${key} must be a list of party IDs.`);
+        }
+        if (parties.some((party) => party !== partyId)) {
+          throw badParams(`This wallet acts only as ${partyId}.`);
+        }
+      }
+      const disclosedContracts =
+        params["disclosedContracts"] === undefined
+          ? []
+          : parseCip103DisclosedContracts(params["disclosedContracts"]);
+      if (!disclosedContracts) {
+        throw badParams("disclosedContracts is invalid.");
+      }
+      const synchronizerId = params["synchronizerId"];
       if (
-        !Array.isArray(parties) ||
-        !parties.every((party) => typeof party === "string")
+        synchronizerId !== undefined &&
+        !isBoundedIdentifier(synchronizerId)
       ) {
-        throw badParams(`${key} must be a list of party IDs.`);
+        throw badParams("synchronizerId is invalid.");
       }
-      if (parties.some((party) => party !== partyId)) {
-        throw badParams(`This wallet acts only as ${partyId}.`);
+      // Copied before it is checked, like the command and disclosed contracts, so the caller cannot change it while
+      // approval is open, and the copy checked is the copy sent.
+      const rawPreference = params["packageIdSelectionPreference"];
+      const preference =
+        rawPreference === undefined
+          ? undefined
+          : Array.isArray(rawPreference) && rawPreference.length <= 100
+            ? Object.freeze(Array.from(rawPreference as unknown[]))
+            : null;
+      if (
+        preference === null ||
+        (preference !== undefined && !preference.every(isBoundedIdentifier))
+      ) {
+        throw badParams(
+          "packageIdSelectionPreference must be a list of package IDs.",
+        );
       }
+      const commandId = rawCommandId ?? randomId();
+      return {
+        command,
+        commandId,
+        disclosedContracts,
+        synchronizerId: synchronizerId as string | undefined,
+        preference: preference as readonly string[] | undefined,
+      };
     }
-    const disclosedContracts =
-      params["disclosedContracts"] === undefined
-        ? []
-        : parseCip103DisclosedContracts(params["disclosedContracts"]);
-    if (!disclosedContracts) {
-      throw badParams("disclosedContracts is invalid.");
+    // A throwing getter or proxy in params is a parameter error too, never -32603 without `submitted: false`.
+    let parsed: ReturnType<typeof readParams>;
+    try {
+      parsed = readParams();
+    } catch (error) {
+      if (error instanceof CantonPrivyCip103Error) throw error;
+      throw badParams("prepareExecuteAndWait params could not be read.");
     }
-    const synchronizerId = params["synchronizerId"];
-    if (synchronizerId !== undefined && !isBoundedIdentifier(synchronizerId)) {
-      throw badParams("synchronizerId is invalid.");
-    }
-    const preference = params["packageIdSelectionPreference"];
-    if (
-      preference !== undefined &&
-      (!Array.isArray(preference) ||
-        preference.length > 100 ||
-        !preference.every(isBoundedIdentifier))
-    ) {
-      throw badParams(
-        "packageIdSelectionPreference must be a list of package IDs.",
-      );
-    }
-    const commandId = (params["commandId"] as string | undefined) ?? randomId();
+    const {
+      command,
+      commandId,
+      disclosedContracts,
+      synchronizerId,
+      preference,
+    } = parsed;
 
     acquire();
     const { signal, release } = track();
@@ -1023,13 +1063,13 @@ export function createCantonPrivyCip103Provider<
     try {
       const uiOptions = await approve(
         approval,
-        {
+        Object.freeze({
           kind: "transaction",
           partyId,
           commandId,
           command,
           disclosedContracts,
-        },
+        } as const),
         signal,
       );
       const preparedRaw = await backend.call(
@@ -1041,7 +1081,7 @@ export function createCantonPrivyCip103Provider<
           ...(disclosedContracts.length > 0 ? { disclosedContracts } : {}),
           ...(synchronizerId !== undefined ? { synchronizerId } : {}),
           ...(preference !== undefined
-            ? { packageIdSelectionPreference: preference as string[] }
+            ? { packageIdSelectionPreference: preference }
             : {}),
         },
         { signal },
@@ -1313,8 +1353,9 @@ export function createCantonPrivyCip103Provider<
 
   /**
    * A failure after the signature was handed to the backend. A ledger rejection is -32003. A failure the backend found
-   * before asking the ledger to execute (`submitted: false`: an expired operation, a bad signature or token) is -32000.
-   * Anything else is -32002: the outcome is unknown and the dApp must not resubmit.
+   * before asking the ledger to execute (`submitted: false`: a bad signature or token, another account's operation) is
+   * -32000. Anything else is -32002, including an expired or already claimed operation: the outcome is unknown and the
+   * dApp must not resubmit.
    */
   function afterSubmitError(
     error: unknown,
