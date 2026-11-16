@@ -1,19 +1,24 @@
+/**
+ * An in-memory stand-in for the Canton participant the app server hosts its parties on: the ledger ports the SDK's
+ * CIP-0103 backend calls (`CantonPrivyCip103Ledger` and `CantonPrivyPartyLedger`). Browser-safe (WebCrypto only), so
+ * the static build runs the same simulation in the page.
+ */
 import {
   bytesToBase64,
-  deriveCantonEd25519PublicKeyFingerprint,
-  deriveCantonPrivyStableId,
-  validateCantonSigningRequest,
-  verifyCantonEd25519Signature,
-  type CantonEd25519SigningRequest,
-  type CantonPrivyOperationReceipt,
-  type CantonPrivyPreparedOperation,
+  base64ToBytes,
+  type CantonPrivyCip103Command,
 } from "@fairmint/canton-privy-sdk";
+import type {
+  CantonPrivyCip103Ledger,
+  CantonPrivyPartyLedger,
+} from "@fairmint/canton-privy-sdk/server";
 
 export const SIMULATION_AUDIENCE = "canton-privy-local-demo";
 export const SIMULATION_SYNCHRONIZER_ID = "local-simulation-synchronizer";
+/** The one template the simulation's command rules allow: a note its owner creates. */
+export const NOTE_TEMPLATE_ID = "#canton-privy-demo:Demo.Note:Note" as const;
 
 export type SimulationControlMode = "browser" | "managed";
-export type SimulationAction = "create-party" | "record-note";
 
 export interface SimulationParty {
   readonly partyId: string;
@@ -38,17 +43,6 @@ export interface SimulationState {
   readonly operationCount: number;
 }
 
-interface PreparedRecord {
-  readonly action: SimulationAction;
-  readonly controlMode: SimulationControlMode;
-  readonly identity: string;
-  readonly prepared: CantonPrivyPreparedOperation;
-  readonly partyHint?: string;
-  readonly note?: string;
-  receipt?: CantonPrivyOperationReceipt;
-  signatureBase64?: string;
-}
-
 export class SimulationHttpError extends Error {
   readonly status: number;
 
@@ -59,371 +53,194 @@ export class SimulationHttpError extends Error {
   }
 }
 
-export class CantonSimulationService {
+/** The `CreateCommand` of a note, as the browser and the managed provider send it. */
+export function noteCommand(
+  partyId: string,
+  text: string,
+): CantonPrivyCip103Command {
+  return {
+    CreateCommand: {
+      templateId: NOTE_TEMPLATE_ID,
+      createArguments: { owner: partyId, text },
+    },
+  };
+}
+
+/** The note's owner and text, if `command` is a note `CreateCommand`, or null. */
+export function readNoteCommand(
+  command: CantonPrivyCip103Command,
+): { readonly owner: string; readonly text: string } | null {
+  const create = command.CreateCommand;
+  const args = create?.["createArguments"];
+  if (
+    Object.keys(command).length !== 1 ||
+    create?.["templateId"] !== NOTE_TEMPLATE_ID ||
+    !isRecord(args) ||
+    typeof args["owner"] !== "string" ||
+    typeof args["text"] !== "string"
+  ) {
+    return null;
+  }
+  return { owner: args["owner"], text: args["text"] };
+}
+
+/** The simulated participant: parties, notes and the ledger offset, in memory. */
+export class SimulationLedger {
   readonly #now: () => number;
-  readonly #verifySignature: typeof verifyCantonEd25519Signature;
-  readonly #operations = new Map<string, PreparedRecord>();
-  readonly #requests = new Map<string, string>();
   readonly #parties = new Map<string, SimulationParty>();
   readonly #notes = new Map<string, SimulationNote>();
+  /** Command deduplication: a command ID executes once. */
+  readonly #updates = new Map<
+    string,
+    { readonly updateId: string; readonly completionOffset: number }
+  >();
+  readonly #isManagedKey: (publicKeyBase64: string) => boolean;
+  #offset = 0;
+  #prepared = 0;
+  #operations = 0;
 
   constructor(
     options: {
       readonly now?: () => number;
-      readonly verifySignature?: typeof verifyCantonEd25519Signature;
+      /** Whether a (DER) key is a managed wallet's, so its party shows as managed. */
+      readonly isManagedKey?: (publicKeyBase64: string) => boolean;
     } = {},
   ) {
     this.#now = options.now ?? Date.now;
-    this.#verifySignature =
-      options.verifySignature ?? verifyCantonEd25519Signature;
+    this.#isManagedKey = options.isManagedKey ?? (() => false);
   }
 
-  prepareParty(input: {
-    readonly audience: string;
-    readonly requestId: string;
-    readonly partyHint: string;
-    readonly publicKeyBase64: string;
-    readonly controlMode: SimulationControlMode;
-  }): CantonPrivyPreparedOperation {
-    assertAudience(input.audience);
-    const requestId = requiredIdentifier(input.requestId, "requestId");
-    const partyHint = normalizePartyHint(input.partyHint);
-    const publicKeyBase64 = requiredString(
-      input.publicKeyBase64,
-      "publicKeyBase64",
-    );
-    const publicKeyFingerprint =
-      deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64);
-    const partyId = `${partyHint}::${publicKeyFingerprint}`;
-    const identity = JSON.stringify({
-      action: "create-party",
-      controlMode: input.controlMode,
-      partyHint,
-      publicKeyBase64,
-    });
-    const existing = this.#findRequest(
-      input.controlMode,
-      "create-party",
-      requestId,
-      identity,
-    );
-    if (existing) return existing.prepared;
-
-    return this.#prepare({
-      action: "create-party",
-      controlMode: input.controlMode,
-      identity,
-      partyId,
-      publicKeyBase64,
-      publicKeyFingerprint,
-      requestId,
-      partyHint,
-    });
-  }
-
-  prepareNote(input: {
-    readonly audience: string;
-    readonly requestId: string;
-    readonly partyId: string;
-    readonly publicKeyBase64: string;
-    readonly note: string;
-    readonly controlMode: SimulationControlMode;
-  }): CantonPrivyPreparedOperation {
-    assertAudience(input.audience);
-    const requestId = requiredIdentifier(input.requestId, "requestId");
-    const partyId = requiredIdentifier(input.partyId, "partyId");
-    const publicKeyBase64 = requiredString(
-      input.publicKeyBase64,
-      "publicKeyBase64",
-    );
-    const note = normalizeNote(input.note);
-    const party = this.#parties.get(partyId);
-    if (!party) {
-      throw new SimulationHttpError(
-        404,
-        "Create the simulated party before recording a note.",
-      );
-    }
-    if (
-      party.publicKeyBase64 !== publicKeyBase64 ||
-      party.controlMode !== input.controlMode
-    ) {
-      throw new SimulationHttpError(
-        409,
-        "The selected signer does not control this simulated party.",
-      );
-    }
-    const publicKeyFingerprint =
-      deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64);
-    const identity = JSON.stringify({
-      action: "record-note",
-      controlMode: input.controlMode,
-      note,
-      partyId,
-      publicKeyBase64,
-    });
-    const existing = this.#findRequest(
-      input.controlMode,
-      "record-note",
-      requestId,
-      identity,
-    );
-    if (existing) return existing.prepared;
-
-    return this.#prepare({
-      action: "record-note",
-      controlMode: input.controlMode,
-      identity,
-      note,
-      partyId,
-      publicKeyBase64,
-      publicKeyFingerprint,
-      requestId,
-    });
-  }
-
-  async submit(input: {
-    readonly operationId: string;
-    readonly requestId: string;
-    readonly bindingToken: string;
-    readonly publicKeyBase64: string;
-    readonly signatureBase64: string;
-  }): Promise<CantonPrivyOperationReceipt> {
-    const operation = this.#operations.get(input.operationId);
-    if (!operation) {
-      throw new SimulationHttpError(
-        404,
-        "The prepared operation was not found.",
-      );
-    }
-    if (
-      operation.prepared.requestId !== input.requestId ||
-      operation.prepared.bindingToken !== input.bindingToken ||
-      operation.prepared.publicKeyBase64 !== input.publicKeyBase64
-    ) {
-      throw new SimulationHttpError(
-        409,
-        "The submitted operation does not match its prepared binding.",
-      );
-    }
-    if (operation.receipt) {
-      if (operation.signatureBase64 !== input.signatureBase64) {
-        throw new SimulationHttpError(
-          409,
-          "An idempotent replay must use the original signature.",
-        );
+  readonly transactions: CantonPrivyCip103Ledger = {
+    prepareSubmission: async (input) => {
+      const note = readNoteCommand(input.command);
+      if (!note || note.owner !== input.partyId) {
+        throw {
+          code: -32000,
+          message: "Only the party's own note is offered.",
+        };
       }
-      return operation.receipt;
-    }
-
-    const signingRequest = toSigningRequest(operation.prepared);
-    validateCantonSigningRequest(signingRequest, {
-      publicKeyBase64: input.publicKeyBase64,
-      now: this.#now,
-      maxTtlMs: 5 * 60_000,
-    });
-    const valid = await this.#verifySignature({
-      publicKeyBase64: input.publicKeyBase64,
-      payloadHex: operation.prepared.payloadHex,
-      signatureBase64: input.signatureBase64,
-    });
-    if (!valid) {
-      throw new SimulationHttpError(
-        401,
-        "The backend rejected the Ed25519 signature.",
-      );
-    }
-    validateCantonSigningRequest(signingRequest, {
-      publicKeyBase64: input.publicKeyBase64,
-      now: this.#now,
-      maxTtlMs: 5 * 60_000,
-    });
-
-    const completedAt = new Date(this.#now()).toISOString();
-    let outcome: CantonPrivyOperationReceipt["outcome"] = "submitted";
-    let result: unknown;
-    if (operation.action === "create-party") {
-      const existing = this.#parties.get(operation.prepared.partyId);
-      outcome = existing ? "already-existed" : "created";
-      const party =
-        existing ??
-        ({
-          partyId: operation.prepared.partyId,
-          partyHint: operation.partyHint ?? "simulation-party",
-          publicKeyBase64: operation.prepared.publicKeyBase64,
-          controlMode: operation.controlMode,
-          createdAt: completedAt,
-        } satisfies SimulationParty);
-      this.#parties.set(party.partyId, party);
-      result = { simulationOnly: true, action: operation.action, party };
-    } else {
-      if (!this.#parties.has(operation.prepared.partyId)) {
-        throw new SimulationHttpError(
-          409,
-          "The simulated party was reset before submission.",
-        );
+      if (!this.#parties.has(input.partyId)) {
+        throw {
+          code: -32001,
+          message: "Create the simulated party before recording a note.",
+        };
       }
+      if (note.text.trim().length === 0 || note.text.length > 280) {
+        throw { code: -32000, message: "Notes are 1-280 characters." };
+      }
+      this.#prepared += 1;
+      this.#operations += 1;
+      const transaction = JSON.stringify({
+        partyId: input.partyId,
+        commandId: input.commandId,
+        text: note.text,
+      });
+      return {
+        preparedTransaction: bytesToBase64(
+          new TextEncoder().encode(transaction),
+        ),
+        // Canton's prepared hashes differ per prepare; so do these.
+        preparedTransactionHashHex: await sha256Hex(
+          `${transaction}#${String(this.#prepared)}`,
+        ),
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+      };
+    },
+    executeSubmissionAndWait: async (input) => {
+      const transaction = JSON.parse(
+        new TextDecoder().decode(base64ToBytes(input.preparedTransaction)),
+      ) as { partyId: string; commandId: string; text: string };
+      const prior = this.#updates.get(transaction.commandId);
+      if (prior) return prior;
+      const party = this.#parties.get(transaction.partyId);
+      if (!party) {
+        throw {
+          code: -32003,
+          message: "The simulated party was reset before submission.",
+        };
+      }
+      this.#offset += 1;
+      const update = {
+        updateId: `simulated-update-${String(this.#offset)}`,
+        completionOffset: this.#offset,
+      };
       const note: SimulationNote = {
-        noteId: deriveCantonPrivyStableId("simulation_note", [
-          operation.prepared.operationId,
-        ]),
-        partyId: operation.prepared.partyId,
-        text: operation.note ?? "",
-        controlMode: operation.controlMode,
-        recordedAt: completedAt,
+        noteId: update.updateId,
+        partyId: party.partyId,
+        text: transaction.text,
+        controlMode: party.controlMode,
+        recordedAt: new Date(this.#now()).toISOString(),
       };
       this.#notes.set(note.noteId, note);
-      result = { simulationOnly: true, action: operation.action, note };
-    }
+      this.#updates.set(transaction.commandId, update);
+      return update;
+    },
+    read: async (input) => {
+      if (input.resource === "/v2/state/ledger-end") {
+        return { offset: this.#offset };
+      }
+      return input.resource === "/v2/state/active-contracts-page"
+        ? { activeContracts: [], activeAtOffset: this.#offset }
+        : [];
+    },
+  };
 
-    const receipt: CantonPrivyOperationReceipt = {
-      operationId: operation.prepared.operationId,
-      requestId: operation.prepared.requestId,
-      partyId: operation.prepared.partyId,
-      outcome,
-      completedAt,
-      result,
-    };
-    operation.signatureBase64 = input.signatureBase64;
-    operation.receipt = receipt;
-    return receipt;
-  }
+  readonly parties: CantonPrivyPartyLedger = {
+    generateTopology: async (input) => {
+      this.#prepared += 1;
+      this.#operations += 1;
+      const topology = JSON.stringify({
+        partyHint: input.partyHint,
+        publicKeyBase64: input.publicKeyBase64,
+      });
+      return {
+        partyId: `${input.partyHint}::${input.publicKeyFingerprint}`,
+        // A Canton topology multi-hash starts with 0x12 0x20; a fresh one per prepare, as each prepare is a new
+        // operation.
+        multiHashHex: `1220${await sha256Hex(`${topology}#${String(this.#prepared)}`)}`,
+        topologyTransactions: [
+          bytesToBase64(new TextEncoder().encode(topology)),
+        ],
+      };
+    },
+    allocate: async (input) => {
+      if (this.#parties.has(input.partyId))
+        return { outcome: "already-existed" };
+      const topology = JSON.parse(
+        new TextDecoder().decode(
+          base64ToBytes(input.topologyTransactions[0] ?? ""),
+        ),
+      ) as { partyHint: string; publicKeyBase64: string };
+      this.#parties.set(input.partyId, {
+        partyId: input.partyId,
+        partyHint: topology.partyHint,
+        publicKeyBase64: topology.publicKeyBase64,
+        controlMode: this.#isManagedKey(topology.publicKeyBase64)
+          ? "managed"
+          : "browser",
+        createdAt: new Date(this.#now()).toISOString(),
+      });
+      return { outcome: "created" };
+    },
+  };
 
   getState(): SimulationState {
     return {
       simulationOnly: true,
       parties: [...this.#parties.values()],
       notes: [...this.#notes.values()],
-      operationCount: this.#operations.size,
+      operationCount: this.#operations,
     };
   }
 
   reset(): SimulationState {
-    this.#operations.clear();
-    this.#requests.clear();
     this.#parties.clear();
     this.#notes.clear();
+    this.#updates.clear();
+    this.#offset = 0;
+    this.#operations = 0;
     return this.getState();
   }
-
-  #prepare(input: {
-    readonly action: SimulationAction;
-    readonly controlMode: SimulationControlMode;
-    readonly identity: string;
-    readonly partyId: string;
-    readonly publicKeyBase64: string;
-    readonly publicKeyFingerprint: string;
-    readonly requestId: string;
-    readonly partyHint?: string;
-    readonly note?: string;
-  }): CantonPrivyPreparedOperation {
-    const operationId = deriveCantonPrivyStableId("simulation_operation", [
-      input.controlMode,
-      input.action,
-      input.requestId,
-      input.partyId,
-      input.identity,
-    ]);
-    const preparedAt = this.#now();
-    const issuedAt = new Date(preparedAt).toISOString();
-    const expiresAt = new Date(preparedAt + 5 * 60_000).toISOString();
-    const payloadBytes = new TextEncoder().encode(
-      JSON.stringify({
-        protocol: "canton-privy-local-simulation",
-        version: 1,
-        audience: SIMULATION_AUDIENCE,
-        action: input.action,
-        operationId,
-        requestId: input.requestId,
-        partyId: input.partyId,
-        publicKeyFingerprint: input.publicKeyFingerprint,
-        ...(input.partyHint ? { partyHint: input.partyHint } : {}),
-        ...(input.note ? { note: input.note } : {}),
-      }),
-    );
-    const payloadHex = bytesToHex(payloadBytes);
-    const prepared: CantonPrivyPreparedOperation = {
-      protocol: "canton-privy",
-      version: 1,
-      audience: SIMULATION_AUDIENCE,
-      operationId,
-      requestId: input.requestId,
-      purpose:
-        input.action === "create-party"
-          ? "external-party-topology"
-          : "interactive-submission",
-      partyId: input.partyId,
-      publicKeyBase64: input.publicKeyBase64,
-      publicKeyFingerprint: input.publicKeyFingerprint,
-      synchronizerId: SIMULATION_SYNCHRONIZER_ID,
-      payloadHex,
-      payloadBase64: bytesToBase64(payloadBytes),
-      issuedAt,
-      expiresAt,
-      bindingToken: globalThis.crypto.randomUUID(),
-      context: {
-        audience: SIMULATION_AUDIENCE,
-        action: input.action,
-        controlMode: input.controlMode,
-        requestId: input.requestId,
-      },
-    };
-    const record: PreparedRecord = {
-      action: input.action,
-      controlMode: input.controlMode,
-      identity: input.identity,
-      prepared,
-      ...(input.partyHint ? { partyHint: input.partyHint } : {}),
-      ...(input.note ? { note: input.note } : {}),
-    };
-    this.#operations.set(operationId, record);
-    this.#requests.set(
-      requestKey(input.controlMode, input.action, input.requestId),
-      operationId,
-    );
-    return prepared;
-  }
-
-  #findRequest(
-    controlMode: SimulationControlMode,
-    action: SimulationAction,
-    requestId: string,
-    identity: string,
-  ): PreparedRecord | null {
-    const operationId = this.#requests.get(
-      requestKey(controlMode, action, requestId),
-    );
-    if (!operationId) return null;
-    const record = this.#operations.get(operationId);
-    if (!record) {
-      throw new SimulationHttpError(409, "The request state is inconsistent.");
-    }
-    if (record.identity !== identity) {
-      throw new SimulationHttpError(
-        409,
-        "The request ID was already used with different inputs.",
-      );
-    }
-    return record;
-  }
-}
-
-export function toSigningRequest(
-  prepared: CantonPrivyPreparedOperation,
-): CantonEd25519SigningRequest {
-  return {
-    operationId: prepared.operationId,
-    purpose: prepared.purpose,
-    partyId: prepared.partyId,
-    publicKeyFingerprint: prepared.publicKeyFingerprint,
-    publicKeyBase64: prepared.publicKeyBase64,
-    synchronizerId: prepared.synchronizerId,
-    payloadHex: prepared.payloadHex,
-    payloadBase64: prepared.payloadBase64,
-    issuedAt: prepared.issuedAt,
-    expiresAt: prepared.expiresAt,
-    ...(prepared.context ? { context: prepared.context } : {}),
-  };
 }
 
 export function decodeSimulationPathname(
@@ -438,57 +255,18 @@ export function decodeSimulationPathname(
   }
 }
 
-function requestKey(
-  controlMode: SimulationControlMode,
-  action: SimulationAction,
-  requestId: string,
-): string {
-  return `${controlMode}:${action}:${requestId}`;
-}
-
-function assertAudience(value: string): void {
-  if (value !== SIMULATION_AUDIENCE) {
-    throw new SimulationHttpError(400, "The simulation audience is invalid.");
-  }
-}
-
-function requiredIdentifier(value: string, label: string): string {
-  const normalized = requiredString(value, label);
-  if (normalized.length > 256 || /[\r\n]/u.test(normalized)) {
-    throw new SimulationHttpError(400, `${label} is invalid.`);
-  }
-  return normalized;
-}
-
-function requiredString(value: string, label: string): string {
-  const normalized = typeof value === "string" ? value.trim() : "";
-  if (!normalized) {
-    throw new SimulationHttpError(400, `${label} is required.`);
-  }
-  return normalized;
-}
-
-function normalizePartyHint(value: string): string {
-  const normalized = requiredString(value, "partyHint").toLowerCase();
-  if (!/^[a-z][a-z0-9-]{1,31}$/u.test(normalized)) {
-    throw new SimulationHttpError(
-      400,
-      "Party hint must be 2-32 lowercase letters, digits, or hyphens.",
-    );
-  }
-  return normalized;
-}
-
-function normalizeNote(value: string): string {
-  const normalized = requiredString(value, "note");
-  if (normalized.length > 280) {
-    throw new SimulationHttpError(400, "Notes are limited to 280 characters.");
-  }
-  return normalized;
-}
-
-function bytesToHex(value: Uint8Array): string {
-  return Array.from(value, (byte) => byte.toString(16).padStart(2, "0")).join(
+async function sha256Hex(value: string): Promise<string> {
+  const digest = new Uint8Array(
+    await globalThis.crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(value),
+    ),
+  );
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(
     "",
   );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -1,106 +1,118 @@
 # canton-privy-sdk
 
-TypeScript helpers for binding Privy-backed Ed25519 signing to prepared Canton operations.
+TypeScript helpers for Canton parties whose Ed25519 key is a Privy wallet, as CIP-0103 (Canton dApp API) providers.
 
-The package has three supported entrypoints:
+The package has three entry points:
 
-- `@fairmint/canton-privy-sdk` — shared request, receipt, key, validation, and error types
-- `@fairmint/canton-privy-sdk/browser` — the CIP-0103 provider and browser-approved Privy Solana signing
-- `@fairmint/canton-privy-sdk/server` — the CIP-0103 backend, operation binding, linked-identity checks and
-  policy-managed signing
+- `@fairmint/canton-privy-sdk`: shared types and pure helpers (wire protocol, signing intents, keys, errors)
+- `@fairmint/canton-privy-sdk/browser`: the `user-signed` wallet kind (the provider, party onboarding and the fetch
+  client)
+- `@fairmint/canton-privy-sdk/server`: the CIP-0103 backend, the `privy-managed` wallet kind (the provider and party
+  onboarding) and linked-identity checks
 
-See [`package.json`](package.json) and [`src/index.ts`](src/index.ts) for the exact public surface.
+The browser entry never imports server code; a managed provider is server-only. See [`package.json`](package.json)
+and [`src/index.ts`](src/index.ts) for the exact public surface.
 
-## CIP-0103 provider
+## Two kinds of Privy wallet
 
-`createCantonPrivyCip103Provider` from `/browser` is a CIP-0103 (Canton dApp API) provider whose party key is the
-user's Privy Solana wallet. It drops into `@fairmint/canton-node-sdk` (0.0.278 or later) wallets unchanged:
+| `kind`          | Who holds the key                                                              | Who approves each signature                                                  | Entry      | Provider reaches the backend |
+| --------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- | ---------- | ---------------------------- |
+| `user-signed`   | The user's Privy embedded wallet, in the browser                               | The user: Privy's modal (`privy-prompt`) or the app's own UI (`app-confirm`) | `/browser` | Over HTTP (the fetch client) |
+| `privy-managed` | Privy, for the app's server, under an application policy and authorization key | The app's policy (`PrivyManagedCantonPolicy.authorize`); no user in the loop | `/server`  | In-process, with its `auth`  |
+
+- `wallet.kind` is required by every provider and onboarding call, and checked: a missing, unknown or wrongly cased
+  kind is refused with `WALLET_KIND_UNSUPPORTED`, and so is the other kind (`/browser` refuses `privy-managed`,
+  `/server` refuses `user-signed`).
+- Both kinds return the same `CantonPrivyCip103Provider` type and run the same CIP-0103 path: backend `prepare`, the
+  approval of the prepared operation (the user, or the policy), a Privy Ed25519 signature that the provider verifies,
+  backend `execute`; and the same reads, `ledgerApi` and `signMessage`. So any `@fairmint/canton-node-sdk` wallet works
+  on either.
+- Party onboarding (topology signing) is outside CIP-0103: `onboardCantonPrivyParty` is the one other call, takes the
+  same `wallet` and runs the same prepare, approve, sign, verify and submit steps.
+- Every approval comes after the backend prepared the operation, so the approver sees exactly what will be signed, and
+  approval spends the prepared operation's lifetime (5 minutes by default, `ttlMs` on the backend).
+
+## The app server is the Canton node
+
+The app's server hosts every party on its participant. `createCantonPrivyCip103Backend` from `/server` is the one
+backend for both kinds. Mount its `handle(body, auth)` on one POST route; a managed provider calls the same backend
+in-process, so both kinds pass the identical prepare, verify and execute checks.
 
 ```ts
-import { createTokenWallet } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
-import { useSignMessage } from "@privy-io/react-auth/solana";
 import {
-  createCantonPrivyCip103FetchClient,
-  createCantonPrivyCip103Provider,
-  describeCantonPrivyCip103Request,
-} from "@fairmint/canton-privy-sdk/browser";
+  CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
+  allowCantonPrivyCip103Choices,
+  assertPrivyIdentityLinkedSolanaKey,
+  createCantonPrivyCip103Backend,
+  createInMemoryCantonPrivyReplayStore,
+} from "@fairmint/canton-privy-sdk/server";
 
-const { signMessage } = useSignMessage();
-const provider = createCantonPrivyCip103Provider({
-  audience: "my-app", // the backend issuer's audience
-  wallet: privyWallet, // the user's Privy Solana wallet
-  signMessage,
-  partyId, // the external party onboarded for this wallet (namespace = the key's fingerprint)
-  networkId: "canton:devnet",
-  backend: createCantonPrivyCip103FetchClient({
-    url: "/api/canton",
-    getHeaders,
-  }),
-  approval: { mode: "privy-prompt", prompt: describeCantonPrivyCip103Request },
-});
-const tokenWallet = createTokenWallet({ provider, registry });
-await tokenWallet.acceptMintOffer(mintOfferCid);
-```
+type Auth =
+  | { readonly type: "session"; readonly identity: VerifiedPrivyIdentity }
+  | { readonly type: "managed"; readonly publicKeyBase64: string };
 
-It answers `getPrimaryAccount`, `listAccounts`, `status`, `connect`, `disconnect`, `isConnected`, `getActiveNetwork`,
-`prepareExecuteAndWait`, `signMessage` and `ledgerApi`. A write is: approval, backend `prepare`, a Privy Ed25519
-signature over the prepared transaction hash, backend `execute`. One code means one thing:
+const userRules = allowCantonPrivyCip103Choices(
+  CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
+);
+const managedRules = allowCantonPrivyCip103Choices([
+  {
+    templateId:
+      "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer",
+    choice: "MintOffer_Accept",
+  },
+]);
 
-| Code   | When                                                                                                                                                                                                                                                                                                                   | Submitted?                          |
-| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| 4001   | The user declined (in the app's confirm or in Privy)                                                                                                                                                                                                                                                                   | No                                  |
-| 4900   | `disconnect` aborted the request before the backend executed it                                                                                                                                                                                                                                                        | No                                  |
-| -32602 | Invalid parameters (including `actAs`/`readAs` naming another party)                                                                                                                                                                                                                                                   | No                                  |
-| -32000 | Refused before the backend executed it: another request is awaiting approval, the command policy, a backend, network, rate-limit or Privy failure, or a backend `execute` refusal found before the ledger was asked (bad signature or token, another account's operation); `data.backendCode` keeps the backend's code | No                                  |
-| -32003 | The ledger rejected the transaction                                                                                                                                                                                                                                                                                    | Yes, and rejected: nothing happened |
-| -32002 | The outcome is unknown (the backend handed it to the ledger, could not be reached after the signature was sent, or found the operation already claimed or expired, or its replay store failed, so it may have executed earlier)                                                                                        | Maybe: never resubmit automatically |
-
-Every not-submitted failure also carries `data.submitted: false`. `@fairmint/canton-node-sdk` reports 4001 as
-`rejected-by-user`, -32602, -32000 and -32003 as `failed`, and -32002 and 4900 as `unknown`.
-`signMessage` signs only text of 64 to 8192 bytes without control characters (so never a transaction hash), which
-node-sdk's `proveWalletOwnership` message satisfies.
-
-### Approval modes
-
-CIP-0103 has no prompt parameter, so the provider is configured with one:
-
-- `{ mode: "privy-prompt", prompt }`: Privy's own modal shows the prompt (`showWalletUIs: true`).
-- `{ mode: "app-confirm", confirm }`: the app asks the user in its own UI (`confirm` resolves true only after they
-  agreed), then Privy signs without its UI (`showWalletUIs: false`, apiv2's "auto" signing). Only the Privy embedded
-  wallet supports this, so it is refused for other wallets. `confirm: async () => true` lets any script in the page
-  sign unattended.
-
-### Backend
-
-The provider needs the app's server, which hosts the party on its participant. `createCantonPrivyCip103Backend` from
-`/server` gives a `handle(body, auth)` to mount on one POST route:
-
-```ts
-const backend = createCantonPrivyCip103Backend({
-  issuer, // createCantonPrivyOperationIssuer({ audience: "my-app", secret, replayStore })
+const backend = await createCantonPrivyCip103Backend<Auth>({
+  audience: "my-app",
+  secret, // at least 32 bytes, shared by every instance
+  replayStore, // permanent claims; a shared store when there is more than one instance
   ledger, // CantonPrivyCip103Ledger, below
-  resolveAccount: async (identity, claimed) => {
+  resolveAccount: async (auth, claimed, { op }) => {
+    if (auth.type === "managed") {
+      return auth.publicKeyBase64 === claimed.publicKeyBase64 ? claimed : null;
+    }
     assertPrivyIdentityLinkedSolanaKey({
-      verifiedIdentity: identity,
+      verifiedIdentity: auth.identity,
       publicKeyBase64: claimed.publicKeyBase64,
     });
+    // Onboarding creates the party, so only the key's ownership is checked.
+    if (op === "prepareParty" || op === "allocateParty") return claimed;
     return (await partyOfKey(claimed.publicKeyBase64)) === claimed.partyId
       ? claimed
       : null;
   },
-  authorizeCommand: allowCantonPrivyCip103Choices(
-    CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
-  ),
+  // Pass the whole input on: the rules also refuse a packageIdSelectionPreference.
+  authorizeCommand: (input) =>
+    input.auth.type === "managed" ? managedRules(input) : userRules(input),
   synchronizerId: "global-domain::1220...",
+  onboarding: {
+    ledger: partyLedger, // CantonPrivyPartyLedger, below
+    authorizeParty: ({ auth, partyHint }) => mayCreate(auth, partyHint),
+  },
 });
+
+// The HTTP route: only the session's auth, never anything from the request body.
 // Refuse bodies over a few MiB (for example 4 MiB) before parsing them.
-const { status, body } = await backend.handle(
-  await request.json(),
-  verifiedPrivyIdentity,
-);
+const { status, body } = await backend.handle(await request.json(), {
+  type: "session",
+  identity: verifiedPrivyIdentity,
+});
 ```
 
-The ledger port maps onto `@fairmint/canton-node-sdk`'s Ledger JSON API client:
+- `auth` is how the backend tells the kinds apart. Never derive a managed `auth` from request input: the HTTP route
+  passes only session auth, and only the server-side managed provider passes `{ type: "managed", ... }`.
+- `authorizeCommand` receives `auth`; keep managed rules at least as narrow as user-signed rules (a managed wallet has
+  no user to notice a bad command). It also receives the requested `synchronizerId` and
+  `packageIdSelectionPreference`. A preference can pin which vetted package version a `#pkg:Module:Entity` reference
+  runs, so `allowCantonPrivyCip103Choices` refuses any non-empty one (canton-node-sdk wallets never send one); a custom
+  policy should do the same unless it checks the package IDs. The signing intent carries both fields too.
+- `resolveAccount` receives `{ op }`. For `prepareParty` and `allocateParty` it checks key ownership only (the
+  identity-linked key for user-signed callers, the SDK-resolved key for managed ones), since the party does not exist
+  yet.
+- `onboarding` is optional; without it `prepareParty` and `allocateParty` answer -32601. `authorizeParty` is deny by
+  default (-32000).
+
+The ledger ports map onto `@fairmint/canton-node-sdk`'s Ledger JSON API client:
 
 - `prepareSubmission` → `prepareExternalTransaction` with one fixed participant `userId` (the same for execute, or
   command deduplication breaks), `actAs: [partyId]`, `readAs: []`, `hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2"`;
@@ -112,18 +124,20 @@ signature, signedBy: publicKeyFingerprint, format: "SIGNATURE_FORMAT_RAW", signi
   HTTP error with its `status`: 404, 405 and 501 become 4200, so node-sdk falls back from the paged read to the
   unpaged one (Canton 3.5 serves the paged read as GET only); 429 becomes -32005. Or throw `{ code }` with a CIP-0103
   code.
+- `CantonPrivyPartyLedger.generateTopology` → `generateExternalPartyTopology` for the DER key; return its `partyId`,
+  the multi-hash as hex and the topology transactions. `allocate` → `allocateExternalParty` with the signed
+  multi-hash; report a party that already existed as `already-existed`.
 
 What the backend enforces, and what the app must add:
 
-- Every call carries the account it acts as; `resolveAccount` must prove the caller owns it (Privy identity linked to
-  the key, and the app's own key-to-party record). The backend also checks the party's namespace is the key's
-  fingerprint.
+- Every call carries the account it acts as; `resolveAccount` must prove the caller owns it. The backend also checks
+  the party's namespace is the key's fingerprint.
 - `prepare` acts as that party only, after `authorizeCommand` allows the command (deny by default; -32000 otherwise).
   Writes cannot move assets without the party's signature; the risks are traffic the app's participant pays for (add
-  rate limits) and unattended signing in `app-confirm` mode.
-- `execute` accepts only the party's own prepared operation, once. The replay store's claims are permanent; the
-  in-memory store protects one process only, so serverless or multi-instance deployments need a shared store (or rely
-  on ledger command deduplication).
+  rate limits) and unattended signing (`app-confirm`, and every managed wallet).
+- `execute` and `allocateParty` accept only the party's own prepared operation, once. The replay store's claims are
+  permanent: the signature covers only the payload, and the same payload for the same party and purpose is the same
+  operation under any request ID. The in-memory store protects one process only.
 - `ledgerApi` forwards only `GET /v2/state/ledger-end` and `POST /v2/state/active-contracts-page` and
   `/v2/state/active-contracts`, with a rebuilt body filtered to the caller's party alone. This check is the only tenant
   isolation: the participant user usually reads every party it hosts. Every active-contracts read names
@@ -132,37 +146,194 @@ What the backend enforces, and what the app must add:
 - A command is at most 256 KiB of JSON and 64 levels deep; disclosed contracts are at most 100, and their
   `createdEventBlob`s 2 MiB together.
 - The binding token is MAC'd, not encrypted: it carries the prepared transaction to the browser, which may see what it
-  signs. Never put secrets in issuer state.
+  signs. The backend puts no secrets in it.
 
-## Party onboarding
+## User-signed (browser)
 
-Topology signing is outside CIP-0103, so creating the external party stays custom: the backend prepares the topology
-multi-hash and wraps it with `createCantonPrivyOperationIssuer(...).issue(...)`; the browser signs it with
-`createPrivyBrowserCantonSigner({ wallet, signMessage, approval })` through
-`createCantonPrivyBrowserClient(...).createParty(...)`; the backend checks it with `issuer.verifySubmission(...)` and
-allocates the party. The browser signer signs topology (`external-party-topology`) only and refuses anything else:
-transactions go through the CIP-0103 provider. The signature covers only the payload, and re-issuing the same payload for the same party and purpose gives the
-same operation ID under any request ID, so one signature is accepted once and replay claims must never lapse.
+```ts
+import { createTokenWallet } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+import { useSignMessage } from "@privy-io/react-auth/solana";
+import { describeCantonPrivySigningIntent } from "@fairmint/canton-privy-sdk";
+import {
+  createCantonPrivyCip103Provider,
+  createCantonPrivyFetchClient,
+  onboardCantonPrivyParty,
+  type CantonPrivyCip103Provider,
+} from "@fairmint/canton-privy-sdk/browser";
+
+const { signMessage } = useSignMessage();
+const wallet = {
+  kind: "user-signed",
+  privyWallet, // the user's Privy Solana embedded wallet
+  signMessage,
+  approval: { mode: "privy-prompt", prompt: describeCantonPrivySigningIntent },
+} as const;
+const backend = createCantonPrivyFetchClient({
+  url: "/api/canton",
+  getHeaders,
+});
+
+// Once per user: create the party (the user approves the topology in Privy).
+const { partyId } = await onboardCantonPrivyParty({
+  wallet,
+  audience: "my-app",
+  backend,
+  requestId, // an idempotency key the app stores
+  partyHint: "alice",
+});
+
+// The provider is async; useMemo cannot await, so create it in an effect and keep it in state.
+const [provider, setProvider] = useState<CantonPrivyCip103Provider | null>(
+  null,
+);
+useEffect(() => {
+  let cancelled = false;
+  void createCantonPrivyCip103Provider({
+    wallet,
+    audience: "my-app",
+    partyId,
+    networkId: "canton:devnet",
+    backend,
+  }).then((created) => {
+    if (!cancelled) setProvider(created);
+  });
+  return () => {
+    cancelled = true;
+  };
+}, [privyWallet, partyId]);
+
+// Once the provider is in state:
+const tokenWallet = createTokenWallet({ provider, registry });
+await tokenWallet.acceptMintOffer(mintOfferCid);
+```
+
+Approval modes (CIP-0103 has no prompt parameter, so the wallet is configured with one; both receive the
+`CantonPrivySigningIntent`, with the prepared operation for a transaction or a party):
+
+- `{ mode: "privy-prompt", prompt }`: Privy's own modal shows the prompt (`showWalletUIs: true`).
+- `{ mode: "app-confirm", confirm }`: the app asks the user in its own UI (`confirm` resolves true only after they
+  agreed), then Privy signs without its UI (`showWalletUIs: false`, apiv2's "auto" signing). Only the Privy embedded
+  wallet supports this, so it is refused for other wallets. `confirm: async () => true` lets any script in the page
+  sign unattended.
+
+## Privy-managed (server)
+
+```ts
+import { createTokenWallet } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+import {
+  createCantonPrivyCip103Provider,
+  onboardCantonPrivyParty,
+} from "@fairmint/canton-privy-sdk/server";
+
+const wallet = {
+  kind: "privy-managed",
+  resourceKey: "devnet/treasury", // one managed wallet per resource key and chain
+  chainType: "stellar",
+  displayName: "Treasury",
+  authorizationKey, // { keyRef, publicKeyDerBase64 }: the stage's P-256 authorization key
+  privy, // PrivyManagedWalletAdapter over Privy's server API
+  policy: {
+    id: "treasury-v1",
+    privyPolicyIds: ["<privy policy id>"],
+    // Judge the intent: the prepared transaction, the party topology or the message. Deny anything unrecognized.
+    authorize: async (intent) =>
+      intent.kind === "transaction" &&
+      isMintAccept(intent.command) &&
+      intent.packageIdSelectionPreference === undefined
+        ? { allow: true, decisionId: crypto.randomUUID() }
+        : { allow: false, reason: "not a treasury action" },
+  },
+} as const;
+// Called only after the managed wallet passed its checks, so it carries the key checked against Privy.
+const auth = (account) => ({
+  type: "managed",
+  publicKeyBase64: account.publicKeyBase64,
+});
+
+// Once: find the managed wallet (or create it, allowCreate: true) and create its party.
+const { partyId } = await onboardCantonPrivyParty({
+  wallet,
+  allowCreate: true,
+  audience: "my-app",
+  backend, // the same backend the HTTP route serves
+  auth,
+  requestId: "treasury-party",
+  partyHint: "treasury",
+});
+
+const provider = await createCantonPrivyCip103Provider({
+  wallet,
+  audience: "my-app",
+  partyId,
+  networkId: "canton:devnet",
+  backend,
+  auth,
+});
+await createTokenWallet({ provider, registry }).acceptMintOffer(mintOfferCid);
+```
+
+- Onboarding finds the wallet by its external ID (derived from `resourceKey` and `chainType`, then any
+  `legacyExternalIds`) and checks it exactly: key, chain, address, external ID, owner authorization key and policy set.
+  `allowCreate` is required: true only for a new lifecycle; false for any legacy or uncertain resource, where a
+  missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY` and never replaced.
+- The provider never creates a wallet, and `partyId`'s namespace must be the wallet key's fingerprint
+  (`WALLET_PUBLIC_KEY_MISMATCH` otherwise).
+- A policy denial is 4001 with `data.backendCode: "MANAGED_POLICY_DENIED"` (node-sdk reports it as
+  `rejected-by-user`); a policy that throws or answers malformed is -32000. Its status is `providerType: "remote"`
+  and `walletKind: "privy-managed"`.
+- `signMessage` is denied unless `allowMessage` allows the message and the policy authorizes it.
+- Its optional `signal` disconnects it. An abort before the signature reached the backend is 4900; during `execute`
+  it is -32002, because the execute keeps running.
+- Raw-sign idempotency keys cover the wallet, the operation, the policy, the payload and its expiry, so a re-prepared
+  operation is signed anew.
+
+## Errors
+
+`request` rejects with a `CantonPrivyCip103Error` (`ProviderRpcError`). One code means one thing:
+
+| Code   | When                                                                                                                                                                                                                                                                                                                                             | Submitted?                          |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------- |
+| 4001   | The user declined (in the app's confirm or in Privy), or the managed policy denied it (`data.backendCode: "MANAGED_POLICY_DENIED"`)                                                                                                                                                                                                              | No                                  |
+| 4900   | `disconnect` (or the managed provider's `signal`) aborted the request before the backend executed it                                                                                                                                                                                                                                             | No                                  |
+| -32602 | Invalid parameters (including `actAs`/`readAs` naming another party)                                                                                                                                                                                                                                                                             | No                                  |
+| -32000 | Refused before the backend executed it: another request is awaiting approval, the command policy, a managed policy failure, a backend, network, rate-limit or Privy failure, or a backend `execute` refusal found before the ledger was asked (bad signature or token, another account's operation); `data.backendCode` keeps the backend's code | No                                  |
+| -32003 | The ledger rejected the transaction                                                                                                                                                                                                                                                                                                              | Yes, and rejected: nothing happened |
+| -32002 | The outcome is unknown (the backend handed it to the ledger, could not be reached or was aborted after the signature was sent, or found the operation already claimed or expired, or its replay store failed, so it may have executed earlier)                                                                                                   | Maybe: never resubmit automatically |
+
+Every not-submitted failure also carries `data.submitted: false`. `@fairmint/canton-node-sdk` reports 4001 as
+`rejected-by-user`, -32602, -32000 and -32003 as `failed`, and -32002 and 4900 as `unknown`. `signMessage` signs only
+text of 64 to 8192 bytes without control characters (so never a transaction hash or a topology multi-hash), which
+node-sdk's `proveWalletOwnership` message satisfies.
+
+Onboarding rejects with a `CantonPrivyError` (for example `USER_REJECTED`, `MANAGED_POLICY_DENIED`,
+`PRIVY_SIGNATURE_INVALID`, `SIGNING_REQUEST_EXPIRED`) or the backend's `CantonPrivyCip103Error`.
+
+## canton-node-sdk version
+
+These examples and `npm run check:node-sdk-compat` target `@fairmint/canton-node-sdk` 0.0.278 and its
+`createTokenWallet` / `createTokenStandardWallet`. node-sdk is merging them into one `createWallet`, which replaces both
+once it is released; until then use `createTokenWallet`.
 
 ## Developer documentation
 
 - [Project wiki](https://github.com/Fairmint/canton-privy-sdk/wiki) — integration flow, security
   boundary, exported API map, and testing guidance
 
-The [demo](demo/) is a simulation of browser-approved and managed signing. It is not evidence of
-production identity, policy, key-storage, persistence, or replay guarantees.
+The [demo](demo/) is a simulation of the two wallet kinds. It is not evidence of production identity, policy,
+key-storage, persistence, or replay guarantees.
 
 ## Demo
 
-The [demo](demo/) illustrates where browser and backend signing responsibilities split. It is a
-simulation only — no real Privy account, Canton node, or backend is contacted, and every key and
-record lives in memory.
+The [demo](demo/) runs both wallet kinds through the SDK's real backend over an in-memory participant.
+It is a simulation only: no real Privy account or Canton node is contacted, and every key and record
+lives in memory.
 
-- **Hosted:** <https://privy.canton.fairmint.com/> — a static, in-browser build that runs the whole
-  simulation client-side with no server.
+- **Hosted:** <https://privy.canton.fairmint.com/> — a static build that runs the `user-signed` kind
+  with the backend in the page (a stand-in for the server). The `privy-managed` kind is server-only,
+  so it is not available there.
 - **Local:** `npm --prefix demo run dev` after installing its dependencies. This runs the Node
-  simulation server, which exposes the `/api/*` routes and performs Ed25519 verification server-side
-  for the fullest local walkthrough.
+  simulation server: the backend on `/api/canton`, and the `privy-managed` onboarding and provider
+  behind `/api/managed/*`.
 
 Fairmint publishes a static GitHub Pages build of the in-browser simulation on every push to
 `main`; to host your own copy, see [`.github/workflows/pages.yml`](.github/workflows/pages.yml) and

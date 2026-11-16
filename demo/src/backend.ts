@@ -1,9 +1,8 @@
-import {
-  createCantonPrivyFetchTransport,
-  type CantonPrivyBrowserTransport,
-} from "@fairmint/canton-privy-sdk/browser";
+import type { CantonPrivyCip103Client } from "@fairmint/canton-privy-sdk";
+import { createCantonPrivyFetchClient } from "@fairmint/canton-privy-sdk/browser";
 
 import {
+  CANTON_BACKEND_URL,
   createManagedParty,
   getSimulationState,
   recordManagedNote,
@@ -13,24 +12,28 @@ import { BrowserSimulation } from "./browserSimulation";
 import type { ManagedOperationResult, SimulationState } from "./types";
 
 /**
- * Abstracts where the simulation runs. The local `npm run dev` server exposes the
- * `/api/*` routes (`server` mode); the static Pages build runs the identical
- * simulation in-browser (`simulated` mode) so no backend is required.
+ * Abstracts where the simulation runs. The local `npm run dev` server exposes the backend route and the managed-wallet
+ * routes (`server` mode); the static Pages build runs the same backend in the page (`simulated` mode), where the
+ * server-only managed wallet kind is unavailable.
  */
 export interface DemoBackend {
   readonly simulated: boolean;
-  readonly transport: CantonPrivyBrowserTransport;
+  /** What the user-signed provider and onboarding reach: the app server's one backend route. */
+  readonly client: CantonPrivyCip103Client;
+  /** Managed wallets are server-only: absent in the static build. */
+  readonly managed: {
+    createManagedParty(input: {
+      readonly requestId: string;
+      readonly partyHint: string;
+    }): Promise<ManagedOperationResult>;
+    recordManagedNote(input: {
+      readonly requestId: string;
+      readonly partyId: string;
+      readonly note: string;
+    }): Promise<ManagedOperationResult>;
+  } | null;
   getSimulationState(): Promise<SimulationState>;
   resetSimulation(): Promise<SimulationState>;
-  createManagedParty(input: {
-    readonly requestId: string;
-    readonly partyHint: string;
-  }): Promise<ManagedOperationResult>;
-  recordManagedNote(input: {
-    readonly requestId: string;
-    readonly partyId: string;
-    readonly note: string;
-  }): Promise<ManagedOperationResult>;
 }
 
 /**
@@ -47,23 +50,18 @@ export function createDemoBackend(): DemoBackend {
     const simulation = new BrowserSimulation();
     return {
       simulated: true,
-      transport: simulation.transport,
+      client: simulation.client,
+      managed: null,
       getSimulationState: () => simulation.getSimulationState(),
       resetSimulation: () => simulation.resetSimulation(),
-      createManagedParty: (input) => simulation.createManagedParty(input),
-      recordManagedNote: (input) => simulation.recordManagedNote(input),
     };
   }
 
   return {
     simulated: false,
-    transport: createCantonPrivyFetchTransport({
-      preparePartyUrl: "/api/browser/party/prepare",
-      submitOperationUrl: "/api/browser/operations/submit",
-    }),
+    client: createCantonPrivyFetchClient({ url: CANTON_BACKEND_URL }),
+    managed: { createManagedParty, recordManagedNote },
     getSimulationState,
     resetSimulation,
-    createManagedParty,
-    recordManagedNote,
   };
 }

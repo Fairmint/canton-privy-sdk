@@ -5,27 +5,43 @@ import {
   bytesToBase64,
   deriveCantonEd25519PublicKeyFingerprint,
   deriveCantonPrivyStableId,
+  describeCantonPrivySigningIntent,
   ed25519PublicKeyBase64ToSolanaAddress,
-  ed25519PublicKeyBase64ToStellarAddress,
   normalizeEd25519PublicKeyForCanton,
   normalizePrivySignatureBytes,
-  parseCantonPrivyPreparedOperation,
-  validateCantonSigningRequest,
   verifyCantonEd25519Signature,
-  type CantonEd25519SigningRequest,
+  type CantonPrivyCip103Client,
   type CantonPrivyPreparedOperation,
+  type CantonPrivySigningIntent,
 } from "../src/index.js";
 import {
-  createCantonPrivyBrowserClient,
-  createCantonPrivyFetchTransport,
-  createPrivyBrowserCantonSigner,
+  validateCantonSigningRequest,
+  type CantonEd25519SigningRequest,
+} from "../src/internal/signing.js";
+import { parseCantonPrivyPreparedOperation } from "../src/internal/operation.js";
+import {
+  createCantonPrivyFetchClient,
+  onboardCantonPrivyParty as onboardUserSignedParty,
+  type CantonPrivyApproval,
 } from "../src/browser.js";
 import {
   assertPrivyIdentityLinkedSolanaKey,
-  ensurePrivyManagedCantonSigner,
   findPrivyIdentityLinkedSolanaKey,
-  type PrivyManagedCantonWallet,
+  onboardCantonPrivyParty as onboardManagedParty,
+  type PrivyManagedWalletRecord,
+  type PrivyManagedWalletAdapter,
 } from "../src/server.js";
+import {
+  AUDIENCE,
+  allowAllPolicy,
+  createAuthorizationKey as createTestAuthorizationKey,
+  createEd25519Key,
+  createManagedAdapter,
+  createTestBackend,
+  createTestPartyLedger,
+  managedWallet,
+  type TestAuth,
+} from "./support.js";
 
 interface TestEd25519Key {
   readonly publicKeyBase64: string;
@@ -55,20 +71,6 @@ async function createKey(): Promise<TestEd25519Key> {
         await crypto.subtle.sign({ name: "Ed25519" }, pair.privateKey, payload),
       );
     },
-  };
-}
-
-async function createAuthorizationKey() {
-  const pair = (await crypto.subtle.generateKey(
-    { name: "ECDSA", namedCurve: "P-256" },
-    true,
-    ["sign", "verify"],
-  )) as CryptoKeyPair;
-  return {
-    keyRef: "ssm://stage/canton-key",
-    publicKeyDerBase64: bytesToBase64(
-      new Uint8Array(await crypto.subtle.exportKey("spki", pair.publicKey)),
-    ),
   };
 }
 
@@ -230,415 +232,237 @@ describe("root protocol", () => {
   });
 });
 
-describe("browser signer and client", () => {
-  it("privy-prompt shows Privy's cancellable modal and verifies the signature", async () => {
-    const key = await createKey();
-    const signMessage = vi.fn(async ({ message }: { message: Uint8Array }) => ({
-      signature: await key.sign(
-        Array.from(message, (byte) => byte.toString(16).padStart(2, "0")).join(
-          "",
-        ),
-      ),
-    }));
-    const signer = createPrivyBrowserCantonSigner({
-      wallet: { address: key.address, standardWallet: { name: "Embedded" } },
-      signMessage,
-      approval: {
-        mode: "privy-prompt",
-        prompt: () => ({
-          title: "Create party",
-          description: "Create Alice's party.",
-          buttonText: "Approve",
-        }),
-      },
-      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
+const MANAGED: TestAuth = { type: "managed", publicKeyBase64: "" };
+
+/** A backend served over the fetch client, as a browser reaches it. */
+async function userSignedSetup(
+  options: {
+    readonly name?: string;
+    readonly approval?: CantonPrivyApproval;
+    readonly now?: () => number;
+    readonly sign?: (message: Uint8Array) => Promise<Uint8Array>;
+    readonly client?: (
+      inner: CantonPrivyCip103Client,
+    ) => CantonPrivyCip103Client;
+  } = {},
+) {
+  const key = await createEd25519Key();
+  const { backend, partyLedger } = await createTestBackend(
+    options.now ? { now: options.now } : {},
+  );
+  const inner = createCantonPrivyFetchClient({
+    url: "/api/canton",
+    fetch: async (_url, init) => {
+      const response = await backend.handle(JSON.parse(String(init?.body)), {
+        type: "session",
+      });
+      return new Response(JSON.stringify(response.body), {
+        status: response.status,
+      });
+    },
+  });
+  const signMessage = vi.fn(
+    async (input: {
+      readonly message: Uint8Array;
+      readonly options: { readonly uiOptions: unknown };
+    }) => ({
+      signature: await (options.sign ?? key.sign)(input.message),
+    }),
+  );
+  const wallet = {
+    kind: "user-signed" as const,
+    privyWallet: {
+      address: key.address,
+      standardWallet: { name: options.name ?? "Privy" },
+    },
+    signMessage,
+    approval: options.approval ?? {
+      mode: "privy-prompt" as const,
+      prompt: describeCantonPrivySigningIntent,
+    },
+  };
+  const onboard = (input: { requestId?: string; partyHint?: string } = {}) =>
+    onboardUserSignedParty({
+      wallet,
+      audience: AUDIENCE,
+      backend: options.client ? options.client(inner) : inner,
+      requestId: input.requestId ?? "request-1",
+      partyHint: input.partyHint ?? "alice",
+      ...(options.now ? { now: options.now } : {}),
     });
-    await expect(
-      signer.signCantonPayload(requestFor(key)),
-    ).resolves.toMatchObject({
-      signatureBase64: expect.any(String) as string,
+  return { key, wallet, signMessage, partyLedger, onboard };
+}
+
+describe("user-signed onboarding", () => {
+  it("privy-prompt shows Privy's cancellable modal, verifies the signature and allocates the party", async () => {
+    const { key, signMessage, partyLedger, onboard } = await userSignedSetup();
+    const result = await onboard();
+    expect(result).toMatchObject({
+      walletKind: "user-signed",
+      partyId: key.partyId,
+      publicKeyBase64: normalizeEd25519PublicKeyForCanton(key.publicKeyBase64),
+      outcome: "created",
+      receipt: { partyId: key.partyId, outcome: "created" },
     });
-    expect(signMessage).toHaveBeenCalledWith(
+    expect(signMessage.mock.calls[0]?.[0].options.uiOptions).toEqual({
+      title: "Create Canton party",
+      description: expect.stringContaining(key.partyId) as string,
+      buttonText: "Create party",
+      isCancellable: true,
+      showWalletUIs: true,
+    });
+    expect(partyLedger.allocate).toHaveBeenCalledWith(
       expect.objectContaining({
-        options: {
-          uiOptions: {
-            title: "Create party",
-            description: "Create Alice's party.",
-            buttonText: "Approve",
-            isCancellable: true,
-            showWalletUIs: true,
-          },
-        },
+        partyId: key.partyId,
+        publicKeyFingerprint: key.fingerprint,
+        topologyTransactions: ["dG9wb2xvZ3k="],
       }),
     );
+    await expect(onboard({ requestId: "request-2" })).resolves.toMatchObject({
+      outcome: "already-existed",
+    });
   });
 
-  it("signs party topology only; transactions go through the CIP-0103 provider", async () => {
-    const key = await createKey();
-    const signMessage = vi.fn();
-    const signer = createPrivyBrowserCantonSigner({
-      wallet: { address: key.address, standardWallet: { name: "Privy" } },
-      signMessage,
-      approval: {
-        mode: "privy-prompt",
-        prompt: () => ({
-          title: "Sign",
-          description: "Sign a Canton transaction.",
-          buttonText: "Approve",
-        }),
-      },
-      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
-    });
-    await expect(
-      signer.signCantonPayload(
-        requestFor(key, {
-          purpose: "interactive-submission",
-          payloadHex: "ab".repeat(32),
-          payloadBase64: bytesToBase64(new Uint8Array(32).fill(0xab)),
-        }),
-      ),
-    ).rejects.toMatchObject({
-      code: "INVALID_SIGNING_REQUEST",
-      message: expect.stringContaining("topology only") as unknown,
-    });
-    expect(signMessage).not.toHaveBeenCalled();
-  });
-
-  it("app-confirm asks the app first, then signs without Privy's UI", async () => {
-    const key = await createKey();
-    const signMessage = vi.fn(async ({ message }: { message: Uint8Array }) => ({
-      signature: await key.sign(
-        Array.from(message, (byte) => byte.toString(16).padStart(2, "0")).join(
-          "",
-        ),
-      ),
-    }));
+  it("app-confirm asks the app with the prepared topology, then signs without Privy's UI", async () => {
     const confirm = vi.fn(async () => true);
-    const signer = createPrivyBrowserCantonSigner({
-      wallet: { address: key.address, standardWallet: { name: "Privy" } },
-      signMessage,
+    const { key, signMessage, onboard } = await userSignedSetup({
       approval: { mode: "app-confirm", confirm },
-      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
     });
-    await expect(
-      signer.signCantonPayload(requestFor(key)),
-    ).resolves.toMatchObject({
-      signatureBase64: expect.any(String) as string,
-    });
+    await onboard();
     expect(confirm).toHaveBeenCalledWith(
-      expect.objectContaining({ purpose: "external-party-topology" }),
+      expect.objectContaining({
+        kind: "party",
+        partyId: key.partyId,
+        partyHint: "alice",
+        prepared: expect.objectContaining({
+          purpose: "external-party-topology",
+          payloadHex: expect.stringMatching(/^1220/u) as unknown,
+        }) as unknown,
+      }),
       expect.objectContaining({ signal: expect.any(AbortSignal) as unknown }),
     );
-    expect(signMessage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        options: { uiOptions: { showWalletUIs: false } },
-      }),
-    );
-
-    confirm.mockResolvedValueOnce(false);
-    signMessage.mockClear();
-    await expect(
-      signer.signCantonPayload(requestFor(key)),
-    ).rejects.toMatchObject({ code: "USER_REJECTED" });
-    expect(signMessage).not.toHaveBeenCalled();
+    const intent = (confirm.mock.calls[0] as unknown[])[0] as {
+      prepared: Record<string, unknown>;
+    };
+    expect("bindingToken" in intent.prepared).toBe(false);
+    expect(signMessage.mock.calls[0]?.[0].options.uiOptions).toEqual({
+      showWalletUIs: false,
+    });
   });
 
   it("refuses app-confirm for a wallet that is not the Privy embedded wallet", async () => {
-    const key = await createKey();
-    expect(() =>
-      createPrivyBrowserCantonSigner({
-        wallet: { address: key.address, standardWallet: { name: "Phantom" } },
-        signMessage: vi.fn(),
-        approval: { mode: "app-confirm", confirm: async () => true },
-      }),
-    ).toThrow(/Privy embedded wallet/u);
+    const { onboard } = await userSignedSetup({
+      name: "Phantom",
+      approval: { mode: "app-confirm", confirm: async () => true },
+    });
+    await expect(onboard()).rejects.toThrowError(/Privy embedded wallet/u);
   });
 
-  it("rechecks expiry after browser signature verification", async () => {
-    const key = await createKey();
-    const validNow = Date.parse("2026-07-09T12:01:00.000Z");
-    const expiredNow = Date.parse("2026-07-09T12:05:00.000Z");
-    let clockReads = 0;
-    const signer = createPrivyBrowserCantonSigner({
-      wallet: { address: key.address },
-      signMessage: async ({ message }) => ({
-        signature: await key.sign(
-          Array.from(message, (byte) =>
-            byte.toString(16).padStart(2, "0"),
-          ).join(""),
-        ),
-      }),
-      approval: {
-        mode: "privy-prompt",
-        prompt: () => ({
-          title: "Create party",
-          description: "Create the requested Canton party.",
-          buttonText: "Approve",
-        }),
-      },
-      now: () => (++clockReads < 4 ? validNow : expiredNow),
+  it("reports a decline as USER_REJECTED and allocates nothing", async () => {
+    const { signMessage, partyLedger, onboard } = await userSignedSetup({
+      approval: { mode: "app-confirm", confirm: async () => false },
     });
-
-    await expect(
-      signer.signCantonPayload(requestFor(key)),
-    ).rejects.toMatchObject({ code: "SIGNING_REQUEST_EXPIRED" });
+    await expect(onboard()).rejects.toMatchObject({ code: "USER_REJECTED" });
+    expect(signMessage).not.toHaveBeenCalled();
+    expect(partyLedger.allocate).not.toHaveBeenCalled();
   });
 
   it("fails closed on a wrong signature", async () => {
-    const key = await createKey();
-    const wrong = await createKey();
-    const signer = createPrivyBrowserCantonSigner({
-      wallet: { address: key.address },
-      signMessage: async ({ message }) => ({
-        signature: await wrong.sign(
-          Array.from(message, (byte) =>
-            byte.toString(16).padStart(2, "0"),
-          ).join(""),
-        ),
-      }),
-      approval: {
-        mode: "privy-prompt",
-        prompt: () => ({
-          title: "Sign",
-          description: "Sign it",
-          buttonText: "Sign",
-        }),
-      },
-      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
+    const other = await createEd25519Key("mallory");
+    const { partyLedger, onboard } = await userSignedSetup({
+      sign: other.sign,
     });
-    await expect(
-      signer.signCantonPayload(requestFor(key)),
-    ).rejects.toMatchObject({
+    await expect(onboard()).rejects.toMatchObject({
       code: "PRIVY_SIGNATURE_INVALID",
     });
+    expect(partyLedger.allocate).not.toHaveBeenCalled();
   });
 
   it("rechecks expiry after the user finishes approving", async () => {
-    const key = await createKey();
-    let now = Date.parse("2026-07-09T12:04:59.000Z");
-    const signer = createPrivyBrowserCantonSigner({
-      wallet: { address: key.address },
-      signMessage: async ({ message }) => {
-        const signature = await key.sign(
-          Array.from(message, (byte) =>
-            byte.toString(16).padStart(2, "0"),
-          ).join(""),
-        );
-        now = Date.parse("2026-07-09T12:05:00.000Z");
-        return { signature };
-      },
-      approval: {
-        mode: "privy-prompt",
-        prompt: () => ({
-          title: "Sign",
-          description: "Sign the Canton request.",
-          buttonText: "Sign",
-        }),
-      },
+    let now = Date.now();
+    const { signMessage, onboard } = await userSignedSetup({
       now: () => now,
-    });
-    await expect(
-      signer.signCantonPayload(requestFor(key)),
-    ).rejects.toMatchObject({ code: "SIGNING_REQUEST_EXPIRED" });
-  });
-
-  it("coordinates prepare, approval, and submit without exposing Canton clients", async () => {
-    const key = await createKey();
-    const signer = createPrivyBrowserCantonSigner({
-      wallet: { address: key.address },
-      signMessage: async ({ message }) => ({
-        signature: await key.sign(
-          Array.from(message, (byte) =>
-            byte.toString(16).padStart(2, "0"),
-          ).join(""),
-        ),
-      }),
       approval: {
-        mode: "privy-prompt",
-        prompt: () => ({
-          title: "Sign",
-          description: "Sign it",
-          buttonText: "Sign",
-        }),
-      },
-      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
-    });
-    const prepared = preparedFor(key);
-    const transport = {
-      prepareParty: vi.fn(async () => prepared),
-      submitOperation: vi.fn(async () => ({
-        operationId: prepared.operationId,
-        requestId: prepared.requestId,
-        partyId: prepared.partyId,
-        outcome: "created" as const,
-        completedAt: "2026-07-09T12:01:01.000Z",
-      })),
-    };
-    const client = createCantonPrivyBrowserClient({
-      audience: "fairmint-apiv2",
-      signer,
-      transport,
-      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
-    });
-    await expect(
-      client.createParty({ requestId: " request-1 ", partyHint: " alice " }),
-    ).resolves.toMatchObject({ outcome: "created" });
-    expect(transport.prepareParty).toHaveBeenCalledWith(
-      expect.objectContaining({ requestId: "request-1", partyHint: "alice" }),
-    );
-    expect(transport.submitOperation).toHaveBeenCalledWith(
-      expect.objectContaining({
-        bindingToken: "opaque-binding-token",
-        signatureBase64: expect.any(String) as string,
-      }),
-    );
-  });
-
-  it("rejects a prepared operation that does not match the requested party action", async () => {
-    const key = await createKey();
-    const signer = createPrivyBrowserCantonSigner({
-      wallet: { address: key.address },
-      signMessage: vi.fn(),
-      approval: {
-        mode: "privy-prompt",
-        prompt: () => ({
-          title: "Create party",
-          description: "Create the requested Canton party.",
-          buttonText: "Approve",
-        }),
-      },
-      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
-    });
-    const mismatches: CantonPrivyPreparedOperation[] = [
-      preparedFor(key, { requestId: "another-request" }),
-      preparedFor(key, { purpose: "interactive-submission" }),
-      preparedFor(key, {
-        partyId: `bob::${deriveCantonEd25519PublicKeyFingerprint(key.publicKeyBase64)}`,
-      }),
-    ];
-
-    for (const prepared of mismatches) {
-      const client = createCantonPrivyBrowserClient({
-        audience: "fairmint-apiv2",
-        signer,
-        transport: {
-          prepareParty: async () => prepared,
-          submitOperation: vi.fn(),
+        mode: "app-confirm",
+        confirm: async () => {
+          now += 6 * 60_000;
+          return true;
         },
-        now: () => Date.parse("2026-07-09T12:01:00.000Z"),
+      },
+    });
+    await expect(onboard()).rejects.toMatchObject({
+      code: "SIGNING_REQUEST_EXPIRED",
+    });
+    expect(signMessage).not.toHaveBeenCalled();
+  });
+
+  it("rechecks expiry after browser signature verification", async () => {
+    let now = Date.now();
+    const key = await createEd25519Key();
+    const { partyLedger, onboard } = await userSignedSetup({
+      now: () => now,
+      sign: async (message) => {
+        now += 6 * 60_000;
+        return key.sign(message);
+      },
+    });
+    await expect(onboard()).rejects.toMatchObject({
+      code: "SIGNING_REQUEST_EXPIRED",
+    });
+    expect(partyLedger.allocate).not.toHaveBeenCalled();
+  });
+
+  it("rejects a prepared operation that does not match the requested party", async () => {
+    const other = await createEd25519Key("bob");
+    for (const change of [
+      { partyId: other.partyId },
+      { purpose: "interactive-submission" },
+      { requestId: "another-request" },
+      { audience: "another-app" },
+    ]) {
+      const { signMessage, onboard } = await userSignedSetup({
+        client: (inner) => ({
+          async call(op, account, params, callOptions) {
+            const result = await inner.call(op, account, params, callOptions);
+            return (
+              op === "prepareParty"
+                ? { ...(result as Record<string, unknown>), ...change }
+                : result
+            ) as never;
+          },
+        }),
       });
-      await expect(
-        client.prepareParty({ requestId: "request-1", partyHint: "alice" }),
-      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+      await expect(onboard(), JSON.stringify(change)).rejects.toBeInstanceOf(
+        CantonPrivyError,
+      );
+      expect(signMessage).not.toHaveBeenCalled();
     }
   });
 
   it("rejects a reserved Canton party separator before preparing", async () => {
-    const key = await createKey();
-    const prepareParty = vi.fn();
-    const client = createCantonPrivyBrowserClient({
-      audience: "fairmint-apiv2",
-      signer: createPrivyBrowserCantonSigner({
-        wallet: { address: key.address },
-        signMessage: vi.fn(),
-        approval: {
-          mode: "privy-prompt",
-          prompt: () => ({
-            title: "Create party",
-            description: "Create the requested Canton party.",
-            buttonText: "Approve",
-          }),
+    const { partyLedger, onboard } = await userSignedSetup();
+    await expect(onboard({ partyHint: "alice::bob" })).rejects.toThrowError(
+      /separator/u,
+    );
+    expect(partyLedger.generateTopology).not.toHaveBeenCalled();
+  });
+
+  it("rejects a receipt for another operation", async () => {
+    const { onboard } = await userSignedSetup({
+      client: (inner) => ({
+        async call(op, account, params, callOptions) {
+          const result = await inner.call(op, account, params, callOptions);
+          return (
+            op === "allocateParty"
+              ? { ...(result as Record<string, unknown>), requestId: "other" }
+              : result
+          ) as never;
         },
       }),
-      transport: {
-        prepareParty,
-        submitOperation: vi.fn(),
-      },
     });
-
-    await expect(
-      client.prepareParty({
-        requestId: "request-1",
-        partyHint: "alice::reserved",
-      }),
-    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
-    expect(prepareParty).not.toHaveBeenCalled();
-  });
-
-  it("rejects a generic submission receipt for a party operation", async () => {
-    const key = await createKey();
-    const prepared = preparedFor(key);
-    const signer = createPrivyBrowserCantonSigner({
-      wallet: { address: key.address },
-      signMessage: async ({ message }) => ({
-        signature: await key.sign(
-          Array.from(message, (byte) =>
-            byte.toString(16).padStart(2, "0"),
-          ).join(""),
-        ),
-      }),
-      approval: {
-        mode: "privy-prompt",
-        prompt: () => ({
-          title: "Create party",
-          description: "Create the requested Canton party.",
-          buttonText: "Approve",
-        }),
-      },
-      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
+    await expect(onboard()).rejects.toMatchObject({
+      code: "TRANSPORT_INVALID_RESPONSE",
     });
-    const client = createCantonPrivyBrowserClient({
-      audience: "fairmint-apiv2",
-      signer,
-      transport: {
-        prepareParty: async () => prepared,
-        submitOperation: async () => ({
-          operationId: prepared.operationId,
-          requestId: prepared.requestId,
-          partyId: prepared.partyId,
-          outcome: "submitted",
-          completedAt: "2026-07-09T12:01:01.000Z",
-        }),
-      },
-      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
-    });
-    await expect(
-      client.createParty({ requestId: "request-1", partyHint: "alice" }),
-    ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
-  });
-
-  it("validates fetch transport responses", async () => {
-    const key = await createKey();
-    const fetchMock = vi.fn(
-      async () =>
-        new Response(JSON.stringify(preparedFor(key)), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        }),
-    );
-    const transport = createCantonPrivyFetchTransport({
-      preparePartyUrl: "/prepare",
-      submitOperationUrl: "/submit",
-      fetch: fetchMock,
-      getHeaders: () => ({ authorization: "Bearer token" }),
-    });
-    await expect(
-      transport.prepareParty({
-        audience: "fairmint-apiv2",
-        requestId: "request-1",
-        partyHint: "alice",
-        publicKeyBase64: key.publicKeyBase64,
-      }),
-    ).resolves.toMatchObject({ operationId: "operation-1" });
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/prepare",
-      expect.objectContaining({
-        method: "POST",
-        headers: expect.objectContaining({
-          authorization: "Bearer token",
-        }) as unknown,
-      }),
-    );
   });
 });
 
@@ -675,504 +499,280 @@ describe("server identity", () => {
   });
 });
 
-describe("managed signer", () => {
-  it("stops before wallet access when signer setup is already cancelled", async () => {
-    const controller = new AbortController();
-    const findWalletByExternalIds = vi.fn();
-    controller.abort();
+describe("privy-managed wallet resolution and onboarding", () => {
+  async function managedSetup(
+    options: {
+      readonly existing?: boolean;
+      readonly now?: () => number;
+      readonly policy?: Parameters<typeof allowAllPolicy>[0];
+      readonly rawSign?: PrivyManagedWalletAdapter["rawSign"];
+      readonly partyLedger?: ReturnType<typeof createTestPartyLedger>;
+    } = {},
+  ) {
+    const key = await createEd25519Key();
+    const authorizationKey = await createTestAuthorizationKey();
+    const adapter = createManagedAdapter(key, authorizationKey, {
+      ...(options.existing ? { existing: true } : {}),
+    });
+    if (options.rawSign) adapter.rawSign.mockImplementation(options.rawSign);
+    const policy = allowAllPolicy(options.policy ?? {});
+    const { backend, partyLedger } = await createTestBackend({
+      ...(options.now ? { now: options.now } : {}),
+      ...(options.partyLedger ? { partyLedger: options.partyLedger } : {}),
+    });
+    const wallet = managedWallet(authorizationKey, adapter, { policy });
+    const onboard = (
+      input: {
+        readonly allowCreate?: boolean;
+        readonly signal?: AbortSignal;
+        readonly wallet?: typeof wallet;
+      } = {},
+    ) =>
+      onboardManagedParty({
+        wallet: input.wallet ?? wallet,
+        allowCreate: input.allowCreate ?? true,
+        audience: AUDIENCE,
+        backend,
+        auth: (account): TestAuth => ({
+          type: "managed",
+          publicKeyBase64: account.publicKeyBase64,
+        }),
+        requestId: "request-1",
+        partyHint: "treasury",
+        ...(options.now ? { now: options.now } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+      });
+    return {
+      key,
+      authorizationKey,
+      adapter,
+      policy,
+      wallet,
+      partyLedger,
+      onboard,
+    };
+  }
 
-    await expect(
-      ensurePrivyManagedCantonSigner({
-        resourceKey: "devnet/5n/cancelled-setup",
-        chainType: "stellar",
-        displayName: "Cancelled setup",
-        authorizationKey: {
-          keyRef: "unused",
-          publicKeyDerBase64: "unused",
-        },
-        privy: {
-          findWalletByExternalIds,
-          createWallet: vi.fn(),
-          rawSign: vi.fn(),
-        },
-        policy: {
-          id: "managed-canton",
-          privyPolicyIds: ["policy-1"],
-          authorize: vi.fn(),
-        },
-        allowCreate: false,
-        signal: controller.signal,
-      }),
-    ).rejects.toMatchObject({ code: "SIGNING_ABORTED", phase: "wallet" });
-    expect(findWalletByExternalIds).not.toHaveBeenCalled();
+  it("stops before wallet access when onboarding is already cancelled", async () => {
+    const { adapter, onboard } = await managedSetup();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(onboard({ signal: controller.signal })).rejects.toMatchObject({
+      code: "SIGNING_ABORTED",
+      phase: "wallet",
+    });
+    expect(adapter.findWalletByExternalIds).not.toHaveBeenCalled();
   });
 
   it("rejects malformed P-256 authorization public keys before wallet lookup", async () => {
+    const { adapter, wallet, onboard } = await managedSetup();
     const invalidDer = new Uint8Array(91);
     invalidDer.set(base64ToBytes("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE"));
-    const findWalletByExternalIds = vi.fn();
-
     await expect(
-      ensurePrivyManagedCantonSigner({
-        resourceKey: "devnet/5n/invalid-authorization-key",
-        chainType: "stellar",
-        displayName: "Invalid authorization key",
-        authorizationKey: {
-          keyRef: "ssm://stage/invalid-canton-key",
-          publicKeyDerBase64: bytesToBase64(invalidDer),
+      onboard({
+        wallet: {
+          ...wallet,
+          authorizationKey: {
+            keyRef: "ssm://stage/invalid-canton-key",
+            publicKeyDerBase64: bytesToBase64(invalidDer),
+          },
         },
-        privy: {
-          findWalletByExternalIds,
-          createWallet: vi.fn(),
-          rawSign: vi.fn(),
-        },
-        policy: {
-          id: "managed-canton",
-          privyPolicyIds: ["policy-1"],
-          authorize: vi.fn(),
-        },
-        allowCreate: false,
       }),
     ).rejects.toMatchObject({ code: "AUTHORIZATION_KEY_UNAVAILABLE" });
-    expect(findWalletByExternalIds).not.toHaveBeenCalled();
+    expect(adapter.findWalletByExternalIds).not.toHaveBeenCalled();
   });
 
   it("maps malformed managed-wallet metadata to a typed Privy response error", async () => {
-    const authorizationKey = await createAuthorizationKey();
-    const malformedWallet = {
+    const { adapter, onboard } = await managedSetup();
+    adapter.findWalletByExternalIds.mockResolvedValueOnce({
       walletId: 42,
       externalId: "wallet-external-id",
       chainType: "stellar",
       address: "invalid",
       publicKeyBase64: "invalid",
-      ownerAuthorizationPublicKeyDerBase64: authorizationKey.publicKeyDerBase64,
+      ownerAuthorizationPublicKeyDerBase64: "invalid",
       policyIds: ["policy-1"],
-    } as unknown as PrivyManagedCantonWallet;
-
-    await expect(
-      ensurePrivyManagedCantonSigner({
-        resourceKey: "devnet/5n/malformed-wallet",
-        chainType: "stellar",
-        displayName: "Malformed wallet",
-        authorizationKey,
-        privy: {
-          findWalletByExternalIds: async () => malformedWallet,
-          createWallet: vi.fn(),
-          rawSign: vi.fn(),
-        },
-        policy: {
-          id: "managed-canton",
-          privyPolicyIds: ["policy-1"],
-          authorize: vi.fn(),
-        },
-        allowCreate: false,
-      }),
-    ).rejects.toMatchObject({
+    } as unknown as PrivyManagedWalletRecord);
+    await expect(onboard()).rejects.toMatchObject({
       code: "PRIVY_INVALID_RESPONSE",
       phase: "wallet",
     });
   });
 
   it("maps malformed raw-sign responses to a typed Privy response error", async () => {
-    const key = await createKey();
-    const authorizationKey = await createAuthorizationKey();
-    const signer = await ensurePrivyManagedCantonSigner({
-      resourceKey: "devnet/5n/malformed-signature",
-      chainType: "stellar",
-      displayName: "Malformed signature",
-      authorizationKey,
-      privy: {
-        findWalletByExternalIds: async ({ externalIds }) => ({
-          walletId: "wallet-malformed-signature",
-          externalId: externalIds[0],
-          chainType: "stellar",
-          address: ed25519PublicKeyBase64ToStellarAddress(key.publicKeyBase64),
-          publicKeyBase64: key.publicKeyBase64,
-          ownerAuthorizationPublicKeyDerBase64:
-            authorizationKey.publicKeyDerBase64,
-          policyIds: ["policy-1"],
-        }),
-        createWallet: vi.fn(),
-        rawSign: async () =>
-          ({ signatureHex: 42 }) as unknown as {
-            readonly signatureHex: string;
-          },
-      },
-      policy: {
-        id: "managed-canton",
-        privyPolicyIds: ["policy-1"],
-        authorize: async () => ({
-          allow: true,
-          decisionId: "decision-invalid",
-        }),
-      },
-      allowCreate: false,
-      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
+    const { partyLedger, onboard } = await managedSetup({
+      rawSign: async () =>
+        ({ signatureHex: 42 }) as unknown as { readonly signatureHex: string },
     });
-
-    await expect(
-      signer.signCantonPayload(requestFor(key)),
-    ).rejects.toMatchObject({
+    await expect(onboard()).rejects.toMatchObject({
       code: "PRIVY_INVALID_RESPONSE",
       phase: "verify",
     });
+    expect(partyLedger.allocate).not.toHaveBeenCalled();
   });
 
   it("propagates cancellation signals through wallet, policy, and raw-sign adapters", async () => {
-    const key = await createKey();
-    const authorizationKey = await createAuthorizationKey();
+    const { adapter, policy, onboard } = await managedSetup();
     const controller = new AbortController();
-    const findWalletByExternalIds = vi.fn(async ({ externalIds }) => ({
-      walletId: "wallet-signal",
-      externalId: externalIds[0],
-      chainType: "stellar" as const,
-      address: ed25519PublicKeyBase64ToStellarAddress(key.publicKeyBase64),
-      publicKeyBase64: key.publicKeyBase64,
-      ownerAuthorizationPublicKeyDerBase64: authorizationKey.publicKeyDerBase64,
-      policyIds: ["policy-1"] as const,
-    }));
-    const authorize = vi.fn(async () => ({
-      allow: true as const,
-      decisionId: "decision-signal",
-    }));
-    const rawSign = vi.fn(async ({ payloadHex }) => ({
-      signatureHex: Array.from(await key.sign(payloadHex), (byte) =>
-        byte.toString(16).padStart(2, "0"),
-      ).join(""),
-    }));
-    const signer = await ensurePrivyManagedCantonSigner({
-      resourceKey: "devnet/5n/signal",
-      chainType: "stellar",
-      displayName: "Signal propagation",
-      authorizationKey,
-      privy: {
-        findWalletByExternalIds,
-        createWallet: vi.fn(),
-        rawSign,
-      },
-      policy: {
-        id: "managed-canton",
-        privyPolicyIds: ["policy-1"],
-        authorize,
-      },
-      allowCreate: false,
-      signal: controller.signal,
-      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
-    });
-    await signer.signCantonPayload(requestFor(key), {
-      signal: controller.signal,
-    });
-
-    expect(findWalletByExternalIds).toHaveBeenCalledWith(
+    await onboard({ signal: controller.signal });
+    expect(adapter.findWalletByExternalIds).toHaveBeenCalledWith(
       expect.objectContaining({ signal: controller.signal }),
     );
+    expect(adapter.rawSign).toHaveBeenCalledWith(
+      expect.objectContaining({ signal: expect.any(AbortSignal) as unknown }),
+    );
+    const authorize = policy.authorize as ReturnType<typeof vi.fn>;
     expect(authorize).toHaveBeenCalledWith(expect.any(Object), {
-      signal: controller.signal,
+      signal: expect.any(AbortSignal) as unknown,
     });
-    expect(rawSign).toHaveBeenCalledWith(
-      expect.objectContaining({ signal: controller.signal }),
-    );
   });
 
-  it("rejects an already-cancelled signing request before policy evaluation", async () => {
-    const key = await createKey();
-    const authorizationKey = await createAuthorizationKey();
-    const authorize = vi.fn();
-    const rawSign = vi.fn();
-    const signer = await ensurePrivyManagedCantonSigner({
-      resourceKey: "devnet/5n/cancelled-signing",
-      chainType: "stellar",
-      displayName: "Cancelled signing",
-      authorizationKey,
-      privy: {
-        findWalletByExternalIds: async ({ externalIds }) => ({
-          walletId: "wallet-cancelled-signing",
-          externalId: externalIds[0],
-          chainType: "stellar",
-          address: ed25519PublicKeyBase64ToStellarAddress(key.publicKeyBase64),
-          publicKeyBase64: key.publicKeyBase64,
-          ownerAuthorizationPublicKeyDerBase64:
-            authorizationKey.publicKeyDerBase64,
-          policyIds: ["policy-1"],
-        }),
-        createWallet: vi.fn(),
-        rawSign,
-      },
-      policy: {
-        id: "managed-canton",
-        privyPolicyIds: ["policy-1"],
-        authorize,
-      },
-      allowCreate: false,
-      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
-    });
+  it("stops before the policy when cancelled after the backend prepared", async () => {
     const controller = new AbortController();
-    controller.abort();
-
-    await expect(
-      signer.signCantonPayload(requestFor(key), {
-        signal: controller.signal,
-      }),
-    ).rejects.toMatchObject({ code: "SIGNING_ABORTED", phase: "policy" });
-    expect(authorize).not.toHaveBeenCalled();
-    expect(rawSign).not.toHaveBeenCalled();
+    const partyLedger = createTestPartyLedger();
+    const generate = partyLedger.generateTopology.getMockImplementation();
+    partyLedger.generateTopology.mockImplementation(async (input) => {
+      controller.abort();
+      return generate!(input);
+    });
+    const { adapter, policy, onboard } = await managedSetup({ partyLedger });
+    await expect(onboard({ signal: controller.signal })).rejects.toMatchObject({
+      code: "SIGNING_ABORTED",
+    });
+    expect(policy.authorize).not.toHaveBeenCalled();
+    expect(adapter.rawSign).not.toHaveBeenCalled();
   });
 
-  it("finds or creates idempotently, applies policy, signs, and verifies", async () => {
-    const key = await createKey();
-    const authorizationKey = await createAuthorizationKey();
-    let storedWallet: PrivyManagedCantonWallet | null = null;
-    const createWallet = vi.fn(async (input: { externalId: string }) => {
-      storedWallet = {
-        walletId: "wallet-1",
-        externalId: input.externalId,
-        chainType: "stellar",
-        address: ed25519PublicKeyBase64ToStellarAddress(key.publicKeyBase64),
-        publicKeyBase64: key.publicKeyBase64,
-        ownerAuthorizationPublicKeyDerBase64:
-          authorizationKey.publicKeyDerBase64,
-        policyIds: ["policy-1"],
-      };
-      return storedWallet;
+  it("finds or creates idempotently, applies policy, signs, verifies and allocates", async () => {
+    const { key, adapter, policy, partyLedger, onboard } = await managedSetup();
+    const first = await onboard();
+    expect(first).toMatchObject({
+      walletKind: "privy-managed",
+      partyId: `treasury::${key.fingerprint}`,
+      outcome: "created",
     });
-    const rawSign = vi.fn(async (input: { payloadHex: string }) => ({
-      signatureHex: Array.from(await key.sign(input.payloadHex), (byte) =>
-        byte.toString(16).padStart(2, "0"),
-      ).join(""),
-    }));
-    const adapter = {
-      findWalletByExternalIds: vi.fn(async () => storedWallet),
-      createWallet,
-      rawSign,
-    };
-    const policy = {
-      id: "managed-canton",
-      privyPolicyIds: ["policy-1"] as const,
-      authorize: vi.fn(async () => ({
-        allow: true as const,
-        decisionId: "decision-1",
-      })),
-    };
-    const options = {
-      resourceKey: "devnet/5n/user-1",
-      chainType: "stellar" as const,
-      displayName: "User 1 Canton wallet",
-      authorizationKey,
-      privy: adapter,
-      policy,
-      allowCreate: true,
-      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
-    };
-    const signer = await ensurePrivyManagedCantonSigner(options);
-    await expect(
-      signer.signCantonPayload(requestFor(key)),
-    ).resolves.toMatchObject({ signatureBase64: expect.any(String) as string });
-    expect(rawSign).toHaveBeenCalledWith(
+    expect(policy.authorize).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "party",
+        partyHint: "treasury",
+        prepared: expect.objectContaining({
+          purpose: "external-party-topology",
+        }) as unknown,
+      }),
+      expect.any(Object),
+    );
+    expect(adapter.rawSign).toHaveBeenCalledWith(
       expect.objectContaining({
         authorizationKeyRef: "ssm://stage/canton-key",
+        walletId: "wallet-1",
         idempotencyKey: expect.stringMatching(/^privy_raw_sign_/u) as unknown,
       }),
     );
-
-    const resumed = await ensurePrivyManagedCantonSigner(options);
-    expect(resumed.wallet.walletId).toBe("wallet-1");
-    expect(resumed.publicKeyBase64).toBe(
+    const again = await onboard({ allowCreate: false });
+    expect(again.outcome).toBe("already-existed");
+    expect(again.publicKeyBase64).toBe(
       normalizeEd25519PublicKeyForCanton(key.publicKeyBase64),
     );
-    expect(createWallet).toHaveBeenCalledTimes(1);
+    expect(adapter.createWallet).toHaveBeenCalledTimes(1);
+    expect(partyLedger.allocate).toHaveBeenCalledTimes(2);
   });
 
   it("denies before rawSign for an exactly recovered wallet", async () => {
-    const key = await createKey();
-    const authorizationKey = await createAuthorizationKey();
-    const rawSign = vi.fn();
-    const adapter = {
-      findWalletByExternalIds: vi.fn(
-        async ({ externalIds }: { externalIds: readonly string[] }) => ({
-          walletId: "wallet-2",
-          externalId: externalIds[0] ?? "",
-          chainType: "stellar" as const,
-          address: ed25519PublicKeyBase64ToStellarAddress(key.publicKeyBase64),
-          publicKeyBase64: key.publicKeyBase64,
-          ownerAuthorizationPublicKeyDerBase64:
-            authorizationKey.publicKeyDerBase64,
-          policyIds: ["policy-1"] as const,
-        }),
-      ),
-      createWallet: vi.fn(),
-      rawSign,
-    };
-    const signer = await ensurePrivyManagedCantonSigner({
-      resourceKey: "devnet/5n/user-2",
-      chainType: "stellar",
-      displayName: "User 2 Canton wallet",
-      authorizationKey,
-      privy: adapter,
+    const { adapter, partyLedger, onboard } = await managedSetup({
+      existing: true,
       policy: {
-        id: "managed-canton",
-        privyPolicyIds: ["policy-1"],
         authorize: async () => ({ allow: false, reason: "not approved" }),
       },
-      allowCreate: false,
-      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
     });
-    await expect(
-      signer.signCantonPayload(requestFor(key)),
-    ).rejects.toMatchObject({ code: "MANAGED_POLICY_DENIED" });
-    expect(rawSign).not.toHaveBeenCalled();
+    await expect(onboard({ allowCreate: false })).rejects.toMatchObject({
+      code: "MANAGED_POLICY_DENIED",
+    });
+    expect(adapter.rawSign).not.toHaveBeenCalled();
     expect(adapter.createWallet).not.toHaveBeenCalled();
+    expect(partyLedger.allocate).not.toHaveBeenCalled();
   });
 
   it("never creates a replacement wallet for a legacy recovery", async () => {
-    const authorizationKey = await createAuthorizationKey();
-    const createWallet = vi.fn();
+    const { adapter, wallet, onboard } = await managedSetup();
     await expect(
-      ensurePrivyManagedCantonSigner({
-        resourceKey: "devnet/5n/legacy-user",
-        chainType: "stellar",
-        displayName: "Legacy Canton wallet",
-        authorizationKey,
-        privy: {
-          findWalletByExternalIds: async () => null,
-          createWallet,
-          rawSign: vi.fn(),
-        },
-        policy: {
-          id: "managed-canton",
-          privyPolicyIds: ["policy-1"],
-          authorize: vi.fn(),
-        },
-        legacyExternalIds: ["legacy-wallet-id"],
+      onboard({
         allowCreate: false,
+        wallet: { ...wallet, legacyExternalIds: ["legacy-wallet-id"] },
       }),
     ).rejects.toMatchObject({ code: "MANAGED_WALLET_REQUIRES_RECOVERY" });
-    expect(createWallet).not.toHaveBeenCalled();
+    expect(adapter.findWalletByExternalIds).toHaveBeenCalledWith(
+      expect.objectContaining({
+        externalIds: [expect.any(String), "legacy-wallet-id"],
+      }),
+    );
+    expect(adapter.createWallet).not.toHaveBeenCalled();
   });
 
   it("rechecks expiry after policy evaluation before raw signing", async () => {
-    const key = await createKey();
-    const authorizationKey = await createAuthorizationKey();
-    const rawSign = vi.fn();
-    let now = Date.parse("2026-07-09T12:01:00.000Z");
-    const signer = await ensurePrivyManagedCantonSigner({
-      resourceKey: "devnet/5n/user-3",
-      chainType: "stellar",
-      displayName: "User 3 Canton wallet",
-      authorizationKey,
-      privy: {
-        findWalletByExternalIds: async ({ externalIds }) => ({
-          walletId: "wallet-3",
-          externalId: externalIds[0],
-          chainType: "stellar",
-          address: ed25519PublicKeyBase64ToStellarAddress(key.publicKeyBase64),
-          publicKeyBase64: key.publicKeyBase64,
-          ownerAuthorizationPublicKeyDerBase64:
-            authorizationKey.publicKeyDerBase64,
-          policyIds: ["policy-1"],
-        }),
-        createWallet: vi.fn(),
-        rawSign,
-      },
+    let now = Date.now();
+    const { adapter, onboard } = await managedSetup({
+      now: () => now,
       policy: {
-        id: "managed-canton",
-        privyPolicyIds: ["policy-1"],
         authorize: async () => {
-          now = Date.parse("2026-07-09T12:05:00.000Z");
+          now += 6 * 60_000;
           return { allow: true, decisionId: "late-decision" };
         },
       },
-      allowCreate: false,
-      now: () => now,
     });
-    await expect(
-      signer.signCantonPayload(requestFor(key)),
-    ).rejects.toMatchObject({ code: "SIGNING_REQUEST_EXPIRED" });
-    expect(rawSign).not.toHaveBeenCalled();
+    await expect(onboard()).rejects.toMatchObject({
+      code: "SIGNING_REQUEST_EXPIRED",
+    });
+    expect(adapter.rawSign).not.toHaveBeenCalled();
   });
 
   it("rejects a signature when the request expires during raw signing", async () => {
-    const key = await createKey();
-    const authorizationKey = await createAuthorizationKey();
-    let now = Date.parse("2026-07-09T12:01:00.000Z");
-    const signer = await ensurePrivyManagedCantonSigner({
-      resourceKey: "devnet/5n/user-4",
-      chainType: "stellar",
-      displayName: "User 4 Canton wallet",
-      authorizationKey,
-      privy: {
-        findWalletByExternalIds: async ({ externalIds }) => ({
-          walletId: "wallet-4",
-          externalId: externalIds[0],
-          chainType: "stellar",
-          address: ed25519PublicKeyBase64ToStellarAddress(key.publicKeyBase64),
-          publicKeyBase64: key.publicKeyBase64,
-          ownerAuthorizationPublicKeyDerBase64:
-            authorizationKey.publicKeyDerBase64,
-          policyIds: ["policy-1"],
-        }),
-        createWallet: vi.fn(),
-        rawSign: async ({ payloadHex }) => {
-          const signatureHex = Array.from(await key.sign(payloadHex), (byte) =>
-            byte.toString(16).padStart(2, "0"),
-          ).join("");
-          now = Date.parse("2026-07-09T12:05:00.000Z");
-          return { signatureHex };
-        },
-      },
-      policy: {
-        id: "managed-canton",
-        privyPolicyIds: ["policy-1"],
-        authorize: async () => ({ allow: true, decisionId: "decision-4" }),
-      },
-      allowCreate: false,
+    let now = Date.now();
+    const key = await createEd25519Key();
+    const { partyLedger, onboard } = await managedSetup({
       now: () => now,
+      rawSign: async ({ payloadHex }) => {
+        const signatureHex = await key.signHex(payloadHex);
+        now += 6 * 60_000;
+        return { signatureHex };
+      },
     });
-
-    await expect(
-      signer.signCantonPayload(requestFor(key)),
-    ).rejects.toMatchObject({ code: "SIGNING_REQUEST_EXPIRED" });
+    await expect(onboard()).rejects.toMatchObject({
+      code: "SIGNING_REQUEST_EXPIRED",
+    });
+    expect(partyLedger.allocate).not.toHaveBeenCalled();
   });
 
   it("rejects a signature when raw signing is aborted in flight", async () => {
-    const key = await createKey();
-    const authorizationKey = await createAuthorizationKey();
     const controller = new AbortController();
-    const signer = await ensurePrivyManagedCantonSigner({
-      resourceKey: "devnet/5n/user-5",
-      chainType: "stellar",
-      displayName: "User 5 Canton wallet",
-      authorizationKey,
-      privy: {
-        findWalletByExternalIds: async ({ externalIds }) => ({
-          walletId: "wallet-5",
-          externalId: externalIds[0],
-          chainType: "stellar",
-          address: ed25519PublicKeyBase64ToStellarAddress(key.publicKeyBase64),
-          publicKeyBase64: key.publicKeyBase64,
-          ownerAuthorizationPublicKeyDerBase64:
-            authorizationKey.publicKeyDerBase64,
-          policyIds: ["policy-1"],
-        }),
-        createWallet: vi.fn(),
-        rawSign: async ({ payloadHex }) => {
-          const signatureHex = Array.from(await key.sign(payloadHex), (byte) =>
-            byte.toString(16).padStart(2, "0"),
-          ).join("");
-          controller.abort();
-          return { signatureHex };
-        },
+    const holder: { key?: Awaited<ReturnType<typeof createEd25519Key>> } = {};
+    const { key, partyLedger, onboard } = await managedSetup({
+      rawSign: async ({ payloadHex }) => {
+        const signatureHex = await holder.key!.signHex(payloadHex);
+        controller.abort();
+        return { signatureHex };
       },
-      policy: {
-        id: "managed-canton",
-        privyPolicyIds: ["policy-1"],
-        authorize: async () => ({ allow: true, decisionId: "decision-5" }),
-      },
-      allowCreate: false,
-      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
     });
+    holder.key = key;
+    await expect(onboard({ signal: controller.signal })).rejects.toMatchObject({
+      code: "SIGNING_ABORTED",
+    });
+    expect(partyLedger.allocate).not.toHaveBeenCalled();
+  });
 
+  it("refuses an onboarding without an explicit allowCreate", async () => {
+    const { adapter, wallet } = await managedSetup();
+    const { backend } = await createTestBackend();
     await expect(
-      signer.signCantonPayload(requestFor(key), { signal: controller.signal }),
-    ).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
+      onboardManagedParty({
+        wallet,
+        allowCreate: undefined as unknown as boolean,
+        audience: AUDIENCE,
+        backend,
+        auth: MANAGED,
+        requestId: "request-1",
+        partyHint: "treasury",
+      }),
+    ).rejects.toThrowError(/allowCreate/u);
+    expect(adapter.findWalletByExternalIds).not.toHaveBeenCalled();
   });
 });

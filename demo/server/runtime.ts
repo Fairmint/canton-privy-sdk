@@ -1,11 +1,16 @@
-import type {
-  CantonPrivyOperationReceipt,
-  CantonPrivyPreparedOperation,
+import {
+  ed25519PublicKeyBase64ToSolanaAddress,
+  normalizeEd25519PublicKeyForCanton,
+  type CantonPrivyCip103Account,
+  type CantonPrivyPartyResult,
+  type CantonPrivySigningIntent,
 } from "@fairmint/canton-privy-sdk";
 import {
-  ensurePrivyManagedCantonSigner,
+  createCantonPrivyCip103Provider,
+  onboardCantonPrivyParty,
+  type CantonPrivyCip103Response,
+  type CantonPrivyManagedWallet,
   type PrivyManagedCantonPolicy,
-  type PrivyServerCantonSigner,
 } from "@fairmint/canton-privy-sdk/server";
 
 import {
@@ -13,72 +18,117 @@ import {
   InMemoryPrivyAdapter,
 } from "./inMemoryPrivy.js";
 import {
-  CantonSimulationService,
+  createSimulationBackend,
+  type SimulationAuth,
+  type SimulationBackend,
+} from "./simulationBackend.js";
+import {
   SIMULATION_AUDIENCE,
-  toSigningRequest,
+  SimulationLedger,
+  noteCommand,
+  readNoteCommand,
   type SimulationState,
 } from "./simulationService.js";
 
-export interface ManagedOperationResult {
-  readonly prepared: CantonPrivyPreparedOperation;
-  readonly receipt: CantonPrivyOperationReceipt;
-  readonly signer: {
-    readonly controlMode: "server";
-    readonly walletId: string;
-    readonly address: string;
-    readonly publicKeyBase64: string;
-    readonly policyId: string;
-  };
+export interface ManagedSigner {
+  readonly controlMode: "server";
+  readonly address: string;
+  readonly publicKeyBase64: string;
+  readonly policyId: string;
 }
 
-const managedPolicy: PrivyManagedCantonPolicy = {
+/** What the inspector shows for one operation. */
+export interface OperationSummary {
+  readonly kind: "party" | "transaction";
+  readonly partyId: string;
+  /** The party operation's ID, or the transaction's command ID. */
+  readonly reference: string;
+  readonly outcome: string;
+  readonly updateId?: string;
+}
+
+export interface ManagedOperationResult {
+  readonly operation: OperationSummary;
+  readonly signer: ManagedSigner;
+}
+
+const MANAGED_PARTY_HINT = /^[a-z][a-z0-9-]{1,31}$/u;
+
+/**
+ * The managed wallet's policy: there is no user in the loop, so it judges every intent. It allows the creation of a
+ * party with a demo hint and a note its own party creates, and denies everything else (other commands, messages).
+ */
+export const managedPolicy: PrivyManagedCantonPolicy = {
   id: "local-demo-policy-v1",
   privyPolicyIds: ["local-demo-raw-sign"],
-  async authorize(request) {
-    const context = request.context;
-    const allowedAction =
-      context?.action === "create-party" || context?.action === "record-note";
-    if (
-      context?.audience !== SIMULATION_AUDIENCE ||
-      context?.controlMode !== "managed" ||
-      !allowedAction
-    ) {
+  async authorize(intent: CantonPrivySigningIntent) {
+    if (intent.kind === "party" && MANAGED_PARTY_HINT.test(intent.partyHint)) {
       return {
-        allow: false,
-        reason: "The request is outside the local simulation policy.",
+        allow: true,
+        decisionId: `local-demo:${intent.prepared.operationId}`,
       };
     }
+    if (intent.kind === "transaction") {
+      const note = readNoteCommand(intent.command);
+      if (note && note.owner === intent.partyId) {
+        return {
+          allow: true,
+          decisionId: `local-demo:${intent.prepared.operationId}`,
+        };
+      }
+    }
     return {
-      allow: true,
-      decisionId: `local-demo:${request.operationId}`,
+      allow: false,
+      reason: "The request is outside the local simulation policy.",
     };
   },
 };
 
 export class SimulationRuntime {
-  readonly service: CantonSimulationService;
+  readonly ledger: SimulationLedger;
   readonly #authorizationKeys = new InMemoryAuthorizationKeyStore();
   readonly #privy = new InMemoryPrivyAdapter(this.#authorizationKeys);
   readonly #now: () => number;
+  readonly #backend: Promise<SimulationBackend>;
 
   constructor(options: { readonly now?: () => number } = {}) {
     this.#now = options.now ?? Date.now;
-    this.service = new CantonSimulationService({ now: this.#now });
+    this.ledger = new SimulationLedger({
+      now: this.#now,
+      isManagedKey: (publicKeyBase64) =>
+        this.#privy.hasWalletKey(publicKeyBase64),
+    });
+    this.#backend = createSimulationBackend(this.ledger, { now: this.#now });
+  }
+
+  /** The HTTP route the browser's fetch client posts to: session auth only. */
+  async handleCanton(body: unknown): Promise<CantonPrivyCip103Response> {
+    return (await this.#backend).handle(body, { type: "session" });
   }
 
   async createManagedParty(input: {
     readonly requestId: string;
     readonly partyHint: string;
   }): Promise<ManagedOperationResult> {
-    const signer = await this.#managedSigner();
-    const prepared = this.service.prepareParty({
+    const party: CantonPrivyPartyResult = await onboardCantonPrivyParty({
+      wallet: this.#managedWallet(),
+      allowCreate: true,
       audience: SIMULATION_AUDIENCE,
+      backend: await this.#backend,
+      auth: managedAuth,
       requestId: input.requestId,
       partyHint: input.partyHint,
-      publicKeyBase64: signer.publicKeyBase64,
-      controlMode: "managed",
+      now: this.#now,
     });
-    return this.#signAndSubmit(signer, prepared);
+    return {
+      operation: {
+        kind: "party",
+        partyId: party.partyId,
+        reference: party.receipt.operationId,
+        outcome: party.outcome,
+      },
+      signer: this.#signer(party.publicKeyBase64),
+    };
   }
 
   async recordManagedNote(input: {
@@ -86,65 +136,72 @@ export class SimulationRuntime {
     readonly partyId: string;
     readonly note: string;
   }): Promise<ManagedOperationResult> {
-    const signer = await this.#managedSigner();
-    const prepared = this.service.prepareNote({
+    const provider = await createCantonPrivyCip103Provider({
+      wallet: this.#managedWallet(),
       audience: SIMULATION_AUDIENCE,
-      requestId: input.requestId,
       partyId: input.partyId,
-      note: input.note,
-      publicKeyBase64: signer.publicKeyBase64,
-      controlMode: "managed",
+      networkId: "canton:local-simulation",
+      backend: await this.#backend,
+      auth: managedAuth,
+      now: this.#now,
     });
-    return this.#signAndSubmit(signer, prepared);
+    const result = (await provider.request({
+      method: "prepareExecuteAndWait",
+      params: {
+        commands: [noteCommand(input.partyId, input.note)],
+        commandId: input.requestId,
+      },
+    })) as { tx: { commandId: string; payload: { updateId: string } } };
+    const account = (await provider.request({
+      method: "getPrimaryAccount",
+    })) as { publicKey: string };
+    return {
+      operation: {
+        kind: "transaction",
+        partyId: input.partyId,
+        reference: result.tx.commandId,
+        outcome: "executed",
+        updateId: result.tx.payload.updateId,
+      },
+      signer: this.#signer(
+        normalizeEd25519PublicKeyForCanton(account.publicKey),
+      ),
+    };
   }
 
   getState(): SimulationState {
-    return this.service.getState();
+    return this.ledger.getState();
   }
 
   reset(): SimulationState {
     this.#privy.reset();
     this.#authorizationKeys.reset();
-    return this.service.reset();
+    return this.ledger.reset();
   }
 
-  async #managedSigner(): Promise<PrivyServerCantonSigner> {
-    return ensurePrivyManagedCantonSigner({
+  #managedWallet(): CantonPrivyManagedWallet {
+    return {
+      kind: "privy-managed",
       resourceKey: "local-demo-managed-party",
       chainType: "solana",
-      displayName: "Local demo managed signer",
+      displayName: "Local demo managed wallet",
       authorizationKey: this.#authorizationKeys.get(),
       privy: this.#privy,
       policy: managedPolicy,
-      allowCreate: true,
-      now: this.#now,
-    });
-  }
-
-  async #signAndSubmit(
-    signer: PrivyServerCantonSigner,
-    prepared: CantonPrivyPreparedOperation,
-  ): Promise<ManagedOperationResult> {
-    const signature = await signer.signCantonPayload(
-      toSigningRequest(prepared),
-    );
-    const receipt = await this.service.submit({
-      operationId: prepared.operationId,
-      requestId: prepared.requestId,
-      bindingToken: prepared.bindingToken,
-      publicKeyBase64: signer.publicKeyBase64,
-      signatureBase64: signature.signatureBase64,
-    });
-    return {
-      prepared,
-      receipt,
-      signer: {
-        controlMode: "server",
-        walletId: signer.wallet.walletId,
-        address: signer.wallet.address,
-        publicKeyBase64: signer.publicKeyBase64,
-        policyId: signer.policyId,
-      },
     };
   }
+
+  #signer(publicKeyBase64: string): ManagedSigner {
+    return {
+      controlMode: "server",
+      address: ed25519PublicKeyBase64ToSolanaAddress(publicKeyBase64),
+      publicKeyBase64,
+      policyId: managedPolicy.id,
+    };
+  }
+}
+
+/** Called only after the managed wallet passed its checks: the key it carries is the one checked against Privy. */
+function managedAuth(account: CantonPrivyCip103Account): SimulationAuth {
+  return { type: "managed", publicKeyBase64: account.publicKeyBase64 };
 }

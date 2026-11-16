@@ -19,29 +19,37 @@ const requestedNodeSdkVersion =
 let tarballPath;
 
 /**
- * The provider in the real node-sdk wallets: an ownership proof the root `verifyWalletOwnership` accepts, a holdings
- * read, a transfer-offer accept, and `createTokenWallet(...).acceptMintOffer` (the drop-in path) through the in-process
- * backend and its token-wallet command rules.
+ * Both wallet kinds' providers in the real node-sdk wallets. User-signed: an ownership proof the root
+ * `verifyWalletOwnership` accepts, a holdings read, a transfer-offer accept, and `createTokenWallet(...).acceptMintOffer`
+ * (the drop-in path) through the backend over the fetch client and its token-wallet command rules. Privy-managed: the
+ * party onboarded through the same backend (in memory), then the same ownership proof, holdings read and
+ * `acceptMintOffer`, with the backend called in-process.
+ *
+ * TODO: switch to node-sdk's `createWallet` once it is published (it replaces `createTokenWallet` and
+ * `createTokenStandardWallet`).
  */
 const RUNTIME_SMOKE = `
 import assert from "node:assert/strict";
+import { generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { createRequire } from "node:module";
 import {
   bytesToBase64,
+  describeCantonPrivySigningIntent,
   ed25519PublicKeyBase64ToSolanaAddress,
+  ed25519PublicKeyBase64ToStellarAddress,
   deriveCantonEd25519PublicKeyFingerprint,
 } from "@fairmint/canton-privy-sdk";
 import {
-  createCantonPrivyCip103FetchClient,
+  createCantonPrivyFetchClient,
   createCantonPrivyCip103Provider,
-  describeCantonPrivyCip103Request,
 } from "@fairmint/canton-privy-sdk/browser";
 import {
   CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
   allowCantonPrivyCip103Choices,
   createCantonPrivyCip103Backend,
-  createCantonPrivyOperationIssuer,
+  createCantonPrivyCip103Provider as createManagedProvider,
   createInMemoryCantonPrivyReplayStore,
+  onboardCantonPrivyParty,
 } from "@fairmint/canton-privy-sdk/server";
 
 const require = createRequire(import.meta.url);
@@ -51,7 +59,7 @@ const { verifyWalletOwnership } = require("@fairmint/canton-node-sdk");
 const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
 const publicKeyBase64 = bytesToBase64(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
 const partyId = "alice::" + deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64);
-const wallet = { address: ed25519PublicKeyBase64ToSolanaAddress(publicKeyBase64), standardWallet: { name: "Privy" } };
+const privyWallet = { address: ed25519PublicKeyBase64ToSolanaAddress(publicKeyBase64), standardWallet: { name: "Privy" } };
 const signMessage = async ({ message }) => ({
   signature: new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, pair.privateKey, message)),
 });
@@ -59,6 +67,7 @@ const signMessage = async ({ message }) => ({
 let hashes = 0;
 let failNextPrepare = false;
 const submitted = [];
+const holders = new Set([partyId]);
 const ledger = {
   async prepareSubmission(input) {
     if (failNextPrepare) {
@@ -78,18 +87,36 @@ const ledger = {
   },
   async read(input) {
     if (input.resource === "/v2/state/ledger-end") return { offset: 5 };
-    // The one mint offer, to a read whose filter names the MintOffer template.
-    const entries = JSON.stringify(input.body).includes("MintOffer") ? [mintOfferEntry()] : [];
+    // One mint offer per party, to a read whose filter names the MintOffer template.
+    const [party] = Object.keys(input.body.eventFormat.filtersByParty);
+    const entries = JSON.stringify(input.body).includes("MintOffer") && holders.has(party) ? [mintOfferEntry(party)] : [];
     if (input.resource === "/v2/state/active-contracts-page") {
       return { activeContracts: entries, activeAtOffset: input.body.activeAtOffset, nextPageToken: null };
     }
     return entries;
   },
 };
+const parties = new Set();
+let topologies = 0;
+const partyLedger = {
+  async generateTopology(input) {
+    topologies += 1;
+    return {
+      partyId: input.partyHint + "::" + input.publicKeyFingerprint,
+      multiHashHex: "1220" + topologies.toString(16).padStart(64, "0"),
+      topologyTransactions: ["dG9wb2xvZ3k="],
+    };
+  },
+  async allocate(input) {
+    const existed = parties.has(input.partyId);
+    parties.add(input.partyId);
+    return { outcome: existed ? "already-existed" : "created" };
+  },
+};
 const operator = "operator::1220" + "2".repeat(64);
 const registryProvider = "provider::1220" + "3".repeat(64);
 const registrar = "registrar::1220" + "1".repeat(64);
-function mintOfferEntry() {
+function mintOfferEntry(holder) {
   return {
     contractEntry: {
       JsActiveContract: {
@@ -105,7 +132,7 @@ function mintOfferEntry() {
             mint: {
               instrumentId: { admin: registrar, id: "TOKEN" },
               amount: "1.0",
-              holder: partyId,
+              holder,
               reference: "",
               requestedAt: new Date().toISOString(),
               executeBefore: new Date(Date.now() + 60_000).toISOString(),
@@ -116,32 +143,37 @@ function mintOfferEntry() {
     },
   };
 }
-const issuer = await createCantonPrivyOperationIssuer({
+// One backend for both kinds: the HTTP route passes the session's auth; the managed provider passes its own.
+const backend = await createCantonPrivyCip103Backend({
   audience: "compat",
   secret: "compatibility-binding-secret-32-bytes!",
   replayStore: createInMemoryCantonPrivyReplayStore(),
-});
-const backend = createCantonPrivyCip103Backend({
-  issuer,
   ledger,
-  resolveAccount: async (auth, claimed) => (auth === "session" ? claimed : null),
+  resolveAccount: async (auth, claimed) =>
+    auth === "session" || (auth?.type === "managed" && auth.publicKeyBase64 === claimed.publicKeyBase64)
+      ? claimed
+      : null,
   authorizeCommand: allowCantonPrivyCip103Choices(CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES),
   synchronizerId: "global-domain::1220abcd",
+  onboarding: { ledger: partyLedger, authorizeParty: () => true },
 });
-const provider = createCantonPrivyCip103Provider({
+const provider = await createCantonPrivyCip103Provider({
+  wallet: {
+    kind: "user-signed",
+    privyWallet,
+    signMessage,
+    approval: { mode: "privy-prompt", prompt: describeCantonPrivySigningIntent },
+  },
   audience: "compat",
-  wallet,
-  signMessage,
   partyId,
   networkId: "canton:devnet",
-  backend: createCantonPrivyCip103FetchClient({
+  backend: createCantonPrivyFetchClient({
     url: "/api/canton",
     fetch: async (_url, init) => {
       const response = await backend.handle(JSON.parse(init.body), "session");
       return new Response(JSON.stringify(response.body), { status: response.status });
     },
   }),
-  approval: { mode: "privy-prompt", prompt: describeCantonPrivyCip103Request },
 });
 
 const issuedAt = new Date();
@@ -210,7 +242,98 @@ await assert.rejects(daWallet.acceptMintOffer("00mint"), (error) => {
   assert.equal(error.outcome, "failed", String(error));
   return true;
 });
-console.log("CIP-0103 provider runtime smoke passed.");
+
+// The privy-managed kind: a Privy-held wallet (in memory, node:crypto Ed25519), onboarded and then used through the
+// same backend and the same node-sdk wallet.
+const managedKey = generateKeyPairSync("ed25519");
+const managedPublicKeyBase64 = managedKey.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+const wallets = new Map();
+const privy = {
+  async findWalletByExternalIds({ externalIds }) {
+    for (const id of externalIds) if (wallets.has(id)) return wallets.get(id);
+    return null;
+  },
+  async createWallet(input) {
+    const wallet = {
+      walletId: "managed-wallet-1",
+      externalId: input.externalId,
+      chainType: input.chainType,
+      address: ed25519PublicKeyBase64ToStellarAddress(managedPublicKeyBase64),
+      publicKeyBase64: managedPublicKeyBase64,
+      ownerAuthorizationPublicKeyDerBase64: input.ownerAuthorizationPublicKeyDerBase64,
+      policyIds: [...input.policyIds],
+    };
+    wallets.set(input.externalId, wallet);
+    return wallet;
+  },
+  async rawSign({ payloadHex }) {
+    return { signatureHex: nodeSign(null, Buffer.from(payloadHex, "hex"), managedKey.privateKey).toString("hex") };
+  },
+};
+const managedWallet = {
+  kind: "privy-managed",
+  resourceKey: "compat/treasury",
+  chainType: "stellar",
+  displayName: "Compat treasury",
+  authorizationKey: {
+    keyRef: "memory://compat",
+    publicKeyDerBase64:
+      "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE9eMtfmx4TfWXuCK+nGARS3eZbyK5yt1R7kgJKxXle/idvDTRMkaxQggcr6NZt+74VE6X0iq9d/+Ze1ZMNHycew==",
+  },
+  privy,
+  policy: { id: "compat-allow-all", privyPolicyIds: ["policy-1"], authorize: async () => ({ allow: true, decisionId: "compat" }) },
+};
+const managedAuth = (account) => ({ type: "managed", publicKeyBase64: account.publicKeyBase64 });
+const party = await onboardCantonPrivyParty({
+  wallet: managedWallet,
+  allowCreate: true,
+  audience: "compat",
+  backend,
+  auth: managedAuth,
+  requestId: "compat-treasury",
+  partyHint: "treasury",
+});
+assert.equal(party.outcome, "created");
+assert.equal(party.walletKind, "privy-managed");
+holders.add(party.partyId);
+const managedProvider = await createManagedProvider({
+  wallet: managedWallet,
+  audience: "compat",
+  partyId: party.partyId,
+  networkId: "canton:devnet",
+  backend,
+  auth: managedAuth,
+  // node-sdk's ownership proof is the only message this server signs.
+  allowMessage: (message) => message.startsWith("Canton wallet ownership proof\\n"),
+});
+const managedStatus = await managedProvider.request({ method: "status" });
+assert.equal(managedStatus.provider.providerType, "remote");
+assert.equal(managedStatus.provider.walletKind, "privy-managed");
+const managedChallenge = { ...challenge, nonce: "nonce-managed-0123456789" };
+const managedProof = await Wallets.proveWalletOwnership(managedProvider, { challenge: managedChallenge });
+const managedVerification = verifyWalletOwnership(managedProof, {
+  expectedNonce: managedChallenge.nonce,
+  expectedDomain: managedChallenge.domain,
+  expectedPartyId: party.partyId,
+});
+assert.equal(managedVerification.verified, true, JSON.stringify(managedVerification));
+assert.deepEqual(
+  await Wallets.createTokenStandardWallet({ provider: managedProvider, registry }).listHoldings(),
+  [],
+);
+const managedDaWallet = Wallets.createTokenWallet({
+  provider: managedProvider,
+  registry: {
+    ...registry,
+    trustedProvidersOf: (admin) => (admin === registrar ? [registryProvider] : []),
+    operatorParty: async () => operator,
+    mintOfferAcceptContext: async () => ({ choiceContextData: { values: {} }, disclosedContracts: [] }),
+  },
+});
+const managedMinted = await managedDaWallet.acceptMintOffer("00mint");
+assert.equal(managedMinted.updateId, "update-1");
+assert.equal(submitted.at(-1).ExerciseCommand.choice, "MintOffer_Accept");
+console.log("CIP-0103 provider runtime smoke passed for both wallet kinds.");
 `;
 
 try {
@@ -253,7 +376,7 @@ try {
   if (!hasWallets) {
     if (process.env.CANTON_NODE_SDK_ALLOW_NO_WALLETS !== "1") {
       throw new Error(
-        `@fairmint/canton-node-sdk ${requestedNodeSdkVersion} has no build/src/wallets module (needs >= 0.0.278), so the CIP-0103 provider cannot be checked. Set CANTON_NODE_SDK_ALLOW_NO_WALLETS=1 to check only the signer types.`,
+        `@fairmint/canton-node-sdk ${requestedNodeSdkVersion} has no build/src/wallets module (needs >= 0.0.278), so the CIP-0103 provider cannot be checked. Set CANTON_NODE_SDK_ALLOW_NO_WALLETS=1 to check only the package install.`,
       );
     }
     console.log(
@@ -263,43 +386,20 @@ try {
 
   writeFileSync(
     join(compatibilityDir, "compatibility.ts"),
-    `import type {
-  CantonEd25519Signer as NodeSdkSigner,
-  CantonEd25519SigningRequest as NodeSdkSigningRequest,
-} from "@fairmint/canton-node-sdk";
-import type {
-  CantonEd25519Signer,
-  CantonEd25519SigningRequest,
-} from "@fairmint/canton-privy-sdk";
-import type { PrivyBrowserCantonSigner } from "@fairmint/canton-privy-sdk/browser";
-import type { PrivyServerCantonSigner } from "@fairmint/canton-privy-sdk/server";
-
-type Assert<T extends true> = T;
+    `type Assert<T extends true> = T;
 type IsAssignable<From, To> = [From] extends [To] ? true : false;
-
-type SdkSignerImplementsNodeSdkSigner = Assert<
-  IsAssignable<CantonEd25519Signer, NodeSdkSigner>
->;
-type BrowserSignerImplementsNodeSdkSigner = Assert<
-  IsAssignable<PrivyBrowserCantonSigner, NodeSdkSigner>
->;
-type ServerSignerImplementsNodeSdkSigner = Assert<
-  IsAssignable<PrivyServerCantonSigner, NodeSdkSigner>
->;
-type NodeRequestImplementsSdkRequest = Assert<
-  IsAssignable<NodeSdkSigningRequest, CantonEd25519SigningRequest>
->;
-type SdkRequestImplementsNodeRequest = Assert<
-  IsAssignable<CantonEd25519SigningRequest, NodeSdkSigningRequest>
->;
 ${
   hasWallets
     ? `
 import type { Cip103Provider } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
-import type { CantonPrivyCip103Provider } from "@fairmint/canton-privy-sdk/browser";
+import type { createCantonPrivyCip103Provider as createUserSignedProvider } from "@fairmint/canton-privy-sdk/browser";
+import type { createCantonPrivyCip103Provider as createManagedProvider } from "@fairmint/canton-privy-sdk/server";
 
-type PrivyProviderImplementsNodeSdkProvider = Assert<
-  IsAssignable<CantonPrivyCip103Provider, Cip103Provider>
+type UserSignedProviderImplementsNodeSdkProvider = Assert<
+  IsAssignable<Awaited<ReturnType<typeof createUserSignedProvider>>, Cip103Provider>
+>;
+type ManagedProviderImplementsNodeSdkProvider = Assert<
+  IsAssignable<Awaited<ReturnType<typeof createManagedProvider>>, Cip103Provider>
 >;
 `
     : ""

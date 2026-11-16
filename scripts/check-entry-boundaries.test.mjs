@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { readFileSync } from "node:fs";
+
 import { assertSafeEntrySource } from "./check-entry-boundaries.mjs";
 
 test("accepts browser-safe entry source", () => {
@@ -28,9 +30,11 @@ for (const [name, source] of [
 }
 
 for (const identifier of [
+  "authorizationKey",
   "authorizationPrivateKey",
   "authorizationKeyRef",
   "rawSign",
+  "resolveManagedWallet",
 ]) {
   test(`rejects server-only identifier ${identifier}`, () => {
     assert.throws(
@@ -39,3 +43,34 @@ for (const identifier of [
     );
   });
 }
+
+for (const label of ["root", "browser", "internal/provider.js"]) {
+  test(`rejects managed-wallet code in ${label}`, () => {
+    for (const source of [
+      "const ref = wallet.authorizationKey.keyRef;",
+      "await privy.rawSign(input);",
+      "await resolveManagedWallet(spec, { allowCreate: true });",
+    ]) {
+      assert.throws(
+        () => assertSafeEntrySource(label, source),
+        /entry contains forbidden server code/u,
+      );
+    }
+  });
+}
+
+test("accepts the built provider core", (context) => {
+  let source;
+  try {
+    source = readFileSync(
+      new URL("../dist/internal/provider.js", import.meta.url),
+      "utf8",
+    );
+  } catch {
+    context.skip("dist/internal/provider.js is not built");
+    return;
+  }
+  assert.doesNotThrow(() =>
+    assertSafeEntrySource("internal/provider.js", source),
+  );
+});

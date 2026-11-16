@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { toSafeCantonPrivyError } from "@fairmint/canton-privy-sdk";
 import {
-  toSafeCantonPrivyError,
-  type CantonPrivyOperationReceipt,
-  type CantonPrivyPreparedOperation,
-} from "@fairmint/canton-privy-sdk";
-import { createCantonPrivyBrowserClient } from "@fairmint/canton-privy-sdk/browser";
+  createCantonPrivyCip103Provider,
+  onboardCantonPrivyParty,
+} from "@fairmint/canton-privy-sdk/browser";
 
+import { noteCommand } from "../server/simulationService.js";
 import { SIMULATION_AUDIENCE } from "./api";
 import { createDemoBackend } from "./backend";
 import type {
   ActivityItem,
   ControlMode,
   ManagedOperationResult,
+  OperationSummary,
   SimulationParty,
   SimulationState,
 } from "./types";
@@ -35,13 +36,10 @@ type ReplayAction =
 
 interface LatestResult {
   readonly mode: ControlMode;
-  readonly prepared: CantonPrivyPreparedOperation;
-  readonly receipt: CantonPrivyOperationReceipt | null;
+  readonly operation: OperationSummary;
 }
 
-interface CompletedResult extends LatestResult {
-  readonly receipt: CantonPrivyOperationReceipt;
-}
+const NETWORK_ID = "canton:local-simulation";
 
 const emptyState: SimulationState = {
   simulationOnly: true,
@@ -67,19 +65,6 @@ export function App() {
     ManagedOperationResult["signer"] | null
   >(null);
   const [activity, setActivity] = useState<readonly ActivityItem[]>([]);
-
-  const transport = backend.transport;
-  const browserClient = useMemo(
-    () =>
-      wallet.signer
-        ? createCantonPrivyBrowserClient({
-            audience: SIMULATION_AUDIENCE,
-            signer: wallet.signer,
-            transport,
-          })
-        : null,
-    [transport, wallet.signer],
-  );
 
   const refreshState = useCallback(async () => {
     setState(await backend.getSimulationState());
@@ -114,60 +99,85 @@ export function App() {
       setBusy(true);
       setError(null);
       try {
-        let result: CompletedResult;
+        let result: LatestResult;
         if (action.mode === "browser") {
-          if (!wallet.signer || !browserClient) {
-            throw new Error("The in-memory browser signer is still loading.");
+          const userWallet = wallet.wallet;
+          if (!userWallet) {
+            throw new Error("The in-memory browser wallet is still loading.");
           }
           if (action.action === "create-party") {
-            const prepared = await browserClient.prepareParty({
+            // The one call outside CIP-0103: the backend prepares the topology, you approve it in Privy.
+            const party = await onboardCantonPrivyParty({
+              wallet: userWallet,
+              audience: SIMULATION_AUDIENCE,
+              backend: backend.client,
               requestId: action.requestId,
               partyHint: action.partyHint,
             });
-            setLatest((current) => ({
+            result = {
               mode: "browser",
-              prepared,
-              receipt:
-                current?.prepared.operationId === prepared.operationId
-                  ? current.receipt
-                  : null,
-            }));
-            const receipt = await browserClient.approveAndSubmit(prepared);
-            result = { mode: "browser", prepared, receipt };
+              operation: {
+                kind: "party",
+                partyId: party.partyId,
+                reference: party.receipt.operationId,
+                outcome: party.outcome,
+              },
+            };
           } else {
-            // The browser signer signs party topology only: a browser wallet's Canton transactions go through
-            // the SDK's CIP-0103 provider, which this simulation does not run.
-            throw new Error(
-              "Browser mode creates parties only; its transactions go through the CIP-0103 provider.",
-            );
+            // A transaction: the CIP-0103 provider, as a canton-node-sdk wallet would drive it.
+            const provider = await createCantonPrivyCip103Provider({
+              wallet: userWallet,
+              audience: SIMULATION_AUDIENCE,
+              partyId: action.partyId,
+              networkId: NETWORK_ID,
+              backend: backend.client,
+            });
+            const executed = (await provider.request({
+              method: "prepareExecuteAndWait",
+              params: {
+                commands: [noteCommand(action.partyId, action.note)],
+                commandId: action.requestId,
+              },
+            })) as { tx: { commandId: string; payload: { updateId: string } } };
+            result = {
+              mode: "browser",
+              operation: {
+                kind: "transaction",
+                partyId: action.partyId,
+                reference: executed.tx.commandId,
+                outcome: "executed",
+                updateId: executed.tx.payload.updateId,
+              },
+            };
           }
         } else {
+          if (!backend.managed) {
+            throw new Error(
+              "Managed wallets are server-only: run the local server (npm --prefix demo run dev) to try them.",
+            );
+          }
           const managed =
             action.action === "create-party"
-              ? await backend.createManagedParty({
+              ? await backend.managed.createManagedParty({
                   requestId: action.requestId,
                   partyHint: action.partyHint,
                 })
-              : await backend.recordManagedNote({
+              : await backend.managed.recordManagedNote({
                   requestId: action.requestId,
                   partyId: action.partyId,
                   note: action.note,
                 });
           setManagedSigner(managed.signer);
-          result = {
-            mode: "managed",
-            prepared: managed.prepared,
-            receipt: managed.receipt,
-          };
+          result = { mode: "managed", operation: managed.operation };
         }
         setLatest(result);
         setLastAction(action);
         await refreshState();
         addActivity(
-          replay ? "Idempotent replay returned" : labelFor(action.action),
+          replay ? "Replay answered" : labelFor(action.action),
           replay
-            ? `The server returned the same receipt for ${short(result.receipt.operationId)}.`
-            : `${modeLabel(action.mode)} · ${result.receipt.outcome}`,
+            ? `${short(result.operation.reference)} · ${result.operation.outcome}${result.operation.updateId ? ` (${result.operation.updateId})` : ""}`
+            : `${modeLabel(action.mode)} · ${result.operation.outcome}`,
         );
       } catch (cause) {
         setError(readError(cause));
@@ -175,7 +185,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [addActivity, backend, browserClient, refreshState, wallet.signer],
+    [addActivity, backend, refreshState, wallet.wallet],
   );
 
   const handleCreateParty = () => {
@@ -295,13 +305,13 @@ export function App() {
             {(mode === "browser"
               ? [
                   "API prepares bytes",
-                  "Browser asks approval",
-                  "API verifies signature",
+                  "You approve in Privy",
+                  "API verifies, then submits",
                 ]
               : [
                   "API prepares bytes",
-                  "Policy permits rawSign",
-                  "API verifies signature",
+                  "Policy approves, Privy signs",
+                  "API verifies, then submits",
                 ]
             ).map((step, index) => (
               <div className="flow-step" key={step}>
@@ -320,8 +330,10 @@ export function App() {
                   title="Create a simulated party"
                   copy={
                     mode === "browser"
-                      ? "The backend prepares the bytes, then your in-memory browser wallet must explicitly approve them."
-                      : "The backend provisions an in-memory managed wallet and checks an explicit allow policy before signing."
+                      ? "user-signed: the backend prepares the party topology, then your in-memory browser wallet must explicitly approve it."
+                      : backend.managed
+                        ? "privy-managed: the server finds or creates an in-memory managed wallet, and its policy approves the prepared topology before Privy signs."
+                        : "privy-managed wallets are server-only, so this static build cannot run them. Run the local server (npm --prefix demo run dev)."
                   }
                 />
 
@@ -352,7 +364,10 @@ export function App() {
                 <div className="button-row">
                   <button
                     className="button button-primary"
-                    disabled={busy || (mode === "browser" && !wallet.signer)}
+                    disabled={
+                      busy ||
+                      (mode === "browser" ? !wallet.wallet : !backend.managed)
+                    }
                     onClick={handleCreateParty}
                   >
                     {busy && !wallet.pendingApproval
@@ -381,8 +396,8 @@ export function App() {
                   title="Record a local note"
                   copy={
                     mode === "browser"
-                      ? "Managed mode only. A browser wallet signs Canton transactions through the SDK's CIP-0103 provider (createCantonPrivyCip103Provider), not through this simulation."
-                      : "The managed signer signs an interactive-submission payload under its policy. It does not create a Canton contract."
+                      ? "A transaction through the SDK's CIP-0103 provider: prepare, your approval in Privy, the verified signature, execute."
+                      : "The same CIP-0103 provider path on the server: the policy approves the prepared note, Privy raw-signs it, the backend executes it."
                   }
                 />
                 {activeParty ? (
@@ -411,9 +426,7 @@ export function App() {
                 </label>
                 <button
                   className="button button-primary"
-                  disabled={
-                    busy || mode === "browser" || !activeParty || !note.trim()
-                  }
+                  disabled={busy || !activeParty || !note.trim()}
                   onClick={handleRecordNote}
                 >
                   Prepare note
@@ -566,33 +579,37 @@ function OperationInspector({
       </div>
       {result ? (
         <div className="inspector-list">
-          <InspectorRow label="Purpose" value={result.prepared.purpose} />
           <InspectorRow
-            label="Operation"
-            value={short(result.prepared.operationId, 24)}
+            label="Kind"
+            value={
+              result.operation.kind === "party"
+                ? "Party (topology)"
+                : "Transaction (CIP-0103)"
+            }
+          />
+          <InspectorRow
+            label={result.operation.kind === "party" ? "Operation" : "Command"}
+            value={short(result.operation.reference, 24)}
             mono
           />
           <InspectorRow
             label="Party"
-            value={short(result.prepared.partyId, 24)}
+            value={short(result.operation.partyId, 24)}
             mono
           />
-          <InspectorRow
-            label="Receipt"
-            value={result.receipt?.outcome ?? "awaiting approval"}
-          />
-          <details>
-            <summary>Prepared payload</summary>
-            <code>{result.prepared.payloadHex.slice(0, 160)}…</code>
-          </details>
+          <InspectorRow label="Outcome" value={result.operation.outcome} />
+          {result.operation.updateId ? (
+            <InspectorRow
+              label="Update"
+              value={result.operation.updateId}
+              mono
+            />
+          ) : null}
         </div>
       ) : (
         <div className="inspector-empty">
           <InspectIcon />
-          <p>
-            Prepare an operation to inspect its bound ID, purpose, and payload
-            bytes.
-          </p>
+          <p>Run an operation to inspect its ID, party and outcome.</p>
         </div>
       )}
     </section>

@@ -76,32 +76,10 @@ async function handleApi(
   }
 
   const body = await readJson(request);
-  if (method === "POST" && url.pathname === "/api/browser/party/prepare") {
-    sendJson(
-      response,
-      200,
-      runtime.service.prepareParty({
-        audience: readString(body, "audience"),
-        requestId: readString(body, "requestId"),
-        partyHint: readString(body, "partyHint"),
-        publicKeyBase64: readString(body, "publicKeyBase64"),
-        controlMode: "browser",
-      }),
-    );
-    return;
-  }
-  if (method === "POST" && url.pathname === "/api/browser/operations/submit") {
-    sendJson(
-      response,
-      200,
-      await runtime.service.submit({
-        operationId: readString(body, "operationId"),
-        requestId: readString(body, "requestId"),
-        bindingToken: readString(body, "bindingToken"),
-        publicKeyBase64: readString(body, "publicKeyBase64"),
-        signatureBase64: readString(body, "signatureBase64"),
-      }),
-    );
+  // The one backend route the browser's fetch client posts to (both CIP-0103 and onboarding ops).
+  if (method === "POST" && url.pathname === "/api/canton") {
+    const reply = await runtime.handleCanton(body);
+    sendJson(response, reply.status, reply.body);
     return;
   }
   if (method === "POST" && url.pathname === "/api/managed/party") {

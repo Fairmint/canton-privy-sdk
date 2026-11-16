@@ -1,8 +1,3 @@
-import type {
-  CantonPrivyOperationReceipt,
-  CantonPrivyPreparedOperation,
-} from "@fairmint/canton-privy-sdk";
-
 export type ControlMode = "browser" | "managed";
 
 export interface SimulationParty {
@@ -28,12 +23,20 @@ export interface SimulationState {
   readonly operationCount: number;
 }
 
+/** What the inspector shows for one operation. */
+export interface OperationSummary {
+  readonly kind: "party" | "transaction";
+  readonly partyId: string;
+  /** The party operation's ID, or the transaction's command ID. */
+  readonly reference: string;
+  readonly outcome: string;
+  readonly updateId?: string;
+}
+
 export interface ManagedOperationResult {
-  readonly prepared: CantonPrivyPreparedOperation;
-  readonly receipt: CantonPrivyOperationReceipt;
+  readonly operation: OperationSummary;
   readonly signer: {
     readonly controlMode: "server";
-    readonly walletId: string;
     readonly address: string;
     readonly publicKeyBase64: string;
     readonly policyId: string;
