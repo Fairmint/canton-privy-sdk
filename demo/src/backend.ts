@@ -1,4 +1,3 @@
-import type { CantonPrivyPreparedOperation } from "@fairmint/canton-privy-sdk";
 import {
   createCantonPrivyFetchTransport,
   type CantonPrivyBrowserTransport,
@@ -7,7 +6,6 @@ import {
 import {
   createManagedParty,
   getSimulationState,
-  prepareBrowserNote,
   recordManagedNote,
   resetSimulation,
 } from "./api";
@@ -24,12 +22,6 @@ export interface DemoBackend {
   readonly transport: CantonPrivyBrowserTransport;
   getSimulationState(): Promise<SimulationState>;
   resetSimulation(): Promise<SimulationState>;
-  prepareBrowserNote(input: {
-    readonly requestId: string;
-    readonly partyId: string;
-    readonly publicKeyBase64: string;
-    readonly note: string;
-  }): Promise<CantonPrivyPreparedOperation>;
   createManagedParty(input: {
     readonly requestId: string;
     readonly partyHint: string;
@@ -58,7 +50,6 @@ export function createDemoBackend(): DemoBackend {
       transport: simulation.transport,
       getSimulationState: () => simulation.getSimulationState(),
       resetSimulation: () => simulation.resetSimulation(),
-      prepareBrowserNote: (input) => simulation.prepareBrowserNote(input),
       createManagedParty: (input) => simulation.createManagedParty(input),
       recordManagedNote: (input) => simulation.recordManagedNote(input),
     };
@@ -72,7 +63,6 @@ export function createDemoBackend(): DemoBackend {
     }),
     getSimulationState,
     resetSimulation,
-    prepareBrowserNote,
     createManagedParty,
     recordManagedNote,
   };

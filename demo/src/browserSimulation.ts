@@ -60,22 +60,6 @@ export class BrowserSimulation {
     return this.#service.reset();
   }
 
-  async prepareBrowserNote(input: {
-    readonly requestId: string;
-    readonly partyId: string;
-    readonly publicKeyBase64: string;
-    readonly note: string;
-  }): Promise<CantonPrivyPreparedOperation> {
-    return this.#service.prepareNote({
-      audience: SIMULATION_AUDIENCE,
-      requestId: input.requestId,
-      partyId: input.partyId,
-      publicKeyBase64: input.publicKeyBase64,
-      note: input.note,
-      controlMode: "browser",
-    });
-  }
-
   async createManagedParty(input: {
     readonly requestId: string;
     readonly partyHint: string;

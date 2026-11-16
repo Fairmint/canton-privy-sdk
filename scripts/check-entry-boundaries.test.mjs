@@ -16,6 +16,8 @@ for (const [name, source] of [
   ["named server import", 'import { signer } from "./server.js";'],
   ["side-effect server import", 'import "./server.js";'],
   ["dynamic server import", 'await import("./server.js");'],
+  ["parent-relative server import", 'import { issuer } from "../server.js";'],
+  ["deeper server import", "export * from '../../server.js';"],
 ]) {
   test(`rejects ${name}`, () => {
     assert.throws(

@@ -66,6 +66,15 @@ export interface CantonPrivyOperationReceipt {
   readonly result?: unknown;
 }
 
+/** What the browser posts to finish a prepared operation: the binding token and the signature over its payload. */
+export interface CantonPrivySignedSubmission {
+  readonly operationId: string;
+  readonly requestId: string;
+  readonly bindingToken: string;
+  readonly publicKeyBase64: string;
+  readonly signatureBase64: string;
+}
+
 export type CantonPrivyErrorPhase =
   | "input"
   | "identity"
@@ -197,6 +206,12 @@ const payloadHexSchema = z
   .regex(/^(?:[0-9a-fA-F]{2})+$/u, "Expected even-length hexadecimal bytes.");
 const timestampSchema = z.iso.datetime({ offset: true });
 
+/**
+ * Upper bound for an opaque binding token. A server issuer may carry its own signed state (for example a prepared
+ * Canton transaction) in the token, so the bound is generous.
+ */
+export const CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH = 1_048_576;
+
 export const cantonEd25519SigningRequestSchema = z
   .object({
     operationId: boundedIdentifierSchema,
@@ -229,7 +244,11 @@ export const cantonPrivyPreparedOperationSchema = z
     payloadBase64: z.string().trim().min(1).max(131_072),
     issuedAt: timestampSchema,
     expiresAt: timestampSchema,
-    bindingToken: z.string().trim().min(1).max(262_144),
+    bindingToken: z
+      .string()
+      .trim()
+      .min(1)
+      .max(CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH),
     context: z.record(z.string(), contextValueSchema).optional(),
   })
   .strict();
@@ -829,4 +848,129 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return Uint8Array.from(bytes).buffer;
+}
+
+// ---------------------------------------------------------------------------
+// CIP-0103 (Canton dApp API): types and codes the browser provider and the server backend share.
+
+/** This package's version, reported by the CIP-0103 provider's `status`. */
+export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.3";
+
+/** CIP-0103 error codes (EIP-1193 and EIP-1474), as `ProviderRpcError.code`. */
+export const CANTON_PRIVY_CIP103_ERROR_CODES = {
+  userRejected: 4001,
+  unauthorized: 4100,
+  unsupportedMethod: 4200,
+  disconnected: 4900,
+  chainDisconnected: 4901,
+  parseError: -32700,
+  invalidRequest: -32600,
+  methodNotFound: -32601,
+  invalidParams: -32602,
+  internalError: -32603,
+  invalidInput: -32000,
+  resourceNotFound: -32001,
+  resourceUnavailable: -32002,
+  transactionRejected: -32003,
+  methodNotSupported: -32004,
+  limitExceeded: -32005,
+} as const;
+
+const CIP103_CODES: ReadonlySet<number> = new Set(
+  Object.values(CANTON_PRIVY_CIP103_ERROR_CODES),
+);
+
+/** Whether `value` is one of the CIP-0103 error codes. */
+export function isCantonPrivyCip103ErrorCode(value: unknown): value is number {
+  return typeof value === "number" && CIP103_CODES.has(value);
+}
+
+/** A CIP-0103 provider error (`ProviderRpcError`): what every rejected `request` and every backend error carries. */
+export class CantonPrivyCip103Error extends Error {
+  readonly code: number;
+  declare readonly data?: Readonly<Record<string, unknown>>;
+
+  constructor(
+    code: number,
+    message: string,
+    data?: Readonly<Record<string, unknown>>,
+  ) {
+    super(message);
+    this.name = "CantonPrivyCip103Error";
+    this.code = code;
+    if (data !== undefined) {
+      Object.defineProperty(this, "data", {
+        configurable: true,
+        enumerable: true,
+        value: Object.freeze({ ...data }),
+      });
+    }
+  }
+}
+
+/** One Ledger JSON API v2 command, as CIP-0103 `prepareExecuteAndWait` carries it: exactly one of these keys. */
+export type CantonPrivyCip103CommandKind =
+  | "CreateCommand"
+  | "ExerciseCommand"
+  | "CreateAndExerciseCommand"
+  | "ExerciseByKeyCommand";
+
+export type CantonPrivyCip103Command = Readonly<
+  Partial<
+    Record<CantonPrivyCip103CommandKind, Readonly<Record<string, unknown>>>
+  >
+>;
+
+/** A contract disclosed with a submission (Ledger JSON API v2 `DisclosedContract`). */
+export interface CantonPrivyCip103DisclosedContract {
+  readonly templateId?: string;
+  readonly contractId?: string;
+  readonly createdEventBlob: string;
+  readonly synchronizerId?: string;
+}
+
+/** The account the browser acts as, sent with every backend call. The backend pins every call to it. */
+export interface CantonPrivyCip103Account {
+  readonly partyId: string;
+  /** The party's Ed25519 key, base64 (raw or DER); its Canton fingerprint is the party's namespace. */
+  readonly publicKeyBase64: string;
+}
+
+export const CANTON_PRIVY_CIP103_PROTOCOL = "canton-privy-cip103";
+export const CANTON_PRIVY_CIP103_PROTOCOL_VERSION = 1;
+
+/**
+ * The wire protocol between the browser provider and the app's backend: one JSON POST route.
+ *
+ * Request: `{ protocol: "canton-privy-cip103", version: 1, op, account, params }`. Response: `200 { result }`, or
+ * `{ error: { code, message, data? } }` with a CIP-0103 `code`.
+ */
+export interface CantonPrivyCip103Wire {
+  readonly prepare: {
+    readonly params: {
+      readonly commandId: string;
+      readonly command: CantonPrivyCip103Command;
+      readonly disclosedContracts?: readonly CantonPrivyCip103DisclosedContract[];
+      readonly synchronizerId?: string;
+      readonly packageIdSelectionPreference?: readonly string[];
+    };
+    /** Purpose `interactive-submission`, `requestId` = `commandId`, context `{ commandId, hashingSchemeVersion }`. */
+    readonly result: CantonPrivyPreparedOperation;
+  };
+  readonly execute: {
+    readonly params: CantonPrivySignedSubmission;
+    readonly result: {
+      readonly commandId: string;
+      readonly updateId: string;
+      readonly completionOffset: number;
+    };
+  };
+  readonly ledgerApi: {
+    readonly params: {
+      readonly requestMethod: "get" | "post";
+      readonly resource: string;
+      readonly body?: unknown;
+    };
+    readonly result: unknown;
+  };
 }

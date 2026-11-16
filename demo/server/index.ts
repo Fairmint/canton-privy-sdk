@@ -90,21 +90,6 @@ async function handleApi(
     );
     return;
   }
-  if (method === "POST" && url.pathname === "/api/browser/note/prepare") {
-    sendJson(
-      response,
-      200,
-      runtime.service.prepareNote({
-        audience: readString(body, "audience"),
-        requestId: readString(body, "requestId"),
-        partyId: readString(body, "partyId"),
-        publicKeyBase64: readString(body, "publicKeyBase64"),
-        note: readString(body, "note"),
-        controlMode: "browser",
-      }),
-    );
-    return;
-  }
   if (method === "POST" && url.pathname === "/api/browser/operations/submit") {
     sendJson(
       response,

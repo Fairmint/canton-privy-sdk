@@ -33,6 +33,8 @@ try {
       'if (typeof root.deriveCantonEd25519PublicKeyFingerprint !== "function") throw new Error("Missing root export.");',
       'if (typeof browser.createPrivyBrowserCantonSigner !== "function") throw new Error("Missing browser export.");',
       'if (typeof server.assertPrivyIdentityLinkedSolanaKey !== "function") throw new Error("Missing server export.");',
+      'if (typeof browser.createCantonPrivyCip103Provider !== "function") throw new Error("Missing CIP-0103 provider export.");',
+      'if (typeof server.createCantonPrivyCip103Backend !== "function") throw new Error("Missing CIP-0103 backend export.");',
       "",
     ].join("\n"),
   );

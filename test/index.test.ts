@@ -231,7 +231,7 @@ describe("root protocol", () => {
 });
 
 describe("browser signer and client", () => {
-  it("forces explicit Privy UI and verifies the returned signature", async () => {
+  it("privy-prompt shows Privy's cancellable modal and verifies the signature", async () => {
     const key = await createKey();
     const signMessage = vi.fn(async ({ message }: { message: Uint8Array }) => ({
       signature: await key.sign(
@@ -243,11 +243,14 @@ describe("browser signer and client", () => {
     const signer = createPrivyBrowserCantonSigner({
       wallet: { address: key.address, standardWallet: { name: "Embedded" } },
       signMessage,
-      prompt: () => ({
-        title: "Create party",
-        description: "Create Alice's party.",
-        buttonText: "Approve",
-      }),
+      approval: {
+        mode: "privy-prompt",
+        prompt: () => ({
+          title: "Create party",
+          description: "Create Alice's party.",
+          buttonText: "Approve",
+        }),
+      },
       now: () => Date.parse("2026-07-09T12:01:00.000Z"),
     });
     await expect(
@@ -258,13 +261,97 @@ describe("browser signer and client", () => {
     expect(signMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         options: {
-          uiOptions: expect.objectContaining({
+          uiOptions: {
+            title: "Create party",
+            description: "Create Alice's party.",
+            buttonText: "Approve",
             isCancellable: true,
             showWalletUIs: true,
-          }) as unknown,
+          },
         },
       }),
     );
+  });
+
+  it("signs party topology only; transactions go through the CIP-0103 provider", async () => {
+    const key = await createKey();
+    const signMessage = vi.fn();
+    const signer = createPrivyBrowserCantonSigner({
+      wallet: { address: key.address, standardWallet: { name: "Privy" } },
+      signMessage,
+      approval: {
+        mode: "privy-prompt",
+        prompt: () => ({
+          title: "Sign",
+          description: "Sign a Canton transaction.",
+          buttonText: "Approve",
+        }),
+      },
+      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
+    });
+    await expect(
+      signer.signCantonPayload(
+        requestFor(key, {
+          purpose: "interactive-submission",
+          payloadHex: "ab".repeat(32),
+          payloadBase64: bytesToBase64(new Uint8Array(32).fill(0xab)),
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      message: expect.stringContaining("topology only") as unknown,
+    });
+    expect(signMessage).not.toHaveBeenCalled();
+  });
+
+  it("app-confirm asks the app first, then signs without Privy's UI", async () => {
+    const key = await createKey();
+    const signMessage = vi.fn(async ({ message }: { message: Uint8Array }) => ({
+      signature: await key.sign(
+        Array.from(message, (byte) => byte.toString(16).padStart(2, "0")).join(
+          "",
+        ),
+      ),
+    }));
+    const confirm = vi.fn(async () => true);
+    const signer = createPrivyBrowserCantonSigner({
+      wallet: { address: key.address, standardWallet: { name: "Privy" } },
+      signMessage,
+      approval: { mode: "app-confirm", confirm },
+      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
+    });
+    await expect(
+      signer.signCantonPayload(requestFor(key)),
+    ).resolves.toMatchObject({
+      signatureBase64: expect.any(String) as string,
+    });
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ purpose: "external-party-topology" }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) as unknown }),
+    );
+    expect(signMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        options: { uiOptions: { showWalletUIs: false } },
+      }),
+    );
+
+    confirm.mockResolvedValueOnce(false);
+    signMessage.mockClear();
+    await expect(
+      signer.signCantonPayload(requestFor(key)),
+    ).rejects.toMatchObject({ code: "USER_REJECTED" });
+    expect(signMessage).not.toHaveBeenCalled();
+  });
+
+  it("refuses app-confirm for a wallet that is not the Privy embedded wallet", async () => {
+    const key = await createKey();
+    expect(() =>
+      createPrivyBrowserCantonSigner({
+        wallet: { address: key.address, standardWallet: { name: "Phantom" } },
+        signMessage: vi.fn(),
+        approval: { mode: "app-confirm", confirm: async () => true },
+      }),
+    ).toThrow(/Privy embedded wallet/u);
   });
 
   it("rechecks expiry after browser signature verification", async () => {
@@ -281,11 +368,14 @@ describe("browser signer and client", () => {
           ).join(""),
         ),
       }),
-      prompt: () => ({
-        title: "Create party",
-        description: "Create the requested Canton party.",
-        buttonText: "Approve",
-      }),
+      approval: {
+        mode: "privy-prompt",
+        prompt: () => ({
+          title: "Create party",
+          description: "Create the requested Canton party.",
+          buttonText: "Approve",
+        }),
+      },
       now: () => (++clockReads < 4 ? validNow : expiredNow),
     });
 
@@ -306,11 +396,14 @@ describe("browser signer and client", () => {
           ).join(""),
         ),
       }),
-      prompt: () => ({
-        title: "Sign",
-        description: "Sign it",
-        buttonText: "Sign",
-      }),
+      approval: {
+        mode: "privy-prompt",
+        prompt: () => ({
+          title: "Sign",
+          description: "Sign it",
+          buttonText: "Sign",
+        }),
+      },
       now: () => Date.parse("2026-07-09T12:01:00.000Z"),
     });
     await expect(
@@ -334,11 +427,14 @@ describe("browser signer and client", () => {
         now = Date.parse("2026-07-09T12:05:00.000Z");
         return { signature };
       },
-      prompt: () => ({
-        title: "Sign",
-        description: "Sign the Canton request.",
-        buttonText: "Sign",
-      }),
+      approval: {
+        mode: "privy-prompt",
+        prompt: () => ({
+          title: "Sign",
+          description: "Sign the Canton request.",
+          buttonText: "Sign",
+        }),
+      },
       now: () => now,
     });
     await expect(
@@ -357,11 +453,14 @@ describe("browser signer and client", () => {
           ).join(""),
         ),
       }),
-      prompt: () => ({
-        title: "Sign",
-        description: "Sign it",
-        buttonText: "Sign",
-      }),
+      approval: {
+        mode: "privy-prompt",
+        prompt: () => ({
+          title: "Sign",
+          description: "Sign it",
+          buttonText: "Sign",
+        }),
+      },
       now: () => Date.parse("2026-07-09T12:01:00.000Z"),
     });
     const prepared = preparedFor(key);
@@ -400,11 +499,14 @@ describe("browser signer and client", () => {
     const signer = createPrivyBrowserCantonSigner({
       wallet: { address: key.address },
       signMessage: vi.fn(),
-      prompt: () => ({
-        title: "Create party",
-        description: "Create the requested Canton party.",
-        buttonText: "Approve",
-      }),
+      approval: {
+        mode: "privy-prompt",
+        prompt: () => ({
+          title: "Create party",
+          description: "Create the requested Canton party.",
+          buttonText: "Approve",
+        }),
+      },
       now: () => Date.parse("2026-07-09T12:01:00.000Z"),
     });
     const mismatches: CantonPrivyPreparedOperation[] = [
@@ -439,11 +541,14 @@ describe("browser signer and client", () => {
       signer: createPrivyBrowserCantonSigner({
         wallet: { address: key.address },
         signMessage: vi.fn(),
-        prompt: () => ({
-          title: "Create party",
-          description: "Create the requested Canton party.",
-          buttonText: "Approve",
-        }),
+        approval: {
+          mode: "privy-prompt",
+          prompt: () => ({
+            title: "Create party",
+            description: "Create the requested Canton party.",
+            buttonText: "Approve",
+          }),
+        },
       }),
       transport: {
         prepareParty,
@@ -472,11 +577,14 @@ describe("browser signer and client", () => {
           ).join(""),
         ),
       }),
-      prompt: () => ({
-        title: "Create party",
-        description: "Create the requested Canton party.",
-        buttonText: "Approve",
-      }),
+      approval: {
+        mode: "privy-prompt",
+        prompt: () => ({
+          title: "Create party",
+          description: "Create the requested Canton party.",
+          buttonText: "Approve",
+        }),
+      },
       now: () => Date.parse("2026-07-09T12:01:00.000Z"),
     });
     const client = createCantonPrivyBrowserClient({
