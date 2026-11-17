@@ -299,7 +299,6 @@ export function App() {
     try {
       // Bumps the generation first: every open token wallet refuses its writes from here on.
       const next = await backend.resetSimulation();
-      setGeneration(backend.generation);
       await wallet.rotate();
       setState(next);
       setLatest(null);
@@ -314,6 +313,9 @@ export function App() {
     } catch (cause) {
       setError(describeError(cause));
     } finally {
+      // Sync even when the reset failed: the old token wallet stays retired, and a new one is built for the bumped
+      // generation, so writes work again instead of being refused until a later reset succeeds.
+      setGeneration(backend.generation);
       setBusy(false);
     }
   };
