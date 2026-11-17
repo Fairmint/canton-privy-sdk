@@ -4,10 +4,12 @@ import {
   createCantonPrivyCip103Provider,
   createCantonPrivyFetchClient,
   onboardCantonPrivyParty,
+  type CantonPrivyUserSignedWallet,
 } from "@fairmint/canton-privy-sdk/browser";
 
 // useSignMessage() from @privy-io/react-auth/solana; privyWallet is the user's embedded Solana wallet.
-const wallet = {
+// The annotation keeps the literal kind and approval modes, and types the confirm callback's intent.
+const wallet: CantonPrivyUserSignedWallet<typeof privyWallet> = {
   kind: "user-signed",
   privyWallet,
   signMessage,
@@ -31,12 +33,22 @@ const provider = await createCantonPrivyCip103Provider({
 // 3. A token wallet over it: CIP-56 and DA Utility Registry actions.
 const tokenWallet = createWallet({ provider, network: "devnet" }); // DA's registry client for DevNet
 const state = await tokenWallet.loadState(); // holdings, balances, transfer offers, mint offers: one snapshot
-await tokenWallet.acceptMintOffer(state.mintOffers[0].contractId);
-const kind = await tokenWallet.previewTransfer({ receiver, instrumentId, amount: "10" });
+const mintOffer = state.mintOffers[0];
+if (mintOffer) await tokenWallet.acceptMintOffer(mintOffer.contractId);
+
+const kind = await tokenWallet.previewTransfer({ receiver, instrumentId, amount: "10" }); // "direct" or "offer"
 await tokenWallet.transfer({ receiver, instrumentId, amount: "10", memo: "Lunch", expectedKind: kind });
-await tokenWallet.withdrawTransferOffer(state.transferOffers.outgoing[0].contractId);
-await tokenWallet.acceptTransferOffer(state.transferOffers.incoming[0].contractId);
-await tokenWallet.rejectTransferOffer(state.transferOffers.incoming[0].contractId);
+
+// Each write changes the ledger: read a fresh snapshot before acting on offers.
+const { transferOffers } = await tokenWallet.loadState();
+const outgoing = transferOffers.outgoing[0];
+if (outgoing) await tokenWallet.withdrawTransferOffer(outgoing.contractId); // the sender takes it back
+const incoming = transferOffers.incoming[0];
+if (incoming) {
+  // The receiver either accepts or rejects; either one consumes the offer.
+  if (wantIt) await tokenWallet.acceptTransferOffer(incoming.contractId);
+  else await tokenWallet.rejectTransferOffer(incoming.contractId);
+}
 
 // Ownership: your server issues the challenge and verifies the proof (verifyWalletOwnership).
 const proof = await proveWalletOwnership(provider, { challenge, partyId });`;
