@@ -66,7 +66,43 @@ describe("intentSummary", () => {
       "Command ID": "cmd-1",
       "Disclosed contracts": "1",
       Hash: `${"ab".repeat(8)}…`,
+      Arguments: "{}",
     });
+    const transfer = intentSummary({
+      kind: "transaction",
+      partyId: "p::1220",
+      commandId: "cmd-3",
+      command: {
+        ExerciseCommand: {
+          templateId: "#pkg:Mod:TransferFactory",
+          contractId: "00factory",
+          choice: "TransferFactory_Transfer",
+          choiceArgument: {
+            transfer: {
+              sender: "p::1220",
+              receiver: "alice::1220",
+              amount: "2.5",
+              instrumentId: { admin: "registrar::1220", id: "DEMO" },
+              meta: {
+                values: { "splice.lfdecentralizedtrust.org/reason": "Lunch" },
+              },
+              inputHoldingCids: ["00h1"],
+            },
+          },
+        },
+      },
+      disclosedContracts: [],
+      prepared,
+    });
+    const transferRows = Object.fromEntries(transfer.rows);
+    expect(transferRows).toMatchObject({
+      Sender: "p::1220",
+      Receiver: "alice::1220",
+      Amount: "2.5",
+      Instrument: "DEMO (admin registrar::1220)",
+      Memo: "Lunch",
+    });
+    expect(transferRows["Arguments"]).toContain('"inputHoldingCids"');
     const create = intentSummary({
       kind: "transaction",
       partyId: "p::1220",
@@ -79,6 +115,23 @@ describe("intentSummary", () => {
     });
     expect(create.title).toBe("Approve a create");
     expect(Object.fromEntries(create.rows)["Action"]).toBe("Create");
+    expect(
+      Object.fromEntries(
+        intentSummary({
+          kind: "transaction",
+          partyId: "p::1220",
+          commandId: "cmd-4",
+          command: {
+            CreateCommand: {
+              templateId: "#pkg:Mod:Note",
+              createArguments: { owner: "p::1220", text: "Hello" },
+            },
+          },
+          disclosedContracts: [],
+          prepared,
+        }).rows,
+      )["Arguments"],
+    ).toContain('"text": "Hello"');
   });
 });
 

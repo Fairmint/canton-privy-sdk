@@ -1438,3 +1438,10 @@ svg {
     gap: 2px;
   }
 }
+
+.intent-rows dd.arguments {
+  max-height: 12rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

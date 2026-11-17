@@ -57,9 +57,11 @@ export function ApprovalModeCard({
       </div>
       {mode === "privy-prompt" ? (
         <p className="mode-explainer">
-          Privy&apos;s trusted modal shows every operation and the user can
-          cancel there. This is the safest default: a compromised page script
-          still cannot sign silently.
+          The app asks Privy to show its own modal for every operation (
+          <code>showWalletUIs: true</code>), and the user can cancel there. This
+          is the default the SDK recommends. It is a UI choice the app makes,
+          not a boundary the wallet enforces: script running in the page could
+          still ask the embedded wallet to sign without UI.
         </p>
       ) : (
         <p className="mode-explainer warning">

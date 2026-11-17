@@ -31,6 +31,7 @@ import type {
   SimulationState,
 } from "./types";
 import { useSimulatedPrivyWallet } from "./useSimulatedPrivyWallet";
+import { useDialogFocus } from "./useDialogFocus";
 
 type ReplayAction =
   | {
@@ -951,12 +952,14 @@ function ApprovalDialog({
   readonly onApprove: () => void;
   readonly onReject: () => void;
 }) {
+  const dialogRef = useDialogFocus<HTMLElement>(onReject);
   return (
     <div className="dialog-backdrop" role="presentation">
       <section
         aria-labelledby="approval-title"
         aria-modal="true"
         className="approval-dialog privy-modal"
+        ref={dialogRef}
         role="dialog"
       >
         <span className="dialog-badge privy">Simulated Privy modal</span>
@@ -971,8 +974,9 @@ function ApprovalDialog({
         </div>
         <div className="dialog-note">
           <LockIcon />
-          Privy&apos;s own UI (simulated): the app cannot change or skip it. The
-          private key stays in this browser tab.
+          Privy&apos;s own UI (simulated), requested by the app with{" "}
+          <code>showWalletUIs: true</code>. The private key stays in this
+          browser tab.
         </div>
         <div className="dialog-actions">
           <button

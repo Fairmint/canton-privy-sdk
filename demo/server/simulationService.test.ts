@@ -461,6 +461,14 @@ describe("SimulationLedger", () => {
     expect(instructions[0]?.createArgument["transfer"]).toMatchObject({
       receiver: a.partyId,
     });
+    // Another package with the same Module:Interface matches nothing.
+    expect(
+      await activeContracts(a.provider, a.partyId, [
+        iface(
+          "#look-alike:Splice.Api.Token.TransferInstructionV1:TransferInstruction",
+        ),
+      ]),
+    ).toStrictEqual([]);
     expect(
       await activeContracts(a.provider, a.partyId, [
         iface(

@@ -36,7 +36,6 @@ import {
   SIM_TRANSFER_FACTORY_CID,
   TOKEN_INTERFACES,
   packageNameOf,
-  qualifiedName,
   reportedId,
 } from "./simulatedRegistry.js";
 
@@ -822,8 +821,9 @@ export class SimulationLedger {
         templateMatches(contract.template, template),
       );
       const views = Object.entries(contract.views).filter(([interfaceId]) =>
-        selection.interfaces.some(
-          (wanted) => qualifiedName(wanted) === qualifiedName(interfaceId),
+        // Same package-aware matching as templates: a look-alike interface from another package matches nothing.
+        selection.interfaces.some((wanted) =>
+          templateMatches(interfaceId, wanted),
         ),
       );
       if (!selection.wildcard && !templateMatch && views.length === 0) {
