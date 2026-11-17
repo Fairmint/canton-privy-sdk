@@ -978,9 +978,11 @@ function ApprovalDialog({
         </div>
         <div className="dialog-note">
           <LockIcon />
-          Privy&apos;s own UI (simulated), requested by the app with{" "}
-          <code>showWalletUIs: true</code>. The private key stays in this
-          browser tab.
+          <span>
+            Privy&apos;s own UI (simulated), requested by the app with{" "}
+            <code>showWalletUIs: true</code>. The private key stays in this
+            browser tab.
+          </span>
         </div>
         <div className="dialog-actions">
           <button
