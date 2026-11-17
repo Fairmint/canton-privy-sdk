@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  CantonPrivyCip103Error,
   CantonPrivyError,
   base64ToBytes,
   bytesToBase64,
@@ -323,6 +324,39 @@ describe("user-signed onboarding", () => {
     });
   });
 
+  it("reports an allocation whose response was lost as outcome unknown, and a retry as already-existed", async () => {
+    const { key, partyLedger, onboard } = await userSignedSetup({
+      client: (inner) => ({
+        call: async (op, account, params, options) => {
+          const result = await inner.call(op, account, params, options);
+          if (op === "allocateParty") throw new Error("connection reset");
+          return result;
+        },
+      }),
+    });
+    await expect(onboard()).rejects.toMatchObject({
+      code: -32002,
+      data: { partyId: key.partyId },
+    });
+    expect(partyLedger.allocate).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a backend refusal made before the ledger as it is", async () => {
+    const refusal = new CantonPrivyCip103Error(-32602, "Bad signature.", {
+      submitted: false,
+    });
+    const { partyLedger, onboard } = await userSignedSetup({
+      client: (inner) => ({
+        call: async (op, account, params, options) => {
+          if (op === "allocateParty") throw refusal;
+          return inner.call(op, account, params, options);
+        },
+      }),
+    });
+    await expect(onboard()).rejects.toBe(refusal);
+    expect(partyLedger.allocate).not.toHaveBeenCalled();
+  });
+
   it("app-confirm asks the app with the prepared topology, then signs without Privy's UI", async () => {
     const confirm = vi.fn(async () => true);
     const { key, signMessage, onboard } = await userSignedSetup({
@@ -552,6 +586,27 @@ describe("privy-managed wallet resolution and onboarding", () => {
       onboard,
     };
   }
+
+  it("reports a cancellation after allocateParty was sent as outcome unknown", async () => {
+    const partyLedger = createTestPartyLedger();
+    let allocating!: () => void;
+    const started = new Promise<void>((resolve) => {
+      allocating = resolve;
+    });
+    partyLedger.allocate.mockImplementation(async () => {
+      allocating();
+      return new Promise(() => undefined);
+    });
+    const { key, onboard } = await managedSetup({ partyLedger });
+    const controller = new AbortController();
+    const result = onboard({ signal: controller.signal });
+    await started;
+    controller.abort();
+    await expect(result).rejects.toMatchObject({
+      code: -32002,
+      data: { partyId: `treasury::${key.fingerprint}` },
+    });
+  });
 
   it("stops before wallet access when onboarding is already cancelled", async () => {
     const { adapter, onboard } = await managedSetup();

@@ -311,7 +311,9 @@ text of 64 to 8192 bytes without control characters (so never a transaction hash
 node-sdk's `proveWalletOwnership` message satisfies.
 
 Onboarding rejects with a `CantonPrivyError` (for example `USER_REJECTED`, `MANAGED_POLICY_DENIED`,
-`PRIVY_SIGNATURE_INVALID`, `SIGNING_REQUEST_EXPIRED`) or the backend's `CantonPrivyCip103Error`.
+`PRIVY_SIGNATURE_INVALID`, `SIGNING_REQUEST_EXPIRED`) or the backend's `CantonPrivyCip103Error`. A failure after the
+signed `allocateParty` was sent (a cancellation, a lost connection, a timeout) is -32002 outcome unknown, since the party
+may have been allocated: onboard the same wallet again, which reports `already-existed` if it was.
 
 ## canton-node-sdk version
 

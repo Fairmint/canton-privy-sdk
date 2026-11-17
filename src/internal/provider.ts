@@ -911,8 +911,9 @@ export async function runOnboardingCore<TContext>(options: {
       recheck,
       abortPhase,
     });
-    const receipt = parseCantonPrivyOperationReceipt(
-      await client.call(
+    let allocated: unknown;
+    try {
+      allocated = await client.call(
         "allocateParty",
         account,
         {
@@ -923,8 +924,11 @@ export async function runOnboardingCore<TContext>(options: {
           signatureBase64,
         },
         { signal },
-      ),
-    );
+      );
+    } catch (error) {
+      throw allocationFailure(error, partyId);
+    }
+    const receipt = parseCantonPrivyOperationReceipt(allocated);
     if (
       receipt.operationId !== prepared.operationId ||
       receipt.requestId !== prepared.requestId ||
@@ -946,6 +950,35 @@ export async function runOnboardingCore<TContext>(options: {
   } finally {
     cleanup();
   }
+}
+
+/**
+ * A failed `allocateParty`, as the caller should read it. It stays as it is when nothing was sent (the SDK's client
+ * found the abort before dispatch) or the backend refused it before the ledger (`submitted: false`, not -32002).
+ * Anything else (a cancellation or transport failure after dispatch, a timeout, -32002) may have allocated the party,
+ * so it is -32002 outcome unknown: onboarding the same wallet again reports `already-existed` if it was allocated.
+ */
+function allocationFailure(error: unknown, partyId: string): unknown {
+  if (abortedBeforeDispatch.has(error as object)) return error;
+  if (
+    error instanceof CantonPrivyCip103Error &&
+    error.code !== CODES.resourceUnavailable &&
+    error.data?.["submitted"] === false
+  ) {
+    return error;
+  }
+  return new CantonPrivyCip103Error(
+    CODES.resourceUnavailable,
+    "The party allocation's outcome is unknown: it may have been allocated. Onboard the same wallet again; it reports already-existed if so.",
+    {
+      partyId,
+      ...(error instanceof CantonPrivyCip103Error
+        ? { backendCode: error.code }
+        : error instanceof CantonPrivyError
+          ? { backendCode: error.code }
+          : {}),
+    },
+  );
 }
 
 /** Asks the seam to sign, then checks it returned a 64-byte Ed25519 signature by the wallet's key over `bytes`. */
