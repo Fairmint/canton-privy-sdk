@@ -2757,7 +2757,7 @@ describe("CIP-0103 backend onboarding", () => {
     );
   }
 
-  it("prepares the topology multi-hash under the party policy, then allocates once", async () => {
+  it("prepares the topology multi-hash under the party policy, then allocates, and a repeat reports already-existed", async () => {
     const { key, account: alice } = await account();
     const partyLedger = createPartyLedger();
     const resolveAccount = vi.fn(
@@ -2767,7 +2767,13 @@ describe("CIP-0103 backend onboarding", () => {
         _context: { readonly op: CantonPrivyCip103Op },
       ) => claimed,
     );
-    const { backend } = await createBackend({ partyLedger, resolveAccount });
+    const store = createInMemoryCantonPrivyReplayStore();
+    const replayStore = { claim: vi.fn(store.claim) };
+    const { backend } = await createBackend({
+      partyLedger,
+      resolveAccount,
+      replayStore,
+    });
     const prepared = await prepareParty(backend, alice);
     expect(prepared).toMatchObject({
       status: 200,
@@ -2818,14 +2824,87 @@ describe("CIP-0103 backend onboarding", () => {
         submissionId: op.operationId,
       }),
     );
+    // A repeat is not claimed in the replay store: it reaches the idempotent allocation, which reports the party.
     await expect(
       backend.handle(envelope("allocateParty", alice, submission), SESSION),
-    ).resolves.toMatchObject({ body: { error: { code: -32002 } } });
+    ).resolves.toMatchObject({
+      status: 200,
+      body: {
+        result: { operationId: op.operationId, outcome: "already-existed" },
+      },
+    });
+    expect(partyLedger.allocate).toHaveBeenCalledTimes(2);
+    expect(replayStore.claim).not.toHaveBeenCalled();
     expect(resolveAccount.mock.calls.map((call) => call[2].op)).toEqual([
       "prepareParty",
       "allocateParty",
       "allocateParty",
     ]);
+  });
+
+  it("lets a repeated topology with the same multi-hash reach the ledger, and still refuses a transaction replay", async () => {
+    const { key, account: alice } = await account();
+    const partyLedger = createPartyLedger({ deterministicMultiHash: true });
+    const ledger = createLedger();
+    const { backend } = await createBackend({ partyLedger, ledger });
+    const allocate = async (requestId: string) => {
+      const prepared = (await prepareParty(backend, alice, "alice", requestId))
+        .body as {
+        result: {
+          operationId: string;
+          requestId: string;
+          bindingToken: string;
+          payloadHex: string;
+        };
+      };
+      return backend.handle(
+        envelope(
+          "allocateParty",
+          alice,
+          await signedSubmission(key, prepared.result),
+        ),
+        SESSION,
+      );
+    };
+    const first = await allocate("party-1");
+    const retry = await allocate("party-2");
+    expect(first).toMatchObject({ body: { result: { outcome: "created" } } });
+    expect(retry).toMatchObject({
+      status: 200,
+      body: {
+        result: {
+          operationId: (first.body as { result: { operationId: string } })
+            .result.operationId,
+          requestId: "party-2",
+          outcome: "already-existed",
+        },
+      },
+    });
+
+    const prepared = (await backend.handle(
+      envelope("prepare", alice, {
+        commandId: "cmd",
+        command: mintOfferCommand(),
+      }),
+      SESSION,
+    )) as {
+      body: {
+        result: {
+          operationId: string;
+          requestId: string;
+          bindingToken: string;
+          payloadHex: string;
+        };
+      };
+    };
+    const submission = await signedSubmission(key, prepared.body.result);
+    await expect(
+      backend.handle(envelope("execute", alice, submission), SESSION),
+    ).resolves.toMatchObject({ status: 200 });
+    await expect(
+      backend.handle(envelope("execute", alice, submission), SESSION),
+    ).resolves.toMatchObject({ body: { error: { code: -32002 } } });
+    expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
   });
 
   it("refuses onboarding it does not offer, a party it does not allow and a hint of another party", async () => {

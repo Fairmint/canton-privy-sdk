@@ -1,4 +1,6 @@
 /** Test fixtures shared by the provider, onboarding and managed-wallet suites. */
+import { createHash } from "node:crypto";
+
 import { vi } from "vitest";
 
 import {
@@ -103,17 +105,27 @@ export function createTestLedger() {
   return { prepareSubmission, executeSubmissionAndWait, read };
 }
 
-export function createTestPartyLedger() {
+/**
+ * A participant's party onboarding in memory. `allocate` is idempotent. The multi-hash is fresh per call unless
+ * `deterministicMultiHash`, when it is the same for the same party (as Canton may give for the same key, hint and
+ * synchronizer), so a repeat onboarding is the same operation.
+ */
+export function createTestPartyLedger(
+  options: { readonly deterministicMultiHash?: boolean } = {},
+) {
   const parties = new Set<string>();
   let generated = 0;
   const generateTopology = vi.fn<CantonPrivyPartyLedger["generateTopology"]>(
     async (input) => {
       generated += 1;
+      const partyId = `${input.partyHint}::${input.publicKeyFingerprint}`;
+      const digest = options.deterministicMultiHash
+        ? createHash("sha256").update(partyId).digest("hex")
+        : generated.toString(16).padStart(64, "0");
       return {
-        partyId: `${input.partyHint}::${input.publicKeyFingerprint}`,
-        // Starts with 0x12, as Canton's topology multi-hash does; a fresh one per call, so a repeat onboarding is a
-        // new operation (the same multi-hash is the same operation, which the replay store accepts once).
-        multiHashHex: `1220${generated.toString(16).padStart(64, "0")}`,
+        partyId,
+        // Starts with 0x12 0x20, as Canton's SHA-256 topology multi-hash does.
+        multiHashHex: `1220${digest}`,
         topologyTransactions: ["dG9wb2xvZ3k="],
       };
     },

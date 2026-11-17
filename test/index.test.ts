@@ -245,12 +245,14 @@ async function userSignedSetup(
     readonly client?: (
       inner: CantonPrivyCip103Client,
     ) => CantonPrivyCip103Client;
+    readonly partyLedger?: ReturnType<typeof createTestPartyLedger>;
   } = {},
 ) {
   const key = await createEd25519Key();
-  const { backend, partyLedger } = await createTestBackend(
-    options.now ? { now: options.now } : {},
-  );
+  const { backend, partyLedger } = await createTestBackend({
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.partyLedger ? { partyLedger: options.partyLedger } : {}),
+  });
   const inner = createCantonPrivyFetchClient({
     url: "/api/canton",
     fetch: async (_url, init) => {
@@ -325,11 +327,17 @@ describe("user-signed onboarding", () => {
   });
 
   it("reports an allocation whose response was lost as outcome unknown, and a retry as already-existed", async () => {
+    // The same multi-hash for the same party, so the retry is the same operation (and signature) as the lost one.
+    let lose = true;
     const { key, partyLedger, onboard } = await userSignedSetup({
+      partyLedger: createTestPartyLedger({ deterministicMultiHash: true }),
       client: (inner) => ({
         call: async (op, account, params, options) => {
           const result = await inner.call(op, account, params, options);
-          if (op === "allocateParty") throw new Error("connection reset");
+          if (op === "allocateParty" && lose) {
+            lose = false;
+            throw new Error("connection reset");
+          }
           return result;
         },
       }),
@@ -339,6 +347,16 @@ describe("user-signed onboarding", () => {
       data: { partyId: key.partyId },
     });
     expect(partyLedger.allocate).toHaveBeenCalledTimes(1);
+    await expect(onboard({ requestId: "request-2" })).resolves.toMatchObject({
+      partyId: key.partyId,
+      outcome: "already-existed",
+    });
+    expect(partyLedger.allocate).toHaveBeenCalledTimes(2);
+    const [first, retry] = partyLedger.allocate.mock.calls.map(
+      ([input]) => input,
+    );
+    expect(retry?.submissionId).toBe(first?.submissionId);
+    expect(retry?.signatureBase64).toBe(first?.signatureBase64);
   });
 
   it("keeps a backend refusal made before the ledger as it is", async () => {

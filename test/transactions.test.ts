@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import {
   CANTON_PRIVY_CIP103_PROTOCOL,
@@ -115,5 +115,49 @@ describe("fetch client onboarding ops", () => {
         },
       }).call("prepareParty", alice, { requestId: "r", partyHint: "a" }, {}),
     ).rejects.toMatchObject({ code: -32603, data: { transport: "network" } });
+  });
+});
+
+describe("fetch client default fetch", () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it("calls the global fetch with globalThis as its receiver, as a browser's fetch requires", async () => {
+    const urls: unknown[] = [];
+    // A browser's fetch is a Window method: any other receiver rejects with "Illegal invocation".
+    globalThis.fetch = async function (this: unknown, input: unknown) {
+      if (this !== globalThis) throw new TypeError("Illegal invocation");
+      urls.push(input);
+      return new Response(JSON.stringify({ result: { ok: true } }), {
+        status: 200,
+      });
+    } as typeof fetch;
+    const client = createCantonPrivyFetchClient({ url: "/api/canton" });
+    const alice = await account();
+    await expect(
+      client.call(
+        "prepareParty",
+        alice,
+        { requestId: "r-1", partyHint: "alice" },
+        {},
+      ),
+    ).resolves.toEqual({ ok: true });
+    await expect(
+      client.call(
+        "allocateParty",
+        alice,
+        {
+          operationId: "op",
+          requestId: "r-1",
+          bindingToken: "token",
+          publicKeyBase64: alice.publicKeyBase64,
+          signatureBase64: "c2ln",
+        },
+        {},
+      ),
+    ).resolves.toEqual({ ok: true });
+    expect(urls).toEqual(["/api/canton", "/api/canton"]);
   });
 });

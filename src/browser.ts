@@ -513,16 +513,19 @@ function validateTimeout(value: number): number {
   return value;
 }
 
+/**
+ * The fetch to call. The global one is called as `globalThis.fetch(...)`, looked up at call time: a browser's fetch
+ * is a Window method, and calling it with another receiver rejects with "Illegal invocation".
+ */
 function resolveFetch(value: typeof fetch | undefined): typeof fetch {
-  const fetchImplementation = value ?? globalThis.fetch;
-  if (typeof fetchImplementation !== "function") {
+  if (typeof (value ?? globalThis.fetch) !== "function") {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
       "A fetch implementation is required.",
     );
   }
-  return fetchImplementation;
+  return value ?? ((input, init) => globalThis.fetch(input, init));
 }
 
 function isUserRejection(error: unknown): boolean {

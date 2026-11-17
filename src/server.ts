@@ -975,7 +975,8 @@ function readString(
 
 /**
  * Records operations that were already submitted. `claim` must atomically return true the first time an operation ID
- * is claimed and false every time after that.
+ * is claimed and false every time after that. The CIP-0103 backend claims transactions (`execute`) only: it lets a
+ * repeated `allocateParty` reach the ledger, whose allocation of the same party is idempotent (`already-existed`).
  *
  * A claim must not lapse when the submitted token expires. The signature covers only the payload, and `issue` gives the
  * same payload (for the same audience, purpose and party) the same operation ID whatever its request ID, so a token
@@ -1253,7 +1254,12 @@ export interface CantonPrivyPartyLedger {
     readonly multiHashHex: string;
     readonly topologyTransactions: readonly string[];
   }>;
-  /** Allocate the party with the signed multi-hash. Report a party that already existed as `already-existed`. */
+  /**
+   * Allocate the party with the signed multi-hash. Report a party that already existed as `already-existed`. Must be
+   * idempotent: the backend does not claim topology submissions in the replay store, so the same signed topology (and
+   * `submissionId`) can arrive again, after a lost response or concurrently. Repeats are not deduplicated, so a
+   * caller can send them until the binding token expires: rate-limit `allocateParty` per account.
+   */
   allocate(input: {
     readonly partyId: string;
     readonly synchronizerId: string;
@@ -1272,7 +1278,8 @@ export interface CantonPrivyPartyLedger {
  * Every call is pinned to the account the caller claimed and `resolveAccount` confirmed: `prepare` acts as that party
  * only, `execute` accepts only that party's own prepared operations (once, through the replay store), `ledgerApi`
  * forwards only ledger-end and active-contract reads filtered to that party, and `prepareParty` / `allocateParty`
- * (with `onboarding`) create only that party.
+ * (with `onboarding`) create only that party. `allocateParty` is not claimed in the replay store: a repeat of the same
+ * signed topology reaches `allocate` again, which must report the existing party as `already-existed`.
  *
  * Prepared operations are bound with an HMAC-SHA256 token over `secret`, so any instance holding it can verify a
  * submission.
@@ -1386,6 +1393,19 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       audience: options.audience,
       secret: options.secret,
       replayStore: options.replayStore,
+      ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
+      ...(options.now !== undefined ? { now: options.now } : {}),
+    });
+  // Verifies `allocateParty` submissions with every check but the permanent replay claim. A repeated party topology is
+  // harmless: the ledger's allocation of the same party is idempotent (`allocate` reports `already-existed`), and the
+  // same topology may well get the same multi-hash, so the same operation ID. A claim would refuse that retry
+  // (-32002 again) before it reached the ledger, so a client could never learn its lost allocation's outcome.
+  // Transactions keep their claim: `execute` verifies with `issuer`.
+  const topologyIssuer: CantonPrivyOperationIssuer =
+    await createCantonPrivyOperationIssuer({
+      audience: options.audience,
+      secret: options.secret,
+      replayStore: { claim: async () => true },
       ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
       ...(options.now !== undefined ? { now: options.now } : {}),
     });
@@ -1889,7 +1909,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     const submission = readSubmission(params);
     let verified: VerifiedCantonPrivySubmission<PartyState>;
     try {
-      verified = await issuer.verifySubmission<PartyState>(submission, {
+      // The token, signature, expiry, purpose and account are checked as for `execute`; only the replay claim is
+      // skipped (see topologyIssuer), so a repeat reaches the ledger and reports `already-existed`.
+      verified = await topologyIssuer.verifySubmission<PartyState>(submission, {
         purpose: "external-party-topology",
         partyId: account.partyId,
         publicKeyBase64: account.publicKeyBase64,

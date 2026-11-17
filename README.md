@@ -126,7 +126,8 @@ signature, signedBy: publicKeyFingerprint, format: "SIGNATURE_FORMAT_RAW", signi
   code.
 - `CantonPrivyPartyLedger.generateTopology` → `generateExternalPartyTopology` for the DER key; return its `partyId`,
   the multi-hash as hex and the topology transactions. `allocate` → `allocateExternalParty` with the signed
-  multi-hash; report a party that already existed as `already-existed`.
+  multi-hash; report a party that already existed as `already-existed`, including for a repeat of the same signed
+  topology and `submissionId`.
 
 What the backend enforces, and what the app must add:
 
@@ -135,9 +136,14 @@ What the backend enforces, and what the app must add:
 - `prepare` acts as that party only, after `authorizeCommand` allows the command (deny by default; -32000 otherwise).
   Writes cannot move assets without the party's signature; the risks are traffic the app's participant pays for (add
   rate limits) and unattended signing (`app-confirm`, and every managed wallet).
-- `execute` and `allocateParty` accept only the party's own prepared operation, once. The replay store's claims are
-  permanent: the signature covers only the payload, and the same payload for the same party and purpose is the same
-  operation under any request ID. The in-memory store protects one process only.
+- `execute` and `allocateParty` accept only the party's own prepared operation, with a valid signature and an
+  unexpired binding token. `execute` accepts each operation once: the replay store's claims are permanent, since the
+  signature covers only the payload, and the same payload for the same party and purpose is the same operation under
+  any request ID. The in-memory store protects one process only. `allocateParty` is not claimed: allocating the same
+  party again is harmless, and the same topology may get the same multi-hash (so the same operation), so a repeat
+  reaches `allocate`, which must be idempotent and report `already-existed`. Because repeats are not deduplicated,
+  one prepared and signed topology can reach `allocate` as often as the caller sends it until its binding token
+  expires, so rate-limit `allocateParty` per account as well as `prepare`.
 - `ledgerApi` forwards only `GET /v2/state/ledger-end` and `POST /v2/state/active-contracts-page` and
   `/v2/state/active-contracts`, with a rebuilt body filtered to the caller's party alone. This check is the only tenant
   isolation: the participant user usually reads every party it hosts. Every active-contracts read names
@@ -313,7 +319,8 @@ node-sdk's `proveWalletOwnership` message satisfies.
 Onboarding rejects with a `CantonPrivyError` (for example `USER_REJECTED`, `MANAGED_POLICY_DENIED`,
 `PRIVY_SIGNATURE_INVALID`, `SIGNING_REQUEST_EXPIRED`) or the backend's `CantonPrivyCip103Error`. A failure after the
 signed `allocateParty` was sent (a cancellation, a lost connection, a timeout) is -32002 outcome unknown, since the party
-may have been allocated: onboard the same wallet again, which reports `already-existed` if it was.
+may have been allocated: onboard the same wallet again, which reports `already-existed` if it was. The backend lets
+that retry reach the ledger even when the topology's multi-hash, and so the operation, is the same as before.
 
 ## canton-node-sdk version
 
