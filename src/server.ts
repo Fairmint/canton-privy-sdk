@@ -55,6 +55,7 @@ import {
   requireWalletKind,
   runOnboardingCore,
   throwIfAborted,
+  throwIfAbortedBeforeDispatch,
   validateIdentifier,
   type CantonPrivyCip103Provider,
   type Cip103SigningSeam,
@@ -655,7 +656,8 @@ function createInProcessCip103Client<TAuth>(
         }),
       );
       const { signal } = callOptions;
-      throwIfAborted(signal, "transport");
+      // Until handle() is entered nothing reached the backend, so an abort here is not submitted.
+      throwIfAbortedBeforeDispatch(signal);
       const handled = backend.handle(body, auth);
       // If the abort wins the race, the backend's later failure must not go unhandled.
       handled.catch(() => undefined);

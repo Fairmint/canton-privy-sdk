@@ -120,6 +120,43 @@ describe("user-signed wallet through the simulated backend", () => {
     ).rejects.toMatchObject({ code: -32000, data: { submitted: false } });
   });
 
+  it("deduplicates a command ID per party, not across parties", async () => {
+    const runtime = new SimulationRuntime();
+    const record = async (hint: string, text: string) => {
+      const { wallet, backend } = userSigned(runtime);
+      const party = await onboardCantonPrivyParty({
+        wallet,
+        audience: SIMULATION_AUDIENCE,
+        backend,
+        requestId: `${hint}-onboard`,
+        partyHint: hint,
+      });
+      const provider = await createCantonPrivyCip103Provider({
+        wallet,
+        audience: SIMULATION_AUDIENCE,
+        partyId: party.partyId,
+        networkId: "canton:local-simulation",
+        backend,
+      });
+      return (await provider.request({
+        method: "prepareExecuteAndWait",
+        params: {
+          commands: [noteCommand(party.partyId, text)],
+          commandId: "shared-command-id",
+        },
+      })) as { tx: { payload: { updateId: string } } };
+    };
+    const first = await record("first-party", "First party's note.");
+    const second = await record("second-party", "Second party's note.");
+    expect(second.tx.payload.updateId).not.toBe(first.tx.payload.updateId);
+    expect(
+      runtime
+        .getState()
+        .notes.map((note) => note.text)
+        .sort(),
+    ).toStrictEqual(["First party's note.", "Second party's note."]);
+  });
+
   it("maps malformed request URL encoding to a client error", () => {
     expect(() => decodeSimulationPathname("/%zz")).toThrow(
       "request URL is malformed",

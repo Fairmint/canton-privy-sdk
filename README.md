@@ -237,9 +237,11 @@ const wallet = {
     privyPolicyIds: ["<privy policy id>"],
     // Judge the intent: the prepared transaction, the party topology or the message. Deny anything unrecognized.
     authorize: async (intent) =>
-      intent.kind === "transaction" &&
-      isMintAccept(intent.command) &&
-      intent.packageIdSelectionPreference === undefined
+      // The treasury party onboarding below, and mint acceptances; nothing else.
+      (intent.kind === "party" && intent.partyHint === "treasury") ||
+      (intent.kind === "transaction" &&
+        isMintAccept(intent.command) &&
+        intent.packageIdSelectionPreference === undefined)
         ? { allow: true, decisionId: crypto.randomUUID() }
         : { allow: false, reason: "not a treasury action" },
   },
@@ -282,8 +284,11 @@ await createTokenWallet({ provider, registry }).acceptMintOffer(mintOfferCid);
   `rejected-by-user`); a policy that throws or answers malformed is -32000. Its status is `providerType: "remote"`
   and `walletKind: "privy-managed"`.
 - `signMessage` is denied unless `allowMessage` allows the message and the policy authorizes it.
-- Its optional `signal` disconnects it. An abort before the signature reached the backend is 4900; during `execute`
-  it is -32002, because the execute keeps running.
+- Its optional `signal` disconnects it. An abort before the signed `execute` was handed to the backend (including from a
+  `txChanged` `"signed"` listener) is 4900; once `execute` is handed over it is -32002, because the execute keeps
+  running. Only the SDK's own clients (the fetch client and the in-process client) can tell that their `execute` was not
+  yet sent; an abort a custom `CantonPrivyCip103Client` reports from `execute` is -32002, like its other `execute`
+  failures, unless it carries `data.submitted: false` (-32000) or is a ledger rejection (-32003).
 - Raw-sign idempotency keys cover the wallet, the operation, the policy, the payload and its expiry, so a re-prepared
   operation is signed anew.
 
@@ -294,7 +299,7 @@ await createTokenWallet({ provider, registry }).acceptMintOffer(mintOfferCid);
 | Code   | When                                                                                                                                                                                                                                                                                                                                             | Submitted?                          |
 | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------- |
 | 4001   | The user declined (in the app's confirm or in Privy), or the managed policy denied it (`data.backendCode: "MANAGED_POLICY_DENIED"`)                                                                                                                                                                                                              | No                                  |
-| 4900   | `disconnect` (or the managed provider's `signal`) aborted the request before the backend executed it                                                                                                                                                                                                                                             | No                                  |
+| 4900   | `disconnect` (or the managed provider's `signal`) aborted the request before the signed `execute` was sent to the backend (with a custom client, before the provider called its `execute`)                                                                                                                                                       | No                                  |
 | -32602 | Invalid parameters (including `actAs`/`readAs` naming another party)                                                                                                                                                                                                                                                                             | No                                  |
 | -32000 | Refused before the backend executed it: another request is awaiting approval, the command policy, a managed policy failure, a backend, network, rate-limit or Privy failure, or a backend `execute` refusal found before the ledger was asked (bad signature or token, another account's operation); `data.backendCode` keeps the backend's code | No                                  |
 | -32003 | The ledger rejected the transaction                                                                                                                                                                                                                                                                                                              | Yes, and rejected: nothing happened |

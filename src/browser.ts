@@ -23,6 +23,7 @@ import {
   requireWalletKind,
   runOnboardingCore,
   throwIfAborted,
+  throwIfAbortedBeforeDispatch,
   validateIdentifier,
   type CantonPrivyCip103Provider,
   type Cip103SigningSeam,
@@ -207,14 +208,28 @@ export function createCantonPrivyFetchClient(options: {
   const url = validateIdentifier(options.url, "url");
   return {
     async call(op, account, params, callOptions) {
+      let headers: Record<string, string>;
+      try {
+        headers = {
+          "content-type": "application/json",
+          ...((await options.getHeaders?.()) ?? {}),
+        };
+      } catch {
+        // fetch was never called, so nothing was sent: a disconnect is 4900 and any other failure is not submitted.
+        throwIfAbortedBeforeDispatch(callOptions.signal);
+        throw new CantonPrivyCip103Error(
+          CODES.internalError,
+          "The Canton backend could not be reached.",
+          { transport: "network", submitted: false },
+        );
+      }
+      // Until fetch is called nothing was sent, so an abort here is not submitted.
+      throwIfAbortedBeforeDispatch(callOptions.signal);
       let response: Response;
       try {
         response = await fetchImplementation(url, {
           method: "POST",
-          headers: {
-            "content-type": "application/json",
-            ...((await options.getHeaders?.()) ?? {}),
-          },
+          headers,
           body: JSON.stringify({
             protocol: CANTON_PRIVY_CIP103_PROTOCOL,
             version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
@@ -348,12 +363,18 @@ async function signWithPrivy<TWallet extends PrivySolanaBrowserWallet>(input: {
     }, effectiveTimeoutMs);
   });
   try {
-    return await Promise.race([
+    const signing = Promise.resolve(
       input.signMessage({
         wallet: input.wallet,
         message: input.message,
         options: { uiOptions: input.uiOptions },
       }),
+    );
+    // If the timeout or the abort wins the race, a later rejection of the signing must not go unhandled. It cannot
+    // change the outcome: the race already settled.
+    signing.catch(() => undefined);
+    return await Promise.race([
+      signing,
       timeoutPromise,
       abortPromise(controller.signal),
     ]).catch((error: unknown) => {

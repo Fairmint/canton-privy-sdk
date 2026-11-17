@@ -492,6 +492,8 @@ export function createCip103ProviderCore<TContext>(options: {
           party: partyId,
         },
       });
+      // A `txChanged` listener may have disconnected: nothing was sent yet.
+      throwIfAborted(signal, abortPhase);
       submitted = true;
       const executed: unknown = await client.call(
         "execute",
@@ -527,9 +529,11 @@ export function createCip103ProviderCore<TContext>(options: {
       provider.emit("txChanged", { status: "executed", commandId, payload });
       return { tx: { status: "executed", commandId, payload } };
     } catch (error) {
-      const mapped = submitted
-        ? afterSubmitError(error, commandId)
-        : beforeSubmitError(error, commandId, signal);
+      // An abort the client found before dispatching `execute` sent nothing.
+      const mapped =
+        submitted && !abortedBeforeDispatch.has(error as object)
+          ? afterSubmitError(error, commandId)
+          : beforeSubmitError(error, commandId, signal);
       if (mapped.code !== CODES.resourceUnavailable) {
         provider.emit("txChanged", { status: "failed", commandId });
       }
@@ -1039,6 +1043,25 @@ export function validateIdentifier(value: unknown, label: string): string {
     );
   }
   return normalized;
+}
+
+/** Abort errors a client threw before it handed the request to the backend: nothing was sent. */
+const abortedBeforeDispatch = new WeakSet<object>();
+
+/**
+ * For a {@link CantonPrivyCip103Client}: call right before the request is handed to the backend. Its abort error says
+ * nothing was sent, so an aborted `execute` is reported as not submitted (4900) rather than -32002. Any other failure
+ * of `execute` is treated as possibly submitted.
+ */
+export function throwIfAbortedBeforeDispatch(
+  signal: AbortSignal | undefined,
+): void {
+  try {
+    throwIfAborted(signal, "transport");
+  } catch (error) {
+    abortedBeforeDispatch.add(error as object);
+    throw error;
+  }
 }
 
 export function throwIfAborted(

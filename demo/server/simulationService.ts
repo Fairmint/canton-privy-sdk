@@ -89,7 +89,7 @@ export class SimulationLedger {
   readonly #now: () => number;
   readonly #parties = new Map<string, SimulationParty>();
   readonly #notes = new Map<string, SimulationNote>();
-  /** Command deduplication: a command ID executes once. */
+  /** Command deduplication: a party's command ID executes once. */
   readonly #updates = new Map<
     string,
     { readonly updateId: string; readonly completionOffset: number }
@@ -150,7 +150,12 @@ export class SimulationLedger {
       const transaction = JSON.parse(
         new TextDecoder().decode(base64ToBytes(input.preparedTransaction)),
       ) as { partyId: string; commandId: string; text: string };
-      const prior = this.#updates.get(transaction.commandId);
+      // Canton deduplicates per submitting party, so two parties may reuse a command ID.
+      const dedupKey = JSON.stringify([
+        transaction.partyId,
+        transaction.commandId,
+      ]);
+      const prior = this.#updates.get(dedupKey);
       if (prior) return prior;
       const party = this.#parties.get(transaction.partyId);
       if (!party) {
@@ -172,7 +177,7 @@ export class SimulationLedger {
         recordedAt: new Date(this.#now()).toISOString(),
       };
       this.#notes.set(note.noteId, note);
-      this.#updates.set(transaction.commandId, update);
+      this.#updates.set(dedupKey, update);
       return update;
     },
     read: async (input) => {

@@ -261,6 +261,7 @@ async function setup(
   options: {
     readonly approval?: CantonPrivyApproval;
     readonly hook?: Parameters<typeof backendFetch>[1];
+    readonly getHeaders?: () => Promise<Record<string, string>>;
     readonly ledger?: ReturnType<typeof createLedger>;
     readonly client?: (
       inner: CantonPrivyCip103Client,
@@ -284,6 +285,7 @@ async function setup(
   const inner = createCantonPrivyFetchClient({
     url: "/api/canton",
     fetch: backendFetch(backend, options.hook),
+    ...(options.getHeaders ? { getHeaders: options.getHeaders } : {}),
   });
   const provider = await createCantonPrivyCip103Provider({
     audience: AUDIENCE,
@@ -895,6 +897,137 @@ describe("CIP-0103 provider", () => {
     } finally {
       process.off("unhandledRejection", onUnhandled);
     }
+  });
+
+  it("swallows a Privy signature that rejects after disconnect won the race", async () => {
+    // Promise.race already handles the losers, so this guards the explicit swallow in signWithPrivy against regressions
+    // rather than failing without it.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const { provider, privy } = await setup();
+      let rejectSigning: ((error: Error) => void) | undefined;
+      privy.signMessage.mockImplementationOnce(
+        () =>
+          new Promise<never>((_resolve, reject) => {
+            rejectSigning = reject;
+          }),
+      );
+      const pending = provider.request(prepareExecute());
+      await vi.waitFor(() => expect(rejectSigning).toBeDefined());
+      await provider.request({ method: "disconnect" });
+      await expect(pending).rejects.toMatchObject({ code: 4900 });
+      rejectSigning?.(new Error("Privy modal torn down"));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("answers 4900, not submitted, when a 'signed' listener disconnects before execute is sent", async () => {
+    const ops: string[] = [];
+    const { provider, ledger } = await setup({
+      hook: (op, _body, forward) => {
+        ops.push(op);
+        return forward();
+      },
+    });
+    provider.on("txChanged", (event) => {
+      if ((event as { status: string }).status === "signed") {
+        void provider.request({ method: "disconnect" });
+      }
+    });
+    await expect(
+      provider.request(prepareExecute({ commandId: "cmd-d" })),
+    ).rejects.toMatchObject({
+      code: 4900,
+      data: { commandId: "cmd-d", submitted: false },
+    });
+    expect(ops).toEqual(["prepare"]);
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("answers 4900, not submitted, for a disconnect while the fetch client awaits execute's headers", async () => {
+    const ops: string[] = [];
+    let headerCalls = 0;
+    let disconnect: () => unknown = () => undefined;
+    const { provider, ledger } = await setup({
+      hook: (op, _body, forward) => {
+        ops.push(op);
+        return forward();
+      },
+      // The second call is execute's: disconnect before fetch is called.
+      getHeaders: async () => {
+        headerCalls += 1;
+        if (headerCalls === 2) disconnect();
+        return {};
+      },
+    });
+    disconnect = () => provider.request({ method: "disconnect" });
+    await expect(
+      provider.request(prepareExecute({ commandId: "cmd-h" })),
+    ).rejects.toMatchObject({
+      code: 4900,
+      data: { commandId: "cmd-h", submitted: false },
+    });
+    expect(headerCalls).toBe(2);
+    expect(ops).toEqual(["prepare"]);
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("answers -32000, not submitted, when execute's headers fail before fetch is called", async () => {
+    const ops: string[] = [];
+    let headerCalls = 0;
+    const { provider, ledger } = await setup({
+      hook: (op, _body, forward) => {
+        ops.push(op);
+        return forward();
+      },
+      getHeaders: async () => {
+        headerCalls += 1;
+        if (headerCalls === 2) throw new Error("token refresh failed");
+        return {};
+      },
+    });
+    await expect(
+      provider.request(prepareExecute({ commandId: "cmd-g" })),
+    ).rejects.toMatchObject({
+      code: -32000,
+      data: { commandId: "cmd-g", submitted: false },
+    });
+    expect(ops).toEqual(["prepare"]);
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("answers 4900, not submitted, when execute's headers reject after a disconnect", async () => {
+    const ops: string[] = [];
+    let headerCalls = 0;
+    let disconnect: () => unknown = () => undefined;
+    const { provider, ledger } = await setup({
+      hook: (op, _body, forward) => {
+        ops.push(op);
+        return forward();
+      },
+      getHeaders: async () => {
+        headerCalls += 1;
+        if (headerCalls === 2) {
+          disconnect();
+          throw new Error("token refresh aborted");
+        }
+        return {};
+      },
+    });
+    disconnect = () => provider.request({ method: "disconnect" });
+    await expect(
+      provider.request(prepareExecute({ commandId: "cmd-ga" })),
+    ).rejects.toMatchObject({
+      code: 4900,
+      data: { commandId: "cmd-ga", submitted: false },
+    });
+    expect(ops).toEqual(["prepare"]);
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 
   it("reports any failure after submission as -32002, except a ledger rejection", async () => {
@@ -2473,6 +2606,26 @@ describe("privy-managed provider", () => {
     });
     expect(failure?.data?.["submitted"]).toBeUndefined();
     expect(events).toEqual(["pending", "signed"]);
+  });
+
+  it("answers 4900, not submitted, when a 'signed' listener disconnects before execute is dispatched", async () => {
+    const setup = await managedSetup();
+    const provider = await setup.create();
+    provider.on("txChanged", (event) => {
+      if ((event as { status: string }).status === "signed") {
+        void provider.request({ method: "disconnect" });
+      }
+    });
+    await expect(
+      provider.request(prepareExecute({ commandId: "cmd-d" })),
+    ).rejects.toMatchObject({
+      code: 4900,
+      data: { commandId: "cmd-d", submitted: false },
+    });
+    expect(setup.resolveAccount.mock.calls.map((call) => call[2].op)).toEqual([
+      "prepare",
+    ]);
+    expect(setup.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 
   it("changes the raw-sign idempotency key when the expiry changes", async () => {
