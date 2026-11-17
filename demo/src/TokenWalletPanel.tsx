@@ -52,7 +52,8 @@ export function TokenWalletPanel({
     let cancelled = false;
     void wallet.loadState().then(
       (loaded) => {
-        if (!cancelled) setState(loaded);
+        // A faucet or refresh may already have installed a newer snapshot: never overwrite it with this one.
+        if (!cancelled) setState((current) => current ?? loaded);
       },
       () => undefined,
     );

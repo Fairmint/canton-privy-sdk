@@ -192,8 +192,10 @@ export function App() {
         addActivity(label, message, "neutral");
         return undefined;
       } finally {
-        setBusy(false);
+        // Still busy while the state refreshes, so a Reset or another action cannot start and then be overwritten
+        // by this older snapshot.
         await refreshState().catch(() => undefined);
+        setBusy(false);
       }
     },
     [addActivity, refreshState],
