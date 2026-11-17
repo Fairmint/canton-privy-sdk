@@ -5,9 +5,12 @@ const forbiddenPatterns = [
   /["']node:[^"']*["']/u,
   // `./server.js` from an entry, `../server.js` (or deeper) from a shared module under internal/.
   /["'](?:\.{1,2}\/)+server\.js["']/u,
+  // Managed-wallet code is server-only: the root, the browser entry and every shared module (the provider core
+  // included) must not name the authorization key, Privy raw signing or the managed-wallet resolution.
+  /authorizationKey/u,
   /authorizationPrivateKey/u,
-  /authorizationKeyRef/u,
   /rawSign/u,
+  /resolveManagedWallet/u,
 ];
 
 export function assertSafeEntrySource(label, source) {

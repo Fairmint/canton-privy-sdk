@@ -1,34 +1,18 @@
 import { describe, expect, it } from "vitest";
 
-import { assertReceiptMatchesPrepared } from "./api";
+import { readApiError } from "./api";
 
-const prepared = {
-  operationId: "operation-1",
-  requestId: "request-1",
-  partyId: "alice::1220fingerprint",
-};
-
-const receipt = {
-  ...prepared,
-  outcome: "submitted" as const,
-  completedAt: "2026-07-13T12:00:00.000Z",
-};
-
-describe("assertReceiptMatchesPrepared", () => {
-  it("accepts a receipt bound to the signed operation", () => {
-    expect(assertReceiptMatchesPrepared(prepared, receipt)).toStrictEqual(
-      receipt,
+describe("readApiError", () => {
+  it("uses the server's error message when there is one", () => {
+    expect(readApiError({ error: "Party not allowed." }, 400)).toBe(
+      "Party not allowed.",
     );
   });
 
-  for (const field of ["operationId", "requestId", "partyId"] as const) {
-    it(`rejects a mismatched ${field}`, () => {
-      expect(() =>
-        assertReceiptMatchesPrepared(prepared, {
-          ...receipt,
-          [field]: `different-${field}`,
-        }),
-      ).toThrow("receipt does not match the signed request");
-    });
-  }
+  it("falls back to the HTTP status", () => {
+    expect(readApiError(null, 502)).toBe("The local API returned 502.");
+    expect(readApiError({ error: { code: -32000 } }, 400)).toBe(
+      "The local API returned 400.",
+    );
+  });
 });

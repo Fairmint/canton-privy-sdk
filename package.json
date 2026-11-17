@@ -1,6 +1,6 @@
 {
   "name": "@fairmint/canton-privy-sdk",
-  "version": "0.1.0-rc.3",
+  "version": "0.1.0-rc.4",
   "description": "Reusable TypeScript helpers for Privy-backed Canton external signing flows.",
   "keywords": [
     "canton",

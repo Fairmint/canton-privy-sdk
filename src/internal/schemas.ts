@@ -1,0 +1,36 @@
+/**
+ * Zod schemas the root entry and the internal validators share. Not a package entry point.
+ * Browser-safe: nothing here may import server code.
+ */
+import { z } from "zod";
+
+export const CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH = 1_048_576;
+
+export const contextValueSchema = z.union([
+  z.string(),
+  z.number().finite(),
+  z.boolean(),
+  z.null(),
+]);
+export const boundedIdentifierSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(256)
+  .refine((value) => !/[\r\n]/u.test(value), "Must not contain CR or LF.");
+export const publicKeySchema = z.string().trim().min(1).max(256);
+export const fingerprintSchema = z
+  .string()
+  .trim()
+  .regex(/^1220[0-9a-f]{64}$/u, "Expected a Canton SHA-256 fingerprint.");
+export const payloadHexSchema = z
+  .string()
+  .trim()
+  .min(2)
+  .max(131_072)
+  .regex(/^(?:[0-9a-fA-F]{2})+$/u, "Expected even-length hexadecimal bytes.");
+export const timestampSchema = z.iso.datetime({ offset: true });
+export const purposeSchema = z.enum([
+  "external-party-topology",
+  "interactive-submission",
+]);

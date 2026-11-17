@@ -1,12 +1,8 @@
-import {
-  parseCantonPrivyOperationReceipt,
-  type CantonPrivyOperationReceipt,
-  type CantonPrivyPreparedOperation,
-} from "@fairmint/canton-privy-sdk";
-
 import type { ManagedOperationResult, SimulationState } from "./types";
 
 export const SIMULATION_AUDIENCE = "canton-privy-local-demo";
+/** The local server's one backend route (CIP-0103 and onboarding ops). */
+export const CANTON_BACKEND_URL = "/api/canton";
 
 export async function getSimulationState(): Promise<SimulationState> {
   return requestJson<SimulationState>("/api/state");
@@ -14,26 +10,6 @@ export async function getSimulationState(): Promise<SimulationState> {
 
 export async function resetSimulation(): Promise<SimulationState> {
   return requestJson<SimulationState>("/api/reset", {});
-}
-
-export function assertReceiptMatchesPrepared(
-  prepared: Pick<
-    CantonPrivyPreparedOperation,
-    "operationId" | "requestId" | "partyId"
-  >,
-  value: unknown,
-): CantonPrivyOperationReceipt {
-  const receipt = parseCantonPrivyOperationReceipt(value);
-  if (
-    receipt.operationId !== prepared.operationId ||
-    receipt.requestId !== prepared.requestId ||
-    receipt.partyId !== prepared.partyId
-  ) {
-    throw new Error(
-      "The local operation receipt does not match the signed request.",
-    );
-  }
-  return receipt;
 }
 
 export async function createManagedParty(input: {
@@ -49,6 +25,12 @@ export async function recordManagedNote(input: {
   readonly note: string;
 }): Promise<ManagedOperationResult> {
   return requestJson<ManagedOperationResult>("/api/managed/note", input);
+}
+
+export function readApiError(value: unknown, status: number): string {
+  return isRecord(value) && typeof value["error"] === "string"
+    ? value["error"]
+    : `The local API returned ${String(status)}.`;
 }
 
 async function requestJson<T>(url: string, body?: unknown): Promise<T> {
@@ -71,13 +53,7 @@ async function requestJson<T>(url: string, body?: unknown): Promise<T> {
     );
   }
   const value: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    const message =
-      isRecord(value) && typeof value.error === "string"
-        ? value.error
-        : `The local API returned ${String(response.status)}.`;
-    throw new Error(message);
-  }
+  if (!response.ok) throw new Error(readApiError(value, response.status));
   return value as T;
 }
 

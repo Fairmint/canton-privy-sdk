@@ -1,36 +1,12 @@
 import { sha256 } from "@noble/hashes/sha2.js";
-import { z } from "zod";
+
+import { payloadHexSchema } from "./internal/schemas.js";
 
 export type CantonSigningPurpose =
   "external-party-topology" | "interactive-submission";
 
-export type CantonSigningContextValue = string | number | boolean | null;
-
-export interface CantonEd25519SigningRequest {
-  readonly operationId: string;
-  readonly purpose: CantonSigningPurpose;
-  readonly partyId: string;
-  readonly publicKeyBase64: string;
-  readonly publicKeyFingerprint: string;
-  readonly synchronizerId: string;
-  readonly payloadHex: string;
-  readonly payloadBase64: string;
-  readonly issuedAt: string;
-  readonly expiresAt: string;
-  readonly context?: Readonly<Record<string, CantonSigningContextValue>>;
-}
-
-export interface CantonEd25519Signature {
-  readonly signatureBase64: string;
-}
-
-export interface CantonEd25519Signer {
-  readonly publicKeyBase64: string;
-  readonly signCantonPayload: (
-    request: CantonEd25519SigningRequest,
-    options?: { readonly signal?: AbortSignal },
-  ) => Promise<CantonEd25519Signature>;
-}
+/** A value of a prepared operation's `context`. */
+type ContextValue = string | number | boolean | null;
 
 export interface CantonPrivyApprovalPrompt {
   readonly title: string;
@@ -54,14 +30,14 @@ export interface CantonPrivyPreparedOperation {
   readonly issuedAt: string;
   readonly expiresAt: string;
   readonly bindingToken: string;
-  readonly context?: Readonly<Record<string, CantonSigningContextValue>>;
+  readonly context?: Readonly<Record<string, ContextValue>>;
 }
 
 export interface CantonPrivyOperationReceipt {
   readonly operationId: string;
   readonly requestId: string;
   readonly partyId: string;
-  readonly outcome: "created" | "already-existed" | "submitted";
+  readonly outcome: "created" | "already-existed";
   readonly completedAt: string;
   readonly result?: unknown;
 }
@@ -100,7 +76,6 @@ export type CantonPrivyErrorCode =
   | "PRIVY_SIGNATURE_INVALID"
   | "MANAGED_POLICY_DENIED"
   | "MANAGED_POLICY_INVALID"
-  | "MANAGED_POLICY_MISMATCH"
   | "MANAGED_WALLET_REQUIRES_RECOVERY"
   | "AUTHORIZATION_KEY_UNAVAILABLE"
   | "WALLET_OWNERSHIP_MISMATCH"
@@ -110,7 +85,8 @@ export type CantonPrivyErrorCode =
   | "PRIVY_UNAVAILABLE"
   | "PRIVY_INVALID_RESPONSE"
   | "TRANSPORT_FAILED"
-  | "TRANSPORT_INVALID_RESPONSE";
+  | "TRANSPORT_INVALID_RESPONSE"
+  | "WALLET_KIND_UNSUPPORTED";
 
 export type CantonPrivySafeContext = Readonly<
   Record<string, string | number | boolean>
@@ -181,248 +157,11 @@ export function toSafeCantonPrivyError(error: unknown): {
   };
 }
 
-const contextValueSchema = z.union([
-  z.string(),
-  z.number().finite(),
-  z.boolean(),
-  z.null(),
-]);
-const boundedIdentifierSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(256)
-  .refine((value) => !/[\r\n]/u.test(value), "Must not contain CR or LF.");
-const publicKeySchema = z.string().trim().min(1).max(256);
-const fingerprintSchema = z
-  .string()
-  .trim()
-  .regex(/^1220[0-9a-f]{64}$/u, "Expected a Canton SHA-256 fingerprint.");
-const payloadHexSchema = z
-  .string()
-  .trim()
-  .min(2)
-  .max(131_072)
-  .regex(/^(?:[0-9a-fA-F]{2})+$/u, "Expected even-length hexadecimal bytes.");
-const timestampSchema = z.iso.datetime({ offset: true });
-
 /**
- * Upper bound for an opaque binding token. A server issuer may carry its own signed state (for example a prepared
- * Canton transaction) in the token, so the bound is generous.
+ * Upper bound for an opaque binding token. The backend may carry its own signed state (for example a prepared Canton
+ * transaction) in the token, so the bound is generous.
  */
-export const CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH = 1_048_576;
-
-export const cantonEd25519SigningRequestSchema = z
-  .object({
-    operationId: boundedIdentifierSchema,
-    purpose: z.enum(["external-party-topology", "interactive-submission"]),
-    partyId: boundedIdentifierSchema,
-    publicKeyBase64: publicKeySchema,
-    publicKeyFingerprint: fingerprintSchema,
-    synchronizerId: boundedIdentifierSchema,
-    payloadHex: payloadHexSchema,
-    payloadBase64: z.string().trim().min(1).max(131_072),
-    issuedAt: timestampSchema,
-    expiresAt: timestampSchema,
-    context: z.record(z.string(), contextValueSchema).optional(),
-  })
-  .strict();
-
-export const cantonPrivyPreparedOperationSchema = z
-  .object({
-    protocol: z.literal("canton-privy"),
-    version: z.literal(1),
-    audience: boundedIdentifierSchema,
-    operationId: boundedIdentifierSchema,
-    requestId: boundedIdentifierSchema,
-    purpose: z.enum(["external-party-topology", "interactive-submission"]),
-    partyId: boundedIdentifierSchema,
-    publicKeyBase64: publicKeySchema,
-    publicKeyFingerprint: fingerprintSchema,
-    synchronizerId: boundedIdentifierSchema,
-    payloadHex: payloadHexSchema,
-    payloadBase64: z.string().trim().min(1).max(131_072),
-    issuedAt: timestampSchema,
-    expiresAt: timestampSchema,
-    bindingToken: z
-      .string()
-      .trim()
-      .min(1)
-      .max(CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH),
-    context: z.record(z.string(), contextValueSchema).optional(),
-  })
-  .strict();
-
-export const cantonPrivyOperationReceiptSchema = z
-  .object({
-    operationId: boundedIdentifierSchema,
-    requestId: boundedIdentifierSchema,
-    partyId: boundedIdentifierSchema,
-    outcome: z.enum(["created", "already-existed", "submitted"]),
-    completedAt: timestampSchema,
-    result: z.unknown().optional(),
-  })
-  .strict();
-
-export function parseCantonPrivyPreparedOperation(
-  value: unknown,
-): CantonPrivyPreparedOperation {
-  try {
-    const parsed = cantonPrivyPreparedOperationSchema.parse(value);
-    return {
-      protocol: parsed.protocol,
-      version: parsed.version,
-      audience: parsed.audience,
-      operationId: parsed.operationId,
-      requestId: parsed.requestId,
-      purpose: parsed.purpose,
-      partyId: parsed.partyId,
-      publicKeyBase64: parsed.publicKeyBase64,
-      publicKeyFingerprint: parsed.publicKeyFingerprint,
-      synchronizerId: parsed.synchronizerId,
-      payloadHex: parsed.payloadHex,
-      payloadBase64: parsed.payloadBase64,
-      issuedAt: parsed.issuedAt,
-      expiresAt: parsed.expiresAt,
-      bindingToken: parsed.bindingToken,
-      ...(parsed.context ? { context: parsed.context } : {}),
-    };
-  } catch (cause) {
-    throw new CantonPrivyError(
-      "TRANSPORT_INVALID_RESPONSE",
-      "transport",
-      "The backend returned an invalid prepared Canton operation.",
-      { cause },
-    );
-  }
-}
-
-export function parseCantonPrivyOperationReceipt(
-  value: unknown,
-): CantonPrivyOperationReceipt {
-  try {
-    return cantonPrivyOperationReceiptSchema.parse(value);
-  } catch (cause) {
-    throw new CantonPrivyError(
-      "TRANSPORT_INVALID_RESPONSE",
-      "transport",
-      "The backend returned an invalid Canton operation receipt.",
-      { cause },
-    );
-  }
-}
-
-export function validateCantonSigningRequest(
-  request: CantonEd25519SigningRequest,
-  options: {
-    readonly publicKeyBase64: string;
-    readonly now?: () => number;
-    readonly maxTtlMs?: number;
-  },
-): CantonEd25519SigningRequest {
-  let parsed: CantonEd25519SigningRequest;
-  try {
-    const value = cantonEd25519SigningRequestSchema.parse(request);
-    parsed = {
-      operationId: value.operationId,
-      purpose: value.purpose,
-      partyId: value.partyId,
-      publicKeyBase64: value.publicKeyBase64,
-      publicKeyFingerprint: value.publicKeyFingerprint,
-      synchronizerId: value.synchronizerId,
-      payloadHex: value.payloadHex,
-      payloadBase64: value.payloadBase64,
-      issuedAt: value.issuedAt,
-      expiresAt: value.expiresAt,
-      ...(value.context ? { context: value.context } : {}),
-    };
-  } catch (cause) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "The Canton signing request is invalid.",
-      { cause },
-    );
-  }
-
-  const issuedAt = Date.parse(parsed.issuedAt);
-  const expiresAt = Date.parse(parsed.expiresAt);
-  const now = (options.now ?? Date.now)();
-  if (issuedAt > now + 30_000) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "The Canton signing request issue time is too far in the future.",
-    );
-  }
-  if (issuedAt >= expiresAt) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "The Canton signing request expiry must follow its issue time.",
-    );
-  }
-  if (
-    options.maxTtlMs !== undefined &&
-    expiresAt - issuedAt > options.maxTtlMs
-  ) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "The Canton signing request exceeds the allowed lifetime.",
-    );
-  }
-  if (now >= expiresAt) {
-    throw new CantonPrivyError(
-      "SIGNING_REQUEST_EXPIRED",
-      "input",
-      "The Canton signing request has expired.",
-    );
-  }
-
-  const expectedPublicKeyBase64 = normalizeEd25519PublicKeyForCanton(
-    options.publicKeyBase64,
-  );
-  const requestPublicKeyBase64 = normalizeEd25519PublicKeyForCanton(
-    parsed.publicKeyBase64,
-  );
-  const expectedFingerprint = deriveCantonEd25519PublicKeyFingerprint(
-    expectedPublicKeyBase64,
-  );
-  const partyFingerprint = readPartyFingerprint(parsed.partyId);
-  if (
-    requestPublicKeyBase64 !== expectedPublicKeyBase64 ||
-    parsed.publicKeyFingerprint !== expectedFingerprint ||
-    partyFingerprint !== expectedFingerprint
-  ) {
-    throw new CantonPrivyError(
-      "SIGNER_PARTY_MISMATCH",
-      "input",
-      "The Canton party and signing key do not match.",
-      {
-        safeContext: {
-          operationId: parsed.operationId,
-          partyId: parsed.partyId,
-        },
-      },
-    );
-  }
-  const payloadHex = parsed.payloadHex.toLowerCase();
-  const payloadBase64 = bytesToBase64(hexToBytes(payloadHex));
-  if (bytesToBase64(base64ToBytes(parsed.payloadBase64)) !== payloadBase64) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "The Canton payload encodings do not match.",
-    );
-  }
-  return {
-    ...parsed,
-    publicKeyBase64: expectedPublicKeyBase64,
-    payloadHex,
-    payloadBase64,
-  };
-}
+export { CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH } from "./internal/schemas.js";
 
 export function deriveCantonEd25519PublicKeyFingerprint(
   publicKeyBase64: string,
@@ -716,18 +455,6 @@ function compareLittleEndian(left: Uint8Array, right: Uint8Array): number {
   return 0;
 }
 
-function readPartyFingerprint(partyId: string): string {
-  const parts = partyId.split("::");
-  if (parts.length !== 2 || !parts[0] || !parts[1]) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "Expected a Canton party ID with one fingerprint suffix.",
-    );
-  }
-  return parts[1];
-}
-
 function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
     "",
@@ -854,7 +581,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 // CIP-0103 (Canton dApp API): types and codes the browser provider and the server backend share.
 
 /** This package's version, reported by the CIP-0103 provider's `status`. */
-export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.3";
+export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.4";
 
 /** CIP-0103 error codes (EIP-1193 and EIP-1474), as `ProviderRpcError.code`. */
 export const CANTON_PRIVY_CIP103_ERROR_CODES = {
@@ -973,4 +700,129 @@ export interface CantonPrivyCip103Wire {
     };
     readonly result: unknown;
   };
+  /**
+   * Party onboarding (external-party topology, outside CIP-0103). The account is the party to create: `partyHint` and
+   * the key's fingerprint. Purpose `external-party-topology`, `requestId` as given, payload the topology multi-hash.
+   */
+  readonly prepareParty: {
+    readonly params: { readonly requestId: string; readonly partyHint: string };
+    readonly result: CantonPrivyPreparedOperation;
+  };
+  /** Allocates the party once its topology multi-hash is signed. */
+  readonly allocateParty: {
+    readonly params: CantonPrivySignedSubmission;
+    readonly result: CantonPrivyOperationReceipt;
+  };
+}
+
+/** How a provider reaches the app's backend (see {@link CantonPrivyCip103Wire}). */
+export interface CantonPrivyCip103Client {
+  readonly call: <K extends keyof CantonPrivyCip103Wire>(
+    op: K,
+    account: CantonPrivyCip103Account,
+    params: CantonPrivyCip103Wire[K]["params"],
+    options: { readonly signal?: AbortSignal },
+  ) => Promise<CantonPrivyCip103Wire[K]["result"]>;
+}
+
+// ---------------------------------------------------------------------------
+// Wallet kinds and what each signature is for.
+
+/**
+ * Which Privy wallet holds the party's key. Required, and checked, everywhere a provider or a party is created.
+ *
+ * - `user-signed`: the user's Privy embedded wallet in the browser; the user approves every signature.
+ * - `privy-managed`: a wallet Privy holds and signs with for the app's server, under an application policy and
+ *   authorization key, with no user in the loop. Server only.
+ */
+export type CantonPrivyWalletKind = "user-signed" | "privy-managed";
+
+/**
+ * What one signature is for, shown to whoever approves it: the user (`user-signed`) or the app's policy
+ * (`privy-managed`). Transactions and parties are approved after the backend prepared them, so `prepared` is the exact
+ * operation that will be signed.
+ */
+export type CantonPrivySigningIntent =
+  | {
+      readonly kind: "transaction";
+      readonly partyId: string;
+      readonly commandId: string;
+      /** Exactly one command (Canton's interactive submission takes one). */
+      readonly command: CantonPrivyCip103Command;
+      readonly disclosedContracts: readonly CantonPrivyCip103DisclosedContract[];
+      /** The synchronizer the caller asked for, when it named one. */
+      readonly synchronizerId?: string;
+      /**
+       * The vetted package IDs the caller asked the ledger to prefer, when it named any. A preference can pin which
+       * vetted version a `#pkg:Module:Entity` reference resolves to, so a policy that does not expect one should deny.
+       */
+      readonly packageIdSelectionPreference?: readonly string[];
+      readonly prepared: Omit<CantonPrivyPreparedOperation, "bindingToken">;
+    }
+  | {
+      readonly kind: "message";
+      readonly partyId: string;
+      readonly message: string;
+    }
+  | {
+      readonly kind: "party";
+      /** The party being created: `partyHint::fingerprint`. */
+      readonly partyId: string;
+      readonly partyHint: string;
+      readonly publicKeyBase64: string;
+      readonly prepared: Omit<CantonPrivyPreparedOperation, "bindingToken">;
+    };
+
+/** What onboarding a party returns, for either wallet kind. */
+export interface CantonPrivyPartyResult {
+  readonly walletKind: CantonPrivyWalletKind;
+  readonly partyId: string;
+  /** The party's key, base64 DER. */
+  readonly publicKeyBase64: string;
+  readonly outcome: "created" | "already-existed";
+  readonly receipt: CantonPrivyOperationReceipt;
+}
+
+/** A plain-language default prompt for a signing intent. Apps usually write their own. */
+export function describeCantonPrivySigningIntent(
+  intent: CantonPrivySigningIntent,
+): CantonPrivyApprovalPrompt {
+  if (intent.kind === "message") {
+    return {
+      title: "Sign a message",
+      description: `Sign this message as ${shorten(intent.partyId)}. It is not a transaction.\n\n${shorten(intent.message, 600)}`,
+      buttonText: "Sign message",
+    };
+  }
+  if (intent.kind === "party") {
+    return {
+      title: "Create Canton party",
+      description: `Create the Canton party ${shorten(intent.partyId)} controlled by this wallet's key.`,
+      buttonText: "Create party",
+    };
+  }
+  const kinds = isRecord(intent.command) ? Object.keys(intent.command) : [];
+  const kind = kinds.length === 1 ? kinds[0] : undefined;
+  const rawBody: unknown =
+    kind === undefined
+      ? undefined
+      : (intent.command as Record<string, unknown>)[kind];
+  const body = isRecord(rawBody) ? rawBody : {};
+  const action =
+    typeof body["choice"] === "string"
+      ? body["choice"]
+      : kind === "CreateCommand"
+        ? "Create"
+        : (kind ?? "Command");
+  const target =
+    typeof body["templateId"] === "string" ? body["templateId"] : "a contract";
+  return {
+    title: "Approve Canton transaction",
+    description: `Sign ${action} on ${shorten(target)} as ${shorten(intent.partyId)}.`,
+    buttonText: "Approve",
+  };
+}
+
+function shorten(value: string, max = 120): string {
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }

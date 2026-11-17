@@ -9,16 +9,17 @@ import {
   deriveCantonPrivyStableId,
   ed25519PublicKeyBase64ToSolanaAddress,
   ed25519PublicKeyBase64ToStellarAddress,
+  normalizeEd25519PublicKeyForCanton,
 } from "@fairmint/canton-privy-sdk";
 import type {
   NonEmptyStrings,
   PrivyManagedAuthorizationKeyRef,
-  PrivyManagedCantonWallet,
+  PrivyManagedWalletRecord,
   PrivyManagedWalletAdapter,
 } from "@fairmint/canton-privy-sdk/server";
 
 interface StoredManagedWallet {
-  readonly wallet: PrivyManagedCantonWallet;
+  readonly wallet: PrivyManagedWalletRecord;
   readonly privateKey: KeyObject;
   readonly authorizationKeyRef: string;
 }
@@ -65,7 +66,7 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
   async findWalletByExternalIds(input: {
     readonly externalIds: NonEmptyStrings;
     readonly chainType: "solana" | "stellar";
-  }): Promise<PrivyManagedCantonWallet | null> {
+  }): Promise<PrivyManagedWalletRecord | null> {
     for (const externalId of input.externalIds) {
       const stored = this.#walletsByExternalId.get(externalId);
       if (stored?.wallet.chainType === input.chainType) return stored.wallet;
@@ -80,7 +81,7 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
     readonly ownerAuthorizationPublicKeyDerBase64: string;
     readonly policyIds: NonEmptyStrings;
     readonly idempotencyKey: string;
-  }): Promise<PrivyManagedCantonWallet> {
+  }): Promise<PrivyManagedWalletRecord> {
     const createIdentity = JSON.stringify(input);
     const priorCreate = this.#walletCreates.get(input.idempotencyKey);
     if (priorCreate) {
@@ -118,7 +119,7 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
     const publicKeyBase64 = publicKey
       .export({ type: "spki", format: "der" })
       .toString("base64");
-    const wallet: PrivyManagedCantonWallet = {
+    const wallet: PrivyManagedWalletRecord = {
       walletId: deriveCantonPrivyStableId("memory_wallet", [
         input.externalId,
         publicKeyBase64,
@@ -177,6 +178,17 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
     ).toString("hex");
     this.#signatures.set(input.idempotencyKey, { identity, signatureHex });
     return { signatureHex };
+  }
+
+  /** Whether `publicKeyBase64` (raw or DER) is one of these managed wallets' keys. */
+  hasWalletKey(publicKeyBase64: string): boolean {
+    const key = normalizeEd25519PublicKeyForCanton(publicKeyBase64);
+    for (const { wallet } of this.#walletsById.values()) {
+      if (normalizeEd25519PublicKeyForCanton(wallet.publicKeyBase64) === key) {
+        return true;
+      }
+    }
+    return false;
   }
 
   reset(): void {

@@ -3,33 +3,18 @@
  * `./server`. Browser-safe: nothing here may import server code.
  */
 import {
+  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+  CantonPrivyCip103Error,
   CantonPrivyError,
   normalizeEd25519PublicKeyForCanton,
-  parseCantonPrivyPreparedOperation,
-  validateCantonSigningRequest,
-  type CantonPrivyApprovalPrompt,
   type CantonPrivyCip103Command,
   type CantonPrivyCip103CommandKind,
   type CantonPrivyCip103DisclosedContract,
   type CantonPrivyPreparedOperation,
   type CantonSigningPurpose,
 } from "../index.js";
-
-/** What the user approves through the CIP-0103 provider: one transaction, or one message. */
-export type CantonPrivyCip103ApprovalRequest =
-  | {
-      readonly kind: "transaction";
-      readonly partyId: string;
-      readonly commandId: string;
-      /** Exactly one command (Canton's interactive submission takes one). */
-      readonly command: CantonPrivyCip103Command;
-      readonly disclosedContracts: readonly CantonPrivyCip103DisclosedContract[];
-    }
-  | {
-      readonly kind: "message";
-      readonly partyId: string;
-      readonly message: string;
-    };
+import { parseCantonPrivyPreparedOperation } from "./operation.js";
+import { validateCantonSigningRequest } from "./signing.js";
 
 export const CIP103_COMMAND_KINDS: readonly CantonPrivyCip103CommandKind[] = [
   "CreateCommand",
@@ -298,34 +283,47 @@ export function validatePreparedOperation(
   return { ...prepared, ...validated };
 }
 
-/** A plain-language default prompt for an approval request. Apps usually write their own. */
-export function describeCantonPrivyCip103Request(
-  request: CantonPrivyCip103ApprovalRequest,
-): CantonPrivyApprovalPrompt {
-  if (request.kind === "message") {
-    return {
-      title: "Sign a message",
-      description: `Sign this message as ${shorten(request.partyId)}. It is not a transaction.\n\n${shorten(request.message, 600)}`,
-      buttonText: "Sign message",
-    };
+/**
+ * Reads one backend reply: its CIP-0103 `error` (thrown as a `CantonPrivyCip103Error` with the body's code), an HTTP
+ * failure without one (-32005 for 429, -32603 otherwise), or its `result`.
+ */
+export function decodeCip103Response(reply: {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly json: unknown;
+}): unknown {
+  const error =
+    isRecord(reply.json) && isRecord(reply.json["error"])
+      ? reply.json["error"]
+      : undefined;
+  const code = error?.["code"];
+  if (error && typeof code === "number" && Number.isInteger(code)) {
+    const message = boundedText(error["message"]);
+    const data = error["data"];
+    throw new CantonPrivyCip103Error(
+      code,
+      message ?? "The Canton backend refused the request.",
+      isRecord(data) ? data : undefined,
+    );
   }
-  const parts = cip103CommandParts(request.command);
-  const body = parts?.body ?? {};
-  const action =
-    typeof body["choice"] === "string"
-      ? body["choice"]
-      : parts?.kind === "CreateCommand"
-        ? "Create"
-        : (parts?.kind ?? "Command");
-  const target =
-    typeof body["templateId"] === "string" ? body["templateId"] : "a contract";
-  return {
-    title: "Approve Canton transaction",
-    description: `Sign ${action} on ${shorten(target)} as ${shorten(request.partyId)}.`,
-    buttonText: "Approve",
-  };
-}
-
-function shorten(value: string, max = 120): string {
-  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+  if (!reply.ok) {
+    throw reply.status === 429
+      ? new CantonPrivyCip103Error(
+          CODES.limitExceeded,
+          "The Canton backend rate-limited the request.",
+          { status: 429 },
+        )
+      : new CantonPrivyCip103Error(
+          CODES.internalError,
+          `The Canton backend answered HTTP ${String(reply.status)}.`,
+          { status: reply.status },
+        );
+  }
+  if (!isRecord(reply.json) || !("result" in reply.json)) {
+    throw new CantonPrivyCip103Error(
+      CODES.internalError,
+      "The Canton backend returned an invalid response.",
+    );
+  }
+  return reply.json["result"];
 }

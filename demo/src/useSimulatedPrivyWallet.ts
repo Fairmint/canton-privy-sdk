@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   bytesToBase64,
+  describeCantonPrivySigningIntent,
   ed25519PublicKeyBase64ToSolanaAddress,
   type CantonPrivyApprovalPrompt,
 } from "@fairmint/canton-privy-sdk";
-import {
-  createPrivyBrowserCantonSigner,
-  type PrivyBrowserCantonSigner,
+import type {
+  CantonPrivyUserSignedWallet,
+  PrivySolanaBrowserWallet,
 } from "@fairmint/canton-privy-sdk/browser";
 
 interface SimulatedWalletState {
@@ -29,7 +30,8 @@ export interface PendingApproval {
 }
 
 export interface SimulatedPrivyWallet {
-  readonly signer: PrivyBrowserCantonSigner | null;
+  /** The `user-signed` wallet the SDK's provider and onboarding take. */
+  readonly wallet: CantonPrivyUserSignedWallet<PrivySolanaBrowserWallet> | null;
   readonly address: string | null;
   readonly publicKeyBase64: string | null;
   readonly loading: boolean;
@@ -80,46 +82,46 @@ export function useSimulatedPrivyWallet(): SimulatedPrivyWallet {
     };
   }, [generateWallet]);
 
-  const signer = useMemo(() => {
-    if (!wallet) return null;
-    return createPrivyBrowserCantonSigner({
-      wallet: {
-        address: wallet.address,
-        standardWallet: { name: "In-memory Privy stand-in" },
-      },
-      approval: {
-        mode: "privy-prompt",
-        // The browser signer signs party topology only; transactions go through the CIP-0103 provider.
-        prompt: () => ({
-          title: "Approve simulated party creation",
-          description:
-            "Your in-memory browser key will sign the prepared bytes. No Canton node is contacted.",
-          buttonText: "Approve signature",
-        }),
-      },
-      async signMessage(input) {
-        if (pendingRef.current) {
-          throw new Error("Another approval request is already open.");
-        }
-        const uiOptions = input.options.uiOptions;
-        if (!uiOptions.showWalletUIs) {
-          throw new Error("The simulated wallet always shows its approval UI.");
-        }
-        return new Promise<{ readonly signature: Uint8Array }>(
-          (resolve, reject) => {
-            const next: PendingApprovalInternal = {
-              prompt: uiOptions,
-              message: new Uint8Array(input.message),
-              resolve,
-              reject,
-            };
-            pendingRef.current = next;
-            setPendingApproval(next);
-          },
-        );
-      },
-    });
-  }, [wallet]);
+  const userSignedWallet =
+    useMemo((): CantonPrivyUserSignedWallet<PrivySolanaBrowserWallet> | null => {
+      if (!wallet) return null;
+      return {
+        kind: "user-signed",
+        privyWallet: {
+          address: wallet.address,
+          standardWallet: { name: "In-memory Privy stand-in" },
+        },
+        // Privy's own modal (here, the simulated one) shows what the backend prepared: a party topology, a note or a
+        // message.
+        approval: {
+          mode: "privy-prompt",
+          prompt: describeCantonPrivySigningIntent,
+        },
+        async signMessage(input) {
+          if (pendingRef.current) {
+            throw new Error("Another approval request is already open.");
+          }
+          const uiOptions = input.options.uiOptions;
+          if (!uiOptions.showWalletUIs) {
+            throw new Error(
+              "The simulated wallet always shows its approval UI.",
+            );
+          }
+          return new Promise<{ readonly signature: Uint8Array }>(
+            (resolve, reject) => {
+              const next: PendingApprovalInternal = {
+                prompt: uiOptions,
+                message: new Uint8Array(input.message),
+                resolve,
+                reject,
+              };
+              pendingRef.current = next;
+              setPendingApproval(next);
+            },
+          );
+        },
+      };
+    }, [wallet]);
 
   const approve = useCallback(async () => {
     const pending = pendingRef.current;
@@ -152,7 +154,7 @@ export function useSimulatedPrivyWallet(): SimulatedPrivyWallet {
   }, []);
 
   return {
-    signer,
+    wallet: userSignedWallet,
     address: wallet?.address ?? null,
     publicKeyBase64: wallet?.publicKeyBase64 ?? null,
     loading,
