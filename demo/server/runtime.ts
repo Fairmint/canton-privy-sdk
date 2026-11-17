@@ -13,6 +13,10 @@ import {
   type PrivyManagedCantonPolicy,
 } from "@fairmint/canton-privy-sdk/server";
 
+// The package root is Node-only (server code); the page imports only the browser-safe wallets entry.
+import { verifyWalletOwnership } from "@fairmint/canton-node-sdk";
+import type { WalletOwnershipChallenge } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+
 import {
   InMemoryAuthorizationKeyStore,
   InMemoryPrivyAdapter,
@@ -23,7 +27,14 @@ import {
   type SimulationBackend,
 } from "./simulationBackend.js";
 import {
+  OWNERSHIP_DOMAIN,
+  OwnershipChallenges,
+  type OwnershipVerdict,
+} from "./ownershipChallenges.js";
+import {
   SIMULATION_AUDIENCE,
+  SIMULATION_NETWORK_ID,
+  SimulationHttpError,
   SimulationLedger,
   noteCommand,
   readNoteCommand,
@@ -90,9 +101,11 @@ export class SimulationRuntime {
   readonly #privy = new InMemoryPrivyAdapter(this.#authorizationKeys);
   readonly #now: () => number;
   readonly #backend: Promise<SimulationBackend>;
+  readonly #challenges: OwnershipChallenges;
 
   constructor(options: { readonly now?: () => number } = {}) {
     this.#now = options.now ?? Date.now;
+    this.#challenges = new OwnershipChallenges({ now: this.#now });
     this.ledger = new SimulationLedger({
       now: this.#now,
       isManagedKey: (publicKeyBase64) =>
@@ -140,7 +153,7 @@ export class SimulationRuntime {
       wallet: this.#managedWallet(),
       audience: SIMULATION_AUDIENCE,
       partyId: input.partyId,
-      networkId: "canton:local-simulation",
+      networkId: SIMULATION_NETWORK_ID,
       backend: await this.#backend,
       auth: managedAuth,
       now: this.#now,
@@ -169,6 +182,63 @@ export class SimulationRuntime {
     };
   }
 
+  /** The simulated registrar offers the party a mint (outside CIP-0103: the registrar acts, not the wallet). */
+  faucetMintOffer(partyId: string, amount: number): { contractId: string } {
+    return this.ledger.faucetMintOffer(partyId, amount);
+  }
+
+  /** Simulated alice offers the party a transfer (outside CIP-0103: alice acts, not the wallet). */
+  faucetIncomingTransfer(
+    partyId: string,
+    amount: number,
+  ): { contractId: string } {
+    return this.ledger.faucetIncomingTransfer(partyId, amount);
+  }
+
+  /** A single-use ownership challenge for the party (node-sdk's `proveWalletOwnership` signs it). */
+  ownershipChallenge(partyId: string): WalletOwnershipChallenge {
+    if (!this.ledger.getState().parties.some((p) => p.partyId === partyId)) {
+      throw new SimulationHttpError(404, "Create the party first.");
+    }
+    return this.#challenges.issue(partyId, SIMULATION_NETWORK_ID);
+  }
+
+  /**
+   * Verify a proof for an issued challenge, once, with node-sdk's `verifyWalletOwnership` and every expected field the
+   * server issued: the nonce, domain, network, validity window and party.
+   */
+  verifyOwnership(nonce: string, proof: unknown): OwnershipVerdict {
+    const issued = this.#challenges.take(nonce);
+    if (!issued) {
+      return {
+        verified: false,
+        verifiedBy: "server",
+        reason: "unknown-challenge",
+        message: "The challenge is unknown, already used or expired.",
+      };
+    }
+    const { challenge, partyId } = issued;
+    const result = verifyWalletOwnership(proof, {
+      expectedNonce: challenge.nonce,
+      expectedDomain: OWNERSHIP_DOMAIN,
+      expectedPartyId: partyId,
+      ...(challenge.network !== undefined
+        ? { expectedNetwork: challenge.network }
+        : {}),
+      expectedIssuedAt: challenge.issuedAt,
+      expectedExpiresAt: challenge.expiresAt,
+      now: new Date(this.#now()),
+    });
+    return result.verified
+      ? { verified: true, verifiedBy: "server", partyId: result.partyId }
+      : {
+          verified: false,
+          verifiedBy: "server",
+          reason: result.reason,
+          message: result.message,
+        };
+  }
+
   getState(): SimulationState {
     return this.ledger.getState();
   }
@@ -176,6 +246,7 @@ export class SimulationRuntime {
   reset(): SimulationState {
     this.#privy.reset();
     this.#authorizationKeys.reset();
+    this.#challenges.clear();
     return this.ledger.reset();
   }
 

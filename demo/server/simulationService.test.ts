@@ -100,7 +100,7 @@ describe("user-signed wallet through the simulated backend", () => {
       notes: [{ text: "Signed in the browser.", controlMode: "browser" }],
     });
 
-    // Only notes are offered.
+    // A command outside the rules is refused before anything is prepared.
     await expect(
       provider.request({
         method: "prepareExecuteAndWait",
@@ -317,5 +317,180 @@ describe("SimulationRuntime", () => {
       partyHint: "managed-party",
     });
     expect(second.signer.address).not.toBe(first.signer.address);
+  });
+});
+
+describe("SimulationLedger", () => {
+  /** Two onboarded parties on one runtime, with a provider each. */
+  async function twoParties() {
+    const runtime = new SimulationRuntime();
+    const onboard = async (hint: string) => {
+      const { wallet, backend } = userSigned(runtime);
+      const party = await onboardCantonPrivyParty({
+        wallet,
+        audience: SIMULATION_AUDIENCE,
+        backend,
+        requestId: `${hint}-onboard`,
+        partyHint: hint,
+      });
+      const provider = await createCantonPrivyCip103Provider({
+        wallet,
+        audience: SIMULATION_AUDIENCE,
+        partyId: party.partyId,
+        networkId: "canton:local-simulation",
+        backend,
+      });
+      return { partyId: party.partyId, provider };
+    };
+    return {
+      runtime,
+      a: await onboard("party-a"),
+      b: await onboard("party-b"),
+    };
+  }
+
+  async function activeContracts(
+    provider: Awaited<ReturnType<typeof createCantonPrivyCip103Provider>>,
+    partyId: string,
+    cumulative: unknown[] = [],
+  ) {
+    const end = (await provider.request({
+      method: "ledgerApi",
+      params: { requestMethod: "get", resource: "/v2/state/ledger-end" },
+    })) as { offset: number };
+    const entries = (await provider.request({
+      method: "ledgerApi",
+      params: {
+        requestMethod: "post",
+        resource: "/v2/state/active-contracts",
+        body: {
+          activeAtOffset: end.offset,
+          eventFormat: { filtersByParty: { [partyId]: { cumulative } } },
+        },
+      },
+    })) as {
+      contractEntry: {
+        JsActiveContract: {
+          createdEvent: {
+            contractId: string;
+            templateId: string;
+            createArgument: Record<string, unknown>;
+            interfaceViews: { interfaceId: string }[];
+          };
+        };
+      };
+    }[];
+    return entries.map(
+      (entry) => entry.contractEntry.JsActiveContract.createdEvent,
+    );
+  }
+
+  it("keeps the note checks: the party's own note, 1-280 characters", async () => {
+    const { a, b } = await twoParties();
+    const record = (owner: string, text: string) =>
+      a.provider.request({
+        method: "prepareExecuteAndWait",
+        params: { commands: [noteCommand(owner, text)] },
+      });
+    await expect(record(b.partyId, "Not mine.")).rejects.toMatchObject({
+      code: -32000,
+    });
+    await expect(record(a.partyId, " ")).rejects.toMatchObject({
+      code: -32000,
+    });
+    await expect(record(a.partyId, "x".repeat(281))).rejects.toMatchObject({
+      code: -32000,
+    });
+    await expect(record(a.partyId, "x".repeat(280))).resolves.toBeDefined();
+  });
+
+  it("shows a party only the contracts it is a stakeholder of", async () => {
+    const { runtime, a, b } = await twoParties();
+    runtime.faucetMintOffer(a.partyId, 10);
+    await a.provider.request({
+      method: "prepareExecuteAndWait",
+      params: { commands: [noteCommand(a.partyId, "A's note.")] },
+    });
+    const seenByA = await activeContracts(a.provider, a.partyId);
+    expect(
+      seenByA.map((c) => c.templateId.split(":").pop()).sort(),
+    ).toStrictEqual(["MintOffer", "Note"]);
+    expect(await activeContracts(b.provider, b.partyId)).toStrictEqual([]);
+    // The backend pins reads to the caller's party: B cannot read A's.
+    await expect(activeContracts(b.provider, a.partyId)).rejects.toMatchObject({
+      code: 4100,
+    });
+  });
+
+  it("honours template and interface filters, with interface views only when asked", async () => {
+    const { runtime, a } = await twoParties();
+    runtime.faucetMintOffer(a.partyId, 10);
+    runtime.faucetIncomingTransfer(a.partyId, 3);
+    await a.provider.request({
+      method: "prepareExecuteAndWait",
+      params: { commands: [noteCommand(a.partyId, "A note.")] },
+    });
+    const template = (templateId: string) => ({
+      identifierFilter: { TemplateFilter: { value: { templateId } } },
+    });
+    const iface = (interfaceId: string) => ({
+      identifierFilter: {
+        InterfaceFilter: { value: { interfaceId, includeInterfaceView: true } },
+      },
+    });
+    const offers = await activeContracts(a.provider, a.partyId, [
+      template(
+        "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer",
+      ),
+    ]);
+    expect(offers).toHaveLength(1);
+    expect(offers[0]?.interfaceViews).toStrictEqual([]);
+    // Another package with the same Module:Entity matches nothing.
+    expect(
+      await activeContracts(a.provider, a.partyId, [
+        template("#look-alike:Utility.Registry.App.V0.Model.Mint:MintOffer"),
+      ]),
+    ).toStrictEqual([]);
+    const instructions = await activeContracts(a.provider, a.partyId, [
+      iface(
+        "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferInstruction",
+      ),
+    ]);
+    expect(instructions).toHaveLength(1);
+    expect(instructions[0]?.interfaceViews).toHaveLength(1);
+    expect(instructions[0]?.createArgument["transfer"]).toMatchObject({
+      receiver: a.partyId,
+    });
+    // Another package with the same Module:Interface matches nothing.
+    expect(
+      await activeContracts(a.provider, a.partyId, [
+        iface(
+          "#look-alike:Splice.Api.Token.TransferInstructionV1:TransferInstruction",
+        ),
+      ]),
+    ).toStrictEqual([]);
+    expect(
+      await activeContracts(a.provider, a.partyId, [
+        iface(
+          "#splice-api-token-holding-v1:Splice.Api.Token.HoldingV1:Holding",
+        ),
+      ]),
+    ).toStrictEqual([]);
+  });
+
+  it("refuses faucets for unknown parties and out-of-range amounts", async () => {
+    const { runtime, a } = await twoParties();
+    expect(() => runtime.faucetMintOffer("nobody::1220", 1)).toThrow(
+      "Create the party first",
+    );
+    expect(() => runtime.faucetMintOffer(a.partyId, 0)).toThrow("amount");
+    expect(() => runtime.faucetIncomingTransfer(a.partyId, 1001)).toThrow(
+      "amount",
+    );
+    expect(runtime.getState().tokens).toStrictEqual({
+      holdings: 0,
+      mintOffers: 0,
+      transferOffers: 0,
+    });
   });
 });

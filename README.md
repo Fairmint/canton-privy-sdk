@@ -333,21 +333,49 @@ registry.
 - [Project wiki](https://github.com/Fairmint/canton-privy-sdk/wiki) — integration flow, security
   boundary, exported API map, and testing guidance
 
-The [demo](demo/) is a simulation of the two wallet kinds. It is not evidence of production identity, policy,
-key-storage, persistence, or replay guarantees.
+The [demo](demo/) is a simulation of the two wallet kinds and an integrator reference for the provider and
+node-sdk's token wallet. It is not evidence of production identity, policy, key-storage, persistence, or replay
+guarantees.
 
 ## Demo
 
-The [demo](demo/) runs both wallet kinds through the SDK's real backend over an in-memory participant.
-It is a simulation only: no real Privy account or Canton node is contacted, and every key and record
-lives in memory.
+The [demo](demo/) is an integrator reference for both wallet kinds, run against the SDK's real backend over a
+simulated participant. No real Privy account, Canton node or registry is contacted, and every key and record lives
+in memory. The `user-signed` tab walks the four steps of a real integration:
 
-- **Hosted:** <https://privy.canton.fairmint.com/> — a static build that runs the `user-signed` kind
-  with the backend in the page (a stand-in for the server). The `privy-managed` kind is server-only,
-  so it is not available there.
-- **Local:** `npm --prefix demo run dev` after installing its dependencies. This runs the Node
-  simulation server: the backend on `/api/canton`, and the `privy-managed` onboarding and provider
-  behind `/api/managed/*`.
+1. **Sign in (simulated):** a WebCrypto Ed25519 key stands in for the user's Privy embedded Solana wallet.
+2. **Create the party:** `onboardCantonPrivyParty`, the one call outside CIP-0103.
+3. **Connect the CIP-0103 provider:** `createCantonPrivyCip103Provider`, with buttons for `status`,
+   `getPrimaryAccount`, `ledgerApi` reads (ledger end, the party's active contracts) and a custom-template
+   `prepareExecuteAndWait` (a note).
+4. **Use the wallet:** `@fairmint/canton-node-sdk`'s `createWallet` over the provider: `loadState`, accept a mint
+   offer, preview and send a transfer and withdraw it, accept or reject an incoming transfer, and prove wallet
+   ownership (`proveWalletOwnership`). A collapsible panel shows the same code for a real app (browser and server).
+
+The **approval toggle** switches the wallet between Privy's modal (`privy-prompt`) and auto-sign (`app-confirm`:
+the app's own dialog, then Privy signs with no UI). Auto-sign is the smoother UX, but the app's dialog becomes the
+only consent boundary; see the approval modes under [User-signed (browser)](#user-signed-browser). The
+`privy-managed` tab has no approval UI: the Privy policy and `authorizeCommand` are the consent.
+
+What is real: the SDK's backend (`createCantonPrivyCip103Backend` with
+`CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES` plus the demo's note rule), the provider and party onboarding, the binding,
+signature and replay checks, and node-sdk's `createWallet`, `proveWalletOwnership` and (on the local server)
+`verifyWalletOwnership`. What is simulated: the Privy wallet (its key, a stand-in modal, and
+`isPrivyWallet: true`), the participant (it runs only the demo's commands, and refuses the paged ACS read as Canton
+3.5 does, so node-sdk falls back to the unpaged one), DA's Utility Registry (a stand-in client that uses DA's
+template names only because the command rules match on them), and the faucets (a simulated registrar and a
+simulated "alice" act outside CIP-0103).
+
+- **Hosted:** <https://privy.canton.fairmint.com/> — a static build that runs the `user-signed` kind with the
+  backend in the page, with a throwaway binding secret and an in-memory replay store, which a real app never does.
+  The ownership proof is checked in the page, which proves nothing; a real app verifies it on its server. The
+  `privy-managed` kind is server-only, so it is not available there.
+- **Local:** `npm --prefix demo install && npm --prefix demo run dev`. This runs the Node simulation server: the
+  backend on `/api/canton`, the faucets on `/api/faucet/*`, the ownership challenge and verification on
+  `/api/ownership/*`, and the `privy-managed` onboarding and provider behind `/api/managed/*`.
+
+The demo depends on `@fairmint/canton-node-sdk` 0.0.280 (bump it together with the default of
+`check:node-sdk-compat`); the SDK package does not. The page imports only node-sdk's browser-safe wallets entry.
 
 Fairmint publishes a static GitHub Pages build of the in-browser simulation on every push to
 `main`; to host your own copy, see [`.github/workflows/pages.yml`](.github/workflows/pages.yml) and
