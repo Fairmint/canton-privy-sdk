@@ -151,7 +151,7 @@ What the backend enforces, and what the app must add:
 ## User-signed (browser)
 
 ```ts
-import { createTokenWallet } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+import { createWallet } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
 import { useSignMessage } from "@privy-io/react-auth/solana";
 import { describeCantonPrivySigningIntent } from "@fairmint/canton-privy-sdk";
 import {
@@ -203,7 +203,7 @@ useEffect(() => {
 }, [privyWallet, partyId]);
 
 // Once the provider is in state:
-const tokenWallet = createTokenWallet({ provider, registry });
+const tokenWallet = createWallet({ provider, registry });
 await tokenWallet.acceptMintOffer(mintOfferCid);
 ```
 
@@ -219,7 +219,7 @@ Approval modes (CIP-0103 has no prompt parameter, so the wallet is configured wi
 ## Privy-managed (server)
 
 ```ts
-import { createTokenWallet } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+import { createWallet } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
 import {
   createCantonPrivyCip103Provider,
   onboardCantonPrivyParty,
@@ -271,7 +271,7 @@ const provider = await createCantonPrivyCip103Provider({
   backend,
   auth,
 });
-await createTokenWallet({ provider, registry }).acceptMintOffer(mintOfferCid);
+await createWallet({ provider, registry }).acceptMintOffer(mintOfferCid);
 ```
 
 - Onboarding finds the wallet by its external ID (derived from `resourceKey` and `chainType`, then any
@@ -315,9 +315,9 @@ Onboarding rejects with a `CantonPrivyError` (for example `USER_REJECTED`, `MANA
 
 ## canton-node-sdk version
 
-These examples and `npm run check:node-sdk-compat` target `@fairmint/canton-node-sdk` 0.0.278 and its
-`createTokenWallet` / `createTokenStandardWallet`. node-sdk is merging them into one `createWallet`, which replaces both
-once it is released; until then use `createTokenWallet`.
+These examples and `npm run check:node-sdk-compat` target `@fairmint/canton-node-sdk` 0.0.280 or later, whose one
+`createWallet` offers the CIP-56 actions with any registry and DA's mint, burn and preapproval actions with DA's
+registry.
 
 ## Developer documentation
 
@@ -356,7 +356,7 @@ npm install @fairmint/canton-privy-sdk
 npm install --package-lock=false
 npm run validate
 npm run check:boundaries
-npm run check:node-sdk-compat # @fairmint/canton-node-sdk 0.0.278 or later (CANTON_NODE_SDK_VERSION)
+npm run check:node-sdk-compat # @fairmint/canton-node-sdk 0.0.280 or later (CANTON_NODE_SDK_VERSION)
 npm run smoke:package
 ```
 

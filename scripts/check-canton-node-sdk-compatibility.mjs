@@ -15,18 +15,15 @@ const compatibilityDir = mkdtempSync(
   join(tmpdir(), "canton-privy-node-sdk-compatibility-"),
 );
 const requestedNodeSdkVersion =
-  process.env.CANTON_NODE_SDK_VERSION?.trim() || "0.0.278";
+  process.env.CANTON_NODE_SDK_VERSION?.trim() || "0.0.280";
 let tarballPath;
 
 /**
  * Both wallet kinds' providers in the real node-sdk wallets. User-signed: an ownership proof the root
- * `verifyWalletOwnership` accepts, a holdings read, a transfer-offer accept, and `createTokenWallet(...).acceptMintOffer`
+ * `verifyWalletOwnership` accepts, a holdings read, a transfer-offer accept, and `createWallet(...).acceptMintOffer`
  * (the drop-in path) through the backend over the fetch client and its token-wallet command rules. Privy-managed: the
  * party onboarded through the same backend (in memory), then the same ownership proof, holdings read and
  * `acceptMintOffer`, with the backend called in-process.
- *
- * TODO: switch to node-sdk's `createWallet` once it is published (it replaces `createTokenWallet` and
- * `createTokenStandardWallet`).
  */
 const RUNTIME_SMOKE = `
 import assert from "node:assert/strict";
@@ -213,20 +210,25 @@ const registry = {
   },
   transferInstructionContext: async () => ({ choiceContextData: { values: {} }, disclosedContracts: [] }),
 };
-const tokenWallet = Wallets.createTokenStandardWallet({ provider, registry });
+const tokenWallet = Wallets.createWallet({ provider, registry });
 assert.deepEqual(await tokenWallet.listHoldings(), []);
 const accepted = await tokenWallet.acceptTransferOffer("00offer");
 assert.equal(accepted.updateId, "update-1");
 assert.equal(submitted.at(-1).ExerciseCommand.choice, "TransferInstruction_Accept");
 
 // The drop-in path: a DA token wallet over the provider, its MintOffer_Accept allowed by the token-wallet rules.
-const daWallet = Wallets.createTokenWallet({
+const daWallet = Wallets.createWallet({
   provider,
   registry: {
     ...registry,
     trustedProvidersOf: (admin) => (admin === registrar ? [registryProvider] : []),
     operatorParty: async () => operator,
     mintOfferAcceptContext: async () => ({ choiceContextData: { values: {} }, disclosedContracts: [] }),
+    // The rest of DA's client, so createWallet offers DA's actions (node-sdk's isDaUtilitiesClient).
+    baseUrl: "https://registry.example",
+    burnRequestContext: async () => {
+      throw new Error("not used by this check");
+    },
   },
 });
 const before = submitted.length;
@@ -318,16 +320,21 @@ const managedVerification = verifyWalletOwnership(managedProof, {
 });
 assert.equal(managedVerification.verified, true, JSON.stringify(managedVerification));
 assert.deepEqual(
-  await Wallets.createTokenStandardWallet({ provider: managedProvider, registry }).listHoldings(),
+  await Wallets.createWallet({ provider: managedProvider, registry }).listHoldings(),
   [],
 );
-const managedDaWallet = Wallets.createTokenWallet({
+const managedDaWallet = Wallets.createWallet({
   provider: managedProvider,
   registry: {
     ...registry,
     trustedProvidersOf: (admin) => (admin === registrar ? [registryProvider] : []),
     operatorParty: async () => operator,
     mintOfferAcceptContext: async () => ({ choiceContextData: { values: {} }, disclosedContracts: [] }),
+    // The rest of DA's client, so createWallet offers DA's actions (node-sdk's isDaUtilitiesClient).
+    baseUrl: "https://registry.example",
+    burnRequestContext: async () => {
+      throw new Error("not used by this check");
+    },
   },
 });
 const managedMinted = await managedDaWallet.acceptMintOffer("00mint");
@@ -370,13 +377,13 @@ try {
     compatibilityDir,
     "node_modules/@fairmint/canton-node-sdk",
   );
-  // The CIP-0103 wallets module ships from @fairmint/canton-node-sdk 0.0.278.
+  // The CIP-0103 wallets module with one createWallet ships from @fairmint/canton-node-sdk 0.0.280.
   // Without it the drop-in claim is untested, so fail rather than skip; an older version is checked only on request.
   const hasWallets = existsSync(join(nodeSdkDir, "build/src/wallets"));
   if (!hasWallets) {
     if (process.env.CANTON_NODE_SDK_ALLOW_NO_WALLETS !== "1") {
       throw new Error(
-        `@fairmint/canton-node-sdk ${requestedNodeSdkVersion} has no build/src/wallets module (needs >= 0.0.278), so the CIP-0103 provider cannot be checked. Set CANTON_NODE_SDK_ALLOW_NO_WALLETS=1 to check only the package install.`,
+        `@fairmint/canton-node-sdk ${requestedNodeSdkVersion} has no build/src/wallets module (needs >= 0.0.280), so the CIP-0103 provider cannot be checked. Set CANTON_NODE_SDK_ALLOW_NO_WALLETS=1 to check only the package install.`,
       );
     }
     console.log(
