@@ -192,7 +192,10 @@ describe("createWallet over the user-signed provider and the simulated registry"
 
     runtime.faucetIncomingTransfer(partyId, 5);
     const second = (await wallet.listTransferOffers()).incoming;
+    const holdingsBefore = runtime.getState().tokens.holdings;
     await wallet.rejectTransferOffer(second[0]!.contractId);
+    // The faucet gift was never backed by a holding: rejecting it returns nothing to alice.
+    expect(runtime.getState().tokens.holdings).toBe(holdingsBefore);
     const final = await wallet.loadState();
     expect(final.balances[0]?.unlocked).toBe("105.0000000000");
     expect(final.transferOffers).toStrictEqual({ incoming: [], outgoing: [] });

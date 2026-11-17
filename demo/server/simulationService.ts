@@ -181,6 +181,8 @@ export class SimulationLedger {
   readonly #now: () => number;
   readonly #parties = new Map<string, SimulationParty>();
   readonly #contracts = new Map<string, StoredContract>();
+  /** Faucet transfer instructions: created from nothing, so rejecting or withdrawing one returns nothing. */
+  readonly #unfunded = new Set<string>();
   /** Command deduplication: a party's command ID executes once. */
   readonly #updates = new Map<
     string,
@@ -356,6 +358,7 @@ export class SimulationLedger {
       executeBefore: new Date(now + 24 * 3_600_000).toISOString(),
       memo: "A simulated gift from alice",
     });
+    this.#unfunded.add(contract.contractId);
     return { contractId: contract.contractId };
   }
 
@@ -390,6 +393,7 @@ export class SimulationLedger {
   reset(): SimulationState {
     this.#parties.clear();
     this.#contracts.clear();
+    this.#unfunded.clear();
     this.#updates.clear();
     this.#offset = 0;
     this.#operations = 0;
@@ -781,6 +785,9 @@ export class SimulationLedger {
           unknown
         >;
         this.#contracts.delete(plan.cid);
+        const unfunded = this.#unfunded.delete(plan.cid);
+        // A faucet gift was never backed by a holding: rejecting it just removes it.
+        if (plan.action !== "accept" && unfunded) return;
         const amount = String(transfer["amount"]);
         this.#createHolding(
           plan.action === "accept"

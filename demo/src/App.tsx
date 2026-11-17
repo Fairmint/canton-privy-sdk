@@ -546,6 +546,7 @@ export function App() {
                 <>
                   <ProviderPanel
                     busy={busy}
+                    connecting={browserPartyId !== null && connection === null}
                     partyId={connection?.partyId ?? null}
                     provider={connection?.provider ?? null}
                     run={run}
@@ -553,6 +554,7 @@ export function App() {
                   <TokenWalletPanel
                     backend={backend}
                     busy={busy}
+                    connecting={browserPartyId !== null && connection === null}
                     partyId={connection?.partyId ?? null}
                     provider={connection?.provider ?? null}
                     run={run}

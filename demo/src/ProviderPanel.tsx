@@ -21,11 +21,14 @@ interface Call {
  */
 export function ProviderPanel({
   busy,
+  connecting,
   partyId,
   provider,
   run,
 }: {
   readonly busy: boolean;
+  /** The party exists and the provider is being (re)built, e.g. after an approval-mode change. */
+  readonly connecting: boolean;
   readonly partyId: string | null;
   readonly provider: CantonPrivyCip103Provider | null;
   readonly run: RunAction;
@@ -69,7 +72,9 @@ export function ProviderPanel({
       </div>
       {!provider ? (
         <div className="empty-callout">
-          Create a party first: the provider is connected to it.
+          {connecting
+            ? "Connecting the CIP-0103 provider for your party…"
+            : "Create a party first: the provider is connected to it."}
         </div>
       ) : null}
       <div className="call-grid">
