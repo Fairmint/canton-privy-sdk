@@ -82,6 +82,44 @@ async function handleApi(
     sendJson(response, reply.status, reply.body);
     return;
   }
+  // Simulation-only faucets: the simulated registrar or alice acts, outside CIP-0103 and outside the backend.
+  if (method === "POST" && url.pathname === "/api/faucet/mint-offer") {
+    sendJson(
+      response,
+      200,
+      runtime.faucetMintOffer(
+        readString(body, "partyId"),
+        readNumber(body, "amount"),
+      ),
+    );
+    return;
+  }
+  if (method === "POST" && url.pathname === "/api/faucet/incoming-transfer") {
+    sendJson(
+      response,
+      200,
+      runtime.faucetIncomingTransfer(
+        readString(body, "partyId"),
+        readNumber(body, "amount"),
+      ),
+    );
+    return;
+  }
+  // node-sdk's wallet ownership proof: the server issues a single-use challenge and verifies the signed proof.
+  if (method === "POST" && url.pathname === "/api/ownership/challenge") {
+    sendJson(response, 200, {
+      challenge: runtime.ownershipChallenge(readString(body, "partyId")),
+    });
+    return;
+  }
+  if (method === "POST" && url.pathname === "/api/ownership/verify") {
+    sendJson(
+      response,
+      200,
+      runtime.verifyOwnership(readString(body, "nonce"), body["proof"]),
+    );
+    return;
+  }
   if (method === "POST" && url.pathname === "/api/managed/party") {
     sendJson(
       response,
@@ -141,6 +179,14 @@ function readString(body: Record<string, unknown>, key: string): string {
   const value = body[key];
   if (typeof value !== "string") {
     throw new SimulationHttpError(400, `${key} must be a string.`);
+  }
+  return value;
+}
+
+function readNumber(body: Record<string, unknown>, key: string): number {
+  const value = body[key];
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new SimulationHttpError(400, `${key} must be a number.`);
   }
   return value;
 }

@@ -1,0 +1,90 @@
+const BROWSER_CODE = `import { createWallet, proveWalletOwnership } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+import { describeCantonPrivySigningIntent } from "@fairmint/canton-privy-sdk";
+import {
+  createCantonPrivyCip103Provider,
+  createCantonPrivyFetchClient,
+  onboardCantonPrivyParty,
+} from "@fairmint/canton-privy-sdk/browser";
+
+// useSignMessage() from @privy-io/react-auth/solana; privyWallet is the user's embedded Solana wallet.
+const wallet = {
+  kind: "user-signed",
+  privyWallet,
+  signMessage,
+  approval: autoSign
+    ? { mode: "app-confirm", confirm: (intent) => myConfirmDialog(intent) } // your UI is the only consent
+    : { mode: "privy-prompt", prompt: describeCantonPrivySigningIntent }, // Privy's modal
+};
+const backend = createCantonPrivyFetchClient({
+  url: "/api/canton",
+  getHeaders: async () => ({ authorization: \`Bearer \${await getAccessToken()}\` }),
+});
+
+// 1. Once per user, outside CIP-0103: create the party whose key is the Privy wallet.
+const { partyId } = await onboardCantonPrivyParty({ wallet, audience, backend, requestId, partyHint });
+
+// 2. The CIP-0103 provider for that party.
+const provider = await createCantonPrivyCip103Provider({
+  wallet, audience, partyId, networkId: "canton:devnet", backend,
+});
+
+// 3. A token wallet over it: CIP-56 and DA Utility Registry actions.
+const tokenWallet = createWallet({ provider, network: "devnet" }); // DA's registry client for DevNet
+const state = await tokenWallet.loadState(); // holdings, balances, transfer offers, mint offers: one snapshot
+await tokenWallet.acceptMintOffer(state.mintOffers[0].contractId);
+const kind = await tokenWallet.previewTransfer({ receiver, instrumentId, amount: "10" });
+await tokenWallet.transfer({ receiver, instrumentId, amount: "10", memo: "Lunch", expectedKind: kind });
+await tokenWallet.withdrawTransferOffer(state.transferOffers.outgoing[0].contractId);
+await tokenWallet.acceptTransferOffer(state.transferOffers.incoming[0].contractId);
+await tokenWallet.rejectTransferOffer(state.transferOffers.incoming[0].contractId);
+
+// Ownership: your server issues the challenge and verifies the proof (verifyWalletOwnership).
+const proof = await proveWalletOwnership(provider, { challenge, partyId });`;
+
+const SERVER_CODE = `import {
+  CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
+  allowCantonPrivyCip103Choices,
+  createCantonPrivyCip103Backend,
+} from "@fairmint/canton-privy-sdk/server";
+
+const backend = await createCantonPrivyCip103Backend({
+  audience,
+  secret, // 32+ bytes, shared by every instance
+  replayStore, // durable and shared in production
+  ledger, // prepare / execute / read over your participant (canton-node-sdk's Ledger JSON API client)
+  // The verified Privy identity's linked key (assertPrivyIdentityLinkedSolanaKey) and your key-to-party record.
+  resolveAccount: async (auth, claimed) => accountOf(auth, claimed),
+  authorizeCommand: allowCantonPrivyCip103Choices([...CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES, noteRule]),
+  synchronizerId,
+  onboarding: { ledger: partyLedger, authorizeParty },
+});
+// One POST route, after authenticating the caller:
+app.post("/api/canton", async (req, res) => {
+  const reply = await backend.handle(req.body, await authenticate(req));
+  res.status(reply.status).json(reply.body);
+});`;
+
+/** The exact integrator code behind the panels above, for a real app (not the simulation). */
+export function CodePanel() {
+  return (
+    <details className="panel code-panel">
+      <summary>
+        <span className="section-number">{"</>"}</span>
+        <span>
+          <strong>The integrator code</strong>
+          <small>What these panels do, written for a real app</small>
+        </span>
+      </summary>
+      <h3>Browser</h3>
+      <pre>{BROWSER_CODE}</pre>
+      <h3>App server</h3>
+      <pre>{SERVER_CODE}</pre>
+      <p className="quiet-copy">
+        Also available, not simulated here: <code>tokenWallet.requestBurn</code>{" "}
+        (a DA burn request) and{" "}
+        <code>tokenWallet.createTransferPreapproval</code> (a DA transfer
+        preapproval), both allowed by the token-wallet rules.
+      </p>
+    </details>
+  );
+}

@@ -21,6 +21,12 @@ export interface SimulationState {
   readonly parties: readonly SimulationParty[];
   readonly notes: readonly SimulationNote[];
   readonly operationCount: number;
+  /** Active token contracts across every party. */
+  readonly tokens: {
+    readonly holdings: number;
+    readonly mintOffers: number;
+    readonly transferOffers: number;
+  };
 }
 
 /** What the inspector shows for one operation. */
@@ -47,5 +53,5 @@ export interface ActivityItem {
   readonly id: string;
   readonly title: string;
   readonly detail: string;
-  readonly tone: "success" | "neutral";
+  readonly tone: "success" | "neutral" | "warning";
 }

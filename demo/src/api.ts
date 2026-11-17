@@ -1,3 +1,9 @@
+import type {
+  WalletOwnershipChallenge,
+  WalletOwnershipProof,
+} from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+
+import type { OwnershipVerdict } from "../server/ownershipChallenges.js";
 import type { ManagedOperationResult, SimulationState } from "./types";
 
 export const SIMULATION_AUDIENCE = "canton-privy-local-demo";
@@ -25,6 +31,41 @@ export async function recordManagedNote(input: {
   readonly note: string;
 }): Promise<ManagedOperationResult> {
   return requestJson<ManagedOperationResult>("/api/managed/note", input);
+}
+
+export async function faucetMintOffer(input: {
+  readonly partyId: string;
+  readonly amount: number;
+}): Promise<{ readonly contractId: string }> {
+  return requestJson("/api/faucet/mint-offer", input);
+}
+
+export async function faucetIncomingTransfer(input: {
+  readonly partyId: string;
+  readonly amount: number;
+}): Promise<{ readonly contractId: string }> {
+  return requestJson("/api/faucet/incoming-transfer", input);
+}
+
+export async function requestOwnershipChallenge(
+  partyId: string,
+): Promise<WalletOwnershipChallenge> {
+  return (
+    await requestJson<{ readonly challenge: WalletOwnershipChallenge }>(
+      "/api/ownership/challenge",
+      { partyId },
+    )
+  ).challenge;
+}
+
+export async function verifyOwnershipOnServer(
+  nonce: string,
+  proof: WalletOwnershipProof,
+): Promise<OwnershipVerdict> {
+  return requestJson<OwnershipVerdict>("/api/ownership/verify", {
+    nonce,
+    proof,
+  });
 }
 
 export function readApiError(value: unknown, status: number): string {

@@ -1,14 +1,27 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { toSafeCantonPrivyError } from "@fairmint/canton-privy-sdk";
+import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-privy-sdk";
 import {
   createCantonPrivyCip103Provider,
   onboardCantonPrivyParty,
+  type CantonPrivyCip103Provider,
 } from "@fairmint/canton-privy-sdk/browser";
+import {
+  createWallet,
+  type Wallet,
+} from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
 
-import { noteCommand } from "../server/simulationService.js";
+import { createSimulatedRegistry } from "../server/simulatedRegistry.js";
+import { SIMULATION_NETWORK_ID } from "../server/simulationService.js";
 import { SIMULATION_AUDIENCE } from "./api";
+import { AppConfirmDialog } from "./AppConfirmDialog";
+import type { ApprovalMode } from "./approval";
+import { ApprovalModeCard } from "./ApprovalModeCard";
 import { createDemoBackend } from "./backend";
+import { CodePanel } from "./CodePanel";
+import { describeError } from "./errors";
+import { ProviderPanel, type RunAction } from "./ProviderPanel";
+import { TokenWalletPanel } from "./TokenWalletPanel";
 import type {
   ActivityItem,
   ControlMode,
@@ -28,7 +41,7 @@ type ReplayAction =
     }
   | {
       readonly action: "record-note";
-      readonly mode: ControlMode;
+      readonly mode: "managed";
       readonly requestId: string;
       readonly partyId: string;
       readonly note: string;
@@ -39,19 +52,49 @@ interface LatestResult {
   readonly operation: OperationSummary;
 }
 
-const NETWORK_ID = "canton:local-simulation";
+/** The provider and the token wallet over it, for one party, approval mode, key and simulation generation. */
+interface Connection {
+  readonly partyId: string;
+  readonly provider: CantonPrivyCip103Provider;
+  readonly tokenWallet: Wallet;
+}
 
 const emptyState: SimulationState = {
   simulationOnly: true,
   parties: [],
   notes: [],
   operationCount: 0,
+  tokens: { holdings: 0, mintOffers: 0, transferOffers: 0 },
 };
 
 export function App() {
   const backend = useMemo(() => createDemoBackend(), []);
-  const wallet = useSimulatedPrivyWallet();
   const [mode, setMode] = useState<ControlMode>("browser");
+  const [approvalMode, setApprovalMode] =
+    useState<ApprovalMode>("privy-prompt");
+  const [activity, setActivity] = useState<readonly ActivityItem[]>([]);
+
+  const addActivity = useCallback(
+    (title: string, detail: string, tone: ActivityItem["tone"] = "success") => {
+      setActivity((items) =>
+        [{ id: crypto.randomUUID(), title, detail, tone }, ...items].slice(
+          0,
+          10,
+        ),
+      );
+    },
+    [],
+  );
+
+  const wallet = useSimulatedPrivyWallet({
+    approvalMode,
+    onSilentSign: () =>
+      addActivity(
+        "Privy signed silently",
+        "Privy signed silently — the only consent was your app's dialog.",
+        "warning",
+      ),
+  });
   const [browserHint, setBrowserHint] = useState("browser-party");
   const [managedHint, setManagedHint] = useState("managed-party");
   const [note, setNote] = useState("This note was signed through the SDK.");
@@ -64,7 +107,8 @@ export function App() {
   const [managedSigner, setManagedSigner] = useState<
     ManagedOperationResult["signer"] | null
   >(null);
-  const [activity, setActivity] = useState<readonly ActivityItem[]>([]);
+  const [generation, setGeneration] = useState(backend.generation);
+  const [connection, setConnection] = useState<Connection | null>(null);
 
   const refreshState = useCallback(async () => {
     setState(await backend.getSimulationState());
@@ -72,26 +116,86 @@ export function App() {
 
   useEffect(() => {
     void refreshState()
-      .catch((cause: unknown) => setError(readError(cause)))
+      .catch((cause: unknown) => setError(describeError(cause)))
       .finally(() => setLoadingState(false));
   }, [refreshState]);
 
-  const activeParty = useMemo(
-    () =>
-      [...state.parties].reverse().find((party) => party.controlMode === mode),
-    [mode, state.parties],
-  );
-
-  const addActivity = useCallback(
-    (title: string, detail: string, tone: ActivityItem["tone"] = "success") => {
-      setActivity((items) =>
-        [{ id: crypto.randomUUID(), title, detail, tone }, ...items].slice(
-          0,
-          6,
-        ),
+  // The browser party is the one whose key is the current wallet's (a rotated key has no party yet).
+  const browserParty = useMemo(() => {
+    if (!wallet.publicKeyBase64) return undefined;
+    const key = normalizeEd25519PublicKeyForCanton(wallet.publicKeyBase64);
+    return [...state.parties]
+      .reverse()
+      .find(
+        (party) =>
+          party.controlMode === "browser" && party.publicKeyBase64 === key,
       );
+  }, [state.parties, wallet.publicKeyBase64]);
+  const managedParty = useMemo(
+    () =>
+      [...state.parties]
+        .reverse()
+        .find((party) => party.controlMode === "managed"),
+    [state.parties],
+  );
+  const activeParty = mode === "browser" ? browserParty : managedParty;
+  const browserPartyId = browserParty?.partyId ?? null;
+
+  // The CIP-0103 provider and node-sdk's token wallet, rebuilt for each party, approval mode (the wallet carries it),
+  // key and reset. A rebuild or reset ends the old token wallet: `isActive` refuses its in-flight writes.
+  useEffect(() => {
+    setConnection(null);
+    const userWallet = wallet.wallet;
+    if (!userWallet || !browserPartyId) return;
+    let live = true;
+    void createCantonPrivyCip103Provider({
+      wallet: userWallet,
+      audience: SIMULATION_AUDIENCE,
+      partyId: browserPartyId,
+      networkId: SIMULATION_NETWORK_ID,
+      backend: backend.client,
+    }).then(
+      (provider) => {
+        if (!live) return;
+        setConnection({
+          partyId: browserPartyId,
+          provider,
+          tokenWallet: createWallet({
+            provider,
+            registry: createSimulatedRegistry(),
+            isActive: () => live && generation === backend.generation,
+          }),
+        });
+      },
+      (cause: unknown) => {
+        if (live) setError(describeError(cause));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [backend, browserPartyId, generation, wallet.wallet]);
+
+  /** Runs one page action: busy while it runs, its outcome in the activity list, the server state refreshed. */
+  const run: RunAction = useCallback(
+    async (label, action, detail) => {
+      setBusy(true);
+      setError(null);
+      try {
+        const value = await action();
+        addActivity(label, detail ? detail(value) : "Done.");
+        return value;
+      } catch (cause) {
+        const message = describeError(cause);
+        setError(message);
+        addActivity(label, message, "neutral");
+        return undefined;
+      } finally {
+        setBusy(false);
+        await refreshState().catch(() => undefined);
+      }
     },
-    [],
+    [addActivity, refreshState],
   );
 
   const runAction = useCallback(
@@ -105,51 +209,24 @@ export function App() {
           if (!userWallet) {
             throw new Error("The in-memory browser wallet is still loading.");
           }
-          if (action.action === "create-party") {
-            // The one call outside CIP-0103: the backend prepares the topology, you approve it in Privy.
-            const party = await onboardCantonPrivyParty({
-              wallet: userWallet,
-              audience: SIMULATION_AUDIENCE,
-              backend: backend.client,
-              requestId: action.requestId,
-              partyHint: action.partyHint,
-            });
-            result = {
-              mode: "browser",
-              operation: {
-                kind: "party",
-                partyId: party.partyId,
-                reference: party.receipt.operationId,
-                outcome: party.outcome,
-              },
-            };
-          } else {
-            // A transaction: the CIP-0103 provider, as a canton-node-sdk wallet would drive it.
-            const provider = await createCantonPrivyCip103Provider({
-              wallet: userWallet,
-              audience: SIMULATION_AUDIENCE,
-              partyId: action.partyId,
-              networkId: NETWORK_ID,
-              backend: backend.client,
-            });
-            const executed = (await provider.request({
-              method: "prepareExecuteAndWait",
-              params: {
-                commands: [noteCommand(action.partyId, action.note)],
-                commandId: action.requestId,
-              },
-            })) as { tx: { commandId: string; payload: { updateId: string } } };
-            result = {
-              mode: "browser",
-              operation: {
-                kind: "transaction",
-                partyId: action.partyId,
-                reference: executed.tx.commandId,
-                outcome: "executed",
-                updateId: executed.tx.payload.updateId,
-              },
-            };
-          }
+          // The one call outside CIP-0103: the backend prepares the topology, the user approves it (in the selected
+          // approval mode), Privy signs its multi-hash.
+          const party = await onboardCantonPrivyParty({
+            wallet: userWallet,
+            audience: SIMULATION_AUDIENCE,
+            backend: backend.client,
+            requestId: action.requestId,
+            partyHint: action.partyHint,
+          });
+          result = {
+            mode: "browser",
+            operation: {
+              kind: "party",
+              partyId: party.partyId,
+              reference: party.receipt.operationId,
+              outcome: party.outcome,
+            },
+          };
         } else {
           if (!backend.managed) {
             throw new Error(
@@ -180,7 +257,7 @@ export function App() {
             : `${modeLabel(action.mode)} · ${result.operation.outcome}`,
         );
       } catch (cause) {
-        setError(readError(cause));
+        setError(describeError(cause));
       } finally {
         setBusy(false);
       }
@@ -201,14 +278,14 @@ export function App() {
     );
   };
 
-  const handleRecordNote = () => {
-    if (!activeParty) return;
+  const handleRecordManagedNote = () => {
+    if (!managedParty) return;
     void runAction(
       {
         action: "record-note",
-        mode,
+        mode: "managed",
         requestId: crypto.randomUUID(),
-        partyId: activeParty.partyId,
+        partyId: managedParty.partyId,
         note,
       },
       false,
@@ -219,7 +296,9 @@ export function App() {
     setBusy(true);
     setError(null);
     try {
+      // Bumps the generation first: every open token wallet refuses its writes from here on.
       const next = await backend.resetSimulation();
+      setGeneration(backend.generation);
       await wallet.rotate();
       setState(next);
       setLatest(null);
@@ -228,20 +307,39 @@ export function App() {
       setActivity([]);
       addActivity(
         "Simulation reset",
-        "Local parties, notes, signers, and idempotency records were cleared.",
+        "Local parties, contracts, signers, challenges and idempotency records were cleared.",
         "neutral",
       );
     } catch (cause) {
-      setError(readError(cause));
+      setError(describeError(cause));
     } finally {
       setBusy(false);
     }
   };
 
+  const handleApprovalMode = (next: ApprovalMode) => {
+    if (next === approvalMode) return;
+    setApprovalMode(next);
+    addActivity(
+      "Approval mode changed",
+      next === "privy-prompt"
+        ? "Privy's modal approves every signature. The provider was rebuilt; the party stays."
+        : "Your app's dialog approves, then Privy signs silently. The provider was rebuilt; the party stays.",
+      "neutral",
+    );
+  };
+
   const partyHint = mode === "browser" ? browserHint : managedHint;
   const setPartyHint = mode === "browser" ? setBrowserHint : setManagedHint;
   const latestForMode = latest?.mode === mode ? latest : null;
-  const replayAvailable = lastAction?.mode === mode;
+  const replayAvailable =
+    lastAction?.mode === mode && lastAction.action === "create-party";
+  const browserSteps = [
+    { label: "Sign in (simulated)", done: wallet.wallet !== null },
+    { label: "Create party (onboardCantonPrivyParty)", done: !!browserParty },
+    { label: "Connect the CIP-0103 provider", done: connection !== null },
+    { label: "Use the wallet (createWallet)", done: connection !== null },
+  ];
 
   return (
     <div className="app-shell">
@@ -254,8 +352,8 @@ export function App() {
         </strong>
         <span>
           {backend.simulated
-            ? "This hosted demo runs entirely in your browser. No real Privy account, Canton node, or backend server is contacted. All keys and state are in memory and clear on reload."
-            : "No Privy account or Canton node is contacted. All state and keys are in memory."}
+            ? "This hosted demo runs entirely in your browser. No real Privy account, Canton node, registry or backend server is contacted. All keys and state are in memory and clear on reload."
+            : "No Privy account, Canton node or registry is contacted. All state and keys are in memory."}
         </span>
       </div>
 
@@ -266,7 +364,10 @@ export function App() {
           </div>
           <div>
             <h1>Canton + Privy integration lab</h1>
-            <p>See exactly where browser and backend responsibilities split.</p>
+            <p>
+              A Privy wallet as a CIP-0103 provider, and a token wallet on top
+              of it.
+            </p>
           </div>
         </div>
         <button
@@ -280,10 +381,10 @@ export function App() {
 
       <main className="layout">
         <section className="workbench">
-          <div className="mode-tabs" aria-label="Signing mode">
+          <div className="mode-tabs" aria-label="Wallet kind">
             <ModeTab
               active={mode === "browser"}
-              description="A person approves every signature"
+              description="user-signed: the user approves every signature"
               label="Browser approval"
               onClick={() => {
                 setMode("browser");
@@ -292,7 +393,7 @@ export function App() {
             />
             <ModeTab
               active={mode === "managed"}
-              description="An explicit server policy signs"
+              description="privy-managed: an explicit server policy signs"
               label="Managed backend"
               onClick={() => {
                 setMode("managed");
@@ -301,36 +402,74 @@ export function App() {
             />
           </div>
 
-          <div className="flow-strip" aria-label={`${modeLabel(mode)} flow`}>
-            {(mode === "browser"
-              ? [
-                  "API prepares bytes",
-                  "You approve in Privy",
-                  "API verifies, then submits",
-                ]
-              : [
-                  "API prepares bytes",
-                  "Policy approves, Privy signs",
-                  "API verifies, then submits",
-                ]
-            ).map((step, index) => (
-              <div className="flow-step" key={step}>
-                <span>{index + 1}</span>
-                <strong>{step}</strong>
-                {index < 2 ? <ArrowIcon /> : null}
+          {mode === "browser" ? (
+            <div className="flow-strip four" aria-label="Browser approval flow">
+              {browserSteps.map((step, index) => (
+                <div
+                  className={`flow-step ${step.done ? "done" : ""}`}
+                  key={step.label}
+                >
+                  <span>{index + 1}</span>
+                  <strong>{step.label}</strong>
+                  {index < browserSteps.length - 1 ? <ArrowIcon /> : null}
+                </div>
+              ))}
+              <div className="flow-mode">
+                {approvalMode === "privy-prompt"
+                  ? "Privy modal"
+                  : "App dialog → Privy signs silently"}
               </div>
-            ))}
-          </div>
+            </div>
+          ) : (
+            <div className="flow-strip" aria-label="Managed backend flow">
+              {[
+                "API prepares bytes",
+                "Policy approves, Privy signs",
+                "API verifies, then submits",
+              ].map((step, index) => (
+                <div className="flow-step" key={step}>
+                  <span>{index + 1}</span>
+                  <strong>{step}</strong>
+                  {index < 2 ? <ArrowIcon /> : null}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {error ? (
+            <div className="error-banner" role="alert">
+              <ErrorIcon />
+              <div>
+                <strong>Operation stopped</strong>
+                <span>{error}</span>
+              </div>
+              <button
+                onClick={() => setError(null)}
+                type="button"
+                aria-label="Dismiss error"
+              >
+                ×
+              </button>
+            </div>
+          ) : null}
 
           <div className="content-grid">
             <div className="main-column">
+              {mode === "browser" ? (
+                <ApprovalModeCard
+                  disabled={busy}
+                  mode={approvalMode}
+                  onChange={handleApprovalMode}
+                />
+              ) : null}
+
               <section className="panel action-panel">
                 <PanelHeading
                   number="01"
-                  title="Create a simulated party"
+                  title="Create the party"
                   copy={
                     mode === "browser"
-                      ? "user-signed: the backend prepares the party topology, then your in-memory browser wallet must explicitly approve it."
+                      ? "onboardCantonPrivyParty (user-signed), the one call outside CIP-0103: the backend prepares the party topology, the user approves it in the selected mode, Privy signs its hash."
                       : backend.managed
                         ? "privy-managed: the server finds or creates an in-memory managed wallet, and its policy approves the prepared topology before Privy signs."
                         : "privy-managed wallets are server-only, so this static build cannot run them. Run the local server (npm --prefix demo run dev)."
@@ -347,6 +486,16 @@ export function App() {
                   loading={mode === "browser" ? wallet.loading : false}
                   policyId={managedSigner?.policyId ?? null}
                 />
+
+                {activeParty ? (
+                  <div className="selected-party">
+                    <CheckIcon />
+                    <div>
+                      <span>Your party</span>
+                      <code>{short(activeParty.partyId, 30)}</code>
+                    </div>
+                  </div>
+                ) : null}
 
                 <label className="field">
                   <span>Party hint</span>
@@ -370,7 +519,7 @@ export function App() {
                     }
                     onClick={handleCreateParty}
                   >
-                    {busy && !wallet.pendingApproval
+                    {busy && mode === "browser" && !wallet.pendingApproval
                       ? "Working…"
                       : "Prepare party"}
                   </button>
@@ -388,50 +537,62 @@ export function App() {
                 </div>
               </section>
 
-              <section
-                className={`panel action-panel ${activeParty ? "" : "panel-muted"}`}
-              >
-                <PanelHeading
-                  number="02"
-                  title="Record a local note"
-                  copy={
-                    mode === "browser"
-                      ? "A transaction through the SDK's CIP-0103 provider: prepare, your approval in Privy, the verified signature, execute."
-                      : "The same CIP-0103 provider path on the server: the policy approves the prepared note, Privy raw-signs it, the backend executes it."
-                  }
-                />
-                {activeParty ? (
-                  <div className="selected-party">
-                    <CheckIcon />
-                    <div>
-                      <span>Selected simulated party</span>
-                      <code>{short(activeParty.partyId, 30)}</code>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="empty-callout">
-                    Create a party in this mode first.
-                  </div>
-                )}
-                <label className="field">
-                  <span>Note</span>
-                  <textarea
-                    disabled={busy || !activeParty}
-                    maxLength={280}
-                    onChange={(event) => setNote(event.target.value)}
-                    rows={3}
-                    value={note}
+              {mode === "browser" ? (
+                <>
+                  <ProviderPanel
+                    busy={busy}
+                    partyId={connection?.partyId ?? null}
+                    provider={connection?.provider ?? null}
+                    run={run}
                   />
-                  <small>{note.length}/280 characters</small>
-                </label>
-                <button
-                  className="button button-primary"
-                  disabled={busy || !activeParty || !note.trim()}
-                  onClick={handleRecordNote}
+                  <TokenWalletPanel
+                    backend={backend}
+                    busy={busy}
+                    partyId={connection?.partyId ?? null}
+                    provider={connection?.provider ?? null}
+                    run={run}
+                    wallet={connection?.tokenWallet ?? null}
+                  />
+                  <CodePanel />
+                </>
+              ) : (
+                <section
+                  className={`panel action-panel ${managedParty ? "" : "panel-muted"}`}
                 >
-                  Prepare note
-                </button>
-              </section>
+                  <PanelHeading
+                    number="02"
+                    title="Record a local note"
+                    copy="The same CIP-0103 provider path on the server: the policy approves the prepared note, Privy raw-signs it, the backend executes it."
+                  />
+                  <p className="quiet-copy">
+                    A managed wallet has no approval UI; the Privy policy plus
+                    your authorizeCommand are the consent.
+                  </p>
+                  {managedParty ? null : (
+                    <div className="empty-callout">
+                      Create a party in this mode first.
+                    </div>
+                  )}
+                  <label className="field">
+                    <span>Note</span>
+                    <textarea
+                      disabled={busy || !managedParty}
+                      maxLength={280}
+                      onChange={(event) => setNote(event.target.value)}
+                      rows={3}
+                      value={note}
+                    />
+                    <small>{note.length}/280 characters</small>
+                  </label>
+                  <button
+                    className="button button-primary"
+                    disabled={busy || !managedParty || !note.trim()}
+                    onClick={handleRecordManagedNote}
+                  >
+                    Prepare note
+                  </button>
+                </section>
+              )}
             </div>
 
             <aside className="side-column">
@@ -439,23 +600,6 @@ export function App() {
               <ActivityPanel items={activity} />
             </aside>
           </div>
-
-          {error ? (
-            <div className="error-banner" role="alert">
-              <ErrorIcon />
-              <div>
-                <strong>Operation stopped</strong>
-                <span>{error}</span>
-              </div>
-              <button
-                onClick={() => setError(null)}
-                type="button"
-                aria-label="Dismiss error"
-              >
-                ×
-              </button>
-            </div>
-          ) : null}
         </section>
 
         <ServerStatePanel
@@ -470,6 +614,12 @@ export function App() {
           approval={wallet.pendingApproval}
           onApprove={() => void wallet.approve()}
           onReject={wallet.reject}
+        />
+      ) : null}
+      {wallet.pendingConfirm ? (
+        <AppConfirmDialog
+          intent={wallet.pendingConfirm}
+          onAnswer={wallet.answerConfirm}
         />
       ) : null}
     </div>
@@ -708,6 +858,27 @@ function ServerStatePanel({
           </div>
         ))}
       </StateSection>
+      <section className="state-section">
+        <div className="state-section-title">
+          <h3>Token contracts</h3>
+          <span>
+            {state.tokens.holdings +
+              state.tokens.mintOffers +
+              state.tokens.transferOffers}
+          </span>
+        </div>
+        <div className="token-counts">
+          <span>
+            <strong>{state.tokens.holdings}</strong> holdings
+          </span>
+          <span>
+            <strong>{state.tokens.mintOffers}</strong> mint offers
+          </span>
+          <span>
+            <strong>{state.tokens.transferOffers}</strong> transfer offers
+          </span>
+        </div>
+      </section>
       <div className="state-footnote">
         {simulated
           ? "Reloading the page or pressing Reset all permanently clears this panel."
@@ -785,9 +956,10 @@ function ApprovalDialog({
       <section
         aria-labelledby="approval-title"
         aria-modal="true"
-        className="approval-dialog"
+        className="approval-dialog privy-modal"
         role="dialog"
       >
+        <span className="dialog-badge privy">Simulated Privy modal</span>
         <div className="dialog-icon">
           <KeyIcon />
         </div>
@@ -799,7 +971,8 @@ function ApprovalDialog({
         </div>
         <div className="dialog-note">
           <LockIcon />
-          The private key stays in this browser tab.
+          Privy&apos;s own UI (simulated): the app cannot change or skip it. The
+          private key stays in this browser tab.
         </div>
         <div className="dialog-actions">
           <button
@@ -820,16 +993,6 @@ function ApprovalDialog({
       </section>
     </div>
   );
-}
-
-function readError(value: unknown): string {
-  if (value instanceof Error) {
-    const safe = toSafeCantonPrivyError(value);
-    return safe.message === "The Privy-backed Canton operation failed."
-      ? value.message
-      : safe.message;
-  }
-  return "The operation failed.";
 }
 
 function labelFor(action: ReplayAction["action"]): string {

@@ -2,14 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   bytesToBase64,
-  describeCantonPrivySigningIntent,
   ed25519PublicKeyBase64ToSolanaAddress,
   type CantonPrivyApprovalPrompt,
+  type CantonPrivySigningIntent,
 } from "@fairmint/canton-privy-sdk";
 import type {
   CantonPrivyUserSignedWallet,
   PrivySolanaBrowserWallet,
 } from "@fairmint/canton-privy-sdk/browser";
+
+import { buildApproval, type ApprovalMode } from "./approval";
 
 interface SimulatedWalletState {
   readonly keyPair: CryptoKeyPair;
@@ -24,36 +26,84 @@ interface PendingApprovalInternal {
   readonly reject: (reason: Error) => void;
 }
 
+interface PendingConfirmInternal {
+  readonly intent: CantonPrivySigningIntent;
+  readonly resolve: (confirmed: boolean) => void;
+}
+
+/** The simulated Privy modal (privy-prompt): the prompt Privy would show and the bytes it would sign. */
 export interface PendingApproval {
   readonly prompt: CantonPrivyApprovalPrompt;
   readonly payloadPreview: string;
 }
 
 export interface SimulatedPrivyWallet {
-  /** The `user-signed` wallet the SDK's provider and onboarding take. */
+  /** The `user-signed` wallet the SDK's provider and onboarding take, with the selected approval mode. */
   readonly wallet: CantonPrivyUserSignedWallet<PrivySolanaBrowserWallet> | null;
   readonly address: string | null;
   readonly publicKeyBase64: string | null;
   readonly loading: boolean;
+  /** privy-prompt: the simulated Privy modal is open. */
   readonly pendingApproval: PendingApproval | null;
   readonly approve: () => Promise<void>;
   readonly reject: () => void;
+  /** app-confirm: the app's own confirmation dialog is open. */
+  readonly pendingConfirm: CantonPrivySigningIntent | null;
+  readonly answerConfirm: (confirmed: boolean) => void;
+  /** A new key (a new simulated Privy user); closes anything pending. */
   readonly rotate: () => Promise<void>;
+  /** Closes any open dialog: the Privy modal rejects, the app dialog answers false. */
+  readonly cancelPending: () => void;
 }
 
-export function useSimulatedPrivyWallet(): SimulatedPrivyWallet {
+/**
+ * A stand-in for the user's Privy embedded Solana wallet: a WebCrypto Ed25519 key in memory, `signMessage` shaped like
+ * `useSignMessage().signMessage` from `@privy-io/react-auth/solana`, and a stand-in for Privy's modal.
+ *
+ * - `showWalletUIs: true` (privy-prompt) opens the simulated Privy modal; the user approves or rejects there.
+ * - `showWalletUIs: false` (app-confirm) signs at once, with no UI and no check of its own, as Privy's embedded wallet
+ *   does: the app's dialog, which ran before, was the only consent.
+ */
+export function useSimulatedPrivyWallet(options: {
+  readonly approvalMode: ApprovalMode;
+  /** Called after each silent signature, so the page can show that nothing but its own dialog asked. */
+  readonly onSilentSign?: () => void;
+}): SimulatedPrivyWallet {
+  const { approvalMode } = options;
   const [wallet, setWallet] = useState<SimulatedWalletState | null>(null);
   const [loading, setLoading] = useState(true);
   const [pendingApproval, setPendingApproval] =
     useState<PendingApprovalInternal | null>(null);
+  const [pendingConfirm, setPendingConfirm] =
+    useState<PendingConfirmInternal | null>(null);
   const pendingRef = useRef<PendingApprovalInternal | null>(null);
+  const pendingConfirmRef = useRef<PendingConfirmInternal | null>(null);
   const generationRef = useRef(0);
+  const onSilentSignRef = useRef(options.onSilentSign);
+  onSilentSignRef.current = options.onSilentSign;
+
+  /** Settle the app's dialog (false unless the user confirmed) and close it. Never throws. */
+  const settleConfirm = useCallback((confirmed: boolean) => {
+    const pending = pendingConfirmRef.current;
+    if (!pending) return;
+    pendingConfirmRef.current = null;
+    setPendingConfirm(null);
+    pending.resolve(confirmed);
+  }, []);
+
+  const cancelPending = useCallback(() => {
+    settleConfirm(false);
+    const pending = pendingRef.current;
+    if (pending) {
+      pendingRef.current = null;
+      setPendingApproval(null);
+      pending.reject(new Error("User rejected the simulated Privy request."));
+    }
+  }, [settleConfirm]);
 
   const generateWallet = useCallback(async () => {
     const generation = ++generationRef.current;
-    pendingRef.current?.reject(new Error("Signing cancelled during reset."));
-    pendingRef.current = null;
-    setPendingApproval(null);
+    cancelPending();
     setLoading(true);
     const keyPair = (await globalThis.crypto.subtle.generateKey(
       { name: "Ed25519" },
@@ -71,41 +121,78 @@ export function useSimulatedPrivyWallet(): SimulatedPrivyWallet {
       address: ed25519PublicKeyBase64ToSolanaAddress(publicKeyBase64),
     });
     setLoading(false);
-  }, []);
+  }, [cancelPending]);
 
   useEffect(() => {
     void generateWallet();
     return () => {
       generationRef.current += 1;
-      pendingRef.current?.reject(new Error("Signing cancelled."));
-      pendingRef.current = null;
+      cancelPending();
     };
-  }, [generateWallet]);
+  }, [generateWallet, cancelPending]);
+
+  // A mode change rebuilds the wallet: whatever the old mode had open is declined.
+  useEffect(() => cancelPending, [approvalMode, cancelPending]);
+
+  /**
+   * The app's own confirmation (app-confirm). One at a time: a second request while one is open is declined. Resolves
+   * false (4001) on Cancel, abort, mode change, rotate, Reset or unmount; it never throws, which would be reported as
+   * a signing failure rather than the user declining.
+   */
+  const confirm = useCallback(
+    (
+      intent: CantonPrivySigningIntent,
+      { signal }: { readonly signal: AbortSignal },
+    ): Promise<boolean> => {
+      if (pendingConfirmRef.current || signal.aborted) {
+        return Promise.resolve(false);
+      }
+      return new Promise<boolean>((resolve) => {
+        const pending: PendingConfirmInternal = { intent, resolve };
+        pendingConfirmRef.current = pending;
+        setPendingConfirm(pending);
+        signal.addEventListener(
+          "abort",
+          () => {
+            if (pendingConfirmRef.current === pending) settleConfirm(false);
+          },
+          { once: true },
+        );
+      });
+    },
+    [settleConfirm],
+  );
 
   const userSignedWallet =
     useMemo((): CantonPrivyUserSignedWallet<PrivySolanaBrowserWallet> | null => {
       if (!wallet) return null;
+      const signSilently = async (message: Uint8Array) =>
+        new Uint8Array(
+          await globalThis.crypto.subtle.sign(
+            { name: "Ed25519" },
+            wallet.keyPair.privateKey,
+            toArrayBuffer(message),
+          ),
+        );
       return {
         kind: "user-signed",
         privyWallet: {
           address: wallet.address,
-          standardWallet: { name: "In-memory Privy stand-in" },
+          // Simulates the Privy embedded wallet: the SDK refuses app-confirm for any other wallet (Privy signs without
+          // its UI only for its embedded wallet).
+          standardWallet: { name: "Privy", isPrivyWallet: true },
         },
-        // Privy's own modal (here, the simulated one) shows what the backend prepared: a party topology, a note or a
-        // message.
-        approval: {
-          mode: "privy-prompt",
-          prompt: describeCantonPrivySigningIntent,
-        },
+        approval: buildApproval(approvalMode, confirm),
         async signMessage(input) {
-          if (pendingRef.current) {
-            throw new Error("Another approval request is already open.");
-          }
           const uiOptions = input.options.uiOptions;
           if (!uiOptions.showWalletUIs) {
-            throw new Error(
-              "The simulated wallet always shows its approval UI.",
-            );
+            // As Privy: no UI and no check of its own. The app's dialog, before this, was the only consent.
+            const signature = await signSilently(input.message);
+            onSilentSignRef.current?.();
+            return { signature };
+          }
+          if (pendingRef.current) {
+            throw new Error("Another approval request is already open.");
           }
           return new Promise<{ readonly signature: Uint8Array }>(
             (resolve, reject) => {
@@ -121,7 +208,7 @@ export function useSimulatedPrivyWallet(): SimulatedPrivyWallet {
           );
         },
       };
-    }, [wallet]);
+    }, [wallet, approvalMode, confirm]);
 
   const approve = useCallback(async () => {
     const pending = pendingRef.current;
@@ -166,7 +253,10 @@ export function useSimulatedPrivyWallet(): SimulatedPrivyWallet {
       : null,
     approve,
     reject,
+    pendingConfirm: pendingConfirm?.intent ?? null,
+    answerConfirm: settleConfirm,
     rotate: generateWallet,
+    cancelPending,
   };
 }
 
