@@ -65,7 +65,7 @@ const TRANSFER_FACTORY =
   "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory";
 
 /** The shape `@fairmint/canton-node-sdk`'s `acceptMintOfferCommand` builds. */
-function mintOfferCommand(contractId = "00mint"): CantonPrivyCip103Command {
+function mintOfferCommand(contractId = "00d1"): CantonPrivyCip103Command {
   return {
     ExerciseCommand: {
       templateId: MINT_OFFER,
@@ -454,7 +454,7 @@ describe("CIP-0103 provider", () => {
     await prompted.provider.request(prepareExecute());
     expect(prompted.privy.calls[0]?.options.uiOptions).toEqual({
       title: "Accept mint offer",
-      description: expect.stringContaining("Mint offer: 00mint") as string,
+      description: expect.stringContaining("Mint offer: 00d1") as string,
       buttonText: "Accept",
       isCancellable: true,
       showWalletUIs: true,
@@ -842,7 +842,7 @@ describe("CIP-0103 provider", () => {
 
   it("keeps a __proto__ field as a field, so the approval sees what is signed", async () => {
     const raw = JSON.parse(
-      `{"ExerciseCommand":{"templateId":"${MINT_OFFER}","contractId":"00mint","choice":"MintOffer_Accept","choiceArgument":{"__proto__":{"receiver":"Alice"},"extraArgs":{"context":{"values":{}},"meta":{"values":{}}}}}}`,
+      `{"ExerciseCommand":{"templateId":"${MINT_OFFER}","contractId":"00d1","choice":"MintOffer_Accept","choiceArgument":{"__proto__":{"receiver":"Alice"},"extraArgs":{"context":{"values":{}},"meta":{"values":{}}}}}}`,
     ) as CantonPrivyCip103Command;
     let seen: Record<string, unknown> | undefined;
     const { provider, ledger } = await setup({
@@ -1620,7 +1620,7 @@ describe("CIP-0103 backend", () => {
         command: {
           ExerciseCommand: {
             templateId: `abc123${MINT_OFFER.slice(MINT_OFFER.indexOf(":"))}`,
-            contractId: "00m",
+            contractId: "00d1",
             choice: "MintOffer_Accept",
             choiceArgument: {},
           },
@@ -1632,7 +1632,7 @@ describe("CIP-0103 backend", () => {
         command: {
           ExerciseCommand: {
             templateId: MINT_OFFER,
-            contractId: "00m",
+            contractId: "00d1",
             choice: "MintOffer_Reject",
             choiceArgument: {},
           },

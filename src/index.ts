@@ -881,9 +881,13 @@ export function describeCantonPrivySigningIntent(
   intent: CantonPrivySigningIntent,
   options: { readonly knownContracts?: CantonPrivyKnownContracts } = {},
 ): CantonPrivyApprovalPrompt {
+  // Every value shown, in the description and in `details`, goes through one lossless function: nothing is trimmed,
+  // collapsed or cut, so two different signed commands or messages never read the same. A value too large to show in
+  // full is refused instead. Anything marked adds a `Warning` line.
+  const marks: Marks = { hidden: false, marked: false };
+  const show: Show = (value) => lossless(value, marks);
   if (intent.kind === "message") {
-    // Lossless like the generic command: no trim, no collapse, no truncation. The wallet signs the exact bytes, so a
-    // message too large to show in full is refused instead of cut.
+    // The wallet signs the exact bytes, so a message too large to show in full is refused instead of cut.
     if (intent.message.length > MAX_MESSAGE_DISPLAY_LENGTH) {
       throw new CantonPrivyError(
         "INVALID_SIGNING_REQUEST",
@@ -891,21 +895,22 @@ export function describeCantonPrivySigningIntent(
         "The message is too large to show in full, so it cannot be approved.",
       );
     }
-    const shown = markMessage(intent.message);
-    const hidden = escapeHidden(intent.message, true) !== intent.message;
+    const party = show(intent.partyId);
     return prompt(
       "Sign a message",
-      `Sign this message as ${display(intent.partyId)}. It is not a transaction.`,
+      `Sign this message as ${party}. It is not a transaction.`,
       [
-        { label: "Party", value: display(intent.partyId) },
-        ...(hidden
-          ? [{ label: "Warning", value: HIDDEN_WARNING }]
-          : shown !== intent.message
-            ? [{ label: "Warning", value: MARKED_WARNING }]
-            : []),
-        { label: "Message", value: shown },
+        { label: "Party", value: party },
+        {
+          label: "Message",
+          value: lossless(intent.message, marks, {
+            multiline: true,
+            max: MAX_MESSAGE_DISPLAY_LENGTH,
+          }),
+        },
       ],
       "Sign message",
+      marks,
     );
   }
   if (intent.kind === "party") {
@@ -913,16 +918,18 @@ export function describeCantonPrivySigningIntent(
       "Create Canton party",
       "Create a Canton party controlled by this wallet's key.",
       [
-        { label: "Party", value: display(intent.partyId) },
-        { label: "Party hint", value: display(intent.partyHint) },
+        { label: "Party", value: show(intent.partyId) },
+        { label: "Party hint", value: show(intent.partyHint) },
       ],
       "Create party",
+      marks,
     );
   }
   const described = describeTokenWalletCommand(
     parseCantonPrivyTokenWalletCommand(intent.command),
     intent.partyId,
     options.knownContracts,
+    show,
   );
   if (described) {
     return prompt(
@@ -930,10 +937,11 @@ export function describeCantonPrivySigningIntent(
       described.summary,
       [
         ...described.details,
-        { label: "Party", value: display(intent.partyId) },
-        { label: "Expires", value: display(intent.prepared.expiresAt) },
+        { label: "Party", value: show(intent.partyId) },
+        { label: "Expires", value: show(intent.prepared.expiresAt) },
       ],
       described.buttonText,
+      marks,
     );
   }
   let raw: string;
@@ -942,34 +950,29 @@ export function describeCantonPrivySigningIntent(
   } catch {
     raw = "(unreadable command)";
   }
-  // Never strip and never truncate: hidden characters are shown as \u{XXXX}, and the whole command is shown (in the
-  // description and in `details`), so two different commands can never read the same. A command too large to show in
-  // full is refused instead.
-  if (raw.length > MAX_GENERIC_COMMAND_LENGTH) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
+  // The whole command is shown (in the description and in `details`), with hidden characters and unusual whitespace
+  // marked. A command too large to show in full is refused (`lossless` throws).
+  const command = lossless(raw, marks, {
+    max: MAX_GENERIC_COMMAND_LENGTH,
+    tooLarge:
       "The command is too large to show in full, so it cannot be approved.",
-    );
-  }
-  const escaped = escapeHidden(raw);
-  const hidden = escaped !== raw;
+  });
   return prompt(
     "Approve Canton transaction",
-    hidden
+    marks.hidden
       ? "The wallet cannot describe this command, and it contains hidden characters (shown as \\u{...}). Review it before you approve."
       : "The wallet cannot describe this command. Review it before you approve.",
     [
-      { label: "Party", value: display(intent.partyId) },
-      ...(hidden ? [{ label: "Warning", value: HIDDEN_WARNING }] : []),
-      { label: "Command", value: escaped },
+      { label: "Party", value: show(intent.partyId) },
+      { label: "Command", value: command },
       {
         label: "Disclosed contracts",
         value: String(intent.disclosedContracts.length),
       },
-      { label: "Expires", value: display(intent.prepared.expiresAt) },
+      { label: "Expires", value: show(intent.prepared.expiresAt) },
     ],
     "Approve",
+    marks,
   );
 }
 
@@ -984,25 +987,26 @@ function describeTokenWalletCommand(
   command: CantonPrivyTokenWalletCommand | null,
   partyId: string,
   known: CantonPrivyKnownContracts | undefined,
+  show: Show,
 ): DescribedCommand | null {
   if (!command) return null;
-  const party = (value: string) => (value === partyId ? "you" : display(value));
+  const party = (value: string) => (value === partyId ? "you" : show(value));
   switch (command.action) {
     case "transfer": {
       const self = command.receiver === command.sender;
       return {
         title: self ? "Move your own tokens" : "Send tokens",
-        summary: `Send ${amountOf(command.amount, command.instrumentId)} to ${party(command.receiver)}.`,
+        summary: `Send ${amountOf(show, command.amount, command.instrumentId)} to ${party(command.receiver)}.`,
         buttonText: "Send",
         details: [
-          { label: "Amount", value: display(command.amount) },
-          ...instrumentLines(command.instrumentId),
+          { label: "Amount", value: show(command.amount) },
+          ...instrumentLines(show, command.instrumentId),
           { label: "From", value: party(command.sender) },
           { label: "To", value: party(command.receiver) },
           ...(command.memo !== undefined
-            ? [{ label: "Memo", value: display(command.memo, 300) }]
+            ? [{ label: "Memo", value: show(command.memo) }]
             : []),
-          { label: "Offer expires", value: display(command.executeBefore) },
+          { label: "Offer expires", value: show(command.executeBefore) },
         ],
       };
     }
@@ -1020,7 +1024,7 @@ function describeTokenWalletCommand(
         ...(known?.transferOffers?.outgoing ?? []),
       ].find((candidate) => candidate.contractId === command.contractId);
       const what = offer
-        ? amountOf(offer.amount, offer.instrumentId)
+        ? amountOf(show, offer.amount, offer.instrumentId)
         : "a transfer offer";
       return {
         title: `${verb} transfer offer`,
@@ -1033,16 +1037,16 @@ function describeTokenWalletCommand(
         buttonText: verb,
         details: offer
           ? [
-              { label: "Amount", value: display(offer.amount) },
-              ...instrumentLines(offer.instrumentId),
+              { label: "Amount", value: show(offer.amount) },
+              ...instrumentLines(show, offer.instrumentId),
               { label: "From", value: party(offer.sender) },
               { label: "To", value: party(offer.receiver) },
               ...(offer.memo
-                ? [{ label: "Memo", value: display(offer.memo, 300) }]
+                ? [{ label: "Memo", value: show(offer.memo) }]
                 : []),
-              { label: "Offer", value: display(command.contractId) },
+              { label: "Offer", value: show(command.contractId) },
             ]
-          : [{ label: "Offer", value: display(command.contractId) }],
+          : [{ label: "Offer", value: show(command.contractId) }],
       };
     }
     case "acceptMintOffer":
@@ -1052,7 +1056,7 @@ function describeTokenWalletCommand(
         (candidate) => candidate.contractId === command.contractId,
       );
       const what = offer
-        ? amountOf(offer.amount, offer.instrumentId)
+        ? amountOf(show, offer.amount, offer.instrumentId)
         : "newly minted tokens";
       return {
         title: accept ? "Accept mint offer" : "Reject mint offer",
@@ -1061,31 +1065,31 @@ function describeTokenWalletCommand(
         details: [
           ...(offer
             ? [
-                { label: "Amount", value: display(offer.amount) },
-                ...instrumentLines(offer.instrumentId),
+                { label: "Amount", value: show(offer.amount) },
+                ...instrumentLines(show, offer.instrumentId),
                 ...(offer.reference
-                  ? [{ label: "Reference", value: display(offer.reference) }]
+                  ? [{ label: "Reference", value: show(offer.reference) }]
                   : []),
               ]
             : []),
           ...(command.action === "rejectMintOffer"
-            ? [{ label: "Reason", value: display(command.reason) }]
+            ? [{ label: "Reason", value: show(command.reason) }]
             : []),
-          { label: "Mint offer", value: display(command.contractId) },
+          { label: "Mint offer", value: show(command.contractId) },
         ],
       };
     }
     case "requestBurn":
       return {
         title: "Request a burn",
-        summary: `Ask the registrar to burn ${amountOf(command.amount, command.instrumentId)}. The amount is locked until the registrar acts or you cancel.`,
+        summary: `Ask the registrar to burn ${amountOf(show, command.amount, command.instrumentId)}. The amount is locked until the registrar acts or you cancel.`,
         buttonText: "Request burn",
         details: [
-          { label: "Amount", value: display(command.amount) },
-          ...instrumentLines(command.instrumentId),
+          { label: "Amount", value: show(command.amount) },
+          ...instrumentLines(show, command.instrumentId),
           { label: "Holder", value: party(command.holder) },
-          { label: "Reference", value: display(command.reference) },
-          { label: "Request expires", value: display(command.executeBefore) },
+          { label: "Reference", value: show(command.reference) },
+          { label: "Request expires", value: show(command.executeBefore) },
         ],
       };
     case "cancelBurnRequest": {
@@ -1095,34 +1099,37 @@ function describeTokenWalletCommand(
       return {
         title: "Cancel burn request",
         summary: request
-          ? `Cancel the burn of ${amountOf(request.amount, request.instrumentId)}; the amount is unlocked.`
+          ? `Cancel the burn of ${amountOf(show, request.amount, request.instrumentId)}; the amount is unlocked.`
           : "Cancel a burn request; its amount is unlocked.",
         buttonText: "Cancel burn",
         details: [
           ...(request
             ? [
-                { label: "Amount", value: display(request.amount) },
-                ...instrumentLines(request.instrumentId),
-                { label: "Reference", value: display(request.reference) },
+                { label: "Amount", value: show(request.amount) },
+                ...instrumentLines(show, request.instrumentId),
+                { label: "Reference", value: show(request.reference) },
               ]
             : []),
-          { label: "Burn request", value: display(command.contractId) },
+          { label: "Burn request", value: show(command.contractId) },
         ],
       };
     }
     case "createTransferPreapproval":
       return {
         title: "Create transfer preapproval",
-        summary: `Let transfers of ${instrumentsOf(command.instrumentIds)} from ${display(command.instrumentAdmin)} complete without asking you each time.`,
+        summary: `Let transfers of ${instrumentsOf(show, command.instrumentIds)} from ${show(command.instrumentAdmin)} complete without asking you each time.`,
         buttonText: "Create preapproval",
         details: [
           { label: "Receiver", value: party(command.receiver) },
           {
             label: "Instrument admin",
-            value: display(command.instrumentAdmin),
+            value: show(command.instrumentAdmin),
           },
-          { label: "Instruments", value: instrumentsOf(command.instrumentIds) },
-          { label: "Operator", value: display(command.operator) },
+          {
+            label: "Instruments",
+            value: instrumentsOf(show, command.instrumentIds),
+          },
+          { label: "Operator", value: show(command.operator) },
         ],
       };
     case "removeTransferPreapproval": {
@@ -1139,15 +1146,15 @@ function describeTokenWalletCommand(
             ? [
                 {
                   label: "Instrument admin",
-                  value: display(preapproval.instrumentAdmin),
+                  value: show(preapproval.instrumentAdmin),
                 },
                 {
                   label: "Instruments",
-                  value: instrumentsOf(preapproval.instrumentIds),
+                  value: instrumentsOf(show, preapproval.instrumentIds),
                 },
               ]
             : []),
-          { label: "Preapproval", value: display(command.contractId) },
+          { label: "Preapproval", value: show(command.contractId) },
         ],
       };
     }
@@ -1159,36 +1166,50 @@ function prompt(
   summary: string,
   details: readonly CantonPrivyApprovalDetail[],
   buttonText: string,
+  marks: Marks,
 ): CantonPrivyApprovalPrompt {
+  const lines = [
+    ...(marks.hidden
+      ? [{ label: "Warning", value: HIDDEN_WARNING }]
+      : marks.marked
+        ? [{ label: "Warning", value: MARKED_WARNING }]
+        : []),
+    ...details,
+  ];
   return {
     title,
     description: [
       summary,
       "",
-      ...details.map(({ label, value }) => `${label}: ${value}`),
+      ...lines.map(({ label, value }) => `${label}: ${value}`),
     ].join("\n"),
     buttonText,
-    details: Object.freeze(details.map((detail) => Object.freeze(detail))),
+    details: Object.freeze(lines.map((detail) => Object.freeze(detail))),
   };
 }
 
-function amountOf(amount: string, instrumentId: CantonPrivyInstrumentId) {
-  return `${display(amount, 40)} ${displayId(instrumentId.id, 60)}`;
+function amountOf(
+  show: Show,
+  amount: string,
+  instrumentId: CantonPrivyInstrumentId,
+) {
+  return `${show(amount)} ${show(instrumentId.id)}`;
 }
 
 function instrumentLines(
+  show: Show,
   instrumentId: CantonPrivyInstrumentId,
 ): CantonPrivyApprovalDetail[] {
   return [
-    { label: "Instrument", value: displayId(instrumentId.id) },
-    { label: "Instrument admin", value: display(instrumentId.admin) },
+    { label: "Instrument", value: show(instrumentId.id) },
+    { label: "Instrument admin", value: show(instrumentId.admin) },
   ];
 }
 
-function instrumentsOf(ids: readonly string[]): string {
+function instrumentsOf(show: Show, ids: readonly string[]): string {
   return ids.length === 0
     ? "every instrument"
-    : shorten(ids.map((id) => displayId(id)).join(", "), 5_300);
+    : ids.map((id) => show(id)).join(", ");
 }
 
 /** The longest unrecognised command shown in full; a larger one is refused rather than cut. */
@@ -1197,68 +1218,59 @@ const HIDDEN_WARNING = "Contains hidden characters";
 const MARKED_WARNING = "Contains marked whitespace";
 /** A signed message is at most 8 KiB of UTF-8 (the provider's cap), so this bounds its characters too. */
 const MAX_MESSAGE_DISPLAY_LENGTH = 8_192;
+/**
+ * The longest single value (party, contract, instrument, memo, reference, ...) shown in an approval. The token-wallet
+ * reader accepts at most 512 characters; known contracts and intent fields come from elsewhere, so a larger value is
+ * refused rather than cut.
+ */
+const MAX_FIELD_DISPLAY_LENGTH = 8_192;
+
+/** What `lossless` marked across one approval: hidden characters, or whitespace and escapes. */
+interface Marks {
+  hidden: boolean;
+  marked: boolean;
+}
+
+type Show = (value: string) => string;
 
 /**
- * A message shown losslessly: real line breaks are kept, and every tab, carriage return, other whitespace character
- * and hidden character is written as `\u{XXXX}`. A space is marked (`\u{20}`) when it leads or trails a line or sits in
- * a run of two or more, so " a", "a ", "a  b" and "a b" never read the same. A literal `\u{` is written `\u{5C}u{` so
- * typed text cannot imitate an escape. Nothing is trimmed, collapsed or cut.
+ * `value` shown losslessly, the one path for every value in an approval. Every hidden character, every whitespace
+ * character other than a plain space (and, in a multi-line value, a line break) is written as `\u{XXXX}`; a space is
+ * marked (`\u{20}`) when it leads or trails a line or sits in a run of two or more, so " a", "a ", "a  b" and "a b" never
+ * read the same; a literal `\u{` is written `\u{5C}u{` so typed text cannot imitate an escape. Nothing is trimmed,
+ * collapsed or cut: a value longer than `max` is refused. `marks` records what was marked, for the `Warning` line.
  */
-function markMessage(message: string): string {
+function lossless(
+  value: string,
+  marks: Marks,
+  {
+    multiline = false,
+    max = MAX_FIELD_DISPLAY_LENGTH,
+    tooLarge = "A value is too large to show in full, so it cannot be approved.",
+  }: { multiline?: boolean; max?: number; tooLarge?: string } = {},
+): string {
+  if (value.length > max) {
+    throw new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", tooLarge);
+  }
+  if (escapeHidden(value, multiline) !== value) marks.hidden = true;
   const code = (char: string) =>
     `\\u{${(char.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
-  return escapeHidden(message.replace(/\\u\{/gu, "\\u{5C}u{"), true)
-    .replace(/[^\S\n ]/gu, code)
+  const shown = escapeHidden(value.replace(/\\u\{/gu, "\\u{5C}u{"), multiline)
+    .replace(multiline ? /[^\S\n ]/gu : /[^\S ]/gu, code)
     .split("\n")
     .map((line) =>
       line.replace(/^ +| +$| {2,}/gu, (run) => run.replace(/ /gu, "\\u{20}")),
     )
     .join("\n");
+  if (shown !== value) marks.marked = true;
+  return shown;
 }
 
-/** `value` with every hidden character written out as `\u{XXXX}` (line breaks and tabs in plain text are kept). */
+/** `value` with every hidden character written out as `\u{XXXX}` (line breaks and tabs kept when `keepWhitespace`). */
 function escapeHidden(value: string, keepWhitespace = false): string {
   return value.replace(INVISIBLE_CHARACTERS, (char) =>
     keepWhitespace && /[\n\r\t]/u.test(char)
       ? char
       : `\\u{${(char.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`,
   );
-}
-
-/** The token-wallet reader's longest identifier (`MAX_TEXT_LENGTH`). */
-const DISPLAY_IDENTIFIER_LENGTH = 512;
-
-/**
- * Text safe to show in an approval: control and bidirectional-override characters removed (they could make a dialog
- * show something other than what is signed), on one line, and at most `max` characters. The default holds a whole
- * identifier: the token-wallet reader accepts up to 512 characters, so a party, contract or instrument admin is never
- * cut in `details` (only the short summary fragments pass a smaller `max`).
- */
-function display(value: string, max = DISPLAY_IDENTIFIER_LENGTH): string {
-  const text = value
-    .replace(
-      /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/gu,
-      " ",
-    )
-    .replace(/\s+/gu, " ")
-    .trim();
-  return shorten(text, max);
-}
-
-/**
- * An instrument identifier shown losslessly: as is when it holds no whitespace but single inner spaces, otherwise
- * quoted with every other space and whitespace character marked (`\u{20}` for a space), so two different ids never
- * read the same. The token-wallet reader already refuses such ids; this keeps the text honest for any other source.
- */
-function displayId(value: string, max = DISPLAY_IDENTIFIER_LENGTH): string {
-  if (!/[^\S ]|^ | $|  /u.test(value)) return display(value, max);
-  const marked = escapeHidden(value).replace(
-    /\s/gu,
-    (char) => `\\u{${(char.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`,
-  );
-  return shorten(`"${marked}"`, max);
-}
-
-function shorten(value: string, max = 120): string {
-  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }

@@ -75,7 +75,7 @@ const nodeSdk = {
     return {
       ExerciseCommand: {
         templateId: TRANSFER_FACTORY,
-        contractId: "00factory",
+        contractId: "00fac",
         choice: "TransferFactory_Transfer",
         choiceArgument: {
           expectedAdmin: ADMIN,
@@ -86,7 +86,7 @@ const nodeSdk = {
             instrumentId: { admin: ADMIN, id: "CNTN" },
             requestedAt: iso(-60_000),
             executeBefore: iso(DAY),
-            inputHoldingCids: ["00h1", "00h2"],
+            inputHoldingCids: ["00c1", "00c2"],
             meta: {
               values: { "splice.lfdecentralizedtrust.org/reason": "rent" },
             },
@@ -104,7 +104,7 @@ const nodeSdk = {
   ): CantonPrivyCip103Command => ({
     ExerciseCommand: {
       templateId: TRANSFER_INSTRUCTION,
-      contractId: "00offer",
+      contractId: "00ff",
       choice,
       choiceArgument: argument as Record<string, unknown>,
     },
@@ -114,7 +114,7 @@ const nodeSdk = {
   ): CantonPrivyCip103Command => ({
     ExerciseCommand: {
       templateId: MINT_OFFER,
-      contractId: "00mint",
+      contractId: "00d1",
       choice: "MintOffer_Accept",
       choiceArgument: argument as Record<string, unknown>,
     },
@@ -124,7 +124,7 @@ const nodeSdk = {
   ): CantonPrivyCip103Command => ({
     ExerciseCommand: {
       templateId: MINT_OFFER,
-      contractId: "00mint",
+      contractId: "00d1",
       choice: "MintOffer_Reject",
       choiceArgument: argument as Record<string, unknown>,
     },
@@ -139,7 +139,7 @@ const nodeSdk = {
     return {
       ExerciseCommand: {
         templateId: ALLOCATION_FACTORY,
-        contractId: "00alloc",
+        contractId: "00a1",
         choice: "AllocationFactory_RequestBurn",
         choiceArgument: {
           expectedAdmin: ADMIN,
@@ -153,7 +153,7 @@ const nodeSdk = {
             meta: { values: {} },
             ...burn,
           },
-          holdingCids: ["00h1"],
+          holdingCids: ["00c1"],
           extraArgs: extraArgs(),
           ...rest,
         },
@@ -165,7 +165,7 @@ const nodeSdk = {
   ): CantonPrivyCip103Command => ({
     ExerciseCommand: {
       templateId: BURN_REQUEST,
-      contractId: "00burn",
+      contractId: "00b0",
       choice: "BurnRequest_Cancel",
       choiceArgument: argument as Record<string, unknown>,
     },
@@ -189,7 +189,7 @@ const nodeSdk = {
   ): CantonPrivyCip103Command => ({
     ExerciseCommand: {
       templateId: PREAPPROVAL,
-      contractId: "00pre",
+      contractId: "00e0",
       choice: "TransferPreapproval_Withdraw",
       choiceArgument: argument as Record<string, unknown>,
     },
@@ -399,6 +399,88 @@ describe("token-wallet rules", () => {
     ).toBe(true);
   });
 
+  it("refuse party ids and contract ids that are not Canton's format (any whitespace included)", () => {
+    const badParties = [
+      ` ${BOB}`,
+      `${BOB} `,
+      `bob ::1220${"3".repeat(64)}`,
+      `bob::1220 ${"3".repeat(64)}`,
+      `bob\u00A0::1220${"3".repeat(64)}`,
+      `b\u2003ob::1220${"3".repeat(64)}`,
+      "bob",
+      `bob::1220${"G".repeat(64)}`,
+    ];
+    for (const bad of badParties) {
+      const commands: Record<string, CantonPrivyCip103Command> = {
+        receiver: nodeSdk.transfer({ transfer: { receiver: bad } }),
+        sender: nodeSdk.transfer({ transfer: { sender: bad } }),
+        expectedAdmin: nodeSdk.transfer({ expectedAdmin: bad }),
+        instrumentAdmin: nodeSdk.transfer({
+          expectedAdmin: bad,
+          transfer: { instrumentId: { admin: bad, id: "CNTN" } },
+        }),
+        burnHolder: nodeSdk.requestBurn({ burn: { holder: bad } }),
+        preapprovalOperator: nodeSdk.createPreapproval({ operator: bad }),
+        preapprovalReceiver: nodeSdk.createPreapproval({ receiver: bad }),
+        preapprovalAdmin: nodeSdk.createPreapproval({ instrumentAdmin: bad }),
+        withdrawActor: nodeSdk.withdrawPreapproval({ actor: bad }),
+      };
+      for (const [field, command] of Object.entries(commands)) {
+        expect([
+          field,
+          bad,
+          parseCantonPrivyTokenWalletCommand(command),
+        ]).toEqual([field, bad, null]);
+      }
+    }
+    for (const bad of [
+      " 00ff",
+      "00ff ",
+      "00 ff",
+      "00ff\u00A0",
+      "00FF",
+      "cid-1",
+      "",
+    ]) {
+      const commands: Record<string, CantonPrivyCip103Command> = {
+        contractId: {
+          ExerciseCommand: {
+            templateId: TRANSFER_INSTRUCTION,
+            contractId: bad,
+            choice: "TransferInstruction_Accept",
+            choiceArgument: { extraArgs: extraArgs() },
+          },
+        },
+        factoryId: {
+          ExerciseCommand: {
+            ...nodeSdk.transfer().ExerciseCommand!,
+            contractId: bad,
+          },
+        } as CantonPrivyCip103Command,
+        holding: nodeSdk.transfer({
+          transfer: { inputHoldingCids: ["00c1", bad] },
+        }),
+        burnHolding: nodeSdk.requestBurn({ holdingCids: [bad] }),
+        preapproval: {
+          ExerciseCommand: {
+            ...nodeSdk.withdrawPreapproval().ExerciseCommand!,
+            contractId: bad,
+          },
+        } as CantonPrivyCip103Command,
+      };
+      for (const [field, command] of Object.entries(commands)) {
+        expect([
+          field,
+          bad,
+          parseCantonPrivyTokenWalletCommand(command),
+        ]).toEqual([field, bad, null]);
+      }
+    }
+    expect(
+      parseCantonPrivyTokenWalletCommand(nodeSdk.transfer()),
+    ).not.toBeNull();
+  });
+
   it("refuse a mint offer rejection with any reason but node-sdk's", () => {
     expect(MINT_OFFER_REJECT_REASON).toBe("Rejected by the holder");
     expect(allowed(nodeSdk.rejectMintOffer())).toBe(true);
@@ -496,14 +578,14 @@ describe("token-wallet rules", () => {
         amount: "12.5",
         instrumentId: { admin: ADMIN, id: "CNTN" },
         memo: "rent",
-        inputHoldingCids: ["00h1", "00h2"],
+        inputHoldingCids: ["00c1", "00c2"],
       }),
     );
     expect(
       parseCantonPrivyTokenWalletCommand(nodeSdk.withdrawPreapproval()),
     ).toEqual({
       action: "removeTransferPreapproval",
-      contractId: "00pre",
+      contractId: "00e0",
       actor: ALICE,
     });
     expect(
@@ -608,7 +690,7 @@ describe("token-wallet policy", () => {
       contractEntry: {
         JsActiveContract: {
           createdEvent: {
-            contractId: "00pre",
+            contractId: "00e0",
             signatories: [ALICE],
             createArgument: {
               operator: OPERATOR,
@@ -1631,7 +1713,7 @@ describe("describeCantonPrivySigningIntent", () => {
           knownContracts: {
             mintOffers: [
               {
-                contractId: "00mint",
+                contractId: "00d1",
                 amount: "100.0",
                 instrumentId: { admin: ADMIN, id },
                 reference: "issuance-1",
@@ -1648,7 +1730,132 @@ describe("describeCantonPrivySigningIntent", () => {
     const ids = ["TOKEN A", "TOKEN  A", " TOKEN A", "TOKEN A ", "TOKEN\tA"];
     expect(new Set(ids.map(text)).size).toBe(ids.length);
     expect(text("TOKEN  A")).toContain(
-      String.raw`Instrument: \"TOKEN\\u{20}\\u{20}A\"`,
+      String.raw`Instrument: TOKEN\\u{20}\\u{20}A`,
+    );
+  });
+
+  it("shows every value losslessly: distinct parties, memos, references and contracts never read the same", () => {
+    const flat = (
+      prompt: ReturnType<typeof describeCantonPrivySigningIntent>,
+    ) =>
+      [prompt.description, (prompt.details ?? []).map((d) => d.value)] as const;
+    const distinct = (
+      values: readonly string[],
+      render: (
+        value: string,
+      ) => ReturnType<typeof describeCantonPrivySigningIntent>,
+    ) => {
+      const shown = values.map((value) => flat(render(value)));
+      expect(new Set(shown.map(([description]) => description)).size).toBe(
+        values.length,
+      );
+      expect(
+        new Set(shown.map(([, details]) => JSON.stringify(details))).size,
+      ).toBe(values.length);
+      for (const value of values.slice(1)) {
+        expect(detail(render(value), "Warning")).toBe(
+          "Contains marked whitespace",
+        );
+      }
+      expect(detail(render(values[0] as string), "Warning")).toBeUndefined();
+    };
+    const variants = (base: string) => [
+      base,
+      ` ${base}`,
+      `${base} `,
+      `${base.slice(0, 3)}  ${base.slice(3)}`,
+      `${base.slice(0, 3)}\u00A0${base.slice(3)}`,
+      `${base.slice(0, 3)}\u2003${base.slice(3)}`,
+      `${base}\\u{20}`,
+    ];
+    const memoKey = "splice.lfdecentralizedtrust.org/reason";
+    // Memo: free text the reader accepts with any visible whitespace, shown losslessly.
+    distinct(variants("rent due"), (memo) =>
+      describeCantonPrivySigningIntent(
+        intent(
+          nodeSdk.transfer({
+            transfer: { meta: { values: { [memoKey]: memo } } },
+          }),
+        ),
+      ),
+    );
+    // Values from known contracts and the intent itself reach the approval without the reader's checks.
+    const offerWith =
+      (field: "sender" | "receiver" | "memo") => (value: string) =>
+        describeCantonPrivySigningIntent(
+          intent(nodeSdk.instruction("TransferInstruction_Accept")),
+          {
+            knownContracts: {
+              transferOffers: {
+                incoming: [
+                  {
+                    contractId: "00ff",
+                    sender: BOB,
+                    receiver: ALICE,
+                    amount: "5.0",
+                    instrumentId: { admin: ADMIN, id: "CNTN" },
+                    memo: "rent",
+                    [field]: value,
+                  },
+                ],
+              },
+            },
+          },
+        );
+    distinct(variants(BOB), offerWith("sender"));
+    distinct(variants(OPERATOR), offerWith("receiver"));
+    distinct(variants("rent due"), offerWith("memo"));
+    distinct(variants("issuance-1"), (reference) =>
+      describeCantonPrivySigningIntent(intent(nodeSdk.acceptMintOffer()), {
+        knownContracts: {
+          mintOffers: [
+            {
+              contractId: "00d1",
+              amount: "100.0",
+              instrumentId: { admin: ADMIN, id: "CNTN" },
+              reference,
+            },
+          ],
+        },
+      }),
+    );
+    distinct(variants("holder-burn-1"), (reference) =>
+      describeCantonPrivySigningIntent(intent(nodeSdk.cancelBurn()), {
+        knownContracts: {
+          burnRequests: [
+            {
+              contractId: "00b0",
+              amount: "3.0",
+              instrumentId: { admin: ADMIN, id: "CNTN" },
+              reference,
+            },
+          ],
+        },
+      }),
+    );
+    distinct(variants(ALICE), (partyId) =>
+      describeCantonPrivySigningIntent({
+        ...intent(nodeSdk.transfer()),
+        partyId,
+      }),
+    );
+    // Nothing is cut: a long memo is shown whole.
+    const long = "m".repeat(280);
+    expect(
+      detail(
+        describeCantonPrivySigningIntent(
+          intent(
+            nodeSdk.transfer({
+              transfer: { meta: { values: { [memoKey]: long } } },
+            }),
+          ),
+        ),
+        "Memo",
+      ),
+    ).toBe(long);
+    // A value too large to show in full is refused, not cut.
+    expect(() => offerWith("memo")("m".repeat(9_000))).toThrow(
+      /too large to show in full/u,
     );
   });
 
@@ -1656,7 +1863,7 @@ describe("describeCantonPrivySigningIntent", () => {
     const knownContracts = {
       mintOffers: [
         {
-          contractId: "00mint",
+          contractId: "00d1",
           amount: "100.0",
           instrumentId: { admin: ADMIN, id: "CNTN" },
           reference: "issuance-1",
@@ -1665,7 +1872,7 @@ describe("describeCantonPrivySigningIntent", () => {
       transferOffers: {
         incoming: [
           {
-            contractId: "00offer",
+            contractId: "00ff",
             sender: BOB,
             receiver: ALICE,
             amount: "5.0",
@@ -1676,14 +1883,14 @@ describe("describeCantonPrivySigningIntent", () => {
       },
       burnRequests: [
         {
-          contractId: "00burn",
+          contractId: "00b0",
           amount: "3.0",
           instrumentId: { admin: ADMIN, id: "CNTN" },
           reference: "holder-burn-1",
         },
       ],
       transferPreapprovals: [
-        { contractId: "00pre", instrumentAdmin: ADMIN, instrumentIds: [] },
+        { contractId: "00e0", instrumentAdmin: ADMIN, instrumentIds: [] },
       ],
     };
     const titles = (
@@ -1760,7 +1967,7 @@ describe("describeCantonPrivySigningIntent", () => {
     expect(
       describeCantonPrivySigningIntent(intent(nodeSdk.acceptMintOffer()))
         .description,
-    ).toContain("Mint offer: 00mint");
+    ).toContain("Mint offer: 00d1");
   });
 
   it("shows any other command raw, and strips characters that could disguise text", () => {

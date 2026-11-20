@@ -123,6 +123,8 @@ export type CantonPrivyTokenWalletCommand =
     };
 
 const MAX_TEXT_LENGTH = 512;
+const PARTY_ID_PATTERN = /^[A-Za-z0-9_-][A-Za-z0-9:_-]*::[0-9a-f]+$/u;
+const CONTRACT_ID_PATTERN = /^[0-9a-f]+$/u;
 /** The longest transfer memo a rule accepts. */
 export const MAX_TRANSFER_MEMO_LENGTH = 280;
 /** A Daml `Numeric 10` written as node-sdk writes amounts: digits, optionally a point and 1-10 decimals. */
@@ -161,7 +163,7 @@ export function parseCantonPrivyTokenWalletCommand(
     }
     const { templateId, choice, choiceArgument } = body;
     const contractId = body["contractId"];
-    if (!isText(contractId)) return null;
+    if (!isContractId(contractId)) return null;
     switch (`${String(templateId)} ${String(choice)}`) {
       case `${TRANSFER_FACTORY_INTERFACE} TransferFactory_Transfer`:
         return readTransfer(contractId, choiceArgument);
@@ -210,7 +212,7 @@ export function parseCantonPrivyTokenWalletCommand(
           return null;
         }
         const actor = choiceArgument["actor"];
-        return isText(actor)
+        return isPartyId(actor)
           ? { action: "removeTransferPreapproval", contractId, actor }
           : null;
       }
@@ -237,7 +239,7 @@ function readTransfer(
   const expectedAdmin = argument["expectedAdmin"];
   const transfer = argument["transfer"];
   if (
-    !isText(expectedAdmin) ||
+    !isPartyId(expectedAdmin) ||
     !isRecord(transfer) ||
     !exactKeys(transfer, [
       "sender",
@@ -257,8 +259,8 @@ function readTransfer(
   const inputHoldingCids = readContractIds(transfer["inputHoldingCids"]);
   const meta = readMeta(transfer["meta"]);
   if (
-    !isText(sender) ||
-    !isText(receiver) ||
+    !isPartyId(sender) ||
+    !isPartyId(receiver) ||
     !isAmount(amount) ||
     !instrumentId ||
     !isTime(requestedAt) ||
@@ -305,7 +307,7 @@ function readBurn(
   const burn = argument["burn"];
   const holdingCids = readContractIds(argument["holdingCids"]);
   if (
-    !isText(expectedAdmin) ||
+    !isPartyId(expectedAdmin) ||
     !holdingCids ||
     !isRecord(burn) ||
     !exactKeys(burn, [
@@ -326,7 +328,7 @@ function readBurn(
   if (
     !instrumentId ||
     !isAmount(amount) ||
-    !isText(holder) ||
+    !isPartyId(holder) ||
     typeof reference !== "string" ||
     !BURN_REFERENCE_PATTERN.test(reference) ||
     !isTime(requestedAt) ||
@@ -367,9 +369,9 @@ function readPreapprovalCreate(
   const { operator, receiver, instrumentAdmin } = args;
   const allowances = args["instrumentAllowances"];
   if (
-    !isText(operator) ||
-    !isText(receiver) ||
-    !isIdentifier(instrumentAdmin) ||
+    !isPartyId(operator) ||
+    !isPartyId(receiver) ||
+    !isPartyId(instrumentAdmin) ||
     !Array.isArray(allowances) ||
     allowances.length > MAX_PREAPPROVAL_INSTRUMENTS
   ) {
@@ -440,7 +442,7 @@ function readMeta(value: unknown): Readonly<Record<string, string>> | null {
 function readInstrumentId(value: unknown): CantonPrivyInstrumentId | null {
   if (!isRecord(value) || !exactKeys(value, ["admin", "id"])) return null;
   const { admin, id } = value;
-  return isIdentifier(admin) && isIdentifier(id)
+  return isPartyId(admin) && isIdentifier(id)
     ? Object.freeze({ admin, id })
     : null;
 }
@@ -448,7 +450,7 @@ function readInstrumentId(value: unknown): CantonPrivyInstrumentId | null {
 /** A non-empty list of contract IDs. */
 function readContractIds(value: unknown): readonly string[] | null {
   if (!Array.isArray(value) || value.length === 0) return null;
-  for (const cid of value) if (!isText(cid)) return null;
+  for (const cid of value) if (!isContractId(cid)) return null;
   return Object.freeze([...(value as string[])]);
 }
 
@@ -497,6 +499,19 @@ function isText(value: unknown, max = MAX_TEXT_LENGTH): value is string {
  */
 function isIdentifier(value: unknown, max = MAX_TEXT_LENGTH): value is string {
   return isText(value, max) && !/[^\S ]|^ | $|  /u.test(value);
+}
+
+/**
+ * A Canton party id, `hint::fingerprint`: the hint in Daml-LF's party alphabet without its space (letters, digits, `-`,
+ * `_`, `:`), the namespace a hex fingerprint. No whitespace or other character an approval could show ambiguously.
+ */
+function isPartyId(value: unknown): value is string {
+  return isText(value) && PARTY_ID_PATTERN.test(value);
+}
+
+/** A Canton contract id: lowercase hex (`00` + discriminator + suffix), never whitespace. */
+function isContractId(value: unknown): value is string {
+  return isText(value) && CONTRACT_ID_PATTERN.test(value);
 }
 
 /** Exactly these keys: every one present, nothing else. */

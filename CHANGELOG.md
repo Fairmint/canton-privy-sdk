@@ -31,12 +31,18 @@ extraArgs: null }`), `AllocationFactory_RequestBurn` (holder = party, exact keys
   receives every error with its `op`, `partyId` and real `cause`, for server logs.
 - **Readable approvals**: `describeCantonPrivySigningIntent(intent, { knownContracts? })` describes every token-wallet
   action (amounts, instrument and admin, full counterparty, memo, burn reference, preapproval admin and instruments),
-  falls back to the raw command for anything else, strips control and bidi characters, and returns `details` lines for
-  an app's own dialog. `parseCantonPrivyTokenWalletCommand` reads a command back as `{ action, ... }`.
+  falls back to the raw command for anything else, shows every value losslessly (below), and returns `details` lines
+  for an app's own dialog. `parseCantonPrivyTokenWalletCommand` reads a command back as `{ action, ... }`.
 - **Lossless message approvals.** `describeCantonPrivySigningIntent` for `signMessage` no longer trims, collapses
   whitespace or truncates: newlines show as real line breaks, and tabs, carriage returns, other whitespace, leading or
   trailing spaces and runs of two or more spaces are marked `\u{XXXX}` (with a `Warning` line), so two different
   messages never read the same. A message over 8,192 characters is refused (`INVALID_SIGNING_REQUEST`) rather than cut.
+- **Lossless approvals for every value.** Every value `describeCantonPrivySigningIntent` shows (parties, contract ids,
+  instrument ids and admins, amounts, memos, mint and burn references, the reject reason, times, the raw command) goes
+  through the same escaping as a message: nothing is trimmed, collapsed or truncated, hidden characters, non-space
+  whitespace, edge and repeated spaces and a literal `\u{` are marked `\u{XXXX}`, and anything marked adds a
+  `Warning` line. A value over 8,192 characters is refused rather than cut. So a transfer to a receiver (or a contract
+  id, memo or reference from `knownContracts`) that differs only by whitespace never reads like the intended one.
 - `CantonPrivyPartyLedger.allocate` also receives `partyHint`, `publicKeyBase64` (DER) and `multiHashHex`.
 - README: quick start, what each default guarantees, production checklist, account model, Privy-owned approval UI.
 
@@ -63,9 +69,10 @@ DeduplicationDuration: { value: { seconds: Math.floor(ms / 1000), nanos: (ms % 1
 - **Prepare failures map to their codes**: an invalid command is -32602, a ledger refusal -32003, both with
   `data.submitted: false` (the provider still reports them as not submitted). Previously -32603. Migration: branch on
   `data.category`, not on -32603.
-- **Token-wallet reader and preapproval coverage check fail closed on more.** Instrument ids and admins with leading,
-  trailing, repeated or non-space whitespace are refused (the approval shows them losslessly, quoted with the whitespace
-  marked, if one still reaches it). An unreadable or unknown `contractEntry` variant in the coverage read refuses the
+- **Token-wallet reader and preapproval coverage check fail closed on more.** Instrument ids with leading, trailing,
+  repeated or non-space whitespace are refused. Party ids (sender, receiver, holder, operator, actor, `expectedAdmin`,
+  instrument admins) must be Canton's `hint::fingerprint` (hint of letters, digits, `-`, `_`, `:`; hex fingerprint), and
+  contract ids (the command's, holding cids) lowercase hex, so neither can carry whitespace. Memos stay free text. An unreadable or unknown `contractEntry` variant in the coverage read refuses the
   create (only `JsIncompleteAssigned`, `JsIncompleteUnassigned` and `JsEmpty` are skipped), and a failed or unreadable
   read still answers -32000 but its cause now reaches `onError`. Migration: none for node-sdk's commands.
 - **`describeCantonPrivySigningIntent` wording changed** (titles such as "Send tokens", "Accept mint offer"; buttons

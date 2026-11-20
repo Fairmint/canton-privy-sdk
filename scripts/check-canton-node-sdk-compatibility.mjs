@@ -126,7 +126,7 @@ function mintOfferEntry(holder) {
       JsActiveContract: {
         synchronizerId: "global-domain::1220abcd",
         createdEvent: {
-          contractId: "00mint",
+          contractId: "00d1",
           templateId: "0123abcd:Utility.Registry.App.V0.Model.Mint:MintOffer",
           packageName: "utility-registry-app-v0",
           signatories: [registryProvider],
@@ -153,7 +153,7 @@ function transferOfferEntry(receiver) {
       JsActiveContract: {
         synchronizerId: "global-domain::1220abcd",
         createdEvent: {
-          contractId: "00offer",
+          contractId: "00ff",
           templateId: "0123abcd:Utility.Registry.App.V0.Model.Transfer:TransferOffer",
           packageName: "utility-registry-app-v0",
           signatories: [registryProvider],
@@ -241,22 +241,22 @@ const tokenWallet = Wallets.createWallet({ provider, partyId, network: "devnet",
 const state = await tokenWallet.loadState();
 assert.deepEqual(state.holdings, []);
 assert.equal(state.transferOffers.incoming.length, 1);
-const accepted = await tokenWallet.acceptTransferOffer("00offer");
+const accepted = await tokenWallet.acceptTransferOffer("00ff");
 assert.equal(accepted.updateId, "update-1");
 assert.equal(submitted.at(-1).ExerciseCommand.choice, "TransferInstruction_Accept");
 
 // The drop-in path: a DA token wallet over the provider, its MintOffer_Accept allowed by the token-wallet rules.
 const daWallet = tokenWallet;
 const before = submitted.length;
-const minted = await daWallet.acceptMintOffer("00mint");
+const minted = await daWallet.acceptMintOffer("00d1");
 assert.equal(minted.updateId, "update-1");
 assert.equal(submitted.length, before + 1, "the backend prepared the MintOffer_Accept");
 assert.equal(submitted.at(-1).ExerciseCommand.choice, "MintOffer_Accept");
-assert.equal(submitted.at(-1).ExerciseCommand.contractId, "00mint");
+assert.equal(submitted.at(-1).ExerciseCommand.contractId, "00d1");
 
 // A prepare failure: nothing was submitted, so node-sdk must report "failed", never "unknown".
 failNextPrepare = true;
-await assert.rejects(daWallet.acceptMintOffer("00mint"), (error) => {
+await assert.rejects(daWallet.acceptMintOffer("00d1"), (error) => {
   assert.equal(error.outcome, "failed", String(error));
   return true;
 });
@@ -340,7 +340,7 @@ assert.deepEqual(
   [],
 );
 const managedDaWallet = Wallets.createWallet({ provider: managedProvider, partyId: party.partyId, network: "devnet", registry });
-const managedMinted = await managedDaWallet.acceptMintOffer("00mint");
+const managedMinted = await managedDaWallet.acceptMintOffer("00d1");
 assert.equal(managedMinted.updateId, "update-1");
 assert.equal(submitted.at(-1).ExerciseCommand.choice, "MintOffer_Accept");
 assert.equal(typeof createNodeSdkCip103Ledger, "function");
