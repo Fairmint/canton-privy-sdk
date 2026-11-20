@@ -1,6 +1,11 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 
 import { payloadHexSchema } from "./internal/schemas.js";
+import {
+  parseCantonPrivyTokenWalletCommand,
+  type CantonPrivyInstrumentId,
+  type CantonPrivyTokenWalletCommand,
+} from "./internal/token-wallet.js";
 
 export type CantonSigningPurpose =
   "external-party-topology" | "interactive-submission";
@@ -12,6 +17,8 @@ export interface CantonPrivyApprovalPrompt {
   readonly title: string;
   readonly description: string;
   readonly buttonText: string;
+  /** The description's facts as labelled lines, for an app's own dialog. Privy's modal shows `description`. */
+  readonly details?: readonly CantonPrivyApprovalDetail[];
 }
 
 export interface CantonPrivyPreparedOperation {
@@ -581,7 +588,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 // CIP-0103 (Canton dApp API): types and codes the browser provider and the server backend share.
 
 /** This package's version, reported by the CIP-0103 provider's `status`. */
-export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.4";
+export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.5";
 
 /** CIP-0103 error codes (EIP-1193 and EIP-1474), as `ProviderRpcError.code`. */
 export const CANTON_PRIVY_CIP103_ERROR_CODES = {
@@ -611,6 +618,30 @@ const CIP103_CODES: ReadonlySet<number> = new Set(
 export function isCantonPrivyCip103ErrorCode(value: unknown): value is number {
   return typeof value === "number" && CIP103_CODES.has(value);
 }
+
+/**
+ * Why the backend failed, in `error.data.category` (a bounded, safe value; the real error reaches only the backend's
+ * `onError` hook):
+ *
+ * - `not-allowed`: the command policy refused the command or its arguments.
+ * - `invalid-command`: the ledger found the command malformed (Canton `INVALID_ARGUMENT`).
+ * - `ledger-rejected`: the ledger refused it (a contract not found, a Daml error, an unvetted package, permissions).
+ * - `duplicate`: the ledger already has this command (`DUPLICATE_COMMAND`): it was submitted before.
+ * - `rate-limited`, `timeout`, `unavailable`: the participant throttled, did not answer in time, or was unreachable.
+ * - `schema`: the ledger client refused the request or the answer it got (`@fairmint/canton-node-sdk`'s
+ *   `ValidationError`): usually a version mismatch between the client and the participant.
+ * - `unknown`: anything else.
+ */
+export type CantonPrivyCip103ErrorCategory =
+  | "not-allowed"
+  | "invalid-command"
+  | "ledger-rejected"
+  | "duplicate"
+  | "rate-limited"
+  | "timeout"
+  | "unavailable"
+  | "schema"
+  | "unknown";
 
 /** A CIP-0103 provider error (`ProviderRpcError`): what every rejected `request` and every backend error carries. */
 export class CantonPrivyCip103Error extends Error {
@@ -783,44 +814,362 @@ export interface CantonPrivyPartyResult {
   readonly receipt: CantonPrivyOperationReceipt;
 }
 
-/** A plain-language default prompt for a signing intent. Apps usually write their own. */
+/** One labelled line of an approval prompt, for an app's own dialog. */
+export interface CantonPrivyApprovalDetail {
+  readonly label: string;
+  readonly value: string;
+}
+
+/**
+ * Contracts the app already read, so an approval that only names a contract (accept, reject, withdraw, cancel) can say
+ * what it is. Structurally `@fairmint/canton-node-sdk`'s `WalletState` (`await wallet.loadState()`); any part may be
+ * left out.
+ */
+export interface CantonPrivyKnownContracts {
+  readonly mintOffers?: readonly {
+    readonly contractId: string;
+    readonly amount: string;
+    readonly instrumentId: CantonPrivyInstrumentId;
+    readonly reference?: string;
+  }[];
+  readonly transferOffers?: {
+    readonly incoming?: readonly CantonPrivyKnownTransferOffer[];
+    readonly outgoing?: readonly CantonPrivyKnownTransferOffer[];
+  };
+  readonly burnRequests?: readonly {
+    readonly contractId: string;
+    readonly amount: string;
+    readonly instrumentId: CantonPrivyInstrumentId;
+    readonly reference: string;
+  }[];
+  readonly transferPreapprovals?: readonly {
+    readonly contractId: string;
+    readonly instrumentAdmin: string;
+    readonly instrumentIds: readonly string[];
+  }[];
+}
+
+export interface CantonPrivyKnownTransferOffer {
+  readonly contractId: string;
+  readonly sender: string;
+  readonly receiver: string;
+  readonly amount: string;
+  readonly instrumentId: CantonPrivyInstrumentId;
+  readonly memo?: string | null;
+}
+
+export {
+  CANTON_PRIVY_TOKEN_WALLET_ACTIONS,
+  parseCantonPrivyTokenWalletCommand,
+  type CantonPrivyInstrumentId,
+  type CantonPrivyTokenWalletAction,
+  type CantonPrivyTokenWalletCommand,
+} from "./internal/token-wallet.js";
+
+/**
+ * A plain-language prompt for a signing intent, for Privy's modal (`privy-prompt`) or the app's own dialog
+ * (`app-confirm`, where it is the only consent). Every token-wallet action `@fairmint/canton-node-sdk` builds is
+ * described with what it moves and to whom: amounts, instruments (with their admin), the sender or receiver in full,
+ * the memo or burn reference, a preapproval's admin and instruments. Pass `knownContracts` (node-sdk's
+ * `wallet.loadState()`) to describe an accept, reject, withdraw or cancel by the contract it acts on. Any other command
+ * shows its raw JSON, so an unrecognized command is never shown as something harmless.
+ *
+ * `details` has the same content as labelled lines, for an app's own dialog.
+ */
 export function describeCantonPrivySigningIntent(
   intent: CantonPrivySigningIntent,
+  options: { readonly knownContracts?: CantonPrivyKnownContracts } = {},
 ): CantonPrivyApprovalPrompt {
   if (intent.kind === "message") {
-    return {
-      title: "Sign a message",
-      description: `Sign this message as ${shorten(intent.partyId)}. It is not a transaction.\n\n${shorten(intent.message, 600)}`,
-      buttonText: "Sign message",
-    };
+    return prompt(
+      "Sign a message",
+      `Sign this message as ${display(intent.partyId)}. It is not a transaction.`,
+      [
+        { label: "Party", value: display(intent.partyId) },
+        { label: "Message", value: display(intent.message, 600) },
+      ],
+      "Sign message",
+    );
   }
   if (intent.kind === "party") {
-    return {
-      title: "Create Canton party",
-      description: `Create the Canton party ${shorten(intent.partyId)} controlled by this wallet's key.`,
-      buttonText: "Create party",
-    };
+    return prompt(
+      "Create Canton party",
+      "Create a Canton party controlled by this wallet's key.",
+      [
+        { label: "Party", value: display(intent.partyId) },
+        { label: "Party hint", value: display(intent.partyHint) },
+      ],
+      "Create party",
+    );
   }
-  const kinds = isRecord(intent.command) ? Object.keys(intent.command) : [];
-  const kind = kinds.length === 1 ? kinds[0] : undefined;
-  const rawBody: unknown =
-    kind === undefined
-      ? undefined
-      : (intent.command as Record<string, unknown>)[kind];
-  const body = isRecord(rawBody) ? rawBody : {};
-  const action =
-    typeof body["choice"] === "string"
-      ? body["choice"]
-      : kind === "CreateCommand"
-        ? "Create"
-        : (kind ?? "Command");
-  const target =
-    typeof body["templateId"] === "string" ? body["templateId"] : "a contract";
+  const described = describeTokenWalletCommand(
+    parseCantonPrivyTokenWalletCommand(intent.command),
+    intent.partyId,
+    options.knownContracts,
+  );
+  if (described) {
+    return prompt(
+      described.title,
+      described.summary,
+      [
+        ...described.details,
+        { label: "Party", value: display(intent.partyId) },
+        { label: "Expires", value: display(intent.prepared.expiresAt) },
+      ],
+      described.buttonText,
+    );
+  }
+  let raw: string;
+  try {
+    raw = JSON.stringify(intent.command) ?? "null";
+  } catch {
+    raw = "(unreadable command)";
+  }
+  return prompt(
+    "Approve Canton transaction",
+    "The wallet cannot describe this command. Review it before you approve.",
+    [
+      { label: "Party", value: display(intent.partyId) },
+      { label: "Command", value: display(raw, 1_200) },
+      {
+        label: "Disclosed contracts",
+        value: String(intent.disclosedContracts.length),
+      },
+      { label: "Expires", value: display(intent.prepared.expiresAt) },
+    ],
+    "Approve",
+  );
+}
+
+interface DescribedCommand {
+  readonly title: string;
+  readonly summary: string;
+  readonly buttonText: string;
+  readonly details: readonly CantonPrivyApprovalDetail[];
+}
+
+function describeTokenWalletCommand(
+  command: CantonPrivyTokenWalletCommand | null,
+  partyId: string,
+  known: CantonPrivyKnownContracts | undefined,
+): DescribedCommand | null {
+  if (!command) return null;
+  const party = (value: string) => (value === partyId ? "you" : display(value));
+  switch (command.action) {
+    case "transfer": {
+      const self = command.receiver === command.sender;
+      return {
+        title: self ? "Move your own tokens" : "Send tokens",
+        summary: `Send ${amountOf(command.amount, command.instrumentId)} to ${party(command.receiver)}.`,
+        buttonText: "Send",
+        details: [
+          { label: "Amount", value: display(command.amount) },
+          ...instrumentLines(command.instrumentId),
+          { label: "From", value: party(command.sender) },
+          { label: "To", value: party(command.receiver) },
+          ...(command.memo !== undefined
+            ? [{ label: "Memo", value: display(command.memo, 300) }]
+            : []),
+          { label: "Offer expires", value: display(command.executeBefore) },
+        ],
+      };
+    }
+    case "acceptTransferOffer":
+    case "rejectTransferOffer":
+    case "withdrawTransferOffer": {
+      const verb =
+        command.action === "acceptTransferOffer"
+          ? "Accept"
+          : command.action === "rejectTransferOffer"
+            ? "Reject"
+            : "Withdraw";
+      const offer = [
+        ...(known?.transferOffers?.incoming ?? []),
+        ...(known?.transferOffers?.outgoing ?? []),
+      ].find((candidate) => candidate.contractId === command.contractId);
+      const what = offer
+        ? amountOf(offer.amount, offer.instrumentId)
+        : "a transfer offer";
+      return {
+        title: `${verb} transfer offer`,
+        summary:
+          command.action === "withdrawTransferOffer"
+            ? offer
+              ? `Withdraw your offer of ${what} to ${party(offer.receiver)}; the tokens come back to you.`
+              : "Withdraw your transfer offer; the tokens come back to you."
+            : `${verb} ${what}${offer ? ` from ${party(offer.sender)}` : ""}.`,
+        buttonText: verb,
+        details: offer
+          ? [
+              { label: "Amount", value: display(offer.amount) },
+              ...instrumentLines(offer.instrumentId),
+              { label: "From", value: party(offer.sender) },
+              { label: "To", value: party(offer.receiver) },
+              ...(offer.memo
+                ? [{ label: "Memo", value: display(offer.memo, 300) }]
+                : []),
+              { label: "Offer", value: display(command.contractId) },
+            ]
+          : [{ label: "Offer", value: display(command.contractId) }],
+      };
+    }
+    case "acceptMintOffer":
+    case "rejectMintOffer": {
+      const accept = command.action === "acceptMintOffer";
+      const offer = known?.mintOffers?.find(
+        (candidate) => candidate.contractId === command.contractId,
+      );
+      const what = offer
+        ? amountOf(offer.amount, offer.instrumentId)
+        : "newly minted tokens";
+      return {
+        title: accept ? "Accept mint offer" : "Reject mint offer",
+        summary: accept ? `Receive ${what}.` : `Decline ${what}.`,
+        buttonText: accept ? "Accept" : "Reject",
+        details: [
+          ...(offer
+            ? [
+                { label: "Amount", value: display(offer.amount) },
+                ...instrumentLines(offer.instrumentId),
+                ...(offer.reference
+                  ? [{ label: "Reference", value: display(offer.reference) }]
+                  : []),
+              ]
+            : []),
+          ...(command.action === "rejectMintOffer"
+            ? [{ label: "Reason", value: display(command.reason) }]
+            : []),
+          { label: "Mint offer", value: display(command.contractId) },
+        ],
+      };
+    }
+    case "requestBurn":
+      return {
+        title: "Request a burn",
+        summary: `Ask the registrar to burn ${amountOf(command.amount, command.instrumentId)}. The amount is locked until the registrar acts or you cancel.`,
+        buttonText: "Request burn",
+        details: [
+          { label: "Amount", value: display(command.amount) },
+          ...instrumentLines(command.instrumentId),
+          { label: "Holder", value: party(command.holder) },
+          { label: "Reference", value: display(command.reference) },
+          { label: "Request expires", value: display(command.executeBefore) },
+        ],
+      };
+    case "cancelBurnRequest": {
+      const request = known?.burnRequests?.find(
+        (candidate) => candidate.contractId === command.contractId,
+      );
+      return {
+        title: "Cancel burn request",
+        summary: request
+          ? `Cancel the burn of ${amountOf(request.amount, request.instrumentId)}; the amount is unlocked.`
+          : "Cancel a burn request; its amount is unlocked.",
+        buttonText: "Cancel burn",
+        details: [
+          ...(request
+            ? [
+                { label: "Amount", value: display(request.amount) },
+                ...instrumentLines(request.instrumentId),
+                { label: "Reference", value: display(request.reference) },
+              ]
+            : []),
+          { label: "Burn request", value: display(command.contractId) },
+        ],
+      };
+    }
+    case "createTransferPreapproval":
+      return {
+        title: "Create transfer preapproval",
+        summary: `Let transfers of ${instrumentsOf(command.instrumentIds)} from ${display(command.instrumentAdmin)} complete without asking you each time.`,
+        buttonText: "Create preapproval",
+        details: [
+          { label: "Receiver", value: party(command.receiver) },
+          {
+            label: "Instrument admin",
+            value: display(command.instrumentAdmin),
+          },
+          { label: "Instruments", value: instrumentsOf(command.instrumentIds) },
+          { label: "Operator", value: display(command.operator) },
+        ],
+      };
+    case "removeTransferPreapproval": {
+      const preapproval = known?.transferPreapprovals?.find(
+        (candidate) => candidate.contractId === command.contractId,
+      );
+      return {
+        title: "Remove transfer preapproval",
+        summary:
+          "Stop accepting transfers automatically; later transfers arrive as offers.",
+        buttonText: "Remove preapproval",
+        details: [
+          ...(preapproval
+            ? [
+                {
+                  label: "Instrument admin",
+                  value: display(preapproval.instrumentAdmin),
+                },
+                {
+                  label: "Instruments",
+                  value: instrumentsOf(preapproval.instrumentIds),
+                },
+              ]
+            : []),
+          { label: "Preapproval", value: display(command.contractId) },
+        ],
+      };
+    }
+  }
+}
+
+function prompt(
+  title: string,
+  summary: string,
+  details: readonly CantonPrivyApprovalDetail[],
+  buttonText: string,
+): CantonPrivyApprovalPrompt {
   return {
-    title: "Approve Canton transaction",
-    description: `Sign ${action} on ${shorten(target)} as ${shorten(intent.partyId)}.`,
-    buttonText: "Approve",
+    title,
+    description: [
+      summary,
+      "",
+      ...details.map(({ label, value }) => `${label}: ${value}`),
+    ].join("\n"),
+    buttonText,
+    details: Object.freeze(details.map((detail) => Object.freeze(detail))),
   };
+}
+
+function amountOf(amount: string, instrumentId: CantonPrivyInstrumentId) {
+  return `${display(amount, 40)} ${display(instrumentId.id, 60)}`;
+}
+
+function instrumentLines(
+  instrumentId: CantonPrivyInstrumentId,
+): CantonPrivyApprovalDetail[] {
+  return [
+    { label: "Instrument", value: display(instrumentId.id) },
+    { label: "Instrument admin", value: display(instrumentId.admin) },
+  ];
+}
+
+function instrumentsOf(ids: readonly string[]): string {
+  return ids.length === 0 ? "every instrument" : display(ids.join(", "), 300);
+}
+
+/**
+ * Text safe to show in an approval: control and bidirectional-override characters removed (they could make a dialog
+ * show something other than what is signed), on one line, and at most `max` characters.
+ */
+function display(value: string, max = 200): string {
+  const text = value
+    .replace(
+      /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/gu,
+      " ",
+    )
+    .replace(/\s+/gu, " ")
+    .trim();
+  return shorten(text, max);
 }
 
 function shorten(value: string, max = 120): string {

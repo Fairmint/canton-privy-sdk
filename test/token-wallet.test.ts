@@ -1,0 +1,1141 @@
+/** The opinionated defaults: token-wallet rules and policy, ledger deduplication, error causes, describers. */
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  CANTON_PRIVY_CIP103_PROTOCOL,
+  CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+  bytesToBase64,
+  describeCantonPrivySigningIntent,
+  parseCantonPrivyTokenWalletCommand,
+  type CantonPrivyCip103Account,
+  type CantonPrivyCip103Command,
+  type CantonPrivySigningIntent,
+} from "../src/index.js";
+import {
+  CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS,
+  CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
+  allowCantonPrivyCip103Choices,
+  cantonPrivyTokenWalletPolicy,
+  createNodeSdkCip103Ledger,
+  type CantonPrivyCip103ErrorEvent,
+  type CantonPrivyCip103Read,
+  type CantonPrivyNodeSdkLedgerClient,
+} from "../src/server.js";
+import {
+  createEd25519Key,
+  createTestBackend,
+  createTestLedger,
+  createTestPartyLedger,
+  fromHex,
+  type TestKey,
+} from "./support.js";
+
+const NOW = Date.parse("2026-11-20T12:00:00.000Z");
+const iso = (offsetMs: number) => new Date(NOW + offsetMs).toISOString();
+const DAY = 24 * 60 * 60_000;
+
+const ADMIN = `registrar::1220${"1".repeat(64)}`;
+const OPERATOR = `operator::1220${"2".repeat(64)}`;
+const BOB = `bob::1220${"3".repeat(64)}`;
+const ALICE = `alice::1220${"4".repeat(64)}`;
+const ACCOUNT: CantonPrivyCip103Account = {
+  partyId: ALICE,
+  publicKeyBase64: "unused-by-the-rules",
+};
+
+const TRANSFER_FACTORY =
+  "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory";
+const TRANSFER_INSTRUCTION =
+  "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferInstruction";
+const MINT_OFFER =
+  "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer";
+const ALLOCATION_FACTORY =
+  "#utility-registry-app-v0:Utility.Registry.App.V0.Service.AllocationFactory:AllocationFactory";
+const BURN_REQUEST =
+  "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Burn:BurnRequest";
+const PREAPPROVAL =
+  "#utility-registry-app-v0:Utility.Registry.App.V0.Model.TransferPreapproval:TransferPreapproval";
+
+const extraArgs = () => ({
+  context: { values: { "some/key": { tag: "AV_Text", value: "x" } } },
+  meta: { values: {} },
+});
+
+// The commands `@fairmint/canton-node-sdk` 0.0.286's `wallets/commands.js` builds, field for field.
+const nodeSdk = {
+  transfer: (
+    overrides: { transfer?: Record<string, unknown> } & Record<
+      string,
+      unknown
+    > = {},
+  ): CantonPrivyCip103Command => {
+    const { transfer, ...rest } = overrides;
+    return {
+      ExerciseCommand: {
+        templateId: TRANSFER_FACTORY,
+        contractId: "00factory",
+        choice: "TransferFactory_Transfer",
+        choiceArgument: {
+          expectedAdmin: ADMIN,
+          transfer: {
+            sender: ALICE,
+            receiver: BOB,
+            amount: "12.5",
+            instrumentId: { admin: ADMIN, id: "CNTN" },
+            requestedAt: iso(-60_000),
+            executeBefore: iso(DAY),
+            inputHoldingCids: ["00h1", "00h2"],
+            meta: {
+              values: { "splice.lfdecentralizedtrust.org/reason": "rent" },
+            },
+            ...transfer,
+          },
+          extraArgs: extraArgs(),
+          ...rest,
+        },
+      },
+    };
+  },
+  instruction: (
+    choice: string,
+    argument: unknown = { extraArgs: extraArgs() },
+  ): CantonPrivyCip103Command => ({
+    ExerciseCommand: {
+      templateId: TRANSFER_INSTRUCTION,
+      contractId: "00offer",
+      choice,
+      choiceArgument: argument as Record<string, unknown>,
+    },
+  }),
+  acceptMintOffer: (
+    argument: unknown = { extraArgs: extraArgs() },
+  ): CantonPrivyCip103Command => ({
+    ExerciseCommand: {
+      templateId: MINT_OFFER,
+      contractId: "00mint",
+      choice: "MintOffer_Accept",
+      choiceArgument: argument as Record<string, unknown>,
+    },
+  }),
+  rejectMintOffer: (
+    argument: unknown = { reason: "Rejected by the holder", extraArgs: null },
+  ): CantonPrivyCip103Command => ({
+    ExerciseCommand: {
+      templateId: MINT_OFFER,
+      contractId: "00mint",
+      choice: "MintOffer_Reject",
+      choiceArgument: argument as Record<string, unknown>,
+    },
+  }),
+  requestBurn: (
+    overrides: { burn?: Record<string, unknown> } & Record<
+      string,
+      unknown
+    > = {},
+  ): CantonPrivyCip103Command => {
+    const { burn, ...rest } = overrides;
+    return {
+      ExerciseCommand: {
+        templateId: ALLOCATION_FACTORY,
+        contractId: "00alloc",
+        choice: "AllocationFactory_RequestBurn",
+        choiceArgument: {
+          expectedAdmin: ADMIN,
+          burn: {
+            instrumentId: { admin: ADMIN, id: "CNTN" },
+            amount: "3.0",
+            holder: ALICE,
+            reference: "holder-burn-20261120T120000Z-abc123",
+            requestedAt: iso(-60_000),
+            executeBefore: iso(7 * DAY),
+            meta: { values: {} },
+            ...burn,
+          },
+          holdingCids: ["00h1"],
+          extraArgs: extraArgs(),
+          ...rest,
+        },
+      },
+    };
+  },
+  cancelBurn: (
+    argument: unknown = { extraArgs: null },
+  ): CantonPrivyCip103Command => ({
+    ExerciseCommand: {
+      templateId: BURN_REQUEST,
+      contractId: "00burn",
+      choice: "BurnRequest_Cancel",
+      choiceArgument: argument as Record<string, unknown>,
+    },
+  }),
+  createPreapproval: (
+    overrides: Record<string, unknown> = {},
+  ): CantonPrivyCip103Command => ({
+    CreateCommand: {
+      templateId: PREAPPROVAL,
+      createArguments: {
+        operator: OPERATOR,
+        receiver: ALICE,
+        instrumentAdmin: ADMIN,
+        instrumentAllowances: [{ id: "CNTN" }],
+        ...overrides,
+      },
+    },
+  }),
+  withdrawPreapproval: (
+    argument: unknown = { actor: ALICE },
+  ): CantonPrivyCip103Command => ({
+    ExerciseCommand: {
+      templateId: PREAPPROVAL,
+      contractId: "00pre",
+      choice: "TransferPreapproval_Withdraw",
+      choiceArgument: argument as Record<string, unknown>,
+    },
+  }),
+};
+
+const allow = allowCantonPrivyCip103Choices(
+  CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
+  { now: () => NOW },
+);
+const allowed = (command: CantonPrivyCip103Command) =>
+  allow({ command, account: ACCOUNT });
+
+describe("token-wallet rules", () => {
+  it("allow every action node-sdk's createWallet builds, exactly as it builds it", () => {
+    const commands = {
+      transfer: nodeSdk.transfer(),
+      accept: nodeSdk.instruction("TransferInstruction_Accept"),
+      reject: nodeSdk.instruction("TransferInstruction_Reject"),
+      withdraw: nodeSdk.instruction("TransferInstruction_Withdraw"),
+      acceptMint: nodeSdk.acceptMintOffer(),
+      rejectMint: nodeSdk.rejectMintOffer(),
+      burn: nodeSdk.requestBurn(),
+      cancelBurn: nodeSdk.cancelBurn(),
+      preapprove: nodeSdk.createPreapproval(),
+      preapproveAll: nodeSdk.createPreapproval({ instrumentAllowances: [] }),
+      unpreapprove: nodeSdk.withdrawPreapproval(),
+      selfTransfer: nodeSdk.transfer({ transfer: { receiver: ALICE } }),
+      noMemo: nodeSdk.transfer({ transfer: { meta: { values: {} } } }),
+    };
+    for (const [name, command] of Object.entries(commands)) {
+      expect([name, allowed(command)]).toEqual([name, true]);
+    }
+    expect(CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES).toHaveLength(10);
+  });
+
+  it("refuse a transfer that is not the caller's, names no inputs or has another shape", () => {
+    const refused = [
+      nodeSdk.transfer({ transfer: { sender: BOB } }),
+      nodeSdk.transfer({ transfer: { inputHoldingCids: [] } }),
+      nodeSdk.transfer({ transfer: { inputHoldingCids: [""] } }),
+      nodeSdk.transfer({ transfer: { amount: "0" } }),
+      nodeSdk.transfer({ transfer: { amount: "-1" } }),
+      nodeSdk.transfer({ transfer: { amount: "1e9" } }),
+      nodeSdk.transfer({ transfer: { amount: "1.12345678901" } }),
+      nodeSdk.transfer({ transfer: { executeBefore: iso(-1) } }),
+      nodeSdk.transfer({ transfer: { executeBefore: iso(400 * DAY) } }),
+      nodeSdk.transfer({ transfer: { requestedAt: iso(60 * 60_000) } }),
+      nodeSdk.transfer({ transfer: { requestedAt: "yesterday" } }),
+      nodeSdk.transfer({ expectedAdmin: BOB }),
+      nodeSdk.transfer({ transfer: { extra: true } }),
+      nodeSdk.transfer({ extra: true }),
+      nodeSdk.transfer({ extraArgs: null }),
+      nodeSdk.transfer({ transfer: { meta: { values: { reason: 1 } } } }),
+      nodeSdk.transfer({
+        transfer: { instrumentId: { admin: ADMIN, id: "CNTN", x: 1 } },
+      }),
+    ];
+    for (const command of refused) expect(allowed(command)).toBe(false);
+  });
+
+  it("refuse other shapes of the instruction, mint, burn and preapproval commands", () => {
+    const refused = [
+      nodeSdk.instruction("TransferInstruction_Accept", {}),
+      nodeSdk.instruction("TransferInstruction_Accept", { extraArgs: null }),
+      nodeSdk.instruction("TransferInstruction_Reject", {
+        extraArgs: extraArgs(),
+        receiver: BOB,
+      }),
+      nodeSdk.instruction("TransferInstruction_Unknown"),
+      nodeSdk.acceptMintOffer({ extraArgs: extraArgs(), amount: "1e9" }),
+      nodeSdk.rejectMintOffer({ reason: "x", extraArgs: extraArgs() }),
+      nodeSdk.rejectMintOffer({ extraArgs: null }),
+      nodeSdk.rejectMintOffer({ reason: "line\nbreak", extraArgs: null }),
+      nodeSdk.requestBurn({ burn: { holder: BOB } }),
+      nodeSdk.requestBurn({ holdingCids: [] }),
+      nodeSdk.requestBurn({ burn: { amount: "0.0" } }),
+      nodeSdk.requestBurn({ burn: { reference: "has spaces" } }),
+      nodeSdk.requestBurn({ burn: { meta: { values: { note: "x" } } } }),
+      nodeSdk.requestBurn({ expectedAdmin: BOB }),
+      nodeSdk.requestBurn({ burn: { executeBefore: iso(-60_000) } }),
+      nodeSdk.cancelBurn({ extraArgs: extraArgs() }),
+      nodeSdk.cancelBurn({}),
+      nodeSdk.createPreapproval({ receiver: BOB }),
+      nodeSdk.createPreapproval({
+        instrumentAllowances: Array.from({ length: 11 }, (_, i) => ({
+          id: `T${String(i)}`,
+        })),
+      }),
+      nodeSdk.createPreapproval({
+        instrumentAllowances: [{ id: "CNTN" }, { id: "CNTN" }],
+      }),
+      nodeSdk.createPreapproval({ instrumentAllowances: [{ id: "A", x: 1 }] }),
+      nodeSdk.createPreapproval({ extra: 1 }),
+      nodeSdk.withdrawPreapproval({ actor: BOB }),
+      nodeSdk.withdrawPreapproval({ actor: ALICE, extra: 1 }),
+    ];
+    for (const command of refused) {
+      expect([JSON.stringify(command), allowed(command)]).toEqual([
+        JSON.stringify(command),
+        false,
+      ]);
+    }
+  });
+
+  it("refuse the package-ID form, a package preference, and any rule check that throws", () => {
+    const body = nodeSdk.acceptMintOffer().ExerciseCommand as Record<
+      string,
+      unknown
+    >;
+    expect(
+      allowed({
+        ExerciseCommand: {
+          ...body,
+          templateId: "abc123:Utility.Registry.App.V0.Model.Mint:MintOffer",
+        },
+      }),
+    ).toBe(false);
+    expect(
+      allow({
+        command: nodeSdk.acceptMintOffer(),
+        account: ACCOUNT,
+        packageIdSelectionPreference: ["pkg"],
+      }),
+    ).toBe(false);
+    const throwing = allowCantonPrivyCip103Choices([
+      {
+        templateId: MINT_OFFER,
+        choice: "MintOffer_Accept",
+        allows: () => {
+          throw new Error("boom");
+        },
+      },
+    ]);
+    expect(
+      throwing({ command: nodeSdk.acceptMintOffer(), account: ACCOUNT }),
+    ).toBe(false);
+  });
+
+  it("reads each command back for apps", () => {
+    expect(parseCantonPrivyTokenWalletCommand(nodeSdk.transfer())).toEqual(
+      expect.objectContaining({
+        action: "transfer",
+        sender: ALICE,
+        receiver: BOB,
+        amount: "12.5",
+        instrumentId: { admin: ADMIN, id: "CNTN" },
+        memo: "rent",
+        inputHoldingCids: ["00h1", "00h2"],
+      }),
+    );
+    expect(
+      parseCantonPrivyTokenWalletCommand(nodeSdk.withdrawPreapproval()),
+    ).toEqual({
+      action: "removeTransferPreapproval",
+      contractId: "00pre",
+      actor: ALICE,
+    });
+    expect(
+      parseCantonPrivyTokenWalletCommand({
+        ExerciseCommand: { templateId: "#a:B:C", contractId: "1", choice: "X" },
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("token-wallet policy", () => {
+  it("narrows to some actions, adds the app's rules and runs its async check last", async () => {
+    const policy = cantonPrivyTokenWalletPolicy({
+      actions: ["acceptMintOffer"],
+      rules: [
+        {
+          templateId: "#my-app:My.Module:Note",
+          create: true,
+          allows: ({ argument, account }) =>
+            (argument as { owner?: unknown }).owner === account.partyId,
+        },
+      ],
+      now: () => NOW,
+    });
+    await expect(
+      policy({ command: nodeSdk.acceptMintOffer(), account: ACCOUNT }),
+    ).resolves.toBe(true);
+    await expect(
+      policy({ command: nodeSdk.transfer(), account: ACCOUNT }),
+    ).resolves.toBe(false);
+    await expect(
+      policy({
+        command: {
+          CreateCommand: {
+            templateId: "#my-app:My.Module:Note",
+            createArguments: { owner: ALICE },
+          },
+        },
+        account: ACCOUNT,
+      }),
+    ).resolves.toBe(true);
+    // No account, no write.
+    await expect(policy({ command: nodeSdk.acceptMintOffer() })).resolves.toBe(
+      false,
+    );
+
+    const authorize = vi.fn(async () => false);
+    const gated = cantonPrivyTokenWalletPolicy({ authorize, now: () => NOW });
+    await expect(
+      gated({ command: nodeSdk.transfer(), account: ACCOUNT }),
+    ).resolves.toBe(false);
+    expect(authorize).toHaveBeenCalledWith(
+      expect.objectContaining({
+        account: ACCOUNT,
+        action: expect.objectContaining({ action: "transfer" }) as unknown,
+      }),
+    );
+    expect(() =>
+      cantonPrivyTokenWalletPolicy({
+        actions: ["mintEverything" as "transfer"],
+      }),
+    ).toThrow(/Unknown token-wallet action/u);
+  });
+
+  it("refuses a preapproval the party already holds, and refuses when the read fails", async () => {
+    const preapproval = (instrumentIds: readonly string[]) => ({
+      contractEntry: {
+        JsActiveContract: {
+          createdEvent: {
+            contractId: "00pre",
+            signatories: [ALICE],
+            createArgument: {
+              operator: OPERATOR,
+              receiver: ALICE,
+              instrumentAdmin: ADMIN,
+              instrumentAllowances: instrumentIds.map((id) => ({ id })),
+            },
+          },
+        },
+      },
+    });
+    let existing: unknown[] = [];
+    let fail = false;
+    const reads: CantonPrivyCip103Read[] = [];
+    const ledger = {
+      read: vi.fn(async (input: CantonPrivyCip103Read) => {
+        reads.push(input);
+        if (fail) throw { status: 503 };
+        return input.resource === "/v2/state/ledger-end"
+          ? { offset: 9 }
+          : existing;
+      }),
+    };
+    const policy = cantonPrivyTokenWalletPolicy({ ledger, now: () => NOW });
+    const create = (ids: readonly string[]) =>
+      policy({
+        command: nodeSdk.createPreapproval({
+          instrumentAllowances: ids.map((id) => ({ id })),
+        }),
+        account: ACCOUNT,
+      });
+
+    await expect(create(["CNTN"])).resolves.toBe(true);
+    expect(reads[1]).toMatchObject({
+      requestMethod: "post",
+      resource: "/v2/state/active-contracts",
+      body: { activeAtOffset: 9 },
+    });
+    existing = [preapproval(["CNTN", "OTHER"])];
+    await expect(create(["CNTN"])).resolves.toBe(false);
+    await expect(create(["NEW"])).resolves.toBe(true);
+    await expect(create([])).resolves.toBe(true);
+    existing = [preapproval([])];
+    await expect(create(["NEW"])).resolves.toBe(false);
+    existing = [{ contractEntry: { JsActiveContract: {} } }];
+    await expect(create(["NEW"])).resolves.toBe(false);
+    fail = true;
+    await expect(create(["NEW"])).resolves.toBe(false);
+    // Other commands read nothing.
+    const before = ledger.read.mock.calls.length;
+    await expect(
+      policy({ command: nodeSdk.acceptMintOffer(), account: ACCOUNT }),
+    ).resolves.toBe(true);
+    expect(ledger.read.mock.calls.length).toBe(before);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+type Backend = Awaited<ReturnType<typeof createTestBackend>>["backend"];
+
+function envelope(
+  op: string,
+  key: TestKey,
+  params: unknown,
+): Record<string, unknown> {
+  return {
+    protocol: CANTON_PRIVY_CIP103_PROTOCOL,
+    version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+    op,
+    account: { partyId: key.partyId, publicKeyBase64: key.publicKeyBase64 },
+    params,
+  };
+}
+
+async function prepareAndExecute(
+  backend: Backend,
+  key: TestKey,
+  command: CantonPrivyCip103Command,
+  commandId = "cmd-1",
+) {
+  const prepared = await backend.handle(
+    envelope("prepare", key, { commandId, command }),
+    { type: "session" },
+  );
+  if (!("result" in prepared.body)) return prepared;
+  const op = prepared.body.result as {
+    operationId: string;
+    requestId: string;
+    bindingToken: string;
+    payloadHex: string;
+  };
+  const submission = {
+    operationId: op.operationId,
+    requestId: op.requestId,
+    bindingToken: op.bindingToken,
+    publicKeyBase64: key.publicKeyBase64,
+    signatureBase64: bytesToBase64(await key.sign(fromHex(op.payloadHex))),
+  };
+  return backend.handle(envelope("execute", key, submission), {
+    type: "session",
+  });
+}
+
+/** A command node-sdk would build for `key`'s party. */
+function mintAccept(): CantonPrivyCip103Command {
+  return nodeSdk.acceptMintOffer();
+}
+
+describe("backend defaults", () => {
+  it("uses the token-wallet policy when authorizeCommand is left out", async () => {
+    const key = await createEd25519Key();
+    const { backend, ledger } = await createTestBackend({
+      defaultPolicy: true,
+    });
+    await expect(
+      prepareAndExecute(backend, key, mintAccept()),
+    ).resolves.toMatchObject({ status: 200 });
+    // A transfer from someone else's party is refused before the ledger is asked.
+    const refused = await backend.handle(
+      envelope("prepare", key, {
+        commandId: "cmd-2",
+        command: nodeSdk.transfer(),
+      }),
+      { type: "session" },
+    );
+    expect(refused).toMatchObject({
+      status: 400,
+      body: {
+        error: {
+          code: -32000,
+          message: "Command not allowed.",
+          data: { category: "not-allowed", submitted: false },
+        },
+      },
+    });
+    expect(ledger.prepareSubmission).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks the ledger to deduplicate every execute for the token's lifetime plus the margin", async () => {
+    const key = await createEd25519Key();
+    const standard = await createTestBackend();
+    await prepareAndExecute(standard.backend, key, mintAccept());
+    expect(standard.ledger.executeSubmissionAndWait).toHaveBeenCalledWith(
+      expect.objectContaining({ deduplicationPeriodMs: 10 * 60_000 }),
+    );
+    expect(CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS).toBe(5 * 60_000);
+
+    const short = await createTestBackend({ ttlMs: 60_000 });
+    await prepareAndExecute(short.backend, key, mintAccept());
+    expect(short.ledger.executeSubmissionAndWait).toHaveBeenCalledWith(
+      expect.objectContaining({ deduplicationPeriodMs: 6 * 60_000 }),
+    );
+  });
+
+  it("gives allocate the key, the multi-hash and the party hint", async () => {
+    const key = await createEd25519Key("carol");
+    const partyLedger = createTestPartyLedger();
+    const { backend } = await createTestBackend({ partyLedger });
+    const prepared = await backend.handle(
+      envelope("prepareParty", key, { requestId: "r-1", partyHint: "carol" }),
+      { type: "session" },
+    );
+    const op = (prepared.body as { result: Record<string, string> }).result;
+    await backend.handle(
+      envelope("allocateParty", key, {
+        operationId: op["operationId"],
+        requestId: op["requestId"],
+        bindingToken: op["bindingToken"],
+        publicKeyBase64: key.publicKeyBase64,
+        signatureBase64: bytesToBase64(
+          await key.sign(fromHex(op["payloadHex"] ?? "")),
+        ),
+      }),
+      { type: "session" },
+    );
+    const [input] = partyLedger.allocate.mock.calls[0] ?? [];
+    expect(input).toMatchObject({
+      partyId: key.partyId,
+      partyHint: "carol",
+      multiHashHex: op["payloadHex"],
+    });
+    expect(input?.publicKeyBase64).toMatch(/^MCowBQYDK2VwAyEA/u);
+  });
+});
+
+describe("error causes", () => {
+  /** node-sdk's `ApiError`: the participant's status and its Canton error body as `context`. */
+  function apiError(
+    status: number,
+    code: string,
+    grpcCodeValue: number,
+    name = "ApiError",
+  ) {
+    const error = new Error(
+      `${code}: contract 00secret of alice::1220... not found`,
+    );
+    error.name = name;
+    return Object.assign(error, {
+      status,
+      context: { code, grpcCodeValue, cause: "details" },
+    });
+  }
+
+  async function prepareFailure(error: unknown) {
+    const key = await createEd25519Key();
+    const ledger = createTestLedger();
+    ledger.prepareSubmission.mockRejectedValueOnce(error);
+    const events: CantonPrivyCip103ErrorEvent[] = [];
+    const { backend } = await createTestBackend({
+      ledger,
+      onError: (event) => events.push(event),
+    });
+    const response = await backend.handle(
+      envelope("prepare", key, { commandId: "cmd", command: mintAccept() }),
+      { type: "session" },
+    );
+    return { response, events, key };
+  }
+
+  it("maps ledger refusals at prepare to their CIP-0103 codes with a bounded category", async () => {
+    const cases: [unknown, number, string, string?][] = [
+      [apiError(400, "INVALID_ARGUMENT", 3), -32602, "invalid-command"],
+      [
+        apiError(404, "CONTRACT_NOT_FOUND", 5),
+        -32003,
+        "ledger-rejected",
+        "CONTRACT_NOT_FOUND",
+      ],
+      [apiError(400, "PACKAGE_SELECTION_FAILED", 9), -32003, "ledger-rejected"],
+      [apiError(429, "RESOURCE_EXHAUSTED", 8), -32005, "rate-limited"],
+      [apiError(503, "SERVICE_NOT_RUNNING", 14), -32603, "unavailable"],
+      [
+        Object.assign(new Error("Unrecognized key: reassignmentCosts"), {
+          name: "ValidationError",
+        }),
+        -32603,
+        "schema",
+      ],
+      [
+        Object.assign(new Error("timed out"), { name: "TimeoutError" }),
+        -32603,
+        "timeout",
+      ],
+      [new Error("anything"), -32603, "unknown"],
+    ];
+    for (const [error, code, category, cantonErrorId] of cases) {
+      const { response, events } = await prepareFailure(error);
+      expect(response.body).toMatchObject({
+        error: {
+          code,
+          data: {
+            category,
+            submitted: false,
+            ...(cantonErrorId ? { cantonErrorId } : {}),
+          },
+        },
+      });
+      // The port's message (which may name contracts and parties) never reaches the response.
+      expect(JSON.stringify(response.body)).not.toContain("00secret");
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ op: "prepare", code, category });
+      expect(events[0]?.cause).toBe(error);
+    }
+  });
+
+  it("reports why to onError for refusals too, and ignores a throwing hook", async () => {
+    const key = await createEd25519Key();
+    const events: CantonPrivyCip103ErrorEvent[] = [];
+    const policyError = new Error("feature flag store down");
+    const { backend } = await createTestBackend({
+      authorizeCommand: () => {
+        throw policyError;
+      },
+      onError: (event) => {
+        events.push(event);
+        throw new Error("logger down");
+      },
+    });
+    const response = await backend.handle(
+      envelope("prepare", key, { commandId: "cmd", command: mintAccept() }),
+      { type: "session" },
+    );
+    expect(response.body).toMatchObject({
+      error: { code: -32603, message: "The command policy failed." },
+    });
+    expect(events).toEqual([
+      expect.objectContaining({
+        op: "prepare",
+        partyId: key.partyId,
+        code: -32603,
+        cause: policyError,
+      }),
+    ]);
+  });
+
+  it("classifies execute failures: a refusal is -32003, a duplicate or anything else -32002", async () => {
+    const key = await createEd25519Key();
+    const run = async (error: unknown) => {
+      const ledger = createTestLedger();
+      ledger.executeSubmissionAndWait.mockRejectedValueOnce(error);
+      const { backend } = await createTestBackend({ ledger });
+      return (await prepareAndExecute(backend, key, mintAccept())).body;
+    };
+    await expect(
+      run(apiError(404, "CONTRACT_NOT_FOUND", 5)),
+    ).resolves.toMatchObject({
+      error: {
+        code: -32003,
+        message: "The ledger rejected the transaction (CONTRACT_NOT_FOUND).",
+        data: { category: "ledger-rejected", commandId: "cmd-1" },
+      },
+    });
+    // A replay on another instance, or a retry of an operation that ran: never "rejected, nothing happened".
+    await expect(
+      run(apiError(409, "DUPLICATE_COMMAND", 6)),
+    ).resolves.toMatchObject({
+      error: {
+        code: -32002,
+        data: { category: "duplicate", cantonErrorId: "DUPLICATE_COMMAND" },
+      },
+    });
+    await expect(
+      run(Object.assign(new Error("socket hang up"), { name: "NetworkError" })),
+    ).resolves.toMatchObject({
+      error: { code: -32002, data: { category: "unavailable" } },
+    });
+    await expect(
+      run({ code: -32003, message: "INSUFFICIENT_FUNDS" }),
+    ).resolves.toMatchObject({
+      error: { code: -32003, message: "INSUFFICIENT_FUNDS" },
+    });
+  });
+});
+
+describe("createNodeSdkCip103Ledger", () => {
+  function fakeClient(
+    answer: (url: string, body: unknown) => unknown = () => ({}),
+  ) {
+    const posts: { url: string; body: unknown }[] = [];
+    const gets: string[] = [];
+    const client: CantonPrivyNodeSdkLedgerClient = {
+      getApiUrl: () => "https://participant.example",
+      makeGetRequest: async <T>(url: string) => {
+        gets.push(url);
+        return { offset: 7 } as T;
+      },
+      makePostRequest: async <T, Body = unknown>(url: string, body: Body) => {
+        posts.push({ url, body });
+        return answer(url, body) as T;
+      },
+    };
+    return { client, posts, gets };
+  }
+
+  it("prepares as the party, executes with the backend's deduplication period, and reads", async () => {
+    const { client, posts, gets } = fakeClient((url) =>
+      url.endsWith("/prepare")
+        ? {
+            preparedTransaction: "dHg=",
+            preparedTransactionHash: bytesToBase64(new Uint8Array([1, 2, 255])),
+            hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+            costEstimation: { reassignmentCosts: [] },
+          }
+        : url.endsWith("/executeAndWait")
+          ? { updateId: "u-1", completionOffset: 12 }
+          : [],
+    );
+    const ledger = createNodeSdkCip103Ledger({
+      ledgerClient: client,
+      userId: "app-user",
+    });
+    await expect(
+      ledger.prepareSubmission({
+        partyId: ALICE,
+        commandId: "cmd-1",
+        command: mintAccept(),
+        disclosedContracts: [],
+        synchronizerId: "sync::1220",
+      }),
+    ).resolves.toEqual({
+      preparedTransaction: "dHg=",
+      preparedTransactionHashHex: "0102ff",
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    });
+    expect(posts[0]).toEqual({
+      url: "https://participant.example/v2/interactive-submission/prepare",
+      body: {
+        userId: "app-user",
+        commandId: "cmd-1",
+        commands: [mintAccept()],
+        actAs: [ALICE],
+        readAs: [],
+        synchronizerId: "sync::1220",
+        disclosedContracts: [],
+        packageIdSelectionPreference: [],
+        verboseHashing: false,
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+      },
+    });
+    await expect(
+      ledger.executeSubmissionAndWait({
+        partyId: ALICE,
+        publicKeyFingerprint: "1220ab",
+        signatureBase64: "c2ln",
+        preparedTransaction: "dHg=",
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+        submissionId: "op-1",
+        deduplicationPeriodMs: 600_000,
+      }),
+    ).resolves.toEqual({ updateId: "u-1", completionOffset: 12 });
+    expect(posts[1]).toEqual({
+      url: "https://participant.example/v2/interactive-submission/executeAndWait",
+      body: {
+        userId: "app-user",
+        preparedTransaction: "dHg=",
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+        submissionId: "op-1",
+        deduplicationPeriod: {
+          DeduplicationDuration: { value: { seconds: 600, nanos: 0 } },
+        },
+        partySignatures: {
+          signatures: [
+            {
+              party: ALICE,
+              signatures: [
+                {
+                  signature: "c2ln",
+                  signedBy: "1220ab",
+                  format: "SIGNATURE_FORMAT_RAW",
+                  signingAlgorithmSpec: "SIGNING_ALGORITHM_SPEC_ED25519",
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    await expect(
+      ledger.read({ requestMethod: "get", resource: "/v2/state/ledger-end" }),
+    ).resolves.toEqual({ offset: 7 });
+    expect(gets).toEqual(["https://participant.example/v2/state/ledger-end"]);
+  });
+
+  it("answers later paged reads 404 once the participant does not serve them", async () => {
+    const { client, posts } = fakeClient((url) => {
+      if (url.endsWith("-page")) throw { status: 405 };
+      return [];
+    });
+    const ledger = createNodeSdkCip103Ledger({
+      ledgerClient: client,
+      userId: "app-user",
+    });
+    const paged = {
+      requestMethod: "post",
+      resource: "/v2/state/active-contracts-page",
+      body: {},
+    } as const;
+    await expect(ledger.read(paged)).rejects.toEqual({ status: 405 });
+    await expect(ledger.read(paged)).rejects.toEqual({ status: 404 });
+    expect(posts).toHaveLength(1);
+  });
+
+  it("drives the backend end to end, and a replay the participant refuses is -32002", async () => {
+    const key = await createEd25519Key();
+    let executes = 0;
+    const { client, posts } = fakeClient((url) => {
+      if (url.endsWith("/prepare")) {
+        return {
+          preparedTransaction: "dHg=",
+          preparedTransactionHash: bytesToBase64(new Uint8Array(32).fill(7)),
+          hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+        };
+      }
+      executes += 1;
+      if (executes > 1) {
+        throw Object.assign(new Error("DUPLICATE_COMMAND"), {
+          name: "ApiError",
+          status: 409,
+          context: { code: "DUPLICATE_COMMAND", grpcCodeValue: 6 },
+        });
+      }
+      return { updateId: "u-1", completionOffset: 3 };
+    });
+    const ledger = createNodeSdkCip103Ledger({
+      ledgerClient: client,
+      userId: "app-user",
+    });
+    // Two instances: each has its own in-memory replay store, so only the ledger can refuse the second execute.
+    const first = await createTestBackend({ ledger: ledger as never });
+    const second = await createTestBackend({ ledger: ledger as never });
+    const prepared = await first.backend.handle(
+      envelope("prepare", key, { commandId: "cmd-1", command: mintAccept() }),
+      { type: "session" },
+    );
+    const op = (prepared.body as { result: Record<string, string> }).result;
+    const submission = envelope("execute", key, {
+      operationId: op["operationId"],
+      requestId: op["requestId"],
+      bindingToken: op["bindingToken"],
+      publicKeyBase64: key.publicKeyBase64,
+      signatureBase64: bytesToBase64(
+        await key.sign(fromHex(op["payloadHex"] ?? "")),
+      ),
+    });
+    await expect(
+      first.backend.handle(submission, { type: "session" }),
+    ).resolves.toMatchObject({ status: 200 });
+    await expect(
+      second.backend.handle(submission, { type: "session" }),
+    ).resolves.toMatchObject({
+      body: { error: { code: -32002, data: { category: "duplicate" } } },
+    });
+    const executeBodies = posts
+      .filter(({ url }) => url.endsWith("/executeAndWait"))
+      .map(({ body }) => body as { deduplicationPeriod: unknown });
+    expect(executeBodies).toHaveLength(2);
+    for (const body of executeBodies) {
+      expect(body.deduplicationPeriod).toEqual({
+        DeduplicationDuration: { value: { seconds: 600, nanos: 0 } },
+      });
+    }
+  });
+
+  it("refuses a client that is not a ledger client and an empty user", () => {
+    expect(() =>
+      createNodeSdkCip103Ledger({
+        ledgerClient: {} as CantonPrivyNodeSdkLedgerClient,
+        userId: "u",
+      }),
+    ).toThrow(/LedgerJsonApiClient/u);
+    expect(() =>
+      createNodeSdkCip103Ledger({
+        ledgerClient: fakeClient().client,
+        userId: " ",
+      }),
+    ).toThrow(/userId/u);
+  });
+});
+
+describe("describeCantonPrivySigningIntent", () => {
+  function intent(command: CantonPrivyCip103Command): CantonPrivySigningIntent {
+    return {
+      kind: "transaction",
+      partyId: ALICE,
+      commandId: "cmd-1",
+      command,
+      disclosedContracts: [],
+      prepared: {
+        protocol: "canton-privy",
+        version: 1,
+        audience: "app",
+        operationId: "op",
+        requestId: "cmd-1",
+        purpose: "interactive-submission",
+        partyId: ALICE,
+        publicKeyBase64: "k",
+        publicKeyFingerprint: "f",
+        synchronizerId: "s",
+        payloadHex: "00",
+        payloadBase64: "AA==",
+        issuedAt: iso(0),
+        expiresAt: iso(5 * 60_000),
+      },
+    };
+  }
+  const detail = (
+    prompt: ReturnType<typeof describeCantonPrivySigningIntent>,
+    label: string,
+  ) => prompt.details?.find((line) => line.label === label)?.value;
+
+  it("describes a transfer: amount, instrument and admin, full receiver, memo", () => {
+    const prompt = describeCantonPrivySigningIntent(intent(nodeSdk.transfer()));
+    expect(prompt.title).toBe("Send tokens");
+    expect(prompt.buttonText).toBe("Send");
+    expect(prompt.description).toContain(`Send 12.5 CNTN to ${BOB}.`);
+    expect(detail(prompt, "Instrument admin")).toBe(ADMIN);
+    expect(detail(prompt, "From")).toBe("you");
+    expect(detail(prompt, "To")).toBe(BOB);
+    expect(detail(prompt, "Memo")).toBe("rent");
+  });
+
+  it("describes every token-wallet action, and uses known contracts when given", () => {
+    const knownContracts = {
+      mintOffers: [
+        {
+          contractId: "00mint",
+          amount: "100.0",
+          instrumentId: { admin: ADMIN, id: "CNTN" },
+          reference: "issuance-1",
+        },
+      ],
+      transferOffers: {
+        incoming: [
+          {
+            contractId: "00offer",
+            sender: BOB,
+            receiver: ALICE,
+            amount: "5.0",
+            instrumentId: { admin: ADMIN, id: "CNTN" },
+            memo: null,
+          },
+        ],
+      },
+      burnRequests: [
+        {
+          contractId: "00burn",
+          amount: "3.0",
+          instrumentId: { admin: ADMIN, id: "CNTN" },
+          reference: "holder-burn-1",
+        },
+      ],
+      transferPreapprovals: [
+        { contractId: "00pre", instrumentAdmin: ADMIN, instrumentIds: [] },
+      ],
+    };
+    const titles = (
+      [
+        [
+          nodeSdk.instruction("TransferInstruction_Accept"),
+          "Accept transfer offer",
+          "Accept 5.0 CNTN from",
+        ],
+        [
+          nodeSdk.instruction("TransferInstruction_Reject"),
+          "Reject transfer offer",
+          "Reject 5.0 CNTN",
+        ],
+        [
+          nodeSdk.instruction("TransferInstruction_Withdraw"),
+          "Withdraw transfer offer",
+          "Withdraw your offer",
+        ],
+        [nodeSdk.acceptMintOffer(), "Accept mint offer", "Receive 100.0 CNTN."],
+        [nodeSdk.rejectMintOffer(), "Reject mint offer", "Decline 100.0 CNTN."],
+        [nodeSdk.requestBurn(), "Request a burn", "burn 3.0 CNTN"],
+        [
+          nodeSdk.cancelBurn(),
+          "Cancel burn request",
+          "Cancel the burn of 3.0 CNTN",
+        ],
+        [
+          nodeSdk.createPreapproval(),
+          "Create transfer preapproval",
+          `CNTN from ${ADMIN}`,
+        ],
+        [
+          nodeSdk.withdrawPreapproval(),
+          "Remove transfer preapproval",
+          "Stop accepting",
+        ],
+      ] as const
+    ).map(([command, title, text]) => {
+      const prompt = describeCantonPrivySigningIntent(intent(command), {
+        knownContracts,
+      });
+      expect(prompt.description).toContain(text);
+      return prompt.title;
+    });
+    expect(titles).toHaveLength(9);
+    titles.forEach((title, index) =>
+      expect(title).toBe(
+        [
+          "Accept transfer offer",
+          "Reject transfer offer",
+          "Withdraw transfer offer",
+          "Accept mint offer",
+          "Reject mint offer",
+          "Request a burn",
+          "Cancel burn request",
+          "Create transfer preapproval",
+          "Remove transfer preapproval",
+        ][index],
+      ),
+    );
+    const burn = describeCantonPrivySigningIntent(
+      intent(nodeSdk.requestBurn()),
+    );
+    expect(detail(burn, "Reference")).toBe(
+      "holder-burn-20261120T120000Z-abc123",
+    );
+    const removal = describeCantonPrivySigningIntent(
+      intent(nodeSdk.withdrawPreapproval()),
+      { knownContracts },
+    );
+    expect(detail(removal, "Instruments")).toBe("every instrument");
+    // Without known contracts the contract ID is still shown.
+    expect(
+      describeCantonPrivySigningIntent(intent(nodeSdk.acceptMintOffer()))
+        .description,
+    ).toContain("Mint offer: 00mint");
+  });
+
+  it("shows any other command raw, and strips characters that could disguise text", () => {
+    const unknown = describeCantonPrivySigningIntent(
+      intent({
+        ExerciseCommand: {
+          templateId: "#my-app:My.Module:Vault",
+          contractId: "00v",
+          choice: "Vault_Drain",
+          choiceArgument: { to: BOB },
+        },
+      }),
+    );
+    expect(unknown.title).toBe("Approve Canton transaction");
+    expect(unknown.description).toContain("Review it before you approve");
+    expect(unknown.description).toContain("Vault_Drain");
+    // A transfer from another party is described as what it is, not as the user's own.
+    const spoof = describeCantonPrivySigningIntent(
+      intent(
+        nodeSdk.transfer({
+          transfer: {
+            meta: {
+              values: {
+                "splice.lfdecentralizedtrust.org/reason": "safe‮evil\nTo: you",
+              },
+            },
+          },
+        }),
+      ),
+    );
+    expect(detail(spoof, "Memo")).toBe("safe evil To: you");
+    expect(spoof.description).not.toMatch(/[‮]/u);
+  });
+});

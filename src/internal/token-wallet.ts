@@ -1,0 +1,478 @@
+/**
+ * The token-wallet commands `@fairmint/canton-node-sdk`'s `createWallet` builds, read back from a CIP-0103 command:
+ * the backend's default rules judge them, and the approval describers show them. Pure and browser-safe; it imports
+ * nothing, so the root entry can use it.
+ *
+ * Each reader accepts exactly node-sdk's shape (the same keys, no extras) and returns null for anything else, so a
+ * rule built on it is deny by default and a describer falls back to the raw command.
+ */
+
+/** The Splice token-standard (CIP-56) transfer factory interface. */
+export const TRANSFER_FACTORY_INTERFACE =
+  "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory";
+/** The Splice token-standard (CIP-56) transfer instruction interface (a pending transfer offer). */
+export const TRANSFER_INSTRUCTION_INTERFACE =
+  "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferInstruction";
+/** DA Utility Registry templates node-sdk's wallet writes to. */
+export const DA_MINT_OFFER_TEMPLATE =
+  "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer";
+export const DA_ALLOCATION_FACTORY_TEMPLATE =
+  "#utility-registry-app-v0:Utility.Registry.App.V0.Service.AllocationFactory:AllocationFactory";
+export const DA_BURN_REQUEST_TEMPLATE =
+  "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Burn:BurnRequest";
+export const DA_TRANSFER_PREAPPROVAL_TEMPLATE =
+  "#utility-registry-app-v0:Utility.Registry.App.V0.Model.TransferPreapproval:TransferPreapproval";
+
+/** The token-standard metadata key node-sdk puts a transfer's memo under. */
+export const TRANSFER_REASON_META_KEY =
+  "splice.lfdecentralizedtrust.org/reason";
+/** DA allows at most 10 instrument ids per preapproval (node-sdk's `MAX_PREAPPROVAL_INSTRUMENTS`). */
+export const MAX_PREAPPROVAL_INSTRUMENTS = 10;
+/** node-sdk's `BURN_REFERENCE_PATTERN`: no personal data (DA's operator and the registrar see it). */
+export const BURN_REFERENCE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/u;
+
+/** The token-wallet actions, named after `@fairmint/canton-node-sdk`'s wallet methods. */
+export type CantonPrivyTokenWalletAction =
+  | "transfer"
+  | "acceptTransferOffer"
+  | "rejectTransferOffer"
+  | "withdrawTransferOffer"
+  | "acceptMintOffer"
+  | "rejectMintOffer"
+  | "requestBurn"
+  | "cancelBurnRequest"
+  | "createTransferPreapproval"
+  | "removeTransferPreapproval";
+
+export const CANTON_PRIVY_TOKEN_WALLET_ACTIONS: readonly CantonPrivyTokenWalletAction[] =
+  Object.freeze([
+    "transfer",
+    "acceptTransferOffer",
+    "rejectTransferOffer",
+    "withdrawTransferOffer",
+    "acceptMintOffer",
+    "rejectMintOffer",
+    "requestBurn",
+    "cancelBurnRequest",
+    "createTransferPreapproval",
+    "removeTransferPreapproval",
+  ]);
+
+export interface CantonPrivyInstrumentId {
+  readonly admin: string;
+  readonly id: string;
+}
+
+/** A token-wallet command, read back: what it does, with the fields an approval or a rule needs. */
+export type CantonPrivyTokenWalletCommand =
+  | {
+      readonly action: "transfer";
+      readonly factoryId: string;
+      readonly expectedAdmin: string;
+      readonly sender: string;
+      readonly receiver: string;
+      readonly amount: string;
+      readonly instrumentId: CantonPrivyInstrumentId;
+      readonly requestedAt: string;
+      readonly executeBefore: string;
+      readonly inputHoldingCids: readonly string[];
+      /** The memo (`meta` reason), when the transfer carries one. */
+      readonly memo?: string;
+      readonly meta: Readonly<Record<string, string>>;
+    }
+  | {
+      readonly action:
+        | "acceptTransferOffer"
+        | "rejectTransferOffer"
+        | "withdrawTransferOffer"
+        | "acceptMintOffer"
+        | "cancelBurnRequest";
+      readonly contractId: string;
+    }
+  | {
+      readonly action: "rejectMintOffer";
+      readonly contractId: string;
+      readonly reason: string;
+    }
+  | {
+      readonly action: "requestBurn";
+      readonly factoryId: string;
+      readonly expectedAdmin: string;
+      readonly holder: string;
+      readonly amount: string;
+      readonly instrumentId: CantonPrivyInstrumentId;
+      readonly reference: string;
+      readonly requestedAt: string;
+      readonly executeBefore: string;
+      readonly holdingCids: readonly string[];
+    }
+  | {
+      readonly action: "createTransferPreapproval";
+      readonly operator: string;
+      readonly receiver: string;
+      readonly instrumentAdmin: string;
+      /** Empty: every instrument of the admin. */
+      readonly instrumentIds: readonly string[];
+    }
+  | {
+      readonly action: "removeTransferPreapproval";
+      readonly contractId: string;
+      readonly actor: string;
+    };
+
+const MAX_TEXT_LENGTH = 512;
+const MAX_REASON_LENGTH = 280;
+/** A Daml `Numeric 10` written as node-sdk writes amounts: digits, optionally a point and 1-10 decimals. */
+const DECIMAL_PATTERN = /^(?:0|[1-9][0-9]{0,27})(?:\.[0-9]{1,10})?$/u;
+const ISO_TIME_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/u;
+
+/**
+ * Reads one CIP-0103 command as a token-wallet action, or null when it is not exactly one of node-sdk's
+ * token-wallet commands (another template, choice or command kind, or an argument of another shape).
+ */
+export function parseCantonPrivyTokenWalletCommand(
+  command: unknown,
+): CantonPrivyTokenWalletCommand | null {
+  if (!isRecord(command)) return null;
+  const kinds = Object.keys(command);
+  if (kinds.length !== 1) return null;
+  const [kind] = kinds;
+  const body = command[kind as string];
+  if (!isRecord(body)) return null;
+  try {
+    if (kind === "CreateCommand") {
+      if (
+        !exactKeys(body, ["templateId", "createArguments"]) ||
+        body["templateId"] !== DA_TRANSFER_PREAPPROVAL_TEMPLATE
+      ) {
+        return null;
+      }
+      return readPreapprovalCreate(body["createArguments"]);
+    }
+    if (kind !== "ExerciseCommand") return null;
+    if (
+      !exactKeys(body, ["templateId", "contractId", "choice", "choiceArgument"])
+    ) {
+      return null;
+    }
+    const { templateId, choice, choiceArgument } = body;
+    const contractId = body["contractId"];
+    if (!isText(contractId)) return null;
+    switch (`${String(templateId)} ${String(choice)}`) {
+      case `${TRANSFER_FACTORY_INTERFACE} TransferFactory_Transfer`:
+        return readTransfer(contractId, choiceArgument);
+      case `${TRANSFER_INSTRUCTION_INTERFACE} TransferInstruction_Accept`:
+        return onlyExtraArgs(choiceArgument)
+          ? { action: "acceptTransferOffer", contractId }
+          : null;
+      case `${TRANSFER_INSTRUCTION_INTERFACE} TransferInstruction_Reject`:
+        return onlyExtraArgs(choiceArgument)
+          ? { action: "rejectTransferOffer", contractId }
+          : null;
+      case `${TRANSFER_INSTRUCTION_INTERFACE} TransferInstruction_Withdraw`:
+        return onlyExtraArgs(choiceArgument)
+          ? { action: "withdrawTransferOffer", contractId }
+          : null;
+      case `${DA_MINT_OFFER_TEMPLATE} MintOffer_Accept`:
+        return onlyExtraArgs(choiceArgument)
+          ? { action: "acceptMintOffer", contractId }
+          : null;
+      case `${DA_MINT_OFFER_TEMPLATE} MintOffer_Reject`: {
+        if (
+          !isRecord(choiceArgument) ||
+          !exactKeys(choiceArgument, ["reason", "extraArgs"]) ||
+          choiceArgument["extraArgs"] !== null
+        ) {
+          return null;
+        }
+        const reason = choiceArgument["reason"];
+        return isText(reason, MAX_REASON_LENGTH)
+          ? { action: "rejectMintOffer", contractId, reason }
+          : null;
+      }
+      case `${DA_ALLOCATION_FACTORY_TEMPLATE} AllocationFactory_RequestBurn`:
+        return readBurn(contractId, choiceArgument);
+      case `${DA_BURN_REQUEST_TEMPLATE} BurnRequest_Cancel`:
+        return isRecord(choiceArgument) &&
+          exactKeys(choiceArgument, ["extraArgs"]) &&
+          choiceArgument["extraArgs"] === null
+          ? { action: "cancelBurnRequest", contractId }
+          : null;
+      case `${DA_TRANSFER_PREAPPROVAL_TEMPLATE} TransferPreapproval_Withdraw`: {
+        if (
+          !isRecord(choiceArgument) ||
+          !exactKeys(choiceArgument, ["actor"])
+        ) {
+          return null;
+        }
+        const actor = choiceArgument["actor"];
+        return isText(actor)
+          ? { action: "removeTransferPreapproval", contractId, actor }
+          : null;
+      }
+      default:
+        return null;
+    }
+  } catch {
+    // A throwing getter or proxy is not a command node-sdk built.
+    return null;
+  }
+}
+
+function readTransfer(
+  factoryId: string,
+  argument: unknown,
+): CantonPrivyTokenWalletCommand | null {
+  if (
+    !isRecord(argument) ||
+    !exactKeys(argument, ["expectedAdmin", "transfer", "extraArgs"]) ||
+    !isExtraArgs(argument["extraArgs"])
+  ) {
+    return null;
+  }
+  const expectedAdmin = argument["expectedAdmin"];
+  const transfer = argument["transfer"];
+  if (
+    !isText(expectedAdmin) ||
+    !isRecord(transfer) ||
+    !exactKeys(transfer, [
+      "sender",
+      "receiver",
+      "amount",
+      "instrumentId",
+      "requestedAt",
+      "executeBefore",
+      "inputHoldingCids",
+      "meta",
+    ])
+  ) {
+    return null;
+  }
+  const { sender, receiver, amount, requestedAt, executeBefore } = transfer;
+  const instrumentId = readInstrumentId(transfer["instrumentId"]);
+  const inputHoldingCids = readContractIds(transfer["inputHoldingCids"]);
+  const meta = readMeta(transfer["meta"]);
+  if (
+    !isText(sender) ||
+    !isText(receiver) ||
+    !isAmount(amount) ||
+    !instrumentId ||
+    !isTime(requestedAt) ||
+    !isTime(executeBefore) ||
+    !inputHoldingCids ||
+    !meta
+  ) {
+    return null;
+  }
+  const memo = meta[TRANSFER_REASON_META_KEY];
+  return {
+    action: "transfer",
+    factoryId,
+    expectedAdmin,
+    sender,
+    receiver,
+    amount,
+    instrumentId,
+    requestedAt,
+    executeBefore,
+    inputHoldingCids,
+    ...(memo !== undefined ? { memo } : {}),
+    meta,
+  };
+}
+
+function readBurn(
+  factoryId: string,
+  argument: unknown,
+): CantonPrivyTokenWalletCommand | null {
+  if (
+    !isRecord(argument) ||
+    !exactKeys(argument, [
+      "expectedAdmin",
+      "burn",
+      "holdingCids",
+      "extraArgs",
+    ]) ||
+    !isExtraArgs(argument["extraArgs"])
+  ) {
+    return null;
+  }
+  const expectedAdmin = argument["expectedAdmin"];
+  const burn = argument["burn"];
+  const holdingCids = readContractIds(argument["holdingCids"]);
+  if (
+    !isText(expectedAdmin) ||
+    !holdingCids ||
+    !isRecord(burn) ||
+    !exactKeys(burn, [
+      "instrumentId",
+      "amount",
+      "holder",
+      "reference",
+      "requestedAt",
+      "executeBefore",
+      "meta",
+    ])
+  ) {
+    return null;
+  }
+  const { amount, holder, reference, requestedAt, executeBefore } = burn;
+  const instrumentId = readInstrumentId(burn["instrumentId"]);
+  const meta = readMeta(burn["meta"]);
+  if (
+    !instrumentId ||
+    !isAmount(amount) ||
+    !isText(holder) ||
+    typeof reference !== "string" ||
+    !BURN_REFERENCE_PATTERN.test(reference) ||
+    !isTime(requestedAt) ||
+    !isTime(executeBefore) ||
+    !meta ||
+    Object.keys(meta).length > 0
+  ) {
+    return null;
+  }
+  return {
+    action: "requestBurn",
+    factoryId,
+    expectedAdmin,
+    holder,
+    amount,
+    instrumentId,
+    reference,
+    requestedAt,
+    executeBefore,
+    holdingCids,
+  };
+}
+
+function readPreapprovalCreate(
+  args: unknown,
+): CantonPrivyTokenWalletCommand | null {
+  if (
+    !isRecord(args) ||
+    !exactKeys(args, [
+      "operator",
+      "receiver",
+      "instrumentAdmin",
+      "instrumentAllowances",
+    ])
+  ) {
+    return null;
+  }
+  const { operator, receiver, instrumentAdmin } = args;
+  const allowances = args["instrumentAllowances"];
+  if (
+    !isText(operator) ||
+    !isText(receiver) ||
+    !isText(instrumentAdmin) ||
+    !Array.isArray(allowances) ||
+    allowances.length > MAX_PREAPPROVAL_INSTRUMENTS
+  ) {
+    return null;
+  }
+  const instrumentIds: string[] = [];
+  for (const allowance of allowances) {
+    if (!isRecord(allowance) || !exactKeys(allowance, ["id"])) return null;
+    const id = allowance["id"];
+    if (!isText(id) || instrumentIds.includes(id)) return null;
+    instrumentIds.push(id);
+  }
+  return {
+    action: "createTransferPreapproval",
+    operator,
+    receiver,
+    instrumentAdmin,
+    instrumentIds,
+  };
+}
+
+/** `{ extraArgs: { context: { values }, meta: { values } } }` and nothing else. */
+function onlyExtraArgs(argument: unknown): boolean {
+  return (
+    isRecord(argument) &&
+    exactKeys(argument, ["extraArgs"]) &&
+    isExtraArgs(argument["extraArgs"])
+  );
+}
+
+/** Splice `ExtraArgs`: the registry's choice context and metadata, `{ context: { values }, meta: { values } }`. */
+function isExtraArgs(value: unknown): boolean {
+  if (!isRecord(value) || !exactKeys(value, ["context", "meta"])) return false;
+  const { context, meta } = value;
+  return (
+    isRecord(context) &&
+    exactKeys(context, ["values"]) &&
+    isRecord(context["values"]) &&
+    isRecord(meta) &&
+    exactKeys(meta, ["values"]) &&
+    isRecord(meta["values"])
+  );
+}
+
+function readMeta(value: unknown): Readonly<Record<string, string>> | null {
+  if (!isRecord(value) || !exactKeys(value, ["values"])) return null;
+  const values = value["values"];
+  if (!isRecord(values)) return null;
+  const copy: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(values)) {
+    if (typeof entry !== "string" || key.length > MAX_TEXT_LENGTH) return null;
+    copy[key] = entry;
+  }
+  return Object.freeze(copy);
+}
+
+function readInstrumentId(value: unknown): CantonPrivyInstrumentId | null {
+  if (!isRecord(value) || !exactKeys(value, ["admin", "id"])) return null;
+  const { admin, id } = value;
+  return isText(admin) && isText(id) ? Object.freeze({ admin, id }) : null;
+}
+
+/** A non-empty list of contract IDs. */
+function readContractIds(value: unknown): readonly string[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  for (const cid of value) if (!isText(cid)) return null;
+  return Object.freeze([...(value as string[])]);
+}
+
+export function isAmount(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    DECIMAL_PATTERN.test(value) &&
+    /[1-9]/u.test(value)
+  );
+}
+
+export function isTime(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    ISO_TIME_PATTERN.test(value) &&
+    Number.isFinite(Date.parse(value))
+  );
+}
+
+function isText(value: unknown, max = MAX_TEXT_LENGTH): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= max &&
+    !/[\u0000-\u001F\u007F-\u009F]/u.test(value)
+  );
+}
+
+/** Exactly these keys: every one present, nothing else. */
+function exactKeys(
+  value: Record<string, unknown>,
+  keys: readonly string[],
+): boolean {
+  const own = Object.keys(value);
+  return (
+    own.length === keys.length &&
+    keys.every((key) => Object.prototype.hasOwnProperty.call(value, key))
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

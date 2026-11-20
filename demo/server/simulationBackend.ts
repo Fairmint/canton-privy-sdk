@@ -3,8 +3,7 @@
  * serves both wallet kinds. Browser-safe, so the static build runs it in the page.
  */
 import {
-  CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
-  allowCantonPrivyCip103Choices,
+  cantonPrivyTokenWalletPolicy,
   createCantonPrivyCip103Backend,
   createInMemoryCantonPrivyReplayStore,
   type CantonPrivyCip103Backend,
@@ -33,12 +32,12 @@ export async function createSimulationBackend(
   ledger: SimulationLedger,
   options: { readonly now?: () => number } = {},
 ): Promise<SimulationBackend> {
-  // Deny by default: the demo's own note, plus the token-wallet choices node-sdk's createWallet sends (mint offer
-  // accept, burn request, CIP-56 transfer and transfer-offer answers, DA preapproval). Nothing else is prepared.
-  const authorizeCommand = allowCantonPrivyCip103Choices([
-    { templateId: NOTE_TEMPLATE_ID, create: true },
-    ...CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
-  ]);
+  // Deny by default: the demo's own note, plus the token-wallet actions node-sdk's createWallet sends, each with its
+  // argument check (the SDK's default policy). Nothing else is prepared.
+  const authorizeCommand = cantonPrivyTokenWalletPolicy({
+    rules: [{ templateId: NOTE_TEMPLATE_ID, create: true }],
+    ...(options.now ? { now: options.now } : {}),
+  });
   return createCantonPrivyCip103Backend<SimulationAuth>({
     audience: SIMULATION_AUDIENCE,
     // A fresh binding secret per process: the simulation keeps nothing across restarts.

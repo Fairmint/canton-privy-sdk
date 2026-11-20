@@ -41,9 +41,8 @@ import {
   createCantonPrivyCip103Provider,
 } from "@fairmint/canton-privy-sdk/browser";
 import {
-  CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
-  allowCantonPrivyCip103Choices,
   createCantonPrivyCip103Backend,
+  createNodeSdkCip103Ledger,
   createCantonPrivyCip103Provider as createManagedProvider,
   createInMemoryCantonPrivyReplayStore,
   onboardCantonPrivyParty,
@@ -79,7 +78,9 @@ const ledger = {
       hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
     };
   },
-  async executeSubmissionAndWait() {
+  async executeSubmissionAndWait(input) {
+    // The backend's ledger-side replay guard: the default 5-minute token lifetime plus the 5-minute skew margin.
+    assert.equal(input.deduplicationPeriodMs, 10 * 60_000);
     return { updateId: "update-1", completionOffset: 6 };
   },
   async read(input) {
@@ -150,7 +151,7 @@ const backend = await createCantonPrivyCip103Backend({
     auth === "session" || (auth?.type === "managed" && auth.publicKeyBase64 === claimed.publicKeyBase64)
       ? claimed
       : null,
-  authorizeCommand: allowCantonPrivyCip103Choices(CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES),
+  // No authorizeCommand: the default token-wallet policy judges node-sdk's real commands, arguments included.
   synchronizerId: "global-domain::1220abcd",
   onboarding: { ledger: partyLedger, authorizeParty: () => true },
 });
@@ -340,6 +341,7 @@ const managedDaWallet = Wallets.createWallet({
 const managedMinted = await managedDaWallet.acceptMintOffer("00mint");
 assert.equal(managedMinted.updateId, "update-1");
 assert.equal(submitted.at(-1).ExerciseCommand.choice, "MintOffer_Accept");
+assert.equal(typeof createNodeSdkCip103Ledger, "function");
 console.log("CIP-0103 provider runtime smoke passed for both wallet kinds.");
 `;
 
@@ -400,7 +402,14 @@ ${
     ? `
 import type { Cip103Provider } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
 import type { createCantonPrivyCip103Provider as createUserSignedProvider } from "@fairmint/canton-privy-sdk/browser";
-import type { createCantonPrivyCip103Provider as createManagedProvider } from "@fairmint/canton-privy-sdk/server";
+import type {
+  CantonPrivyNodeSdkLedgerClient,
+  createCantonPrivyCip103Provider as createManagedProvider,
+} from "@fairmint/canton-privy-sdk/server";
+import type { LedgerJsonApiClient } from "@fairmint/canton-node-sdk";
+
+// createNodeSdkCip103Ledger takes node-sdk's own client, with no cast.
+type LedgerClientFitsTheNodeSdkPort = Assert<IsAssignable<LedgerJsonApiClient, CantonPrivyNodeSdkLedgerClient>>;
 
 type UserSignedProviderImplementsNodeSdkProvider = Assert<
   IsAssignable<Awaited<ReturnType<typeof createUserSignedProvider>>, Cip103Provider>

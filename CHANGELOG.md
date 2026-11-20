@@ -1,0 +1,62 @@
+# Changelog
+
+## 0.1.0-rc.5
+
+Opinionated, replay-safe defaults for outside integrators. Release candidates may break; every break below has a
+migration line.
+
+### Added
+
+- **Ledger-side replay guard.** The backend passes `deduplicationPeriodMs` (`ttlMs` plus
+  `CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS`, 5 minutes) to `executeSubmissionAndWait`, so the participant refuses
+  a replay of a signed operation on any instance (`DUPLICATE_COMMAND`, answered as -32002).
+- **`createNodeSdkCip103Ledger({ ledgerClient, userId })`** (`/server`): the ready transaction port over
+  `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient` (structural; no dependency, no casts). It forwards the
+  deduplication period and remembers a participant that does not serve the paged ACS read.
+- **Token-wallet rules for every `createWallet` action**, with argument predicates (deny by default):
+  `TransferFactory_Transfer` (sender = party, named inputs, positive amount, `expectedAdmin` = instrument admin, sane
+  times), `TransferInstruction_Accept`/`_Reject`/`_Withdraw`, `MintOffer_Accept`, `MintOffer_Reject` (exactly `{ reason,
+extraArgs: null }`), `AllocationFactory_RequestBurn` (holder = party, exact keys, named holdings, positive amount,
+  `expectedAdmin` = instrument admin, burn reference pattern, empty meta, sane times), `BurnRequest_Cancel` (exactly
+  `{ extraArgs: null }`), the DA `TransferPreapproval` create (exact shape, receiver = party, at most 10 distinct ids)
+  and `TransferPreapproval_Withdraw` (exactly `{ actor: party }`). Per action in
+  `CANTON_PRIVY_CIP103_TOKEN_WALLET_ACTION_RULES`.
+- **`cantonPrivyTokenWalletPolicy({ actions?, rules?, ledger?, authorize? })`**: the token wallet as one policy,
+  narrowed by action, extended with the app's rules, with the preapproval coverage read (`ledger`) and a last async
+  check (`authorize`).
+- Rules take an optional **`allows(input)`** predicate (`account`, `argument`, `command`, `disclosedContracts`, `now`).
+- **Errors that explain themselves**: every ledger failure carries `data.category` (`not-allowed`, `invalid-command`,
+  `ledger-rejected`, `duplicate`, `rate-limited`, `timeout`, `unavailable`, `schema`, `unknown`), Canton's error ID
+  (`data.cantonErrorId`) and HTTP `data.status`, never the ledger's message. The backend's new **`onError`** hook
+  receives every error with its `op`, `partyId` and real `cause`, for server logs.
+- **Readable approvals**: `describeCantonPrivySigningIntent(intent, { knownContracts? })` describes every token-wallet
+  action (amounts, instrument and admin, full counterparty, memo, burn reference, preapproval admin and instruments),
+  falls back to the raw command for anything else, strips control and bidi characters, and returns `details` lines for
+  an app's own dialog. `parseCantonPrivyTokenWalletCommand` reads a command back as `{ action, ... }`.
+- `CantonPrivyPartyLedger.allocate` also receives `partyHint`, `publicKeyBase64` (DER) and `multiHashHex`.
+- README: quick start, what each default guarantees, production checklist, account model, Privy-owned approval UI.
+
+### Changed (breaking)
+
+- **`authorizeCommand` is optional and defaults to `cantonPrivyTokenWalletPolicy({ ledger })`.** Migration: nothing to
+  do for the token wallet; keep passing your own policy for anything else.
+- **`CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES` now checks arguments and covers ten actions** (adds `MintOffer_Reject`,
+  `BurnRequest_Cancel`, `TransferPreapproval_Withdraw`). A command that is not exactly node-sdk's shape for the caller's
+  party is refused (-32000 `Command not allowed.`, `data.category: "not-allowed"`). Migration: send node-sdk's commands
+  unchanged; to keep a looser rule, add your own rule (with or without `allows`) next to the published ones.
+- **`allowCantonPrivyCip103Choices(rules)` returns a check that needs `account`** for rules with `allows`; without it
+  such a rule refuses. Migration: pass the backend's whole `authorizeCommand` input (`allow(input)`), not just
+  `{ command }`.
+- **`CantonPrivyCip103Ledger.executeSubmissionAndWait` receives `deduplicationPeriodMs`** and must forward it as the
+  submission's deduplication period. Migration: use `createNodeSdkCip103Ledger`, or add `deduplicationPeriod: {
+DeduplicationDuration: { value: { seconds: input.deduplicationPeriodMs / 1000, nanos: 0 } } }` to your
+  `executeExternalTransactionAndWait` call.
+- **Execute failures are classified.** A ledger client error the port lets through is -32003 when the participant
+  definitely refused it (4xx), and -32002 for a duplicate (`DUPLICATE_COMMAND`) or anything else. Migration: a port that
+  maps every 4xx to `{ code: -32003 }` should map `DUPLICATE_COMMAND` (409) to -32002, or let the error through.
+- **Prepare failures map to their codes**: an invalid command is -32602, a ledger refusal -32003, both with
+  `data.submitted: false` (the provider still reports them as not submitted). Previously -32603. Migration: branch on
+  `data.category`, not on -32603.
+- **`describeCantonPrivySigningIntent` wording changed** (titles such as "Send tokens", "Accept mint offer"; buttons
+  such as "Send", "Accept"). Migration: update tests or selectors that matched "Approve Canton transaction" for
+  token-wallet commands.

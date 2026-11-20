@@ -270,7 +270,7 @@ describe("createWallet over the user-signed provider and the simulated registry"
     expect(holder.signings.at(-1)?.uiOptions).toMatchObject({
       showWalletUIs: true,
       isCancellable: true,
-      title: "Approve Canton transaction",
+      title: "Accept mint offer",
     });
   });
 

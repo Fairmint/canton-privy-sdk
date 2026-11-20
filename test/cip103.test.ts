@@ -303,11 +303,13 @@ function acceptPreference(expected: readonly string[]) {
     CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
   );
   return (input: {
+    readonly account: CantonPrivyCip103Account;
     readonly command: CantonPrivyCip103Command;
     readonly packageIdSelectionPreference?: readonly string[];
   }) =>
     JSON.stringify(input.packageIdSelectionPreference ?? []) ===
-      JSON.stringify(expected) && rules({ command: input.command });
+      JSON.stringify(expected) &&
+    rules({ command: input.command, account: input.account });
 }
 
 function prepareExecute(params: Record<string, unknown> = {}) {
@@ -451,9 +453,9 @@ describe("CIP-0103 provider", () => {
     const prompted = await setup();
     await prompted.provider.request(prepareExecute());
     expect(prompted.privy.calls[0]?.options.uiOptions).toEqual({
-      title: "Approve Canton transaction",
-      description: expect.stringContaining("MintOffer_Accept") as string,
-      buttonText: "Approve",
+      title: "Accept mint offer",
+      description: expect.stringContaining("Mint offer: 00mint") as string,
+      buttonText: "Accept",
       isCancellable: true,
       showWalletUIs: true,
     });
@@ -844,6 +846,8 @@ describe("CIP-0103 provider", () => {
     ) as CantonPrivyCip103Command;
     let seen: Record<string, unknown> | undefined;
     const { provider, ledger } = await setup({
+      // The token-wallet rules refuse the extra key; this checks the provider's copy, so allow it.
+      authorizeCommand: () => true,
       approval: {
         mode: "app-confirm",
         confirm: async (request) => {
@@ -1490,10 +1494,20 @@ describe("CIP-0103 backend", () => {
   });
 
   it("allows only listed package-name commands", () => {
-    const allow = allowCantonPrivyCip103Choices(
+    const rules = allowCantonPrivyCip103Choices(
       CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
     );
+    const account = {
+      partyId: `alice::1220${"a".repeat(64)}`,
+      publicKeyBase64: "unused",
+    };
+    const allow = (input: {
+      readonly command: CantonPrivyCip103Command;
+      readonly packageIdSelectionPreference?: readonly string[];
+    }) => rules({ ...input, account });
     expect(allow({ command: mintOfferCommand() })).toBe(true);
+    // A rule with an argument check refuses without the account it checks against.
+    expect(rules({ command: mintOfferCommand() })).toBe(false);
     expect(
       allow({ command: mintOfferCommand(), packageIdSelectionPreference: [] }),
     ).toBe(true);
@@ -1515,7 +1529,7 @@ describe("CIP-0103 backend", () => {
           },
         },
       }),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       allow({
         command: {
@@ -2114,6 +2128,7 @@ describe("privy-managed provider", () => {
         key: Awaited<ReturnType<typeof createEd25519Key>>,
       ) => string;
       readonly authorizeCommand?: (input: {
+        readonly account: CantonPrivyCip103Account;
         readonly command: CantonPrivyCip103Command;
         readonly packageIdSelectionPreference?: readonly string[];
       }) => boolean;

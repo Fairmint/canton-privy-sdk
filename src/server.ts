@@ -22,6 +22,7 @@ import {
   type CantonPrivyCip103Client,
   type CantonPrivyCip103Command,
   type CantonPrivyCip103DisclosedContract,
+  type CantonPrivyCip103ErrorCategory,
   type CantonPrivyCip103Wire,
   type CantonPrivyErrorCode,
   type CantonPrivyErrorPhase,
@@ -60,6 +61,12 @@ import {
   type CantonPrivyCip103Provider,
   type Cip103SigningSeam,
 } from "./internal/provider.js";
+
+import { classifyLedgerFailure } from "./internal/ledger-errors.js";
+import {
+  cantonPrivyTokenWalletPolicy,
+  type CantonPrivyCip103Read,
+} from "./internal/rules.js";
 
 export type { CantonPrivyCip103Provider };
 
@@ -1010,20 +1017,6 @@ export function createInMemoryCantonPrivyReplayStore(): CantonPrivyReplayStore {
 export type CantonPrivyCip103HashingScheme =
   "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3";
 
-/** The only ledger reads the backend forwards. The adapter receives these constants, never the browser's string. */
-export type CantonPrivyCip103Read =
-  | {
-      readonly requestMethod: "get";
-      readonly resource: "/v2/state/ledger-end";
-    }
-  | {
-      readonly requestMethod: "post";
-      readonly resource:
-        "/v2/state/active-contracts-page" | "/v2/state/active-contracts";
-      /** Rebuilt and validated: filtered to the caller's party only. */
-      readonly body: Readonly<Record<string, unknown>>;
-    };
-
 /**
  * The participant the app hosts its users' external parties on, structurally (typically over
  * `@fairmint/canton-node-sdk`'s Ledger JSON API client; see the README).
@@ -1044,7 +1037,15 @@ export interface CantonPrivyCip103Ledger {
   }>;
   /**
    * Execute the signed submission and wait for its completion. Use the same participant user as `prepareSubmission`,
-   * so command deduplication applies. Throw `{ code: -32003, message }` when the ledger rejected the transaction.
+   * and pass `deduplicationPeriodMs` as the submission's deduplication period (`{ DeduplicationDuration: { value: {
+   * seconds, nanos } } }`): it covers the prepared operation's whole lifetime plus clock skew, so the participant
+   * refuses a replay of the same signed operation on any instance (`DUPLICATE_COMMAND`). That is the replay guard
+   * across instances; a port that drops it falls back to the participant's default (30 seconds in
+   * `@fairmint/canton-node-sdk`). {@link createNodeSdkCip103Ledger} forwards it.
+   *
+   * Throw `{ code: -32003, message }` when the ledger rejected the transaction, or the ledger client's own error (its
+   * `status` and Canton error body), which the backend classifies: a definite refusal is -32003, a duplicate or
+   * anything else -32002 (outcome unknown).
    */
   executeSubmissionAndWait(input: {
     readonly partyId: string;
@@ -1053,6 +1054,8 @@ export interface CantonPrivyCip103Ledger {
     readonly preparedTransaction: string;
     readonly hashingSchemeVersion: CantonPrivyCip103HashingScheme;
     readonly submissionId: string;
+    /** The command deduplication period to submit with: the backend's `ttlMs` plus a skew margin. */
+    readonly deduplicationPeriodMs: number;
   }): Promise<{ readonly updateId: string; readonly completionOffset: number }>;
   /**
    * Only ever receives one of the three constant reads. On failure throw the HTTP error with its `status` (429 becomes
@@ -1084,114 +1087,17 @@ export interface CantonPrivyCip103Backend<TAuth> {
   ) => Promise<CantonPrivyCip103Response>;
 }
 
-/** A command a {@link allowCantonPrivyCip103Choices} rule allows. */
-export interface CantonPrivyCip103CommandRule {
-  /** The package-name reference (`#pkg:Module:Entity`): the template, or for an interface choice the interface. */
-  readonly templateId: `#${string}:${string}:${string}`;
-  /** The choice an `ExerciseCommand` (or the `kind` below) exercises. */
-  readonly choice?: string;
-  /** Allows a `CreateCommand` of the template. */
-  readonly create?: true;
-  /** Allows this command kind instead of `ExerciseCommand`; both are refused unless a rule names them. */
-  readonly kind?: "CreateAndExerciseCommand" | "ExerciseByKeyCommand";
-}
-
-/** Ready rules for `@fairmint/canton-node-sdk`'s token-wallet writes. */
-export const CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES: readonly CantonPrivyCip103CommandRule[] =
-  Object.freeze([
-    {
-      templateId:
-        "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer",
-      choice: "MintOffer_Accept",
-    },
-    {
-      templateId:
-        "#utility-registry-app-v0:Utility.Registry.App.V0.Service.AllocationFactory:AllocationFactory",
-      choice: "AllocationFactory_RequestBurn",
-    },
-    {
-      templateId:
-        "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory",
-      choice: "TransferFactory_Transfer",
-    },
-    ...(
-      [
-        "TransferInstruction_Accept",
-        "TransferInstruction_Reject",
-        "TransferInstruction_Withdraw",
-      ] as const
-    ).map((choice) => ({
-      templateId:
-        "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferInstruction" as const,
-      choice,
-    })),
-    {
-      templateId:
-        "#utility-registry-app-v0:Utility.Registry.App.V0.Model.TransferPreapproval:TransferPreapproval",
-      create: true,
-    },
-  ] satisfies CantonPrivyCip103CommandRule[]);
-
-const PACKAGE_NAME_REFERENCE_PATTERN = /^#[^:\s]+:[^:\s]+:[^:\s]+$/u;
-
-/**
- * A deny-by-default `authorizeCommand` that allows only the listed commands. It matches the exact package-name
- * reference (`#pkg:Module:Entity`) and choice, so the package-ID form of a template is refused. It also refuses any
- * non-empty `packageIdSelectionPreference`: a preference can pin which vetted package version the reference runs, which
- * a rule naming only the reference cannot judge (canton-node-sdk wallets never send one).
- */
-export function allowCantonPrivyCip103Choices(
-  rules: readonly CantonPrivyCip103CommandRule[],
-): (input: {
-  readonly command: CantonPrivyCip103Command;
-  readonly packageIdSelectionPreference?: readonly string[];
-}) => boolean {
-  const checked = rules.map((rule) => {
-    const valid =
-      isRecord(rule) &&
-      typeof rule.templateId === "string" &&
-      PACKAGE_NAME_REFERENCE_PATTERN.test(rule.templateId) &&
-      (rule.create === true
-        ? rule.choice === undefined && rule.kind === undefined
-        : typeof rule.choice === "string" &&
-          rule.choice.length > 0 &&
-          rule.create === undefined) &&
-      (rule.kind === undefined ||
-        rule.kind === "CreateAndExerciseCommand" ||
-        rule.kind === "ExerciseByKeyCommand");
-    if (!valid) {
-      throw new CantonPrivyError(
-        "INVALID_SIGNING_REQUEST",
-        "input",
-        "Each rule needs a #pkg:Module:Entity templateId and either a choice or create: true.",
-      );
-    }
-    return Object.freeze({ ...rule });
-  });
-  return ({ command, packageIdSelectionPreference }) => {
-    if (
-      packageIdSelectionPreference !== undefined &&
-      packageIdSelectionPreference.length > 0
-    ) {
-      return false;
-    }
-    const parts = cip103CommandParts(command);
-    if (!parts) return false;
-    const templateId = parts.body["templateId"];
-    const choice = parts.body["choice"];
-    return checked.some((rule) => {
-      if (rule.templateId !== templateId) return false;
-      switch (parts.kind) {
-        case "CreateCommand":
-          return rule.create === true;
-        case "ExerciseCommand":
-          return rule.kind === undefined && rule.choice === choice;
-        default:
-          return rule.kind === parts.kind && rule.choice === choice;
-      }
-    });
-  };
-}
+export {
+  CANTON_PRIVY_CIP103_TOKEN_WALLET_ACTION_RULES,
+  CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
+  allowCantonPrivyCip103Choices,
+  cantonPrivyTokenWalletPolicy,
+  type CantonPrivyCip103CommandCheckInput,
+  type CantonPrivyCip103CommandRule,
+  type CantonPrivyCip103LedgerReader,
+  type CantonPrivyCip103Read,
+  type CantonPrivyCip103RuleInput,
+} from "./internal/rules.js";
 
 /** The HTTP status for a CIP-0103 error code. */
 export function cantonPrivyCip103HttpStatus(code: number): number {
@@ -1262,13 +1168,41 @@ export interface CantonPrivyPartyLedger {
    */
   allocate(input: {
     readonly partyId: string;
+    readonly partyHint: string;
     readonly synchronizerId: string;
+    /** The party's key, base64 DER, so an allocation pipeline can check the party against it again. */
+    readonly publicKeyBase64: string;
     readonly publicKeyFingerprint: string;
+    /** The topology multi-hash the signature covers (what `generateTopology` returned), hex. */
+    readonly multiHashHex: string;
     readonly signatureBase64: string;
     readonly topologyTransactions: readonly string[];
     readonly submissionId: string;
   }): Promise<{ readonly outcome: "created" | "already-existed" }>;
 }
+
+/** What the backend's `onError` hook receives for each error it answers. */
+export interface CantonPrivyCip103ErrorEvent {
+  /** The operation, once the request named a known one. */
+  readonly op?: CantonPrivyCip103Op;
+  /** The claimed account's party, once the request named one. */
+  readonly partyId?: string;
+  /** The CIP-0103 code and message the response carries. */
+  readonly code: number;
+  readonly message: string;
+  readonly category?: CantonPrivyCip103ErrorCategory;
+  readonly cantonErrorId?: string;
+  /** What threw, when something did (the ledger port, a policy, `resolveAccount`). Server logs only. */
+  readonly cause?: unknown;
+}
+
+/**
+ * Added to the backend's `ttlMs` for the ledger's command deduplication period: allowance for clock skew between the
+ * instances that issue and verify a binding token and the participant. The participant's maximum deduplication
+ * duration (Canton's default is 7 days) must stay above `ttlMs` plus this.
+ */
+export const CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS = 5 * 60_000;
+const DEFAULT_PREPARED_TTL_MS = 5 * 60_000;
 
 /**
  * The server half of every provider, for both wallet kinds: mount `handle` on one POST route, after authenticating
@@ -1290,7 +1224,10 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   /** At least 32 bytes of secret key material, shared by every instance that verifies submissions. */
   readonly secret: string | Uint8Array;
   readonly replayStore: CantonPrivyReplayStore;
-  /** How long a prepared operation stays signable (approval included). Defaults to 5 minutes; at most 15 minutes. */
+  /**
+   * How long a prepared operation stays signable (approval included). Defaults to 5 minutes; at most 15 minutes. Every
+   * execute asks the ledger to deduplicate the command for `ttlMs` plus {@link CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS}.
+   */
   readonly ttlMs?: number;
   readonly now?: () => number;
   readonly ledger: CantonPrivyCip103Ledger;
@@ -1307,11 +1244,12 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     context: { readonly op: CantonPrivyCip103Op },
   ) => Promise<CantonPrivyCip103Account | null>;
   /**
-   * Deny-by-default write policy, for example `allowCantonPrivyCip103Choices(CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES)`.
+   * Deny-by-default write policy. Defaults to {@link cantonPrivyTokenWalletPolicy} with this backend's ledger: exactly
+   * `@fairmint/canton-node-sdk`'s token-wallet actions, with their argument checks and the preapproval coverage read.
    * It receives `auth`, so managed parties can get a narrower allowlist; keep managed rules at least as narrow as
    * user-signed ones.
    */
-  readonly authorizeCommand: (input: {
+  readonly authorizeCommand?: (input: {
     readonly auth: TAuth;
     readonly account: CantonPrivyCip103Account;
     readonly command: CantonPrivyCip103Command;
@@ -1328,6 +1266,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   readonly synchronizerId: string | (() => Promise<string>);
   /** The largest `maxPageSize` of a paged read. Defaults to 1000; at least 200. */
   readonly maxPageSize?: number;
+  /**
+   * Called for every error the backend answers, with the real cause (`cause`: what the ledger port, a policy or
+   * `resolveAccount` threw, when something threw). For the app's server logs only: the cause may name contracts,
+   * parties or URLs, so never send it to the browser. The response carries only `code`, `message` and the bounded
+   * `data` (`category`, `cantonErrorId`, `status`). A throwing hook is ignored.
+   */
+  readonly onError?: (event: CantonPrivyCip103ErrorEvent) => void;
   /** Party onboarding. Without it, `prepareParty` and `allocateParty` are -32601. */
   readonly onboarding?: {
     readonly ledger: CantonPrivyPartyLedger;
@@ -1358,8 +1303,14 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   if (typeof options.resolveAccount !== "function") {
     throw invalidOption("resolveAccount is required.");
   }
-  if (typeof options.authorizeCommand !== "function") {
-    throw invalidOption("authorizeCommand is required.");
+  if (
+    options.authorizeCommand !== undefined &&
+    typeof options.authorizeCommand !== "function"
+  ) {
+    throw invalidOption("authorizeCommand must be a function.");
+  }
+  if (options.onError !== undefined && typeof options.onError !== "function") {
+    throw invalidOption("onError must be a function.");
   }
   if (
     typeof options.synchronizerId !== "function" &&
@@ -1410,26 +1361,54 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       ...(options.now !== undefined ? { now: options.now } : {}),
     });
   const { ledger } = options;
+  const ttlMs = options.ttlMs ?? DEFAULT_PREPARED_TTL_MS;
+  const deduplicationPeriodMs =
+    ttlMs + CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS;
+  const authorizeCommand =
+    options.authorizeCommand ??
+    cantonPrivyTokenWalletPolicy({
+      ledger,
+      ...(options.now !== undefined ? { now: options.now } : {}),
+    });
+  /** What threw behind an error the backend answers, for `onError`. */
+  const causes = new WeakMap<CantonPrivyCip103Error, unknown>();
   const fail = (
     code: number,
     message: string,
     data?: Readonly<Record<string, unknown>>,
-  ) => new CantonPrivyCip103Error(code, message, data);
+    cause?: unknown,
+  ) => {
+    const error = new CantonPrivyCip103Error(code, message, data);
+    if (cause !== undefined) causes.set(error, cause);
+    return error;
+  };
   const badParams = (message: string) => fail(CODES.invalidParams, message);
-  const unauthorized = (message = "The caller does not own this account.") =>
-    fail(CODES.unauthorized, message);
+  const unauthorized = (
+    message = "The caller does not own this account.",
+    cause?: unknown,
+  ) => fail(CODES.unauthorized, message, undefined, cause);
+
+  interface Trace {
+    op?: CantonPrivyCip103Op;
+    partyId?: string;
+  }
 
   async function handle(
     body: unknown,
     auth: TAuth,
   ): Promise<CantonPrivyCip103Response> {
+    const trace: Trace = {};
     try {
-      return { status: 200, body: { result: await dispatch(body, auth) } };
+      return {
+        status: 200,
+        body: { result: await dispatch(body, auth, trace) },
+      };
     } catch (error) {
       const failure =
         error instanceof CantonPrivyCip103Error
           ? error
-          : fail(CODES.internalError, "Internal error.");
+          : fail(CODES.internalError, "Internal error.", undefined, error);
+      report(failure, trace);
       return {
         status: cantonPrivyCip103HttpStatus(failure.code),
         body: {
@@ -1443,7 +1422,36 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     }
   }
 
-  async function dispatch(body: unknown, auth: TAuth): Promise<unknown> {
+  function report(failure: CantonPrivyCip103Error, trace: Trace): void {
+    const { onError } = options;
+    if (!onError) return;
+    const category = failure.data?.["category"];
+    const cantonErrorId = failure.data?.["cantonErrorId"];
+    const cause = causes.get(failure);
+    try {
+      onError(
+        Object.freeze({
+          ...(trace.op !== undefined ? { op: trace.op } : {}),
+          ...(trace.partyId !== undefined ? { partyId: trace.partyId } : {}),
+          code: failure.code,
+          message: failure.message,
+          ...(typeof category === "string"
+            ? { category: category as CantonPrivyCip103ErrorCategory }
+            : {}),
+          ...(typeof cantonErrorId === "string" ? { cantonErrorId } : {}),
+          ...(cause !== undefined ? { cause } : {}),
+        }),
+      );
+    } catch {
+      // The app's logging must not change the answer.
+    }
+  }
+
+  async function dispatch(
+    body: unknown,
+    auth: TAuth,
+    trace: Trace,
+  ): Promise<unknown> {
     if (
       !isRecord(body) ||
       !hasOnlyKeys(body, ["protocol", "version", "op", "account", "params"]) ||
@@ -1462,6 +1470,14 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       op !== "allocateParty"
     ) {
       throw fail(CODES.methodNotFound, "Unknown operation.");
+    }
+    trace.op = op;
+    const claimedAccount = body["account"];
+    if (
+      isRecord(claimedAccount) &&
+      isBoundedIdentifier(claimedAccount["partyId"])
+    ) {
+      trace.partyId = claimedAccount["partyId"];
     }
     const params = body["params"];
     if (op === "prepareParty" || op === "allocateParty") {
@@ -1515,12 +1531,14 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     const failure =
       error instanceof CantonPrivyCip103Error
         ? error
-        : fail(CODES.internalError, "Internal error.");
+        : fail(CODES.internalError, "Internal error.", undefined, error);
     if (failure.code === CODES.resourceUnavailable) return failure;
-    return fail(failure.code, failure.message, {
-      ...failure.data,
-      submitted: false,
-    });
+    return fail(
+      failure.code,
+      failure.message,
+      { ...failure.data, submitted: false },
+      causes.get(failure),
+    );
   }
 
   async function authenticate(
@@ -1557,8 +1575,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     let resolved: CantonPrivyCip103Account | null;
     try {
       resolved = await options.resolveAccount(auth, claimed, { op });
-    } catch {
-      throw unauthorized();
+    } catch (error) {
+      throw unauthorized(undefined, error);
     }
     if (
       !isRecord(resolved) ||
@@ -1618,7 +1636,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
 
     let allowed: unknown;
     try {
-      allowed = await options.authorizeCommand({
+      allowed = await authorizeCommand({
         auth,
         account,
         command,
@@ -1634,11 +1652,19 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
             }
           : {}),
       });
-    } catch {
-      throw fail(CODES.internalError, "The command policy failed.");
+    } catch (error) {
+      throw fail(
+        CODES.internalError,
+        "The command policy failed.",
+        { submitted: false },
+        error,
+      );
     }
     if (allowed !== true) {
-      throw fail(CODES.invalidInput, "Command not allowed.");
+      throw fail(CODES.invalidInput, "Command not allowed.", {
+        category: "not-allowed",
+        submitted: false,
+      });
     }
 
     const synchronizerId = await resolveSynchronizer(
@@ -1660,7 +1686,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           : {}),
       });
     } catch (error) {
-      throw ledgerFailure(error, "The ledger could not prepare the command.");
+      throw ledgerFailure(error, "The ledger could not prepare the command.", {
+        submitted: false,
+      });
     }
     if (
       !isRecord(prepared) ||
@@ -1775,17 +1803,10 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         preparedTransaction: state.preparedTransaction,
         hashingSchemeVersion: state.hashingSchemeVersion,
         submissionId: operation.operationId,
+        deduplicationPeriodMs,
       });
     } catch (error) {
-      if (isRecord(error) && error["code"] === CODES.transactionRejected) {
-        throw fail(
-          CODES.transactionRejected,
-          boundedText(error["message"]) ??
-            "The ledger rejected the transaction.",
-          { commandId },
-        );
-      }
-      throw outcomeUnknown(commandId);
+      throw executeFailure(error, commandId);
     }
     const updateId = isRecord(result) ? result["updateId"] : undefined;
     const completionOffset = isRecord(result)
@@ -1806,12 +1827,73 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   function outcomeUnknown(
     commandId: string | undefined,
     message = "The transaction outcome is unknown; do not automatically resubmit.",
+    data?: Readonly<Record<string, unknown>>,
+    cause?: unknown,
   ): CantonPrivyCip103Error {
+    const fields = {
+      ...(commandId === undefined ? {} : { commandId }),
+      ...data,
+    };
     return fail(
       CODES.resourceUnavailable,
       message,
-      commandId === undefined ? undefined : { commandId },
+      Object.keys(fields).length > 0 ? fields : undefined,
+      cause,
     );
+  }
+
+  /**
+   * An execute the ledger port failed. `{ code: -32003 }` is a rejection. Otherwise the error is classified: a definite
+   * refusal (the participant answered 4xx: an invalid command, a contract not found, a Daml error) is -32003 too; a
+   * duplicate (`DUPLICATE_COMMAND`: a replay, or a retry of an operation that already ran) and anything else is -32002,
+   * since the operation may have executed.
+   */
+  function executeFailure(
+    error: unknown,
+    commandId: string,
+  ): CantonPrivyCip103Error {
+    const cause = classifyLedgerFailure(error);
+    const data = { commandId, ...causeData(cause) };
+    if (isRecord(error) && error["code"] === CODES.transactionRejected) {
+      return fail(
+        CODES.transactionRejected,
+        boundedText(error["message"]) ?? "The ledger rejected the transaction.",
+        { ...data, category: "ledger-rejected" },
+        error,
+      );
+    }
+    if (
+      cause.category === "ledger-rejected" ||
+      cause.category === "invalid-command"
+    ) {
+      return fail(
+        CODES.transactionRejected,
+        cause.cantonErrorId !== undefined
+          ? `The ledger rejected the transaction (${cause.cantonErrorId}).`
+          : "The ledger rejected the transaction.",
+        data,
+        error,
+      );
+    }
+    if (cause.category === "duplicate") {
+      return outcomeUnknown(
+        undefined,
+        "The ledger already has this operation; it was submitted before. Do not resubmit.",
+        data,
+        error,
+      );
+    }
+    return outcomeUnknown(undefined, undefined, data, error);
+  }
+
+  function causeData(cause: ReturnType<typeof classifyLedgerFailure>) {
+    return {
+      category: cause.category,
+      ...(cause.cantonErrorId !== undefined
+        ? { cantonErrorId: cause.cantonErrorId }
+        : {}),
+      ...(cause.status !== undefined ? { status: cause.status } : {}),
+    };
   }
 
   async function prepareParty(
@@ -1840,8 +1922,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     let allowed: unknown;
     try {
       allowed = await party.authorizeParty({ auth, account, partyHint });
-    } catch {
-      throw fail(CODES.internalError, "The party policy failed.");
+    } catch (error) {
+      throw fail(
+        CODES.internalError,
+        "The party policy failed.",
+        undefined,
+        error,
+      );
     }
     if (allowed !== true) {
       throw fail(CODES.invalidInput, "Party not allowed.");
@@ -1860,7 +1947,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         synchronizerId,
       });
     } catch (error) {
-      throw ledgerFailure(error, "The ledger could not prepare the party.");
+      throw ledgerFailure(error, "The ledger could not prepare the party.", {
+        submitted: false,
+      });
     }
     if (
       !isRecord(topology) ||
@@ -1937,16 +2026,21 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     try {
       result = await party.ledger.allocate({
         partyId: operation.partyId,
+        partyHint: state.partyHint,
         synchronizerId: operation.synchronizerId,
+        publicKeyBase64: operation.publicKeyBase64,
         publicKeyFingerprint: operation.publicKeyFingerprint,
+        multiHashHex: operation.payloadHex,
         signatureBase64,
         topologyTransactions: state.topologyTransactions,
         submissionId: operation.operationId,
       });
-    } catch {
+    } catch (error) {
       throw outcomeUnknown(
         undefined,
         "The party allocation outcome is unknown.",
+        causeData(classifyLedgerFailure(error)),
+        error,
       );
     }
     const outcome = isRecord(result) ? result["outcome"] : undefined;
@@ -2081,9 +2175,11 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         throw fail(
           CODES.unsupportedMethod,
           "The participant does not serve this ledger read.",
+          undefined,
+          error,
         );
       }
-      throw ledgerFailure(error, "The ledger read failed.");
+      throw ledgerFailure(error, "The ledger read failed.", undefined, true);
     }
   }
 
@@ -2176,18 +2272,298 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     };
   }
 
+  /**
+   * A prepare or read the ledger port failed: `{ code }` with a CIP-0103 code is kept; otherwise the error is
+   * classified, and the response says why in `data` (never the port's message, which may name contracts or parties).
+   * For a prepare, an invalid command is -32602 and a ledger refusal -32003 (nothing was submitted); a rate limit is
+   * -32005; anything else -32603.
+   */
   function ledgerFailure(
     error: unknown,
     message: string,
+    extra?: Readonly<Record<string, unknown>>,
+    read = false,
   ): CantonPrivyCip103Error {
-    if (isRecord(error) && error["status"] === 429) {
-      return fail(CODES.limitExceeded, "The ledger rate-limited the request.");
-    }
+    const cause = classifyLedgerFailure(error);
+    const data = { ...causeData(cause), ...extra };
     if (isRecord(error) && isCantonPrivyCip103ErrorCode(error["code"])) {
-      return fail(error["code"], boundedText(error["message"]) ?? message);
+      return fail(
+        error["code"],
+        boundedText(error["message"]) ?? message,
+        extra,
+        error,
+      );
     }
-    return fail(CODES.internalError, message);
+    switch (cause.category) {
+      case "rate-limited":
+        return fail(
+          CODES.limitExceeded,
+          "The ledger rate-limited the request.",
+          data,
+          error,
+        );
+      case "invalid-command":
+        return read
+          ? fail(CODES.internalError, message, data, error)
+          : fail(
+              CODES.invalidParams,
+              `${message} The ledger found the command invalid.`,
+              data,
+              error,
+            );
+      case "ledger-rejected":
+        return read
+          ? fail(CODES.internalError, message, data, error)
+          : fail(
+              CODES.transactionRejected,
+              cause.cantonErrorId !== undefined
+                ? `${message} The ledger refused it (${cause.cantonErrorId}).`
+                : `${message} The ledger refused it.`,
+              data,
+              error,
+            );
+      case "timeout":
+        return fail(
+          CODES.internalError,
+          `${message} The ledger did not answer in time.`,
+          data,
+          error,
+        );
+      case "unavailable":
+        return fail(
+          CODES.internalError,
+          `${message} The ledger is unavailable.`,
+          data,
+          error,
+        );
+      case "schema":
+        return fail(
+          CODES.internalError,
+          `${message} The ledger client refused the request or its answer.`,
+          data,
+          error,
+        );
+      default:
+        return fail(CODES.internalError, message, data, error);
+    }
   }
 
   return { handle };
+}
+
+// ---------------------------------------------------------------------------
+// A ready ledger port over `@fairmint/canton-node-sdk`'s Ledger JSON API client.
+
+/** The request options the port passes to the ledger client. */
+export interface CantonPrivyNodeSdkRequestConfig {
+  readonly contentType?: "application/json";
+  readonly includeBearerToken?: boolean;
+}
+
+/**
+ * The part of `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient` the port uses, structurally, so this package needs no
+ * dependency on it: the client's base URL and its authenticated JSON GET and POST (which throw node-sdk's `ApiError`,
+ * with the participant's `status` and Canton error body, on a failure).
+ */
+export interface CantonPrivyNodeSdkLedgerClient {
+  getApiUrl(): string;
+  makeGetRequest<T>(
+    url: string,
+    config?: CantonPrivyNodeSdkRequestConfig,
+  ): Promise<T>;
+  makePostRequest<T, Body = unknown>(
+    url: string,
+    data: Body,
+    config?: CantonPrivyNodeSdkRequestConfig,
+  ): Promise<T>;
+}
+
+/**
+ * The backend's {@link CantonPrivyCip103Ledger} over `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, ready to use:
+ *
+ * - `prepareSubmission` posts `/v2/interactive-submission/prepare` as `userId`, acting as the party only (`actAs:
+ *   [partyId]`, `readAs: []`), and returns the prepared hash as hex.
+ * - `executeSubmissionAndWait` posts `/v2/interactive-submission/executeAndWait` as the same `userId` with the party's
+ *   Ed25519 signature and the backend's deduplication period, so the participant refuses a replay of a signed operation
+ *   on any instance. The client's errors pass through for the backend to classify.
+ * - `read` forwards the backend's constant reads; once the participant answered the paged read with 404, 405 or 501
+ *   (Canton 3.5 serves it as GET only), later paged reads answer 404 without a round trip, so node-sdk's wallet falls
+ *   back to the unpaged read at once.
+ *
+ * `userId` is the participant user both calls run as, which must hold `actAs` rights for the parties the app hosts;
+ * the same user for prepare and execute is what makes command deduplication apply.
+ */
+export function createNodeSdkCip103Ledger(options: {
+  readonly ledgerClient: CantonPrivyNodeSdkLedgerClient;
+  readonly userId: string;
+  /** Defaults to `HASHING_SCHEME_VERSION_V2`. */
+  readonly hashingSchemeVersion?: CantonPrivyCip103HashingScheme;
+}): CantonPrivyCip103Ledger {
+  const { ledgerClient } = options;
+  if (
+    !isRecord(ledgerClient) ||
+    typeof ledgerClient.getApiUrl !== "function" ||
+    typeof ledgerClient.makeGetRequest !== "function" ||
+    typeof ledgerClient.makePostRequest !== "function"
+  ) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "ledgerClient must be @fairmint/canton-node-sdk's LedgerJsonApiClient.",
+    );
+  }
+  const userId = validateRequiredString(options.userId, "userId");
+  const hashingSchemeVersion =
+    options.hashingSchemeVersion ?? "HASHING_SCHEME_VERSION_V2";
+  if (!HASHING_SCHEMES.includes(hashingSchemeVersion)) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2 or V3.",
+    );
+  }
+  const config: CantonPrivyNodeSdkRequestConfig = {
+    contentType: "application/json",
+    includeBearerToken: true,
+  };
+  const url = (path: string) => `${ledgerClient.getApiUrl()}${path}`;
+  let pagedUnserved = false;
+
+  return {
+    async prepareSubmission(input) {
+      const response = await ledgerClient.makePostRequest<unknown>(
+        url("/v2/interactive-submission/prepare"),
+        {
+          userId,
+          commandId: input.commandId,
+          commands: [input.command],
+          actAs: [input.partyId],
+          readAs: [],
+          synchronizerId: input.synchronizerId,
+          disclosedContracts: input.disclosedContracts,
+          packageIdSelectionPreference:
+            input.packageIdSelectionPreference ?? [],
+          verboseHashing: false,
+          hashingSchemeVersion,
+        },
+        config,
+      );
+      const prepared = isRecord(response) ? response : {};
+      const transaction = prepared["preparedTransaction"];
+      const hash = prepared["preparedTransactionHash"];
+      const scheme = prepared["hashingSchemeVersion"] ?? hashingSchemeVersion;
+      if (
+        typeof transaction !== "string" ||
+        transaction.length === 0 ||
+        typeof hash !== "string" ||
+        typeof scheme !== "string" ||
+        !HASHING_SCHEMES.includes(scheme)
+      ) {
+        throw new CantonPrivyError(
+          "TRANSPORT_INVALID_RESPONSE",
+          "transport",
+          "The participant returned an invalid prepared transaction.",
+        );
+      }
+      const hashBytes = base64ToBytes(hash);
+      if (hashBytes.length === 0) {
+        throw new CantonPrivyError(
+          "TRANSPORT_INVALID_RESPONSE",
+          "transport",
+          "The participant returned an empty prepared transaction hash.",
+        );
+      }
+      return {
+        preparedTransaction: transaction,
+        preparedTransactionHashHex: bytesToHex(hashBytes),
+        hashingSchemeVersion: scheme as CantonPrivyCip103HashingScheme,
+      };
+    },
+
+    async executeSubmissionAndWait(input) {
+      if (
+        !Number.isSafeInteger(input.deduplicationPeriodMs) ||
+        input.deduplicationPeriodMs < 1_000
+      ) {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "deduplicationPeriodMs must be a whole number of milliseconds, at least 1 second.",
+        );
+      }
+      const seconds = Math.floor(input.deduplicationPeriodMs / 1_000);
+      const nanos = (input.deduplicationPeriodMs % 1_000) * 1_000_000;
+      const response = await ledgerClient.makePostRequest<unknown>(
+        url("/v2/interactive-submission/executeAndWait"),
+        {
+          userId,
+          preparedTransaction: input.preparedTransaction,
+          hashingSchemeVersion: input.hashingSchemeVersion,
+          submissionId: input.submissionId,
+          deduplicationPeriod: {
+            DeduplicationDuration: { value: { seconds, nanos } },
+          },
+          partySignatures: {
+            signatures: [
+              {
+                party: input.partyId,
+                signatures: [
+                  {
+                    signature: input.signatureBase64,
+                    signedBy: input.publicKeyFingerprint,
+                    format: "SIGNATURE_FORMAT_RAW",
+                    signingAlgorithmSpec: "SIGNING_ALGORITHM_SPEC_ED25519",
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        config,
+      );
+      const executed = isRecord(response) ? response : {};
+      const updateId = executed["updateId"];
+      const completionOffset = executed["completionOffset"];
+      if (
+        typeof updateId !== "string" ||
+        typeof completionOffset !== "number"
+      ) {
+        // The participant accepted the submission but answered something unreadable: the outcome is unknown.
+        throw new CantonPrivyError(
+          "TRANSPORT_INVALID_RESPONSE",
+          "transport",
+          "The participant returned an invalid execution result.",
+        );
+      }
+      return { updateId, completionOffset };
+    },
+
+    async read(input) {
+      if (input.requestMethod === "get") {
+        return ledgerClient.makeGetRequest<unknown>(
+          url(input.resource),
+          config,
+        );
+      }
+      const paged = input.resource === "/v2/state/active-contracts-page";
+      if (paged && pagedUnserved) throw { status: 404 };
+      try {
+        return await ledgerClient.makePostRequest<unknown>(
+          url(input.resource),
+          input.body,
+          config,
+        );
+      } catch (error) {
+        if (
+          paged &&
+          isRecord(error) &&
+          typeof error["status"] === "number" &&
+          UNSERVED_HTTP_STATUSES.has(error["status"])
+        ) {
+          pagedUnserved = true;
+        }
+        throw error;
+      }
+    },
+  };
 }
