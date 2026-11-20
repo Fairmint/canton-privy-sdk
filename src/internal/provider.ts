@@ -28,6 +28,7 @@ import {
   type CantonPrivySigningIntent,
   type CantonPrivyWalletKind,
 } from "../index.js";
+import { normalizeIdentifier } from "./identifier.js";
 import { parseCantonPrivyOperationReceipt } from "./operation.js";
 import { registerCantonPrivyProvider } from "./registry.js";
 import {
@@ -948,7 +949,10 @@ export async function runOnboardingCore<TContext>(options: {
   const cleanup = linkAbortSignal(options.signal, controller);
   const signal = controller.signal;
   try {
-    if (await findExistingParty(client, account, partyHint, signal)) {
+    const exists = await findExistingParty(client, account, partyHint, signal);
+    // A cancellation during the lookup wins over its answer, as it does on the missing-party path.
+    throwIfAborted(signal, abortPhase);
+    if (exists) {
       // Recovery signs nothing: no approval, no signature, no submission.
       return Object.freeze({
         walletKind: seam.kind,
@@ -958,7 +962,6 @@ export async function runOnboardingCore<TContext>(options: {
         recovered: true,
       });
     }
-    throwIfAborted(signal, abortPhase);
     const expected = {
       audience,
       publicKeyBase64,
@@ -1199,8 +1202,8 @@ export function validateRequestTtl(value: number): number {
 }
 
 export function validateIdentifier(value: unknown, label: string): string {
-  const normalized = typeof value === "string" ? value.trim() : "";
-  if (!normalized || normalized.length > 256 || /[\r\n]/u.test(normalized)) {
+  const normalized = normalizeIdentifier(value);
+  if (normalized === undefined) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",

@@ -498,6 +498,65 @@ describe("onboarding with recovery", () => {
     expect(setup.ops).toEqual([]);
   });
 
+  it("rejects as cancelled when the signal aborts while the lookup is pending, even if the party exists", async () => {
+    let answer: ((value: unknown) => void) | undefined;
+    const setup = await userSignedSetup({
+      client: (inner) => ({
+        call: (op, account, params, options) =>
+          op === "findParty"
+            ? new Promise((resolve) => {
+                answer = resolve;
+              })
+            : inner.call(op, account, params, options),
+      }),
+    });
+    setup.partyLedger.parties.add(setup.key.partyId);
+    const controller = new AbortController();
+    const pending = setup.onboard({
+      partyHint: "alice",
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => {
+      expect(answer).toBeDefined();
+    });
+    controller.abort();
+    answer?.({ partyId: setup.key.partyId, exists: true });
+    await expect(pending).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
+    expect(setup.ops).toEqual([]);
+    expect(setup.signMessage).not.toHaveBeenCalled();
+    expect(setup.appConfirm).not.toHaveBeenCalled();
+  });
+
+  it("trims the hint exactly as deriveCantonPrivyPartyId does, and refuses the hints it refuses", async () => {
+    const setup = await userSignedSetup();
+    const derived = deriveCantonPrivyPartyId(
+      setup.key.publicKeyBase64,
+      " alice ",
+    );
+    expect(derived).toBe(setup.key.partyId);
+    await expect(
+      setup.onboard({ partyHint: " alice " }),
+    ).resolves.toMatchObject({ partyId: derived, outcome: "created" });
+    for (const hint of ["a\nb", "a\rb", "x".repeat(257), "   "]) {
+      let thrown: unknown;
+      try {
+        deriveCantonPrivyPartyId(setup.key.publicKeyBase64, hint);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        phase: "input",
+        message: "partyHint is invalid.",
+      });
+      await expect(setup.onboard({ partyHint: hint })).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        phase: "input",
+        message: "partyHint is invalid.",
+      });
+    }
+  });
+
   it("privy-managed: recovers without the policy or Privy signing, and creates an absent party", async () => {
     const key = await createEd25519Key();
     const authorizationKey = await createAuthorizationKey();
@@ -560,6 +619,9 @@ describe("party hint helpers", () => {
     );
     expect(() => deriveCantonPrivyPartyId(key.publicKeyBase64, "a::b")).toThrow(
       /separator/u,
+    );
+    expect(deriveCantonPrivyPartyId(key.publicKeyBase64, " alice\t")).toBe(
+      key.partyId,
     );
   });
 });

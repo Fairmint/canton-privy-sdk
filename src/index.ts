@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 
+import { normalizeIdentifier } from "./internal/identifier.js";
 import { INVISIBLE_CHARACTERS } from "./internal/token-wallet.js";
 import { payloadHexSchema } from "./internal/schemas.js";
 import {
@@ -853,17 +854,29 @@ export function deriveCantonPrivyPartyHint(publicKeyBase64: string): string {
   return `privy-${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64).slice(4, 20)}`;
 }
 
-/** The party ID `partyHint::fingerprint` of a key; `partyHint` defaults to {@link deriveCantonPrivyPartyHint}. */
+/**
+ * The party ID `partyHint::fingerprint` of a key; `partyHint` defaults to {@link deriveCantonPrivyPartyHint}. The hint
+ * is trimmed and checked exactly as onboarding does, so the ID is the one onboarding with the same hint allocates.
+ */
 export function deriveCantonPrivyPartyId(
   publicKeyBase64: string,
   partyHint?: string,
 ): string {
-  const hint = partyHint ?? deriveCantonPrivyPartyHint(publicKeyBase64);
-  if (hint.length === 0 || hint.includes("::")) {
+  const hint = normalizeIdentifier(
+    partyHint ?? deriveCantonPrivyPartyHint(publicKeyBase64),
+  );
+  if (hint === undefined) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "partyHint must be non-empty and must not contain the Canton party separator (::).",
+      "partyHint is invalid.",
+    );
+  }
+  if (hint.includes("::")) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "partyHint must not contain the Canton party separator (::).",
     );
   }
   return `${hint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`;
