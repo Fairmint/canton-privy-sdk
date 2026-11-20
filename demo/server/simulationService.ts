@@ -310,6 +310,12 @@ export class SimulationLedger {
       });
       return { outcome: "created" };
     },
+    // Onboarding's recovery lookup: a party allocated here exists and is hosted here, so a repeat onboarding finds it
+    // and signs nothing. The simulation hosts every party it knows, so there is no "exists elsewhere" case.
+    findParty: async (input) =>
+      this.#parties.has(input.partyId)
+        ? { exists: true, hostedHere: true }
+        : { exists: false },
   };
 
   /**

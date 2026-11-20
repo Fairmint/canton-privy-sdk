@@ -75,7 +75,8 @@ describe("user-signed wallet through the simulated backend", () => {
       requestId: "browser-party-1",
       partyHint: "browser-party",
     });
-    expect(replay.outcome).toBe("already-existed");
+    // The party is on the simulated participant now, so the replay recovers it rather than allocating again.
+    expect(replay).toMatchObject({ outcome: "recovered", recovered: true });
 
     const provider = await createCantonPrivyCip103Provider({
       wallet,
@@ -118,6 +119,58 @@ describe("user-signed wallet through the simulated backend", () => {
         },
       }),
     ).rejects.toMatchObject({ code: -32000, data: { submitted: false } });
+  });
+
+  it("recovers a party on a second onboarding without signing anything", async () => {
+    const runtime = new SimulationRuntime();
+    const { wallet, backend } = userSigned(runtime);
+    let signatures = 0;
+    const counted = {
+      ...wallet,
+      signMessage: async (input: { message: Uint8Array }) => {
+        signatures += 1;
+        return wallet.signMessage(input);
+      },
+    };
+    const created = await onboardCantonPrivyParty({
+      wallet: counted,
+      audience: SIMULATION_AUDIENCE,
+      backend,
+      requestId: "first-onboard",
+      partyHint: "recovered-party",
+    });
+    expect(created).toMatchObject({ outcome: "created", recovered: false });
+    const signedToCreate = signatures;
+    expect(signedToCreate).toBeGreaterThan(0);
+
+    // A new request (another tab, a reload): the lookup finds the party, so nothing is prepared or signed.
+    const again = await onboardCantonPrivyParty({
+      wallet: counted,
+      audience: SIMULATION_AUDIENCE,
+      backend,
+      requestId: "second-onboard",
+      partyHint: "recovered-party",
+    });
+    expect(again).toMatchObject({
+      partyId: created.partyId,
+      outcome: "recovered",
+      recovered: true,
+    });
+    expect(signatures).toBe(signedToCreate);
+    expect(runtime.getState().parties).toHaveLength(1);
+    // The allocation port still answers a repeat allocation as already-existed.
+    await expect(
+      runtime.ledger.parties.allocate({
+        partyId: created.partyId,
+        publicKeyBase64: created.publicKeyBase64,
+        publicKeyFingerprint: created.partyId.split("::")[1] ?? "",
+        synchronizerId: "sync",
+        multiHashHex: "1220",
+        signatureBase64: "",
+        topologyTransactions: [],
+        submissionId: "again",
+      }),
+    ).resolves.toEqual({ outcome: "already-existed" });
   });
 
   it("deduplicates a command ID per party, not across parties", async () => {
@@ -231,7 +284,10 @@ describe("SimulationRuntime", () => {
     });
 
     expect(created.operation.outcome).toBe("created");
-    expect(replay.operation.outcome).toBe("already-existed");
+    expect(replay.operation).toMatchObject({
+      outcome: "recovered",
+      reference: created.operation.partyId,
+    });
     expect(replay.signer).toStrictEqual(created.signer);
     expect(noted.operation).toMatchObject({
       kind: "transaction",
