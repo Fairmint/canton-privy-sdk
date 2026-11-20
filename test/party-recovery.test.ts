@@ -760,6 +760,26 @@ describe("createNodeSdkPartyLedger", () => {
       },
       options: undefined,
     });
+    // Without userId the body carries none (Canton then grants no rights); with one, it names that user.
+    expect(posts[0]?.body).not.toHaveProperty("userId");
+    const granted = fakeClient({ post: () => ({ partyId: input.partyId }) });
+    await createNodeSdkPartyLedger({
+      ledgerClient: granted.client,
+      userId: "app-user",
+    }).allocate(allocation);
+    expect(granted.posts[0]?.body).toMatchObject({ userId: "app-user" });
+    const blank = fakeClient({ post: () => ({ partyId: input.partyId }) });
+    await createNodeSdkPartyLedger({
+      ledgerClient: blank.client,
+      userId: "",
+    }).allocate(allocation);
+    expect(blank.posts[0]?.body).not.toHaveProperty("userId");
+    expect(() =>
+      createNodeSdkPartyLedger({
+        ledgerClient: granted.client,
+        userId: 7 as unknown as string,
+      }),
+    ).toThrowError(/userId must be a string/u);
     const other = fakeClient({ post: () => ({ partyId: "mallory::1220" }) });
     await expect(
       createNodeSdkPartyLedger({ ledgerClient: other.client }).allocate(

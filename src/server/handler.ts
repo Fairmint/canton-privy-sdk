@@ -108,7 +108,8 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
   /** `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`; exactly one of `ledgerClient` (with `userId`) or `ledger`. */
   readonly ledgerClient?: CantonPrivyNodeSdkLedgerClient;
   /**
-   * The participant user prepare and execute run as; required with `ledgerClient`. Without `synchronizerId`, the
+   * The participant user prepare and execute run as; required with `ledgerClient`. The default onboarding port also
+   * allocates each new party with it, so the participant grants it `CanActAs` on that party. Without `synchronizerId`, the
    * client also needs a configured party (node-sdk's `getPartyId()`) to look the synchronizer up; construction checks.
    */
   readonly userId?: string;
@@ -273,7 +274,11 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
     const partyLedger =
       settings.ledger ??
       (options.ledgerClient !== undefined
-        ? createNodeSdkPartyLedger({ ledgerClient: options.ledgerClient })
+        ? // The same participant user that prepares and executes gets CanActAs on each party it allocates.
+          createNodeSdkPartyLedger({
+            ledgerClient: options.ledgerClient,
+            userId: options.userId as string,
+          })
         : undefined);
     if (partyLedger === undefined) {
       throw invalid(

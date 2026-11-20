@@ -26,6 +26,8 @@ const CONFIG: CantonPrivyNodeSdkRequestConfig = Object.freeze({
  *   checks the participant answered for the same party and key; the multi-hash comes back as hex.
  * - `allocate` posts `/v2/parties/external/allocate` with the signed multi-hash, as a mutation (never retried). A 409
  *   `ALREADY_EXISTS` is confirmed with `findParty`: the party is then `already-existed`, else the error is rethrown.
+ *   A non-empty `userId` is sent with it, so the participant grants that user `CanActAs` on the new party (Canton
+ *   grants no rights when it is empty, its default).
  * - `findParty` reads `/v2/parties/{party}`: 404 is not found; otherwise the party exists when the participant lists it,
  *   and `hostedHere` is its `isLocal`.
  *
@@ -35,6 +37,12 @@ export function createNodeSdkPartyLedger(options: {
   readonly ledgerClient: CantonPrivyNodeSdkLedgerClient;
   /** The identity provider the party is allocated under. Defaults to "" (the participant's default). */
   readonly identityProviderId?: string;
+  /**
+   * The participant user that gets `CanActAs` on each newly allocated party: the user that prepares and executes its
+   * transactions (`createCantonPrivyServer` passes its `userId`). Omitted or "" grants no rights, Canton's default.
+   * Only a new allocation grants it: a party that already existed keeps the rights it has.
+   */
+  readonly userId?: string;
 }): Required<CantonPrivyPartyLedger> {
   const { ledgerClient } = options;
   if (
@@ -55,6 +63,14 @@ export function createNodeSdkPartyLedger(options: {
       "INVALID_SIGNING_REQUEST",
       "input",
       "identityProviderId must be a string.",
+    );
+  }
+  const userId = options.userId ?? "";
+  if (typeof userId !== "string") {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "userId must be a string.",
     );
   }
   const url = (path: string) => `${ledgerClient.getApiUrl()}${path}`;
@@ -132,6 +148,7 @@ export function createNodeSdkPartyLedger(options: {
                 signingAlgorithmSpec: "SIGNING_ALGORITHM_SPEC_ED25519",
               },
             ],
+            ...(userId !== "" ? { userId } : {}),
           },
           CONFIG,
         );

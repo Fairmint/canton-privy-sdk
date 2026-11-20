@@ -16,6 +16,7 @@ import {
   CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
   allowCantonPrivyCip103Choices,
   createCantonPrivyServer,
+  type CantonPrivyNodeSdkLedgerClient,
   createInMemoryCantonPrivyRateLimiter,
   type CantonPrivyRateLimiter,
   type CantonPrivyServerCaller,
@@ -110,7 +111,8 @@ async function setup(
   );
   const { keys: _keys, ...rest } = options;
   const server = await createCantonPrivyServer<{ readonly tier: string }>({
-    ledger,
+    // A ledgerClient brings the node-sdk ports instead of the test ledger.
+    ...(options.ledgerClient === undefined ? { ledger } : {}),
     audience: AUDIENCE,
     network: "canton:devnet",
     secret: SECRET,
@@ -569,6 +571,67 @@ describe("createCantonPrivyServer end to end", () => {
       }),
     ).resolves.toMatchObject({ tx: { status: "executed" } });
     expect(ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("allocates a new party for its own userId with the node-sdk party port", async () => {
+    const key = await createEd25519Key();
+    const allocations: unknown[] = [];
+    let partyId = "";
+    const ledgerClient: CantonPrivyNodeSdkLedgerClient = {
+      getApiUrl: () => "https://participant.example",
+      // The lookup finds nothing, so onboarding prepares and allocates.
+      makeGetRequest: async <T>() => ({ partyDetails: [] }) as T,
+      makePostRequest: async <T, Body = unknown>(url: string, body: Body) => {
+        if (url.endsWith("/v2/parties/external/generate-topology")) {
+          partyId = `${(body as { partyHint: string }).partyHint}::${key.fingerprint}`;
+          return {
+            partyId,
+            publicKeyFingerprint: key.fingerprint,
+            topologyTransactions: ["dHg="],
+            multiHash: "EiCrzQ==",
+          } as T;
+        }
+        if (url.endsWith("/v2/parties/external/allocate")) {
+          allocations.push(body);
+          return { partyId } as T;
+        }
+        throw new Error(`unexpected POST ${url}`);
+      },
+    };
+    const { server } = await setup({
+      keys: [key],
+      writes: () => true,
+      ledgerClient,
+      userId: "app-user",
+      onboarding: {},
+    });
+    const backend = createCantonPrivyFetchClient({
+      url: URL_,
+      getHeaders: () => ({ authorization: "Bearer user-1" }),
+      fetch: async (url, init) => server.handle(new Request(url, init)),
+    });
+    await expect(
+      onboardCantonPrivyParty({
+        wallet: {
+          kind: "user-signed" as const,
+          privyWallet: {
+            address: key.address,
+            standardWallet: { name: "Privy" },
+          },
+          signMessage: async (input: { readonly message: Uint8Array }) => ({
+            signature: await key.sign(input.message),
+          }),
+          approval: "auto" as const,
+          appConfirm: async () => true,
+        },
+        audience: AUDIENCE,
+        backend,
+      }),
+    ).resolves.toMatchObject({ outcome: "created" });
+    // The participant grants the user that prepares and executes CanActAs on the new party.
+    expect(allocations).toEqual([
+      expect.objectContaining({ userId: "app-user" }),
+    ]);
   });
 
   it("refuses a key that is not linked to the caller's identity with 4100", async () => {

@@ -311,9 +311,12 @@ const { status, body } = await backend.handle(await request.json(), {
 `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient` (structurally: `getApiUrl`, `makeGetRequest`, `makePostRequest`
 and optionally `getPartyId`, so this package does not depend on node-sdk and needs no casts). It posts the interactive
 prepare and `executeAndWait` itself, and lists the connected synchronizers for `synchronizerParty` (default: node-sdk's
-configured party). `createNodeSdkPartyLedger({ ledgerClient, identityProviderId? })` is the party port: generate the
-topology, allocate (a 409 `ALREADY_EXISTS` is confirmed with the lookup and reported `already-existed`) and look the
-party up (`GET /v2/parties/{party}`). To write your own ports instead, map them onto the same client:
+configured party). `createNodeSdkPartyLedger({ ledgerClient, identityProviderId?, userId? })` is the party port: generate
+the topology, allocate (a 409 `ALREADY_EXISTS` is confirmed with the lookup and reported `already-existed`) and look the
+party up (`GET /v2/parties/{party}`). A non-empty `userId` goes with the allocation, so the participant grants that user
+`CanActAs` on the new party (Canton grants no one any rights by default); `createCantonPrivyServer` passes its own
+`userId`, the user that prepares and executes. A party that already existed keeps the rights it has: if that user
+cannot act or execute as it, a participant admin grants `CanActAs` (or `CanExecuteAs`). To write your own ports instead, map them onto the same client:
 
 - `prepareSubmission` → `prepareExternalTransaction` with one fixed participant `userId` (the same for execute, or
   command deduplication breaks), `actAs: [partyId]`, `readAs: []`, `hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2"`;
