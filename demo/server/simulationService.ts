@@ -451,7 +451,7 @@ export class SimulationLedger {
     const stored: StoredContract = {
       views: {},
       ...contract,
-      contractId: `00sim${this.#contractCounter.toString(16).padStart(6, "0")}`,
+      contractId: `00${this.#contractCounter.toString(16).padStart(64, "0")}`,
       createdAt: new Date(this.#now()).toISOString(),
       offset: this.#offset,
     };
