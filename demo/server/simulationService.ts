@@ -23,7 +23,7 @@ import type {
 import {
   formatDecimalUnits,
   parseDecimalUnits,
-} from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+} from "@fairmint/canton-node-sdk/wallets";
 
 import {
   DA_TEMPLATES,
@@ -805,8 +805,8 @@ export class SimulationLedger {
       return { offset: this.#offset };
     }
     if (input.resource === "/v2/state/active-contracts-page") {
-      // Mirrors Canton 3.5: the paged ACS is served as GET only, so a POST is 405. The backend maps that to 4200 and
-      // node-sdk falls back to the unpaged read.
+      // Mirrors Canton 3.5: the paged ACS is served as GET only, so a POST is 405. The backend maps that to 4200;
+      // node-sdk's wallets (0.0.288) read the unpaged ACS only, and older ones fall back to it on 4200.
       throw { status: 405 };
     }
     const body = input.body as {

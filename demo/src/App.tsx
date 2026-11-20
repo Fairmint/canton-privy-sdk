@@ -6,10 +6,7 @@ import {
   onboardCantonPrivyParty,
   type CantonPrivyUserSignedProvider,
 } from "@fairmint/canton-privy-sdk/browser";
-import {
-  createWallet,
-  type Wallet,
-} from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+import { createWallet, type Wallet } from "@fairmint/canton-node-sdk/wallets";
 
 import { createSimulatedRegistry } from "../server/simulatedRegistry.js";
 import { SIMULATION_NETWORK_ID } from "../server/simulationService.js";
@@ -168,6 +165,8 @@ export function App() {
           provider,
           tokenWallet: createWallet({
             provider,
+            partyId: browserPartyId,
+            network: "devnet", // selects DA's API; the simulated registry answers in its place
             registry: createSimulatedRegistry(),
             isActive: () => live && generation === backend.generation,
           }),

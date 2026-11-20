@@ -3,11 +3,11 @@ import { useCallback, useEffect, useState } from "react";
 import type { CantonPrivyCip103Provider } from "@fairmint/canton-privy-sdk/browser";
 import {
   proveWalletOwnership,
-  type TransferKind,
+  type TransferPlan,
   type Wallet,
   type WalletOwnershipProof,
   type WalletState,
-} from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+} from "@fairmint/canton-node-sdk/wallets";
 
 import type { OwnershipVerdict } from "../server/ownershipChallenges.js";
 import { SIM_ALICE, SIM_INSTRUMENT } from "../server/simulatedRegistry.js";
@@ -44,7 +44,7 @@ export function TokenWalletPanel({
   const [state, setState] = useState<WalletState | null>(null);
   const [ownership, setOwnership] = useState<OwnershipResult | null>(null);
   const [amount, setAmount] = useState("10");
-  const [preview, setPreview] = useState<TransferKind | null>(null);
+  const [preview, setPreview] = useState<TransferPlan | null>(null);
   const ready = wallet !== null && partyId !== null && !busy;
 
   useEffect(() => {
@@ -96,6 +96,7 @@ export function TokenWalletPanel({
     receiver: SIM_ALICE,
     instrumentId: SIM_INSTRUMENT,
     amount,
+    memo: "Sent from the Canton + Privy demo",
   };
   const balance = state?.balances[0];
 
@@ -107,7 +108,7 @@ export function TokenWalletPanel({
           <h2>A token wallet: node-sdk createWallet</h2>
           <p>
             <code>
-              createWallet({"{"} provider, registry {"}"})
+              createWallet({"{"} provider, partyId, network, registry {"}"})
             </code>{" "}
             reads holdings and offers through <code>ledgerApi</code> and submits
             through <code>prepareExecuteAndWait</code>. The registry here is a
@@ -186,10 +187,10 @@ export function TokenWalletPanel({
             "Ownership proof",
             async () => {
               const challenge = await backend.ownershipChallenge(partyId);
-              const proof = await proveWalletOwnership(provider, {
-                challenge,
-                partyId,
-              });
+              const proof = await proveWalletOwnership(
+                { provider, partyId, network: wallet?.network ?? "devnet" },
+                { challenge },
+              );
               const verdict = await backend.verifyOwnership(proof, challenge);
               setOwnership({ proof, verdict });
               return verdict;
@@ -276,18 +277,18 @@ export function TokenWalletPanel({
           disabled={!ready}
           onClick={() =>
             void run(
-              "previewTransfer",
+              "planTransfer",
               async () => {
-                const kind = await wallet!.previewTransfer(transferRequest);
-                setPreview(kind);
-                return kind;
+                const plan = await wallet!.planTransfer(transferRequest);
+                setPreview(plan);
+                return plan;
               },
-              (kind) => `the registry would make an ${kind}`,
+              (plan) => `the registry would make an ${plan.kind}`,
             )
           }
           type="button"
         >
-          previewTransfer
+          planTransfer
         </button>
         <button
           className="button button-primary"
@@ -295,12 +296,13 @@ export function TokenWalletPanel({
           onClick={() =>
             void act(
               "transfer",
-              () =>
-                wallet!.transfer({
-                  ...transferRequest,
-                  memo: "Sent from the Canton + Privy demo",
-                  ...(preview !== null ? { expectedKind: preview } : {}),
-                }),
+              async () => {
+                // The confirmed plan when there is one (submit refuses it if the registry now answers another kind).
+                const plan =
+                  preview ?? (await wallet!.planTransfer(transferRequest));
+                setPreview(null);
+                return plan.submit();
+              },
               (result) => `${result.kind} ${result.updateId}`,
             )
           }
@@ -311,9 +313,9 @@ export function TokenWalletPanel({
       </div>
       {preview ? (
         <p className="quiet-copy">
-          Preview: the registry would make an <strong>{preview}</strong> (alice
-          has no preapproval), so the tokens wait in a transfer offer until she
-          accepts, or you withdraw it.
+          Plan: the registry would make an <strong>{preview.kind}</strong>{" "}
+          (alice has no preapproval), so the tokens wait in a transfer offer
+          until she accepts, or you withdraw it.
         </p>
       ) : null}
       <OfferList

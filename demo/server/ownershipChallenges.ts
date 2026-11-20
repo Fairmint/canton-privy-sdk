@@ -4,7 +4,7 @@
  * proof with node-sdk's `verifyWalletOwnership` (Node only, `runtime.ts`); the static build checks it in the page
  * (`src/ownership.ts`), which proves nothing to anyone but the simulation. Browser-safe.
  */
-import type { WalletOwnershipChallenge } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+import type { WalletOwnershipChallenge } from "@fairmint/canton-node-sdk/wallets";
 
 /** The host the user proves ownership to. A real server names its own host from its configuration. */
 export const OWNERSHIP_DOMAIN = "canton-privy-demo.localhost";

@@ -1,4 +1,4 @@
-const BROWSER_CODE = `import { createWallet, proveWalletOwnership } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+const BROWSER_CODE = `import { createWallet, proveWalletOwnership } from "@fairmint/canton-node-sdk/wallets";
 import {
   createCantonPrivyCip103Provider,
   createCantonPrivyFetchClient,
@@ -32,13 +32,14 @@ const provider = await createCantonPrivyCip103Provider({
 provider.setApproval(autoSign ? "auto" : "prompt");
 
 // 3. A token wallet over it: CIP-56 and DA Utility Registry actions.
-const tokenWallet = createWallet({ provider, network: "devnet" }); // DA's registry client for DevNet
+const tokenWallet = createWallet({ provider, partyId, network: "devnet" }); // DA's registry API for DevNet
 const state = await tokenWallet.loadState(); // holdings, balances, transfer offers, mint offers: one snapshot
 const mintOffer = state.mintOffers[0];
 if (mintOffer) await tokenWallet.acceptMintOffer(mintOffer.contractId);
 
-const kind = await tokenWallet.previewTransfer({ receiver, instrumentId, amount: "10" }); // "direct" or "offer"
-await tokenWallet.transfer({ receiver, instrumentId, amount: "10", memo: "Lunch", expectedKind: kind });
+const plan = await tokenWallet.planTransfer({ receiver, instrumentId, amount: "10", memo: "Lunch" });
+// plan.kind is "direct" or "offer": show it, then submit exactly that plan once the user confirms.
+await plan.submit();
 
 // Each write changes the ledger: read a fresh snapshot before acting on offers.
 const { transferOffers } = await tokenWallet.loadState();
@@ -52,7 +53,7 @@ if (incoming) {
 }
 
 // Ownership: your server issues the challenge and verifies the proof (verifyWalletOwnership).
-const proof = await proveWalletOwnership(provider, { challenge, partyId });`;
+const proof = await proveWalletOwnership({ provider, partyId, network: "devnet" }, { challenge });`;
 
 const SERVER_CODE = `import {
   cantonPrivyTokenWalletPolicy,

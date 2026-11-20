@@ -1,7 +1,7 @@
 import type {
   WalletOwnershipChallenge,
   WalletOwnershipProof,
-} from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+} from "@fairmint/canton-node-sdk/wallets";
 
 import type { OwnershipVerdict } from "../server/ownershipChallenges.js";
 import type { ManagedOperationResult, SimulationState } from "./types";

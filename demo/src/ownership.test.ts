@@ -8,7 +8,7 @@ import {
   buildWalletOwnershipMessage,
   type WalletOwnershipChallenge,
   type WalletOwnershipProof,
-} from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+} from "@fairmint/canton-node-sdk/wallets";
 
 import { verifyOwnershipInPage } from "./ownership";
 

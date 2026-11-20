@@ -47,8 +47,8 @@ app.all("/api/canton", (request) => server.handle(request));
 Browser: create (or recover) the user's party, then a CIP-0103 provider and node-sdk's token wallet on top.
 
 ```ts
-// node-sdk 0.0.286's wallets entry (it has no ./wallets export yet).
-import { createWallet } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+// node-sdk's browser-safe wallets entry (the ./wallets export needs @fairmint/canton-node-sdk >= 0.0.288).
+import { createWallet } from "@fairmint/canton-node-sdk/wallets";
 import {
   createCantonPrivyCip103Provider,
   createCantonPrivyFetchClient,
@@ -366,7 +366,7 @@ What the backend enforces, and what the app must add:
 ## User-signed (browser)
 
 ```ts
-import { createWallet } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+import { createWallet } from "@fairmint/canton-node-sdk/wallets";
 import { useSignMessage } from "@privy-io/react-auth/solana";
 import {
   createCantonPrivyCip103Provider,
@@ -475,7 +475,7 @@ on this participant (`hostedHere: false`) is refused with -32000 `not-allowed`.
 ## Privy-managed (server)
 
 ```ts
-import { createWallet } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+import { createWallet } from "@fairmint/canton-node-sdk/wallets";
 import {
   createCantonPrivyCip103Provider,
   onboardCantonPrivyParty,
@@ -584,11 +584,12 @@ before.
 
 ## canton-node-sdk version
 
-These examples and `npm run check:node-sdk-compat` target `@fairmint/canton-node-sdk` 0.0.286, whose one
-`createWallet` offers the CIP-56 actions with any registry and DA's mint, burn and preapproval actions with DA's
-registry. The token-wallet rules match the commands 0.0.286 builds, and `npm run check:node-sdk-compat` checks that
-node-sdk's `LedgerJsonApiClient` fits `createNodeSdkCip103Ledger` (also with `CANTON_NODE_SDK_VERSION=0.0.286`, for the
-type check).
+The examples import `createWallet` from `@fairmint/canton-node-sdk/wallets`, node-sdk's browser-safe wallets entry,
+which needs `@fairmint/canton-node-sdk` >= 0.0.288 (earlier versions have no `./wallets` export). The token-wallet
+rules match the commands node-sdk builds from 0.0.286 on. `npm run check:node-sdk-compat` defaults to 0.0.286, the
+oldest version with the wallets module, and so reaches it by its build path (0.0.286 has no `./wallets` export); it
+checks that node-sdk's `LedgerJsonApiClient` fits `createNodeSdkCip103Ledger` and runs both wallet kinds through the
+real wallets (set `CANTON_NODE_SDK_VERSION` to check another version, for example 0.0.288).
 
 ## Developer documentation
 
@@ -624,9 +625,9 @@ What is real: the SDK's backend (`createCantonPrivyCip103Backend` with
 signature and replay checks, and node-sdk's `createWallet`, `proveWalletOwnership` and (on the local server)
 `verifyWalletOwnership`. What is simulated: the Privy wallet (its key, a stand-in modal, and
 `isPrivyWallet: true`), the participant (it runs only the demo's commands, and refuses the paged ACS read as Canton
-3.5 does, so node-sdk falls back to the unpaged one), DA's Utility Registry (a stand-in client that uses DA's
-template names only because the command rules match on them), and the faucets (a simulated registrar and a
-simulated "alice" act outside CIP-0103).
+3.5 does; node-sdk's wallets read the unpaged one), DA's Utilities API (a stand-in `registry.fetch` that answers in
+DA's wire format, with contracts that use DA's template names only because the command rules match on them), and the
+faucets (a simulated registrar and a simulated "alice" act outside CIP-0103).
 
 - **Hosted:** <https://privy.canton.fairmint.com/> — a static build that runs the `user-signed` kind with the
   backend in the page, with a throwaway binding secret and an in-memory replay store, which a real app never does.
@@ -636,8 +637,8 @@ simulated "alice" act outside CIP-0103).
   backend on `/api/canton`, the faucets on `/api/faucet/*`, the ownership challenge and verification on
   `/api/ownership/*`, and the `privy-managed` onboarding and provider behind `/api/managed/*`.
 
-The demo depends on `@fairmint/canton-node-sdk` 0.0.280 (bump it together with the default of
-`check:node-sdk-compat`); the SDK package does not. The page imports only node-sdk's browser-safe wallets entry.
+The demo depends on `@fairmint/canton-node-sdk` 0.0.288; the SDK package does not. The page imports only node-sdk's
+browser-safe wallets entry (`@fairmint/canton-node-sdk/wallets`).
 
 Fairmint publishes a static GitHub Pages build of the in-browser simulation on every push to
 `main`; to host your own copy, see [`.github/workflows/pages.yml`](.github/workflows/pages.yml) and

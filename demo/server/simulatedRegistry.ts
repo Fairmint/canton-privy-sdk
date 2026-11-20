@@ -1,23 +1,18 @@
 /**
- * Stand-in for DA's Utility Registry HTTP API; production uses `createWallet({ provider, network: "devnet" })` /
- * `createDaUtilitiesClient`. Contracts use DA's real qualified template names only because the token-wallet rules
- * (`CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES`) and node-sdk's parsers match on them: nothing here is DA's code or data.
+ * Stand-in for DA's Utilities API (the HTTP API `createWallet`'s registry client calls): production leaves
+ * `registry` out and node-sdk calls DA's own URL for the network. Contracts use DA's real qualified template names only
+ * because the token-wallet rules (`CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES`) and node-sdk's parsers match on them:
+ * nothing here is DA's code or data.
  *
- * Browser-safe (type imports and the decimal helpers of node-sdk's browser-safe wallets entry only), so the static
- * build runs it in the page.
+ * Browser-safe (type imports of node-sdk's browser-safe wallets entry only), so the static build runs it in the page.
  */
 import type {
-  ActiveContract,
-  ChoiceContext,
-  ContractFilter,
-  DaUtilitiesClient,
-  DisclosedContract,
-  TransferFactory,
-  TransferOffer,
-} from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+  DaRegistryOptions,
+  FetchLike,
+} from "@fairmint/canton-node-sdk/wallets";
 
 /**
- * Ids copied from `@fairmint/canton-node-sdk` 0.0.280: `da-registry/templates.ts` (`DA_REGISTRY_TEMPLATES`) and
+ * Ids copied from `@fairmint/canton-node-sdk` 0.0.288: `da-registry/templates.ts` (`DA_REGISTRY_TEMPLATES`) and
  * `utils/token-standard/v1/constants.ts` (the CIP-56 interface ids and the reason metadata key).
  */
 export const DA_TEMPLATES = {
@@ -67,10 +62,18 @@ export function reportedId(id: string): string {
   return `sim-${packageNameOf(id)}:${qualifiedName(id) ?? ""}`;
 }
 
-const EMPTY_CONTEXT: ChoiceContext = {
+/** A contract the registry discloses, as DA's Utilities API answers it. */
+interface DisclosedContract {
+  readonly contractId: string;
+  readonly templateId: string;
+  readonly createdEventBlob: string;
+  readonly synchronizerId: string;
+}
+
+const EMPTY_CONTEXT = {
   choiceContextData: { values: {} },
   disclosedContracts: [],
-};
+} as const;
 
 function base64Json(value: unknown): string {
   return btoa(JSON.stringify(value));
@@ -92,133 +95,68 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isDamlHolding(contract: ActiveContract): boolean {
-  return (
-    qualifiedName(contract.templateId) ===
-      qualifiedName(DA_TEMPLATES.holding) &&
-    contract.packageName === packageNameOf(DA_TEMPLATES.holding)
-  );
-}
-
-/** A transfer offer of the simulated registrar, read the way node-sdk's DA client reads DA's. */
-function readTransferOffer(contract: ActiveContract): TransferOffer | null {
-  if (
-    qualifiedName(contract.templateId) !==
-      qualifiedName(DA_TEMPLATES.transferOffer) ||
-    contract.packageName !== packageNameOf(DA_TEMPLATES.transferOffer)
-  ) {
-    return null;
-  }
-  const args = contract.createArgument;
-  const transfer = args?.["transfer"];
-  if (!args || !isRecord(transfer) || !isRecord(transfer["instrumentId"])) {
-    return null;
-  }
-  const meta = transfer["meta"];
-  const values = isRecord(meta) ? meta["values"] : undefined;
-  const memo = isRecord(values) ? values[REASON_META_KEY] : undefined;
-  const fields = [
-    args["operator"],
-    args["provider"],
-    transfer["sender"],
-    transfer["receiver"],
-    transfer["amount"],
-    transfer["requestedAt"],
-    transfer["executeBefore"],
-    transfer["instrumentId"]["admin"],
-    transfer["instrumentId"]["id"],
-  ];
-  if (!fields.every((field) => typeof field === "string" && field.length > 0)) {
-    return null;
-  }
-  const [
-    operator,
-    provider,
-    sender,
-    receiver,
-    amount,
-    requestedAt,
-    executeBefore,
-    admin,
-    id,
-  ] = fields as string[];
-  return {
-    contractId: contract.contractId,
-    operator: operator!,
-    provider: provider!,
-    sender: sender!,
-    receiver: receiver!,
-    amount: amount!,
-    requestedAt: requestedAt!,
-    executeBefore: executeBefore!,
-    instrumentId: { admin: admin!, id: id! },
-    memo: typeof memo === "string" ? memo : null,
-  };
-}
-
-const HOLDING_FILTER: ContractFilter = { templateId: DA_TEMPLATES.holding };
-const TRANSFER_OFFER_FILTER: ContractFilter = {
-  templateId: DA_TEMPLATES.transferOffer,
-};
+export const SIM_REGISTRY_BASE_URL = "https://simulated-registry.invalid";
 
 /**
- * A structural `DaUtilitiesClient` (it passes node-sdk's `isDaUtilitiesClient`, so `createWallet` offers DA's mint
- * actions) for the simulated registrar. It trusts only `SIM_REGISTRAR`'s own signature, as DA's client trusts a
- * registrar that is its own provider.
+ * The `registry` option of node-sdk's `createWallet` for the simulated registrar: a `fetch` that answers the
+ * Utilities API routes node-sdk's client calls (operator, transfer factory, transfer-instruction and mint-offer choice
+ * contexts) in DA's wire format. The wallet trusts only `SIM_REGISTRAR`'s own signature, as it trusts a registrar that is
+ * its own provider by default. Burn requests and instrument metadata are not simulated (404).
  */
-export function createSimulatedRegistry(): DaUtilitiesClient {
-  return {
-    baseUrl: "https://simulated-registry.invalid",
-    expectedTransferFactoryTemplates: [
-      qualifiedName(DA_TEMPLATES.transferRule) ?? "",
-    ],
-    holdingFilters: [HOLDING_FILTER],
-    pendingTransferFilters: [TRANSFER_OFFER_FILTER],
-    trustedProvidersOf: (admin) =>
-      admin === SIM_REGISTRAR ? [SIM_REGISTRAR] : [],
-    operatorParty: async () => SIM_OPERATOR,
-
-    servesHolding(contract) {
-      if (!isDamlHolding(contract)) return false;
-      const instrument = contract.createArgument?.["instrument"];
-      return (
-        isRecord(instrument) &&
-        instrument["source"] === SIM_REGISTRAR &&
-        contract.signatories.includes(SIM_REGISTRAR)
-      );
-    },
-
-    async pendingTransfers(read) {
-      return (await read(TRANSFER_OFFER_FILTER)).flatMap((contract) => {
-        const offer = readTransferOffer(contract);
-        return offer !== null &&
-          offer.operator === SIM_OPERATOR &&
-          offer.provider === SIM_REGISTRAR &&
-          contract.signatories.includes(SIM_REGISTRAR)
-          ? [offer]
-          : [];
-      });
-    },
-
-    async transferFactory({
-      expectedAdmin,
-      transfer,
-    }): Promise<TransferFactory> {
-      if (expectedAdmin !== SIM_REGISTRAR) {
-        throw new Error(`The simulated registry serves only ${SIM_REGISTRAR}.`);
+export function createSimulatedRegistry(): DaRegistryOptions {
+  const registrarPath = `/api/token-standard/v0/registrars/${encodeURIComponent(SIM_REGISTRAR)}/registry`;
+  const answer = (status: number, body: unknown) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => JSON.stringify(body),
+  });
+  const fetch: FetchLike = async (url, init) => {
+    if (!url.startsWith(SIM_REGISTRY_BASE_URL)) {
+      return answer(404, { error: "not the simulated registry" });
+    }
+    const path = url.slice(SIM_REGISTRY_BASE_URL.length);
+    if (init.method === "GET" && path === "/api/utilities/v0/operator") {
+      return answer(200, { partyId: SIM_OPERATOR });
+    }
+    if (init.method !== "POST") return answer(404, { error: "not simulated" });
+    if (path === `${registrarPath}/transfer-instruction/v1/transfer-factory`) {
+      const body: unknown = JSON.parse(init.body ?? "null");
+      const choice = isRecord(body) ? body["choiceArguments"] : undefined;
+      const transfer = isRecord(choice) ? choice["transfer"] : undefined;
+      if (
+        !isRecord(choice) ||
+        choice["expectedAdmin"] !== SIM_REGISTRAR ||
+        !isRecord(transfer)
+      ) {
+        return answer(400, {
+          error: `The simulated registry serves only ${SIM_REGISTRAR}.`,
+        });
       }
-      return {
+      return answer(200, {
         factoryId: SIM_TRANSFER_FACTORY_CID,
-        disclosedContracts: [SIM_TRANSFER_FACTORY_DISCLOSED],
-        choiceContextData: { values: {} },
+        choiceContext: {
+          choiceContextData: { values: {} },
+          disclosedContracts: [SIM_TRANSFER_FACTORY_DISCLOSED],
+        },
         // No simulated preapprovals: every transfer to another party is an offer the receiver accepts.
-        transferKind: transfer.receiver === transfer.sender ? "self" : "offer",
-      };
-    },
-    transferInstructionContext: async () => EMPTY_CONTEXT,
-    mintOfferAcceptContext: async () => EMPTY_CONTEXT,
-    burnRequestContext: async () => {
-      throw new Error("Burn requests are not simulated.");
-    },
+        transferKind:
+          transfer["receiver"] === transfer["sender"] ? "self" : "offer",
+      });
+    }
+    const instructionPrefix = `${registrarPath}/transfer-instruction/v1/`;
+    const instructionContext =
+      path.startsWith(instructionPrefix) &&
+      /^[^/]+\/choice-contexts\/(?:accept|reject|withdraw)$/u.test(
+        path.slice(instructionPrefix.length),
+      );
+    const mintAcceptContext =
+      /^\/api\/utilities\/v0\/registry\/mint\/v0\/offer\/[^/]+\/choice-contexts\/accept$/u.test(
+        path,
+      );
+    if (instructionContext || mintAcceptContext) {
+      return answer(200, EMPTY_CONTEXT);
+    }
+    return answer(404, { error: "not simulated" });
   };
+  return { baseUrl: SIM_REGISTRY_BASE_URL, fetch };
 }

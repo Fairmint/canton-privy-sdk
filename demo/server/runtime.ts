@@ -15,7 +15,7 @@ import {
 
 // The package root is Node-only (server code); the page imports only the browser-safe wallets entry.
 import { verifyWalletOwnership } from "@fairmint/canton-node-sdk";
-import type { WalletOwnershipChallenge } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+import type { WalletOwnershipChallenge } from "@fairmint/canton-node-sdk/wallets";
 
 import {
   InMemoryAuthorizationKeyStore,
