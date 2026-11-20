@@ -270,7 +270,7 @@ describe("createWallet over the user-signed provider and the simulated registry"
     expect(holder.signings.at(-1)?.uiOptions).toMatchObject({
       showWalletUIs: true,
       isCancellable: true,
-      title: "Approve Canton transaction",
+      title: "Accept mint offer",
     });
   });
 
@@ -284,7 +284,7 @@ describe("createWallet over the user-signed provider and the simulated registry"
             {
               ExerciseCommand: {
                 templateId: "#some-package:Some.Module:Asset",
-                contractId: "00anything",
+                contractId: "00ab12",
                 choice: "Asset_Transfer",
                 choiceArgument: {},
               },

@@ -54,7 +54,9 @@ describe("intentSummary", () => {
           choiceArgument: {},
         },
       },
-      disclosedContracts: [{ createdEventBlob: "blob" }],
+      disclosedContracts: [
+        { contractId: "00disclosed", createdEventBlob: "blob" },
+      ],
       prepared,
     });
     expect(exercise.title).toBe("Approve Offer_Accept");

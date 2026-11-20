@@ -1,6 +1,12 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 
+import { INVISIBLE_CHARACTERS } from "./internal/token-wallet.js";
 import { payloadHexSchema } from "./internal/schemas.js";
+import {
+  parseCantonPrivyTokenWalletCommand,
+  type CantonPrivyInstrumentId,
+  type CantonPrivyTokenWalletCommand,
+} from "./internal/token-wallet.js";
 
 export type CantonSigningPurpose =
   "external-party-topology" | "interactive-submission";
@@ -12,6 +18,8 @@ export interface CantonPrivyApprovalPrompt {
   readonly title: string;
   readonly description: string;
   readonly buttonText: string;
+  /** The description's facts as labelled lines, for an app's own dialog. Privy's modal shows `description`. */
+  readonly details?: readonly CantonPrivyApprovalDetail[];
 }
 
 export interface CantonPrivyPreparedOperation {
@@ -581,7 +589,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 // CIP-0103 (Canton dApp API): types and codes the browser provider and the server backend share.
 
 /** This package's version, reported by the CIP-0103 provider's `status`. */
-export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.4";
+export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.5";
 
 /** CIP-0103 error codes (EIP-1193 and EIP-1474), as `ProviderRpcError.code`. */
 export const CANTON_PRIVY_CIP103_ERROR_CODES = {
@@ -611,6 +619,30 @@ const CIP103_CODES: ReadonlySet<number> = new Set(
 export function isCantonPrivyCip103ErrorCode(value: unknown): value is number {
   return typeof value === "number" && CIP103_CODES.has(value);
 }
+
+/**
+ * Why the backend failed, in `error.data.category` (a bounded, safe value; the real error reaches only the backend's
+ * `onError` hook):
+ *
+ * - `not-allowed`: the command policy refused the command or its arguments.
+ * - `invalid-command`: the ledger found the command malformed (Canton `INVALID_ARGUMENT`).
+ * - `ledger-rejected`: the ledger refused it (a contract not found, a Daml error, an unvetted package, permissions).
+ * - `duplicate`: the ledger already has this command (`DUPLICATE_COMMAND`): it was submitted before.
+ * - `rate-limited`, `timeout`, `unavailable`: the participant throttled, did not answer in time, or was unreachable.
+ * - `schema`: the ledger client refused the request or the answer it got (`@fairmint/canton-node-sdk`'s
+ *   `ValidationError`): usually a version mismatch between the client and the participant.
+ * - `unknown`: anything else.
+ */
+export type CantonPrivyCip103ErrorCategory =
+  | "not-allowed"
+  | "invalid-command"
+  | "ledger-rejected"
+  | "duplicate"
+  | "rate-limited"
+  | "timeout"
+  | "unavailable"
+  | "schema"
+  | "unknown";
 
 /** A CIP-0103 provider error (`ProviderRpcError`): what every rejected `request` and every backend error carries. */
 export class CantonPrivyCip103Error extends Error {
@@ -648,10 +680,13 @@ export type CantonPrivyCip103Command = Readonly<
   >
 >;
 
-/** A contract disclosed with a submission (Ledger JSON API v2 `DisclosedContract`). */
+/**
+ * A contract disclosed with a submission (Ledger JSON API v2 `DisclosedContract`). `contractId` is required here (the
+ * ledger makes it optional): it authenticates the blob, and the approval names each disclosed contract by it.
+ */
 export interface CantonPrivyCip103DisclosedContract {
   readonly templateId?: string;
-  readonly contractId?: string;
+  readonly contractId: string;
   readonly createdEventBlob: string;
   readonly synchronizerId?: string;
 }
@@ -783,46 +818,753 @@ export interface CantonPrivyPartyResult {
   readonly receipt: CantonPrivyOperationReceipt;
 }
 
-/** A plain-language default prompt for a signing intent. Apps usually write their own. */
+/** One labelled line of an approval prompt, for an app's own dialog. */
+export interface CantonPrivyApprovalDetail {
+  readonly label: string;
+  readonly value: string;
+}
+
+/**
+ * Contracts the app already read, so an approval that only names a contract (accept, reject, withdraw, cancel) can say
+ * what it is. Structurally `@fairmint/canton-node-sdk`'s `WalletState` (`await wallet.loadState()`); any part may be
+ * left out.
+ */
+export interface CantonPrivyKnownContracts {
+  readonly mintOffers?: readonly {
+    readonly contractId: string;
+    readonly amount: string;
+    readonly instrumentId: CantonPrivyInstrumentId;
+    readonly reference?: string;
+  }[];
+  readonly transferOffers?: {
+    readonly incoming?: readonly CantonPrivyKnownTransferOffer[];
+    readonly outgoing?: readonly CantonPrivyKnownTransferOffer[];
+  };
+  readonly burnRequests?: readonly {
+    readonly contractId: string;
+    readonly amount: string;
+    readonly instrumentId: CantonPrivyInstrumentId;
+    readonly reference: string;
+  }[];
+  readonly transferPreapprovals?: readonly {
+    readonly contractId: string;
+    readonly instrumentAdmin: string;
+    readonly instrumentIds: readonly string[];
+  }[];
+}
+
+export interface CantonPrivyKnownTransferOffer {
+  readonly contractId: string;
+  readonly sender: string;
+  readonly receiver: string;
+  readonly amount: string;
+  readonly instrumentId: CantonPrivyInstrumentId;
+  readonly memo?: string | null;
+}
+
+export {
+  CANTON_PRIVY_TOKEN_WALLET_ACTIONS,
+  parseCantonPrivyTokenWalletCommand,
+  type CantonPrivyInstrumentId,
+  type CantonPrivyTokenWalletAction,
+  type CantonPrivyTokenWalletCommand,
+} from "./internal/token-wallet.js";
+
+/**
+ * A plain-language prompt for a signing intent, for Privy's modal (`privy-prompt`) or the app's own dialog
+ * (`app-confirm`, where it is the only consent). Every token-wallet action `@fairmint/canton-node-sdk` builds is
+ * described with what it moves and to whom: amounts, instruments (with their admin), the sender or receiver in full,
+ * the memo or burn reference, a preapproval's admin and instruments. Pass `knownContracts` (node-sdk's
+ * `wallet.loadState()`) to describe an accept, reject, withdraw or cancel by the contract it acts on. Any other command
+ * shows its raw JSON, so an unrecognized command is never shown as something harmless.
+ *
+ * `details` has the same content as labelled lines, for an app's own dialog.
+ */
 export function describeCantonPrivySigningIntent(
   intent: CantonPrivySigningIntent,
+  options: { readonly knownContracts?: CantonPrivyKnownContracts } = {},
 ): CantonPrivyApprovalPrompt {
+  // Every value shown, in the description and in `details`, goes through one lossless function: nothing is trimmed,
+  // collapsed or cut, so two different signed commands or messages never read the same. A value too large to show in
+  // full is refused instead. Anything marked adds a `Warning` line. `details` opens with an `Action` line (the title), so
+  // an app's dialog built from `details` alone still tells accepting an offer from rejecting or withdrawing it.
+  const marks: Marks = { hidden: false, escaped: false, marked: false };
+  const show: Show = (value, options) => lossless(value, marks, options);
   if (intent.kind === "message") {
-    return {
-      title: "Sign a message",
-      description: `Sign this message as ${shorten(intent.partyId)}. It is not a transaction.\n\n${shorten(intent.message, 600)}`,
-      buttonText: "Sign message",
-    };
+    // The wallet signs the message's UTF-8 bytes, and UTF-8 has no lone surrogate (it is encoded as U+FFFD), so such a
+    // message would show code points it does not sign: it is refused.
+    if (/\p{Cs}/u.test(intent.message)) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        "The message is not well-formed text (it has a lone surrogate), so it cannot be approved.",
+      );
+    }
+    // The wallet signs the exact bytes, so a message too large to show in full is refused instead of cut.
+    if (intent.message.length > MAX_MESSAGE_DISPLAY_LENGTH) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        "The message is too large to show in full, so it cannot be approved.",
+      );
+    }
+    const party = show(intent.partyId);
+    return prompt(
+      "Sign a message",
+      `Sign this message as ${party}. It is not a transaction.`,
+      [
+        { label: "Party", value: party },
+        {
+          label: "Message",
+          value: lossless(intent.message, marks, {
+            multiline: true,
+            max: MAX_MESSAGE_DISPLAY_LENGTH,
+          }),
+        },
+      ],
+      "Sign message",
+      marks,
+    );
   }
   if (intent.kind === "party") {
-    return {
-      title: "Create Canton party",
-      description: `Create the Canton party ${shorten(intent.partyId)} controlled by this wallet's key.`,
-      buttonText: "Create party",
-    };
+    return prompt(
+      "Create Canton party",
+      "Create a Canton party controlled by this wallet's key.",
+      [
+        { label: "Party", value: show(intent.partyId) },
+        { label: "Party hint", value: show(intent.partyHint) },
+      ],
+      "Create party",
+      marks,
+    );
   }
-  const kinds = isRecord(intent.command) ? Object.keys(intent.command) : [];
-  const kind = kinds.length === 1 ? kinds[0] : undefined;
-  const rawBody: unknown =
-    kind === undefined
-      ? undefined
-      : (intent.command as Record<string, unknown>)[kind];
-  const body = isRecord(rawBody) ? rawBody : {};
-  const action =
-    typeof body["choice"] === "string"
-      ? body["choice"]
-      : kind === "CreateCommand"
-        ? "Create"
-        : (kind ?? "Command");
-  const target =
-    typeof body["templateId"] === "string" ? body["templateId"] : "a contract";
+  const described = describeTokenWalletCommand(
+    parseCantonPrivyTokenWalletCommand(intent.command),
+    intent.partyId,
+    options.knownContracts,
+    show,
+  );
+  if (described) {
+    return prompt(
+      described.title,
+      described.summary,
+      [
+        ...described.details,
+        ...submissionLines(intent, show),
+        { label: "Party", value: show(intent.partyId) },
+        { label: "Expires", value: show(intent.prepared.expiresAt) },
+      ],
+      described.buttonText,
+      marks,
+    );
+  }
+  let raw: string;
+  try {
+    raw = JSON.stringify(intent.command) ?? "null";
+  } catch {
+    raw = "(unreadable command)";
+  }
+  // The whole command is shown (in the description and in `details`), with hidden characters and unusual whitespace
+  // marked. A command too large to show in full is refused (`lossless` throws).
+  const command = lossless(raw, marks, {
+    max: MAX_GENERIC_COMMAND_LENGTH,
+    tooLarge:
+      "The command is too large to show in full, so it cannot be approved.",
+  });
+  return prompt(
+    "Approve Canton transaction",
+    marks.hidden
+      ? "The wallet cannot describe this command, and it contains hidden characters (shown as \\u{...}). Review it before you approve."
+      : "The wallet cannot describe this command. Review it before you approve.",
+    [
+      { label: "Party", value: show(intent.partyId) },
+      { label: "Command", value: command },
+      {
+        label: "Disclosed contracts",
+        value: String(intent.disclosedContracts.length),
+      },
+      ...submissionLines(intent, show),
+      { label: "Expires", value: show(intent.prepared.expiresAt) },
+    ],
+    "Approve",
+    marks,
+  );
+}
+
+/**
+ * The parts of a transaction intent besides its command that change what is signed: each disclosed contract (its
+ * contract id, required, authenticates its blob), the synchronizer and the package preference, when the caller named them.
+ */
+function submissionLines(
+  intent: Extract<CantonPrivySigningIntent, { readonly kind: "transaction" }>,
+  show: Show,
+): CantonPrivyApprovalDetail[] {
+  // A blob is named by the contract id that authenticates it; a blob without one would read like any other blob.
+  for (const { contractId } of intent.disclosedContracts as readonly {
+    readonly contractId?: unknown;
+  }[]) {
+    if (typeof contractId !== "string" || contractId.length === 0) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        "A disclosed contract has no contract id, so it cannot be approved.",
+      );
+    }
+  }
+  return [
+    ...intent.disclosedContracts.map(
+      ({ contractId, templateId, synchronizerId }, index) => ({
+        label: `Disclosed contract ${String(index + 1)}`,
+        value: show(JSON.stringify({ contractId, templateId, synchronizerId })),
+      }),
+    ),
+    ...(intent.synchronizerId !== undefined
+      ? [{ label: "Synchronizer", value: show(intent.synchronizerId) }]
+      : []),
+    ...(intent.packageIdSelectionPreference !== undefined &&
+    intent.packageIdSelectionPreference.length > 0
+      ? [
+          {
+            label: "Package preference",
+            value: show(JSON.stringify(intent.packageIdSelectionPreference)),
+          },
+        ]
+      : []),
+  ];
+}
+
+/** The registry's choice context, shown in full when it is not empty (it is signed). */
+function contextLines(
+  show: Show,
+  context: Readonly<Record<string, unknown>>,
+): CantonPrivyApprovalDetail[] {
+  if (Object.keys(context).length === 0) return [];
+  const json = JSON.stringify(context) as string | undefined;
+  return [
+    {
+      label: "Choice context",
+      value: show(json ?? "null", {
+        max: MAX_GENERIC_COMMAND_LENGTH,
+        tooLarge:
+          "The command is too large to show in full, so it cannot be approved.",
+      }),
+    },
+  ];
+}
+
+interface DescribedCommand {
+  readonly title: string;
+  readonly summary: string;
+  readonly buttonText: string;
+  readonly details: readonly CantonPrivyApprovalDetail[];
+}
+
+function describeTokenWalletCommand(
+  command: CantonPrivyTokenWalletCommand | null,
+  partyId: string,
+  known: CantonPrivyKnownContracts | undefined,
+  show: Show,
+): DescribedCommand | null {
+  if (!command) return null;
+  const party = (value: string) => (value === partyId ? "you" : show(value));
+  switch (command.action) {
+    case "transfer": {
+      // The factory checks the admin it is asked to expect; one that is not the instrument's is shown raw.
+      if (command.expectedAdmin !== command.instrumentId.admin) return null;
+      // "Your own" only when the signer is both sender and receiver; tokens of another sender are named as theirs.
+      const mine = command.sender === partyId;
+      const self = mine && command.receiver === partyId;
+      return {
+        title: self
+          ? "Move your own tokens"
+          : mine
+            ? "Send tokens"
+            : "Send another party's tokens",
+        summary: `Send ${amountOf(show, command.amount, command.instrumentId)}${mine ? "" : ` from ${party(command.sender)}`} to ${party(command.receiver)}.`,
+        buttonText: "Send",
+        details: [
+          { label: "Amount", value: show(command.amount) },
+          ...instrumentLines(show, command.instrumentId),
+          { label: "From", value: party(command.sender) },
+          { label: "To", value: party(command.receiver) },
+          ...(command.memo !== undefined
+            ? [{ label: "Memo", value: show(command.memo) }]
+            : []),
+          { label: "Requested at", value: show(command.requestedAt) },
+          { label: "Offer expires", value: show(command.executeBefore) },
+          { label: "Factory", value: show(command.factoryId) },
+          {
+            label: "Input holdings",
+            value: show(command.inputHoldingCids.join(", ")),
+          },
+          ...contextLines(show, command.choiceContext),
+        ],
+      };
+    }
+    case "acceptTransferOffer":
+    case "rejectTransferOffer":
+    case "withdrawTransferOffer": {
+      const verb =
+        command.action === "acceptTransferOffer"
+          ? "Accept"
+          : command.action === "rejectTransferOffer"
+            ? "Reject"
+            : "Withdraw";
+      // An offer is described only in the direction the action takes: the receiver accepts or rejects an incoming offer,
+      // the sender withdraws an outgoing one. Any other match reads as an unknown offer.
+      const withdraw = command.action === "withdrawTransferOffer";
+      const offer = (
+        withdraw
+          ? known?.transferOffers?.outgoing
+          : known?.transferOffers?.incoming
+      )?.find(
+        (candidate) =>
+          candidate.contractId === command.contractId &&
+          (withdraw ? candidate.sender : candidate.receiver) === partyId,
+      );
+      const what = offer
+        ? amountOf(show, offer.amount, offer.instrumentId)
+        : "a transfer offer";
+      return {
+        title: `${verb} transfer offer`,
+        summary:
+          command.action === "withdrawTransferOffer"
+            ? offer
+              ? `Withdraw your offer of ${what} to ${party(offer.receiver)}; the tokens come back to you.`
+              : "Withdraw your transfer offer; the tokens come back to you."
+            : `${verb} ${what}${offer ? ` from ${party(offer.sender)}` : ""}.`,
+        buttonText: verb,
+        details: offer
+          ? [
+              { label: "Amount", value: show(offer.amount) },
+              ...instrumentLines(show, offer.instrumentId),
+              { label: "From", value: party(offer.sender) },
+              { label: "To", value: party(offer.receiver) },
+              ...(offer.memo
+                ? [{ label: "Memo", value: show(offer.memo) }]
+                : []),
+              { label: "Offer", value: show(command.contractId) },
+              ...contextLines(show, command.choiceContext),
+            ]
+          : [
+              { label: "Offer", value: show(command.contractId) },
+              ...contextLines(show, command.choiceContext),
+            ],
+      };
+    }
+    case "acceptMintOffer":
+    case "rejectMintOffer": {
+      const accept = command.action === "acceptMintOffer";
+      const offer = known?.mintOffers?.find(
+        (candidate) => candidate.contractId === command.contractId,
+      );
+      const what = offer
+        ? amountOf(show, offer.amount, offer.instrumentId)
+        : "newly minted tokens";
+      return {
+        title: accept ? "Accept mint offer" : "Reject mint offer",
+        summary: accept ? `Receive ${what}.` : `Decline ${what}.`,
+        buttonText: accept ? "Accept" : "Reject",
+        details: [
+          ...(offer
+            ? [
+                { label: "Amount", value: show(offer.amount) },
+                ...instrumentLines(show, offer.instrumentId),
+                ...(offer.reference
+                  ? [{ label: "Reference", value: show(offer.reference) }]
+                  : []),
+              ]
+            : []),
+          ...(command.action === "rejectMintOffer"
+            ? [{ label: "Reason", value: show(command.reason) }]
+            : []),
+          { label: "Mint offer", value: show(command.contractId) },
+          ...(command.action === "acceptMintOffer"
+            ? contextLines(show, command.choiceContext)
+            : []),
+        ],
+      };
+    }
+    case "requestBurn":
+      if (command.expectedAdmin !== command.instrumentId.admin) return null;
+      return {
+        title: "Request a burn",
+        summary: `Ask the registrar to burn ${amountOf(show, command.amount, command.instrumentId)}. The amount is locked until the registrar acts or you cancel.`,
+        buttonText: "Request burn",
+        details: [
+          { label: "Amount", value: show(command.amount) },
+          ...instrumentLines(show, command.instrumentId),
+          { label: "Holder", value: party(command.holder) },
+          { label: "Reference", value: show(command.reference) },
+          { label: "Requested at", value: show(command.requestedAt) },
+          { label: "Request expires", value: show(command.executeBefore) },
+          { label: "Factory", value: show(command.factoryId) },
+          { label: "Holdings", value: show(command.holdingCids.join(", ")) },
+          ...contextLines(show, command.choiceContext),
+        ],
+      };
+    case "cancelBurnRequest": {
+      const request = known?.burnRequests?.find(
+        (candidate) => candidate.contractId === command.contractId,
+      );
+      return {
+        title: "Cancel burn request",
+        summary: request
+          ? `Cancel the burn of ${amountOf(show, request.amount, request.instrumentId)}; the amount is unlocked.`
+          : "Cancel a burn request; its amount is unlocked.",
+        buttonText: "Cancel burn",
+        details: [
+          ...(request
+            ? [
+                { label: "Amount", value: show(request.amount) },
+                ...instrumentLines(show, request.instrumentId),
+                { label: "Reference", value: show(request.reference) },
+              ]
+            : []),
+          { label: "Burn request", value: show(command.contractId) },
+        ],
+      };
+    }
+    case "createTransferPreapproval":
+      return {
+        title: "Create transfer preapproval",
+        summary: `Let transfers of ${instrumentCount(command.instrumentIds)} from ${show(command.instrumentAdmin)} complete without asking you each time.`,
+        buttonText: "Create preapproval",
+        details: [
+          { label: "Receiver", value: party(command.receiver) },
+          {
+            label: "Instrument admin",
+            value: show(command.instrumentAdmin),
+          },
+          ...instrumentScope(show, command.instrumentIds),
+          { label: "Operator", value: show(command.operator) },
+        ],
+      };
+    case "removeTransferPreapproval": {
+      const preapproval = known?.transferPreapprovals?.find(
+        (candidate) => candidate.contractId === command.contractId,
+      );
+      return {
+        title: "Remove transfer preapproval",
+        summary:
+          "Stop accepting transfers automatically; later transfers arrive as offers.",
+        buttonText: "Remove preapproval",
+        details: [
+          ...(preapproval
+            ? [
+                {
+                  label: "Instrument admin",
+                  value: show(preapproval.instrumentAdmin),
+                },
+                ...instrumentScope(show, preapproval.instrumentIds),
+              ]
+            : []),
+          { label: "Preapproval", value: show(command.contractId) },
+          { label: "Actor", value: party(command.actor) },
+        ],
+      };
+    }
+  }
+}
+
+function prompt(
+  title: string,
+  summary: string,
+  details: readonly CantonPrivyApprovalDetail[],
+  buttonText: string,
+  marks: Marks,
+): CantonPrivyApprovalPrompt {
+  const lines = [
+    { label: "Action", value: title },
+    ...(marks.hidden
+      ? [{ label: "Warning", value: HIDDEN_WARNING }]
+      : marks.escaped
+        ? [{ label: "Warning", value: ESCAPED_WARNING }]
+        : marks.marked
+          ? [{ label: "Warning", value: MARKED_WARNING }]
+          : []),
+    ...details,
+  ];
   return {
-    title: "Approve Canton transaction",
-    description: `Sign ${action} on ${shorten(target)} as ${shorten(intent.partyId)}.`,
-    buttonText: "Approve",
+    title,
+    // A multi-line value (a message) continues on indented lines. `lossless` marks every space that leads a line, so
+    // no line of a value starts with one, and its text cannot pose as another `Label: value` line.
+    description: [
+      summary,
+      "",
+      ...lines.map(
+        ({ label, value }) => `${label}: ${value.replace(/\n/gu, "\n  ")}`,
+      ),
+    ].join("\n"),
+    buttonText,
+    details: Object.freeze(lines.map((detail) => Object.freeze(detail))),
   };
 }
 
-function shorten(value: string, max = 120): string {
-  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+function amountOf(
+  show: Show,
+  amount: string,
+  instrumentId: CantonPrivyInstrumentId,
+) {
+  // The id may hold spaces, digits and any punctuation, so it is quoted (a quote in it escaped): "1" of "000 USDC" never
+  // reads as 1000 USDC, and an id cannot continue the sentence ("USDC to you. Fee").
+  return `${show(amount)} of instrument ${show(instrumentId.id, { quote: true, ascii: true })}`;
+}
+
+function instrumentLines(
+  show: Show,
+  instrumentId: CantonPrivyInstrumentId,
+): CantonPrivyApprovalDetail[] {
+  return [
+    { label: "Instrument", value: show(instrumentId.id, { ascii: true }) },
+    { label: "Instrument admin", value: show(instrumentId.admin) },
+  ];
+}
+
+/** How many instruments a preapproval covers, in words no instrument id can imitate (ids are listed separately). */
+function instrumentCount(ids: readonly string[]): string {
+  return ids.length === 0
+    ? "every instrument"
+    : ids.length === 1
+      ? "1 instrument (listed below)"
+      : `${String(ids.length)} instruments (listed below)`;
+}
+
+/**
+ * A preapproval's instruments, one line per id (`Instrument 1`, `Instrument 2`, ...), or a `Scope` line when it covers
+ * every instrument of the admin: no list of ids, joined or not, reads like another list or like "every instrument".
+ */
+function instrumentScope(
+  show: Show,
+  ids: readonly string[],
+): CantonPrivyApprovalDetail[] {
+  return ids.length === 0
+    ? [{ label: "Scope", value: "Every instrument of this admin" }]
+    : ids.map((id, index) => ({
+        label: `Instrument ${String(index + 1)}`,
+        value: show(id, { ascii: true }),
+      }));
+}
+
+/** The longest unrecognised command shown in full; a larger one is refused rather than cut. */
+const MAX_GENERIC_COMMAND_LENGTH = 16_384;
+const HIDDEN_WARNING = "Contains hidden characters";
+const MARKED_WARNING = "Contains marked whitespace";
+const ESCAPED_WARNING =
+  "Contains right-to-left, look-alike or non-ASCII characters, or quotes (shown as \\u{...})";
+/**
+ * The writing systems one value may mix and still be shown as typed (UTS #39 "highly restrictive"): a single script, or
+ * Latin with Han and Japanese kana, with Han and Bopomofo, or with Han and Hangul. Latin with Cyrillic (`USD` + Cyrillic
+ * `С`) or Greek is not among them, so a homoglyph mixed into a Latin value is written as escapes.
+ */
+const SCRIPT_SETS: readonly RegExp[] = [
+  ...[
+    "Latin",
+    "Greek",
+    "Cyrillic",
+    "Armenian",
+    "Georgian",
+    "Hebrew",
+    "Arabic",
+    "Syriac",
+    "Thaana",
+    "Nko",
+    "Devanagari",
+    "Bengali",
+    "Gurmukhi",
+    "Gujarati",
+    "Oriya",
+    "Tamil",
+    "Telugu",
+    "Kannada",
+    "Malayalam",
+    "Sinhala",
+    "Thai",
+    "Lao",
+    "Tibetan",
+    "Myanmar",
+    "Khmer",
+    "Mongolian",
+    "Ethiopic",
+    "Cherokee",
+    "Han",
+    "Hangul",
+  ].map((script) => [script]),
+  ["Latin", "Han", "Hiragana", "Katakana"],
+  ["Latin", "Han", "Bopomofo"],
+  ["Latin", "Han", "Hangul"],
+].map(
+  (scripts) =>
+    new RegExp(
+      `^[${scripts.map((script) => `\\p{Script_Extensions=${script}}`).join("")}]$`,
+      "u",
+    ),
+);
+
+/**
+ * Letters of other writing systems that read as a Latin letter (the Latin prototypes of UTS #39 confusables): Cyrillic
+ * `А В Е К М Н О Р С Т Х` and `а е о р с у х`, Greek capitals, Armenian `օ ս հ ո`, Cherokee capitals, and the like. Text
+ * whose every letter is ASCII Latin or one of these reads as Latin text: Cyrillic `ТАХ` as `TAX`.
+ */
+const LATIN_CONFUSABLE_LETTERS = new RegExp(
+  "[" +
+    // Cyrillic.
+    "\u0405\u0406\u0408\u0410\u0412\u0415\u041A\u041C\u041D\u041E\u0420\u0421\u0422\u0425" +
+    "\u0430\u0435\u043E\u0440\u0441\u0443\u0445\u0455\u0456\u0458\u0474\u0475\u04AE\u04AF" +
+    "\u04BA\u04BB\u04C0\u04CF\u0500\u0501\u051A\u051B\u051C\u051D" +
+    // Greek.
+    "\u037F\u0391\u0392\u0395\u0396\u0397\u0399\u039A\u039C\u039D\u039F\u03A1\u03A4\u03A5\u03A7" +
+    "\u03B1\u03B3\u03B9\u03BD\u03BF\u03C1\u03C5\u03F2\u03F3\u03F9" +
+    // Armenian.
+    "\u054D\u0555\u0566\u0570\u0578\u057D\u0581\u0585" +
+    // Cherokee.
+    "\u13A0\u13A1\u13A2\u13AA\u13AB\u13AC\u13B3\u13B7\u13BB\u13C0\u13C3\u13D9\u13DA\u13DE\u13DF" +
+    "\u13E2\u13E6\u13F4" +
+    "]",
+  "u",
+);
+
+/**
+ * Whether `value` can read like other text: it changes under NFKC (fullwidth `ＵＳＤＣ`, ligatures, superscripts), its
+ * letters and non-ASCII digits come from writing systems no entry of {@link SCRIPT_SETS} allows together, every letter
+ * reads as a Latin letter though some are not (a whole-script look-alike: Cyrillic `ТАХ-2026` as `TAX-2026`), or it
+ * holds a combining mark that no precomposed character absorbed: a generic (Script=Inherited) diacritic such as the
+ * overlay in `x̶` or the slash in `o̸` (next to `ø`), or a mark repeated, which draws in the same place (`x̶̶`).
+ */
+function isLookAlike(value: string): boolean {
+  // Whitespace other than a plain space (a no-break or em space) is already written as an escape and marked.
+  const text = value.replace(/[^\S ]/gu, "");
+  if (text.normalize("NFKC") !== text) return true;
+  if (/(?=\p{M})\p{Script=Inherited}|(\p{M})\1/u.test(text)) return true;
+  const letters = text.match(/\p{L}|(?![0-9])\p{Nd}/gu) ?? [];
+  if (
+    letters.some((char) => LATIN_CONFUSABLE_LETTERS.test(char)) &&
+    letters.every(
+      (char) => /^[A-Za-z]$/u.test(char) || LATIN_CONFUSABLE_LETTERS.test(char),
+    )
+  ) {
+    return true;
+  }
+  return !SCRIPT_SETS.some((set) => letters.every((char) => set.test(char)));
+}
+/**
+ * Strong right-to-left code points (Hebrew, Arabic, Syriac, Thaana, NKo, ... and their presentation forms and the
+ * supplementary right-to-left blocks: the ranges Unicode's bidi class defaults to R or AL). The bidi algorithm reorders
+ * them and the digits next to them, so `TOKEN-\u{639}1` and `TOKEN-1\u{639}` render alike; they are written as escapes.
+ */
+const RIGHT_TO_LEFT_CHARACTERS =
+  /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFE\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/gu;
+/** A signed message is at most 8 KiB of UTF-8 (the provider's cap), so this bounds its characters too. */
+const MAX_MESSAGE_DISPLAY_LENGTH = 8_192;
+/**
+ * The longest single value (party, contract, instrument, memo, reference, ...) shown in an approval. The token-wallet
+ * reader accepts at most 512 characters; known contracts and intent fields come from elsewhere, so a larger value is
+ * refused rather than cut.
+ */
+const MAX_FIELD_DISPLAY_LENGTH = 8_192;
+
+/**
+ * What `lossless` marked across one approval: hidden characters; right-to-left, look-alike or non-ASCII identifier
+ * characters, or quotes; or whitespace.
+ */
+interface Marks {
+  hidden: boolean;
+  escaped: boolean;
+  marked: boolean;
+}
+
+type Show = (value: string, options?: LosslessOptions) => string;
+
+interface LosslessOptions {
+  readonly multiline?: boolean;
+  /** Wrap the value in `"`, writing a `"` inside it as `\u{22}`. */
+  readonly quote?: boolean;
+  /** An identifier (an instrument id): every non-ASCII character is written as an escape, look-alike or not. */
+  readonly ascii?: boolean;
+  readonly max?: number;
+  readonly tooLarge?: string;
+}
+
+/**
+ * `value` shown losslessly, the one path for every value in an approval. Every hidden character, every right-to-left
+ * character, every whitespace character other than a plain space (and, in a multi-line value, a line break between two
+ * non-empty lines) is written as `\u{XXXX}`; a space is marked (`\u{20}`) when it leads or trails a line or sits in a run
+ * of two or more, so " a", "a ", "a  b" and "a b" never read the same; a line break that leads or ends the value or
+ * borders an empty line is written `\u{A}`, so "a" and "a\n" never read the same; a literal `\u{` is written `\u{5C}u{`
+ * so typed text cannot imitate an escape. Every non-ASCII character is written as an escape when the value mixes
+ * writing systems or changes under NFKC ({@link isLookAlike}), and always in an `ascii` identifier. Nothing is trimmed, collapsed or cut: a value longer than `max` is refused.
+ * `marks` records what was marked, for the `Warning` line.
+ */
+function lossless(
+  value: string,
+  marks: Marks,
+  {
+    multiline = false,
+    quote = false,
+    ascii = false,
+    max = MAX_FIELD_DISPLAY_LENGTH,
+    tooLarge = "A value is too large to show in full, so it cannot be approved.",
+  }: LosslessOptions = {},
+): string {
+  if (value.length > max) {
+    throw new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", tooLarge);
+  }
+  // Text not in NFC (a decomposed `É`, an angstrom sign) can render like other text: every non-ASCII character of it is
+  // written as an escape.
+  const decomposed = value.normalize("NFC") !== value;
+  if (decomposed || escapeHidden(value, multiline) !== value) {
+    marks.hidden = true;
+  }
+  const code = (char: string) =>
+    `\\u{${(char.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
+  let typed = value.replace(/\\u\{/gu, "\\u{5C}u{");
+  if (quote && typed.includes('"')) {
+    marks.escaped = true;
+    typed = typed.replace(/"/gu, "\\u{22}");
+  }
+  // Text that can read like other text (mixed scripts, compatibility forms) and every non-ASCII identifier has each
+  // non-ASCII character written as an escape: `USD` + Cyrillic `С` never reads as `USDC`.
+  const lookAlike = ascii
+    ? /[^\u0000-\u007F]/u.test(value)
+    : isLookAlike(value);
+  if (lookAlike) marks.escaped = true;
+  const visible = escapeHidden(typed, multiline, decomposed || lookAlike);
+  if (new RegExp(RIGHT_TO_LEFT_CHARACTERS.source, "u").test(visible)) {
+    marks.escaped = true;
+  }
+  const lines = visible
+    .replace(RIGHT_TO_LEFT_CHARACTERS, code)
+    .replace(multiline ? /[^\S\n ]/gu : /[^\S ]/gu, code)
+    .split("\n")
+    .map((line) =>
+      line.replace(/^ +| +$| {2,}/gu, (run) => run.replace(/ /gu, "\\u{20}")),
+    );
+  // A line break stays a line break only between two non-empty lines; one that leads or ends the value, or borders an
+  // empty line, would not show, so it is written as an escape.
+  const shown = lines.reduce((text, line, index) => {
+    if (index === 0) return line;
+    const visibleBreak = line !== "" && lines[index - 1] !== "";
+    return `${text}${visibleBreak ? "\n" : "\\u{A}"}${line}`;
+  }, "");
+  if (shown !== value) marks.marked = true;
+  return quote ? `"${shown}"` : shown;
+}
+
+/**
+ * `value` with every hidden character (and, with `nonAscii`, every non-ASCII character) written out as `\u{XXXX}`
+ * (line breaks and tabs kept when `keepWhitespace`).
+ */
+function escapeHidden(
+  value: string,
+  keepWhitespace = false,
+  nonAscii = false,
+): string {
+  const pattern = nonAscii
+    ? new RegExp(`[^\\u0000-\\u007F]|${INVISIBLE_CHARACTERS.source}`, "gu")
+    : INVISIBLE_CHARACTERS;
+  return value.replace(pattern, (char) =>
+    keepWhitespace && /[\n\r\t]/u.test(char)
+      ? char
+      : `\\u{${(char.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`,
+  );
 }

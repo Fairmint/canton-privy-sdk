@@ -65,7 +65,7 @@ const TRANSFER_FACTORY =
   "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory";
 
 /** The shape `@fairmint/canton-node-sdk`'s `acceptMintOfferCommand` builds. */
-function mintOfferCommand(contractId = "00mint"): CantonPrivyCip103Command {
+function mintOfferCommand(contractId = "00d1"): CantonPrivyCip103Command {
   return {
     ExerciseCommand: {
       templateId: MINT_OFFER,
@@ -303,11 +303,13 @@ function acceptPreference(expected: readonly string[]) {
     CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
   );
   return (input: {
+    readonly account: CantonPrivyCip103Account;
     readonly command: CantonPrivyCip103Command;
     readonly packageIdSelectionPreference?: readonly string[];
   }) =>
     JSON.stringify(input.packageIdSelectionPreference ?? []) ===
-      JSON.stringify(expected) && rules({ command: input.command });
+      JSON.stringify(expected) &&
+    rules({ command: input.command, account: input.account });
 }
 
 function prepareExecute(params: Record<string, unknown> = {}) {
@@ -451,9 +453,9 @@ describe("CIP-0103 provider", () => {
     const prompted = await setup();
     await prompted.provider.request(prepareExecute());
     expect(prompted.privy.calls[0]?.options.uiOptions).toEqual({
-      title: "Approve Canton transaction",
-      description: expect.stringContaining("MintOffer_Accept") as string,
-      buttonText: "Approve",
+      title: "Accept mint offer",
+      description: expect.stringContaining("Mint offer: 00d1") as string,
+      buttonText: "Accept",
       isCancellable: true,
       showWalletUIs: true,
     });
@@ -570,6 +572,11 @@ describe("CIP-0103 provider", () => {
     ).rejects.toMatchObject({ code: -32602 });
     await expect(
       provider.request(prepareExecute({ unknown: true })),
+    ).rejects.toMatchObject({ code: -32602 });
+    await expect(
+      provider.request(
+        prepareExecute({ disclosedContracts: [{ createdEventBlob: "AAAA" }] }),
+      ),
     ).rejects.toMatchObject({ code: -32602 });
     await expect(
       provider.request({ method: "prepareExecute", params: {} }),
@@ -840,10 +847,12 @@ describe("CIP-0103 provider", () => {
 
   it("keeps a __proto__ field as a field, so the approval sees what is signed", async () => {
     const raw = JSON.parse(
-      `{"ExerciseCommand":{"templateId":"${MINT_OFFER}","contractId":"00mint","choice":"MintOffer_Accept","choiceArgument":{"__proto__":{"receiver":"Alice"},"extraArgs":{"context":{"values":{}},"meta":{"values":{}}}}}}`,
+      `{"ExerciseCommand":{"templateId":"${MINT_OFFER}","contractId":"00d1","choice":"MintOffer_Accept","choiceArgument":{"__proto__":{"receiver":"Alice"},"extraArgs":{"context":{"values":{}},"meta":{"values":{}}}}}}`,
     ) as CantonPrivyCip103Command;
     let seen: Record<string, unknown> | undefined;
     const { provider, ledger } = await setup({
+      // The token-wallet rules refuse the extra key; this checks the provider's copy, so allow it.
+      authorizeCommand: () => true,
       approval: {
         mode: "app-confirm",
         confirm: async (request) => {
@@ -1079,6 +1088,91 @@ describe("CIP-0103 provider", () => {
     expect(events.at(-1)).toEqual({ status: "failed", commandId: "cmd-r" });
   });
 
+  it("keeps the ledger's category, Canton error ID and status on the provider error", async () => {
+    const failWith = (error: unknown) =>
+      createLedger({
+        executeSubmissionAndWait: async () => {
+          throw error;
+        },
+      });
+    const duplicate = await setup({
+      ledger: failWith(
+        Object.assign(new Error("duplicate"), {
+          name: "ApiError",
+          status: 409,
+          context: { code: "DUPLICATE_COMMAND", grpcCodeValue: 6 },
+        }),
+      ),
+    });
+    const duplicateError: unknown = await duplicate.provider
+      .request(prepareExecute({ commandId: "cmd-dup" }))
+      .catch((error: unknown) => error);
+    expect(duplicateError).toMatchObject({
+      code: -32002,
+      message: expect.stringContaining("already has this operation"),
+      data: {
+        commandId: "cmd-dup",
+        category: "duplicate",
+        cantonErrorId: "DUPLICATE_COMMAND",
+        status: 409,
+      },
+    });
+    const rejected = await setup({
+      ledger: failWith(
+        Object.assign(new Error("missing"), {
+          name: "ApiError",
+          status: 404,
+          context: { code: "CONTRACT_NOT_FOUND", grpcCodeValue: 5 },
+        }),
+      ),
+    });
+    const rejectedError: unknown = await rejected.provider
+      .request(prepareExecute({ commandId: "cmd-rej" }))
+      .catch((error: unknown) => error);
+    expect(rejectedError).toMatchObject({
+      code: -32003,
+      data: {
+        commandId: "cmd-rej",
+        category: "ledger-rejected",
+        cantonErrorId: "CONTRACT_NOT_FOUND",
+        status: 404,
+      },
+    });
+  });
+
+  it("forwards only valid ledger facts from the backend's error data", async () => {
+    const { provider } = await setup({
+      hook: async (op, _body, forward) => {
+        if (op !== "execute") return forward();
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: -32002,
+              message: "x",
+              data: {
+                category: "made-up",
+                cantonErrorId: "not an id",
+                status: "409",
+                secret: "leak",
+              },
+            },
+          }),
+          { status: 500 },
+        );
+      },
+    });
+    const error: unknown = await provider
+      .request(prepareExecute({ commandId: "cmd-bad" }))
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      code: -32002,
+      data: { commandId: "cmd-bad" },
+    });
+    expect(Object.keys((error as { data: object }).data).sort()).toEqual([
+      "commandId",
+    ]);
+  });
+
   it("aborts a pending approval on disconnect and answers 4900 afterwards", async () => {
     let confirmSignal: AbortSignal | undefined;
     const { provider, ledger } = await setup({
@@ -1147,6 +1241,9 @@ describe("CIP-0103 provider", () => {
       "a".repeat(32),
       `\u0012 ${"a".repeat(32)}`,
       `${"a".repeat(70)}\u0000`,
+      // A lone surrogate is signed as U+FFFD (EF BF BD), not as the code point shown.
+      `${"x".repeat(70)}\uD800`,
+      `\uDC00\uD800${"x".repeat(70)}`,
     ]) {
       await expect(
         provider.request({
@@ -1490,10 +1587,20 @@ describe("CIP-0103 backend", () => {
   });
 
   it("allows only listed package-name commands", () => {
-    const allow = allowCantonPrivyCip103Choices(
+    const rules = allowCantonPrivyCip103Choices(
       CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
     );
+    const account = {
+      partyId: `alice::1220${"a".repeat(64)}`,
+      publicKeyBase64: "unused",
+    };
+    const allow = (input: {
+      readonly command: CantonPrivyCip103Command;
+      readonly packageIdSelectionPreference?: readonly string[];
+    }) => rules({ ...input, account });
     expect(allow({ command: mintOfferCommand() })).toBe(true);
+    // A rule with an argument check refuses without the account it checks against.
+    expect(rules({ command: mintOfferCommand() })).toBe(false);
     expect(
       allow({ command: mintOfferCommand(), packageIdSelectionPreference: [] }),
     ).toBe(true);
@@ -1515,13 +1622,13 @@ describe("CIP-0103 backend", () => {
           },
         },
       }),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       allow({
         command: {
           ExerciseCommand: {
             templateId: `abc123${MINT_OFFER.slice(MINT_OFFER.indexOf(":"))}`,
-            contractId: "00m",
+            contractId: "00d1",
             choice: "MintOffer_Accept",
             choiceArgument: {},
           },
@@ -1533,7 +1640,7 @@ describe("CIP-0103 backend", () => {
         command: {
           ExerciseCommand: {
             templateId: MINT_OFFER,
-            contractId: "00m",
+            contractId: "00d1",
             choice: "MintOffer_Reject",
             choiceArgument: {},
           },
@@ -1877,6 +1984,19 @@ describe("CIP-0103 backend", () => {
         command: mintOfferCommand(),
         disclosedContracts: [1, 2, 3].map(() => ({ createdEventBlob: blob })),
       },
+      // Each blob needs the contract id that authenticates it and names it in the approval.
+      {
+        commandId: "c",
+        command: mintOfferCommand(),
+        disclosedContracts: [{ createdEventBlob: "AAAA" }],
+      },
+      {
+        commandId: "c",
+        command: mintOfferCommand(),
+        disclosedContracts: [
+          { templateId: MINT_OFFER, createdEventBlob: "AAAA" },
+        ],
+      },
     ];
     for (const params of refused) {
       await expect(
@@ -2114,6 +2234,7 @@ describe("privy-managed provider", () => {
         key: Awaited<ReturnType<typeof createEd25519Key>>,
       ) => string;
       readonly authorizeCommand?: (input: {
+        readonly account: CantonPrivyCip103Account;
         readonly command: CantonPrivyCip103Command;
         readonly packageIdSelectionPreference?: readonly string[];
       }) => boolean;

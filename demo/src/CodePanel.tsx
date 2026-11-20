@@ -54,21 +54,25 @@ if (incoming) {
 const proof = await proveWalletOwnership(provider, { challenge, partyId });`;
 
 const SERVER_CODE = `import {
-  CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
-  allowCantonPrivyCip103Choices,
+  cantonPrivyTokenWalletPolicy,
   createCantonPrivyCip103Backend,
+  createInMemoryCantonPrivyReplayStore,
+  createNodeSdkCip103Ledger,
 } from "@fairmint/canton-privy-sdk/server";
 
+const ledger = createNodeSdkCip103Ledger({ ledgerClient, userId }); // forwards the replay-guarding deduplication period
 const backend = await createCantonPrivyCip103Backend({
   audience,
   secret, // 32+ bytes, shared by every instance
-  replayStore, // durable and shared in production
-  ledger, // prepare / execute / read over your participant (canton-node-sdk's Ledger JSON API client)
+  replayStore: createInMemoryCantonPrivyReplayStore(), // first line; the ledger refuses replays across instances
+  ledger,
   // The verified Privy identity's linked key (assertPrivyIdentityLinkedSolanaKey) and your key-to-party record.
   resolveAccount: async (auth, claimed) => accountOf(auth, claimed),
-  authorizeCommand: allowCantonPrivyCip103Choices([...CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES, noteRule]),
+  // Omit it for the token wallet alone; here the app adds its note.
+  authorizeCommand: cantonPrivyTokenWalletPolicy({ ledger, rules: [noteRule] }),
   synchronizerId,
   onboarding: { ledger: partyLedger, authorizeParty },
+  onError: (event) => log.warn("canton backend", event), // the real cause, server-side only
 });
 // One POST route, after authenticating the caller:
 app.post("/api/canton", async (req, res) => {

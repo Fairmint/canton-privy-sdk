@@ -19,6 +19,7 @@ import {
   verifyCantonEd25519Signature,
   type CantonPrivyCip103Account,
   type CantonPrivyCip103Client,
+  type CantonPrivyCip103ErrorCategory,
   type CantonPrivyErrorPhase,
   type CantonPrivyPartyResult,
   type CantonPrivyPreparedOperation,
@@ -98,6 +99,8 @@ const NOT_SUBMITTED_CODES: ReadonlySet<number> = new Set([
 const NETWORK_ID_PATTERN = /^canton:[A-Za-z0-9_-]{1,32}$/u;
 /** C0 controls other than tab and newline, DEL and C1 controls. A topology multi-hash starts with 0x12. */
 const MESSAGE_CONTROL_PATTERN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/u;
+/** A UTF-16 surrogate not part of a pair (a `u` regex matches a pair as one code point, which is not `Cs`). */
+const LONE_SURROGATE_PATTERN = /\p{Cs}/u;
 const MIN_MESSAGE_BYTES = 64;
 const MAX_MESSAGE_BYTES = 8_192;
 const DEFAULT_PREPARED_TTL_MS = 5 * 60_000;
@@ -575,6 +578,13 @@ export function createCip103ProviderCore<TContext>(options: {
       throw fail(CODES.invalidParams, "signMessage takes { message: string }.");
     }
     const message = params["message"];
+    // A lone surrogate is encoded as U+FFFD, so the text shown would not be the bytes signed: such a message is refused.
+    if (LONE_SURROGATE_PATTERN.test(message)) {
+      throw fail(
+        CODES.invalidParams,
+        "Only well-formed text messages are signed (no lone UTF-16 surrogates).",
+      );
+    }
     const bytes = new TextEncoder().encode(message);
     if (
       bytes.length < MIN_MESSAGE_BYTES ||
@@ -766,8 +776,12 @@ export function createCip103ProviderCore<TContext>(options: {
     commandId: string,
   ): CantonPrivyCip103Error {
     if (error instanceof CantonPrivyCip103Error) {
+      const facts = ledgerFacts(error.data);
       if (error.code === CODES.transactionRejected) {
-        return fail(CODES.transactionRejected, error.message, { commandId });
+        return fail(CODES.transactionRejected, error.message, {
+          commandId,
+          ...facts,
+        });
       }
       if (
         error.data?.["submitted"] === false &&
@@ -777,8 +791,17 @@ export function createCip103ProviderCore<TContext>(options: {
           commandId,
           submitted: false,
           backendCode: error.code,
+          ...facts,
         });
       }
+      return fail(
+        CODES.resourceUnavailable,
+        // The backend's own explanation of a duplicate ("submitted before; do not resubmit") is the useful one.
+        facts.category === "duplicate"
+          ? error.message
+          : "Transaction outcome is unknown; do not automatically resubmit.",
+        { commandId, ...facts },
+      );
     }
     return fail(
       CODES.resourceUnavailable,
@@ -819,6 +842,48 @@ export function createCip103ProviderCore<TContext>(options: {
   }
 
   return provider;
+}
+
+const LEDGER_ERROR_CATEGORIES: ReadonlySet<string> = new Set([
+  "not-allowed",
+  "invalid-command",
+  "ledger-rejected",
+  "duplicate",
+  "rate-limited",
+  "timeout",
+  "unavailable",
+  "schema",
+  "unknown",
+]);
+
+/**
+ * The backend's explanation of a ledger failure (`category`, `cantonErrorId`, `status`), copied only when each field has
+ * the expected type and value, so the provider never forwards anything else the backend put in `data`.
+ */
+function ledgerFacts(
+  data: Readonly<Record<string, unknown>> | undefined,
+): Readonly<{
+  category?: CantonPrivyCip103ErrorCategory;
+  cantonErrorId?: string;
+  status?: number;
+}> {
+  if (data === undefined) return {};
+  const { category, cantonErrorId, status } = data;
+  return {
+    ...(typeof category === "string" && LEDGER_ERROR_CATEGORIES.has(category)
+      ? { category: category as CantonPrivyCip103ErrorCategory }
+      : {}),
+    ...(typeof cantonErrorId === "string" &&
+    /^[A-Z][A-Z0-9_]{2,79}$/u.test(cantonErrorId)
+      ? { cantonErrorId }
+      : {}),
+    ...(typeof status === "number" &&
+    Number.isInteger(status) &&
+    status >= 100 &&
+    status <= 599
+      ? { status }
+      : {}),
+  };
 }
 
 /**

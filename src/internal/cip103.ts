@@ -158,7 +158,9 @@ export function cip103CommandParts(command: CantonPrivyCip103Command): {
 }
 
 /**
- * A list of disclosed contracts (`createdEventBlob` required; no other keys), or null. At most 100 contracts, each blob
+ * A list of disclosed contracts (`contractId` and `createdEventBlob` required; no other keys), or null. The contract id
+ * is required although the Ledger JSON API makes it optional: it authenticates the blob and is what the approval shows,
+ * so two submissions that disclose different blobs never read the same. At most 100 contracts, each blob
  * at most 1 MiB and all blobs together at most 2 MiB.
  */
 export function parseCip103DisclosedContracts(
@@ -191,17 +193,16 @@ export function parseCip103DisclosedContracts(
     }
     totalBlobLength += createdEventBlob.length;
     if (totalBlobLength > MAX_TOTAL_CREATED_EVENT_BLOB_LENGTH) return null;
-    for (const field of [templateId, contractId, synchronizerId]) {
+    if (!isBoundedIdentifier(contractId)) return null;
+    for (const field of [templateId, synchronizerId]) {
       if (field !== undefined && !isBoundedIdentifier(field)) return null;
     }
     contracts.push(
       Object.freeze({
+        contractId,
         createdEventBlob,
         ...(templateId !== undefined
           ? { templateId: templateId as string }
-          : {}),
-        ...(contractId !== undefined
-          ? { contractId: contractId as string }
           : {}),
         ...(synchronizerId !== undefined
           ? { synchronizerId: synchronizerId as string }

@@ -156,6 +156,12 @@ export async function createTestBackend(
     readonly authorizeCommand?: Parameters<
       typeof createCantonPrivyCip103Backend<TestAuth>
     >[0]["authorizeCommand"];
+    readonly onError?: Parameters<
+      typeof createCantonPrivyCip103Backend<TestAuth>
+    >[0]["onError"];
+    readonly ttlMs?: number;
+    /** Use the backend's default command policy instead of the token-wallet rules alone. */
+    readonly defaultPolicy?: boolean;
   } = {},
 ) {
   const ledger = options.ledger ?? createTestLedger();
@@ -168,9 +174,17 @@ export async function createTestBackend(
     ledger,
     resolveAccount:
       options.resolveAccount ?? (async (_auth, claimed) => claimed),
-    authorizeCommand:
-      options.authorizeCommand ??
-      allowCantonPrivyCip103Choices(CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES),
+    ...(options.defaultPolicy
+      ? {}
+      : {
+          authorizeCommand:
+            options.authorizeCommand ??
+            allowCantonPrivyCip103Choices(
+              CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
+            ),
+        }),
+    ...(options.onError ? { onError: options.onError } : {}),
+    ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
     synchronizerId: SYNCHRONIZER,
     onboarding: { ledger: partyLedger, authorizeParty: () => true },
   });

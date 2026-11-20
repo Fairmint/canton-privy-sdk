@@ -46,7 +46,7 @@ export const SIM_ALICE = `alice::1220${"c3".repeat(32)}`;
 export const SIM_INSTRUMENT = { admin: SIM_REGISTRAR, id: "DEMO" } as const;
 
 /** The registrar's one transfer factory, a `TransferRule` the simulated ledger seeds and the registry discloses. */
-export const SIM_TRANSFER_FACTORY_CID = "00simulated-transfer-rule";
+export const SIM_TRANSFER_FACTORY_CID = `00${"f0".repeat(32)}`;
 export const SIM_SYNCHRONIZER_ID = "local-simulation-synchronizer";
 
 /** `Module:Entity` of a `#pkg:Module:Entity` or `pkgId:Module:Entity` id, or null. */

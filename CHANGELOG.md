@@ -1,0 +1,114 @@
+# Changelog
+
+## 0.1.0-rc.5
+
+Opinionated, replay-safe defaults for outside integrators. Release candidates may break; every break below has a
+migration line.
+
+### Added
+
+- **Ledger-side replay guard.** The backend passes `deduplicationPeriodMs` (the longer of `ttlMs` and the
+  operation's own lifetime, plus `CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS`, 5 minutes) to `executeSubmissionAndWait`, so the participant refuses
+  a replay of a signed operation on any instance (`DUPLICATE_COMMAND`, answered as -32002).
+- **`createNodeSdkCip103Ledger({ ledgerClient, userId })`** (`/server`): the ready transaction port over
+  `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient` (structural; no dependency, no casts). It forwards the
+  deduplication period and remembers a participant that does not serve the paged ACS read.
+- **Token-wallet rules for every `createWallet` action**, with argument predicates (deny by default):
+  `TransferFactory_Transfer` (sender = party, named inputs, positive amount, `expectedAdmin` = instrument admin, sane
+  times), `TransferInstruction_Accept`/`_Reject`/`_Withdraw`, `MintOffer_Accept`, `MintOffer_Reject` (exactly `{ reason,
+extraArgs: null }`), `AllocationFactory_RequestBurn` (holder = party, exact keys, named holdings, positive amount,
+  `expectedAdmin` = instrument admin, burn reference pattern, empty meta, sane times), `BurnRequest_Cancel` (exactly
+  `{ extraArgs: null }`), the DA `TransferPreapproval` create (exact shape, receiver = party, at most 10 distinct ids)
+  and `TransferPreapproval_Withdraw` (exactly `{ actor: party }`). Per action in
+  `CANTON_PRIVY_CIP103_TOKEN_WALLET_ACTION_RULES`.
+- **`cantonPrivyTokenWalletPolicy({ actions?, rules?, ledger?, authorize? })`**: the token wallet as one policy,
+  narrowed by action, extended with the app's rules, with the preapproval coverage read (`ledger`) and a last async
+  check (`authorize`).
+- Rules take an optional **`allows(input)`** predicate (`account`, `argument`, `command`, `disclosedContracts`, `now`).
+- **Errors that explain themselves**: every ledger failure carries `data.category` (`not-allowed`, `invalid-command`,
+  `ledger-rejected`, `duplicate`, `rate-limited`, `timeout`, `unavailable`, `schema`, `unknown`), Canton's error ID
+  (`data.cantonErrorId`) and HTTP `data.status`, never the ledger's message. The backend's new **`onError`** hook
+  receives every error with its `op`, `partyId` and real `cause`, for server logs.
+- **Readable approvals**: `describeCantonPrivySigningIntent(intent, { knownContracts? })` describes every token-wallet
+  action (amounts, instrument and admin, full counterparty, memo, burn reference, preapproval admin and instruments),
+  falls back to the raw command for anything else, shows every value losslessly (below), and returns `details` lines
+  for an app's own dialog. `parseCantonPrivyTokenWalletCommand` reads a command back as `{ action, ... }`.
+- **Lossless message approvals.** `describeCantonPrivySigningIntent` for `signMessage` no longer trims, collapses
+  whitespace or truncates: newlines show as real line breaks, and tabs, carriage returns, other whitespace, leading or
+  trailing spaces and runs of two or more spaces are marked `\u{XXXX}` (with a `Warning` line), so two different
+  messages never read the same. A message over 8,192 characters is refused (`INVALID_SIGNING_REQUEST`) rather than cut.
+  A line break or space that ends the message is written as a visible `\u{A}` / `\u{20}`, so even a UI that trims
+  cannot hide it, and the `privy-prompt` path passes the prompt to Privy's modal unchanged (no trim); a prompt field
+  that is missing or only whitespace is refused.
+- **Lossless approvals for every value.** Every value `describeCantonPrivySigningIntent` shows (parties, contract ids,
+  instrument ids and admins, amounts, memos, mint and burn references, the reject reason, times, the raw command) goes
+  through the same escaping as a message: nothing is trimmed, collapsed or truncated, hidden characters, non-space
+  whitespace, edge and repeated spaces and a literal `\u{` are marked `\u{XXXX}`, and anything marked adds a
+  `Warning` line. A value over 8,192 characters is refused rather than cut. So a transfer to a receiver (or a contract
+  id, memo or reference from `knownContracts`) that differs only by whitespace never reads like the intended one.
+- **Approvals show every signed field.** A transfer or burn shows its factory contract, request time, input holdings and
+  any non-empty registry choice context; one whose `expectedAdmin` is not the instrument's admin is shown as the raw
+  command. Offer actions and a mint acceptance show a non-empty choice context, a preapproval removal its actor, and
+  every transaction the intent's disclosed contracts, synchronizer and package preference. A preapproval lists its
+  instruments one per line (`Instrument 1`, ...) or a `Scope` line for every instrument of the admin. A transfer offer
+  is described from `knownContracts` only in the direction the action takes (incoming for accept and reject, outgoing
+  for withdraw). `parseCantonPrivyTokenWalletCommand` returns `choiceContext` for these actions.
+- **Wider hidden-character set.** Default-ignorable code points (variation selectors, the combining grapheme joiner,
+  Hangul fillers, ...), the blank Braille pattern, lone surrogates, private-use and unassigned code points are refused
+  by the token-wallet reader and escaped with a `Warning` line in approvals; so is text not in Unicode NFC (every
+  non-ASCII character of it is escaped).
+- **Approvals that cannot be misread.** `details` opens with an `Action` line (the title), so a dialog built from
+  `details` alone tells accepting, rejecting and withdrawing an offer apart. In a message, a line break that leads or
+  ends it or borders an empty line is written `\u{A}` (with a `Warning`), and continuation lines are indented in the
+  description so message text cannot pose as another labelled line. Right-to-left characters (which reorder the digits
+  next to them) are written `\u{XXXX}` with a `Warning`. Summaries quote the instrument id (`Send 1 of instrument
+"000 USDC"`, a quote in it escaped), so an id cannot pass as part of the amount or the sentence. A transfer is "your
+  own" only when the signer is sender and receiver; another sender's transfer is titled "Send another party's tokens"
+  and names that sender. The blank-glyph fillers U+16FE4 and U+1D159 are hidden characters too.
+- **Look-alike text is escaped.** Every non-ASCII character of an instrument id (a transfer's, a burn's, a
+  preapproval's `Instrument N`) is written `\u{XXXX}` with a `Warning`, so `USD` + Cyrillic `С`, fullwidth `ＵＳＤＣ` or
+  an all-Cyrillic `ЕТН` never reads as the genuine id. Any other value (a memo, a message, the raw command) is escaped
+  the same way when it changes under NFKC or mixes writing systems outside UTS #39's "highly restrictive" sets (one
+  script, or Latin with Han and kana, Bopomofo or Hangul), so a memo `invоice` (Cyrillic `о`) never reads as `invoice`.
+- `CantonPrivyPartyLedger.allocate` also receives `partyHint`, `publicKeyBase64` (DER) and `multiHashHex`.
+- README: quick start, what each default guarantees, production checklist, account model, Privy-owned approval UI.
+
+### Changed (breaking)
+
+- **`authorizeCommand` is optional and defaults to `cantonPrivyTokenWalletPolicy({ ledger })`.** Migration: nothing to
+  do for the token wallet; keep passing your own policy for anything else.
+- **`CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES` now checks arguments and covers ten actions** (adds `MintOffer_Reject`,
+  `BurnRequest_Cancel`, `TransferPreapproval_Withdraw`). A command that is not exactly node-sdk's shape for the caller's
+  party is refused (-32000 `Command not allowed.`, `data.category: "not-allowed"`). Migration: send node-sdk's commands
+  unchanged; to keep a looser rule, add your own rule with an `allows` predicate next to the published ones. If you added your own
+  rules for MintOffer_Reject, BurnRequest_Cancel or TransferPreapproval_Withdraw because rc.4 lacked them, remove them;
+  a rule without `allows` overrides the published argument check (the policy now throws on such a duplicate).
+- **`allowCantonPrivyCip103Choices(rules)` returns a check that needs `account`** for rules with `allows`; without it
+  such a rule refuses. Migration: pass the backend's whole `authorizeCommand` input (`allow(input)`), not just
+  `{ command }`.
+- **`CantonPrivyCip103Ledger.executeSubmissionAndWait` receives `deduplicationPeriodMs`** and must forward it as the
+  submission's deduplication period. Migration: use `createNodeSdkCip103Ledger`, or add `deduplicationPeriod: {
+DeduplicationDuration: { value: { seconds: Math.floor(ms / 1000), nanos: (ms % 1000) * 1_000_000 } } }` to your
+  `executeExternalTransactionAndWait` call.
+- **Execute failures are classified.** A ledger client error the port lets through is -32003 when the participant
+  definitely refused it (4xx), and -32002 for a duplicate (`DUPLICATE_COMMAND`) or anything else. Migration: a port that
+  maps every 4xx to `{ code: -32003 }` should map `DUPLICATE_COMMAND` (409) to -32002, or let the error through.
+- **Prepare failures map to their codes**: an invalid command is -32602, a ledger refusal -32003, both with
+  `data.submitted: false` (the provider still reports them as not submitted). Previously -32603. Migration: branch on
+  `data.category`, not on -32603.
+- **Token-wallet reader and preapproval coverage check fail closed on more.** Instrument ids with leading, trailing,
+  repeated or non-space whitespace are refused. Party ids (sender, receiver, holder, operator, actor, `expectedAdmin`,
+  instrument admins) must be Canton's `hint::fingerprint` (hint of letters, digits, `-`, `_`, `:`; hex fingerprint), and
+  contract ids (the command's, holding cids) lowercase hex, so neither can carry whitespace. Memos stay free text. An unreadable or unknown `contractEntry` variant in the coverage read refuses the
+  create (only `JsIncompleteAssigned`, `JsIncompleteUnassigned` and `JsEmpty` are skipped), and a failed or unreadable
+  read still answers -32000 but its cause now reaches `onError`. Migration: none for node-sdk's commands.
+- **`describeCantonPrivySigningIntent` wording changed** (titles such as "Send tokens", "Accept mint offer"; buttons
+  such as "Send", "Accept"). Migration: update tests or selectors that matched "Approve Canton transaction" for
+  token-wallet commands.
+- **Disclosed contracts need their `contractId`** (`CantonPrivyCip103DisclosedContract.contractId` is required, though
+  the Ledger JSON API makes it optional): the provider and the backend refuse a blob-only entry (-32602), and
+  `describeCantonPrivySigningIntent` refuses one (`INVALID_SIGNING_REQUEST`), since the approval names each blob by the
+  id that authenticates it. Migration: send each disclosed contract's `contractId` (node-sdk's disclosures carry it).
+- **`signMessage` refuses a message with a lone UTF-16 surrogate** (-32602), and `describeCantonPrivySigningIntent`
+  refuses one (`INVALID_SIGNING_REQUEST`): UTF-8 encodes a lone surrogate as U+FFFD, so the approval would show code
+  points other than the bytes signed. Migration: send well-formed text.

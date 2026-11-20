@@ -113,7 +113,7 @@ export interface CantonPrivyUserSignedWallet<
 
 /**
  * A CIP-0103 provider whose party's key is the user's Privy Solana wallet (`wallet.kind: "user-signed"`). Drop it into
- * `@fairmint/canton-node-sdk`'s `createWallet({ provider, registry })` (node-sdk 0.0.280 or later). It reaches the app's server, the Canton
+ * `@fairmint/canton-node-sdk`'s `createWallet({ provider, partyId, network })` (node-sdk 0.0.286). It reaches the app's server, the Canton
  * node hosting the party, through `backend` (usually {@link createCantonPrivyFetchClient}).
  *
  * A write is: backend `prepare`, the user's approval of the prepared operation, Privy's Ed25519 signature over the
@@ -489,10 +489,15 @@ function isPrivyEmbeddedWallet(wallet: PrivySolanaBrowserWallet): boolean {
 function validatePrompt(
   prompt: CantonPrivyApprovalPrompt,
 ): CantonPrivyApprovalPrompt {
-  const title = prompt?.title?.trim();
-  const description = prompt?.description?.trim();
-  const buttonText = prompt?.buttonText?.trim();
-  if (!title || !description || !buttonText) {
+  // The prompt reaches Privy's modal exactly as written: nothing is trimmed, collapsed or cut, so a message's trailing
+  // line break or space (which `describeCantonPrivySigningIntent` writes as a visible escape) is shown as signed. A
+  // field that is missing, not a string, or only whitespace is refused.
+  const text = (value: unknown): value is string =>
+    typeof value === "string" && /\S/u.test(value);
+  const title: unknown = prompt?.title;
+  const description: unknown = prompt?.description;
+  const buttonText: unknown = prompt?.buttonText;
+  if (!text(title) || !text(description) || !text(buttonText)) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
