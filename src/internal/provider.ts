@@ -787,7 +787,10 @@ export function createCip103ProviderCore<TContext>(options: {
       }
       return fail(
         CODES.resourceUnavailable,
-        "Transaction outcome is unknown; do not automatically resubmit.",
+        // The backend's own explanation of a duplicate ("submitted before; do not resubmit") is the useful one.
+        facts.category === "duplicate"
+          ? error.message
+          : "Transaction outcome is unknown; do not automatically resubmit.",
         { commandId, ...facts },
       );
     }

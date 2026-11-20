@@ -7,8 +7,8 @@ migration line.
 
 ### Added
 
-- **Ledger-side replay guard.** The backend passes `deduplicationPeriodMs` (`ttlMs` plus
-  `CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS`, 5 minutes) to `executeSubmissionAndWait`, so the participant refuses
+- **Ledger-side replay guard.** The backend passes `deduplicationPeriodMs` (the longer of `ttlMs` and the
+  operation's own lifetime, plus `CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS`, 5 minutes) to `executeSubmissionAndWait`, so the participant refuses
   a replay of a signed operation on any instance (`DUPLICATE_COMMAND`, answered as -32002).
 - **`createNodeSdkCip103Ledger({ ledgerClient, userId })`** (`/server`): the ready transaction port over
   `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient` (structural; no dependency, no casts). It forwards the

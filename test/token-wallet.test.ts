@@ -21,6 +21,7 @@ import {
   type CantonPrivyCip103Read,
   type CantonPrivyNodeSdkLedgerClient,
 } from "../src/server.js";
+import { classifyLedgerFailure } from "../src/internal/ledger-errors.js";
 import { MINT_OFFER_REJECT_REASON } from "../src/internal/token-wallet.js";
 import {
   createEd25519Key,
@@ -860,8 +861,137 @@ describe("error causes", () => {
     await expect(
       run({ code: -32003, message: "INSUFFICIENT_FUNDS" }),
     ).resolves.toMatchObject({
-      error: { code: -32003, message: "INSUFFICIENT_FUNDS" },
+      error: {
+        code: -32003,
+        message: "INSUFFICIENT_FUNDS",
+        data: { category: "ledger-rejected", commandId: "cmd-1" },
+      },
     });
+    // The participant did not give a definite answer: the command may have run, so never -32003.
+    await expect(
+      run(
+        Object.assign(apiError(400, "INVALID_ARGUMENT", 3), {
+          context: {
+            code: "INVALID_ARGUMENT",
+            grpcCodeValue: 3,
+            definiteAnswer: false,
+          },
+        }),
+      ),
+    ).resolves.toMatchObject({
+      error: { code: -32002, data: { category: "unknown" } },
+    });
+    // node-sdk's UnknownMutationOutcomeError keeps the original on `cause`: still -32002, with the diagnostics.
+    await expect(
+      run(
+        Object.assign(new Error("unknown outcome"), {
+          name: "UnknownMutationOutcomeError",
+          cause: apiError(400, "CONTRACT_NOT_FOUND", 5),
+        }),
+      ),
+    ).resolves.toMatchObject({
+      error: {
+        code: -32002,
+        data: {
+          category: "unknown",
+          cantonErrorId: "CONTRACT_NOT_FOUND",
+          status: 400,
+        },
+      },
+    });
+  });
+
+  it("answers a custom port's CIP-0103 error at prepare with the sanitized data", async () => {
+    const { response } = await prepareFailure({
+      code: -32003,
+      message: "INSUFFICIENT_FUNDS",
+      data: { secret: "leak" },
+    });
+    expect(response.body).toMatchObject({
+      error: {
+        code: -32003,
+        message: "INSUFFICIENT_FUNDS",
+        data: { category: "unknown", submitted: false },
+      },
+    });
+    expect(JSON.stringify(response.body)).not.toContain("leak");
+  });
+
+  it("reads definiteAnswer and nested causes without trusting them blindly", () => {
+    const rejection = (extra: Record<string, unknown> = {}) =>
+      Object.assign(new Error("x"), {
+        name: "ApiError",
+        status: 400,
+        context: { code: "CONTRACT_NOT_FOUND", grpcCodeValue: 5, ...extra },
+      });
+    expect(classifyLedgerFailure(rejection()).category).toBe("ledger-rejected");
+    expect(
+      classifyLedgerFailure(rejection({ definiteAnswer: false })).category,
+    ).toBe("unknown");
+    expect(
+      classifyLedgerFailure(rejection({ definite_answer: false })).category,
+    ).toBe("unknown");
+    expect(
+      classifyLedgerFailure({ status: 400, definiteAnswer: false }).category,
+    ).toBe("unknown");
+    expect(
+      classifyLedgerFailure(rejection({ definiteAnswer: true })).category,
+    ).toBe("ledger-rejected");
+    // A plain wrapper's cause is read for diagnostics (depth at most 3).
+    const wrap = (cause: unknown) => Object.assign(new Error("w"), { cause });
+    expect(
+      classifyLedgerFailure(wrap(wrap(wrap(rejection())))).cantonErrorId,
+    ).toBe("CONTRACT_NOT_FOUND");
+    expect(
+      classifyLedgerFailure(wrap(wrap(wrap(wrap(rejection()))))).cantonErrorId,
+    ).toBeUndefined();
+    // A circular cause terminates, and a duplicate under an unknown outcome stays a duplicate.
+    const loop: { name: string; cause?: unknown } = {
+      name: "UnknownMutationOutcomeError",
+    };
+    loop.cause = loop;
+    expect(classifyLedgerFailure(loop).category).toBe("unknown");
+    expect(
+      classifyLedgerFailure(
+        Object.assign(new Error("u"), {
+          name: "UnknownMutationOutcomeError",
+          cause: Object.assign(new Error("d"), {
+            status: 409,
+            context: { code: "DUPLICATE_COMMAND" },
+          }),
+        }),
+      ).category,
+    ).toBe("duplicate");
+  });
+
+  it("deduplicates for the verified operation's lifetime, not just this instance's TTL", async () => {
+    const key = await createEd25519Key();
+    const long = await createTestBackend({ ttlMs: 15 * 60_000 });
+    const short = await createTestBackend({ ttlMs: 60_000 });
+    const prepared = await long.backend.handle(
+      envelope("prepare", key, {
+        commandId: "cmd-mixed",
+        command: mintAccept(),
+      }),
+      { type: "session" },
+    );
+    const op = (prepared.body as { result: Record<string, string> }).result;
+    await short.backend.handle(
+      envelope("execute", key, {
+        operationId: op["operationId"],
+        requestId: op["requestId"],
+        bindingToken: op["bindingToken"],
+        publicKeyBase64: key.publicKeyBase64,
+        signatureBase64: bytesToBase64(
+          await key.sign(fromHex(op["payloadHex"]!)),
+        ),
+      }),
+      { type: "session" },
+    );
+    // Prepared for 15 minutes elsewhere, executed here with a 1 minute TTL: 15 + 5 minutes, not 1 + 5.
+    expect(short.ledger.executeSubmissionAndWait).toHaveBeenCalledWith(
+      expect.objectContaining({ deduplicationPeriodMs: 20 * 60_000 }),
+    );
   });
 });
 
@@ -1201,6 +1331,34 @@ describe("describeCantonPrivySigningIntent", () => {
     expect(detail(prompt, "From")).toBe("you");
     expect(detail(prompt, "To")).toBe(BOB);
     expect(detail(prompt, "Memo")).toBe("rent");
+  });
+
+  it("keeps whole identifiers (up to the reader's 512 characters) in details", () => {
+    const longAdmin = `registrar::1220${"a".repeat(480)}`;
+    const longReceiver = `bob::1220${"b".repeat(490)}`;
+    const prompt = describeCantonPrivySigningIntent(
+      intent(
+        nodeSdk.transfer({
+          expectedAdmin: longAdmin,
+          transfer: {
+            receiver: longReceiver,
+            instrumentId: { admin: longAdmin, id: "CNTN" },
+          },
+        }),
+      ),
+    );
+    expect(detail(prompt, "Instrument admin")).toBe(longAdmin);
+    expect(detail(prompt, "To")).toBe(longReceiver);
+    const preapproval = describeCantonPrivySigningIntent(
+      intent(
+        nodeSdk.createPreapproval({
+          instrumentAdmin: longAdmin,
+        }),
+      ),
+    );
+    expect(preapproval.details?.some((line) => line.value === longAdmin)).toBe(
+      true,
+    );
   });
 
   it("describes every token-wallet action, and uses known contracts when given", () => {

@@ -54,30 +54,54 @@ const DUPLICATE_IDS: ReadonlySet<string> = new Set([
  * (`unknown`).
  */
 export function classifyLedgerFailure(error: unknown): LedgerFailureCause {
-  const source = isRecord(error) ? error : {};
-  const name =
-    error instanceof Error
-      ? error.name
-      : typeof source["name"] === "string"
-        ? source["name"]
-        : "";
-  const status =
-    readNumber(source["status"]) ?? readNumber(source["statusCode"]);
-  // The participant's error body is a record `context` or `response`, or a bare non-Error object a port throws. An
-  // Error's own `code` is node-sdk's (`API_ERROR`, `NETWORK_ERROR`) or this SDK's, never a Canton error ID.
-  const body: Record<string, unknown> = isRecord(source["context"])
-    ? source["context"]
-    : isRecord(source["response"])
-      ? source["response"]
-      : error instanceof Error
-        ? {}
-        : source;
-  const rawId = typeof body["code"] === "string" ? body["code"] : undefined;
+  // The error and, for node-sdk's `UnknownMutationOutcomeError` and similar wrappers, what it kept on `cause` (at most
+  // three levels down, each seen once).
+  const chain: unknown[] = [];
+  for (
+    let next: unknown = error;
+    chain.length <= MAX_CAUSE_DEPTH && isRecord(next) && !chain.includes(next);
+    next = next["cause"]
+  ) {
+    chain.push(next);
+  }
+  const name = nameOf(error);
+  const unknownOutcome = chain.some(
+    (link) => nameOf(link) === "UnknownMutationOutcomeError",
+  );
+  let status: number | undefined;
+  let rawId: string | undefined;
+  let grpc: number | undefined;
+  let indefinite = false;
+  for (const link of chain) {
+    const record = link as Record<string, unknown>;
+    status ??= readNumber(record["status"]) ?? readNumber(record["statusCode"]);
+    // The participant's error body is a record `context` or `response`, or a bare non-Error object a port throws. An
+    // Error's own `code` is node-sdk's (`API_ERROR`, `NETWORK_ERROR`) or this SDK's, never a Canton error ID.
+    const body: Record<string, unknown> = isRecord(record["context"])
+      ? record["context"]
+      : isRecord(record["response"])
+        ? record["response"]
+        : link instanceof Error
+          ? {}
+          : record;
+    if (rawId === undefined && typeof body["code"] === "string") {
+      rawId = body["code"];
+    }
+    grpc ??= readNumber(body["grpcCodeValue"]);
+    // The participant says the command may still have been processed.
+    for (const holder of [record, body]) {
+      if (
+        holder["definiteAnswer"] === false ||
+        holder["definite_answer"] === false
+      ) {
+        indefinite = true;
+      }
+    }
+  }
   const cantonErrorId =
     rawId !== undefined && CANTON_ERROR_ID_PATTERN.test(rawId)
       ? rawId
       : undefined;
-  const grpc = readNumber(body["grpcCodeValue"]);
   const cause = (
     category: CantonPrivyCip103ErrorCategory,
   ): LedgerFailureCause => ({
@@ -93,6 +117,9 @@ export function classifyLedgerFailure(error: unknown): LedgerFailureCause {
   ) {
     return cause("duplicate");
   }
+  // node-sdk's UnknownMutationOutcomeError: the outcome is unknown whatever the nested error looks like (a duplicate
+  // above still says the ledger has the command).
+  if (unknownOutcome) return cause("unknown");
   if (status === 429 || grpc === GRPC.resourceExhausted) {
     return cause("rate-limited");
   }
@@ -116,6 +143,8 @@ export function classifyLedgerFailure(error: unknown): LedgerFailureCause {
   ) {
     return cause("unavailable");
   }
+  // A participant that did not give a definite answer is never a definite refusal: the command may have been processed.
+  if (indefinite) return cause("unknown");
   if (
     (cantonErrorId !== undefined && INVALID_COMMAND_IDS.has(cantonErrorId)) ||
     grpc === GRPC.invalidArgument
@@ -134,6 +163,15 @@ export function classifyLedgerFailure(error: unknown): LedgerFailureCause {
     return cause("ledger-rejected");
   }
   return cause("unknown");
+}
+
+const MAX_CAUSE_DEPTH = 3;
+
+function nameOf(value: unknown): string {
+  if (value instanceof Error) return value.name;
+  return isRecord(value) && typeof value["name"] === "string"
+    ? value["name"]
+    : "";
 }
 
 function readNumber(value: unknown): number | undefined {

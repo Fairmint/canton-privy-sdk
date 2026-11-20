@@ -1104,6 +1104,7 @@ describe("CIP-0103 provider", () => {
       .catch((error: unknown) => error);
     expect(duplicateError).toMatchObject({
       code: -32002,
+      message: expect.stringContaining("already has this operation"),
       data: {
         commandId: "cmd-dup",
         category: "duplicate",

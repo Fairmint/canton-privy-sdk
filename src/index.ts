@@ -1154,14 +1154,19 @@ function instrumentLines(
 }
 
 function instrumentsOf(ids: readonly string[]): string {
-  return ids.length === 0 ? "every instrument" : display(ids.join(", "), 300);
+  return ids.length === 0 ? "every instrument" : display(ids.join(", "), 5_300);
 }
+
+/** The token-wallet reader's longest identifier (`MAX_TEXT_LENGTH`). */
+const DISPLAY_IDENTIFIER_LENGTH = 512;
 
 /**
  * Text safe to show in an approval: control and bidirectional-override characters removed (they could make a dialog
- * show something other than what is signed), on one line, and at most `max` characters.
+ * show something other than what is signed), on one line, and at most `max` characters. The default holds a whole
+ * identifier: the token-wallet reader accepts up to 512 characters, so a party, contract or instrument admin is never
+ * cut in `details` (only the short summary fragments pass a smaller `max`).
  */
-function display(value: string, max = 200): string {
+function display(value: string, max = DISPLAY_IDENTIFIER_LENGTH): string {
   const text = value
     .replace(
       /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/gu,

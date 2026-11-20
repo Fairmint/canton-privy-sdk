@@ -1054,7 +1054,7 @@ export interface CantonPrivyCip103Ledger {
     readonly preparedTransaction: string;
     readonly hashingSchemeVersion: CantonPrivyCip103HashingScheme;
     readonly submissionId: string;
-    /** The command deduplication period to submit with: the backend's `ttlMs` plus a skew margin. */
+    /** The command deduplication period to submit with: the operation's lifetime (at least `ttlMs`) plus a skew margin. */
     readonly deduplicationPeriodMs: number;
   }): Promise<{ readonly updateId: string; readonly completionOffset: number }>;
   /**
@@ -1228,7 +1228,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   readonly replayStore: CantonPrivyReplayStore;
   /**
    * How long a prepared operation stays signable (approval included). Defaults to 5 minutes; at most 15 minutes. Every
-   * execute asks the ledger to deduplicate the command for `ttlMs` plus {@link CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS}.
+   * execute asks the ledger to deduplicate the command for the longer of `ttlMs` and the operation's own lifetime (another instance may have prepared it, up to 15 minutes), plus {@link CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS}.
    */
   readonly ttlMs?: number;
   readonly now?: () => number;
@@ -1364,8 +1364,22 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     });
   const { ledger } = options;
   const ttlMs = options.ttlMs ?? DEFAULT_PREPARED_TTL_MS;
-  const deduplicationPeriodMs =
-    ttlMs + CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS;
+  /**
+   * The deduplication period of one execute: the longer of this instance's `ttlMs` and the verified operation's own
+   * lifetime (`expiresAt - issuedAt`, at most 15 minutes, since another instance with a longer TTL may have prepared
+   * it), plus the skew margin. A replay anywhere inside the operation's life is therefore always inside the window.
+   */
+  const deduplicationPeriodFor = (operation: {
+    readonly issuedAt: string;
+    readonly expiresAt: string;
+  }): number => {
+    const lifetime =
+      Date.parse(operation.expiresAt) - Date.parse(operation.issuedAt);
+    return (
+      Math.max(ttlMs, Number.isFinite(lifetime) ? lifetime : 0) +
+      CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS
+    );
+  };
   const authorizeCommand =
     options.authorizeCommand ??
     cantonPrivyTokenWalletPolicy({
@@ -1805,7 +1819,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         preparedTransaction: state.preparedTransaction,
         hashingSchemeVersion: state.hashingSchemeVersion,
         submissionId: operation.operationId,
-        deduplicationPeriodMs,
+        deduplicationPeriodMs: deduplicationPeriodFor(operation),
       });
     } catch (error) {
       throw executeFailure(error, commandId);
@@ -2292,7 +2306,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       return fail(
         error["code"],
         boundedText(error["message"]) ?? message,
-        extra,
+        data,
         error,
       );
     }
