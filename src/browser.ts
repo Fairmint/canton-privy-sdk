@@ -230,10 +230,17 @@ export async function createCantonPrivyCip103Provider<
 }
 
 /**
- * Creates the external party whose key is the user's Privy wallet (`wallet.kind: "user-signed"`): backend
- * `prepareParty`, the user's approval of the topology, Privy's signature over its multi-hash (verified here), backend
- * `allocateParty`. Topology signing is outside CIP-0103, so this is the one call that is not a provider method; once
- * it resolves, pass `partyId` to {@link createCantonPrivyCip103Provider}.
+ * Creates or recovers the external party whose key is the user's Privy wallet (`wallet.kind: "user-signed"`).
+ *
+ * It first asks the backend for the exact party `partyHint::fingerprint` (`findParty`). When the participant has it,
+ * the party is returned as `recovered` with no approval, no signature and no Privy UI. Otherwise: backend
+ * `prepareParty`, the user's approval of the topology (in the wallet's approval mode), Privy's signature over its
+ * multi-hash (verified here), backend `allocateParty`. An rc.5 backend without `findParty` goes straight to creation.
+ *
+ * Idempotent: the same key and hint always target the same party, and the default `requestId` is stable, so a retry
+ * after a lost answer recovers the party (or the allocation reports `already-existed`). Topology signing is outside
+ * CIP-0103, so this is the one call that is not a provider method; once it resolves, pass `partyId` to
+ * {@link createCantonPrivyCip103Provider}.
  */
 export async function onboardCantonPrivyParty<
   TWallet extends PrivySolanaBrowserWallet,
@@ -241,10 +248,10 @@ export async function onboardCantonPrivyParty<
   readonly wallet: CantonPrivyUserSignedWallet<TWallet>;
   readonly audience: string;
   readonly backend: CantonPrivyCip103Client;
-  /** The client's idempotency key for this onboarding. */
-  readonly requestId: string;
-  /** The party ID's hint: the part before `::`. */
-  readonly partyHint: string;
+  /** The client's idempotency key for this onboarding. Defaults to a stable ID of the audience and party. */
+  readonly requestId?: string;
+  /** The party ID's hint: the part before `::`. Defaults to `deriveCantonPrivyPartyHint(key)`, `privy-<16 hex>`. */
+  readonly partyHint?: string;
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
   readonly signal?: AbortSignal;
@@ -255,8 +262,12 @@ export async function onboardCantonPrivyParty<
     seam: createUserSignedSeam(options.wallet, now).seam,
     audience: options.audience,
     client: options.backend,
-    requestId: options.requestId,
-    partyHint: options.partyHint,
+    ...(options.requestId !== undefined
+      ? { requestId: options.requestId }
+      : {}),
+    ...(options.partyHint !== undefined
+      ? { partyHint: options.partyHint }
+      : {}),
     ...(options.maxPreparedTtlMs !== undefined
       ? { maxPreparedTtlMs: options.maxPreparedTtlMs }
       : {}),

@@ -231,7 +231,10 @@ export function App() {
             operation: {
               kind: "party",
               partyId: party.partyId,
-              reference: party.receipt.operationId,
+              // A recovered party was found on the ledger: nothing was signed, so there is no receipt.
+              reference: party.recovered
+                ? party.partyId
+                : party.receipt.operationId,
               outcome: party.outcome,
             },
           };
