@@ -15,7 +15,7 @@ const compatibilityDir = mkdtempSync(
   join(tmpdir(), "canton-privy-node-sdk-compatibility-"),
 );
 const requestedNodeSdkVersion =
-  process.env.CANTON_NODE_SDK_VERSION?.trim() || "0.0.280";
+  process.env.CANTON_NODE_SDK_VERSION?.trim() || "0.0.286";
 let tarballPath;
 
 /**
@@ -87,7 +87,13 @@ const ledger = {
     if (input.resource === "/v2/state/ledger-end") return { offset: 5 };
     // One mint offer per party, to a read whose filter names the MintOffer template.
     const [party] = Object.keys(input.body.eventFormat.filtersByParty);
-    const entries = JSON.stringify(input.body).includes("MintOffer") && holders.has(party) ? [mintOfferEntry(party)] : [];
+    const filter = JSON.stringify(input.body);
+    const entries = holders.has(party)
+      ? [
+          ...(filter.includes("MintOffer") ? [mintOfferEntry(party)] : []),
+          ...(filter.includes("TransferOffer") ? [transferOfferEntry(party)] : []),
+        ]
+      : [];
     if (input.resource === "/v2/state/active-contracts-page") {
       return { activeContracts: entries, activeAtOffset: input.body.activeAtOffset, nextPageToken: null };
     }
@@ -141,6 +147,47 @@ function mintOfferEntry(holder) {
     },
   };
 }
+function transferOfferEntry(receiver) {
+  return {
+    contractEntry: {
+      JsActiveContract: {
+        synchronizerId: "global-domain::1220abcd",
+        createdEvent: {
+          contractId: "00offer",
+          templateId: "0123abcd:Utility.Registry.App.V0.Model.Transfer:TransferOffer",
+          packageName: "utility-registry-app-v0",
+          signatories: [registryProvider],
+          createArgument: {
+            operator,
+            provider: registryProvider,
+            transfer: {
+              sender: "bob::1220" + "0".repeat(64),
+              receiver,
+              amount: "1.0",
+              instrumentId: { admin: registrar, id: "TOKEN" },
+              requestedAt: new Date().toISOString(),
+              executeBefore: new Date(Date.now() + 60_000).toISOString(),
+              meta: { values: {} },
+              inputHoldingCids: [],
+            },
+          },
+        },
+      },
+    },
+  };
+}
+// DA's Utilities API, answered in memory: the operator and the choice contexts (instrument metadata is unavailable).
+const registry = {
+  fetch: async (url, init) => {
+    const answer = (body) => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+    if (url.endsWith("/api/utilities/v0/operator")) return answer({ partyId: operator });
+    if (url.includes("/choice-contexts/")) {
+      return answer({ choiceContextData: { values: {} }, disclosedContracts: [] });
+    }
+    return { ok: false, status: 404, text: async () => "not found" };
+  },
+  trustedProviders: { [registrar]: [registryProvider] },
+};
 // One backend for both kinds: the HTTP route passes the session's auth; the managed provider passes its own.
 const backend = await createCantonPrivyCip103Backend({
   audience: "compat",
@@ -182,7 +229,7 @@ const challenge = {
   expiresAt: new Date(issuedAt.getTime() + 5 * 60_000).toISOString(),
   network: "canton:devnet",
 };
-const proof = await Wallets.proveWalletOwnership(provider, { challenge });
+const proof = await Wallets.proveWalletOwnership({ provider, partyId, network: "devnet" }, { challenge });
 const verification = verifyWalletOwnership(proof, {
   expectedNonce: challenge.nonce,
   expectedDomain: challenge.domain,
@@ -190,48 +237,16 @@ const verification = verifyWalletOwnership(proof, {
 });
 assert.equal(verification.verified, true, JSON.stringify(verification));
 
-const offer = {
-  contractId: "00offer",
-  sender: "bob::1220" + "0".repeat(64),
-  receiver: partyId,
-  instrumentId: { admin: registrar, id: "TOKEN" },
-  amount: "1.0",
-  memo: null,
-  requestedAt: issuedAt.toISOString(),
-  executeBefore: challenge.expiresAt,
-  operator,
-  provider: registryProvider,
-};
-const registry = {
-  servesHolding: () => true,
-  pendingTransfers: async () => [offer],
-  expectedTransferFactoryTemplates: [],
-  transferFactory: async () => {
-    throw new Error("unused");
-  },
-  transferInstructionContext: async () => ({ choiceContextData: { values: {} }, disclosedContracts: [] }),
-};
-const tokenWallet = Wallets.createWallet({ provider, registry });
-assert.deepEqual(await tokenWallet.listHoldings(), []);
+const tokenWallet = Wallets.createWallet({ provider, partyId, network: "devnet", registry });
+const state = await tokenWallet.loadState();
+assert.deepEqual(state.holdings, []);
+assert.equal(state.transferOffers.incoming.length, 1);
 const accepted = await tokenWallet.acceptTransferOffer("00offer");
 assert.equal(accepted.updateId, "update-1");
 assert.equal(submitted.at(-1).ExerciseCommand.choice, "TransferInstruction_Accept");
 
 // The drop-in path: a DA token wallet over the provider, its MintOffer_Accept allowed by the token-wallet rules.
-const daWallet = Wallets.createWallet({
-  provider,
-  registry: {
-    ...registry,
-    trustedProvidersOf: (admin) => (admin === registrar ? [registryProvider] : []),
-    operatorParty: async () => operator,
-    mintOfferAcceptContext: async () => ({ choiceContextData: { values: {} }, disclosedContracts: [] }),
-    // The rest of DA's client, so createWallet offers DA's actions (node-sdk's isDaUtilitiesClient).
-    baseUrl: "https://registry.example",
-    burnRequestContext: async () => {
-      throw new Error("not used by this check");
-    },
-  },
-});
+const daWallet = tokenWallet;
 const before = submitted.length;
 const minted = await daWallet.acceptMintOffer("00mint");
 assert.equal(minted.updateId, "update-1");
@@ -313,7 +328,7 @@ const managedStatus = await managedProvider.request({ method: "status" });
 assert.equal(managedStatus.provider.providerType, "remote");
 assert.equal(managedStatus.provider.walletKind, "privy-managed");
 const managedChallenge = { ...challenge, nonce: "nonce-managed-0123456789" };
-const managedProof = await Wallets.proveWalletOwnership(managedProvider, { challenge: managedChallenge });
+const managedProof = await Wallets.proveWalletOwnership({ provider: managedProvider, partyId: party.partyId, network: "devnet" }, { challenge: managedChallenge });
 const managedVerification = verifyWalletOwnership(managedProof, {
   expectedNonce: managedChallenge.nonce,
   expectedDomain: managedChallenge.domain,
@@ -321,23 +336,10 @@ const managedVerification = verifyWalletOwnership(managedProof, {
 });
 assert.equal(managedVerification.verified, true, JSON.stringify(managedVerification));
 assert.deepEqual(
-  await Wallets.createWallet({ provider: managedProvider, registry }).listHoldings(),
+  (await Wallets.createWallet({ provider: managedProvider, partyId: party.partyId, network: "devnet", registry }).loadState()).holdings,
   [],
 );
-const managedDaWallet = Wallets.createWallet({
-  provider: managedProvider,
-  registry: {
-    ...registry,
-    trustedProvidersOf: (admin) => (admin === registrar ? [registryProvider] : []),
-    operatorParty: async () => operator,
-    mintOfferAcceptContext: async () => ({ choiceContextData: { values: {} }, disclosedContracts: [] }),
-    // The rest of DA's client, so createWallet offers DA's actions (node-sdk's isDaUtilitiesClient).
-    baseUrl: "https://registry.example",
-    burnRequestContext: async () => {
-      throw new Error("not used by this check");
-    },
-  },
-});
+const managedDaWallet = Wallets.createWallet({ provider: managedProvider, partyId: party.partyId, network: "devnet", registry });
 const managedMinted = await managedDaWallet.acceptMintOffer("00mint");
 assert.equal(managedMinted.updateId, "update-1");
 assert.equal(submitted.at(-1).ExerciseCommand.choice, "MintOffer_Accept");
@@ -379,13 +381,13 @@ try {
     compatibilityDir,
     "node_modules/@fairmint/canton-node-sdk",
   );
-  // The CIP-0103 wallets module with one createWallet ships from @fairmint/canton-node-sdk 0.0.280.
+  // The CIP-0103 wallets module with one createWallet ships from @fairmint/canton-node-sdk 0.0.286 (createWallet({ provider, partyId, network })).
   // Without it the drop-in claim is untested, so fail rather than skip; an older version is checked only on request.
   const hasWallets = existsSync(join(nodeSdkDir, "build/src/wallets"));
   if (!hasWallets) {
     if (process.env.CANTON_NODE_SDK_ALLOW_NO_WALLETS !== "1") {
       throw new Error(
-        `@fairmint/canton-node-sdk ${requestedNodeSdkVersion} has no build/src/wallets module (needs >= 0.0.280), so the CIP-0103 provider cannot be checked. Set CANTON_NODE_SDK_ALLOW_NO_WALLETS=1 to check only the package install.`,
+        `@fairmint/canton-node-sdk ${requestedNodeSdkVersion} has no build/src/wallets module (needs >= 0.0.286), so the CIP-0103 provider cannot be checked. Set CANTON_NODE_SDK_ALLOW_NO_WALLETS=1 to check only the package install.`,
       );
     }
     console.log(

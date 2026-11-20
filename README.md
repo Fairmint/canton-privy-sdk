@@ -458,7 +458,7 @@ These examples and `npm run check:node-sdk-compat` target `@fairmint/canton-node
 `createWallet` offers the CIP-56 actions with any registry and DA's mint, burn and preapproval actions with DA's
 registry. The token-wallet rules match the commands 0.0.286 builds, and `npm run check:node-sdk-compat` checks that
 node-sdk's `LedgerJsonApiClient` fits `createNodeSdkCip103Ledger` (also with `CANTON_NODE_SDK_VERSION=0.0.286`, for the
-type check; its runtime smoke still drives 0.0.280's `createWallet`, whose options differ).
+type check).
 
 ## Developer documentation
 
@@ -525,7 +525,7 @@ npm install @fairmint/canton-privy-sdk
 npm install --package-lock=false
 npm run validate
 npm run check:boundaries
-npm run check:node-sdk-compat # @fairmint/canton-node-sdk 0.0.280 or later (CANTON_NODE_SDK_VERSION)
+npm run check:node-sdk-compat # @fairmint/canton-node-sdk 0.0.286 (CANTON_NODE_SDK_VERSION)
 npm run smoke:package
 ```
 
