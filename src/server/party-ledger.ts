@@ -65,12 +65,21 @@ export function createNodeSdkPartyLedger(options: {
       "identityProviderId must be a string.",
     );
   }
-  const userId = options.userId ?? "";
-  if (typeof userId !== "string") {
+  const rawUserId = options.userId ?? "";
+  if (typeof rawUserId !== "string") {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
       "userId must be a string.",
+    );
+  }
+  // Normalized like createNodeSdkCip103Ledger's userId, so CanActAs goes to the same user that prepares and executes.
+  const userId = rawUserId.trim();
+  if (userId.length > 512 || /[\r\n]/u.test(userId)) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "userId is invalid.",
     );
   }
   const url = (path: string) => `${ledgerClient.getApiUrl()}${path}`;

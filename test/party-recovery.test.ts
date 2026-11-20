@@ -774,6 +774,19 @@ describe("createNodeSdkPartyLedger", () => {
       userId: "",
     }).allocate(allocation);
     expect(blank.posts[0]?.body).not.toHaveProperty("userId");
+    // Trimmed like the transaction port's userId, so the grant names the user that later prepares and executes.
+    const padded = fakeClient({ post: () => ({ partyId: input.partyId }) });
+    await createNodeSdkPartyLedger({
+      ledgerClient: padded.client,
+      userId: "  app-user \t",
+    }).allocate(allocation);
+    expect(padded.posts[0]?.body).toMatchObject({ userId: "app-user" });
+    expect(() =>
+      createNodeSdkPartyLedger({
+        ledgerClient: granted.client,
+        userId: "app\nuser",
+      }),
+    ).toThrowError(/userId is invalid/u);
     expect(() =>
       createNodeSdkPartyLedger({
         ledgerClient: granted.client,
