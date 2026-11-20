@@ -160,6 +160,8 @@ export function App() {
     }).then(
       (provider) => {
         if (!live) return;
+        // A mode switched while the provider was being built never reached setApproval: apply the live one now.
+        provider.setApproval(sdkApprovalMode(approvalModeRef.current));
         setConnection({
           partyId: browserPartyId,
           provider,
