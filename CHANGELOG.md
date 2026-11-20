@@ -43,6 +43,17 @@ extraArgs: null }`), `AllocationFactory_RequestBurn` (holder = party, exact keys
   whitespace, edge and repeated spaces and a literal `\u{` are marked `\u{XXXX}`, and anything marked adds a
   `Warning` line. A value over 8,192 characters is refused rather than cut. So a transfer to a receiver (or a contract
   id, memo or reference from `knownContracts`) that differs only by whitespace never reads like the intended one.
+- **Approvals show every signed field.** A transfer or burn shows its factory contract, request time, input holdings and
+  any non-empty registry choice context; one whose `expectedAdmin` is not the instrument's admin is shown as the raw
+  command. Offer actions and a mint acceptance show a non-empty choice context, a preapproval removal its actor, and
+  every transaction the intent's disclosed contracts, synchronizer and package preference. A preapproval lists its
+  instruments one per line (`Instrument 1`, ...) or a `Scope` line for every instrument of the admin. A transfer offer
+  is described from `knownContracts` only in the direction the action takes (incoming for accept and reject, outgoing
+  for withdraw). `parseCantonPrivyTokenWalletCommand` returns `choiceContext` for these actions.
+- **Wider hidden-character set.** Default-ignorable code points (variation selectors, the combining grapheme joiner,
+  Hangul fillers, ...), the blank Braille pattern, lone surrogates, private-use and unassigned code points are refused
+  by the token-wallet reader and escaped with a `Warning` line in approvals; so is text not in Unicode NFC (every
+  non-ASCII character of it is escaped).
 - `CantonPrivyPartyLedger.allocate` also receives `partyHint`, `publicKeyBase64` (DER) and `multiHashHex`.
 - README: quick start, what each default guarantees, production checklist, account model, Privy-owned approval UI.
 

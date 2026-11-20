@@ -78,6 +78,8 @@ export type CantonPrivyTokenWalletCommand =
       readonly requestedAt: string;
       readonly executeBefore: string;
       readonly inputHoldingCids: readonly string[];
+      /** The registry's choice context (`extraArgs.context.values`), as signed. */
+      readonly choiceContext: Readonly<Record<string, unknown>>;
       /** The memo (`meta` reason), when the transfer carries one. */
       readonly memo?: string;
       readonly meta: Readonly<Record<string, string>>;
@@ -87,8 +89,13 @@ export type CantonPrivyTokenWalletCommand =
         | "acceptTransferOffer"
         | "rejectTransferOffer"
         | "withdrawTransferOffer"
-        | "acceptMintOffer"
-        | "cancelBurnRequest";
+        | "acceptMintOffer";
+      readonly contractId: string;
+      /** The registry's choice context (`extraArgs.context.values`), as signed. */
+      readonly choiceContext: Readonly<Record<string, unknown>>;
+    }
+  | {
+      readonly action: "cancelBurnRequest";
       readonly contractId: string;
     }
   | {
@@ -107,6 +114,8 @@ export type CantonPrivyTokenWalletCommand =
       readonly requestedAt: string;
       readonly executeBefore: string;
       readonly holdingCids: readonly string[];
+      /** The registry's choice context (`extraArgs.context.values`), as signed. */
+      readonly choiceContext: Readonly<Record<string, unknown>>;
     }
   | {
       readonly action: "createTransferPreapproval";
@@ -168,21 +177,17 @@ export function parseCantonPrivyTokenWalletCommand(
       case `${TRANSFER_FACTORY_INTERFACE} TransferFactory_Transfer`:
         return readTransfer(contractId, choiceArgument);
       case `${TRANSFER_INSTRUCTION_INTERFACE} TransferInstruction_Accept`:
-        return onlyExtraArgs(choiceArgument)
-          ? { action: "acceptTransferOffer", contractId }
-          : null;
+        return onlyExtraArgs("acceptTransferOffer", contractId, choiceArgument);
       case `${TRANSFER_INSTRUCTION_INTERFACE} TransferInstruction_Reject`:
-        return onlyExtraArgs(choiceArgument)
-          ? { action: "rejectTransferOffer", contractId }
-          : null;
+        return onlyExtraArgs("rejectTransferOffer", contractId, choiceArgument);
       case `${TRANSFER_INSTRUCTION_INTERFACE} TransferInstruction_Withdraw`:
-        return onlyExtraArgs(choiceArgument)
-          ? { action: "withdrawTransferOffer", contractId }
-          : null;
+        return onlyExtraArgs(
+          "withdrawTransferOffer",
+          contractId,
+          choiceArgument,
+        );
       case `${DA_MINT_OFFER_TEMPLATE} MintOffer_Accept`:
-        return onlyExtraArgs(choiceArgument)
-          ? { action: "acceptMintOffer", contractId }
-          : null;
+        return onlyExtraArgs("acceptMintOffer", contractId, choiceArgument);
       case `${DA_MINT_OFFER_TEMPLATE} MintOffer_Reject`: {
         if (
           !isRecord(choiceArgument) ||
@@ -231,11 +236,12 @@ function readTransfer(
 ): CantonPrivyTokenWalletCommand | null {
   if (
     !isRecord(argument) ||
-    !exactKeys(argument, ["expectedAdmin", "transfer", "extraArgs"]) ||
-    !isExtraArgs(argument["extraArgs"])
+    !exactKeys(argument, ["expectedAdmin", "transfer", "extraArgs"])
   ) {
     return null;
   }
+  const choiceContext = readExtraArgs(argument["extraArgs"]);
+  if (!choiceContext) return null;
   const expectedAdmin = argument["expectedAdmin"];
   const transfer = argument["transfer"];
   if (
@@ -282,6 +288,7 @@ function readTransfer(
     requestedAt,
     executeBefore,
     inputHoldingCids,
+    choiceContext,
     ...(memo !== undefined ? { memo } : {}),
     meta,
   };
@@ -293,16 +300,12 @@ function readBurn(
 ): CantonPrivyTokenWalletCommand | null {
   if (
     !isRecord(argument) ||
-    !exactKeys(argument, [
-      "expectedAdmin",
-      "burn",
-      "holdingCids",
-      "extraArgs",
-    ]) ||
-    !isExtraArgs(argument["extraArgs"])
+    !exactKeys(argument, ["expectedAdmin", "burn", "holdingCids", "extraArgs"])
   ) {
     return null;
   }
+  const choiceContext = readExtraArgs(argument["extraArgs"]);
+  if (!choiceContext) return null;
   const expectedAdmin = argument["expectedAdmin"];
   const burn = argument["burn"];
   const holdingCids = readContractIds(argument["holdingCids"]);
@@ -349,6 +352,7 @@ function readBurn(
     requestedAt,
     executeBefore,
     holdingCids,
+    choiceContext,
   };
 }
 
@@ -394,27 +398,41 @@ function readPreapprovalCreate(
 }
 
 /** `{ extraArgs: { context: { values }, meta: { values } } }` and nothing else. */
-function onlyExtraArgs(argument: unknown): boolean {
-  return (
-    isRecord(argument) &&
-    exactKeys(argument, ["extraArgs"]) &&
-    isExtraArgs(argument["extraArgs"])
-  );
+function onlyExtraArgs(
+  action:
+    | "acceptTransferOffer"
+    | "rejectTransferOffer"
+    | "withdrawTransferOffer"
+    | "acceptMintOffer",
+  contractId: string,
+  argument: unknown,
+): CantonPrivyTokenWalletCommand | null {
+  if (!isRecord(argument) || !exactKeys(argument, ["extraArgs"])) return null;
+  const choiceContext = readExtraArgs(argument["extraArgs"]);
+  return choiceContext ? { action, contractId, choiceContext } : null;
 }
 
-/** Splice `ExtraArgs`: the registry's choice context and metadata, `{ context: { values }, meta: { values } }`. */
-function isExtraArgs(value: unknown): boolean {
-  if (!isRecord(value) || !exactKeys(value, ["context", "meta"])) return false;
+/**
+ * Splice `ExtraArgs`: the registry's choice context and metadata, `{ context: { values }, meta: { values } }`, with
+ * empty metadata. Returns the choice context's values (signed, so an approval shows them), or null.
+ */
+function readExtraArgs(
+  value: unknown,
+): Readonly<Record<string, unknown>> | null {
+  if (!isRecord(value) || !exactKeys(value, ["context", "meta"])) return null;
   const { context, meta } = value;
-  return (
-    isRecord(context) &&
-    exactKeys(context, ["values"]) &&
-    isRecord(context["values"]) &&
-    isRecord(meta) &&
-    exactKeys(meta, ["values"]) &&
-    isRecord(meta["values"]) &&
-    Object.keys(meta["values"]).length === 0
-  );
+  if (
+    !isRecord(context) ||
+    !exactKeys(context, ["values"]) ||
+    !isRecord(context["values"]) ||
+    !isRecord(meta) ||
+    !exactKeys(meta, ["values"]) ||
+    !isRecord(meta["values"]) ||
+    Object.keys(meta["values"]).length !== 0
+  ) {
+    return null;
+  }
+  return context["values"];
 }
 
 /**
@@ -432,7 +450,7 @@ function readMeta(value: unknown): Readonly<Record<string, string>> | null {
     keys.length !== 1 ||
     typeof memo !== "string" ||
     memo.length > MAX_TRANSFER_MEMO_LENGTH ||
-    hasInvisibleCharacters(memo)
+    !isShowable(memo)
   ) {
     return null;
   }
@@ -471,24 +489,36 @@ export function isTime(value: unknown): value is string {
 }
 
 /**
- * Characters an approval cannot show faithfully: C0/C1 controls, line and paragraph separators, and every invisible
- * format character (zero-width U+200B-200D, U+2060, U+FEFF; bidirectional controls U+200E/F, U+202A-202E, U+2066-2069;
- * soft hyphen and the rest of Unicode's `Cf`).
+ * Characters an approval cannot show faithfully: C0/C1 controls, line and paragraph separators, every invisible format
+ * character (zero-width U+200B-200D, U+2060, U+FEFF; bidirectional controls U+200E/F, U+202A-202E, U+2066-2069; soft
+ * hyphen and the rest of Unicode's `Cf`), every other default-ignorable code point (combining grapheme joiner U+034F,
+ * variation selectors U+FE00-FE0F and U+E0100-E01EF, Mongolian free variation selectors U+180B-180F, Hangul fillers
+ * U+115F, U+1160, U+3164 and U+FFA0, ...), the blank Braille pattern U+2800, lone surrogates, private-use and
+ * unassigned code points.
  */
-export const INVISIBLE_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+export const INVISIBLE_CHARACTERS =
+  /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 
 /** Whether `value` holds a character the approval cannot show as it is signed. */
 export function hasInvisibleCharacters(value: string): boolean {
   return new RegExp(INVISIBLE_CHARACTERS.source, "u").test(value);
 }
 
-/** Non-empty, bounded text with no hidden characters: what the approval shows is what is signed. */
+/**
+ * Whether an approval shows `value` exactly as it is signed: no hidden characters, and in Unicode NFC, so a decomposed
+ * `É` (`E` + U+0301) never reads as the composed one.
+ */
+function isShowable(value: string): boolean {
+  return !hasInvisibleCharacters(value) && value.normalize("NFC") === value;
+}
+
+/** Non-empty, bounded text with no hidden characters, in NFC: what the approval shows is what is signed. */
 function isText(value: unknown, max = MAX_TEXT_LENGTH): value is string {
   return (
     typeof value === "string" &&
     value.length > 0 &&
     value.length <= max &&
-    !hasInvisibleCharacters(value)
+    isShowable(value)
   );
 }
 

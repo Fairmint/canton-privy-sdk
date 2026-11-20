@@ -1780,18 +1780,25 @@ describe("describeCantonPrivySigningIntent", () => {
       ),
     );
     // Values from known contracts and the intent itself reach the approval without the reader's checks.
+    // An incoming offer is accepted (its sender varies), an outgoing one withdrawn (its receiver varies).
     const offerWith =
       (field: "sender" | "receiver" | "memo") => (value: string) =>
         describeCantonPrivySigningIntent(
-          intent(nodeSdk.instruction("TransferInstruction_Accept")),
+          intent(
+            nodeSdk.instruction(
+              field === "receiver"
+                ? "TransferInstruction_Withdraw"
+                : "TransferInstruction_Accept",
+            ),
+          ),
           {
             knownContracts: {
               transferOffers: {
-                incoming: [
+                [field === "receiver" ? "outgoing" : "incoming"]: [
                   {
                     contractId: "00ff",
-                    sender: BOB,
-                    receiver: ALICE,
+                    sender: field === "receiver" ? ALICE : BOB,
+                    receiver: field === "receiver" ? BOB : ALICE,
                     amount: "5.0",
                     instrumentId: { admin: ADMIN, id: "CNTN" },
                     memo: "rent",
@@ -1880,6 +1887,16 @@ describe("describeCantonPrivySigningIntent", () => {
             memo: null,
           },
         ],
+        outgoing: [
+          {
+            contractId: "00ff",
+            sender: ALICE,
+            receiver: BOB,
+            amount: "5.0",
+            instrumentId: { admin: ADMIN, id: "CNTN" },
+            memo: null,
+          },
+        ],
       },
       burnRequests: [
         {
@@ -1921,7 +1938,7 @@ describe("describeCantonPrivySigningIntent", () => {
         [
           nodeSdk.createPreapproval(),
           "Create transfer preapproval",
-          `CNTN from ${ADMIN}`,
+          `1 instrument (listed below) from ${ADMIN}`,
         ],
         [
           nodeSdk.withdrawPreapproval(),
@@ -1962,7 +1979,7 @@ describe("describeCantonPrivySigningIntent", () => {
       intent(nodeSdk.withdrawPreapproval()),
       { knownContracts },
     );
-    expect(detail(removal, "Instruments")).toBe("every instrument");
+    expect(detail(removal, "Scope")).toBe("Every instrument of this admin");
     // Without known contracts the contract ID is still shown.
     expect(
       describeCantonPrivySigningIntent(intent(nodeSdk.acceptMintOffer()))
@@ -2116,5 +2133,315 @@ describe("describeCantonPrivySigningIntent", () => {
     // Too large to show in full: refused, never cut.
     expect(() => show("a".repeat(8_193))).toThrow(/too large to show in full/u);
     expect(detail(show("a".repeat(8_192)), "Message")).toHaveLength(8_192);
+  });
+
+  const everything = (
+    prompt: ReturnType<typeof describeCantonPrivySigningIntent>,
+  ) => JSON.stringify([prompt.description, prompt.details]);
+
+  it("lists preapproval instruments one per line, and every instrument as its own scope", () => {
+    const shown = (allowances: readonly { id: string }[]) =>
+      everything(
+        describeCantonPrivySigningIntent(
+          intent(
+            nodeSdk.createPreapproval({ instrumentAllowances: allowances }),
+          ),
+        ),
+      );
+    const cases = [
+      [{ id: "A, B" }],
+      [{ id: "A" }, { id: "B" }],
+      [],
+      [{ id: "every instrument" }],
+    ];
+    for (const allowances of cases)
+      expect(
+        allowed(
+          nodeSdk.createPreapproval({ instrumentAllowances: allowances }),
+        ),
+      ).toBe(true);
+    expect(new Set(cases.map(shown)).size).toBe(cases.length);
+    const two = describeCantonPrivySigningIntent(
+      intent(
+        nodeSdk.createPreapproval({
+          instrumentAllowances: [{ id: "A" }, { id: "B" }],
+        }),
+      ),
+    );
+    expect(detail(two, "Instrument 1")).toBe("A");
+    expect(detail(two, "Instrument 2")).toBe("B");
+    const all = describeCantonPrivySigningIntent(
+      intent(nodeSdk.createPreapproval({ instrumentAllowances: [] })),
+    );
+    expect(detail(all, "Scope")).toBe("Every instrument of this admin");
+    expect(detail(all, "Instrument 1")).toBeUndefined();
+    // The known preapproval of a removal is listed the same way.
+    const removal = (instrumentIds: readonly string[]) =>
+      everything(
+        describeCantonPrivySigningIntent(
+          intent(nodeSdk.withdrawPreapproval()),
+          {
+            knownContracts: {
+              transferPreapprovals: [
+                { contractId: "00e0", instrumentAdmin: ADMIN, instrumentIds },
+              ],
+            },
+          },
+        ),
+      );
+    const known = [["A, B"], ["A", "B"], [], ["every instrument"]];
+    expect(new Set(known.map(removal)).size).toBe(known.length);
+  });
+
+  it("refuses, or escapes with a warning, characters that render blank or as nothing", () => {
+    const blanks = [
+      "͏",
+      "️",
+      "︀",
+      "\u{E0100}",
+      "ㅤ",
+      "ᅟ",
+      "ᅠ",
+      "ﾠ",
+      "᠋",
+      "⠀",
+      "\uD800",
+      "\uDBFF",
+      "",
+      "\u{F0000}",
+    ];
+    const memoKey = "splice.lfdecentralizedtrust.org/reason";
+    for (const blank of blanks) {
+      const id = `CNTN${blank}`;
+      const asId = nodeSdk.transfer({
+        transfer: { instrumentId: { admin: ADMIN, id } },
+      });
+      const asMemo = nodeSdk.transfer({
+        transfer: { meta: { values: { [memoKey]: `re${blank}nt` } } },
+      });
+      expect([JSON.stringify(id), allowed(asId), allowed(asMemo)]).toEqual([
+        JSON.stringify(id),
+        false,
+        false,
+      ]);
+      expect(parseCantonPrivyTokenWalletCommand(asId)).toBeNull();
+      // Shown as the raw command, with the character escaped and a warning (JSON already escapes a lone surrogate).
+      const json = JSON.stringify(blank).slice(1, -1);
+      for (const command of [asId, asMemo]) {
+        const prompt = describeCantonPrivySigningIntent(intent(command));
+        expect(prompt.title).toBe("Approve Canton transaction");
+        if (json !== blank) {
+          expect(detail(prompt, "Command")).toContain(json);
+          continue;
+        }
+        expect(detail(prompt, "Warning")).toBe("Contains hidden characters");
+        expect(everything(prompt)).toContain(
+          `\\\\u{${(blank.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`,
+        );
+      }
+      const message = describeCantonPrivySigningIntent({
+        kind: "message",
+        partyId: ALICE,
+        message: `10 USDC${blank}`,
+      } as unknown as CantonPrivySigningIntent);
+      expect(detail(message, "Warning")).toBe("Contains hidden characters");
+      expect(detail(message, "Message")).toBe(
+        `10 USDC\\u{${(blank.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`,
+      );
+    }
+  });
+
+  it("refuses text that is not NFC, and marks it when shown", () => {
+    const nfd = "CAFÉ";
+    expect(nfd).not.toBe(nfd.normalize("NFC"));
+    const memoKey = "splice.lfdecentralizedtrust.org/reason";
+    for (const command of [
+      nodeSdk.transfer({
+        transfer: { instrumentId: { admin: ADMIN, id: nfd } },
+      }),
+      nodeSdk.transfer({
+        transfer: { meta: { values: { [memoKey]: nfd } } },
+      }),
+      nodeSdk.createPreapproval({ instrumentAllowances: [{ id: nfd }] }),
+    ]) {
+      expect(parseCantonPrivyTokenWalletCommand(command)).toBeNull();
+      expect(allowed(command)).toBe(false);
+      const prompt = describeCantonPrivySigningIntent(intent(command));
+      expect(detail(prompt, "Warning")).toBe("Contains hidden characters");
+      expect(everything(prompt)).toContain("\\\\u{301}");
+    }
+    // NFC text is shown as it is; the same text in NFD reads differently.
+    const nfc = nfd.normalize("NFC");
+    const message = (text: string) =>
+      describeCantonPrivySigningIntent({
+        kind: "message",
+        partyId: ALICE,
+        message: text,
+      } as unknown as CantonPrivySigningIntent);
+    expect(detail(message(nfc), "Message")).toBe(nfc);
+    expect(detail(message(nfc), "Warning")).toBeUndefined();
+    expect(detail(message(nfd), "Warning")).toBe("Contains hidden characters");
+    expect(detail(message(nfd), "Message")).not.toBe(
+      detail(message(nfc), "Message"),
+    );
+    // A singleton that NFC replaces (the angstrom sign) is marked too.
+    expect(detail(message("Å"), "Message")).toBe("\\u{212B}");
+  });
+
+  it("shows every signed field of a transfer and a burn, and falls back to the raw command for a foreign expected admin", () => {
+    const base = everything(
+      describeCantonPrivySigningIntent(intent(nodeSdk.transfer())),
+    );
+    const transfers = [
+      nodeSdk.transfer({ transfer: { requestedAt: iso(-120_000) } }),
+      nodeSdk.transfer({ transfer: { inputHoldingCids: ["00c1"] } }),
+      nodeSdk.transfer({
+        extraArgs: {
+          context: { values: { "other/key": { tag: "AV_Text", value: "y" } } },
+          meta: { values: {} },
+        },
+      }),
+      nodeSdk.transfer({
+        extraArgs: { context: { values: {} }, meta: { values: {} } },
+      }),
+    ];
+    const factory = nodeSdk.transfer();
+    (factory.ExerciseCommand as { contractId: string }).contractId = "00fad";
+    transfers.push(factory);
+    const shown = transfers.map((command) =>
+      everything(describeCantonPrivySigningIntent(intent(command))),
+    );
+    expect(new Set([base, ...shown]).size).toBe(transfers.length + 1);
+    const plain = describeCantonPrivySigningIntent(intent(nodeSdk.transfer()));
+    expect(detail(plain, "Factory")).toBe("00fac");
+    expect(detail(plain, "Input holdings")).toBe("00c1, 00c2");
+    expect(detail(plain, "Requested at")).toBe(iso(-60_000));
+    expect(detail(plain, "Choice context")).toBe(
+      JSON.stringify({ "some/key": { tag: "AV_Text", value: "x" } }),
+    );
+    const foreign = describeCantonPrivySigningIntent(
+      intent(
+        nodeSdk.transfer({ expectedAdmin: `evil::1220${"f".repeat(64)}` }),
+      ),
+    );
+    expect(foreign.title).toBe("Approve Canton transaction");
+    expect(detail(foreign, "Command")).toContain("evil::1220");
+    // A burn the same way.
+    const burns = [
+      nodeSdk.requestBurn(),
+      nodeSdk.requestBurn({ burn: { requestedAt: iso(-120_000) } }),
+      nodeSdk.requestBurn({ holdingCids: ["00c9"] }),
+      nodeSdk.requestBurn({
+        extraArgs: { context: { values: {} }, meta: { values: {} } },
+      }),
+    ];
+    const burnFactory = nodeSdk.requestBurn();
+    (burnFactory.ExerciseCommand as { contractId: string }).contractId = "00a2";
+    burns.push(burnFactory);
+    expect(
+      new Set(
+        burns.map((command) =>
+          everything(describeCantonPrivySigningIntent(intent(command))),
+        ),
+      ).size,
+    ).toBe(burns.length);
+    expect(
+      describeCantonPrivySigningIntent(
+        intent(nodeSdk.requestBurn({ expectedAdmin: OPERATOR })),
+      ).title,
+    ).toBe("Approve Canton transaction");
+  });
+
+  it("shows a preapproval removal's actor and an offer action's choice context", () => {
+    const self = describeCantonPrivySigningIntent(
+      intent(nodeSdk.withdrawPreapproval()),
+    );
+    const other = describeCantonPrivySigningIntent(
+      intent(
+        nodeSdk.withdrawPreapproval({
+          actor: `mallory::1220${"f".repeat(64)}`,
+        }),
+      ),
+    );
+    expect(detail(self, "Actor")).toBe("you");
+    expect(everything(self)).not.toBe(everything(other));
+    for (const choice of [
+      "TransferInstruction_Accept",
+      "TransferInstruction_Reject",
+      "TransferInstruction_Withdraw",
+    ]) {
+      const empty = describeCantonPrivySigningIntent(
+        intent(
+          nodeSdk.instruction(choice, {
+            extraArgs: { context: { values: {} }, meta: { values: {} } },
+          }),
+        ),
+      );
+      const full = describeCantonPrivySigningIntent(
+        intent(nodeSdk.instruction(choice)),
+      );
+      expect(detail(empty, "Choice context")).toBeUndefined();
+      expect(everything(empty)).not.toBe(everything(full));
+    }
+  });
+
+  it("shows the intent's disclosed contracts, synchronizer and package preference", () => {
+    const plain = intent(nodeSdk.transfer()) as Extract<
+      CantonPrivySigningIntent,
+      { kind: "transaction" }
+    >;
+    const variants: CantonPrivySigningIntent[] = [
+      plain,
+      {
+        ...plain,
+        disclosedContracts: [
+          {
+            contractId: "00dc",
+            templateId: "#a:B:C",
+            createdEventBlob: "AA==",
+          },
+        ],
+      },
+      { ...plain, synchronizerId: `other::1220${"a".repeat(64)}` },
+      { ...plain, packageIdSelectionPreference: ["deadbeef"] },
+    ];
+    const shown = variants.map((v) =>
+      everything(describeCantonPrivySigningIntent(v)),
+    );
+    expect(new Set(shown).size).toBe(variants.length);
+    const preferring = describeCantonPrivySigningIntent(variants[3]!);
+    expect(detail(preferring, "Package preference")).toBe('["deadbeef"]');
+  });
+
+  it("describes a transfer offer only in the direction the action takes", () => {
+    const offer = (sender: string, receiver: string) => ({
+      contractId: "00ff",
+      sender,
+      receiver,
+      amount: "5.0",
+      instrumentId: { admin: ADMIN, id: "USDC" },
+    });
+    const MALLORY = `mallory::1220${"7".repeat(64)}`;
+    const withdrawIncoming = describeCantonPrivySigningIntent(
+      intent(nodeSdk.instruction("TransferInstruction_Withdraw")),
+      {
+        knownContracts: {
+          transferOffers: { incoming: [offer(MALLORY, ALICE)] },
+        },
+      },
+    );
+    expect(withdrawIncoming.description).not.toContain("5.0 USDC");
+    const acceptOutgoing = describeCantonPrivySigningIntent(
+      intent(nodeSdk.instruction("TransferInstruction_Accept")),
+      { knownContracts: { transferOffers: { outgoing: [offer(ALICE, BOB)] } } },
+    );
+    expect(acceptOutgoing.description).not.toContain("5.0 USDC");
+    const withdrawOutgoing = describeCantonPrivySigningIntent(
+      intent(nodeSdk.instruction("TransferInstruction_Withdraw")),
+      { knownContracts: { transferOffers: { outgoing: [offer(ALICE, BOB)] } } },
+    );
+    expect(withdrawOutgoing.description).toContain(
+      `Withdraw your offer of 5.0 USDC to ${BOB}`,
+    );
   });
 });
