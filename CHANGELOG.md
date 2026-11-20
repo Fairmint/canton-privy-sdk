@@ -37,6 +37,9 @@ extraArgs: null }`), `AllocationFactory_RequestBurn` (holder = party, exact keys
   whitespace or truncates: newlines show as real line breaks, and tabs, carriage returns, other whitespace, leading or
   trailing spaces and runs of two or more spaces are marked `\u{XXXX}` (with a `Warning` line), so two different
   messages never read the same. A message over 8,192 characters is refused (`INVALID_SIGNING_REQUEST`) rather than cut.
+  A line break or space that ends the message is written as a visible `\u{A}` / `\u{20}`, so even a UI that trims
+  cannot hide it, and the `privy-prompt` path passes the prompt to Privy's modal unchanged (no trim); a prompt field
+  that is missing or only whitespace is refused.
 - **Lossless approvals for every value.** Every value `describeCantonPrivySigningIntent` shows (parties, contract ids,
   instrument ids and admins, amounts, memos, mint and burn references, the reject reason, times, the raw command) goes
   through the same escaping as a message: nothing is trimmed, collapsed or truncated, hidden characters, non-space

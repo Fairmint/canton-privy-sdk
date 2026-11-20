@@ -489,10 +489,15 @@ function isPrivyEmbeddedWallet(wallet: PrivySolanaBrowserWallet): boolean {
 function validatePrompt(
   prompt: CantonPrivyApprovalPrompt,
 ): CantonPrivyApprovalPrompt {
-  const title = prompt?.title?.trim();
-  const description = prompt?.description?.trim();
-  const buttonText = prompt?.buttonText?.trim();
-  if (!title || !description || !buttonText) {
+  // The prompt reaches Privy's modal exactly as written: nothing is trimmed, collapsed or cut, so a message's trailing
+  // line break or space (which `describeCantonPrivySigningIntent` writes as a visible escape) is shown as signed. A
+  // field that is missing, not a string, or only whitespace is refused.
+  const text = (value: unknown): value is string =>
+    typeof value === "string" && /\S/u.test(value);
+  const title: unknown = prompt?.title;
+  const description: unknown = prompt?.description;
+  const buttonText: unknown = prompt?.buttonText;
+  if (!text(title) || !text(description) || !text(buttonText)) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",

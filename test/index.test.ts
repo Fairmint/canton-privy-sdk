@@ -11,6 +11,7 @@ import {
   normalizeEd25519PublicKeyForCanton,
   normalizePrivySignatureBytes,
   verifyCantonEd25519Signature,
+  type CantonPrivyApprovalPrompt,
   type CantonPrivyCip103Client,
   type CantonPrivyPreparedOperation,
   type CantonPrivySigningIntent,
@@ -324,6 +325,64 @@ describe("user-signed onboarding", () => {
     await expect(onboard({ requestId: "request-2" })).resolves.toMatchObject({
       outcome: "already-existed",
     });
+  });
+
+  it("passes the prompt to Privy's modal unchanged: no trim, collapse or cut", async () => {
+    const description = "  Create a party.\n\nMessage: hi\\u{A}\n \t";
+    const { signMessage, onboard } = await userSignedSetup({
+      approval: {
+        mode: "privy-prompt",
+        prompt: () => ({
+          title: " Create party ",
+          description,
+          buttonText: "Create  party\n",
+        }),
+      },
+    });
+    await onboard();
+    expect(signMessage.mock.calls[0]?.[0].options.uiOptions).toEqual({
+      title: " Create party ",
+      description,
+      buttonText: "Create  party\n",
+      isCancellable: true,
+      showWalletUIs: true,
+    });
+  });
+
+  it("refuses a prompt field that is missing or only whitespace, and signs nothing", async () => {
+    for (const bad of [
+      { title: "T", description: " \n\t", buttonText: "B" },
+      { title: "", description: "D", buttonText: "B" },
+      { title: "T", description: "D" },
+    ]) {
+      const { signMessage, onboard } = await userSignedSetup({
+        approval: {
+          mode: "privy-prompt",
+          prompt: () => bad as CantonPrivyApprovalPrompt,
+        },
+      });
+      await expect(onboard()).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+      });
+      expect(signMessage).not.toHaveBeenCalled();
+    }
+  });
+
+  it("keeps a message's trailing line break visible in the description Privy shows", () => {
+    const descriptionOf = (message: string) =>
+      describeCantonPrivySigningIntent({
+        kind: "message",
+        partyId: "alice::1220" + "a".repeat(64),
+        message,
+      } as unknown as CantonPrivySigningIntent).description;
+    const plain = descriptionOf("hello");
+    const newline = descriptionOf("hello\n");
+    const space = descriptionOf("hello ");
+    expect(plain.endsWith("Message: hello")).toBe(true);
+    expect(newline.endsWith("Message: hello\\u{A}")).toBe(true);
+    expect(space.endsWith("Message: hello\\u{20}")).toBe(true);
+    // Even a UI that trims what it shows cannot make them read the same.
+    expect(new Set([plain, newline, space].map((d) => d.trim())).size).toBe(3);
   });
 
   it("reports an allocation whose response was lost as outcome unknown, and a retry as already-existed", async () => {
