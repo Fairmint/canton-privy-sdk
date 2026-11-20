@@ -20,6 +20,11 @@ for (const [name, source] of [
   ["dynamic server import", 'await import("./server.js");'],
   ["parent-relative server import", 'import { issuer } from "../server.js";'],
   ["deeper server import", "export * from '../../server.js';"],
+  ["server dir import", 'import "./server/handler.js";'],
+  [
+    "parent server dir import",
+    'import { createCantonPrivyServer } from "../server/handler.js";',
+  ],
 ]) {
   test(`rejects ${name}`, () => {
     assert.throws(

@@ -1350,9 +1350,10 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
    * Called for every error the backend answers, with the real cause (`cause`: what the ledger port, a policy or
    * `resolveAccount` threw, when something threw). For the app's server logs only: the cause may name contracts,
    * parties or URLs, so never send it to the browser. The response carries only `code`, `message` and the bounded
-   * `data` (`category`, `cantonErrorId`, `status`). A throwing hook is ignored.
+   * `data` (`category`, `cantonErrorId`, `status`). A throwing hook is ignored. The second argument is the `auth` the
+   * call was made with, so the hook can name the caller; never log a token it may hold.
    */
-  readonly onError?: (event: CantonPrivyCip103ErrorEvent) => void;
+  readonly onError?: (event: CantonPrivyCip103ErrorEvent, auth: TAuth) => void;
   /** Party onboarding. Without it, `findParty`, `prepareParty` and `allocateParty` are -32601. */
   readonly onboarding?: {
     readonly ledger: CantonPrivyPartyLedger;
@@ -1527,7 +1528,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         error instanceof CantonPrivyCip103Error
           ? error
           : fail(CODES.internalError, "Internal error.", undefined, error);
-      report(failure, trace);
+      report(failure, trace, auth);
       return {
         status: cantonPrivyCip103HttpStatus(failure.code),
         body: {
@@ -1541,7 +1542,11 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     }
   }
 
-  function report(failure: CantonPrivyCip103Error, trace: Trace): void {
+  function report(
+    failure: CantonPrivyCip103Error,
+    trace: Trace,
+    auth: TAuth,
+  ): void {
     const { onError } = options;
     if (!onError) return;
     const category = failure.data?.["category"];
@@ -1560,6 +1565,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           ...(typeof cantonErrorId === "string" ? { cantonErrorId } : {}),
           ...(cause !== undefined ? { cause } : {}),
         }),
+        auth,
       );
       // An async hook's rejection must not become an unhandled rejection, and the answer does not wait for it.
       if (isRecord(returned) || typeof returned === "function") {
@@ -2969,3 +2975,13 @@ export function createNodeSdkCip103Ledger(options: {
 }
 
 export { createNodeSdkPartyLedger } from "./server/party-ledger.js";
+export {
+  createCantonPrivyServer,
+  type CantonPrivyServer,
+  type CantonPrivyServerCaller,
+  type CantonPrivyServerErrorEvent,
+} from "./server/handler.js";
+export {
+  createInMemoryCantonPrivyRateLimiter,
+  type CantonPrivyRateLimiter,
+} from "./server/rate-limit.js";
