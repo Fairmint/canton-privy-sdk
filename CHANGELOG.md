@@ -33,6 +33,10 @@ extraArgs: null }`), `AllocationFactory_RequestBurn` (holder = party, exact keys
   action (amounts, instrument and admin, full counterparty, memo, burn reference, preapproval admin and instruments),
   falls back to the raw command for anything else, strips control and bidi characters, and returns `details` lines for
   an app's own dialog. `parseCantonPrivyTokenWalletCommand` reads a command back as `{ action, ... }`.
+- **Lossless message approvals.** `describeCantonPrivySigningIntent` for `signMessage` no longer trims, collapses
+  whitespace or truncates: newlines show as real line breaks, and tabs, carriage returns, other whitespace, leading or
+  trailing spaces and runs of two or more spaces are marked `\u{XXXX}` (with a `Warning` line), so two different
+  messages never read the same. A message over 8,192 characters is refused (`INVALID_SIGNING_REQUEST`) rather than cut.
 - `CantonPrivyPartyLedger.allocate` also receives `partyHint`, `publicKeyBase64` (DER) and `multiHashHex`.
 - README: quick start, what each default guarantees, production checklist, account model, Privy-owned approval UI.
 

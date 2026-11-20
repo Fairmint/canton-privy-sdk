@@ -1859,4 +1859,55 @@ describe("describeCantonPrivySigningIntent", () => {
     expect(detail(message, "Warning")).toBe("Contains hidden characters");
     expect(detail(message, "Message")).toBe("pay\\u{202E}bob");
   });
+
+  it("shows a signed message losslessly: distinct payloads never read the same", () => {
+    const show = (message: string) =>
+      describeCantonPrivySigningIntent({
+        kind: "message",
+        partyId: ALICE,
+        message,
+      } as unknown as CantonPrivySigningIntent);
+    const payloads = [
+      "a b",
+      "a  b",
+      "a\tb",
+      "a\nb",
+      "a\r\nb",
+      "a\rb",
+      " a",
+      "a ",
+      "a\u00A0b",
+      "a\\u{20}b",
+      "a\n b",
+      "a \nb",
+    ];
+    const shown = payloads.map(show);
+    expect(new Set(shown.map((p) => p.description)).size).toBe(payloads.length);
+    expect(new Set(shown.map((p) => detail(p, "Message"))).size).toBe(
+      payloads.length,
+    );
+    expect(detail(show("a b"), "Message")).toBe("a b");
+    expect(detail(show("a b"), "Warning")).toBeUndefined();
+    expect(detail(show("a\nb"), "Message")).toBe("a\nb");
+    expect(detail(show("a\nb"), "Warning")).toBeUndefined();
+    expect(detail(show("a\tb"), "Message")).toBe("a\\u{9}b");
+    expect(detail(show("a\rb"), "Message")).toBe("a\\u{D}b");
+    expect(detail(show("a  b"), "Message")).toBe("a\\u{20}\\u{20}b");
+    expect(detail(show(" a"), "Message")).toBe("\\u{20}a");
+    expect(detail(show("a "), "Message")).toBe("a\\u{20}");
+    for (const marked of ["a  b", "a\tb", " a", "a ", "a\rb"]) {
+      expect(detail(show(marked), "Warning")).toBe(
+        "Contains marked whitespace",
+      );
+    }
+    expect(detail(show("a\u202Eb\tc"), "Warning")).toBe(
+      "Contains hidden characters",
+    );
+    // Not trimmed, not truncated.
+    const long = `x${"y".repeat(1_000)}z `;
+    expect(detail(show(long), "Message")).toBe(`x${"y".repeat(1_000)}z\\u{20}`);
+    // Too large to show in full: refused, never cut.
+    expect(() => show("a".repeat(8_193))).toThrow(/too large to show in full/u);
+    expect(detail(show("a".repeat(8_192)), "Message")).toHaveLength(8_192);
+  });
 });

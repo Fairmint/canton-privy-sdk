@@ -882,21 +882,28 @@ export function describeCantonPrivySigningIntent(
   options: { readonly knownContracts?: CantonPrivyKnownContracts } = {},
 ): CantonPrivyApprovalPrompt {
   if (intent.kind === "message") {
+    // Lossless like the generic command: no trim, no collapse, no truncation. The wallet signs the exact bytes, so a
+    // message too large to show in full is refused instead of cut.
+    if (intent.message.length > MAX_MESSAGE_DISPLAY_LENGTH) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        "The message is too large to show in full, so it cannot be approved.",
+      );
+    }
+    const shown = markMessage(intent.message);
+    const hidden = escapeHidden(intent.message, true) !== intent.message;
     return prompt(
       "Sign a message",
       `Sign this message as ${display(intent.partyId)}. It is not a transaction.`,
       [
         { label: "Party", value: display(intent.partyId) },
-        ...(escapeHidden(intent.message, true) !== intent.message
+        ...(hidden
           ? [{ label: "Warning", value: HIDDEN_WARNING }]
-          : []),
-        {
-          label: "Message",
-          value: shorten(
-            escapeHidden(intent.message, true).replace(/\s+/gu, " ").trim(),
-            600,
-          ),
-        },
+          : shown !== intent.message
+            ? [{ label: "Warning", value: MARKED_WARNING }]
+            : []),
+        { label: "Message", value: shown },
       ],
       "Sign message",
     );
@@ -1187,6 +1194,27 @@ function instrumentsOf(ids: readonly string[]): string {
 /** The longest unrecognised command shown in full; a larger one is refused rather than cut. */
 const MAX_GENERIC_COMMAND_LENGTH = 16_384;
 const HIDDEN_WARNING = "Contains hidden characters";
+const MARKED_WARNING = "Contains marked whitespace";
+/** A signed message is at most 8 KiB of UTF-8 (the provider's cap), so this bounds its characters too. */
+const MAX_MESSAGE_DISPLAY_LENGTH = 8_192;
+
+/**
+ * A message shown losslessly: real line breaks are kept, and every tab, carriage return, other whitespace character
+ * and hidden character is written as `\u{XXXX}`. A space is marked (`\u{20}`) when it leads or trails a line or sits in
+ * a run of two or more, so " a", "a ", "a  b" and "a b" never read the same. A literal `\u{` is written `\u{5C}u{` so
+ * typed text cannot imitate an escape. Nothing is trimmed, collapsed or cut.
+ */
+function markMessage(message: string): string {
+  const code = (char: string) =>
+    `\\u{${(char.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
+  return escapeHidden(message.replace(/\\u\{/gu, "\\u{5C}u{"), true)
+    .replace(/[^\S\n ]/gu, code)
+    .split("\n")
+    .map((line) =>
+      line.replace(/^ +| +$| {2,}/gu, (run) => run.replace(/ /gu, "\\u{20}")),
+    )
+    .join("\n");
+}
 
 /** `value` with every hidden character written out as `\u{XXXX}` (line breaks and tabs in plain text are kept). */
 function escapeHidden(value: string, keepWhitespace = false): string {
