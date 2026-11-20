@@ -1124,6 +1124,8 @@ const HASHING_SCHEMES: readonly string[] = [
 ];
 const DEFAULT_MAX_PAGE_SIZE = 1_000;
 /** Not found, method not allowed, not implemented: the participant does not serve the read. */
+/** A POST that only reads or prepares: node-sdk may retry it and keeps a 5xx's status. */
+const READ_REQUEST = Object.freeze({ requestSemantics: "read" as const });
 const UNSERVED_HTTP_STATUSES: ReadonlySet<number> = new Set([404, 405, 501]);
 /** `@fairmint/canton-node-sdk` asks for pages of 200 (`ACS_PAGE_SIZE`). */
 const MIN_MAX_PAGE_SIZE = 200;
@@ -2375,6 +2377,11 @@ export interface CantonPrivyNodeSdkLedgerClient {
     url: string,
     data: Body,
     config?: CantonPrivyNodeSdkRequestConfig,
+    /**
+     * node-sdk's `HttpRequestOptions`. A POST is a mutation unless it says `requestSemantics: "read"`, and a mutation
+     * is neither retried nor kept with its HTTP status on a 5xx.
+     */
+    options?: { readonly requestSemantics?: "read" | "mutation" },
   ): Promise<T>;
 }
 
@@ -2447,6 +2454,7 @@ export function createNodeSdkCip103Ledger(options: {
           hashingSchemeVersion,
         },
         config,
+        READ_REQUEST,
       );
       const prepared = isRecord(response) ? response : {};
       const transaction = prepared["preparedTransaction"];
@@ -2552,6 +2560,7 @@ export function createNodeSdkCip103Ledger(options: {
           url(input.resource),
           input.body,
           config,
+          READ_REQUEST,
         );
       } catch (error) {
         if (

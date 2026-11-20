@@ -236,7 +236,7 @@ itself. To write your own port instead, map it onto the same client:
 - `executeSubmissionAndWait` → `executeExternalTransactionAndWait` with `partySignatures` `{ party, signatures: [{
 signature, signedBy: publicKeyFingerprint, format: "SIGNATURE_FORMAT_RAW", signingAlgorithmSpec:
 "SIGNING_ALGORITHM_SPEC_ED25519" }] }` and **`deduplicationPeriod: { DeduplicationDuration: { value: { seconds:
-deduplicationPeriodMs / 1000, nanos: 0 } } }`** (node-sdk's default is 30 seconds, shorter than a token's life, so a
+Math.floor(ms / 1000), nanos: (ms % 1000) * 1_000_000 } } }`** (node-sdk's default is 30 seconds, shorter than a token's life, so a
   replay on another instance would run). Throw `{ code: -32003, message }` when the ledger rejected it, or let the
   client's error through: the backend classifies it, and a `DUPLICATE_COMMAND` is -32002, never -32003.
 - `read` → the app's authenticated request to the constant resource it receives, with the body it receives. Throw the
@@ -331,7 +331,7 @@ useEffect(() => {
 }, [privyWallet, partyId]);
 
 // Once the provider is in state:
-const tokenWallet = createWallet({ provider, registry });
+const tokenWallet = createWallet({ provider, partyId, network: "devnet" });
 await tokenWallet.acceptMintOffer(mintOfferCid);
 ```
 
@@ -399,7 +399,9 @@ const provider = await createCantonPrivyCip103Provider({
   backend,
   auth,
 });
-await createWallet({ provider, registry }).acceptMintOffer(mintOfferCid);
+await createWallet({ provider, partyId, network: "devnet" }).acceptMintOffer(
+  mintOfferCid,
+);
 ```
 
 - Onboarding finds the wallet by its external ID (derived from `resourceKey` and `chainType`, then any
@@ -452,11 +454,11 @@ that retry reach the ledger even when the topology's multi-hash, and so the oper
 
 ## canton-node-sdk version
 
-These examples and `npm run check:node-sdk-compat` target `@fairmint/canton-node-sdk` 0.0.280 or later, whose one
+These examples and `npm run check:node-sdk-compat` target `@fairmint/canton-node-sdk` 0.0.286, whose one
 `createWallet` offers the CIP-56 actions with any registry and DA's mint, burn and preapproval actions with DA's
 registry. The token-wallet rules match the commands 0.0.286 builds, and `npm run check:node-sdk-compat` checks that
 node-sdk's `LedgerJsonApiClient` fits `createNodeSdkCip103Ledger` (also with `CANTON_NODE_SDK_VERSION=0.0.286`, for the
-type check; its runtime smoke still drives 0.0.280's `createWallet`).
+type check; its runtime smoke still drives 0.0.280's `createWallet`, whose options differ).
 
 ## Developer documentation
 

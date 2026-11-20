@@ -21,6 +21,7 @@ import {
   type CantonPrivyCip103Read,
   type CantonPrivyNodeSdkLedgerClient,
 } from "../src/server.js";
+import { MINT_OFFER_REJECT_REASON } from "../src/internal/token-wallet.js";
 import {
   createEd25519Key,
   createTestBackend,
@@ -249,6 +250,62 @@ describe("token-wallet rules", () => {
     for (const command of refused) expect(allowed(command)).toBe(false);
   });
 
+  it("refuse extra transfer meta keys, an oversized memo and a non-empty ExtraArgs.meta", () => {
+    const memoKey = "splice.lfdecentralizedtrust.org/reason";
+    const refused = [
+      nodeSdk.transfer({
+        transfer: {
+          meta: {
+            values: { "splice.lfdecentralizedtrust.org/tx-kind": "burn" },
+          },
+        },
+      }),
+      nodeSdk.transfer({
+        transfer: {
+          meta: {
+            values: {
+              [memoKey]: "rent",
+              "splice.lfdecentralizedtrust.org/tx-kind": "burn",
+            },
+          },
+        },
+      }),
+      nodeSdk.transfer({
+        transfer: { meta: { values: { [memoKey]: "x".repeat(281) } } },
+      }),
+      nodeSdk.transfer({
+        extraArgs: {
+          context: { values: {} },
+          meta: { values: { "splice.lfdecentralizedtrust.org/tx-kind": "x" } },
+        },
+      }),
+      nodeSdk.acceptMintOffer({
+        extraArgs: { context: { values: {} }, meta: { values: { k: "v" } } },
+      }),
+    ];
+    for (const command of refused) expect(allowed(command)).toBe(false);
+    expect(
+      allowed(nodeSdk.transfer({ transfer: { meta: { values: {} } } })),
+    ).toBe(true);
+    expect(
+      allowed(
+        nodeSdk.transfer({
+          transfer: { meta: { values: { [memoKey]: "x".repeat(280) } } },
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it("refuse a mint offer rejection with any reason but node-sdk's", () => {
+    expect(MINT_OFFER_REJECT_REASON).toBe("Rejected by the holder");
+    expect(allowed(nodeSdk.rejectMintOffer())).toBe(true);
+    expect(
+      allowed(
+        nodeSdk.rejectMintOffer({ reason: "Changed my mind", extraArgs: null }),
+      ),
+    ).toBe(false);
+  });
+
   it("refuse other shapes of the instruction, mint, burn and preapproval commands", () => {
     const refused = [
       nodeSdk.instruction("TransferInstruction_Accept", {}),
@@ -355,6 +412,41 @@ describe("token-wallet rules", () => {
 });
 
 describe("token-wallet policy", () => {
+  it("refuses an app rule without allows next to a published rule with allows for the same choice", () => {
+    for (const choice of [
+      ["MintOffer_Reject", MINT_OFFER],
+      ["BurnRequest_Cancel", BURN_REQUEST],
+      ["TransferPreapproval_Withdraw", PREAPPROVAL],
+    ] as const) {
+      const loose = {
+        templateId: choice[1] as `#${string}:${string}:${string}`,
+        choice: choice[0],
+      };
+      expect(() => cantonPrivyTokenWalletPolicy({ rules: [loose] })).toThrow(
+        /override the published argument check/u,
+      );
+      expect(() =>
+        allowCantonPrivyCip103Choices([
+          ...CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
+          loose,
+        ]),
+      ).toThrow(/override the published argument check/u);
+    }
+    // With an allows predicate, or for an action the policy was narrowed away from, it is accepted.
+    const own = {
+      templateId: MINT_OFFER as `#${string}:${string}:${string}`,
+      choice: "MintOffer_Reject",
+      allows: () => true,
+    };
+    expect(() => cantonPrivyTokenWalletPolicy({ rules: [own] })).not.toThrow();
+    expect(() =>
+      cantonPrivyTokenWalletPolicy({
+        actions: ["acceptMintOffer"],
+        rules: [{ templateId: own.templateId, choice: "MintOffer_Reject" }],
+      }),
+    ).not.toThrow();
+  });
+
   it("narrows to some actions, adds the app's rules and runs its async check last", async () => {
     const policy = cantonPrivyTokenWalletPolicy({
       actions: ["acceptMintOffer"],
@@ -634,6 +726,30 @@ describe("error causes", () => {
     return { response, events, key };
   }
 
+  it("reads the Canton error ID only from the participant's body, never from an Error's own code", async () => {
+    const own = (code: string, status: number, name: string) =>
+      Object.assign(new Error("failed"), { code, status, name });
+    const idOf = async (error: unknown) => {
+      const { response } = await prepareFailure(error);
+      const data = (
+        response.body as { error?: { data?: Record<string, unknown> } }
+      ).error?.data;
+      return data?.["cantonErrorId"];
+    };
+    expect(await idOf(own("API_ERROR", 500, "ApiError"))).toBeUndefined();
+    expect(await idOf(own("NETWORK_ERROR", 0, "NetworkError"))).toBeUndefined();
+    expect(
+      await idOf(own("TRANSPORT_INVALID_RESPONSE", 0, "CantonPrivyError")),
+    ).toBeUndefined();
+    // A bare port-thrown object keeps working, and so does the participant's body.
+    expect(await idOf({ status: 400, code: "INVALID_ARGUMENT" })).toBe(
+      "INVALID_ARGUMENT",
+    );
+    expect(await idOf(apiError(404, "CONTRACT_NOT_FOUND", 5))).toBe(
+      "CONTRACT_NOT_FOUND",
+    );
+  });
+
   it("maps ledger refusals at prepare to their CIP-0103 codes with a bounded category", async () => {
     const cases: [unknown, number, string, string?][] = [
       [apiError(400, "INVALID_ARGUMENT", 3), -32602, "invalid-command"],
@@ -754,6 +870,7 @@ describe("createNodeSdkCip103Ledger", () => {
     answer: (url: string, body: unknown) => unknown = () => ({}),
   ) {
     const posts: { url: string; body: unknown }[] = [];
+    const options: unknown[] = [];
     const gets: string[] = [];
     const client: CantonPrivyNodeSdkLedgerClient = {
       getApiUrl: () => "https://participant.example",
@@ -761,12 +878,18 @@ describe("createNodeSdkCip103Ledger", () => {
         gets.push(url);
         return { offset: 7 } as T;
       },
-      makePostRequest: async <T, Body = unknown>(url: string, body: Body) => {
+      makePostRequest: async <T, Body = unknown>(
+        url: string,
+        body: Body,
+        _config?: unknown,
+        requestOptions?: unknown,
+      ) => {
         posts.push({ url, body });
+        options.push(requestOptions);
         return answer(url, body) as T;
       },
     };
-    return { client, posts, gets };
+    return { client, posts, gets, options };
   }
 
   it("prepares as the party, executes with the backend's deduplication period, and reads", async () => {
@@ -856,6 +979,90 @@ describe("createNodeSdkCip103Ledger", () => {
       ledger.read({ requestMethod: "get", resource: "/v2/state/ledger-end" }),
     ).resolves.toEqual({ offset: 7 });
     expect(gets).toEqual(["https://participant.example/v2/state/ledger-end"]);
+  });
+
+  it("marks prepare and both active-contracts reads as reads, and the execute as a mutation", async () => {
+    const { client, posts, options } = fakeClient((url) =>
+      url.endsWith("/prepare")
+        ? {
+            preparedTransaction: "dHg=",
+            preparedTransactionHash: bytesToBase64(new Uint8Array([1])),
+            hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+          }
+        : url.endsWith("/executeAndWait")
+          ? { updateId: "u", completionOffset: 1 }
+          : [],
+    );
+    const ledger = createNodeSdkCip103Ledger({
+      ledgerClient: client,
+      userId: "app-user",
+    });
+    await ledger.prepareSubmission({
+      partyId: ALICE,
+      commandId: "cmd-1",
+      command: mintAccept(),
+      disclosedContracts: [],
+      synchronizerId: "sync::1220",
+    });
+    await ledger.read({
+      requestMethod: "post",
+      resource: "/v2/state/active-contracts",
+      body: {},
+    });
+    await ledger.read({
+      requestMethod: "post",
+      resource: "/v2/state/active-contracts-page",
+      body: {},
+    });
+    await ledger.executeSubmissionAndWait({
+      partyId: ALICE,
+      publicKeyFingerprint: "1220ab",
+      signatureBase64: "c2ln",
+      preparedTransaction: "dHg=",
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+      submissionId: "op-1",
+      deduplicationPeriodMs: 600_000,
+    });
+    expect(posts.map((post) => post.url.split("/v2/")[1])).toEqual([
+      "interactive-submission/prepare",
+      "state/active-contracts",
+      "state/active-contracts-page",
+      "interactive-submission/executeAndWait",
+    ]);
+    expect(options.slice(0, 3)).toEqual([
+      { requestSemantics: "read" },
+      { requestSemantics: "read" },
+      { requestSemantics: "read" },
+    ]);
+    expect(options[3]).toBeUndefined();
+  });
+
+  it("keeps a 501 on the paged read (then answers 404) and a 503 on prepare", async () => {
+    const { client } = fakeClient((url) => {
+      if (url.endsWith("-page")) throw { status: 501 };
+      if (url.endsWith("/prepare")) throw { status: 503 };
+      return [];
+    });
+    const ledger = createNodeSdkCip103Ledger({
+      ledgerClient: client,
+      userId: "app-user",
+    });
+    const paged = {
+      requestMethod: "post",
+      resource: "/v2/state/active-contracts-page",
+      body: {},
+    } as const;
+    await expect(ledger.read(paged)).rejects.toEqual({ status: 501 });
+    await expect(ledger.read(paged)).rejects.toEqual({ status: 404 });
+    await expect(
+      ledger.prepareSubmission({
+        partyId: ALICE,
+        commandId: "cmd-1",
+        command: mintAccept(),
+        disclosedContracts: [],
+        synchronizerId: "sync::1220",
+      }),
+    ).rejects.toEqual({ status: 503 });
   });
 
   it("answers later paged reads 404 once the participant does not serve them", async () => {

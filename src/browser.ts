@@ -113,7 +113,7 @@ export interface CantonPrivyUserSignedWallet<
 
 /**
  * A CIP-0103 provider whose party's key is the user's Privy Solana wallet (`wallet.kind: "user-signed"`). Drop it into
- * `@fairmint/canton-node-sdk`'s `createWallet({ provider, registry })` (node-sdk 0.0.280 or later). It reaches the app's server, the Canton
+ * `@fairmint/canton-node-sdk`'s `createWallet({ provider, partyId, network })` (node-sdk 0.0.286). It reaches the app's server, the Canton
  * node hosting the party, through `backend` (usually {@link createCantonPrivyFetchClient}).
  *
  * A write is: backend `prepare`, the user's approval of the prepared operation, Privy's Ed25519 signature over the

@@ -26,6 +26,8 @@ export const DA_TRANSFER_PREAPPROVAL_TEMPLATE =
 /** The token-standard metadata key node-sdk puts a transfer's memo under. */
 export const TRANSFER_REASON_META_KEY =
   "splice.lfdecentralizedtrust.org/reason";
+/** The reason node-sdk's `rejectMintOffer` sends; the only one the rules accept. */
+export const MINT_OFFER_REJECT_REASON = "Rejected by the holder";
 /** DA allows at most 10 instrument ids per preapproval (node-sdk's `MAX_PREAPPROVAL_INSTRUMENTS`). */
 export const MAX_PREAPPROVAL_INSTRUMENTS = 10;
 /** node-sdk's `BURN_REFERENCE_PATTERN`: no personal data (DA's operator and the registrar see it). */
@@ -121,7 +123,8 @@ export type CantonPrivyTokenWalletCommand =
     };
 
 const MAX_TEXT_LENGTH = 512;
-const MAX_REASON_LENGTH = 280;
+/** The longest transfer memo a rule accepts. */
+export const MAX_TRANSFER_MEMO_LENGTH = 280;
 /** A Daml `Numeric 10` written as node-sdk writes amounts: digits, optionally a point and 1-10 decimals. */
 const DECIMAL_PATTERN = /^(?:0|[1-9][0-9]{0,27})(?:\.[0-9]{1,10})?$/u;
 const ISO_TIME_PATTERN =
@@ -187,7 +190,7 @@ export function parseCantonPrivyTokenWalletCommand(
           return null;
         }
         const reason = choiceArgument["reason"];
-        return isText(reason, MAX_REASON_LENGTH)
+        return reason === MINT_OFFER_REJECT_REASON
           ? { action: "rejectMintOffer", contractId, reason }
           : null;
       }
@@ -407,20 +410,30 @@ function isExtraArgs(value: unknown): boolean {
     isRecord(context["values"]) &&
     isRecord(meta) &&
     exactKeys(meta, ["values"]) &&
-    isRecord(meta["values"])
+    isRecord(meta["values"]) &&
+    Object.keys(meta["values"]).length === 0
   );
 }
 
+/**
+ * A transfer's metadata: `{}` or exactly the memo under {@link TRANSFER_REASON_META_KEY} (as node-sdk writes it). Any
+ * other key (such as a forged `splice.lfdecentralizedtrust.org/tx-kind`) or an unbounded memo is refused.
+ */
 function readMeta(value: unknown): Readonly<Record<string, string>> | null {
   if (!isRecord(value) || !exactKeys(value, ["values"])) return null;
   const values = value["values"];
   if (!isRecord(values)) return null;
-  const copy: Record<string, string> = {};
-  for (const [key, entry] of Object.entries(values)) {
-    if (typeof entry !== "string" || key.length > MAX_TEXT_LENGTH) return null;
-    copy[key] = entry;
+  const keys = Object.keys(values);
+  if (keys.length === 0) return Object.freeze({});
+  const memo = values[TRANSFER_REASON_META_KEY];
+  if (
+    keys.length !== 1 ||
+    typeof memo !== "string" ||
+    memo.length > MAX_TRANSFER_MEMO_LENGTH
+  ) {
+    return null;
   }
-  return Object.freeze(copy);
+  return Object.freeze({ [TRANSFER_REASON_META_KEY]: memo });
 }
 
 function readInstrumentId(value: unknown): CantonPrivyInstrumentId | null {

@@ -63,11 +63,15 @@ export function classifyLedgerFailure(error: unknown): LedgerFailureCause {
         : "";
   const status =
     readNumber(source["status"]) ?? readNumber(source["statusCode"]);
-  const body = isRecord(source["context"])
+  // The participant's error body is a record `context` or `response`, or a bare non-Error object a port throws. An
+  // Error's own `code` is node-sdk's (`API_ERROR`, `NETWORK_ERROR`) or this SDK's, never a Canton error ID.
+  const body: Record<string, unknown> = isRecord(source["context"])
     ? source["context"]
     : isRecord(source["response"])
       ? source["response"]
-      : source;
+      : error instanceof Error
+        ? {}
+        : source;
   const rawId = typeof body["code"] === "string" ? body["code"] : undefined;
   const cantonErrorId =
     rawId !== undefined && CANTON_ERROR_ID_PATTERN.test(rawId)

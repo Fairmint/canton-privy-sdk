@@ -43,13 +43,15 @@ extraArgs: null }`), `AllocationFactory_RequestBurn` (holder = party, exact keys
 - **`CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES` now checks arguments and covers ten actions** (adds `MintOffer_Reject`,
   `BurnRequest_Cancel`, `TransferPreapproval_Withdraw`). A command that is not exactly node-sdk's shape for the caller's
   party is refused (-32000 `Command not allowed.`, `data.category: "not-allowed"`). Migration: send node-sdk's commands
-  unchanged; to keep a looser rule, add your own rule (with or without `allows`) next to the published ones.
+  unchanged; to keep a looser rule, add your own rule with an `allows` predicate next to the published ones. If you added your own
+  rules for MintOffer_Reject, BurnRequest_Cancel or TransferPreapproval_Withdraw because rc.4 lacked them, remove them;
+  a rule without `allows` overrides the published argument check (the policy now throws on such a duplicate).
 - **`allowCantonPrivyCip103Choices(rules)` returns a check that needs `account`** for rules with `allows`; without it
   such a rule refuses. Migration: pass the backend's whole `authorizeCommand` input (`allow(input)`), not just
   `{ command }`.
 - **`CantonPrivyCip103Ledger.executeSubmissionAndWait` receives `deduplicationPeriodMs`** and must forward it as the
   submission's deduplication period. Migration: use `createNodeSdkCip103Ledger`, or add `deduplicationPeriod: {
-DeduplicationDuration: { value: { seconds: input.deduplicationPeriodMs / 1000, nanos: 0 } } }` to your
+DeduplicationDuration: { value: { seconds: Math.floor(ms / 1000), nanos: (ms % 1000) * 1_000_000 } } }` to your
   `executeExternalTransactionAndWait` call.
 - **Execute failures are classified.** A ledger client error the port lets through is -32003 when the participant
   definitely refused it (4xx), and -32002 for a duplicate (`DUPLICATE_COMMAND`) or anything else. Migration: a port that

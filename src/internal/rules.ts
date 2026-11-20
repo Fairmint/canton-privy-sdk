@@ -209,6 +209,46 @@ export const CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES: readonly CantonPrivyCip103C
 
 const PACKAGE_NAME_REFERENCE_PATTERN = /^#[^:\s]+:[^:\s]+:[^:\s]+$/u;
 
+function ruleKey(rule: CantonPrivyCip103CommandRule): string {
+  const what =
+    rule.create === true
+      ? "create"
+      : `${rule.kind ?? "ExerciseCommand"} ${String(rule.choice)}`;
+  return `${String(rule.templateId)} ${what}`;
+}
+
+/**
+ * A rule without `allows` allows every argument, so next to a published rule for the same template and choice it would
+ * override that rule's argument check. Refuse the combination instead of silently widening the policy.
+ */
+function assertNoLooseDuplicates(
+  rules: readonly CantonPrivyCip103CommandRule[],
+): void {
+  const published = new Set<CantonPrivyCip103CommandRule>(
+    CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
+  );
+  const guarded = new Set<string>();
+  for (const rule of rules) {
+    if (isRecord(rule) && published.has(rule) && rule.allows !== undefined) {
+      guarded.add(ruleKey(rule));
+    }
+  }
+  for (const rule of rules) {
+    if (
+      isRecord(rule) &&
+      !published.has(rule) &&
+      rule.allows === undefined &&
+      guarded.has(ruleKey(rule))
+    ) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        `A rule without allows for ${ruleKey(rule)} would override the published argument check. Remove it, or give it an allows predicate.`,
+      );
+    }
+  }
+}
+
 /**
  * A deny-by-default command check that allows only the listed commands. It matches the exact package-name reference
  * (`#pkg:Module:Entity`) and choice, so the package-ID form of a template is refused, then runs the rule's `allows`
@@ -221,6 +261,7 @@ export function allowCantonPrivyCip103Choices(
   options: { readonly now?: () => number } = {},
 ): (input: CantonPrivyCip103CommandCheckInput) => boolean {
   const now = options.now ?? Date.now;
+  assertNoLooseDuplicates(rules);
   const checked = rules.map((rule) => {
     const valid =
       isRecord(rule) &&
