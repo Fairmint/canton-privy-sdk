@@ -429,7 +429,8 @@ function readMeta(value: unknown): Readonly<Record<string, string>> | null {
   if (
     keys.length !== 1 ||
     typeof memo !== "string" ||
-    memo.length > MAX_TRANSFER_MEMO_LENGTH
+    memo.length > MAX_TRANSFER_MEMO_LENGTH ||
+    hasInvisibleCharacters(memo)
   ) {
     return null;
   }
@@ -465,12 +466,25 @@ export function isTime(value: unknown): value is string {
   );
 }
 
+/**
+ * Characters an approval cannot show faithfully: C0/C1 controls, line and paragraph separators, and every invisible
+ * format character (zero-width U+200B-200D, U+2060, U+FEFF; bidirectional controls U+200E/F, U+202A-202E, U+2066-2069;
+ * soft hyphen and the rest of Unicode's `Cf`).
+ */
+export const INVISIBLE_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+/** Whether `value` holds a character the approval cannot show as it is signed. */
+export function hasInvisibleCharacters(value: string): boolean {
+  return new RegExp(INVISIBLE_CHARACTERS.source, "u").test(value);
+}
+
+/** Non-empty, bounded text with no hidden characters: what the approval shows is what is signed. */
 function isText(value: unknown, max = MAX_TEXT_LENGTH): value is string {
   return (
     typeof value === "string" &&
     value.length > 0 &&
     value.length <= max &&
-    !/[\u0000-\u001F\u007F-\u009F]/u.test(value)
+    !hasInvisibleCharacters(value)
   );
 }
 

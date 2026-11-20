@@ -297,6 +297,81 @@ describe("token-wallet rules", () => {
     ).toBe(true);
   });
 
+  it("refuse hidden characters in every signed text field", () => {
+    const hiddenSamples = [
+      "\u202E",
+      "\u200B",
+      "\u200D",
+      "\u200E",
+      "\u2060",
+      "\uFEFF",
+      "\u2066",
+      "\u2069",
+      "\u00AD",
+      "\u0000",
+      "\n",
+      "\u0085",
+      "\u2028",
+    ];
+    const memoKey = "splice.lfdecentralizedtrust.org/reason";
+    for (const hidden of hiddenSamples) {
+      const tainted = `x${hidden}y`;
+      const commands: Record<string, CantonPrivyCip103Command> = {
+        memo: nodeSdk.transfer({
+          transfer: { meta: { values: { [memoKey]: tainted } } },
+        }),
+        receiver: nodeSdk.transfer({ transfer: { receiver: tainted } }),
+        sender: nodeSdk.transfer({ transfer: { sender: tainted } }),
+        instrumentId: nodeSdk.transfer({
+          transfer: { instrumentId: { admin: ADMIN, id: tainted } },
+        }),
+        instrumentAdmin: nodeSdk.transfer({
+          expectedAdmin: tainted,
+          transfer: { instrumentId: { admin: tainted, id: "CNTN" } },
+        }),
+        holding: nodeSdk.transfer({
+          transfer: { inputHoldingCids: [tainted] },
+        }),
+        contractId: {
+          ExerciseCommand: {
+            templateId: TRANSFER_INSTRUCTION,
+            contractId: tainted,
+            choice: "TransferInstruction_Accept",
+            choiceArgument: { extraArgs: extraArgs() },
+          },
+        },
+        reason: nodeSdk.rejectMintOffer({ reason: tainted, extraArgs: null }),
+        burnHolder: nodeSdk.requestBurn({ burn: { holder: tainted } }),
+        burnReference: nodeSdk.requestBurn({ burn: { reference: tainted } }),
+        burnAdmin: nodeSdk.requestBurn({
+          expectedAdmin: tainted,
+          burn: { instrumentId: { admin: tainted, id: "CNTN" } },
+        }),
+        burnHolding: nodeSdk.requestBurn({ holdingCids: [tainted] }),
+        preapprovalOperator: nodeSdk.createPreapproval({ operator: tainted }),
+        preapprovalReceiver: nodeSdk.createPreapproval({ receiver: tainted }),
+        preapprovalAdmin: nodeSdk.createPreapproval({
+          instrumentAdmin: tainted,
+        }),
+        preapprovalInstrument: nodeSdk.createPreapproval({
+          instrumentAllowances: [{ id: tainted }],
+        }),
+        withdrawActor: nodeSdk.withdrawPreapproval({ actor: tainted }),
+      };
+      for (const [field, command] of Object.entries(commands)) {
+        expect([
+          field,
+          JSON.stringify(hidden),
+          parseCantonPrivyTokenWalletCommand(command),
+        ]).toEqual([field, JSON.stringify(hidden), null]);
+        expect(allowed(command)).toBe(false);
+      }
+    }
+    // The same commands without a hidden character are still allowed.
+    expect(allowed(nodeSdk.transfer())).toBe(true);
+    expect(allowed(nodeSdk.createPreapproval())).toBe(true);
+  });
+
   it("refuse a mint offer rejection with any reason but node-sdk's", () => {
     expect(MINT_OFFER_REJECT_REASON).toBe("Rejected by the holder");
     expect(allowed(nodeSdk.rejectMintOffer())).toBe(true);
@@ -1486,21 +1561,59 @@ describe("describeCantonPrivySigningIntent", () => {
     expect(unknown.title).toBe("Approve Canton transaction");
     expect(unknown.description).toContain("Review it before you approve");
     expect(unknown.description).toContain("Vault_Drain");
-    // A transfer from another party is described as what it is, not as the user's own.
+    // A memo with a bidi override and a line break is no longer a token-wallet command: it is shown raw, escaped.
     const spoof = describeCantonPrivySigningIntent(
       intent(
         nodeSdk.transfer({
           transfer: {
             meta: {
               values: {
-                "splice.lfdecentralizedtrust.org/reason": "safe‮evil\nTo: you",
+                "splice.lfdecentralizedtrust.org/reason":
+                  "safe\u202Eevil\nTo: you",
               },
             },
           },
         }),
       ),
     );
-    expect(detail(spoof, "Memo")).toBe("safe evil To: you");
-    expect(spoof.description).not.toMatch(/[‮]/u);
+    expect(spoof.title).toBe("Approve Canton transaction");
+    expect(detail(spoof, "Warning")).toBe("Contains hidden characters");
+    expect(detail(spoof, "Command")).toContain("\\u{202E}");
+    expect(spoof.description).toContain("hidden characters");
+    expect(JSON.stringify(spoof)).not.toMatch(/[\u202E]/u);
+  });
+
+  it("shows hidden characters of an unrecognised command, and in a message, as visible escapes with a warning", () => {
+    const vault = (to: string) =>
+      intent({
+        ExerciseCommand: {
+          templateId: "#my-app:My.Module:Vault",
+          contractId: "00v",
+          choice: "Vault_Drain",
+          choiceArgument: { to },
+        },
+      });
+    for (const [hidden, escape] of [
+      ["\u202E", "\\u{202E}"],
+      ["\u200B", "\\u{200B}"],
+      ["\uFEFF", "\\u{FEFF}"],
+      ["\u2066", "\\u{2066}"],
+      ["\u0085", "\\u{85}"],
+      ["\u00AD", "\\u{AD}"],
+    ] as const) {
+      const prompt = describeCantonPrivySigningIntent(vault(`bo${hidden}b`));
+      expect(detail(prompt, "Warning")).toBe("Contains hidden characters");
+      expect(detail(prompt, "Command")).toContain(`bo${escape}b`);
+      expect(detail(prompt, "Command")).not.toContain(hidden);
+    }
+    const plain = describeCantonPrivySigningIntent(vault("bob"));
+    expect(detail(plain, "Warning")).toBeUndefined();
+    const message = describeCantonPrivySigningIntent({
+      kind: "message",
+      partyId: ALICE,
+      message: "pay\u202Ebob",
+    } as unknown as CantonPrivySigningIntent);
+    expect(detail(message, "Warning")).toBe("Contains hidden characters");
+    expect(detail(message, "Message")).toBe("pay\\u{202E}bob");
   });
 });

@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 
+import { INVISIBLE_CHARACTERS } from "./internal/token-wallet.js";
 import { payloadHexSchema } from "./internal/schemas.js";
 import {
   parseCantonPrivyTokenWalletCommand,
@@ -886,7 +887,16 @@ export function describeCantonPrivySigningIntent(
       `Sign this message as ${display(intent.partyId)}. It is not a transaction.`,
       [
         { label: "Party", value: display(intent.partyId) },
-        { label: "Message", value: display(intent.message, 600) },
+        ...(escapeHidden(intent.message, true) !== intent.message
+          ? [{ label: "Warning", value: HIDDEN_WARNING }]
+          : []),
+        {
+          label: "Message",
+          value: shorten(
+            escapeHidden(intent.message, true).replace(/\s+/gu, " ").trim(),
+            600,
+          ),
+        },
       ],
       "Sign message",
     );
@@ -925,12 +935,18 @@ export function describeCantonPrivySigningIntent(
   } catch {
     raw = "(unreadable command)";
   }
+  // Never strip: hidden characters are shown as \u{XXXX}, so the prompt cannot disagree with the signed bytes.
+  const escaped = escapeHidden(raw);
+  const hidden = escaped !== raw;
   return prompt(
     "Approve Canton transaction",
-    "The wallet cannot describe this command. Review it before you approve.",
+    hidden
+      ? "The wallet cannot describe this command, and it contains hidden characters (shown as \\u{...}). Review it before you approve."
+      : "The wallet cannot describe this command. Review it before you approve.",
     [
       { label: "Party", value: display(intent.partyId) },
-      { label: "Command", value: display(raw, 1_200) },
+      ...(hidden ? [{ label: "Warning", value: HIDDEN_WARNING }] : []),
+      { label: "Command", value: shorten(escaped, 1_200) },
       {
         label: "Disclosed contracts",
         value: String(intent.disclosedContracts.length),
@@ -1155,6 +1171,17 @@ function instrumentLines(
 
 function instrumentsOf(ids: readonly string[]): string {
   return ids.length === 0 ? "every instrument" : display(ids.join(", "), 5_300);
+}
+
+const HIDDEN_WARNING = "Contains hidden characters";
+
+/** `value` with every hidden character written out as `\u{XXXX}` (line breaks and tabs in plain text are kept). */
+function escapeHidden(value: string, keepWhitespace = false): string {
+  return value.replace(INVISIBLE_CHARACTERS, (char) =>
+    keepWhitespace && /[\n\r\t]/u.test(char)
+      ? char
+      : `\\u{${(char.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`,
+  );
 }
 
 /** The token-wallet reader's longest identifier (`MAX_TEXT_LENGTH`). */
