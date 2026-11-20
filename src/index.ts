@@ -883,8 +883,9 @@ export function describeCantonPrivySigningIntent(
 ): CantonPrivyApprovalPrompt {
   // Every value shown, in the description and in `details`, goes through one lossless function: nothing is trimmed,
   // collapsed or cut, so two different signed commands or messages never read the same. A value too large to show in
-  // full is refused instead. Anything marked adds a `Warning` line.
-  const marks: Marks = { hidden: false, marked: false };
+  // full is refused instead. Anything marked adds a `Warning` line. `details` opens with an `Action` line (the title), so
+  // an app's dialog built from `details` alone still tells accepting an offer from rejecting or withdrawing it.
+  const marks: Marks = { hidden: false, escaped: false, marked: false };
   const show: Show = (value, options) => lossless(value, marks, options);
   if (intent.kind === "message") {
     // The wallet signs the exact bytes, so a message too large to show in full is refused instead of cut.
@@ -1046,10 +1047,16 @@ function describeTokenWalletCommand(
     case "transfer": {
       // The factory checks the admin it is asked to expect; one that is not the instrument's is shown raw.
       if (command.expectedAdmin !== command.instrumentId.admin) return null;
-      const self = command.receiver === command.sender;
+      // "Your own" only when the signer is both sender and receiver; tokens of another sender are named as theirs.
+      const mine = command.sender === partyId;
+      const self = mine && command.receiver === partyId;
       return {
-        title: self ? "Move your own tokens" : "Send tokens",
-        summary: `Send ${amountOf(show, command.amount, command.instrumentId)} to ${party(command.receiver)}.`,
+        title: self
+          ? "Move your own tokens"
+          : mine
+            ? "Send tokens"
+            : "Send another party's tokens",
+        summary: `Send ${amountOf(show, command.amount, command.instrumentId)}${mine ? "" : ` from ${party(command.sender)}`} to ${party(command.receiver)}.`,
         buttonText: "Send",
         details: [
           { label: "Amount", value: show(command.amount) },
@@ -1244,19 +1251,26 @@ function prompt(
   marks: Marks,
 ): CantonPrivyApprovalPrompt {
   const lines = [
+    { label: "Action", value: title },
     ...(marks.hidden
       ? [{ label: "Warning", value: HIDDEN_WARNING }]
-      : marks.marked
-        ? [{ label: "Warning", value: MARKED_WARNING }]
-        : []),
+      : marks.escaped
+        ? [{ label: "Warning", value: ESCAPED_WARNING }]
+        : marks.marked
+          ? [{ label: "Warning", value: MARKED_WARNING }]
+          : []),
     ...details,
   ];
   return {
     title,
+    // A multi-line value (a message) continues on indented lines. `lossless` marks every space that leads a line, so
+    // no line of a value starts with one, and its text cannot pose as another `Label: value` line.
     description: [
       summary,
       "",
-      ...lines.map(({ label, value }) => `${label}: ${value}`),
+      ...lines.map(
+        ({ label, value }) => `${label}: ${value.replace(/\n/gu, "\n  ")}`,
+      ),
     ].join("\n"),
     buttonText,
     details: Object.freeze(lines.map((detail) => Object.freeze(detail))),
@@ -1268,7 +1282,9 @@ function amountOf(
   amount: string,
   instrumentId: CantonPrivyInstrumentId,
 ) {
-  return `${show(amount)} ${show(instrumentId.id)}`;
+  // The id may hold spaces, digits and any punctuation, so it is quoted (a quote in it escaped): "1" of "000 USDC" never
+  // reads as 1000 USDC, and an id cannot continue the sentence ("USDC to you. Fee").
+  return `${show(amount)} of instrument ${show(instrumentId.id, { quote: true })}`;
 }
 
 function instrumentLines(
@@ -1310,6 +1326,15 @@ function instrumentScope(
 const MAX_GENERIC_COMMAND_LENGTH = 16_384;
 const HIDDEN_WARNING = "Contains hidden characters";
 const MARKED_WARNING = "Contains marked whitespace";
+const ESCAPED_WARNING =
+  "Contains right-to-left characters or quotes (shown as \\u{...})";
+/**
+ * Strong right-to-left code points (Hebrew, Arabic, Syriac, Thaana, NKo, ... and their presentation forms and the
+ * supplementary right-to-left blocks: the ranges Unicode's bidi class defaults to R or AL). The bidi algorithm reorders
+ * them and the digits next to them, so `TOKEN-\u{639}1` and `TOKEN-1\u{639}` render alike; they are written as escapes.
+ */
+const RIGHT_TO_LEFT_CHARACTERS =
+  /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFE\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/gu;
 /** A signed message is at most 8 KiB of UTF-8 (the provider's cap), so this bounds its characters too. */
 const MAX_MESSAGE_DISPLAY_LENGTH = 8_192;
 /**
@@ -1319,9 +1344,10 @@ const MAX_MESSAGE_DISPLAY_LENGTH = 8_192;
  */
 const MAX_FIELD_DISPLAY_LENGTH = 8_192;
 
-/** What `lossless` marked across one approval: hidden characters, or whitespace and escapes. */
+/** What `lossless` marked across one approval: hidden characters, right-to-left characters or quotes, or whitespace. */
 interface Marks {
   hidden: boolean;
+  escaped: boolean;
   marked: boolean;
 }
 
@@ -1329,22 +1355,27 @@ type Show = (value: string, options?: LosslessOptions) => string;
 
 interface LosslessOptions {
   readonly multiline?: boolean;
+  /** Wrap the value in `"`, writing a `"` inside it as `\u{22}`. */
+  readonly quote?: boolean;
   readonly max?: number;
   readonly tooLarge?: string;
 }
 
 /**
- * `value` shown losslessly, the one path for every value in an approval. Every hidden character, every whitespace
- * character other than a plain space (and, in a multi-line value, a line break) is written as `\u{XXXX}`; a space is
- * marked (`\u{20}`) when it leads or trails a line or sits in a run of two or more, so " a", "a ", "a  b" and "a b" never
- * read the same; a literal `\u{` is written `\u{5C}u{` so typed text cannot imitate an escape. Nothing is trimmed,
- * collapsed or cut: a value longer than `max` is refused. `marks` records what was marked, for the `Warning` line.
+ * `value` shown losslessly, the one path for every value in an approval. Every hidden character, every right-to-left
+ * character, every whitespace character other than a plain space (and, in a multi-line value, a line break between two
+ * non-empty lines) is written as `\u{XXXX}`; a space is marked (`\u{20}`) when it leads or trails a line or sits in a run
+ * of two or more, so " a", "a ", "a  b" and "a b" never read the same; a line break that leads or ends the value or
+ * borders an empty line is written `\u{A}`, so "a" and "a\n" never read the same; a literal `\u{` is written `\u{5C}u{`
+ * so typed text cannot imitate an escape. Nothing is trimmed, collapsed or cut: a value longer than `max` is refused.
+ * `marks` records what was marked, for the `Warning` line.
  */
 function lossless(
   value: string,
   marks: Marks,
   {
     multiline = false,
+    quote = false,
     max = MAX_FIELD_DISPLAY_LENGTH,
     tooLarge = "A value is too large to show in full, so it cannot be approved.",
   }: LosslessOptions = {},
@@ -1360,19 +1391,31 @@ function lossless(
   }
   const code = (char: string) =>
     `\\u{${(char.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
-  const shown = escapeHidden(
-    value.replace(/\\u\{/gu, "\\u{5C}u{"),
-    multiline,
-    decomposed,
-  )
+  let typed = value.replace(/\\u\{/gu, "\\u{5C}u{");
+  if (quote && typed.includes('"')) {
+    marks.escaped = true;
+    typed = typed.replace(/"/gu, "\\u{22}");
+  }
+  const visible = escapeHidden(typed, multiline, decomposed);
+  if (new RegExp(RIGHT_TO_LEFT_CHARACTERS.source, "u").test(visible)) {
+    marks.escaped = true;
+  }
+  const lines = visible
+    .replace(RIGHT_TO_LEFT_CHARACTERS, code)
     .replace(multiline ? /[^\S\n ]/gu : /[^\S ]/gu, code)
     .split("\n")
     .map((line) =>
       line.replace(/^ +| +$| {2,}/gu, (run) => run.replace(/ /gu, "\\u{20}")),
-    )
-    .join("\n");
+    );
+  // A line break stays a line break only between two non-empty lines; one that leads or ends the value, or borders an
+  // empty line, would not show, so it is written as an escape.
+  const shown = lines.reduce((text, line, index) => {
+    if (index === 0) return line;
+    const visibleBreak = line !== "" && lines[index - 1] !== "";
+    return `${text}${visibleBreak ? "\n" : "\\u{A}"}${line}`;
+  }, "");
   if (shown !== value) marks.marked = true;
-  return shown;
+  return quote ? `"${shown}"` : shown;
 }
 
 /**

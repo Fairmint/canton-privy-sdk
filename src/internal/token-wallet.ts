@@ -493,11 +493,12 @@ export function isTime(value: unknown): value is string {
  * character (zero-width U+200B-200D, U+2060, U+FEFF; bidirectional controls U+200E/F, U+202A-202E, U+2066-2069; soft
  * hyphen and the rest of Unicode's `Cf`), every other default-ignorable code point (combining grapheme joiner U+034F,
  * variation selectors U+FE00-FE0F and U+E0100-E01EF, Mongolian free variation selectors U+180B-180F, Hangul fillers
- * U+115F, U+1160, U+3164 and U+FFA0, ...), the blank Braille pattern U+2800, lone surrogates, private-use and
- * unassigned code points.
+ * U+115F, U+1160, U+3164 and U+FFA0, ...), lone surrogates, private-use and unassigned code points, and the blank-glyph
+ * fillers in none of those classes: the blank Braille pattern U+2800, KHITAN SMALL SCRIPT FILLER U+16FE4 and MUSICAL
+ * SYMBOL NULL NOTEHEAD U+1D159.
  */
 export const INVISIBLE_CHARACTERS =
-  /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+  /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\u{16FE4}\u{1D159}]/gu;
 
 /** Whether `value` holds a character the approval cannot show as it is signed. */
 export function hasInvisibleCharacters(value: string): boolean {

@@ -54,6 +54,14 @@ extraArgs: null }`), `AllocationFactory_RequestBurn` (holder = party, exact keys
   Hangul fillers, ...), the blank Braille pattern, lone surrogates, private-use and unassigned code points are refused
   by the token-wallet reader and escaped with a `Warning` line in approvals; so is text not in Unicode NFC (every
   non-ASCII character of it is escaped).
+- **Approvals that cannot be misread.** `details` opens with an `Action` line (the title), so a dialog built from
+  `details` alone tells accepting, rejecting and withdrawing an offer apart. In a message, a line break that leads or
+  ends it or borders an empty line is written `\u{A}` (with a `Warning`), and continuation lines are indented in the
+  description so message text cannot pose as another labelled line. Right-to-left characters (which reorder the digits
+  next to them) are written `\u{XXXX}` with a `Warning`. Summaries quote the instrument id (`Send 1 of instrument
+"000 USDC"`, a quote in it escaped), so an id cannot pass as part of the amount or the sentence. A transfer is "your
+  own" only when the signer is sender and receiver; another sender's transfer is titled "Send another party's tokens"
+  and names that sender. The blank-glyph fillers U+16FE4 and U+1D159 are hidden characters too.
 - `CantonPrivyPartyLedger.allocate` also receives `partyHint`, `publicKeyBase64` (DER) and `multiHashHex`.
 - README: quick start, what each default guarantees, production checklist, account model, Privy-owned approval UI.
 

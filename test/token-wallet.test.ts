@@ -1670,7 +1670,9 @@ describe("describeCantonPrivySigningIntent", () => {
     const prompt = describeCantonPrivySigningIntent(intent(nodeSdk.transfer()));
     expect(prompt.title).toBe("Send tokens");
     expect(prompt.buttonText).toBe("Send");
-    expect(prompt.description).toContain(`Send 12.5 CNTN to ${BOB}.`);
+    expect(prompt.description).toContain(
+      `Send 12.5 of instrument "CNTN" to ${BOB}.`,
+    );
     expect(detail(prompt, "Instrument admin")).toBe(ADMIN);
     expect(detail(prompt, "From")).toBe("you");
     expect(detail(prompt, "To")).toBe(BOB);
@@ -1915,25 +1917,37 @@ describe("describeCantonPrivySigningIntent", () => {
         [
           nodeSdk.instruction("TransferInstruction_Accept"),
           "Accept transfer offer",
-          "Accept 5.0 CNTN from",
+          'Accept 5.0 of instrument "CNTN" from',
         ],
         [
           nodeSdk.instruction("TransferInstruction_Reject"),
           "Reject transfer offer",
-          "Reject 5.0 CNTN",
+          'Reject 5.0 of instrument "CNTN"',
         ],
         [
           nodeSdk.instruction("TransferInstruction_Withdraw"),
           "Withdraw transfer offer",
           "Withdraw your offer",
         ],
-        [nodeSdk.acceptMintOffer(), "Accept mint offer", "Receive 100.0 CNTN."],
-        [nodeSdk.rejectMintOffer(), "Reject mint offer", "Decline 100.0 CNTN."],
-        [nodeSdk.requestBurn(), "Request a burn", "burn 3.0 CNTN"],
+        [
+          nodeSdk.acceptMintOffer(),
+          "Accept mint offer",
+          'Receive 100.0 of instrument "CNTN".',
+        ],
+        [
+          nodeSdk.rejectMintOffer(),
+          "Reject mint offer",
+          'Decline 100.0 of instrument "CNTN".',
+        ],
+        [
+          nodeSdk.requestBurn(),
+          "Request a burn",
+          'burn 3.0 of instrument "CNTN"',
+        ],
         [
           nodeSdk.cancelBurn(),
           "Cancel burn request",
-          "Cancel the burn of 3.0 CNTN",
+          'Cancel the burn of 3.0 of instrument "CNTN"',
         ],
         [
           nodeSdk.createPreapproval(),
@@ -2441,7 +2455,192 @@ describe("describeCantonPrivySigningIntent", () => {
       { knownContracts: { transferOffers: { outgoing: [offer(ALICE, BOB)] } } },
     );
     expect(withdrawOutgoing.description).toContain(
-      `Withdraw your offer of 5.0 USDC to ${BOB}`,
+      `Withdraw your offer of 5.0 of instrument "USDC" to ${BOB}`,
     );
+  });
+
+  it("names the action in details itself, so details alone tell every action apart", () => {
+    const empty = {
+      extraArgs: { context: { values: {} }, meta: { values: {} } },
+    };
+    const choices = [
+      "TransferInstruction_Accept",
+      "TransferInstruction_Reject",
+      "TransferInstruction_Withdraw",
+    ];
+    const incoming = {
+      transferOffers: {
+        incoming: [
+          {
+            contractId: "00ff",
+            sender: BOB,
+            receiver: ALICE,
+            amount: "5.0",
+            instrumentId: { admin: ADMIN, id: "USDC" },
+          },
+        ],
+      },
+    };
+    const onlyDetails = (
+      prompt: ReturnType<typeof describeCantonPrivySigningIntent>,
+    ) => JSON.stringify(prompt.details);
+    for (const known of [undefined, incoming]) {
+      const shown = choices.map((choice) =>
+        onlyDetails(
+          describeCantonPrivySigningIntent(
+            intent(nodeSdk.instruction(choice, empty)),
+            known ? { knownContracts: known } : {},
+          ),
+        ),
+      );
+      expect(new Set(shown).size).toBe(choices.length);
+    }
+    const all = [
+      nodeSdk.transfer(),
+      nodeSdk.instruction("TransferInstruction_Accept", empty),
+      nodeSdk.instruction("TransferInstruction_Reject", empty),
+      nodeSdk.instruction("TransferInstruction_Withdraw", empty),
+      nodeSdk.acceptMintOffer(),
+      nodeSdk.rejectMintOffer(),
+      nodeSdk.requestBurn(),
+      nodeSdk.cancelBurn(),
+      nodeSdk.createPreapproval(),
+      nodeSdk.withdrawPreapproval(),
+    ];
+    const prompts = all.map((command) =>
+      describeCantonPrivySigningIntent(intent(command)),
+    );
+    expect(new Set(prompts.map((p) => detail(p, "Action"))).size).toBe(10);
+    for (const p of prompts) {
+      expect(p.details?.[0]).toEqual({ label: "Action", value: p.title });
+    }
+    const generic = describeCantonPrivySigningIntent(
+      intent({ CreateCommand: { templateId: "#x:Y:Z", createArguments: {} } }),
+    );
+    expect(generic.details?.[0]).toEqual({
+      label: "Action",
+      value: "Approve Canton transaction",
+    });
+  });
+
+  it("marks line breaks a reader cannot see at the start, the end or in a run", () => {
+    const show = (message: string) =>
+      describeCantonPrivySigningIntent({
+        kind: "message",
+        partyId: ALICE,
+        message,
+      } as unknown as CantonPrivySigningIntent);
+    const base = "x".repeat(70);
+    const variants = [
+      base,
+      `${base}\n`,
+      `${base}\n\n\n`,
+      `\n${base}`,
+      `a\n\nb${base}`,
+      `a\nb${base}`,
+    ];
+    const shown = variants.map(show);
+    const visible = (text: string) => text.replace(/\s+$/u, "");
+    expect(new Set(shown.map((p) => visible(p.description))).size).toBe(
+      variants.length,
+    );
+    expect(
+      new Set(shown.map((p) => visible(detail(p, "Message") ?? ""))).size,
+    ).toBe(variants.length);
+    expect(detail(show(`${base}\n`), "Message")).toBe(`${base}\\u{A}`);
+    for (const marked of variants.slice(1, 5)) {
+      expect(detail(show(marked), "Warning")).toBeDefined();
+    }
+    expect(detail(show(base), "Warning")).toBeUndefined();
+    expect(detail(show(`a\nb${base}`), "Warning")).toBeUndefined();
+    // A continuation line cannot pose as another labelled line of the description.
+    const forged = show(`${base}\nAction: Create party`);
+    expect(forged.description).not.toMatch(/^Action: Create party$/mu);
+  });
+
+  it("escapes right-to-left characters, which reorder neighbouring digits", () => {
+    const ids = ["TOKEN-\u06391", "TOKEN-1\u0639", "\u05D0\u05D1 1"];
+    for (const id of ids) {
+      const command = nodeSdk.transfer({
+        transfer: { instrumentId: { admin: ADMIN, id } },
+      });
+      const prompt = describeCantonPrivySigningIntent(intent(command));
+      const value = detail(prompt, "Instrument") ?? "";
+      expect(value).toMatch(/^[\x20-\x7E]+$/u);
+      expect(prompt.description).not.toMatch(/[\u0590-\u08FF]/u);
+      expect(detail(prompt, "Warning")).toBeDefined();
+    }
+    const memo = describeCantonPrivySigningIntent(
+      intent(
+        nodeSdk.transfer({
+          transfer: {
+            meta: {
+              values: {
+                "splice.lfdecentralizedtrust.org/reason":
+                  "\u05E9\u05DC\u05D5\u05DD 12",
+              },
+            },
+          },
+        }),
+      ),
+    );
+    expect(detail(memo, "Memo")).toBe("\\u{5E9}\\u{5DC}\\u{5D5}\\u{5DD} 12");
+  });
+
+  it("delimits the instrument id in summaries so it cannot imitate other words or digits", () => {
+    const summary = (id: string, amount = "1") =>
+      describeCantonPrivySigningIntent(
+        intent(
+          nodeSdk.transfer({
+            transfer: { amount, instrumentId: { admin: ADMIN, id } },
+          }),
+        ),
+      ).description.split("\n")[0];
+    expect(summary("USDC to you. Fee", "1000")).toBe(
+      `Send 1000 of instrument "USDC to you. Fee" to ${BOB}.`,
+    );
+    expect(summary("000 USDC")).not.toBe(summary("USDC", "1000"));
+    expect(summary("000 USDC")).toBe(
+      `Send 1 of instrument "000 USDC" to ${BOB}.`,
+    );
+    // A quote inside the id is escaped, so it cannot close the quotation early.
+    const quoted = describeCantonPrivySigningIntent(
+      intent(
+        nodeSdk.transfer({
+          transfer: { instrumentId: { admin: ADMIN, id: 'A" to you. "B' } },
+        }),
+      ),
+    );
+    expect(quoted.description.split("\n")[0]).toBe(
+      `Send 12.5 of instrument "A\\u{22} to you. \\u{22}B" to ${BOB}.`,
+    );
+    expect(detail(quoted, "Warning")).toBeDefined();
+  });
+
+  it("says whose tokens a transfer moves: only the signer's own are 'your own'", () => {
+    const own = describeCantonPrivySigningIntent(
+      intent(nodeSdk.transfer({ transfer: { receiver: ALICE } })),
+    );
+    expect(own.title).toBe("Move your own tokens");
+    const theirs = describeCantonPrivySigningIntent(
+      intent(nodeSdk.transfer({ transfer: { sender: BOB, receiver: BOB } })),
+    );
+    expect(theirs.title).not.toBe("Move your own tokens");
+    expect(theirs.description.split("\n")[0]).toContain(`from ${BOB}`);
+  });
+
+  it("escapes blank-glyph fillers that are not default-ignorable", () => {
+    for (const filler of ["\u{16FE4}", "\u{1D159}"]) {
+      const prompt = describeCantonPrivySigningIntent(
+        intent(
+          nodeSdk.transfer({
+            transfer: { instrumentId: { admin: ADMIN, id: `USDC${filler}` } },
+          }),
+        ),
+      );
+      expect(prompt.title).toBe("Approve Canton transaction");
+      expect(detail(prompt, "Warning")).toBe("Contains hidden characters");
+      expect(detail(prompt, "Command")).not.toContain(filler);
+    }
   });
 });
