@@ -706,7 +706,7 @@ describe("createNodeSdkPartyLedger", () => {
     ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
   });
 
-  it("confirms a 409 ALREADY_EXISTS with the lookup: found is already-existed, not found rethrows", async () => {
+  it("confirms a 409 ALREADY_EXISTS with the lookup: hosted is already-existed, not hosted or not found rethrows", async () => {
     const input = await partyInput();
     const allocation = {
       ...input,
@@ -737,6 +737,15 @@ describe("createNodeSdkPartyLedger", () => {
     expect(found.gets).toEqual([
       `https://participant.example/v2/parties/${encodeURIComponent(input.partyId)}`,
     ]);
+    // A party that exists but is not hosted on this participant is never confirmed.
+    const notHosted = throwing({
+      partyDetails: [{ party: input.partyId, isLocal: false }],
+    });
+    await expect(
+      createNodeSdkPartyLedger({ ledgerClient: notHosted.client }).allocate(
+        allocation,
+      ),
+    ).rejects.toBe(conflict);
     const missing = throwing({ partyDetails: [] });
     await expect(
       createNodeSdkPartyLedger({ ledgerClient: missing.client }).allocate(

@@ -149,7 +149,10 @@ export function createNodeSdkPartyLedger(options: {
           } catch {
             throw error;
           }
-          if (found.exists) return { outcome: "already-existed" };
+          // Only a party this participant hosts counts, as in findParty recovery: never confirm one it does not host.
+          if (found.exists && found.hostedHere !== false) {
+            return { outcome: "already-existed" };
+          }
         }
         throw error;
       }
