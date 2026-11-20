@@ -872,6 +872,87 @@ describe("error causes", () => {
     }
   });
 
+  it("does not let an async onError hook's rejection escape", async () => {
+    const unhandled: unknown[] = [];
+    const listener = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", listener);
+    try {
+      const key = await createEd25519Key();
+      const { backend } = await createTestBackend({
+        authorizeCommand: () => false,
+        onError: async () => {
+          throw new Error("async logger down");
+        },
+      });
+      const response = await backend.handle(
+        envelope("prepare", key, { commandId: "cmd", command: mintAccept() }),
+        { type: "session" },
+      );
+      expect(response.body).toMatchObject({ error: { code: -32000 } });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", listener);
+    }
+  });
+
+  it("calls a duplicate only when Canton's error ID says so", async () => {
+    const make = (status: number | undefined, code?: string, grpc?: number) =>
+      Object.assign(new Error("x"), {
+        name: "ApiError",
+        ...(status !== undefined ? { status } : {}),
+        context: {
+          ...(code !== undefined ? { code } : {}),
+          ...(grpc !== undefined ? { grpcCodeValue: grpc } : {}),
+        },
+      });
+    for (const id of [
+      "DUPLICATE_COMMAND",
+      "SUBMISSION_ALREADY_IN_FLIGHT",
+      "DUPLICATE_COMMAND_FOR_SUBMISSION",
+    ]) {
+      expect(classifyLedgerFailure(make(409, id, 6)).category).toBe(
+        "duplicate",
+      );
+      expect(classifyLedgerFailure(make(undefined, id)).category).toBe(
+        "duplicate",
+      );
+    }
+    // 409 and ALREADY_EXISTS are used for overload too: SEQUENCER_BACKPRESSURE is unavailable, not a duplicate.
+    for (const id of ["SEQUENCER_BACKPRESSURE", "PARTICIPANT_BACKPRESSURE"]) {
+      expect(classifyLedgerFailure(make(409, id, 6)).category).toBe(
+        "unavailable",
+      );
+    }
+    // A bare conflict, or one with another ID, is not known to be a duplicate or a refusal.
+    expect(classifyLedgerFailure(make(409)).category).toBe("unknown");
+    expect(classifyLedgerFailure({ status: 409 }).category).toBe("unknown");
+    expect(classifyLedgerFailure(make(undefined, undefined, 6)).category).toBe(
+      "unknown",
+    );
+    expect(classifyLedgerFailure(make(409, "SOMETHING_ELSE", 6)).category).toBe(
+      "unknown",
+    );
+
+    // At execute: -32002 for all of them, and "do not resubmit" only for a confirmed duplicate.
+    const key = await createEd25519Key();
+    const run = async (error: unknown) => {
+      const ledger = createTestLedger();
+      ledger.executeSubmissionAndWait.mockRejectedValueOnce(error);
+      const { backend } = await createTestBackend({ ledger });
+      return (await prepareAndExecute(backend, key, mintAccept())).body as {
+        error: { code: number; message: string };
+      };
+    };
+    const confirmed = await run(make(409, "DUPLICATE_COMMAND", 6));
+    expect(confirmed.error.message).toContain("Do not resubmit");
+    for (const error of [make(409, "SEQUENCER_BACKPRESSURE", 6), make(409)]) {
+      const body = await run(error);
+      expect(body.error.code).toBe(-32002);
+      expect(body.error.message).not.toContain("Do not resubmit");
+    }
+  });
+
   it("reports why to onError for refusals too, and ignores a throwing hook", async () => {
     const key = await createEd25519Key();
     const events: CantonPrivyCip103ErrorEvent[] = [];
@@ -1581,6 +1662,33 @@ describe("describeCantonPrivySigningIntent", () => {
     expect(detail(spoof, "Command")).toContain("\\u{202E}");
     expect(spoof.description).toContain("hidden characters");
     expect(JSON.stringify(spoof)).not.toMatch(/[\u202E]/u);
+  });
+
+  it("never hides arguments of an unrecognised command behind a long value, and refuses one too large to show", () => {
+    const payment = (memo: string, to: string) =>
+      describeCantonPrivySigningIntent(
+        intent({
+          ExerciseCommand: {
+            templateId: "#my-app:My.Module:Vault",
+            contractId: "00v",
+            choice: "Vault_Pay",
+            choiceArgument: { memo, to, amount: "99" },
+          },
+        }),
+      );
+    const memo = "m".repeat(3_000);
+    const toBob = payment(memo, BOB);
+    const toAlice = payment(memo, ALICE);
+    for (const prompt of [toBob, toAlice]) {
+      expect(detail(prompt, "Command")).toContain('"amount":"99"');
+      expect(prompt.description).toContain('"amount":"99"');
+    }
+    expect(detail(toBob, "Command")).toContain(BOB);
+    expect(detail(toAlice, "Command")).toContain(ALICE);
+    expect(toBob.description).not.toEqual(toAlice.description);
+    expect(() => payment("m".repeat(17_000), BOB)).toThrow(
+      /too large to show in full/u,
+    );
   });
 
   it("shows hidden characters of an unrecognised command, and in a message, as visible escapes with a warning", () => {

@@ -1445,7 +1445,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     const cantonErrorId = failure.data?.["cantonErrorId"];
     const cause = causes.get(failure);
     try {
-      onError(
+      const returned: unknown = onError(
         Object.freeze({
           ...(trace.op !== undefined ? { op: trace.op } : {}),
           ...(trace.partyId !== undefined ? { partyId: trace.partyId } : {}),
@@ -1458,6 +1458,19 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           ...(cause !== undefined ? { cause } : {}),
         }),
       );
+      // An async hook's rejection must not become an unhandled rejection, and the answer does not wait for it.
+      if (isRecord(returned) || typeof returned === "function") {
+        const then = (returned as { then?: unknown }).then;
+        if (typeof then === "function") {
+          try {
+            (
+              then as (a: unknown, b: (reason: unknown) => void) => unknown
+            ).call(returned, undefined, () => undefined);
+          } catch {
+            // A thenable that throws is the app's problem, not the answer's.
+          }
+        }
+      }
     } catch {
       // The app's logging must not change the answer.
     }

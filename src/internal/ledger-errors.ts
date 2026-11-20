@@ -41,6 +41,18 @@ const INVALID_COMMAND_IDS: ReadonlySet<string> = new Set([
   "LEDGER_API_INTERNAL_ERROR_INVALID_ARGUMENT",
 ]);
 
+/**
+ * Canton error IDs of an overloaded participant or sequencer: HTTP 409 and ALREADY_EXISTS are used for these too, so
+ * they say nothing about a duplicate. Retry later; never "already submitted".
+ */
+const OVERLOAD_IDS: ReadonlySet<string> = new Set([
+  "SEQUENCER_BACKPRESSURE",
+  "SEQUENCER_OVERLOADED",
+  "PARTICIPANT_BACKPRESSURE",
+  "PARTICIPANT_OVERLOADED",
+  "APPLICATION_BACKPRESSURE",
+]);
+
 /** Canton error IDs that mean this command was already submitted. */
 const DUPLICATE_IDS: ReadonlySet<string> = new Set([
   "DUPLICATE_COMMAND",
@@ -110,16 +122,17 @@ export function classifyLedgerFailure(error: unknown): LedgerFailureCause {
     ...(status !== undefined ? { status } : {}),
   });
 
-  if (
-    (cantonErrorId !== undefined && DUPLICATE_IDS.has(cantonErrorId)) ||
-    grpc === GRPC.alreadyExists ||
-    status === 409
-  ) {
+  // A duplicate is what Canton's error ID says it is. HTTP 409 and gRPC ALREADY_EXISTS alone prove nothing: node-sdk
+  // itself sees 409 for SEQUENCER_BACKPRESSURE.
+  if (cantonErrorId !== undefined && DUPLICATE_IDS.has(cantonErrorId)) {
     return cause("duplicate");
   }
   // node-sdk's UnknownMutationOutcomeError: the outcome is unknown whatever the nested error looks like (a duplicate
   // above still says the ledger has the command).
   if (unknownOutcome) return cause("unknown");
+  if (cantonErrorId !== undefined && OVERLOAD_IDS.has(cantonErrorId)) {
+    return cause("unavailable");
+  }
   if (status === 429 || grpc === GRPC.resourceExhausted) {
     return cause("rate-limited");
   }
@@ -145,6 +158,8 @@ export function classifyLedgerFailure(error: unknown): LedgerFailureCause {
   }
   // A participant that did not give a definite answer is never a definite refusal: the command may have been processed.
   if (indefinite) return cause("unknown");
+  // A conflict (409, ALREADY_EXISTS) that is neither a named duplicate nor an overload: the outcome is not known.
+  if (status === 409 || grpc === GRPC.alreadyExists) return cause("unknown");
   if (
     (cantonErrorId !== undefined && INVALID_COMMAND_IDS.has(cantonErrorId)) ||
     grpc === GRPC.invalidArgument

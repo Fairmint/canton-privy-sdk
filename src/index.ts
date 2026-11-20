@@ -935,7 +935,16 @@ export function describeCantonPrivySigningIntent(
   } catch {
     raw = "(unreadable command)";
   }
-  // Never strip: hidden characters are shown as \u{XXXX}, so the prompt cannot disagree with the signed bytes.
+  // Never strip and never truncate: hidden characters are shown as \u{XXXX}, and the whole command is shown (in the
+  // description and in `details`), so two different commands can never read the same. A command too large to show in
+  // full is refused instead.
+  if (raw.length > MAX_GENERIC_COMMAND_LENGTH) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "The command is too large to show in full, so it cannot be approved.",
+    );
+  }
   const escaped = escapeHidden(raw);
   const hidden = escaped !== raw;
   return prompt(
@@ -946,7 +955,7 @@ export function describeCantonPrivySigningIntent(
     [
       { label: "Party", value: display(intent.partyId) },
       ...(hidden ? [{ label: "Warning", value: HIDDEN_WARNING }] : []),
-      { label: "Command", value: shorten(escaped, 1_200) },
+      { label: "Command", value: escaped },
       {
         label: "Disclosed contracts",
         value: String(intent.disclosedContracts.length),
@@ -1173,6 +1182,8 @@ function instrumentsOf(ids: readonly string[]): string {
   return ids.length === 0 ? "every instrument" : display(ids.join(", "), 5_300);
 }
 
+/** The longest unrecognised command shown in full; a larger one is refused rather than cut. */
+const MAX_GENERIC_COMMAND_LENGTH = 16_384;
 const HIDDEN_WARNING = "Contains hidden characters";
 
 /** `value` with every hidden character written out as `\u{XXXX}` (line breaks and tabs in plain text are kept). */
