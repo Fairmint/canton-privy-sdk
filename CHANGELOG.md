@@ -32,7 +32,8 @@ signs. Release candidates may break; the one break below has a migration line.
   so does `findParty` once `onAllocated` is set (a hit records the party).
 - **`deriveCantonPrivyPartyHint(key)`** (`privy-<16 hex>`) and **`deriveCantonPrivyPartyId(key, hint?)`** (root).
 - **`createNodeSdkPartyLedger({ ledgerClient, identityProviderId? })`** (`/server`): the party port over node-sdk's
-  client (generate topology, allocate with `ALREADY_EXISTS` confirmed by the lookup, find the party).
+  client (generate topology, allocate with `ALREADY_EXISTS` confirmed by the lookup, find the party). A non-empty
+  `identityProviderId` goes to both the allocation and the lookup (`identity-provider-id` query parameter).
 - **Backend `authorize` hook**, in front of the command policy (custom or default), with the parsed token-wallet
   `action`: both must return exactly true; deny wins and a throw refuses.
 - **Synchronizer auto-resolution**: `ledger.connectedSynchronizers()` (optional port member, implemented by

@@ -737,6 +737,19 @@ describe("createNodeSdkPartyLedger", () => {
     expect(found.gets).toEqual([
       `https://participant.example/v2/parties/${encodeURIComponent(input.partyId)}`,
     ]);
+    // The lookup names the same identity provider the allocation does.
+    const scoped = throwing({
+      partyDetails: [{ party: input.partyId, isLocal: true }],
+    });
+    await expect(
+      createNodeSdkPartyLedger({
+        ledgerClient: scoped.client,
+        identityProviderId: "idp-1",
+      }).allocate(allocation),
+    ).resolves.toEqual({ outcome: "already-existed" });
+    expect(scoped.gets).toEqual([
+      `https://participant.example/v2/parties/${encodeURIComponent(input.partyId)}?identity-provider-id=idp-1`,
+    ]);
     // A party that exists but is not hosted on this participant is never confirmed.
     const notHosted = throwing({
       partyDetails: [{ party: input.partyId, isLocal: false }],

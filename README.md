@@ -27,8 +27,16 @@ const server = await createCantonPrivyServer({
   network: "canton:devnet",
   secret: process.env.CANTON_BINDING_SECRET!, // 32+ bytes, the same on every instance
   verifyRequest: async (request) => {
-    const user = await privy.verifyAuthToken(bearerOf(request)); // your Privy session check
-    return user && { subject: user.id, identity: user }; // null refuses (401)
+    // @privy-io/server-auth's PrivyClient: verifyAuthToken throws on an invalid token and returns claims, not a profile.
+    let claims;
+    try {
+      claims = await privy.verifyAuthToken(bearerOf(request));
+    } catch {
+      return null; // refuses (401)
+    }
+    // identity must be the user's profile with its linked accounts: the default key check reads them.
+    const user = await privy.getUser(claims.userId);
+    return { subject: claims.userId, identity: user };
   },
   writes: () => true, // deny by default: without it the server serves reads only
   // synchronizerId is looked up through ledgerClient's configured party (getPartyId); pass it if the client has none.

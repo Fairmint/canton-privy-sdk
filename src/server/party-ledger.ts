@@ -167,8 +167,13 @@ export function createNodeSdkPartyLedger(options: {
     async findParty(input) {
       let response: unknown;
       try {
+        // Same identity provider as allocate, as node-sdk's GetPartyDetails sends it.
+        const query =
+          identityProviderId.length > 0
+            ? `?${new URLSearchParams({ "identity-provider-id": identityProviderId }).toString()}`
+            : "";
         response = await ledgerClient.makeGetRequest<unknown>(
-          url(`/v2/parties/${encodeURIComponent(input.partyId)}`),
+          url(`/v2/parties/${encodeURIComponent(input.partyId)}${query}`),
           CONFIG,
         );
       } catch (error) {
