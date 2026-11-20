@@ -8,6 +8,9 @@ import {
   type CantonPrivyTokenWalletCommand,
 } from "./internal/token-wallet.js";
 
+export { isCantonPrivyProvider } from "./internal/registry.js";
+export type { CantonPrivyCip103Provider } from "./internal/provider.js";
+
 export type CantonSigningPurpose =
   "external-party-topology" | "interactive-submission";
 

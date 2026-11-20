@@ -11,8 +11,6 @@ import type {
   PrivySolanaBrowserWallet,
 } from "@fairmint/canton-privy-sdk/browser";
 
-import { buildApproval, type ApprovalMode } from "./approval";
-
 interface SimulatedWalletState {
   readonly keyPair: CryptoKeyPair;
   readonly address: string;
@@ -38,7 +36,7 @@ export interface PendingApproval {
 }
 
 export interface SimulatedPrivyWallet {
-  /** The `user-signed` wallet the SDK's provider and onboarding take, with the selected approval mode. */
+  /** The `user-signed` wallet the SDK's provider and onboarding take; the approval mode is set per provider. */
   readonly wallet: CantonPrivyUserSignedWallet<PrivySolanaBrowserWallet> | null;
   readonly address: string | null;
   readonly publicKeyBase64: string | null;
@@ -65,11 +63,9 @@ export interface SimulatedPrivyWallet {
  *   does: the app's dialog, which ran before, was the only consent.
  */
 export function useSimulatedPrivyWallet(options: {
-  readonly approvalMode: ApprovalMode;
   /** Called after each silent signature, so the page can show that nothing but its own dialog asked. */
   readonly onSilentSign?: () => void;
 }): SimulatedPrivyWallet {
-  const { approvalMode } = options;
   const [wallet, setWallet] = useState<SimulatedWalletState | null>(null);
   const [loading, setLoading] = useState(true);
   const [pendingApproval, setPendingApproval] =
@@ -131,8 +127,8 @@ export function useSimulatedPrivyWallet(options: {
     };
   }, [generateWallet, cancelPending]);
 
-  // A mode change rebuilds the wallet: whatever the old mode had open is declined.
-  useEffect(() => cancelPending, [approvalMode, cancelPending]);
+  // A mode change does not touch the wallet: the provider switches with setApproval, and an approval already open keeps
+  // the mode it started with.
 
   /**
    * The app's own confirmation (app-confirm). One at a time: a second request while one is open is declined. Resolves
@@ -182,7 +178,8 @@ export function useSimulatedPrivyWallet(options: {
           // its UI only for its embedded wallet).
           standardWallet: { name: "Privy", isPrivyWallet: true },
         },
-        approval: buildApproval(approvalMode, confirm),
+        // The mode is chosen per provider (approval / setApproval); the app's dialog serves "auto".
+        appConfirm: confirm,
         async signMessage(input) {
           const uiOptions = input.options.uiOptions;
           if (!uiOptions.showWalletUIs) {
@@ -208,7 +205,7 @@ export function useSimulatedPrivyWallet(options: {
           );
         },
       };
-    }, [wallet, approvalMode, confirm]);
+    }, [wallet, confirm]);
 
   const approve = useCallback(async () => {
     const pending = pendingRef.current;

@@ -1,5 +1,4 @@
 const BROWSER_CODE = `import { createWallet, proveWalletOwnership } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
-import { describeCantonPrivySigningIntent } from "@fairmint/canton-privy-sdk";
 import {
   createCantonPrivyCip103Provider,
   createCantonPrivyFetchClient,
@@ -8,14 +7,14 @@ import {
 } from "@fairmint/canton-privy-sdk/browser";
 
 // useSignMessage() from @privy-io/react-auth/solana; privyWallet is the user's embedded Solana wallet.
-// The annotation keeps the literal kind and approval modes, and types the confirm callback's intent.
+// The annotation keeps the literal kind, and types the confirm callback's intent.
 const wallet: CantonPrivyUserSignedWallet<typeof privyWallet> = {
   kind: "user-signed",
   privyWallet,
   signMessage,
-  approval: autoSign
-    ? { mode: "app-confirm", confirm: (intent) => myConfirmDialog(intent) } // your UI is the only consent
-    : { mode: "privy-prompt", prompt: describeCantonPrivySigningIntent }, // Privy's modal
+  approval: autoSign ? "auto" : "prompt", // "prompt": Privy's modal with a plain-language description
+  appConfirm: (intent) => myConfirmDialog(intent), // "auto": your UI is the only consent, then Privy signs silently
+  knownContracts: () => walletState, // the last tokenWallet.loadState(), so prompts name amounts
 };
 const backend = createCantonPrivyFetchClient({
   url: "/api/canton",
@@ -29,6 +28,8 @@ const { partyId } = await onboardCantonPrivyParty({ wallet, audience, backend, r
 const provider = await createCantonPrivyCip103Provider({
   wallet, audience, partyId, networkId: "canton:devnet", backend,
 });
+// A settings toggle switches the same provider from its next signature on (no rebuild):
+provider.setApproval(autoSign ? "auto" : "prompt");
 
 // 3. A token wallet over it: CIP-56 and DA Utility Registry actions.
 const tokenWallet = createWallet({ provider, network: "devnet" }); // DA's registry client for DevNet

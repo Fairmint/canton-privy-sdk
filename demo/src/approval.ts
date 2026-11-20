@@ -2,11 +2,8 @@
  * The two approval modes of a user-signed wallet, and how the app's own confirmation dialog describes a signing
  * intent. Pure: no React.
  */
-import {
-  describeCantonPrivySigningIntent,
-  type CantonPrivySigningIntent,
-} from "@fairmint/canton-privy-sdk";
-import type { CantonPrivyApproval } from "@fairmint/canton-privy-sdk/browser";
+import type { CantonPrivySigningIntent } from "@fairmint/canton-privy-sdk";
+import type { CantonPrivyApprovalMode } from "@fairmint/canton-privy-sdk/browser";
 
 /**
  * - `privy-prompt`: Privy's own modal shows every operation (`showWalletUIs: true`).
@@ -19,14 +16,13 @@ export type AppConfirm = (
   options: { readonly signal: AbortSignal },
 ) => Promise<boolean>;
 
-/** The wallet's `approval` for a mode. `confirm` must resolve true only after the user agreed in the app's UI. */
-export function buildApproval(
-  mode: ApprovalMode,
-  confirm: AppConfirm,
-): CantonPrivyApproval {
-  return mode === "privy-prompt"
-    ? { mode: "privy-prompt", prompt: describeCantonPrivySigningIntent }
-    : { mode: "app-confirm", confirm };
+/**
+ * The SDK's approval mode for a demo mode: `prompt` (Privy's modal, with the SDK's default prompt) or `auto` (the
+ * wallet's `appConfirm`, then Privy signs silently). Pass it as the wallet's `approval`, or to `provider.setApproval`
+ * to switch a live provider without rebuilding it.
+ */
+export function sdkApprovalMode(mode: ApprovalMode): CantonPrivyApprovalMode {
+  return mode === "privy-prompt" ? "prompt" : "auto";
 }
 
 export interface IntentSummary {

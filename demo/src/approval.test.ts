@@ -9,7 +9,7 @@ import {
 } from "@fairmint/canton-privy-sdk";
 import { createCantonPrivyCip103Provider } from "@fairmint/canton-privy-sdk/browser";
 
-import { buildApproval, intentSummary } from "./approval";
+import { intentSummary, sdkApprovalMode } from "./approval";
 
 const prepared = {
   payloadHex: "ab".repeat(32),
@@ -137,16 +137,10 @@ describe("intentSummary", () => {
   });
 });
 
-describe("buildApproval", () => {
-  it("gives Privy's prompt for privy-prompt and the app's confirm for app-confirm", () => {
-    const confirm = async () => true;
-    expect(buildApproval("privy-prompt", confirm)).toMatchObject({
-      mode: "privy-prompt",
-    });
-    expect(buildApproval("app-confirm", confirm)).toStrictEqual({
-      mode: "app-confirm",
-      confirm,
-    });
+describe("sdkApprovalMode", () => {
+  it("maps privy-prompt to the SDK's prompt and app-confirm to auto", () => {
+    expect(sdkApprovalMode("privy-prompt")).toBe("prompt");
+    expect(sdkApprovalMode("app-confirm")).toBe("auto");
   });
 
   it("app-confirm answering false is the user declining (4001), and nothing is signed", async () => {
@@ -162,7 +156,8 @@ describe("buildApproval", () => {
           address: ed25519PublicKeyBase64ToSolanaAddress(publicKeyBase64),
           standardWallet: { name: "Privy", isPrivyWallet: true },
         },
-        approval: buildApproval("app-confirm", async () => false),
+        approval: sdkApprovalMode("app-confirm"),
+        appConfirm: async () => false,
         signMessage: async ({ message }) => {
           signed += 1;
           return { signature: new Uint8Array(sign(null, message, privateKey)) };

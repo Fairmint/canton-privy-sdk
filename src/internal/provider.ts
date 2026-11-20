@@ -27,6 +27,7 @@ import {
   type CantonPrivyWalletKind,
 } from "../index.js";
 import { parseCantonPrivyOperationReceipt } from "./operation.js";
+import { registerCantonPrivyProvider } from "./registry.js";
 import {
   hasOnlyKeys,
   isBoundedIdentifier,
@@ -841,6 +842,7 @@ export function createCip103ProviderCore<TContext>(options: {
     return fail(CODES.internalError, "The message was not signed.");
   }
 
+  registerCantonPrivyProvider(provider);
   return provider;
 }
 
