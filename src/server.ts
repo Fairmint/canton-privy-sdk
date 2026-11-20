@@ -29,6 +29,8 @@ import {
   type CantonPrivyPartyResult,
   type CantonPrivySignedSubmission,
   type CantonPrivySigningIntent,
+  type CantonPrivyTokenWalletCommand,
+  parseCantonPrivyTokenWalletCommand,
 } from "./index.js";
 import {
   boundedText,
@@ -1065,6 +1067,28 @@ export interface CantonPrivyCip103Ledger {
    * participant's `http-list-max-elements-limit`; do not raise that limit for the participant user this relays to.
    */
   read(input: CantonPrivyCip103Read): Promise<unknown>;
+  /**
+   * The synchronizer IDs the participant is connected to, for a backend given no `synchronizerId`: the backend accepts
+   * exactly one unique ID, and refuses none or several. Optional; {@link createNodeSdkCip103Ledger} implements it.
+   */
+  connectedSynchronizers?(): Promise<readonly string[]>;
+}
+
+/**
+ * What the backend's `authorize` hook judges: the command and its context, before the command policy runs. `action` is
+ * the token-wallet action the command is (`parseCantonPrivyTokenWalletCommand`), or null for anything else.
+ */
+export interface CantonPrivyCip103AuthorizeInput<TAuth> {
+  readonly auth: TAuth;
+  readonly account: CantonPrivyCip103Account;
+  readonly command: CantonPrivyCip103Command;
+  readonly disclosedContracts: readonly CantonPrivyCip103DisclosedContract[];
+  /** The synchronizer the caller asked for, when it named one. */
+  readonly synchronizerId?: string;
+  /** The vetted package IDs the caller asked the ledger to prefer, when it named any. */
+  readonly packageIdSelectionPreference?: readonly string[];
+  /** The token-wallet action the command is, or null for anything else. */
+  readonly action: CantonPrivyTokenWalletCommand | null;
 }
 
 export interface CantonPrivyCip103Response {
@@ -1206,6 +1230,8 @@ export interface CantonPrivyCip103ErrorEvent {
  */
 export const CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS = 5 * 60_000;
 const DEFAULT_PREPARED_TTL_MS = 5 * 60_000;
+/** How long a backend keeps the ledger's connected synchronizer. */
+const SYNCHRONIZER_CACHE_MS = 60_000;
 
 /**
  * The server half of every provider, for both wallet kinds: mount `handle` on one POST route, after authenticating
@@ -1226,7 +1252,12 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   readonly audience: string;
   /** At least 32 bytes of secret key material, shared by every instance that verifies submissions. */
   readonly secret: string | Uint8Array;
-  readonly replayStore: CantonPrivyReplayStore;
+  /**
+   * Defaults to {@link createInMemoryCantonPrivyReplayStore}, which covers this process only. Across instances the
+   * replay guard is the ledger's command deduplication (`deduplicationPeriodMs`), which {@link createNodeSdkCip103Ledger}
+   * forwards; a custom ledger port that cannot forward it needs a shared store here.
+   */
+  readonly replayStore?: CantonPrivyReplayStore;
   /**
    * How long a prepared operation stays signable (approval included). Defaults to 5 minutes; at most 15 minutes. Every
    * execute asks the ledger to deduplicate the command for the longer of `ttlMs` and the operation's own lifetime (another instance may have prepared it, up to 15 minutes), plus {@link CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS}.
@@ -1265,8 +1296,19 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
      */
     readonly packageIdSelectionPreference?: readonly string[];
   }) => Promise<boolean> | boolean;
-  /** Used when neither the request nor its disclosed contracts name a synchronizer, and for onboarding. */
-  readonly synchronizerId: string | (() => Promise<string>);
+  /**
+   * The app's own check, run before the command policy (`authorizeCommand`, or the default token-wallet policy). It can
+   * only narrow: both must return exactly true, and a false from either (deny wins) or a throw refuses. A denial here
+   * skips the policy and its coverage read.
+   */
+  readonly authorize?: (
+    input: CantonPrivyCip103AuthorizeInput<TAuth>,
+  ) => boolean | Promise<boolean>;
+  /**
+   * Used when neither the request nor its disclosed contracts name a synchronizer, and for onboarding. Defaults to the
+   * ledger's one connected synchronizer (`ledger.connectedSynchronizers()`), cached for 60 seconds.
+   */
+  readonly synchronizerId?: string | (() => Promise<string>);
   /** The largest `maxPageSize` of a paged read. Defaults to 1000; at least 200. */
   readonly maxPageSize?: number;
   /**
@@ -1289,10 +1331,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
 }): Promise<CantonPrivyCip103Backend<TAuth>> {
   const invalidOption = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
-  if (
-    !isRecord(options.replayStore) ||
-    typeof options.replayStore.claim !== "function"
-  ) {
+  const replayStore =
+    options.replayStore ?? createInMemoryCantonPrivyReplayStore();
+  if (!isRecord(replayStore) || typeof replayStore.claim !== "function") {
     throw invalidOption("replayStore must be a CantonPrivyReplayStore.");
   }
   if (
@@ -1312,14 +1353,26 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   ) {
     throw invalidOption("authorizeCommand must be a function.");
   }
+  if (
+    options.authorize !== undefined &&
+    typeof options.authorize !== "function"
+  ) {
+    throw invalidOption("authorize must be a function.");
+  }
   if (options.onError !== undefined && typeof options.onError !== "function") {
     throw invalidOption("onError must be a function.");
   }
-  if (
+  if (options.synchronizerId === undefined) {
+    if (typeof options.ledger.connectedSynchronizers !== "function") {
+      throw invalidOption(
+        "synchronizerId is required unless the ledger implements connectedSynchronizers.",
+      );
+    }
+  } else if (
     typeof options.synchronizerId !== "function" &&
     !isBoundedIdentifier(options.synchronizerId)
   ) {
-    throw invalidOption("synchronizerId is required.");
+    throw invalidOption("synchronizerId is invalid.");
   }
   const onboarding = options.onboarding;
   if (
@@ -1346,7 +1399,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     await createCantonPrivyOperationIssuer({
       audience: options.audience,
       secret: options.secret,
-      replayStore: options.replayStore,
+      replayStore,
       ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
       ...(options.now !== undefined ? { now: options.now } : {}),
     });
@@ -1364,6 +1417,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       ...(options.now !== undefined ? { now: options.now } : {}),
     });
   const { ledger } = options;
+  const now = options.now ?? Date.now;
   const ttlMs = options.ttlMs ?? DEFAULT_PREPARED_TTL_MS;
   /**
    * The deduplication period of one execute: the longer of this instance's `ttlMs` and the verified operation's own
@@ -1665,11 +1719,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     }
 
     let allowed: unknown;
-    const policyInput = {
-      auth,
-      account,
-      command,
-      disclosedContracts,
+    const synchronizerAndPreference = {
       ...(requested !== undefined
         ? { synchronizerId: requested as string }
         : {}),
@@ -1680,6 +1730,47 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
             ]),
           }
         : {}),
+    };
+    if (options.authorize) {
+      let action: CantonPrivyTokenWalletCommand | null;
+      try {
+        action = parseCantonPrivyTokenWalletCommand(command);
+      } catch {
+        action = null;
+      }
+      try {
+        allowed = await options.authorize(
+          Object.freeze({
+            auth,
+            account,
+            command,
+            disclosedContracts,
+            ...synchronizerAndPreference,
+            action,
+          }),
+        );
+      } catch (error) {
+        throw fail(
+          CODES.internalError,
+          "The command policy failed.",
+          { submitted: false },
+          error,
+        );
+      }
+      // Deny wins: the command policy (and its coverage read) runs only once the app's check said exactly true.
+      if (allowed !== true) {
+        throw fail(CODES.invalidInput, "Command not allowed.", {
+          category: "not-allowed",
+          submitted: false,
+        });
+      }
+    }
+    const policyInput = {
+      auth,
+      account,
+      command,
+      disclosedContracts,
+      ...synchronizerAndPreference,
     };
     try {
       allowed = await authorizeCommand(policyInput);
@@ -1782,19 +1873,60 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     }
     const [shared] = named;
     if (shared !== undefined) return shared;
-    let fallback: unknown;
+    return defaultSynchronizer();
+  }
+
+  /** The configured synchronizer, else the ledger's one connected synchronizer (a success is cached for 60 seconds). */
+  let connected: { readonly id: string; readonly at: number } | undefined;
+  async function defaultSynchronizer(): Promise<string> {
+    const notConfigured = (cause: unknown) =>
+      fail(
+        CODES.internalError,
+        "No synchronizer is configured.",
+        { submitted: false },
+        cause,
+      );
+    if (options.synchronizerId !== undefined) {
+      let fallback: unknown;
+      try {
+        fallback =
+          typeof options.synchronizerId === "function"
+            ? await options.synchronizerId()
+            : options.synchronizerId;
+      } catch (error) {
+        throw notConfigured(error);
+      }
+      if (!isBoundedIdentifier(fallback)) {
+        throw notConfigured(new Error("synchronizerId gave no synchronizer."));
+      }
+      return fallback;
+    }
+    const at = now();
+    if (connected !== undefined && at - connected.at < SYNCHRONIZER_CACHE_MS) {
+      return connected.id;
+    }
+    let ids: unknown;
     try {
-      fallback =
-        typeof options.synchronizerId === "function"
-          ? await options.synchronizerId()
-          : options.synchronizerId;
-    } catch {
-      fallback = undefined;
+      ids = await ledger.connectedSynchronizers?.();
+    } catch (error) {
+      throw notConfigured(error);
     }
-    if (!isBoundedIdentifier(fallback)) {
-      throw fail(CODES.internalError, "No synchronizer is configured.");
+    const unique = Array.isArray(ids)
+      ? [...new Set(ids as unknown[])]
+      : undefined;
+    if (
+      unique === undefined ||
+      unique.length !== 1 ||
+      !isBoundedIdentifier(unique[0])
+    ) {
+      throw notConfigured(
+        new Error(
+          `The participant is connected to ${String(unique?.length ?? 0)} synchronizers; pass synchronizerId.`,
+        ),
+      );
     }
-    return fallback;
+    connected = { id: unique[0], at };
+    return unique[0];
   }
 
   async function execute(
@@ -2087,7 +2219,6 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         "The party allocation outcome is unknown.",
       );
     }
-    const now = options.now ?? Date.now;
     return {
       operationId: operation.operationId,
       requestId: operation.requestId,
@@ -2418,6 +2549,8 @@ export interface CantonPrivyNodeSdkLedgerClient {
      */
     options?: { readonly requestSemantics?: "read" | "mutation" },
   ): Promise<T>;
+  /** node-sdk's configured party (it throws when none is configured); the default party for connected synchronizers. */
+  getPartyId?(): string;
 }
 
 /**
@@ -2440,7 +2573,12 @@ export function createNodeSdkCip103Ledger(options: {
   readonly userId: string;
   /** Defaults to `HASHING_SCHEME_VERSION_V2`. */
   readonly hashingSchemeVersion?: CantonPrivyCip103HashingScheme;
-}): CantonPrivyCip103Ledger {
+  /**
+   * The party `/v2/state/connected-synchronizers` is asked about (the Ledger JSON API requires one), for a backend
+   * given no `synchronizerId`. Defaults to `ledgerClient.getPartyId()`, node-sdk's configured party.
+   */
+  readonly synchronizerParty?: string;
+}): Required<CantonPrivyCip103Ledger> {
   const { ledgerClient } = options;
   if (
     !isRecord(ledgerClient) ||
@@ -2455,6 +2593,10 @@ export function createNodeSdkCip103Ledger(options: {
     );
   }
   const userId = validateRequiredString(options.userId, "userId");
+  const synchronizerParty =
+    options.synchronizerParty === undefined
+      ? undefined
+      : validateRequiredString(options.synchronizerParty, "synchronizerParty");
   const hashingSchemeVersion =
     options.hashingSchemeVersion ?? "HASHING_SCHEME_VERSION_V2";
   if (!HASHING_SCHEMES.includes(hashingSchemeVersion)) {
@@ -2608,6 +2750,51 @@ export function createNodeSdkCip103Ledger(options: {
         }
         throw error;
       }
+    },
+
+    async connectedSynchronizers() {
+      let party = synchronizerParty;
+      if (
+        party === undefined &&
+        typeof ledgerClient.getPartyId === "function"
+      ) {
+        try {
+          party = ledgerClient.getPartyId();
+        } catch {
+          // node-sdk throws when no party is configured.
+          party = undefined;
+        }
+      }
+      if (typeof party !== "string" || party.length === 0) {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "The connected synchronizers need a party: pass synchronizerId or synchronizerParty.",
+        );
+      }
+      const response = await ledgerClient.makeGetRequest<unknown>(
+        url(
+          `/v2/state/connected-synchronizers?party=${encodeURIComponent(party)}`,
+        ),
+        config,
+      );
+      const list =
+        isRecord(response) && Array.isArray(response["connectedSynchronizers"])
+          ? (response["connectedSynchronizers"] as unknown[])
+          : null;
+      if (list === null) {
+        throw new CantonPrivyError(
+          "TRANSPORT_INVALID_RESPONSE",
+          "transport",
+          "The participant returned an invalid list of connected synchronizers.",
+        );
+      }
+      const ids = new Set<string>();
+      for (const entry of list) {
+        const id = isRecord(entry) ? entry["synchronizerId"] : undefined;
+        if (typeof id === "string" && id.length > 0) ids.add(id);
+      }
+      return [...ids];
     },
   };
 }
