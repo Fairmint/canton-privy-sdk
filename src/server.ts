@@ -1254,6 +1254,8 @@ export interface CantonPrivyCip103ErrorEvent {
   readonly message: string;
   readonly category?: CantonPrivyCip103ErrorCategory;
   readonly cantonErrorId?: string;
+  /** The caller, as the backend's `subjectOf(auth)` names it, when that option is given. */
+  readonly subject?: string;
   /** What threw, when something did (the ledger port, a policy, `resolveAccount`). Server logs only. */
   readonly cause?: unknown;
 }
@@ -1350,10 +1352,15 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
    * Called for every error the backend answers, with the real cause (`cause`: what the ledger port, a policy or
    * `resolveAccount` threw, when something threw). For the app's server logs only: the cause may name contracts,
    * parties or URLs, so never send it to the browser. The response carries only `code`, `message` and the bounded
-   * `data` (`category`, `cantonErrorId`, `status`). A throwing hook is ignored. The second argument is the `auth` the
-   * call was made with, so the hook can name the caller; never log a token it may hold.
+   * `data` (`category`, `cantonErrorId`, `status`). A throwing hook is ignored. The hook never receives `auth` (which
+   * often holds an access token or a session); give `subjectOf` to name the caller in `event.subject`.
    */
-  readonly onError?: (event: CantonPrivyCip103ErrorEvent, auth: TAuth) => void;
+  readonly onError?: (event: CantonPrivyCip103ErrorEvent) => void;
+  /**
+   * Names the caller for `onError` (`event.subject`), for example `(auth) => auth.userId`. Return a stable ID, never a
+   * token. A throw or a non-string leaves `subject` out.
+   */
+  readonly subjectOf?: (auth: TAuth) => string;
   /** Party onboarding. Without it, `findParty`, `prepareParty` and `allocateParty` are -32601. */
   readonly onboarding?: {
     readonly ledger: CantonPrivyPartyLedger;
@@ -1406,6 +1413,12 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   }
   if (options.onError !== undefined && typeof options.onError !== "function") {
     throw invalidOption("onError must be a function.");
+  }
+  if (
+    options.subjectOf !== undefined &&
+    typeof options.subjectOf !== "function"
+  ) {
+    throw invalidOption("subjectOf must be a function.");
   }
   if (options.synchronizerId === undefined) {
     if (typeof options.ledger.connectedSynchronizers !== "function") {
@@ -1552,6 +1565,12 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     const category = failure.data?.["category"];
     const cantonErrorId = failure.data?.["cantonErrorId"];
     const cause = causes.get(failure);
+    let subject: unknown;
+    try {
+      subject = options.subjectOf?.(auth);
+    } catch {
+      subject = undefined;
+    }
     try {
       const returned: unknown = onError(
         Object.freeze({
@@ -1563,9 +1582,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
             ? { category: category as CantonPrivyCip103ErrorCategory }
             : {}),
           ...(typeof cantonErrorId === "string" ? { cantonErrorId } : {}),
+          ...(typeof subject === "string" ? { subject } : {}),
           ...(cause !== undefined ? { cause } : {}),
         }),
-        auth,
       );
       // An async hook's rejection must not become an unhandled rejection, and the answer does not wait for it.
       if (isRecord(returned) || typeof returned === "function") {

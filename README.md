@@ -31,6 +31,7 @@ const server = await createCantonPrivyServer({
     return user && { subject: user.id, identity: user }; // null refuses (401)
   },
   writes: () => true, // deny by default: without it the server serves reads only
+  // synchronizerId is looked up through ledgerClient's configured party (getPartyId); pass it if the client has none.
 });
 app.all("/api/canton", (request) => server.handle(request));
 ```
@@ -44,15 +45,16 @@ import {
   createCantonPrivyCip103Provider,
   createCantonPrivyFetchClient,
   onboardCantonPrivyParty,
+  type CantonPrivyUserSignedWallet,
 } from "@fairmint/canton-privy-sdk/browser";
 
-const wallet = {
+const wallet: CantonPrivyUserSignedWallet = {
   kind: "user-signed",
   privyWallet, // the user's Privy Solana wallet
   signMessage, // Privy's useSignMessage (Solana)
   approval: "auto", // the app's dialog, then Privy signs silently; "prompt" (the default) shows Privy's modal
   appConfirm: (intent) => myConfirmDialog(intent), // resolve true only after the user agreed
-} as const;
+};
 const backend = createCantonPrivyFetchClient({
   url: "/api/canton",
   getHeaders,
@@ -78,18 +80,18 @@ provider.setApproval(autoSign ? "auto" : "prompt");
 
 What the defaults guarantee:
 
-| Default                                                       | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `writes` left out                                             | Deny by default: the server answers `prepare`, `execute`, `prepareParty` and `allocateParty` only when `writes(caller, { op })` returns exactly `true`. Reads (`ledgerApi`) and the party lookup (`findParty`) are not writes. An unknown operation is refused before authentication. Every refusal the server answers itself carries `data.submitted: false`.                                                                                                                                                    |
-| `authorizeCommand` left out: `cantonPrivyTokenWalletPolicy()` | Only node-sdk's token-wallet actions are prepared (transfer, accept/reject/withdraw a transfer offer, accept/reject a mint offer, request/cancel a burn, create/remove a transfer preapproval), each only in node-sdk's exact shape and for the caller's own party (transfer sender, burn holder, preapproval receiver and withdraw actor = the party; a transfer and a burn name their inputs). A preapproval the party already holds is refused. `authorize` can only narrow it: deny wins, and a throw denies. |
-| Rate limits                                                   | 120 reads and 10 writes per caller (`subject`) per minute, in a sliding window; over it is 429 with `retry-after: 60`. A limiter that throws refuses (fail closed). Bodies over 1 MiB are refused before parsing (413).                                                                                                                                                                                                                                                                                           |
-| Ledger deduplication on every execute                         | The backend asks the participant to deduplicate each signed command for `ttlMs` + 5 minutes, which covers the token's whole life. A replay on another instance (or after a restart) is refused by the ledger (`DUPLICATE_COMMAND`, reported as -32002), whatever that instance's replay store remembers. `createNodeSdkCip103Ledger` forwards it; a custom port must.                                                                                                                                             |
-| In-memory replay store                                        | A fast first line on **one instance only**: the same operation is accepted once per process. Across instances the ledger's deduplication (above) is the guard; a custom port that cannot forward it needs a shared `replayStore`.                                                                                                                                                                                                                                                                                 |
-| `synchronizerId` left out                                     | The participant's one connected synchronizer (`/v2/state/connected-synchronizers` for node-sdk's configured party, or `synchronizerParty`), cached for 60 seconds. None or several is -32603, not submitted: pass `synchronizerId` then.                                                                                                                                                                                                                                                                          |
-| Approval `"prompt"` / `"auto"`                                | `"prompt"` shows Privy's modal with `describeCantonPrivySigningIntent`. `"auto"` needs `appConfirm` (never a silent default) and signs silently only with Privy's embedded wallet; any other wallet always gets Privy's prompt. A signature in flight keeps the mode it started with.                                                                                                                                                                                                                             |
-| Party onboarding                                              | Finds the exact party of the user's key first and recovers it without signing anything; otherwise creates it. The hint defaults to `privy-<16 hex>` of the key, and the request ID is stable, so a retry targets the same party.                                                                                                                                                                                                                                                                                  |
-| `describeCantonPrivySigningIntent`                            | Every token-wallet action is shown with its amount, instrument and admin, the full counterparty, the memo or burn reference; anything else is shown as raw JSON. Every value is shown losslessly: hidden characters, right-to-left characters, unusual whitespace and invisible line breaks are marked `\u{XXXX}` with a warning, and nothing is trimmed or cut. `details` opens with an `Action` line.                                                                                                           |
-| Errors and logs                                               | Short messages, a bounded `data.category` (and Canton's error ID) in every ledger failure, ledger refusals mapped to their CIP-0103 codes, and the real cause only to `onError`. The SDK never logs, and `onError` never receives the request, its headers, its body, a binding token, a signature or the secret.                                                                                                                                                                                                 |
+| Default                                                       | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `writes` left out                                             | Deny by default: the server answers `prepare`, `execute`, `prepareParty` and `allocateParty` only when `writes(caller, { op })` returns exactly `true`, so creating a party needs `writes` too. Reads (`ledgerApi`) and the party lookup (`findParty`) are not writes, unless `onboarding.onAllocated` is set: a lookup hit then records the party in your app, so `findParty` is gated and budgeted as a write. An unknown operation is refused before authentication. Every refusal the server answers itself carries `data.submitted: false`. |
+| `authorizeCommand` left out: `cantonPrivyTokenWalletPolicy()` | Only node-sdk's token-wallet actions are prepared (transfer, accept/reject/withdraw a transfer offer, accept/reject a mint offer, request/cancel a burn, create/remove a transfer preapproval), each only in node-sdk's exact shape and for the caller's own party (transfer sender, burn holder, preapproval receiver and withdraw actor = the party; a transfer and a burn name their inputs). A preapproval the party already holds is refused. `authorize` can only narrow it: deny wins, and a throw denies.                                |
+| Rate limits                                                   | 120 reads and 10 writes per caller (`subject`) per minute, in a sliding window; over it is 429 with `retry-after: 60`. They apply to authenticated POSTs only, and a refused write still spends the write budget; unauthenticated floods and GETs need rate limiting at your edge. The default limiter is per instance and forgets the least recently used callers beyond 10,000, so a shared `limits.limiter` is the real control. A limiter that throws refuses (fail closed). Bodies over 1 MiB are refused before parsing (413).             |
+| Ledger deduplication on every execute                         | The backend asks the participant to deduplicate each signed command for `ttlMs` + 5 minutes, which covers the token's whole life. A replay on another instance (or after a restart) is refused by the ledger (`DUPLICATE_COMMAND`, reported as -32002), whatever that instance's replay store remembers. `createNodeSdkCip103Ledger` forwards it; a custom port must.                                                                                                                                                                            |
+| In-memory replay store                                        | A fast first line on **one instance only**: the same operation is accepted once per process. Across instances the ledger's deduplication (above) is the guard; a custom port that cannot forward it needs a shared `replayStore`.                                                                                                                                                                                                                                                                                                                |
+| `synchronizerId` left out                                     | The participant's one connected synchronizer (`/v2/state/connected-synchronizers` for node-sdk's configured party, or `synchronizerParty`), cached for 60 seconds. None or several is -32603, not submitted: pass `synchronizerId` then.                                                                                                                                                                                                                                                                                                         |
+| Approval `"prompt"` / `"auto"`                                | `"prompt"` shows Privy's modal with `describeCantonPrivySigningIntent`. `"auto"` needs `appConfirm` (never a silent default) and signs silently only with Privy's embedded wallet; any other wallet always gets Privy's prompt. The mode is fixed when a signature's approval starts (after the backend prepared it); a `setApproval` after that applies from the next signature.                                                                                                                                                                |
+| Party onboarding                                              | Finds the exact party of the user's key first and recovers it without signing anything; otherwise creates it (which needs `writes`). The hint defaults to `privy-<16 hex>` of the key, and the request ID is stable, so a retry targets the same party.                                                                                                                                                                                                                                                                                          |
+| `describeCantonPrivySigningIntent`                            | Every token-wallet action is shown with its amount, instrument and admin, the full counterparty, the memo or burn reference; anything else is shown as raw JSON. Every value is shown losslessly: hidden characters, right-to-left characters, unusual whitespace and invisible line breaks are marked `\u{XXXX}` with a warning, and nothing is trimmed or cut. `details` opens with an `Action` line.                                                                                                                                          |
+| Errors and logs                                               | Short messages, a bounded `data.category` (and Canton's error ID) in every ledger failure, ledger refusals mapped to their CIP-0103 codes, and the real cause only to `onError`. The SDK never logs, and `onError` never receives the request, its headers, its body, a binding token, a signature or the secret.                                                                                                                                                                                                                                |
 
 ### Production checklist
 
@@ -113,13 +115,16 @@ What the defaults guarantee:
   Privy's, no inline scripts) and `frame-ancestors` matter most in `"auto"` approval, where any script in the page could
   call your `appConfirm`.
 - **Logs.** Log `onError` events server-side; they carry the ledger's real error, which `data` deliberately does not.
+  What `verifyRequest` throws reaches `onError` unchanged as `cause`, so make sure your auth check never throws an
+  error that quotes the token.
 
 ### Security invariants
 
 1. **Deny by default.** Server writes are off unless `writes` returns exactly `true`; an unknown operation is refused
    before authentication; the command policy is still the token-wallet allowlist, and `authorize` can only narrow it
    (deny wins, a throw denies); a failed party lookup never creates a party.
-2. **A signature in flight keeps its approval mode.** `setApproval` only affects later signatures.
+2. **A signature keeps the approval mode its approval started with.** The mode is read when approval starts (after
+   the backend's `prepare`); `setApproval` affects later signatures only.
 3. **`"auto"` never signs without the app's own confirmation**, and only with Privy's embedded wallet: an external
    wallet always shows Privy's prompt, and `"auto"` without `appConfirm` is a construction error.
 4. **Recovery never signs.** `findParty` involves no approval, no signature, no Privy UI, no managed policy and no raw
@@ -182,21 +187,28 @@ and execute checks.
   the browser can build its provider. `POST` takes one wire call. Any other method is 405 (`allow: GET, POST`).
 - A POST is checked in this order: body size (413, `limits.maxBodyBytes`, default 1 MiB, at most 16 MiB), JSON content
   type (415), JSON (400, -32700), a known operation (404, -32601, before authentication and budgets), `verifyRequest`
-  (401, 4100; its cause goes to `onError` only), the `writes` gate (400, -32000 `not-allowed`; a throwing `writes` is
-  500, -32603), the caller's rate limit (429, -32005, `retry-after: 60`; a throwing limiter is 503), then the backend,
-  whose own errors keep their codes and `submitted` meaning.
+  (401, 4100; its cause goes to `onError` only), the caller's rate limit (429, -32005, `retry-after: 60`; a throwing
+  limiter is 503), the `writes` gate (400, -32000 `not-allowed`; a throwing `writes` is 500, -32603), then the backend,
+  whose own errors keep their codes and `submitted` meaning. A refused write therefore still spends the write budget.
 - `verifyRequest` reads headers only (the body is already read) and returns `{ subject, identity, app? }` or null.
-  `subject` is the rate-limit key and the `onError` subject; `app` reaches every hook as `caller.app`.
+  `subject` is the rate-limit key and the `onError` subject; `app` reaches every hook as `caller.app`. A throw is a 401
+  whose error reaches `onError` as `cause` unchanged, so it must not quote the token.
+- `network` is the `networkId` the browser provider takes (`canton:<name>`), and `GET` answers it as `networkId`.
+- Without `synchronizerId`, the node-sdk port looks the synchronizer up for `ledgerClient`'s configured party
+  (`getPartyId()`); construction refuses a client with none, so pass `synchronizerId` then.
 - Exactly one of `ledgerClient` (with `userId`; the node-sdk transaction and party ports are built for you) or a custom
   `ledger` (onboarding then needs `onboarding.ledger`, or `onboarding: false`).
-- `onboarding` is on by default (`findParty`, `prepareParty`, `allocateParty`); every authenticated caller may create
-  its own key's party (the backend holds the party to the key), and `onboarding.onAllocated` stores your record.
-  `onboarding: false` answers -32601.
+- `onboarding` is on by default (`findParty`, `prepareParty`, `allocateParty`). Creating a party (`prepareParty`,
+  `allocateParty`) is a write and needs `writes` to return true; then any such caller may create its own key's party
+  (the backend holds the party to the key; `onboarding.authorizeParty` can narrow it). Recovery (`findParty`) works
+  without `writes`, unless `onboarding.onAllocated` is set: a hit then writes your record, so `findParty` is gated by
+  `writes` (with `{ op: "findParty" }`) and charged to the write budget. `onboarding: false` answers -32601.
 - `resolveAccount` defaults to the linked-Solana-key check on `caller.identity`; `authorize`, `authorizeCommand`,
   `synchronizerId`, `replayStore`, `ttlMs`, `maxPageSize` and `now` pass through to the backend.
 - `limits.limiter` takes a shared `CantonPrivyRateLimiter` (`consume({ key, kind, limit, windowMs })`);
   `createInMemoryCantonPrivyRateLimiter({ maxTrackedKeys })` is the default (a sliding window per key, least recently
-  used keys forgotten beyond 10,000).
+  used keys forgotten beyond 10,000, so a caller with many subjects can reset its own budget: on several instances, or
+  where that matters, a shared limiter is the real control).
 
 ### `createCantonPrivyCip103Backend`
 
@@ -284,8 +296,8 @@ const { status, body } = await backend.handle(await request.json(), {
 - `onboarding` is optional; without it `findParty`, `prepareParty` and `allocateParty` answer -32601 (and
   `findParty` does too when `onboarding.ledger` has no `findParty`). `authorizeParty` is deny by default (-32000) and
   asked for `prepareParty` only.
-- `replayStore` and `synchronizerId` are optional (see the defaults table); `onError(event, auth)` also receives the
-  call's `auth`.
+- `replayStore` and `synchronizerId` are optional (see the defaults table). `onError(event)` never receives `auth`
+  (it often holds a token); pass `subjectOf: (auth) => auth.userId` to name the caller in `event.subject`.
 
 `createNodeSdkCip103Ledger({ ledgerClient, userId, synchronizerParty? })` is the transaction port, ready made, over
 `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient` (structurally: `getApiUrl`, `makeGetRequest`, `makePostRequest`
@@ -417,7 +429,7 @@ CIP-0103 has no prompt parameter, so the wallet carries the approval mode. Both 
   `appConfirm: async () => true` lets any script in the page sign unattended.
 - `provider.setApproval("auto" | "prompt")` switches the mode from the next signature on, without rebuilding the
   provider, disconnecting it or emitting anything (listeners and the token wallet stay). A signature whose approval
-  already started keeps the mode it started with. It throws `INVALID_SIGNING_REQUEST` for an unknown mode or for
+  already started (after the backend's `prepare`) keeps the mode it started with. It throws `INVALID_SIGNING_REQUEST` for an unknown mode or for
   `"auto"` without `appConfirm`, and leaves the mode unchanged. `provider.getApproval()` answers `{ requested,
 effective }` (`effective` is `"prompt"` for a non-embedded wallet).
 - `onboardCantonPrivyParty` takes the same wallet, so the same mode approves the party topology.

@@ -3393,6 +3393,35 @@ describe("approval mode", () => {
     expect(appConfirm).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the mode a signature started with: setApproval('auto') after approval resolved and before sign keeps prompt", async () => {
+    const appConfirm = vi.fn(async () => true);
+    let provider: Awaited<ReturnType<typeof createCantonPrivyCip103Provider>>;
+    // The prompt is built inside approval, after this signature's mode is fixed and before `sign` is called.
+    const prompt = vi.fn(() => {
+      provider.setApproval("auto");
+      return { title: "Approve", description: "Accept it", buttonText: "Sign" };
+    });
+    const { create, calls } = await approvalSetup({
+      approval: "prompt",
+      appConfirm,
+      prompt,
+    });
+    provider = await create();
+    await expect(
+      provider.request(prepareExecute({ commandId: "c-1" })),
+    ).resolves.toMatchObject({ tx: { status: "executed" } });
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(uiOf(calls, 0)).toMatchObject({
+      title: "Approve",
+      showWalletUIs: true,
+    });
+    expect(appConfirm).not.toHaveBeenCalled();
+    expect(provider.getApproval()).toEqual({
+      requested: "auto",
+      effective: "auto",
+    });
+  });
+
   it("refuses auto without appConfirm, an unknown mode, and an ambiguous legacy object", async () => {
     await expect(
       (await approvalSetup({ approval: "auto" })).create(),

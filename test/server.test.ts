@@ -359,6 +359,69 @@ describe("createCantonPrivyServer writes gate", () => {
   });
 });
 
+describe("createCantonPrivyServer party records", () => {
+  it("gates and budgets findParty as a write once onAllocated records parties", async () => {
+    const key = await createEd25519Key();
+    const lookup = envelope("findParty", accountOf(key), {
+      partyHint: "alice",
+    });
+    const consume = vi.fn(() => true);
+
+    const denied = vi.fn();
+    const readOnly = await setup({
+      keys: [key],
+      limits: { limiter: { consume } },
+      onboarding: {
+        ledger: createTestPartyLedger({
+          lookup: true,
+          existing: [key.partyId],
+        }),
+        onAllocated: denied,
+      },
+    });
+    const refused = await readOnly.server.handle(post(lookup));
+    expect(refused.status).toBe(400);
+    expect(await bodyOf(refused)).toMatchObject({
+      error: { data: { category: "not-allowed", submitted: false } },
+    });
+    expect(denied).not.toHaveBeenCalled();
+    expect(consume).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: "write", limit: 10 }),
+    );
+
+    const recorded = vi.fn();
+    const writes = vi.fn(() => true);
+    const allowed = await setup({
+      keys: [key],
+      writes,
+      onboarding: {
+        ledger: createTestPartyLedger({
+          lookup: true,
+          existing: [key.partyId],
+        }),
+        onAllocated: recorded,
+      },
+    });
+    const found = await allowed.server.handle(post(lookup));
+    expect(await bodyOf(found)).toEqual({
+      result: { partyId: key.partyId, exists: true },
+    });
+    expect(writes).toHaveBeenCalledWith(expect.anything(), { op: "findParty" });
+    expect(recorded).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: "recovered", recovered: true }),
+    );
+  });
+
+  it("charges a refused write to the caller's write budget", async () => {
+    const { server, key } = await setup({ limits: { writesPerMinute: 2 } });
+    expect((await server.handle(post(prepareBody(key)))).status).toBe(400);
+    expect((await server.handle(post(prepareBody(key)))).status).toBe(400);
+    expect((await server.handle(post(prepareBody(key)))).status).toBe(429);
+    // Reads keep their own budget.
+    expect((await server.handle(post(ledgerEndBody(key)))).status).toBe(200);
+  });
+});
+
 describe("createCantonPrivyServer rate limits", () => {
   it("allows 10 writes a minute per caller, counts reads apart, and restores the budget as the window slides", async () => {
     let time = 1_000_000;
@@ -714,6 +777,35 @@ describe("createCantonPrivyServer construction", () => {
     const server = await createCantonPrivyServer({
       ...base,
       ledgerClient,
+      userId: "app-user",
+    });
+    expect(typeof server.handle).toBe("function");
+  });
+
+  it("needs a configured party on ledgerClient to look the synchronizer up", async () => {
+    const { synchronizerId: _synchronizerId, ...noSynchronizer } = base;
+    await expect(
+      createCantonPrivyServer({
+        ...noSynchronizer,
+        ledgerClient,
+        userId: "app-user",
+      }),
+    ).rejects.toThrowError(/synchronizerId/u);
+    await expect(
+      createCantonPrivyServer({
+        ...noSynchronizer,
+        ledgerClient: {
+          ...ledgerClient,
+          getPartyId: () => {
+            throw new Error("no party configured");
+          },
+        },
+        userId: "app-user",
+      }),
+    ).rejects.toThrowError(/synchronizerId/u);
+    const server = await createCantonPrivyServer({
+      ...noSynchronizer,
+      ledgerClient: { ...ledgerClient, getPartyId: () => "validator::1220ab" },
       userId: "app-user",
     });
     expect(typeof server.handle).toBe("function");

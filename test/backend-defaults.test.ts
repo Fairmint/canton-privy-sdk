@@ -513,3 +513,39 @@ describe("createNodeSdkCip103Ledger connectedSynchronizers", () => {
     });
   });
 });
+
+describe("backend onError subject", () => {
+  it("never hands auth to onError; subjectOf names the caller, and a throwing subjectOf leaves it out", async () => {
+    const key = await createEd25519Key();
+    const calls: unknown[][] = [];
+    const record = (...args: unknown[]) => {
+      calls.push(args);
+    };
+    const named = await backendWith({
+      synchronizerId: "s1",
+      resolveAccount: async () => null,
+      onError: record as (event: CantonPrivyCip103ErrorEvent) => void,
+      subjectOf: (auth) => `user:${auth.length}`,
+    });
+    await prepareFor(named.backend, key);
+    expect(calls[0]).toHaveLength(1);
+    expect(calls[0]?.[0]).toMatchObject({ code: 4100, subject: "user:7" });
+    expect(JSON.stringify(calls[0]?.[0])).not.toContain("session");
+
+    calls.length = 0;
+    const throwing = await backendWith({
+      synchronizerId: "s1",
+      resolveAccount: async () => null,
+      onError: record as (event: CantonPrivyCip103ErrorEvent) => void,
+      subjectOf: () => {
+        throw new Error("no subject");
+      },
+    });
+    await prepareFor(throwing.backend, key);
+    expect(calls[0]).toHaveLength(1);
+    expect(calls[0]?.[0]).not.toHaveProperty("subject");
+    await expect(
+      backendWith({ subjectOf: "user" as never, synchronizerId: "s1" }),
+    ).rejects.toThrowError(/subjectOf/u);
+  });
+});

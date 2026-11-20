@@ -12,21 +12,24 @@ signs. Release candidates may break; the one break below has a migration line.
   GET answers the browser's configuration to an authenticated caller; POST is checked for body size (413, default
   1 MiB), JSON content type (415), JSON (400), a known operation (404, before authentication), `verifyRequest` (401),
   the `writes` gate (deny by default: `prepare`, `execute`, `prepareParty` and `allocateParty` need `writes` to return
-  exactly true) and a per-caller rate limit (429 with `retry-after`; 120 reads and 10 writes a minute; a throwing
-  limiter fails closed). Server-level refusals carry `submitted: false` and `cache-control: no-store`. The SDK never
+  exactly true) and a per-caller rate limit (429 with `retry-after`; 120 reads and 10 writes a minute, charged before
+  the `writes` gate so refused writes spend the budget; a throwing limiter fails closed). Construction refuses a
+  `ledgerClient` with no configured party when `synchronizerId` is left out. Server-level refusals carry `submitted: false` and `cache-control: no-store`. The SDK never
   logs; `onError` events never carry the request, headers, body, binding tokens, signatures or the secret.
 - **`createInMemoryCantonPrivyRateLimiter({ maxTrackedKeys?, now? })`** and the `CantonPrivyRateLimiter` port for a
   shared limiter.
 - **Approval mode per signature** (`/browser`): `approval: "auto" | "prompt"` (default `"prompt"`) with `appConfirm`,
   `prompt` and a `knownContracts` getter read at every signature. `"auto"` uses `appConfirm` for Privy's embedded
   wallet and falls back to Privy's prompt for any other wallet. `provider.setApproval(mode)` switches the mode from the
-  next signature without rebuilding the provider; a signature in flight keeps its mode. `provider.getApproval()`, the
+  next signature without rebuilding the provider; a signature whose approval already started (after the backend's
+  `prepare`) keeps its mode. `provider.getApproval()`, the
   `CantonPrivyUserSignedProvider` type, and `isPrivyEmbeddedWallet(wallet)` are exported.
 - **`isCantonPrivyProvider(value)`** (root): true only for a provider this SDK built, of either kind.
 - **Party onboarding with recovery.** New wire op `findParty`; both `onboardCantonPrivyParty` entries look up the
   exact party first and return it as `outcome: "recovered"` with no approval and no signature, otherwise create it.
   `onboarding.onAllocated(event)` stores the app's record (created, already-existed and recovered). A party that exists
-  but is not hosted on this participant is refused.
+  but is not hosted on this participant is refused. In `createCantonPrivyServer`, creating a party needs `writes`, and
+  so does `findParty` once `onAllocated` is set (a hit records the party).
 - **`deriveCantonPrivyPartyHint(key)`** (`privy-<16 hex>`) and **`deriveCantonPrivyPartyId(key, hint?)`** (root).
 - **`createNodeSdkPartyLedger({ ledgerClient, identityProviderId? })`** (`/server`): the party port over node-sdk's
   client (generate topology, allocate with `ALREADY_EXISTS` confirmed by the lookup, find the party).
@@ -34,7 +37,8 @@ signs. Release candidates may break; the one break below has a migration line.
   `action`: both must return exactly true; deny wins and a throw refuses.
 - **Synchronizer auto-resolution**: `ledger.connectedSynchronizers()` (optional port member, implemented by
   `createNodeSdkCip103Ledger` for `synchronizerParty` or node-sdk's configured party), cached 60 seconds.
-- The backend's `onError(event, auth)` also receives the call's `auth`.
+- The backend's **`subjectOf(auth)`** option names the caller in `onError`'s `event.subject`; `onError` never receives
+  `auth` itself.
 
 ### Changed
 
