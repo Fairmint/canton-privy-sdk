@@ -1083,6 +1083,90 @@ describe("CIP-0103 provider", () => {
     expect(events.at(-1)).toEqual({ status: "failed", commandId: "cmd-r" });
   });
 
+  it("keeps the ledger's category, Canton error ID and status on the provider error", async () => {
+    const failWith = (error: unknown) =>
+      createLedger({
+        executeSubmissionAndWait: async () => {
+          throw error;
+        },
+      });
+    const duplicate = await setup({
+      ledger: failWith(
+        Object.assign(new Error("duplicate"), {
+          name: "ApiError",
+          status: 409,
+          context: { code: "DUPLICATE_COMMAND", grpcCodeValue: 6 },
+        }),
+      ),
+    });
+    const duplicateError: unknown = await duplicate.provider
+      .request(prepareExecute({ commandId: "cmd-dup" }))
+      .catch((error: unknown) => error);
+    expect(duplicateError).toMatchObject({
+      code: -32002,
+      data: {
+        commandId: "cmd-dup",
+        category: "duplicate",
+        cantonErrorId: "DUPLICATE_COMMAND",
+        status: 409,
+      },
+    });
+    const rejected = await setup({
+      ledger: failWith(
+        Object.assign(new Error("missing"), {
+          name: "ApiError",
+          status: 404,
+          context: { code: "CONTRACT_NOT_FOUND", grpcCodeValue: 5 },
+        }),
+      ),
+    });
+    const rejectedError: unknown = await rejected.provider
+      .request(prepareExecute({ commandId: "cmd-rej" }))
+      .catch((error: unknown) => error);
+    expect(rejectedError).toMatchObject({
+      code: -32003,
+      data: {
+        commandId: "cmd-rej",
+        category: "ledger-rejected",
+        cantonErrorId: "CONTRACT_NOT_FOUND",
+        status: 404,
+      },
+    });
+  });
+
+  it("forwards only valid ledger facts from the backend's error data", async () => {
+    const { provider } = await setup({
+      hook: async (op, _body, forward) => {
+        if (op !== "execute") return forward();
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: -32002,
+              message: "x",
+              data: {
+                category: "made-up",
+                cantonErrorId: "not an id",
+                status: "409",
+                secret: "leak",
+              },
+            },
+          }),
+          { status: 500 },
+        );
+      },
+    });
+    const error: unknown = await provider
+      .request(prepareExecute({ commandId: "cmd-bad" }))
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      code: -32002,
+      data: { commandId: "cmd-bad" },
+    });
+    expect(Object.keys((error as { data: object }).data).sort()).toEqual([
+      "commandId",
+    ]);
+  });
+
   it("aborts a pending approval on disconnect and answers 4900 afterwards", async () => {
     let confirmSignal: AbortSignal | undefined;
     const { provider, ledger } = await setup({

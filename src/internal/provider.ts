@@ -19,6 +19,7 @@ import {
   verifyCantonEd25519Signature,
   type CantonPrivyCip103Account,
   type CantonPrivyCip103Client,
+  type CantonPrivyCip103ErrorCategory,
   type CantonPrivyErrorPhase,
   type CantonPrivyPartyResult,
   type CantonPrivyPreparedOperation,
@@ -766,8 +767,12 @@ export function createCip103ProviderCore<TContext>(options: {
     commandId: string,
   ): CantonPrivyCip103Error {
     if (error instanceof CantonPrivyCip103Error) {
+      const facts = ledgerFacts(error.data);
       if (error.code === CODES.transactionRejected) {
-        return fail(CODES.transactionRejected, error.message, { commandId });
+        return fail(CODES.transactionRejected, error.message, {
+          commandId,
+          ...facts,
+        });
       }
       if (
         error.data?.["submitted"] === false &&
@@ -777,8 +782,14 @@ export function createCip103ProviderCore<TContext>(options: {
           commandId,
           submitted: false,
           backendCode: error.code,
+          ...facts,
         });
       }
+      return fail(
+        CODES.resourceUnavailable,
+        "Transaction outcome is unknown; do not automatically resubmit.",
+        { commandId, ...facts },
+      );
     }
     return fail(
       CODES.resourceUnavailable,
@@ -819,6 +830,48 @@ export function createCip103ProviderCore<TContext>(options: {
   }
 
   return provider;
+}
+
+const LEDGER_ERROR_CATEGORIES: ReadonlySet<string> = new Set([
+  "not-allowed",
+  "invalid-command",
+  "ledger-rejected",
+  "duplicate",
+  "rate-limited",
+  "timeout",
+  "unavailable",
+  "schema",
+  "unknown",
+]);
+
+/**
+ * The backend's explanation of a ledger failure (`category`, `cantonErrorId`, `status`), copied only when each field has
+ * the expected type and value, so the provider never forwards anything else the backend put in `data`.
+ */
+function ledgerFacts(
+  data: Readonly<Record<string, unknown>> | undefined,
+): Readonly<{
+  category?: CantonPrivyCip103ErrorCategory;
+  cantonErrorId?: string;
+  status?: number;
+}> {
+  if (data === undefined) return {};
+  const { category, cantonErrorId, status } = data;
+  return {
+    ...(typeof category === "string" && LEDGER_ERROR_CATEGORIES.has(category)
+      ? { category: category as CantonPrivyCip103ErrorCategory }
+      : {}),
+    ...(typeof cantonErrorId === "string" &&
+    /^[A-Z][A-Z0-9_]{2,79}$/u.test(cantonErrorId)
+      ? { cantonErrorId }
+      : {}),
+    ...(typeof status === "number" &&
+    Number.isInteger(status) &&
+    status >= 100 &&
+    status <= 599
+      ? { status }
+      : {}),
+  };
 }
 
 /**
