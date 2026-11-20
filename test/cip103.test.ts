@@ -574,6 +574,11 @@ describe("CIP-0103 provider", () => {
       provider.request(prepareExecute({ unknown: true })),
     ).rejects.toMatchObject({ code: -32602 });
     await expect(
+      provider.request(
+        prepareExecute({ disclosedContracts: [{ createdEventBlob: "AAAA" }] }),
+      ),
+    ).rejects.toMatchObject({ code: -32602 });
+    await expect(
       provider.request({ method: "prepareExecute", params: {} }),
     ).rejects.toMatchObject({ code: 4200 });
 
@@ -1236,6 +1241,9 @@ describe("CIP-0103 provider", () => {
       "a".repeat(32),
       `\u0012 ${"a".repeat(32)}`,
       `${"a".repeat(70)}\u0000`,
+      // A lone surrogate is signed as U+FFFD (EF BF BD), not as the code point shown.
+      `${"x".repeat(70)}\uD800`,
+      `\uDC00\uD800${"x".repeat(70)}`,
     ]) {
       await expect(
         provider.request({
@@ -1975,6 +1983,19 @@ describe("CIP-0103 backend", () => {
         commandId: "c",
         command: mintOfferCommand(),
         disclosedContracts: [1, 2, 3].map(() => ({ createdEventBlob: blob })),
+      },
+      // Each blob needs the contract id that authenticates it and names it in the approval.
+      {
+        commandId: "c",
+        command: mintOfferCommand(),
+        disclosedContracts: [{ createdEventBlob: "AAAA" }],
+      },
+      {
+        commandId: "c",
+        command: mintOfferCommand(),
+        disclosedContracts: [
+          { templateId: MINT_OFFER, createdEventBlob: "AAAA" },
+        ],
       },
     ];
     for (const params of refused) {

@@ -2253,11 +2253,19 @@ describe("describeCantonPrivySigningIntent", () => {
           `\\\\u{${(blank.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`,
         );
       }
-      const message = describeCantonPrivySigningIntent({
+      const messageIntent = {
         kind: "message",
         partyId: ALICE,
         message: `10 USDC${blank}`,
-      } as unknown as CantonPrivySigningIntent);
+      } as unknown as CantonPrivySigningIntent;
+      if (/\p{Cs}/u.test(blank)) {
+        // A lone surrogate is signed as U+FFFD, not as shown: the message is refused.
+        expect(() => describeCantonPrivySigningIntent(messageIntent)).toThrow(
+          /lone surrogate/u,
+        );
+        continue;
+      }
+      const message = describeCantonPrivySigningIntent(messageIntent);
       expect(detail(message, "Warning")).toBe("Contains hidden characters");
       expect(detail(message, "Message")).toBe(
         `10 USDC\\u{${(blank.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`,
@@ -2627,6 +2635,92 @@ describe("describeCantonPrivySigningIntent", () => {
     );
     expect(theirs.title).not.toBe("Move your own tokens");
     expect(theirs.description.split("\n")[0]).toContain(`from ${BOB}`);
+  });
+
+  it("escapes look-alike instrument ids and mixed-script memos, so a homoglyph never reads as the genuine text", () => {
+    const transferOf = (id: string) =>
+      describeCantonPrivySigningIntent(
+        intent(
+          nodeSdk.transfer({
+            transfer: { instrumentId: { admin: ADMIN, id } },
+          }),
+        ),
+      );
+    const genuine = transferOf("USDC");
+    expect(detail(genuine, "Warning")).toBeUndefined();
+    // Cyrillic ES, fullwidth Latin, and a whole-script Cyrillic look-alike of "ETH".
+    for (const id of [
+      "USD\u0421",
+      "\uFF35\uFF33\uFF24\uFF23",
+      "\u0415\u0422\u041D",
+    ]) {
+      expect(
+        parseCantonPrivyTokenWalletCommand(
+          nodeSdk.transfer({
+            transfer: { instrumentId: { admin: ADMIN, id } },
+          }),
+        ),
+      ).not.toBeNull();
+      const prompt = transferOf(id);
+      expect(detail(prompt, "Instrument")).toMatch(/^[\x20-\x7E]+$/u);
+      expect(detail(prompt, "Instrument")).toContain("\\u{");
+      expect(prompt.description).toMatch(/^[\x20-\x7E\n]+$/u);
+      expect(detail(prompt, "Warning")).toMatch(/look-alike/u);
+      expect(prompt.description).not.toBe(genuine.description);
+    }
+    expect(detail(transferOf("USD\u0421"), "Instrument")).toBe("USD\\u{421}");
+
+    const memoKey = "splice.lfdecentralizedtrust.org/reason";
+    const memoOf = (memo: string) =>
+      describeCantonPrivySigningIntent(
+        intent(
+          nodeSdk.transfer({
+            transfer: { meta: { values: { [memoKey]: memo } } },
+          }),
+        ),
+      );
+    // Cyrillic o in a Latin memo, and a fullwidth digit.
+    expect(detail(memoOf("inv\u043Eice 42"), "Memo")).toBe("inv\\u{43E}ice 42");
+    expect(detail(memoOf("inv\u043Eice 42"), "Warning")).toMatch(/look-alike/u);
+    expect(detail(memoOf("invoice \uFF14\uFF12"), "Memo")).toBe(
+      "invoice \\u{FF14}\\u{FF12}",
+    );
+    // A memo in one writing system (or Latin with Japanese) is shown as typed.
+    for (const memo of [
+      "caf\u00E9 42",
+      "\u0441\u0447\u0451\u0442 42",
+      "\u8ACB\u6C42\u66F8 \u3042 invoice",
+    ]) {
+      expect(detail(memoOf(memo), "Memo")).toBe(memo);
+      expect(detail(memoOf(memo), "Warning")).toBeUndefined();
+    }
+
+    // A preapproval cannot name a look-alike instrument as the genuine one.
+    const preapprove = (id: string) =>
+      describeCantonPrivySigningIntent(
+        intent(nodeSdk.createPreapproval({ instrumentAllowances: [{ id }] })),
+      );
+    const lookAlike = preapprove("USD\u0421");
+    expect(detail(lookAlike, "Instrument 1")).toBe("USD\\u{421}");
+    expect(detail(lookAlike, "Warning")).toMatch(/look-alike/u);
+    expect(everything(lookAlike)).not.toBe(everything(preapprove("USDC")));
+  });
+
+  it("refuses a disclosed contract without the contract id that names its blob", () => {
+    const plain = intent(nodeSdk.transfer()) as Extract<
+      CantonPrivySigningIntent,
+      { kind: "transaction" }
+    >;
+    for (const blob of ["AAAA", "BBBB"]) {
+      expect(() =>
+        describeCantonPrivySigningIntent({
+          ...plain,
+          disclosedContracts: [
+            { createdEventBlob: blob },
+          ] as unknown as typeof plain.disclosedContracts,
+        }),
+      ).toThrow(/no contract id/u);
+    }
   });
 
   it("escapes blank-glyph fillers that are not default-ignorable", () => {

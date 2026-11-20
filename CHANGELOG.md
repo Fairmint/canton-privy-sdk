@@ -62,6 +62,11 @@ extraArgs: null }`), `AllocationFactory_RequestBurn` (holder = party, exact keys
 "000 USDC"`, a quote in it escaped), so an id cannot pass as part of the amount or the sentence. A transfer is "your
   own" only when the signer is sender and receiver; another sender's transfer is titled "Send another party's tokens"
   and names that sender. The blank-glyph fillers U+16FE4 and U+1D159 are hidden characters too.
+- **Look-alike text is escaped.** Every non-ASCII character of an instrument id (a transfer's, a burn's, a
+  preapproval's `Instrument N`) is written `\u{XXXX}` with a `Warning`, so `USD` + Cyrillic `С`, fullwidth `ＵＳＤＣ` or
+  an all-Cyrillic `ЕТН` never reads as the genuine id. Any other value (a memo, a message, the raw command) is escaped
+  the same way when it changes under NFKC or mixes writing systems outside UTS #39's "highly restrictive" sets (one
+  script, or Latin with Han and kana, Bopomofo or Hangul), so a memo `invоice` (Cyrillic `о`) never reads as `invoice`.
 - `CantonPrivyPartyLedger.allocate` also receives `partyHint`, `publicKeyBase64` (DER) and `multiHashHex`.
 - README: quick start, what each default guarantees, production checklist, account model, Privy-owned approval UI.
 
@@ -97,3 +102,10 @@ DeduplicationDuration: { value: { seconds: Math.floor(ms / 1000), nanos: (ms % 1
 - **`describeCantonPrivySigningIntent` wording changed** (titles such as "Send tokens", "Accept mint offer"; buttons
   such as "Send", "Accept"). Migration: update tests or selectors that matched "Approve Canton transaction" for
   token-wallet commands.
+- **Disclosed contracts need their `contractId`** (`CantonPrivyCip103DisclosedContract.contractId` is required, though
+  the Ledger JSON API makes it optional): the provider and the backend refuse a blob-only entry (-32602), and
+  `describeCantonPrivySigningIntent` refuses one (`INVALID_SIGNING_REQUEST`), since the approval names each blob by the
+  id that authenticates it. Migration: send each disclosed contract's `contractId` (node-sdk's disclosures carry it).
+- **`signMessage` refuses a message with a lone UTF-16 surrogate** (-32602), and `describeCantonPrivySigningIntent`
+  refuses one (`INVALID_SIGNING_REQUEST`): UTF-8 encodes a lone surrogate as U+FFFD, so the approval would show code
+  points other than the bytes signed. Migration: send well-formed text.

@@ -680,10 +680,13 @@ export type CantonPrivyCip103Command = Readonly<
   >
 >;
 
-/** A contract disclosed with a submission (Ledger JSON API v2 `DisclosedContract`). */
+/**
+ * A contract disclosed with a submission (Ledger JSON API v2 `DisclosedContract`). `contractId` is required here (the
+ * ledger makes it optional): it authenticates the blob, and the approval names each disclosed contract by it.
+ */
 export interface CantonPrivyCip103DisclosedContract {
   readonly templateId?: string;
-  readonly contractId?: string;
+  readonly contractId: string;
   readonly createdEventBlob: string;
   readonly synchronizerId?: string;
 }
@@ -888,6 +891,15 @@ export function describeCantonPrivySigningIntent(
   const marks: Marks = { hidden: false, escaped: false, marked: false };
   const show: Show = (value, options) => lossless(value, marks, options);
   if (intent.kind === "message") {
+    // The wallet signs the message's UTF-8 bytes, and UTF-8 has no lone surrogate (it is encoded as U+FFFD), so such a
+    // message would show code points it does not sign: it is refused.
+    if (/\p{Cs}/u.test(intent.message)) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        "The message is not well-formed text (it has a lone surrogate), so it cannot be approved.",
+      );
+    }
     // The wallet signs the exact bytes, so a message too large to show in full is refused instead of cut.
     if (intent.message.length > MAX_MESSAGE_DISPLAY_LENGTH) {
       throw new CantonPrivyError(
@@ -981,12 +993,24 @@ export function describeCantonPrivySigningIntent(
 
 /**
  * The parts of a transaction intent besides its command that change what is signed: each disclosed contract (its
- * contract id authenticates its blob), the synchronizer and the package preference, when the caller named them.
+ * contract id, required, authenticates its blob), the synchronizer and the package preference, when the caller named them.
  */
 function submissionLines(
   intent: Extract<CantonPrivySigningIntent, { readonly kind: "transaction" }>,
   show: Show,
 ): CantonPrivyApprovalDetail[] {
+  // A blob is named by the contract id that authenticates it; a blob without one would read like any other blob.
+  for (const { contractId } of intent.disclosedContracts as readonly {
+    readonly contractId?: unknown;
+  }[]) {
+    if (typeof contractId !== "string" || contractId.length === 0) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        "A disclosed contract has no contract id, so it cannot be approved.",
+      );
+    }
+  }
   return [
     ...intent.disclosedContracts.map(
       ({ contractId, templateId, synchronizerId }, index) => ({
@@ -1284,7 +1308,7 @@ function amountOf(
 ) {
   // The id may hold spaces, digits and any punctuation, so it is quoted (a quote in it escaped): "1" of "000 USDC" never
   // reads as 1000 USDC, and an id cannot continue the sentence ("USDC to you. Fee").
-  return `${show(amount)} of instrument ${show(instrumentId.id, { quote: true })}`;
+  return `${show(amount)} of instrument ${show(instrumentId.id, { quote: true, ascii: true })}`;
 }
 
 function instrumentLines(
@@ -1292,7 +1316,7 @@ function instrumentLines(
   instrumentId: CantonPrivyInstrumentId,
 ): CantonPrivyApprovalDetail[] {
   return [
-    { label: "Instrument", value: show(instrumentId.id) },
+    { label: "Instrument", value: show(instrumentId.id, { ascii: true }) },
     { label: "Instrument admin", value: show(instrumentId.admin) },
   ];
 }
@@ -1318,7 +1342,7 @@ function instrumentScope(
     ? [{ label: "Scope", value: "Every instrument of this admin" }]
     : ids.map((id, index) => ({
         label: `Instrument ${String(index + 1)}`,
-        value: show(id),
+        value: show(id, { ascii: true }),
       }));
 }
 
@@ -1327,7 +1351,67 @@ const MAX_GENERIC_COMMAND_LENGTH = 16_384;
 const HIDDEN_WARNING = "Contains hidden characters";
 const MARKED_WARNING = "Contains marked whitespace";
 const ESCAPED_WARNING =
-  "Contains right-to-left characters or quotes (shown as \\u{...})";
+  "Contains right-to-left, look-alike or non-ASCII characters, or quotes (shown as \\u{...})";
+/**
+ * The writing systems one value may mix and still be shown as typed (UTS #39 "highly restrictive"): a single script, or
+ * Latin with Han and Japanese kana, with Han and Bopomofo, or with Han and Hangul. Latin with Cyrillic (`USD` + Cyrillic
+ * `С`) or Greek is not among them, so a homoglyph mixed into a Latin value is written as escapes.
+ */
+const SCRIPT_SETS: readonly RegExp[] = [
+  ...[
+    "Latin",
+    "Greek",
+    "Cyrillic",
+    "Armenian",
+    "Georgian",
+    "Hebrew",
+    "Arabic",
+    "Syriac",
+    "Thaana",
+    "Nko",
+    "Devanagari",
+    "Bengali",
+    "Gurmukhi",
+    "Gujarati",
+    "Oriya",
+    "Tamil",
+    "Telugu",
+    "Kannada",
+    "Malayalam",
+    "Sinhala",
+    "Thai",
+    "Lao",
+    "Tibetan",
+    "Myanmar",
+    "Khmer",
+    "Mongolian",
+    "Ethiopic",
+    "Cherokee",
+    "Han",
+    "Hangul",
+  ].map((script) => [script]),
+  ["Latin", "Han", "Hiragana", "Katakana"],
+  ["Latin", "Han", "Bopomofo"],
+  ["Latin", "Han", "Hangul"],
+].map(
+  (scripts) =>
+    new RegExp(
+      `^[${scripts.map((script) => `\\p{Script_Extensions=${script}}`).join("")}]$`,
+      "u",
+    ),
+);
+
+/**
+ * Whether `value` can read like other text: it changes under NFKC (fullwidth `ＵＳＤＣ`, ligatures, superscripts), or its
+ * letters and non-ASCII digits come from writing systems no entry of {@link SCRIPT_SETS} allows together.
+ */
+function isLookAlike(value: string): boolean {
+  // Whitespace other than a plain space (a no-break or em space) is already written as an escape and marked.
+  const text = value.replace(/[^\S ]/gu, "");
+  if (text.normalize("NFKC") !== text) return true;
+  const letters = text.match(/\p{L}|(?![0-9])\p{Nd}/gu) ?? [];
+  return !SCRIPT_SETS.some((set) => letters.every((char) => set.test(char)));
+}
 /**
  * Strong right-to-left code points (Hebrew, Arabic, Syriac, Thaana, NKo, ... and their presentation forms and the
  * supplementary right-to-left blocks: the ranges Unicode's bidi class defaults to R or AL). The bidi algorithm reorders
@@ -1344,7 +1428,10 @@ const MAX_MESSAGE_DISPLAY_LENGTH = 8_192;
  */
 const MAX_FIELD_DISPLAY_LENGTH = 8_192;
 
-/** What `lossless` marked across one approval: hidden characters, right-to-left characters or quotes, or whitespace. */
+/**
+ * What `lossless` marked across one approval: hidden characters; right-to-left, look-alike or non-ASCII identifier
+ * characters, or quotes; or whitespace.
+ */
 interface Marks {
   hidden: boolean;
   escaped: boolean;
@@ -1357,6 +1444,8 @@ interface LosslessOptions {
   readonly multiline?: boolean;
   /** Wrap the value in `"`, writing a `"` inside it as `\u{22}`. */
   readonly quote?: boolean;
+  /** An identifier (an instrument id): every non-ASCII character is written as an escape, look-alike or not. */
+  readonly ascii?: boolean;
   readonly max?: number;
   readonly tooLarge?: string;
 }
@@ -1367,7 +1456,8 @@ interface LosslessOptions {
  * non-empty lines) is written as `\u{XXXX}`; a space is marked (`\u{20}`) when it leads or trails a line or sits in a run
  * of two or more, so " a", "a ", "a  b" and "a b" never read the same; a line break that leads or ends the value or
  * borders an empty line is written `\u{A}`, so "a" and "a\n" never read the same; a literal `\u{` is written `\u{5C}u{`
- * so typed text cannot imitate an escape. Nothing is trimmed, collapsed or cut: a value longer than `max` is refused.
+ * so typed text cannot imitate an escape. Every non-ASCII character is written as an escape when the value mixes
+ * writing systems or changes under NFKC ({@link isLookAlike}), and always in an `ascii` identifier. Nothing is trimmed, collapsed or cut: a value longer than `max` is refused.
  * `marks` records what was marked, for the `Warning` line.
  */
 function lossless(
@@ -1376,6 +1466,7 @@ function lossless(
   {
     multiline = false,
     quote = false,
+    ascii = false,
     max = MAX_FIELD_DISPLAY_LENGTH,
     tooLarge = "A value is too large to show in full, so it cannot be approved.",
   }: LosslessOptions = {},
@@ -1396,7 +1487,13 @@ function lossless(
     marks.escaped = true;
     typed = typed.replace(/"/gu, "\\u{22}");
   }
-  const visible = escapeHidden(typed, multiline, decomposed);
+  // Text that can read like other text (mixed scripts, compatibility forms) and every non-ASCII identifier has each
+  // non-ASCII character written as an escape: `USD` + Cyrillic `С` never reads as `USDC`.
+  const lookAlike = ascii
+    ? /[^\u0000-\u007F]/u.test(value)
+    : isLookAlike(value);
+  if (lookAlike) marks.escaped = true;
+  const visible = escapeHidden(typed, multiline, decomposed || lookAlike);
   if (new RegExp(RIGHT_TO_LEFT_CHARACTERS.source, "u").test(visible)) {
     marks.escaped = true;
   }

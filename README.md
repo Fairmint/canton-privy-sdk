@@ -271,8 +271,8 @@ What the backend enforces, and what the app must add:
   isolation: the participant user usually reads every party it hosts. Every active-contracts read names
   `activeAtOffset`; pages are capped by `maxPageSize` (default 1000), and the unpaged read (node-sdk's fallback) by
   the participant's `http-list-max-elements-limit`, so keep that limit at its default for this participant user.
-- A command is at most 256 KiB of JSON and 64 levels deep; disclosed contracts are at most 100, and their
-  `createdEventBlob`s 2 MiB together.
+- A command is at most 256 KiB of JSON and 64 levels deep; disclosed contracts are at most 100, each names its
+  `contractId` (the approval shows it), and their `createdEventBlob`s are 2 MiB together.
 - The binding token is MAC'd, not encrypted: it carries the prepared transaction to the browser, which may see what it
   signs. The backend puts no secrets in it.
 

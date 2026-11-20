@@ -99,6 +99,8 @@ const NOT_SUBMITTED_CODES: ReadonlySet<number> = new Set([
 const NETWORK_ID_PATTERN = /^canton:[A-Za-z0-9_-]{1,32}$/u;
 /** C0 controls other than tab and newline, DEL and C1 controls. A topology multi-hash starts with 0x12. */
 const MESSAGE_CONTROL_PATTERN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/u;
+/** A UTF-16 surrogate not part of a pair (a `u` regex matches a pair as one code point, which is not `Cs`). */
+const LONE_SURROGATE_PATTERN = /\p{Cs}/u;
 const MIN_MESSAGE_BYTES = 64;
 const MAX_MESSAGE_BYTES = 8_192;
 const DEFAULT_PREPARED_TTL_MS = 5 * 60_000;
@@ -576,6 +578,13 @@ export function createCip103ProviderCore<TContext>(options: {
       throw fail(CODES.invalidParams, "signMessage takes { message: string }.");
     }
     const message = params["message"];
+    // A lone surrogate is encoded as U+FFFD, so the text shown would not be the bytes signed: such a message is refused.
+    if (LONE_SURROGATE_PATTERN.test(message)) {
+      throw fail(
+        CODES.invalidParams,
+        "Only well-formed text messages are signed (no lone UTF-16 surrogates).",
+      );
+    }
     const bytes = new TextEncoder().encode(message);
     if (
       bytes.length < MIN_MESSAGE_BYTES ||
