@@ -59,6 +59,11 @@ DeduplicationDuration: { value: { seconds: Math.floor(ms / 1000), nanos: (ms % 1
 - **Prepare failures map to their codes**: an invalid command is -32602, a ledger refusal -32003, both with
   `data.submitted: false` (the provider still reports them as not submitted). Previously -32603. Migration: branch on
   `data.category`, not on -32603.
+- **Token-wallet reader and preapproval coverage check fail closed on more.** Instrument ids and admins with leading,
+  trailing, repeated or non-space whitespace are refused (the approval shows them losslessly, quoted with the whitespace
+  marked, if one still reaches it). An unreadable or unknown `contractEntry` variant in the coverage read refuses the
+  create (only `JsIncompleteAssigned`, `JsIncompleteUnassigned` and `JsEmpty` are skipped), and a failed or unreadable
+  read still answers -32000 but its cause now reaches `onError`. Migration: none for node-sdk's commands.
 - **`describeCantonPrivySigningIntent` wording changed** (titles such as "Send tokens", "Accept mint offer"; buttons
   such as "Send", "Accept"). Migration: update tests or selectors that matched "Approve Canton transaction" for
   token-wallet commands.

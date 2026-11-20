@@ -369,7 +369,7 @@ function readPreapprovalCreate(
   if (
     !isText(operator) ||
     !isText(receiver) ||
-    !isText(instrumentAdmin) ||
+    !isIdentifier(instrumentAdmin) ||
     !Array.isArray(allowances) ||
     allowances.length > MAX_PREAPPROVAL_INSTRUMENTS
   ) {
@@ -379,7 +379,7 @@ function readPreapprovalCreate(
   for (const allowance of allowances) {
     if (!isRecord(allowance) || !exactKeys(allowance, ["id"])) return null;
     const id = allowance["id"];
-    if (!isText(id) || instrumentIds.includes(id)) return null;
+    if (!isIdentifier(id) || instrumentIds.includes(id)) return null;
     instrumentIds.push(id);
   }
   return {
@@ -440,7 +440,9 @@ function readMeta(value: unknown): Readonly<Record<string, string>> | null {
 function readInstrumentId(value: unknown): CantonPrivyInstrumentId | null {
   if (!isRecord(value) || !exactKeys(value, ["admin", "id"])) return null;
   const { admin, id } = value;
-  return isText(admin) && isText(id) ? Object.freeze({ admin, id }) : null;
+  return isIdentifier(admin) && isIdentifier(id)
+    ? Object.freeze({ admin, id })
+    : null;
 }
 
 /** A non-empty list of contract IDs. */
@@ -486,6 +488,15 @@ function isText(value: unknown, max = MAX_TEXT_LENGTH): value is string {
     value.length <= max &&
     !hasInvisibleCharacters(value)
   );
+}
+
+/**
+ * A bounded identifier with no hidden characters and no whitespace the approval could not show as it is signed: the
+ * only whitespace allowed is a single ASCII space between other characters, so `TOKEN A` and `TOKEN  A` (or a padded
+ * id) can never read the same in an approval.
+ */
+function isIdentifier(value: unknown, max = MAX_TEXT_LENGTH): value is string {
+  return isText(value, max) && !/[^\S ]|^ | $|  /u.test(value);
 }
 
 /** Exactly these keys: every one present, nothing else. */

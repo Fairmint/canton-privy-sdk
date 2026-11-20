@@ -64,6 +64,7 @@ import {
 
 import { classifyLedgerFailure } from "./internal/ledger-errors.js";
 import {
+  cantonPrivyPolicyRefusalCause,
   cantonPrivyTokenWalletPolicy,
   type CantonPrivyCip103Read,
 } from "./internal/rules.js";
@@ -1664,23 +1665,24 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     }
 
     let allowed: unknown;
+    const policyInput = {
+      auth,
+      account,
+      command,
+      disclosedContracts,
+      ...(requested !== undefined
+        ? { synchronizerId: requested as string }
+        : {}),
+      ...(preference !== undefined
+        ? {
+            packageIdSelectionPreference: Object.freeze([
+              ...(preference as string[]),
+            ]),
+          }
+        : {}),
+    };
     try {
-      allowed = await authorizeCommand({
-        auth,
-        account,
-        command,
-        disclosedContracts,
-        ...(requested !== undefined
-          ? { synchronizerId: requested as string }
-          : {}),
-        ...(preference !== undefined
-          ? {
-              packageIdSelectionPreference: Object.freeze([
-                ...(preference as string[]),
-              ]),
-            }
-          : {}),
-      });
+      allowed = await authorizeCommand(policyInput);
     } catch (error) {
       throw fail(
         CODES.internalError,
@@ -1690,10 +1692,16 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       );
     }
     if (allowed !== true) {
-      throw fail(CODES.invalidInput, "Command not allowed.", {
-        category: "not-allowed",
-        submitted: false,
-      });
+      throw fail(
+        CODES.invalidInput,
+        "Command not allowed.",
+        {
+          category: "not-allowed",
+          submitted: false,
+        },
+        // The default policy's reason when it refused for lack of an answer (a failed coverage read).
+        cantonPrivyPolicyRefusalCause(policyInput),
+      );
     }
 
     const synchronizerId = await resolveSynchronizer(

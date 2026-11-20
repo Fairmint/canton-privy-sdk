@@ -1166,20 +1166,22 @@ function prompt(
 }
 
 function amountOf(amount: string, instrumentId: CantonPrivyInstrumentId) {
-  return `${display(amount, 40)} ${display(instrumentId.id, 60)}`;
+  return `${display(amount, 40)} ${displayId(instrumentId.id, 60)}`;
 }
 
 function instrumentLines(
   instrumentId: CantonPrivyInstrumentId,
 ): CantonPrivyApprovalDetail[] {
   return [
-    { label: "Instrument", value: display(instrumentId.id) },
+    { label: "Instrument", value: displayId(instrumentId.id) },
     { label: "Instrument admin", value: display(instrumentId.admin) },
   ];
 }
 
 function instrumentsOf(ids: readonly string[]): string {
-  return ids.length === 0 ? "every instrument" : display(ids.join(", "), 5_300);
+  return ids.length === 0
+    ? "every instrument"
+    : shorten(ids.map((id) => displayId(id)).join(", "), 5_300);
 }
 
 /** The longest unrecognised command shown in full; a larger one is refused rather than cut. */
@@ -1213,6 +1215,20 @@ function display(value: string, max = DISPLAY_IDENTIFIER_LENGTH): string {
     .replace(/\s+/gu, " ")
     .trim();
   return shorten(text, max);
+}
+
+/**
+ * An instrument identifier shown losslessly: as is when it holds no whitespace but single inner spaces, otherwise
+ * quoted with every other space and whitespace character marked (`\u{20}` for a space), so two different ids never
+ * read the same. The token-wallet reader already refuses such ids; this keeps the text honest for any other source.
+ */
+function displayId(value: string, max = DISPLAY_IDENTIFIER_LENGTH): string {
+  if (!/[^\S ]|^ | $|  /u.test(value)) return display(value, max);
+  const marked = escapeHidden(value).replace(
+    /\s/gu,
+    (char) => `\\u{${(char.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`,
+  );
+  return shorten(`"${marked}"`, max);
 }
 
 function shorten(value: string, max = 120): string {

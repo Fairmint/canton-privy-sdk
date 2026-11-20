@@ -372,6 +372,33 @@ describe("token-wallet rules", () => {
     expect(allowed(nodeSdk.createPreapproval())).toBe(true);
   });
 
+  it("refuse instrument ids that differ from what an approval shows (edge, repeated or non-space whitespace)", () => {
+    for (const bad of [" TOKEN", "TOKEN ", "TOKEN  A", "TOKEN\u00A0A", " "]) {
+      expect(
+        allowed(
+          nodeSdk.createPreapproval({ instrumentAllowances: [{ id: bad }] }),
+        ),
+      ).toBe(false);
+      expect(allowed(nodeSdk.createPreapproval({ instrumentAdmin: bad }))).toBe(
+        false,
+      );
+      expect(
+        allowed(
+          nodeSdk.transfer({
+            transfer: { instrumentId: { admin: ADMIN, id: bad } },
+          }),
+        ),
+      ).toBe(false);
+    }
+    expect(
+      allowed(
+        nodeSdk.createPreapproval({
+          instrumentAllowances: [{ id: "TOKEN A" }],
+        }),
+      ),
+    ).toBe(true);
+  });
+
   it("refuse a mint offer rejection with any reason but node-sdk's", () => {
     expect(MINT_OFFER_REJECT_REASON).toBe("Rejected by the holder");
     expect(allowed(nodeSdk.rejectMintOffer())).toBe(true);
@@ -628,6 +655,29 @@ describe("token-wallet policy", () => {
     await expect(create(["NEW"])).resolves.toBe(false);
     existing = [{ contractEntry: { JsActiveContract: {} } }];
     await expect(create(["NEW"])).resolves.toBe(false);
+    // Recognized non-active entries are skipped; an empty or unknown entry is unreadable, so the create is refused.
+    for (const variant of [
+      "JsIncompleteAssigned",
+      "JsIncompleteUnassigned",
+      "JsEmpty",
+    ]) {
+      existing = [{ contractEntry: { [variant]: {} } }];
+      await expect(create(["NEW"])).resolves.toBe(true);
+    }
+    for (const entry of [
+      { contractEntry: {} },
+      { contractEntry: { JsSomethingNew: {} } },
+      { contractEntry: null },
+      {},
+    ]) {
+      existing = [entry];
+      await expect(create(["NEW"])).resolves.toBe(false);
+    }
+    existing = [
+      { contractEntry: { JsIncompleteAssigned: {} } },
+      { contractEntry: {} },
+    ];
+    await expect(create(["NEW"])).resolves.toBe(false);
     fail = true;
     await expect(create(["NEW"])).resolves.toBe(false);
     // Other commands read nothing.
@@ -692,6 +742,62 @@ function mintAccept(): CantonPrivyCip103Command {
 }
 
 describe("backend defaults", () => {
+  it("passes a failed or unreadable coverage read to onError, still answering not-allowed", async () => {
+    const key = await createEd25519Key();
+    const events: Parameters<
+      NonNullable<Parameters<typeof createTestBackend>[0]>["onError"] & object
+    >[0][] = [];
+    const { backend, ledger } = await createTestBackend({
+      defaultPolicy: true,
+      onError: (event) => {
+        events.push(event);
+      },
+    });
+    const run = (commandId: string) =>
+      backend.handle(
+        envelope("prepare", key, {
+          commandId,
+          command: nodeSdk.createPreapproval({ receiver: key.partyId }),
+        }),
+        { type: "session" },
+      );
+    const reads = ledger.read.getMockImplementation();
+    const down = { status: 503 };
+    ledger.read.mockRejectedValue(down);
+    await expect(run("cmd-1")).resolves.toMatchObject({
+      status: 400,
+      body: { error: { code: -32000, message: "Command not allowed." } },
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ code: -32000, category: "not-allowed" });
+    expect(events[0]?.cause).toBe(down);
+
+    ledger.read.mockImplementation(async (input) =>
+      input.resource === "/v2/state/ledger-end"
+        ? { offset: 9 }
+        : [{ contractEntry: {} }],
+    );
+    await expect(run("cmd-2")).resolves.toMatchObject({
+      body: { error: { code: -32000 } },
+    });
+    expect(events).toHaveLength(2);
+    expect(String((events[1]?.cause as Error).message)).toMatch(
+      /Unreadable active-contracts response/u,
+    );
+
+    // A plain refusal has no cause.
+    if (reads) ledger.read.mockImplementation(reads);
+    await backend.handle(
+      envelope("prepare", key, {
+        commandId: "cmd-3",
+        command: nodeSdk.transfer(),
+      }),
+      { type: "session" },
+    );
+    expect(events[2]).toMatchObject({ code: -32000 });
+    expect(events[2]).not.toHaveProperty("cause");
+  });
+
   it("uses the token-wallet policy when authorizeCommand is left out", async () => {
     const key = await createEd25519Key();
     const { backend, ledger } = await createTestBackend({
@@ -1514,6 +1620,35 @@ describe("describeCantonPrivySigningIntent", () => {
     );
     expect(preapproval.details?.some((line) => line.value === longAdmin)).toBe(
       true,
+    );
+  });
+
+  it("shows instrument ids losslessly, so two different ids never read the same", () => {
+    const text = (id: string) => {
+      const prompt = describeCantonPrivySigningIntent(
+        intent(nodeSdk.acceptMintOffer()),
+        {
+          knownContracts: {
+            mintOffers: [
+              {
+                contractId: "00mint",
+                amount: "100.0",
+                instrumentId: { admin: ADMIN, id },
+                reference: "issuance-1",
+              },
+            ],
+          },
+        },
+      );
+      return JSON.stringify([
+        prompt.description,
+        ...(prompt.details ?? []).map((d) => d.value),
+      ]);
+    };
+    const ids = ["TOKEN A", "TOKEN  A", " TOKEN A", "TOKEN A ", "TOKEN\tA"];
+    expect(new Set(ids.map(text)).size).toBe(ids.length);
+    expect(text("TOKEN  A")).toContain(
+      String.raw`Instrument: \"TOKEN\\u{20}\\u{20}A\"`,
     );
   });
 

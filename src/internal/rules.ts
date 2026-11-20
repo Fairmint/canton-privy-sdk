@@ -398,7 +398,12 @@ export function cantonPrivyTokenWalletPolicy(
     if (
       ledger !== undefined &&
       action?.action === "createTransferPreapproval" &&
-      (await transferPreapprovalCovered(ledger, account.partyId, action))
+      (await transferPreapprovalCovered(
+        ledger,
+        account.partyId,
+        action,
+        (error) => policyRefusalCauses.set(input, error),
+      ))
     ) {
       return false;
     }
@@ -412,6 +417,27 @@ export function cantonPrivyTokenWalletPolicy(
  * covers the requested one (one for every instrument, or one naming every requested id). True, so the create is
  * refused, when the read fails or answers something it cannot read.
  */
+/** The `contractEntry` variants that are not an active contract and may be skipped (node-sdk's state schema). */
+const NON_ACTIVE_ENTRIES = [
+  "JsIncompleteAssigned",
+  "JsIncompleteUnassigned",
+  "JsEmpty",
+] as const;
+
+function unreadable(reason: string): Error {
+  return new Error(`Unreadable active-contracts response: ${reason}.`);
+}
+
+/**
+ * Why the default policy refused a command it could not decide (a failed or unreadable coverage read), by the input it
+ * was given, so the backend can hand it to `onError`. The policy still answers `false`.
+ */
+const policyRefusalCauses = new WeakMap<object, unknown>();
+
+export function cantonPrivyPolicyRefusalCause(input: object): unknown {
+  return policyRefusalCauses.get(input);
+}
+
 async function transferPreapprovalCovered(
   ledger: CantonPrivyCip103LedgerReader,
   partyId: string,
@@ -419,6 +445,7 @@ async function transferPreapprovalCovered(
     CantonPrivyTokenWalletCommand,
     { readonly action: "createTransferPreapproval" }
   >,
+  onFailure: (error: unknown) => void,
 ): Promise<boolean> {
   try {
     const end = await ledger.read({
@@ -431,7 +458,7 @@ async function transferPreapprovalCovered(
       !Number.isSafeInteger(offset) ||
       offset < 0
     ) {
-      return true;
+      throw unreadable("no usable ledger end offset");
     }
     const entries = await ledger.read({
       requestMethod: "post",
@@ -459,25 +486,34 @@ async function transferPreapprovalCovered(
         },
       },
     });
-    if (!Array.isArray(entries)) return true;
+    if (!Array.isArray(entries)) throw unreadable("not an array");
     for (const entry of entries) {
       const contractEntry = isRecord(entry) ? entry["contractEntry"] : null;
-      if (!isRecord(contractEntry)) return true;
+      if (!isRecord(contractEntry))
+        throw unreadable("entry has no contractEntry");
       const active = contractEntry["JsActiveContract"];
-      // Another kind of entry (an incomplete reassignment) is not an active contract here.
-      if (active === undefined) continue;
+      if (active === undefined) {
+        // Only the recognized non-active variants (an incomplete reassignment, an empty entry) are skipped; an empty
+        // or unknown variant is unreadable, so the create is refused.
+        if (NON_ACTIVE_ENTRIES.some((key) => key in contractEntry)) continue;
+        throw unreadable("unknown contractEntry variant");
+      }
       const created = isRecord(active) ? active["createdEvent"] : null;
       const args = isRecord(created) ? created["createArgument"] : null;
-      if (!isRecord(created) || !isRecord(args)) return true;
+      if (!isRecord(created) || !isRecord(args)) {
+        throw unreadable("active contract has no created event");
+      }
       const signatories = created["signatories"];
       const allowances = args["instrumentAllowances"];
       if (!Array.isArray(signatories) || !Array.isArray(allowances)) {
-        return true;
+        throw unreadable("active contract has no signatories or allowances");
       }
       const ids = allowances.map((allowance) =>
         isRecord(allowance) ? allowance["id"] : null,
       );
-      if (!ids.every((id) => typeof id === "string")) return true;
+      if (!ids.every((id) => typeof id === "string")) {
+        throw unreadable("allowance without an id");
+      }
       if (
         args["receiver"] === partyId &&
         signatories.includes(partyId) &&
@@ -491,7 +527,9 @@ async function transferPreapprovalCovered(
       }
     }
     return false;
-  } catch {
+  } catch (error) {
+    // Fail closed, and keep why for the backend's onError.
+    onFailure(error);
     return true;
   }
 }
