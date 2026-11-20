@@ -42,11 +42,14 @@ import {
 } from "@fairmint/canton-privy-sdk/browser";
 import {
   createCantonPrivyCip103Backend,
+  createCantonPrivyServer,
   createNodeSdkCip103Ledger,
   createCantonPrivyCip103Provider as createManagedProvider,
   createInMemoryCantonPrivyReplayStore,
   onboardCantonPrivyParty,
+  onboardCantonPrivyParty as onboardManagedParty,
 } from "@fairmint/canton-privy-sdk/server";
+import { onboardCantonPrivyParty as onboardUserSignedParty } from "@fairmint/canton-privy-sdk/browser";
 
 const require = createRequire(import.meta.url);
 const Wallets = require("@fairmint/canton-node-sdk/build/src/wallets/index.js");
@@ -115,6 +118,9 @@ const partyLedger = {
     const existed = parties.has(input.partyId);
     parties.add(input.partyId);
     return { outcome: existed ? "already-existed" : "created" };
+  },
+  async findParty(input) {
+    return parties.has(input.partyId) ? { exists: true, hostedHere: true } : { exists: false };
   },
 };
 const operator = "operator::1220" + "2".repeat(64);
@@ -344,7 +350,73 @@ const managedMinted = await managedDaWallet.acceptMintOffer("00d1");
 assert.equal(managedMinted.updateId, "update-1");
 assert.equal(submitted.at(-1).ExerciseCommand.choice, "MintOffer_Accept");
 assert.equal(typeof createNodeSdkCip103Ledger, "function");
-console.log("CIP-0103 provider runtime smoke passed for both wallet kinds.");
+
+// The managed party again: found on the ledger, so recovered without the policy or Privy signing.
+const recoveredManaged = await onboardManagedParty({
+  wallet: { ...managedWallet, policy: { ...managedWallet.policy, authorize: async () => { throw new Error("recovery must not ask the policy"); } } },
+  allowCreate: false,
+  audience: "compat",
+  backend,
+  auth: managedAuth,
+  partyHint: "treasury",
+});
+assert.equal(recoveredManaged.outcome, "recovered");
+assert.equal(recoveredManaged.partyId, party.partyId);
+
+// createCantonPrivyServer over the same ports: onboard a new user (find, prepare, allocate), recover it (find only),
+// then the node-sdk wallet through the provider over the server's fetch handler.
+const serverPair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+const serverKey = bytesToBase64(new Uint8Array(await crypto.subtle.exportKey("raw", serverPair.publicKey)));
+const serverAddress = ed25519PublicKeyBase64ToSolanaAddress(serverKey);
+const server = await createCantonPrivyServer({
+  ledger,
+  audience: "compat-server",
+  network: "canton:devnet",
+  secret: "compatibility-server-secret-32-bytes!!",
+  synchronizerId: "global-domain::1220abcd",
+  verifyRequest: async (request) =>
+    request.headers.get("authorization") === "Bearer session"
+      ? { subject: "user-1", identity: { linked_accounts: [{ type: "wallet", chain_type: "solana", address: serverAddress }] } }
+      : null,
+  writes: () => true,
+  onboarding: { ledger: partyLedger },
+});
+const serverOps = [];
+const serverBackend = createCantonPrivyFetchClient({
+  url: "https://app.example/api/canton",
+  getHeaders: () => ({ authorization: "Bearer session" }),
+  fetch: async (url, init) => {
+    serverOps.push(JSON.parse(init.body).op);
+    return server.handle(new Request(url, init));
+  },
+});
+const serverWallet = {
+  kind: "user-signed",
+  privyWallet: { address: serverAddress, standardWallet: { name: "Privy" } },
+  signMessage: async ({ message }) => ({
+    signature: new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, serverPair.privateKey, message)),
+  }),
+  approval: "auto",
+  appConfirm: async () => true,
+};
+const onboarded = await onboardUserSignedParty({ wallet: serverWallet, audience: "compat-server", backend: serverBackend });
+assert.equal(onboarded.outcome, "created");
+assert.deepEqual(serverOps, ["findParty", "prepareParty", "allocateParty"]);
+serverOps.length = 0;
+const recoveredUser = await onboardUserSignedParty({ wallet: serverWallet, audience: "compat-server", backend: serverBackend });
+assert.equal(recoveredUser.outcome, "recovered");
+assert.deepEqual(serverOps, ["findParty"]);
+holders.add(onboarded.partyId);
+const serverProvider = await createCantonPrivyCip103Provider({
+  wallet: serverWallet,
+  audience: "compat-server",
+  partyId: onboarded.partyId,
+  networkId: "canton:devnet",
+  backend: serverBackend,
+});
+const serverMinted = await Wallets.createWallet({ provider: serverProvider, partyId: onboarded.partyId, network: "devnet", registry }).acceptMintOffer("00d1");
+assert.equal(serverMinted.updateId, "update-1");
+console.log("CIP-0103 provider runtime smoke passed for both wallet kinds and createCantonPrivyServer.");
 `;
 
 try {

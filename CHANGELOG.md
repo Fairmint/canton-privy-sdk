@@ -1,5 +1,58 @@
 # Changelog
 
+## 0.1.0-rc.6
+
+Batteries included: a few lines per side for the common case, with deny-by-default writes and recovery that never
+signs. Release candidates may break; the one break below has a migration line.
+
+### Added
+
+- **`createCantonPrivyServer({ ledgerClient, userId, audience, network, secret, verifyRequest, writes, ... })`**
+  (`/server`): the CIP-0103 backend and party onboarding behind one fetch-style `handle(request): Promise<Response>`.
+  GET answers the browser's configuration to an authenticated caller; POST is checked for body size (413, default
+  1 MiB), JSON content type (415), JSON (400), a known operation (404, before authentication), `verifyRequest` (401),
+  the `writes` gate (deny by default: `prepare`, `execute`, `prepareParty` and `allocateParty` need `writes` to return
+  exactly true) and a per-caller rate limit (429 with `retry-after`; 120 reads and 10 writes a minute; a throwing
+  limiter fails closed). Server-level refusals carry `submitted: false` and `cache-control: no-store`. The SDK never
+  logs; `onError` events never carry the request, headers, body, binding tokens, signatures or the secret.
+- **`createInMemoryCantonPrivyRateLimiter({ maxTrackedKeys?, now? })`** and the `CantonPrivyRateLimiter` port for a
+  shared limiter.
+- **Approval mode per signature** (`/browser`): `approval: "auto" | "prompt"` (default `"prompt"`) with `appConfirm`,
+  `prompt` and a `knownContracts` getter read at every signature. `"auto"` uses `appConfirm` for Privy's embedded
+  wallet and falls back to Privy's prompt for any other wallet. `provider.setApproval(mode)` switches the mode from the
+  next signature without rebuilding the provider; a signature in flight keeps its mode. `provider.getApproval()`, the
+  `CantonPrivyUserSignedProvider` type, and `isPrivyEmbeddedWallet(wallet)` are exported.
+- **`isCantonPrivyProvider(value)`** (root): true only for a provider this SDK built, of either kind.
+- **Party onboarding with recovery.** New wire op `findParty`; both `onboardCantonPrivyParty` entries look up the
+  exact party first and return it as `outcome: "recovered"` with no approval and no signature, otherwise create it.
+  `onboarding.onAllocated(event)` stores the app's record (created, already-existed and recovered). A party that exists
+  but is not hosted on this participant is refused.
+- **`deriveCantonPrivyPartyHint(key)`** (`privy-<16 hex>`) and **`deriveCantonPrivyPartyId(key, hint?)`** (root).
+- **`createNodeSdkPartyLedger({ ledgerClient, identityProviderId? })`** (`/server`): the party port over node-sdk's
+  client (generate topology, allocate with `ALREADY_EXISTS` confirmed by the lookup, find the party).
+- **Backend `authorize` hook**, in front of the command policy (custom or default), with the parsed token-wallet
+  `action`: both must return exactly true; deny wins and a throw refuses.
+- **Synchronizer auto-resolution**: `ledger.connectedSynchronizers()` (optional port member, implemented by
+  `createNodeSdkCip103Ledger` for `synchronizerParty` or node-sdk's configured party), cached 60 seconds.
+- The backend's `onError(event, auth)` also receives the call's `auth`.
+
+### Changed
+
+- **Breaking (types):** `CantonPrivyPartyResult` is a union. Check `recovered` (or `outcome === "recovered"`) before
+  reading `receipt`: a recovered party has none.
+- `wallet.approval`'s object form is deprecated: use `approval: "auto" | "prompt"`, `appConfirm` and `prompt`
+  (`{ mode: "privy-prompt", prompt }` → `approval: "prompt", prompt`; `{ mode: "app-confirm", confirm }` →
+  `approval: "auto", appConfirm: confirm`). The object form keeps its rc.5 behavior, including the refusal of
+  `app-confirm` for a non-embedded wallet. `approval` may be omitted (`"prompt"`).
+- `onboardCantonPrivyParty`'s `requestId` and `partyHint` are optional (both entries): the hint is derived from the
+  key and the request ID is stable for the audience and party.
+- `createCantonPrivyCip103Backend`'s `replayStore` (default: in memory, one instance; across instances the ledger's
+  deduplication is the guard) and `synchronizerId` (default: the ledger's one connected synchronizer) are optional.
+- New wire op `findParty`: an rc.6 browser falls back to creation when its server is rc.5 (-32601). An rc.5 browser on
+  an rc.6 server is unaffected.
+- `scripts/check-entry-boundaries.mjs` also refuses any import of `server/` from the root, the browser entry and
+  `internal/`.
+
 ## 0.1.0-rc.5
 
 Opinionated, replay-safe defaults for outside integrators. Release candidates may break; every break below has a
