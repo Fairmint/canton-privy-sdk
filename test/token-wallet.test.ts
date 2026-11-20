@@ -2706,6 +2706,83 @@ describe("describeCantonPrivySigningIntent", () => {
     expect(everything(lookAlike)).not.toBe(everything(preapprove("USDC")));
   });
 
+  it("escapes whole-script look-alikes and unabsorbed combining marks in memos and messages", () => {
+    const memoKey = "splice.lfdecentralizedtrust.org/reason";
+    const memoOf = (memo: string) =>
+      describeCantonPrivySigningIntent(
+        intent(
+          nodeSdk.transfer({
+            transfer: { meta: { values: { [memoKey]: memo } } },
+          }),
+        ),
+      );
+    const messageOf = (message: string) =>
+      describeCantonPrivySigningIntent({
+        kind: "message",
+        partyId: ALICE,
+        message,
+      } as unknown as CantonPrivySigningIntent);
+
+    // All-Cyrillic "TAX-2026" reads as the Latin memo: it is escaped and warned.
+    const latin = memoOf("TAX-2026");
+    const cyrillic = memoOf("\u0422\u0410\u0425-2026");
+    expect(detail(latin, "Memo")).toBe("TAX-2026");
+    expect(detail(latin, "Warning")).toBeUndefined();
+    expect(detail(cyrillic, "Memo")).toBe("\\u{422}\\u{410}\\u{425}-2026");
+    expect(detail(cyrillic, "Warning")).toMatch(/look-alike/u);
+    expect(cyrillic.description).toMatch(/^[\x20-\x7E\n]+$/u);
+
+    const latinText = "PAY TAX 2026 OK. ".repeat(4);
+    const cyrillicText = latinText.replace(
+      /[PAYTXOK]/gu,
+      (char) =>
+        ({
+          P: "\u0420",
+          A: "\u0410",
+          Y: "\u04AE",
+          T: "\u0422",
+          X: "\u0425",
+          O: "\u041E",
+          K: "\u041A",
+        })[char] ?? char,
+    );
+    expect(cyrillicText).not.toBe(latinText);
+    const latinMessage = messageOf(latinText);
+    const cyrillicMessage = messageOf(cyrillicText);
+    expect(detail(latinMessage, "Message")).toMatch(/^[\x20-\x7E]+$/u);
+    expect(detail(cyrillicMessage, "Message")).toMatch(/^[\x20-\x7E]+$/u);
+    expect(detail(cyrillicMessage, "Message")).toContain("\\u{420}");
+    expect(detail(cyrillicMessage, "Message")).not.toBe(
+      detail(latinMessage, "Message"),
+    );
+    expect(detail(latinMessage, "Warning")).not.toMatch(/look-alike/u);
+    expect(detail(cyrillicMessage, "Warning")).toMatch(/look-alike/u);
+
+    // Stacked overlay marks draw in one place: each mark is escaped and warned.
+    const once = memoOf("x\u0336");
+    const twice = memoOf("x\u0336\u0336");
+    expect(detail(once, "Memo")).toBe("x\\u{336}");
+    expect(detail(twice, "Memo")).toBe("x\\u{336}\\u{336}");
+    expect(detail(twice, "Warning")).toMatch(/look-alike/u);
+    expect(detail(messageOf("x\u0336\u0336"), "Message")).toBe(
+      "x\\u{336}\\u{336}",
+    );
+    // o + combining slash has no precomposed form and reads as the precomposed ø.
+    expect(detail(memoOf("o\u0338"), "Memo")).toBe("o\\u{338}");
+    expect(detail(memoOf("\u00F8"), "Memo")).toBe("\u00F8");
+    expect(detail(memoOf("\u00F8"), "Warning")).toBeUndefined();
+
+    // Text in one script that does not read as Latin, or uses its own marks, is still shown as typed.
+    for (const memo of [
+      "\u0441\u0447\u0451\u0442 42",
+      "\u0928\u092E\u0938\u094D\u0924\u0947",
+      "\u03C0\u03BB\u03B7\u03C1\u03C9\u03BC\u03AE",
+    ]) {
+      expect(detail(memoOf(memo), "Memo")).toBe(memo);
+      expect(detail(memoOf(memo), "Warning")).toBeUndefined();
+    }
+  });
+
   it("refuses a disclosed contract without the contract id that names its blob", () => {
     const plain = intent(nodeSdk.transfer()) as Extract<
       CantonPrivySigningIntent,
