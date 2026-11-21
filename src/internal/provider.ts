@@ -12,6 +12,8 @@ import {
   base64ToBytes,
   bytesToBase64,
   deriveCantonEd25519PublicKeyFingerprint,
+  deriveCantonPrivyPartyHint,
+  deriveCantonPrivyStableId,
   hexToBytes,
   isCantonPrivyCip103ErrorCode,
   normalizeEd25519PublicKeyForCanton,
@@ -26,7 +28,9 @@ import {
   type CantonPrivySigningIntent,
   type CantonPrivyWalletKind,
 } from "../index.js";
+import { normalizeIdentifier } from "./identifier.js";
 import { parseCantonPrivyOperationReceipt } from "./operation.js";
+import { registerCantonPrivyProvider } from "./registry.js";
 import {
   hasOnlyKeys,
   isBoundedIdentifier,
@@ -841,6 +845,7 @@ export function createCip103ProviderCore<TContext>(options: {
     return fail(CODES.internalError, "The message was not signed.");
   }
 
+  registerCantonPrivyProvider(provider);
   return provider;
 }
 
@@ -887,16 +892,21 @@ function ledgerFacts(
 }
 
 /**
- * Creates the party whose key is the seam's wallet: backend `prepareParty`, check the prepared topology, `authorize`,
- * recheck, `sign`, recheck and verify, backend `allocateParty`. Topology signing is outside CIP-0103; this is the one
- * call that is not a provider method.
+ * Creates or recovers the party whose key is the seam's wallet. First backend `findParty` looks up the exact party
+ * `partyHint::fingerprint`: when it exists, it is returned as `recovered` and nothing is approved, signed or submitted.
+ * Otherwise: backend `prepareParty`, check the prepared topology, `authorize`, recheck, `sign`, recheck and verify,
+ * backend `allocateParty`. A backend without `findParty` (-32601, an rc.5 server) goes straight to creation; any other
+ * lookup failure is thrown, never followed by a creation. Topology signing is outside CIP-0103; this is the one call
+ * that is not a provider method.
  */
 export async function runOnboardingCore<TContext>(options: {
   readonly seam: Cip103SigningSeam<TContext>;
   readonly audience: string;
   readonly client: CantonPrivyCip103Client;
-  readonly requestId: string;
-  readonly partyHint: string;
+  /** Defaults to a stable ID of the audience and party, so a retry shares it. */
+  readonly requestId?: string;
+  /** Defaults to {@link deriveCantonPrivyPartyHint} of the wallet's key. */
+  readonly partyHint?: string;
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
   readonly signal?: AbortSignal;
@@ -907,8 +917,13 @@ export async function runOnboardingCore<TContext>(options: {
   throwIfAborted(options.signal, abortPhase);
   const audience = validateIdentifier(options.audience, "audience");
   const client = validateClient(options.client);
-  const requestId = validateIdentifier(options.requestId, "requestId");
-  const partyHint = validateIdentifier(options.partyHint, "partyHint");
+  const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
+    seam.publicKeyBase64,
+  );
+  const partyHint = validateIdentifier(
+    options.partyHint ?? deriveCantonPrivyPartyHint(publicKeyBase64),
+    "partyHint",
+  );
   if (partyHint.includes("::")) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
@@ -920,10 +935,12 @@ export async function runOnboardingCore<TContext>(options: {
     options.maxPreparedTtlMs ?? DEFAULT_PREPARED_TTL_MS,
   );
   const now = options.now ?? Date.now;
-  const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
-    seam.publicKeyBase64,
-  );
   const partyId = `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`;
+  const requestId = validateIdentifier(
+    options.requestId ??
+      deriveCantonPrivyStableId("party", [audience, partyId]),
+    "requestId",
+  );
   const account: CantonPrivyCip103Account = Object.freeze({
     partyId,
     publicKeyBase64,
@@ -932,6 +949,26 @@ export async function runOnboardingCore<TContext>(options: {
   const cleanup = linkAbortSignal(options.signal, controller);
   const signal = controller.signal;
   try {
+    let exists: boolean;
+    try {
+      exists = await findExistingParty(client, account, partyHint, signal);
+    } catch (error) {
+      // A cancelled lookup that rejects is a cancellation, not a backend failure.
+      throwIfAborted(signal, abortPhase);
+      throw error;
+    }
+    // A cancellation during the lookup wins over its answer, as it does on the missing-party path.
+    throwIfAborted(signal, abortPhase);
+    if (exists) {
+      // Recovery signs nothing: no approval, no signature, no submission.
+      return Object.freeze({
+        walletKind: seam.kind,
+        partyId,
+        publicKeyBase64,
+        outcome: "recovered",
+        recovered: true,
+      });
+    }
     const expected = {
       audience,
       publicKeyBase64,
@@ -1010,11 +1047,51 @@ export async function runOnboardingCore<TContext>(options: {
       partyId,
       publicKeyBase64,
       outcome: receipt.outcome,
+      recovered: false,
       receipt,
     });
   } finally {
     cleanup();
   }
+}
+
+/**
+ * Whether the backend found the exact party. A backend without the lookup (-32601) answers false, so onboarding creates
+ * the party as rc.5 did. Any other failure is thrown, marked not submitted (a lookup submits nothing), so a failed lookup
+ * never leads to a creation.
+ */
+async function findExistingParty(
+  client: CantonPrivyCip103Client,
+  account: CantonPrivyCip103Account,
+  partyHint: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  let found: unknown;
+  try {
+    found = await client.call("findParty", account, { partyHint }, { signal });
+  } catch (error) {
+    if (error instanceof CantonPrivyCip103Error) {
+      if (error.code === CODES.methodNotFound) return false;
+      if (error.data?.["submitted"] === false) throw error;
+      throw new CantonPrivyCip103Error(error.code, error.message, {
+        ...error.data,
+        submitted: false,
+      });
+    }
+    throw error;
+  }
+  if (
+    !isRecord(found) ||
+    found["partyId"] !== account.partyId ||
+    typeof found["exists"] !== "boolean"
+  ) {
+    throw new CantonPrivyError(
+      "TRANSPORT_INVALID_RESPONSE",
+      "transport",
+      "The backend's party lookup does not match the party.",
+    );
+  }
+  return found["exists"];
 }
 
 /**
@@ -1132,8 +1209,8 @@ export function validateRequestTtl(value: number): number {
 }
 
 export function validateIdentifier(value: unknown, label: string): string {
-  const normalized = typeof value === "string" ? value.trim() : "";
-  if (!normalized || normalized.length > 256 || /[\r\n]/u.test(normalized)) {
+  const normalized = normalizeIdentifier(value);
+  if (normalized === undefined) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",

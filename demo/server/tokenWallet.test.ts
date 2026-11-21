@@ -25,8 +25,9 @@ import {
   WalletSubmitError,
   createWallet,
   proveWalletOwnership,
+  type Cip103Provider,
   type Wallet,
-} from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+} from "@fairmint/canton-node-sdk/wallets";
 
 import { SimulationRuntime } from "./runtime.js";
 import {
@@ -126,10 +127,18 @@ async function setup(approval: CantonPrivyApproval = PROMPT) {
       backend: alice.backend,
     });
   const provider = await providerFor(approval);
-  const wallet = createWallet({
-    provider,
-    registry: createSimulatedRegistry(),
-  });
+  const walletFor = (
+    walletProvider: Cip103Provider,
+    options: { readonly isActive?: () => boolean } = {},
+  ) =>
+    createWallet({
+      provider: walletProvider,
+      partyId: party.partyId,
+      network: "devnet",
+      registry: createSimulatedRegistry(),
+      ...options,
+    });
+  const wallet = walletFor(provider);
   return {
     runtime,
     reads,
@@ -138,6 +147,7 @@ async function setup(approval: CantonPrivyApproval = PROMPT) {
     provider,
     providerFor,
     wallet,
+    walletFor,
   };
 }
 
@@ -151,7 +161,7 @@ describe("createWallet over the user-signed provider and the simulated registry"
     const { runtime, partyId, wallet } = await setup();
 
     runtime.faucetMintOffer(partyId, 100);
-    const offers = await wallet.listMintOffers();
+    const offers = (await wallet.loadState()).mintOffers;
     expect(offers).toHaveLength(1);
     expect(offers[0]).toMatchObject({
       holder: partyId,
@@ -170,10 +180,11 @@ describe("createWallet over the user-signed provider and the simulated registry"
       instrumentId: SIM_INSTRUMENT,
       amount: "10",
     };
-    await expect(wallet.previewTransfer(request)).resolves.toBe("offer");
-    const sent = await wallet.transfer({ ...request, memo: "Lunch" });
+    const plan = await wallet.planTransfer({ ...request, memo: "Lunch" });
+    expect(plan.kind).toBe("offer");
+    const sent = await plan.submit();
     expect(sent.kind).toBe("offer");
-    const { outgoing } = await wallet.listTransferOffers();
+    const { outgoing } = (await wallet.loadState()).transferOffers;
     expect(outgoing).toHaveLength(1);
     expect(outgoing[0]).toMatchObject({ receiver: SIM_ALICE, memo: "Lunch" });
     expect(await unlocked(wallet)).toBe("90.0000000000");
@@ -181,7 +192,7 @@ describe("createWallet over the user-signed provider and the simulated registry"
     expect(await unlocked(wallet)).toBe("100.0000000000");
 
     runtime.faucetIncomingTransfer(partyId, 5);
-    const incoming = (await wallet.listTransferOffers()).incoming;
+    const incoming = (await wallet.loadState()).transferOffers.incoming;
     expect(incoming).toHaveLength(1);
     expect(incoming[0]).toMatchObject({
       sender: SIM_ALICE,
@@ -191,7 +202,7 @@ describe("createWallet over the user-signed provider and the simulated registry"
     expect(await unlocked(wallet)).toBe("105.0000000000");
 
     runtime.faucetIncomingTransfer(partyId, 5);
-    const second = (await wallet.listTransferOffers()).incoming;
+    const second = (await wallet.loadState()).transferOffers.incoming;
     const holdingsBefore = runtime.getState().tokens.holdings;
     await wallet.rejectTransferOffer(second[0]!.contractId);
     // The faucet gift was never backed by a holding: rejecting it returns nothing to alice.
@@ -204,7 +215,10 @@ describe("createWallet over the user-signed provider and the simulated registry"
   it("proves ownership: node-sdk's proof verifies with the root verifyWalletOwnership, once", async () => {
     const { runtime, partyId, provider } = await setup();
     const challenge = runtime.ownershipChallenge(partyId);
-    const proof = await proveWalletOwnership(provider, { challenge, partyId });
+    const proof = await proveWalletOwnership(
+      { provider, partyId, network: "devnet" },
+      { challenge },
+    );
     expect(
       verifyWalletOwnership(proof, {
         expectedNonce: challenge.nonce,
@@ -240,7 +254,7 @@ describe("createWallet over the user-signed provider and the simulated registry"
       },
     });
     runtime.faucetMintOffer(partyId, 1);
-    const [offer] = await wallet.listMintOffers();
+    const [offer] = (await wallet.loadState()).mintOffers;
     const signedBefore = holder.signings.length;
     const declined = wallet.acceptMintOffer(offer!.contractId);
     await expect(declined).rejects.toBeInstanceOf(WalletSubmitError);
@@ -261,7 +275,7 @@ describe("createWallet over the user-signed provider and the simulated registry"
   it("privy-prompt: Privy's modal (showWalletUIs: true) approves and the write succeeds", async () => {
     const { runtime, partyId, wallet, user: holder } = await setup();
     runtime.faucetMintOffer(partyId, 1);
-    const [offer] = await wallet.listMintOffers();
+    const [offer] = (await wallet.loadState()).mintOffers;
     await expect(
       wallet.acceptMintOffer(offer!.contractId),
     ).resolves.toMatchObject({
@@ -302,17 +316,17 @@ describe("createWallet over the user-signed provider and the simulated registry"
   });
 
   it("rejects the second of two concurrent accepts of one mint offer (-32003, failed)", async () => {
-    const { runtime, partyId, user: holder, providerFor } = await setup();
+    const {
+      runtime,
+      partyId,
+      user: holder,
+      providerFor,
+      walletFor,
+    } = await setup();
     runtime.faucetMintOffer(partyId, 7);
-    const first = createWallet({
-      provider: await providerFor(PROMPT),
-      registry: createSimulatedRegistry(),
-    });
-    const second = createWallet({
-      provider: await providerFor(PROMPT),
-      registry: createSimulatedRegistry(),
-    });
-    const [offer] = await first.listMintOffers();
+    const first = walletFor(await providerFor(PROMPT));
+    const second = walletFor(await providerFor(PROMPT));
+    const [offer] = (await first.loadState()).mintOffers;
     const signed = holder.signings.length;
     // `first` is prepared, then held at its signature while `second` runs to completion.
     const release = holder.holdNextSignature();
@@ -332,7 +346,7 @@ describe("createWallet over the user-signed provider and the simulated registry"
   });
 
   it("refuses a transfer that lists one input holding twice (-32000)", async () => {
-    const { runtime, partyId, provider } = await setup();
+    const { runtime, partyId, provider, walletFor } = await setup();
     runtime.faucetMintOffer(partyId, 100);
     const sent: { method: string; params?: unknown }[] = [];
     const recording: typeof provider = {
@@ -342,18 +356,17 @@ describe("createWallet over the user-signed provider and the simulated registry"
         return provider.request(args as never);
       }) as typeof provider.request,
     };
-    const wallet = createWallet({
-      provider: recording,
-      registry: createSimulatedRegistry(),
-    });
-    const [offer] = await wallet.listMintOffers();
+    const wallet = walletFor(recording);
+    const [offer] = (await wallet.loadState()).mintOffers;
     await wallet.acceptMintOffer(offer!.contractId);
     sent.length = 0;
-    await wallet.transfer({
-      receiver: SIM_ALICE,
-      instrumentId: SIM_INSTRUMENT,
-      amount: "10",
-    });
+    await (
+      await wallet.planTransfer({
+        receiver: SIM_ALICE,
+        instrumentId: SIM_INSTRUMENT,
+        amount: "10",
+      })
+    ).submit();
     const write = sent.find((r) => r.method === "prepareExecuteAndWait");
     const params = structuredClone(write!.params) as {
       commands: {
@@ -368,7 +381,7 @@ describe("createWallet over the user-signed provider and the simulated registry"
     delete params.commandId;
     const transfer =
       params.commands[0]!.ExerciseCommand.choiceArgument.transfer;
-    const [change] = (await wallet.listHoldings()).filter(
+    const [change] = (await wallet.loadState()).holdings.filter(
       (h) => h.amount === "90.0000000000",
     );
     transfer.inputHoldingCids = [change!.contractId, change!.contractId];
@@ -379,26 +392,21 @@ describe("createWallet over the user-signed provider and the simulated registry"
     expect(await unlocked(wallet)).toBe("90.0000000000");
   });
 
-  it("falls back to the unpaged read once the participant refuses the paged one (405 -> 4200)", async () => {
+  it("reads one snapshot as the ledger end, then the unpaged ACS at that offset (Canton 3.5 serves no paged POST)", async () => {
     const { reads, wallet } = await setup();
     reads.length = 0;
-    await wallet.listHoldings();
+    await wallet.loadState();
     expect(reads).toStrictEqual([
       "/v2/state/ledger-end",
-      "/v2/state/active-contracts-page",
       "/v2/state/active-contracts",
     ]);
   });
 
   it("refuses every write once the session it belongs to ended (isActive)", async () => {
-    const { runtime, partyId, provider } = await setup();
+    const { runtime, partyId, provider, walletFor } = await setup();
     runtime.faucetMintOffer(partyId, 1);
-    const wallet = createWallet({
-      provider,
-      registry: createSimulatedRegistry(),
-      isActive: () => false,
-    });
-    const [offer] = await wallet.listMintOffers();
+    const wallet = walletFor(provider, { isActive: () => false });
+    const [offer] = (await wallet.loadState()).mintOffers;
     await expect(
       wallet.acceptMintOffer(offer!.contractId),
     ).rejects.toBeInstanceOf(WalletError);

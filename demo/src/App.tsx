@@ -1,21 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-privy-sdk";
 import {
   createCantonPrivyCip103Provider,
   onboardCantonPrivyParty,
-  type CantonPrivyCip103Provider,
+  type CantonPrivyUserSignedProvider,
 } from "@fairmint/canton-privy-sdk/browser";
-import {
-  createWallet,
-  type Wallet,
-} from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+import { createWallet, type Wallet } from "@fairmint/canton-node-sdk/wallets";
 
 import { createSimulatedRegistry } from "../server/simulatedRegistry.js";
 import { SIMULATION_NETWORK_ID } from "../server/simulationService.js";
 import { SIMULATION_AUDIENCE } from "./api";
 import { AppConfirmDialog } from "./AppConfirmDialog";
-import type { ApprovalMode } from "./approval";
+import { sdkApprovalMode, type ApprovalMode } from "./approval";
 import { ApprovalModeCard } from "./ApprovalModeCard";
 import { createDemoBackend } from "./backend";
 import { CodePanel } from "./CodePanel";
@@ -53,10 +50,10 @@ interface LatestResult {
   readonly operation: OperationSummary;
 }
 
-/** The provider and the token wallet over it, for one party, approval mode, key and simulation generation. */
+/** The provider and the token wallet over it, for one party, key and simulation generation (not per approval mode). */
 interface Connection {
   readonly partyId: string;
-  readonly provider: CantonPrivyCip103Provider;
+  readonly provider: CantonPrivyUserSignedProvider;
   readonly tokenWallet: Wallet;
 }
 
@@ -73,6 +70,8 @@ export function App() {
   const [mode, setMode] = useState<ControlMode>("browser");
   const [approvalMode, setApprovalMode] =
     useState<ApprovalMode>("privy-prompt");
+  // Read when a provider is built, so a new provider starts in the selected mode; a live one switches with setApproval.
+  const approvalModeRef = useRef(approvalMode);
   const [activity, setActivity] = useState<readonly ActivityItem[]>([]);
 
   const addActivity = useCallback(
@@ -88,7 +87,6 @@ export function App() {
   );
 
   const wallet = useSimulatedPrivyWallet({
-    approvalMode,
     onSilentSign: () =>
       addActivity(
         "Privy signed silently",
@@ -142,15 +140,19 @@ export function App() {
   const activeParty = mode === "browser" ? browserParty : managedParty;
   const browserPartyId = browserParty?.partyId ?? null;
 
-  // The CIP-0103 provider and node-sdk's token wallet, rebuilt for each party, approval mode (the wallet carries it),
-  // key and reset. A rebuild or reset ends the old token wallet: `isActive` refuses its in-flight writes.
+  // The CIP-0103 provider and node-sdk's token wallet, rebuilt for each party, key and reset (an approval mode change
+  // only calls provider.setApproval). A rebuild or reset ends the old token wallet: `isActive` refuses its in-flight
+  // writes.
   useEffect(() => {
     setConnection(null);
     const userWallet = wallet.wallet;
     if (!userWallet || !browserPartyId) return;
     let live = true;
     void createCantonPrivyCip103Provider({
-      wallet: userWallet,
+      wallet: {
+        ...userWallet,
+        approval: sdkApprovalMode(approvalModeRef.current),
+      },
       audience: SIMULATION_AUDIENCE,
       partyId: browserPartyId,
       networkId: SIMULATION_NETWORK_ID,
@@ -158,11 +160,15 @@ export function App() {
     }).then(
       (provider) => {
         if (!live) return;
+        // A mode switched while the provider was being built never reached setApproval: apply the live one now.
+        provider.setApproval(sdkApprovalMode(approvalModeRef.current));
         setConnection({
           partyId: browserPartyId,
           provider,
           tokenWallet: createWallet({
             provider,
+            partyId: browserPartyId,
+            network: "devnet", // selects DA's API; the simulated registry answers in its place
             registry: createSimulatedRegistry(),
             isActive: () => live && generation === backend.generation,
           }),
@@ -215,7 +221,7 @@ export function App() {
           // The one call outside CIP-0103: the backend prepares the topology, the user approves it (in the selected
           // approval mode), Privy signs its multi-hash.
           const party = await onboardCantonPrivyParty({
-            wallet: userWallet,
+            wallet: { ...userWallet, approval: sdkApprovalMode(approvalMode) },
             audience: SIMULATION_AUDIENCE,
             backend: backend.client,
             requestId: action.requestId,
@@ -226,7 +232,10 @@ export function App() {
             operation: {
               kind: "party",
               partyId: party.partyId,
-              reference: party.receipt.operationId,
+              // A recovered party was found on the ledger: nothing was signed, so there is no receipt.
+              reference: party.recovered
+                ? party.partyId
+                : party.receipt.operationId,
               outcome: party.outcome,
             },
           };
@@ -265,7 +274,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [addActivity, backend, refreshState, wallet.wallet],
+    [addActivity, approvalMode, backend, refreshState, wallet.wallet],
   );
 
   const handleCreateParty = () => {
@@ -324,12 +333,15 @@ export function App() {
 
   const handleApprovalMode = (next: ApprovalMode) => {
     if (next === approvalMode) return;
+    // The same provider, switched from its next signature on: no rebuild, and an approval already open keeps its mode.
+    connection?.provider.setApproval(sdkApprovalMode(next));
+    approvalModeRef.current = next;
     setApprovalMode(next);
     addActivity(
       "Approval mode changed",
       next === "privy-prompt"
-        ? "Privy's modal approves every signature. The provider was rebuilt; the party stays."
-        : "Your app's dialog approves, then Privy signs silently. The provider was rebuilt; the party stays.",
+        ? "Privy's modal approves every signature. provider.setApproval switched the same provider."
+        : "Your app's dialog approves, then Privy signs silently. provider.setApproval switched the same provider.",
       "neutral",
     );
   };

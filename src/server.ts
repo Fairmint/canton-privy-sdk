@@ -13,6 +13,7 @@ import {
   base64ToBytes,
   bytesToBase64,
   deriveCantonEd25519PublicKeyFingerprint,
+  deriveCantonPrivyPartyHint,
   deriveCantonPrivyStableId,
   ed25519PublicKeyBase64ToSolanaAddress,
   ed25519PublicKeyBase64ToStellarAddress,
@@ -29,6 +30,8 @@ import {
   type CantonPrivyPartyResult,
   type CantonPrivySignedSubmission,
   type CantonPrivySigningIntent,
+  type CantonPrivyTokenWalletCommand,
+  parseCantonPrivyTokenWalletCommand,
 } from "./index.js";
 import {
   boundedText,
@@ -295,9 +298,11 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
 }
 
 /**
- * Creates the external party whose key is a Privy-managed wallet (`wallet.kind: "privy-managed"`), finding the wallet
- * or, only when `allowCreate` is true, creating it. Server only. Calls `backend` in-process with `auth`: backend
- * `prepareParty`, the policy's approval of the topology, Privy raw signing (verified here), backend `allocateParty`.
+ * Creates or recovers the external party whose key is a Privy-managed wallet (`wallet.kind: "privy-managed"`), finding
+ * the wallet or, only when `allowCreate` is true, creating it. Server only. Calls `backend` in-process with `auth`:
+ * backend `findParty` first, and a party the participant already has is returned as `recovered` with no policy call
+ * and no Privy signature. Otherwise backend `prepareParty`, the policy's approval of the topology, Privy raw signing
+ * (verified here), backend `allocateParty`.
  */
 export async function onboardCantonPrivyParty<TAuth>(options: {
   readonly wallet: CantonPrivyManagedWallet;
@@ -309,8 +314,10 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
   readonly audience: string;
   readonly backend: CantonPrivyCip103Backend<TAuth>;
   readonly auth: CantonPrivyManagedAuth<TAuth>;
-  readonly requestId: string;
-  readonly partyHint: string;
+  /** Defaults to a stable ID of the audience and party, so a retry shares it. */
+  readonly requestId?: string;
+  /** Defaults to `deriveCantonPrivyPartyHint(key)`, `privy-<16 hex>`. */
+  readonly partyHint?: string;
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
   readonly signal?: AbortSignal;
@@ -326,13 +333,19 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
   const spec = validateManagedSpec(options.wallet);
   const backend = validateBackend(options.backend);
   const now = options.now ?? Date.now;
-  const partyHint = validateIdentifier(options.partyHint, "partyHint");
+  if (options.partyHint !== undefined) {
+    validateIdentifier(options.partyHint, "partyHint");
+  }
   const wallet = await resolveManagedWallet(spec, {
     allowCreate: options.allowCreate,
     ...(options.signal ? { signal: options.signal } : {}),
   });
   const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
     wallet.publicKeyBase64,
+  );
+  const partyHint = validateIdentifier(
+    options.partyHint ?? deriveCantonPrivyPartyHint(publicKeyBase64),
+    "partyHint",
   );
   const auth = resolveManagedAuth(options.auth, {
     partyId: `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`,
@@ -342,7 +355,9 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
     seam: createManagedSeam(spec, wallet, now),
     audience: options.audience,
     client: createInProcessCip103Client(backend, auth),
-    requestId: options.requestId,
+    ...(options.requestId !== undefined
+      ? { requestId: options.requestId }
+      : {}),
     partyHint,
     ...(options.maxPreparedTtlMs !== undefined
       ? { maxPreparedTtlMs: options.maxPreparedTtlMs }
@@ -1065,6 +1080,28 @@ export interface CantonPrivyCip103Ledger {
    * participant's `http-list-max-elements-limit`; do not raise that limit for the participant user this relays to.
    */
   read(input: CantonPrivyCip103Read): Promise<unknown>;
+  /**
+   * The synchronizer IDs the participant is connected to, for a backend given no `synchronizerId`: the backend accepts
+   * exactly one unique ID, and refuses none or several. Optional; {@link createNodeSdkCip103Ledger} implements it.
+   */
+  connectedSynchronizers?(): Promise<readonly string[]>;
+}
+
+/**
+ * What the backend's `authorize` hook judges: the command and its context, before the command policy runs. `action` is
+ * the token-wallet action the command is (`parseCantonPrivyTokenWalletCommand`), or null for anything else.
+ */
+export interface CantonPrivyCip103AuthorizeInput<TAuth> {
+  readonly auth: TAuth;
+  readonly account: CantonPrivyCip103Account;
+  readonly command: CantonPrivyCip103Command;
+  readonly disclosedContracts: readonly CantonPrivyCip103DisclosedContract[];
+  /** The synchronizer the caller asked for, when it named one. */
+  readonly synchronizerId?: string;
+  /** The vetted package IDs the caller asked the ledger to prefer, when it named any. */
+  readonly packageIdSelectionPreference?: readonly string[];
+  /** The token-wallet action the command is, or null for anything else. */
+  readonly action: CantonPrivyTokenWalletCommand | null;
 }
 
 export interface CantonPrivyCip103Response {
@@ -1182,6 +1219,28 @@ export interface CantonPrivyPartyLedger {
     readonly topologyTransactions: readonly string[];
     readonly submissionId: string;
   }): Promise<{ readonly outcome: "created" | "already-existed" }>;
+  /**
+   * Exact lookup of `partyId` on this participant, for onboarding's recovery. `exists` is whether the party exists;
+   * `hostedHere: false` says it exists but this participant does not host it (the backend then refuses it). Optional:
+   * without it, the backend's `findParty` is -32601 and onboarding creates the party as rc.5 did.
+   * {@link createNodeSdkPartyLedger} implements it.
+   */
+  findParty?(input: {
+    readonly partyId: string;
+    readonly publicKeyBase64: string;
+    readonly publicKeyFingerprint: string;
+  }): Promise<{ readonly exists: boolean; readonly hostedHere?: boolean }>;
+}
+
+/** What the onboarding's `onAllocated` hook receives: a party allocated or recovered for `auth`. */
+export interface CantonPrivyPartyAllocatedEvent<TAuth> {
+  readonly auth: TAuth;
+  readonly account: CantonPrivyCip103Account;
+  readonly partyId: string;
+  readonly partyHint: string;
+  /** `recovered`: `findParty` found it on the participant; nothing was allocated by this call. */
+  readonly outcome: "created" | "already-existed" | "recovered";
+  readonly recovered: boolean;
 }
 
 /** What the backend's `onError` hook receives for each error it answers. */
@@ -1195,6 +1254,8 @@ export interface CantonPrivyCip103ErrorEvent {
   readonly message: string;
   readonly category?: CantonPrivyCip103ErrorCategory;
   readonly cantonErrorId?: string;
+  /** The caller, as the backend's `subjectOf(auth)` names it, when that option is given. */
+  readonly subject?: string;
   /** What threw, when something did (the ledger port, a policy, `resolveAccount`). Server logs only. */
   readonly cause?: unknown;
 }
@@ -1206,6 +1267,8 @@ export interface CantonPrivyCip103ErrorEvent {
  */
 export const CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS = 5 * 60_000;
 const DEFAULT_PREPARED_TTL_MS = 5 * 60_000;
+/** How long a backend keeps the ledger's connected synchronizer. */
+const SYNCHRONIZER_CACHE_MS = 60_000;
 
 /**
  * The server half of every provider, for both wallet kinds: mount `handle` on one POST route, after authenticating
@@ -1226,7 +1289,12 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   readonly audience: string;
   /** At least 32 bytes of secret key material, shared by every instance that verifies submissions. */
   readonly secret: string | Uint8Array;
-  readonly replayStore: CantonPrivyReplayStore;
+  /**
+   * Defaults to {@link createInMemoryCantonPrivyReplayStore}, which covers this process only. Across instances the
+   * replay guard is the ledger's command deduplication (`deduplicationPeriodMs`), which {@link createNodeSdkCip103Ledger}
+   * forwards; a custom ledger port that cannot forward it needs a shared store here.
+   */
+  readonly replayStore?: CantonPrivyReplayStore;
   /**
    * How long a prepared operation stays signable (approval included). Defaults to 5 minutes; at most 15 minutes. Every
    * execute asks the ledger to deduplicate the command for the longer of `ttlMs` and the operation's own lifetime (another instance may have prepared it, up to 15 minutes), plus {@link CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS}.
@@ -1265,34 +1333,59 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
      */
     readonly packageIdSelectionPreference?: readonly string[];
   }) => Promise<boolean> | boolean;
-  /** Used when neither the request nor its disclosed contracts name a synchronizer, and for onboarding. */
-  readonly synchronizerId: string | (() => Promise<string>);
+  /**
+   * The app's own check, run before the command policy (`authorizeCommand`, or the default token-wallet policy). It can
+   * only narrow: both must return exactly true, and a false from either (deny wins) or a throw refuses. A denial here
+   * skips the policy and its coverage read.
+   */
+  readonly authorize?: (
+    input: CantonPrivyCip103AuthorizeInput<TAuth>,
+  ) => boolean | Promise<boolean>;
+  /**
+   * Used when neither the request nor its disclosed contracts name a synchronizer, and for onboarding. Defaults to the
+   * ledger's one connected synchronizer (`ledger.connectedSynchronizers()`), cached for 60 seconds.
+   */
+  readonly synchronizerId?: string | (() => Promise<string>);
   /** The largest `maxPageSize` of a paged read. Defaults to 1000; at least 200. */
   readonly maxPageSize?: number;
   /**
    * Called for every error the backend answers, with the real cause (`cause`: what the ledger port, a policy or
    * `resolveAccount` threw, when something threw). For the app's server logs only: the cause may name contracts,
    * parties or URLs, so never send it to the browser. The response carries only `code`, `message` and the bounded
-   * `data` (`category`, `cantonErrorId`, `status`). A throwing hook is ignored.
+   * `data` (`category`, `cantonErrorId`, `status`). A throwing hook is ignored. The hook never receives `auth` (which
+   * often holds an access token or a session); give `subjectOf` to name the caller in `event.subject`.
    */
   readonly onError?: (event: CantonPrivyCip103ErrorEvent) => void;
-  /** Party onboarding. Without it, `prepareParty` and `allocateParty` are -32601. */
+  /**
+   * Names the caller for `onError` (`event.subject`), for example `(auth) => auth.userId`. Return a stable ID, never a
+   * token. A throw or a non-string leaves `subject` out.
+   */
+  readonly subjectOf?: (auth: TAuth) => string;
+  /** Party onboarding. Without it, `findParty`, `prepareParty` and `allocateParty` are -32601. */
   readonly onboarding?: {
     readonly ledger: CantonPrivyPartyLedger;
-    /** Deny-by-default: may this caller create this party? */
+    /** Deny-by-default: may this caller create this party? Asked for `prepareParty` only (a lookup creates nothing). */
     readonly authorizeParty: (input: {
       readonly auth: TAuth;
       readonly account: CantonPrivyCip103Account;
       readonly partyHint: string;
     }) => Promise<boolean> | boolean;
+    /**
+     * Stores the app's own record of the party; awaited. Called for every allocated party (`created` or
+     * `already-existed`) and every party `findParty` finds (`recovered`). It may run more than once for the same party,
+     * so make it an upsert. If it throws after an allocation, the answer is -32603 with the `partyId`; onboarding
+     * again recovers the party and calls it again.
+     */
+    readonly onAllocated?: (
+      event: CantonPrivyPartyAllocatedEvent<TAuth>,
+    ) => void | Promise<void>;
   };
 }): Promise<CantonPrivyCip103Backend<TAuth>> {
   const invalidOption = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
-  if (
-    !isRecord(options.replayStore) ||
-    typeof options.replayStore.claim !== "function"
-  ) {
+  const replayStore =
+    options.replayStore ?? createInMemoryCantonPrivyReplayStore();
+  if (!isRecord(replayStore) || typeof replayStore.claim !== "function") {
     throw invalidOption("replayStore must be a CantonPrivyReplayStore.");
   }
   if (
@@ -1312,14 +1405,32 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   ) {
     throw invalidOption("authorizeCommand must be a function.");
   }
+  if (
+    options.authorize !== undefined &&
+    typeof options.authorize !== "function"
+  ) {
+    throw invalidOption("authorize must be a function.");
+  }
   if (options.onError !== undefined && typeof options.onError !== "function") {
     throw invalidOption("onError must be a function.");
   }
   if (
+    options.subjectOf !== undefined &&
+    typeof options.subjectOf !== "function"
+  ) {
+    throw invalidOption("subjectOf must be a function.");
+  }
+  if (options.synchronizerId === undefined) {
+    if (typeof options.ledger.connectedSynchronizers !== "function") {
+      throw invalidOption(
+        "synchronizerId is required unless the ledger implements connectedSynchronizers.",
+      );
+    }
+  } else if (
     typeof options.synchronizerId !== "function" &&
     !isBoundedIdentifier(options.synchronizerId)
   ) {
-    throw invalidOption("synchronizerId is required.");
+    throw invalidOption("synchronizerId is invalid.");
   }
   const onboarding = options.onboarding;
   if (
@@ -1328,10 +1439,14 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       !isRecord(onboarding.ledger) ||
       typeof onboarding.ledger.generateTopology !== "function" ||
       typeof onboarding.ledger.allocate !== "function" ||
-      typeof onboarding.authorizeParty !== "function")
+      (onboarding.ledger.findParty !== undefined &&
+        typeof onboarding.ledger.findParty !== "function") ||
+      typeof onboarding.authorizeParty !== "function" ||
+      (onboarding.onAllocated !== undefined &&
+        typeof onboarding.onAllocated !== "function"))
   ) {
     throw invalidOption(
-      "onboarding must be { ledger: CantonPrivyPartyLedger, authorizeParty }.",
+      "onboarding must be { ledger: CantonPrivyPartyLedger, authorizeParty, onAllocated? }.",
     );
   }
   const maxPageSize = options.maxPageSize ?? DEFAULT_MAX_PAGE_SIZE;
@@ -1346,7 +1461,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     await createCantonPrivyOperationIssuer({
       audience: options.audience,
       secret: options.secret,
-      replayStore: options.replayStore,
+      replayStore,
       ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
       ...(options.now !== undefined ? { now: options.now } : {}),
     });
@@ -1364,6 +1479,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       ...(options.now !== undefined ? { now: options.now } : {}),
     });
   const { ledger } = options;
+  const now = options.now ?? Date.now;
   const ttlMs = options.ttlMs ?? DEFAULT_PREPARED_TTL_MS;
   /**
    * The deduplication period of one execute: the longer of this instance's `ttlMs` and the verified operation's own
@@ -1425,7 +1541,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         error instanceof CantonPrivyCip103Error
           ? error
           : fail(CODES.internalError, "Internal error.", undefined, error);
-      report(failure, trace);
+      report(failure, trace, auth);
       return {
         status: cantonPrivyCip103HttpStatus(failure.code),
         body: {
@@ -1439,12 +1555,22 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     }
   }
 
-  function report(failure: CantonPrivyCip103Error, trace: Trace): void {
+  function report(
+    failure: CantonPrivyCip103Error,
+    trace: Trace,
+    auth: TAuth,
+  ): void {
     const { onError } = options;
     if (!onError) return;
     const category = failure.data?.["category"];
     const cantonErrorId = failure.data?.["cantonErrorId"];
     const cause = causes.get(failure);
+    let subject: unknown;
+    try {
+      subject = options.subjectOf?.(auth);
+    } catch {
+      subject = undefined;
+    }
     try {
       const returned: unknown = onError(
         Object.freeze({
@@ -1456,6 +1582,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
             ? { category: category as CantonPrivyCip103ErrorCategory }
             : {}),
           ...(typeof cantonErrorId === "string" ? { cantonErrorId } : {}),
+          ...(typeof subject === "string" ? { subject } : {}),
           ...(cause !== undefined ? { cause } : {}),
         }),
       );
@@ -1497,7 +1624,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       op !== "execute" &&
       op !== "ledgerApi" &&
       op !== "prepareParty" &&
-      op !== "allocateParty"
+      op !== "allocateParty" &&
+      op !== "findParty"
     ) {
       throw fail(CODES.methodNotFound, "Unknown operation.");
     }
@@ -1510,6 +1638,22 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       trace.partyId = claimedAccount["partyId"];
     }
     const params = body["params"];
+    if (op === "findParty") {
+      if (!onboarding || typeof onboarding.ledger.findParty !== "function") {
+        throw fail(CODES.methodNotFound, "Party lookup is not offered.");
+      }
+      try {
+        return await findParty(
+          onboarding,
+          await authenticate(body["account"], auth, op),
+          params,
+          auth,
+        );
+      } catch (error) {
+        // A lookup submits nothing.
+        throw notSubmitted(error);
+      }
+    }
     if (op === "prepareParty" || op === "allocateParty") {
       if (!onboarding) {
         throw fail(CODES.methodNotFound, "Party onboarding is not offered.");
@@ -1529,6 +1673,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           await authenticate(body["account"], auth, op),
           params,
           progress,
+          auth,
         );
       } catch (error) {
         throw progress.handedToLedger ? error : notSubmitted(error);
@@ -1665,11 +1810,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     }
 
     let allowed: unknown;
-    const policyInput = {
-      auth,
-      account,
-      command,
-      disclosedContracts,
+    const synchronizerAndPreference = {
       ...(requested !== undefined
         ? { synchronizerId: requested as string }
         : {}),
@@ -1680,6 +1821,47 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
             ]),
           }
         : {}),
+    };
+    if (options.authorize) {
+      let action: CantonPrivyTokenWalletCommand | null;
+      try {
+        action = parseCantonPrivyTokenWalletCommand(command);
+      } catch {
+        action = null;
+      }
+      try {
+        allowed = await options.authorize(
+          Object.freeze({
+            auth,
+            account,
+            command,
+            disclosedContracts,
+            ...synchronizerAndPreference,
+            action,
+          }),
+        );
+      } catch (error) {
+        throw fail(
+          CODES.internalError,
+          "The command policy failed.",
+          { submitted: false },
+          error,
+        );
+      }
+      // Deny wins: the command policy (and its coverage read) runs only once the app's check said exactly true.
+      if (allowed !== true) {
+        throw fail(CODES.invalidInput, "Command not allowed.", {
+          category: "not-allowed",
+          submitted: false,
+        });
+      }
+    }
+    const policyInput = {
+      auth,
+      account,
+      command,
+      disclosedContracts,
+      ...synchronizerAndPreference,
     };
     try {
       allowed = await authorizeCommand(policyInput);
@@ -1782,19 +1964,60 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     }
     const [shared] = named;
     if (shared !== undefined) return shared;
-    let fallback: unknown;
+    return defaultSynchronizer();
+  }
+
+  /** The configured synchronizer, else the ledger's one connected synchronizer (a success is cached for 60 seconds). */
+  let connected: { readonly id: string; readonly at: number } | undefined;
+  async function defaultSynchronizer(): Promise<string> {
+    const notConfigured = (cause: unknown) =>
+      fail(
+        CODES.internalError,
+        "No synchronizer is configured.",
+        { submitted: false },
+        cause,
+      );
+    if (options.synchronizerId !== undefined) {
+      let fallback: unknown;
+      try {
+        fallback =
+          typeof options.synchronizerId === "function"
+            ? await options.synchronizerId()
+            : options.synchronizerId;
+      } catch (error) {
+        throw notConfigured(error);
+      }
+      if (!isBoundedIdentifier(fallback)) {
+        throw notConfigured(new Error("synchronizerId gave no synchronizer."));
+      }
+      return fallback;
+    }
+    const at = now();
+    if (connected !== undefined && at - connected.at < SYNCHRONIZER_CACHE_MS) {
+      return connected.id;
+    }
+    let ids: unknown;
     try {
-      fallback =
-        typeof options.synchronizerId === "function"
-          ? await options.synchronizerId()
-          : options.synchronizerId;
-    } catch {
-      fallback = undefined;
+      ids = await ledger.connectedSynchronizers?.();
+    } catch (error) {
+      throw notConfigured(error);
     }
-    if (!isBoundedIdentifier(fallback)) {
-      throw fail(CODES.internalError, "No synchronizer is configured.");
+    const unique = Array.isArray(ids)
+      ? [...new Set(ids as unknown[])]
+      : undefined;
+    if (
+      unique === undefined ||
+      unique.length !== 1 ||
+      !isBoundedIdentifier(unique[0])
+    ) {
+      throw notConfigured(
+        new Error(
+          `The participant is connected to ${String(unique?.length ?? 0)} synchronizers; pass synchronizerId.`,
+        ),
+      );
     }
-    return fallback;
+    connected = { id: unique[0], at };
+    return unique[0];
   }
 
   async function execute(
@@ -2026,11 +2249,95 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     }
   }
 
+  /**
+   * The exact party `partyHint::fingerprint` of the caller's key. Its existence proves the key: the namespace is the
+   * key's fingerprint, already checked against the claimed key, which `resolveAccount` tied to the caller.
+   */
+  async function findParty(
+    party: NonNullable<typeof onboarding>,
+    account: CantonPrivyCip103Account,
+    params: unknown,
+    auth: TAuth,
+  ): Promise<CantonPrivyCip103Wire["findParty"]["result"]> {
+    if (
+      !isRecord(params) ||
+      !hasOnlyKeys(params, ["partyHint"]) ||
+      !isBoundedIdentifier(params["partyHint"])
+    ) {
+      throw badParams("findParty takes { partyHint }.");
+    }
+    const partyHint = params["partyHint"];
+    const publicKeyFingerprint = deriveCantonEd25519PublicKeyFingerprint(
+      account.publicKeyBase64,
+    );
+    if (
+      partyHint.includes("::") ||
+      account.partyId !== `${partyHint}::${publicKeyFingerprint}`
+    ) {
+      throw badParams("partyHint must be the account's party hint.");
+    }
+    let found: unknown;
+    try {
+      found = await party.ledger.findParty?.({
+        partyId: account.partyId,
+        publicKeyBase64: account.publicKeyBase64,
+        publicKeyFingerprint,
+      });
+    } catch (error) {
+      throw ledgerFailure(
+        error,
+        "The ledger could not look up the party.",
+        undefined,
+        true,
+      );
+    }
+    if (
+      !isRecord(found) ||
+      typeof found["exists"] !== "boolean" ||
+      (found["hostedHere"] !== undefined &&
+        typeof found["hostedHere"] !== "boolean")
+    ) {
+      throw fail(
+        CODES.internalError,
+        "The ledger returned an invalid party lookup.",
+      );
+    }
+    if (!found["exists"]) return { partyId: account.partyId, exists: false };
+    if (found["hostedHere"] === false) {
+      throw fail(
+        CODES.invalidInput,
+        "The party exists but is not hosted on this participant.",
+        { category: "not-allowed" },
+      );
+    }
+    try {
+      await party.onAllocated?.(
+        Object.freeze({
+          auth,
+          account,
+          partyId: account.partyId,
+          partyHint,
+          outcome: "recovered",
+          recovered: true,
+        }),
+      );
+    } catch (error) {
+      throw fail(
+        CODES.internalError,
+        "The party exists but the app could not record it; onboard again to recover it.",
+        { partyId: account.partyId },
+        error,
+      );
+    }
+    return { partyId: account.partyId, exists: true };
+  }
+
   async function allocateParty(
     party: NonNullable<typeof onboarding>,
     account: CantonPrivyCip103Account,
     params: unknown,
     progress: { handedToLedger: boolean },
+    auth: TAuth,
   ): Promise<CantonPrivyCip103Wire["allocateParty"]["result"]> {
     const submission = readSubmission(params);
     let verified: VerifiedCantonPrivySubmission<PartyState>;
@@ -2087,7 +2394,25 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         "The party allocation outcome is unknown.",
       );
     }
-    const now = options.now ?? Date.now;
+    try {
+      await party.onAllocated?.(
+        Object.freeze({
+          auth,
+          account,
+          partyId: operation.partyId,
+          partyHint: state.partyHint,
+          outcome,
+          recovered: false,
+        }),
+      );
+    } catch (error) {
+      throw fail(
+        CODES.internalError,
+        "The party was allocated but the app could not record it; onboard again to recover it.",
+        { partyId: operation.partyId, submitted: true },
+        error,
+      );
+    }
     return {
       operationId: operation.operationId,
       requestId: operation.requestId,
@@ -2418,6 +2743,8 @@ export interface CantonPrivyNodeSdkLedgerClient {
      */
     options?: { readonly requestSemantics?: "read" | "mutation" },
   ): Promise<T>;
+  /** node-sdk's configured party (it throws when none is configured); the default party for connected synchronizers. */
+  getPartyId?(): string;
 }
 
 /**
@@ -2440,7 +2767,12 @@ export function createNodeSdkCip103Ledger(options: {
   readonly userId: string;
   /** Defaults to `HASHING_SCHEME_VERSION_V2`. */
   readonly hashingSchemeVersion?: CantonPrivyCip103HashingScheme;
-}): CantonPrivyCip103Ledger {
+  /**
+   * The party `/v2/state/connected-synchronizers` is asked about (the Ledger JSON API requires one), for a backend
+   * given no `synchronizerId`. Defaults to `ledgerClient.getPartyId()`, node-sdk's configured party.
+   */
+  readonly synchronizerParty?: string;
+}): Required<CantonPrivyCip103Ledger> {
   const { ledgerClient } = options;
   if (
     !isRecord(ledgerClient) ||
@@ -2455,6 +2787,10 @@ export function createNodeSdkCip103Ledger(options: {
     );
   }
   const userId = validateRequiredString(options.userId, "userId");
+  const synchronizerParty =
+    options.synchronizerParty === undefined
+      ? undefined
+      : validateRequiredString(options.synchronizerParty, "synchronizerParty");
   const hashingSchemeVersion =
     options.hashingSchemeVersion ?? "HASHING_SCHEME_VERSION_V2";
   if (!HASHING_SCHEMES.includes(hashingSchemeVersion)) {
@@ -2609,5 +2945,62 @@ export function createNodeSdkCip103Ledger(options: {
         throw error;
       }
     },
+
+    async connectedSynchronizers() {
+      let party = synchronizerParty;
+      if (
+        party === undefined &&
+        typeof ledgerClient.getPartyId === "function"
+      ) {
+        try {
+          party = ledgerClient.getPartyId();
+        } catch {
+          // node-sdk throws when no party is configured.
+          party = undefined;
+        }
+      }
+      if (typeof party !== "string" || party.length === 0) {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "The connected synchronizers need a party: pass synchronizerId or synchronizerParty.",
+        );
+      }
+      const response = await ledgerClient.makeGetRequest<unknown>(
+        url(
+          `/v2/state/connected-synchronizers?party=${encodeURIComponent(party)}`,
+        ),
+        config,
+      );
+      const list =
+        isRecord(response) && Array.isArray(response["connectedSynchronizers"])
+          ? (response["connectedSynchronizers"] as unknown[])
+          : null;
+      if (list === null) {
+        throw new CantonPrivyError(
+          "TRANSPORT_INVALID_RESPONSE",
+          "transport",
+          "The participant returned an invalid list of connected synchronizers.",
+        );
+      }
+      const ids = new Set<string>();
+      for (const entry of list) {
+        const id = isRecord(entry) ? entry["synchronizerId"] : undefined;
+        if (typeof id === "string" && id.length > 0) ids.add(id);
+      }
+      return [...ids];
+    },
   };
 }
+
+export { createNodeSdkPartyLedger } from "./server/party-ledger.js";
+export {
+  createCantonPrivyServer,
+  type CantonPrivyServer,
+  type CantonPrivyServerCaller,
+  type CantonPrivyServerErrorEvent,
+} from "./server/handler.js";
+export {
+  createInMemoryCantonPrivyRateLimiter,
+  type CantonPrivyRateLimiter,
+} from "./server/rate-limit.js";

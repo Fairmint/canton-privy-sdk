@@ -1,5 +1,5 @@
 import { toSafeCantonPrivyError } from "@fairmint/canton-privy-sdk";
-import { describeWalletError } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+import { describeWalletError } from "@fairmint/canton-node-sdk/wallets";
 
 /**
  * One line for any error the page shows, through node-sdk's `describeWalletError` (the user-facing sentence and its

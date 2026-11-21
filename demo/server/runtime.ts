@@ -15,7 +15,7 @@ import {
 
 // The package root is Node-only (server code); the page imports only the browser-safe wallets entry.
 import { verifyWalletOwnership } from "@fairmint/canton-node-sdk";
-import type { WalletOwnershipChallenge } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+import type { WalletOwnershipChallenge } from "@fairmint/canton-node-sdk/wallets";
 
 import {
   InMemoryAuthorizationKeyStore,
@@ -137,7 +137,8 @@ export class SimulationRuntime {
       operation: {
         kind: "party",
         partyId: party.partyId,
-        reference: party.receipt.operationId,
+        // A recovered party was found on the ledger: nothing was signed, so there is no receipt.
+        reference: party.recovered ? party.partyId : party.receipt.operationId,
         outcome: party.outcome,
       },
       signer: this.#signer(party.publicKeyBase64),

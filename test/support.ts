@@ -108,12 +108,20 @@ export function createTestLedger() {
 /**
  * A participant's party onboarding in memory. `allocate` is idempotent. The multi-hash is fresh per call unless
  * `deterministicMultiHash`, when it is the same for the same party (as Canton may give for the same key, hint and
- * synchronizer), so a repeat onboarding is the same operation.
+ * synchronizer), so a repeat onboarding is the same operation. With `lookup`, it also implements `findParty` (an rc.6
+ * participant port); without it, the backend answers `findParty` with -32601, as an rc.5 port.
  */
 export function createTestPartyLedger(
-  options: { readonly deterministicMultiHash?: boolean } = {},
+  options: {
+    readonly deterministicMultiHash?: boolean;
+    readonly lookup?: boolean;
+    /** Parties the participant already has. */
+    readonly existing?: readonly string[];
+    /** `hostedHere` of every party found; defaults to true. */
+    readonly hostedHere?: boolean;
+  } = {},
 ) {
-  const parties = new Set<string>();
+  const parties = new Set<string>(options.existing ?? []);
   let generated = 0;
   const generateTopology = vi.fn<CantonPrivyPartyLedger["generateTopology"]>(
     async (input) => {
@@ -135,7 +143,19 @@ export function createTestPartyLedger(
     parties.add(input.partyId);
     return { outcome: existed ? "already-existed" : "created" };
   });
-  return { generateTopology, allocate };
+  const findParty = vi.fn<NonNullable<CantonPrivyPartyLedger["findParty"]>>(
+    async (input) =>
+      parties.has(input.partyId)
+        ? { exists: true, hostedHere: options.hostedHere ?? true }
+        : { exists: false },
+  );
+  return {
+    generateTopology,
+    allocate,
+    ...(options.lookup ? { findParty } : {}),
+    parties,
+    findPartyMock: findParty,
+  };
 }
 
 export type TestAuth =

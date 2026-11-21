@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 
+import { normalizeIdentifier } from "./internal/identifier.js";
 import { INVISIBLE_CHARACTERS } from "./internal/token-wallet.js";
 import { payloadHexSchema } from "./internal/schemas.js";
 import {
@@ -7,6 +8,9 @@ import {
   type CantonPrivyInstrumentId,
   type CantonPrivyTokenWalletCommand,
 } from "./internal/token-wallet.js";
+
+export { isCantonPrivyProvider } from "./internal/registry.js";
+export type { CantonPrivyCip103Provider } from "./internal/provider.js";
 
 export type CantonSigningPurpose =
   "external-party-topology" | "interactive-submission";
@@ -589,7 +593,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 // CIP-0103 (Canton dApp API): types and codes the browser provider and the server backend share.
 
 /** This package's version, reported by the CIP-0103 provider's `status`. */
-export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.5";
+export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.6";
 
 /** CIP-0103 error codes (EIP-1193 and EIP-1474), as `ProviderRpcError.code`. */
 export const CANTON_PRIVY_CIP103_ERROR_CODES = {
@@ -748,6 +752,15 @@ export interface CantonPrivyCip103Wire {
     readonly params: CantonPrivySignedSubmission;
     readonly result: CantonPrivyOperationReceipt;
   };
+  /**
+   * Looks up the exact party `partyHint::fingerprint` of the account's key on the participant, so onboarding can
+   * recover an existing party without signing anything. The account is `{ partyId: partyHint::fingerprint,
+   * publicKeyBase64 }`. A read: it creates nothing.
+   */
+  readonly findParty: {
+    readonly params: { readonly partyHint: string };
+    readonly result: { readonly partyId: string; readonly exists: boolean };
+  };
 }
 
 /** How a provider reaches the app's backend (see {@link CantonPrivyCip103Wire}). */
@@ -808,14 +821,73 @@ export type CantonPrivySigningIntent =
       readonly prepared: Omit<CantonPrivyPreparedOperation, "bindingToken">;
     };
 
-/** What onboarding a party returns, for either wallet kind. */
-export interface CantonPrivyPartyResult {
-  readonly walletKind: CantonPrivyWalletKind;
-  readonly partyId: string;
-  /** The party's key, base64 DER. */
-  readonly publicKeyBase64: string;
-  readonly outcome: "created" | "already-existed";
-  readonly receipt: CantonPrivyOperationReceipt;
+/**
+ * What onboarding a party returns, for either wallet kind. A party found on the ledger is `recovered`: nothing was
+ * signed or submitted, so there is no receipt. Check `recovered` (or `outcome === "recovered"`) before reading
+ * `receipt`.
+ */
+export type CantonPrivyPartyResult =
+  | {
+      readonly walletKind: CantonPrivyWalletKind;
+      readonly partyId: string;
+      /** The party's key, base64 DER. */
+      readonly publicKeyBase64: string;
+      /** `created` is reported at most once per party, as the backend observed it; a repeat is `already-existed`. */
+      readonly outcome: "created" | "already-existed";
+      readonly recovered: false;
+      readonly receipt: CantonPrivyOperationReceipt;
+    }
+  | {
+      readonly walletKind: CantonPrivyWalletKind;
+      readonly partyId: string;
+      /** The party's key, base64 DER. */
+      readonly publicKeyBase64: string;
+      readonly outcome: "recovered";
+      readonly recovered: true;
+    };
+
+/**
+ * The default party hint for a key: `privy-` and the 16 hex characters after the fingerprint's `1220` multihash prefix.
+ * Deterministic, so onboarding the same key again targets the same party.
+ */
+export function deriveCantonPrivyPartyHint(publicKeyBase64: string): string {
+  return `privy-${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64).slice(4, 20)}`;
+}
+
+/**
+ * The party ID `partyHint::fingerprint` of a key; `partyHint` defaults to {@link deriveCantonPrivyPartyHint}. The hint
+ * is trimmed and checked exactly as onboarding does, so the ID is the one onboarding with the same hint allocates.
+ */
+export function deriveCantonPrivyPartyId(
+  publicKeyBase64: string,
+  partyHint?: string,
+): string {
+  const hint = normalizeIdentifier(
+    partyHint ?? deriveCantonPrivyPartyHint(publicKeyBase64),
+  );
+  if (hint === undefined) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "partyHint is invalid.",
+    );
+  }
+  if (hint.includes("::")) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "partyHint must not contain the Canton party separator (::).",
+    );
+  }
+  const partyId = `${hint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`;
+  if (partyId.length > 256) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "partyHint is too long: the party id would exceed 256 characters.",
+    );
+  }
+  return partyId;
 }
 
 /** One labelled line of an approval prompt, for an app's own dialog. */
