@@ -110,7 +110,9 @@ export function createNodeSdkPartyLedger(options: {
       const transactions = topology["topologyTransactions"];
       if (
         partyId !== `${input.partyHint}::${input.publicKeyFingerprint}` ||
-        topology["publicKeyFingerprint"] !== input.publicKeyFingerprint
+        // The party id already carries the fingerprint; a participant may leave the redundant field out.
+        (topology["publicKeyFingerprint"] !== undefined &&
+          topology["publicKeyFingerprint"] !== input.publicKeyFingerprint)
       ) {
         throw invalidResponse(
           "The participant generated a topology for another party or key.",

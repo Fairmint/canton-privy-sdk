@@ -879,7 +879,15 @@ export function deriveCantonPrivyPartyId(
       "partyHint must not contain the Canton party separator (::).",
     );
   }
-  return `${hint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`;
+  const partyId = `${hint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`;
+  if (partyId.length > 256) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "partyHint is too long: the party id would exceed 256 characters.",
+    );
+  }
+  return partyId;
 }
 
 /** One labelled line of an approval prompt, for an app's own dialog. */

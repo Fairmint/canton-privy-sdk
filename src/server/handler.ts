@@ -78,7 +78,8 @@ const SUBJECT_PATTERN = /^[^\u0000-\u001F\u007F]{1,256}$/u;
 const WINDOW_MS = 60_000;
 const DEFAULT_READS_PER_MINUTE = 120;
 const DEFAULT_WRITES_PER_MINUTE = 10;
-const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
+// Room for a 1 MiB binding token, 2 MiB of disclosed contracts and the signed envelope.
+const DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
 /**
@@ -152,7 +153,7 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
     readonly readsPerMinute?: number;
     /** Writes per caller per minute. Defaults to 10. */
     readonly writesPerMinute?: number;
-    /** The largest body accepted. Defaults to 1 MiB; at most 16 MiB. */
+    /** The largest body accepted. Defaults to 4 MiB (a 1 MiB binding token, 2 MiB of disclosed contracts and the signed envelope); at most 16 MiB. */
     readonly maxBodyBytes?: number;
     /** Defaults to {@link createInMemoryCantonPrivyRateLimiter} (one instance). */
     readonly limiter?: CantonPrivyRateLimiter;

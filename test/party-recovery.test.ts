@@ -527,6 +527,32 @@ describe("onboarding with recovery", () => {
     expect(setup.appConfirm).not.toHaveBeenCalled();
   });
 
+  it("rejects as cancelled when the signal aborts and the pending lookup then rejects", async () => {
+    let fail: ((reason: unknown) => void) | undefined;
+    const setup = await userSignedSetup({
+      client: (inner) => ({
+        call: (op, account, params, options) =>
+          op === "findParty"
+            ? new Promise((_resolve, reject) => {
+                fail = reject;
+              })
+            : inner.call(op, account, params, options),
+      }),
+    });
+    const controller = new AbortController();
+    const pending = setup.onboard({
+      partyHint: "alice",
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => {
+      expect(fail).toBeDefined();
+    });
+    controller.abort();
+    fail?.(new TypeError("fetch failed"));
+    await expect(pending).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
+    expect(setup.ops).toEqual([]);
+  });
+
   it("trims the hint exactly as deriveCantonPrivyPartyId does, and refuses the hints it refuses", async () => {
     const setup = await userSignedSetup();
     const derived = deriveCantonPrivyPartyId(
@@ -623,6 +649,9 @@ describe("party hint helpers", () => {
     expect(deriveCantonPrivyPartyId(key.publicKeyBase64, " alice\t")).toBe(
       key.partyId,
     );
+    expect(() =>
+      deriveCantonPrivyPartyId(key.publicKeyBase64, "a".repeat(187)),
+    ).toThrow(/256/u);
   });
 });
 
@@ -697,6 +726,22 @@ describe("createNodeSdkPartyLedger", () => {
       },
       options: { requestSemantics: "read" },
     });
+  });
+
+  it("accepts a matching topology that leaves out the redundant fingerprint", async () => {
+    const input = await partyInput();
+    const { client } = fakeClient({
+      post: () => ({
+        partyId: input.partyId,
+        topologyTransactions: ["dHg="],
+        multiHash: "EiA=",
+      }),
+    });
+    await expect(
+      createNodeSdkPartyLedger({ ledgerClient: client }).generateTopology(
+        input,
+      ),
+    ).resolves.toMatchObject({ partyId: input.partyId });
   });
 
   it("refuses a topology for another party or key", async () => {

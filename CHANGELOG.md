@@ -10,7 +10,7 @@ signs. Release candidates may break; the one break below has a migration line.
 - **`createCantonPrivyServer({ ledgerClient, userId, audience, network, secret, verifyRequest, writes, ... })`**
   (`/server`): the CIP-0103 backend and party onboarding behind one fetch-style `handle(request): Promise<Response>`.
   GET answers the browser's configuration to an authenticated caller; POST is checked for body size (413, default
-  1 MiB), JSON content type (415), JSON (400), a known operation (404, before authentication), `verifyRequest` (401),
+  4 MiB), JSON content type (415), JSON (400), a known operation (404, before authentication), `verifyRequest` (401),
   the `writes` gate (deny by default: `prepare`, `execute`, `prepareParty` and `allocateParty` need `writes` to return
   exactly true) and a per-caller rate limit (429 with `retry-after`; 120 reads and 10 writes a minute, charged before
   the `writes` gate so refused writes spend the budget; a throwing limiter fails closed). Construction refuses a

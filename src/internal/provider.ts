@@ -949,7 +949,14 @@ export async function runOnboardingCore<TContext>(options: {
   const cleanup = linkAbortSignal(options.signal, controller);
   const signal = controller.signal;
   try {
-    const exists = await findExistingParty(client, account, partyHint, signal);
+    let exists: boolean;
+    try {
+      exists = await findExistingParty(client, account, partyHint, signal);
+    } catch (error) {
+      // A cancelled lookup that rejects is a cancellation, not a backend failure.
+      throwIfAborted(signal, abortPhase);
+      throw error;
+    }
     // A cancellation during the lookup wins over its answer, as it does on the missing-party path.
     throwIfAborted(signal, abortPhase);
     if (exists) {
