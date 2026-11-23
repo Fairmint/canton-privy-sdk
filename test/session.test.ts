@@ -1463,6 +1463,46 @@ describe("the party lookup: not found versus unavailable", () => {
     expect(t.partyLedger.allocate).not.toHaveBeenCalled();
   });
 
+  it("clears a missing mark when a later recovery finds the party", async () => {
+    const key = await createEd25519Key();
+    const storedPartyId = `gone::${key.fingerprint}`;
+    const t = await setup({
+      keys: [key],
+      list: { complete: false },
+      partyPolicy: { storedPartyId },
+    });
+    t.partyLedger.listPartiesMock.mockResolvedValue({
+      parties: [],
+      complete: false,
+    });
+    t.session.update(t.hook());
+    await t.session.load({ recoverPreferred: true });
+    expect(t.session.getSnapshot()).toMatchObject({
+      partyId: null,
+      parties: [
+        expect.objectContaining({ partyId: storedPartyId, missing: true }),
+      ],
+    });
+    // Another device created it meanwhile; the next recovery finds and binds it, and the mark goes.
+    t.partyLedger.parties.add(storedPartyId);
+    await expect(t.session.load({ recoverPreferred: true })).resolves.toEqual({
+      status: "done",
+    });
+    expect(t.session.getSnapshot()).toMatchObject({
+      partyId: storedPartyId,
+      parties: [
+        expect.objectContaining({
+          partyId: storedPartyId,
+          current: true,
+          listed: false,
+          missing: false,
+        }),
+      ],
+    });
+    expect(t.session.createBlocker("gone")).toBe("taken");
+    expect(t.partyLedger.allocate).not.toHaveBeenCalled();
+  });
+
   it("drops a missing mark once a choice's re-list lists the party", async () => {
     const key = await createEd25519Key();
     const storedPartyId = `gone::${key.fingerprint}`;

@@ -156,8 +156,9 @@ export interface CantonPrivySessionPartyChoice extends CantonPrivyPartyChoice {
    * True when this session looked the party up (a returning visit's recovery, or `choose`) and the backend answered
    * that the participant does not have it, for example a stored party that is gone. Only a row the list left out
    * (`listed: false`) can be missing; a backend without the lookup (-32601) never marks one. `create` may take its hint
-   * again; `choose` looks it up again (a party that appeared since is chosen and the mark cleared). Reset when the
-   * parties are listed again, except for a row the new list still leaves out.
+   * again; `choose` looks it up again (a party that appeared since is chosen and the mark cleared). Any lookup that
+   * finds the party, a later recovery included, clears the mark. Reset when the parties are listed again, except for a
+   * row the new list still leaves out.
    */
   readonly missing: boolean;
 }
@@ -1164,13 +1165,24 @@ export function createCantonPrivySessionCore<
   /**
    * A row's party from a lookup: the found party, else the listed party ID when the backend has no lookup and the
    * participant listed the party as one it hosts (a listed `not-hosted` party cannot sign here), else why not. Marks
-   * an unlisted row `missing` on a positive not-found answer only.
+   * an unlisted row `missing` on a positive not-found answer only, and clears the mark on a hit.
    */
   function resolveRow(
     row: Pick<CantonPrivySessionPartyChoice, "partyId" | "listed" | "blocker">,
     found: CantonPrivyPartyLookup,
   ): string | "missing-party" | "lookup-unavailable" {
-    if (found.status === "found") return found.partyId;
+    if (found.status === "found") {
+      if (
+        missingPartyIds.has(row.partyId) ||
+        missingPartyIds.has(found.partyId)
+      ) {
+        const next = new Set(missingPartyIds);
+        next.delete(row.partyId);
+        next.delete(found.partyId);
+        missingPartyIds = next;
+      }
+      return found.partyId;
+    }
     if (found.status === "unavailable") {
       return row.listed && row.blocker === null
         ? row.partyId
