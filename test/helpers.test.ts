@@ -467,6 +467,66 @@ describe("createCantonPrivyFetchClient deadline and signal", () => {
     );
   });
 
+  it("times out a fetch that ignores its signal and never resolves", async () => {
+    vi.useFakeTimers();
+    const client = createCantonPrivyFetchClient({
+      url: "/api/canton",
+      fetch: (() => new Promise<Response>(() => undefined)) as typeof fetch,
+      timeoutMs: 1_000,
+    });
+    const call = client
+      .call("ledgerApi", account, {} as never, {})
+      .catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(call).resolves.toMatchObject({
+      code: CANTON_PRIVY_CIP103_ERROR_CODES.internalError,
+      data: { transport: "timeout" },
+    });
+  });
+
+  it("times out a response body read that ignores the signal", async () => {
+    vi.useFakeTimers();
+    const client = createCantonPrivyFetchClient({
+      url: "/api/canton",
+      fetch: (async () =>
+        ({
+          ok: true,
+          status: 200,
+          json: () => new Promise<unknown>(() => undefined),
+        }) as unknown as Response) as typeof fetch,
+      timeoutMs: 1_000,
+    });
+    const call = client
+      .call("ledgerApi", account, {} as never, {})
+      .catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(call).resolves.toMatchObject({
+      code: CANTON_PRIVY_CIP103_ERROR_CODES.internalError,
+      data: { transport: "timeout" },
+    });
+  });
+
+  it("the client's signal rejects a call whose fetch ignores the signal", async () => {
+    const controller = new AbortController();
+    const fetchSpy = vi.fn(() => new Promise<Response>(() => undefined));
+    const client = createCantonPrivyFetchClient({
+      url: "/api/canton",
+      fetch: fetchSpy as unknown as typeof fetch,
+      signal: controller.signal,
+    });
+    const inFlight = client
+      .call("ledgerApi", account, {} as never, {})
+      .catch((e: unknown) => e);
+    await vi.waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+    controller.abort();
+    await expect(inFlight).resolves.toMatchObject({
+      code: CANTON_PRIVY_CIP103_ERROR_CODES.internalError,
+      data: { transport: "network" },
+    });
+  });
+
   it("answers within the deadline as usual, and clears its timer", async () => {
     vi.useFakeTimers();
     const client = createCantonPrivyFetchClient({

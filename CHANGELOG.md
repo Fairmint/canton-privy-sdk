@@ -24,7 +24,8 @@ choiceBlocker }` into rows (`current`, `stored`, `listed`, `blocker: "not-hosted
   (`{ requested, effective, lockedReason: "external-wallet" | null }`, with `effective` the provider's rule: `"prompt"`
   until an embedded wallet is selected) and `createCantonPrivyUserSignedWallet(options)`.
 - **Fetch-client deadline and signal.** `createCantonPrivyFetchClient({ timeoutMs, signal })`: a call that runs out
-  is aborted and rejects with -32603 `data.transport: "timeout"` (sent: outcome unknown); `signal` aborts every call
+  is aborted and rejects with -32603 `data.transport: "timeout"` (sent: outcome unknown), even when a custom fetch or
+  its body read ignores the signal; `signal` aborts every call
   of the client, and an abort before dispatch (including while `getHeaders` is pending) submits nothing. `timeoutMs` above
   2147483647 (the timer limit) throws `INVALID_SIGNING_REQUEST` at construction.
 - **Party refusal reasons.** `new CantonPrivyPartyRefusedError(message, { reason })` sends `reason` to the browser as

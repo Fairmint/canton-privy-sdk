@@ -422,7 +422,10 @@ type HeaderSource = () =>
 /** The longest delay `setTimeout` honours; a longer one fires after 1 ms. */
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
-/** Settles with `pending`, or rejects as soon as `signal` aborts (the pending work is left to finish unobserved). */
+/**
+ * Settles with `pending`, or rejects as soon as `signal` aborts. `pending` is always observed (a later rejection is
+ * not unhandled) and the abort listener is removed once either side settles.
+ */
 function raceAbort<T>(
   pending: T | Promise<T>,
   signal: AbortSignal,
@@ -526,24 +529,27 @@ export function createCantonPrivyFetchClient(options: {
         }
         let response: Response;
         try {
-          response = await fetchImplementation(url, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              protocol: CANTON_PRIVY_CIP103_PROTOCOL,
-              version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
-              op,
-              account: {
-                partyId: account.partyId,
-                publicKeyBase64: account.publicKeyBase64,
-              },
-              params,
+          response = await raceAbort(
+            fetchImplementation(url, {
+              method: "POST",
+              headers,
+              body: JSON.stringify({
+                protocol: CANTON_PRIVY_CIP103_PROTOCOL,
+                version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+                op,
+                account: {
+                  partyId: account.partyId,
+                  publicKeyBase64: account.publicKeyBase64,
+                },
+                params,
+              }),
+              // Only when something can abort it, so a fetch without signal support still works unbounded.
+              ...(callOptions.signal || clientSignal || timeoutMs !== undefined
+                ? { signal: controller.signal }
+                : {}),
             }),
-            // Only when something can abort it, so a fetch without signal support still works unbounded.
-            ...(callOptions.signal || clientSignal || timeoutMs !== undefined
-              ? { signal: controller.signal }
-              : {}),
-          });
+            controller.signal,
+          );
         } catch {
           if (timedOut) throw timeoutError();
           throw new CantonPrivyCip103Error(
@@ -554,7 +560,8 @@ export function createCantonPrivyFetchClient(options: {
         }
         let json: unknown;
         try {
-          json = await response.json();
+          // A body read that ignores the signal must not outlive the deadline either.
+          json = await raceAbort(response.json(), controller.signal);
         } catch {
           json = undefined;
         }
