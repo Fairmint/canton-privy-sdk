@@ -87,14 +87,22 @@ export type CantonPrivyBackendPurpose =
 /**
  * The page's write latch, structurally (node-sdk's `WriteLatch` from `@fairmint/canton-node-sdk/wallets` satisfies
  * it). Each setup step runs inside `run`, so a step never overlaps the page's other writes. `getSnapshot` and
- * `subscribe`, when present, let the session report `busy` while anyone holds the latch and hold the provider build
- * until it is free.
+ * `subscribe`, when present, let the session report `busy` while anyone holds the latch, hold the provider build
+ * until it is free, and retry a returning visit's restore when it frees.
+ *
+ * `run` resolves with `status` `done` or `failed` (the run ended in its own context), `dropped` or `unknown-outcome`
+ * (the latch abandoned it), or `refused` with `reason` `busy` (another run holds the latch) or `disposed`. Any other
+ * refusal, or a `run` that rejects, is reported as `latch-unavailable`.
  */
 export interface CantonPrivyWriteLatch {
   run<T>(
     label: string,
-    fn: (context: { readonly signal: AbortSignal }) => Promise<T>,
-  ): Promise<{ readonly status: string }>;
+    fn: (context: {
+      readonly signal: AbortSignal;
+      /** Called just before a step hands anything to the wallet or ledger to submit (topology for a new party). */
+      markSubmitted?(): void;
+    }) => Promise<T>,
+  ): Promise<{ readonly status: string; readonly reason?: string }>;
   getSnapshot?(): { readonly holder: object | null };
   subscribe?(listener: () => void): () => void;
 }
@@ -221,7 +229,16 @@ export interface CantonPrivySessionSnapshot<
   readonly provider: CantonPrivyUserSignedProvider | null;
   /** The last choice or creation, for the app's notice. */
   readonly lastChoice: CantonPrivySessionChoice | null;
-  /** The last failure. Cleared when a step starts, when a party is recovered or chosen, and by `clearError()`. */
+  /**
+   * True when the provider build failed for the party in use: `retry()` builds it again. It stays true until the retry
+   * or until the build is torn down (another party, wallet or login), whatever other step runs or fails meanwhile.
+   */
+  readonly buildFailed: boolean;
+  /**
+   * The last failure. A step's or `set-approval` failure is cleared when a step starts, when a party is recovered or
+   * chosen, and by `clearError()`. With none, a failed provider build shows here (`build-provider`) until `retry()` or
+   * until the build is torn down: `clearError()` does not hide it.
+   */
   readonly error: {
     readonly phase: CantonPrivySessionErrorPhase;
     readonly error: unknown;
@@ -232,7 +249,10 @@ export interface CantonPrivySessionSnapshot<
 export type CantonPrivySessionRefusal =
   /** A step or another latch holder is running. */
   | "busy"
+  /** The session, or the shared latch, is disposed. */
   | "disposed"
+  /** The shared latch rejected the run, or refused it for a reason other than `busy` or `disposed`. */
+  | "latch-unavailable"
   | "logged-out"
   /** No signing-capable wallet is selected. */
   | "no-wallet"
@@ -259,7 +279,10 @@ export type CantonPrivySessionResult =
     }
   /** `snapshot.error` holds the failure. */
   | { readonly status: "failed" }
-  /** The wallet, login or session changed meanwhile: nothing was published. */
+  /**
+   * The wallet, login or session changed (or the shared latch abandoned the step) before the step took effect: nothing
+   * was published. A step that took effect first (a party in use, a list loaded) reports `done` instead, and keeps it.
+   */
   | { readonly status: "superseded" };
 
 /**
@@ -419,8 +442,11 @@ export function createCantonPrivySessionCore<
   let buildScope: AbortController | null = null;
   let buildAttempt = 0;
   let buildFailed = false;
+  let buildError: CantonPrivySessionSnapshot<TWallet>["error"] = null;
   let restoreWanted = false;
   let restoreStarted = false;
+  // A restore refused `busy` retries at once at most this often before waiting for the latch's next change.
+  let restoreBusyRetries = 0;
   let snapshot: CantonPrivySessionSnapshot<TWallet> | null = null;
 
   // Memoized derivations, so an unchanged input keeps the same object in the snapshot.
@@ -437,7 +463,10 @@ export function createCantonPrivySessionCore<
   } | null = null;
   let approvalMemo: CantonPrivySessionApproval | null = null;
 
-  const unsubscribeLatch = latch.subscribe?.(() => sync());
+  const unsubscribeLatch = latch.subscribe?.(() => {
+    restoreBusyRetries = 0;
+    sync();
+  });
 
   // -------------------------------------------------------------------------
   // Derived state.
@@ -555,7 +584,8 @@ export function createCantonPrivySessionCore<
       approval: approval(),
       provider,
       lastChoice,
-      error,
+      buildFailed,
+      error: error ?? buildError,
     };
   }
 
@@ -650,7 +680,7 @@ export function createCantonPrivySessionCore<
     buildScope = null;
     buildIdentity = null;
     buildFailed = false;
-    if (error?.phase === "build-provider") error = null;
+    buildError = null;
     if (provider) {
       void disconnectProvider(provider);
       provider = null;
@@ -674,6 +704,7 @@ export function createCantonPrivySessionCore<
     if (!wallet || !ctx || party === null) return;
     buildIdentity = wanted;
     buildFailed = false;
+    buildError = null;
     const scope = new AbortController();
     buildScope = scope;
     let started: Promise<CantonPrivyUserSignedProvider>;
@@ -701,7 +732,7 @@ export function createCantonPrivySessionCore<
       (caught: unknown) => {
         if (scope.signal.aborted) return;
         buildFailed = true;
-        error = Object.freeze({ phase: "build-provider", error: caught });
+        buildError = Object.freeze({ phase: "build-provider", error: caught });
         publish();
       },
     );
@@ -719,9 +750,21 @@ export function createCantonPrivySessionCore<
     restoreStarted = true;
     queueMicrotask(() => {
       void load({ recoverPreferred: true }).then((result) => {
-        // Refused by a writer that took the latch first: try again once it frees.
-        if (result.status === "refused" && result.reason === "busy") {
-          restoreStarted = false;
+        if (result.status !== "refused" || result.reason !== "busy") {
+          restoreBusyRetries = 0;
+          return;
+        }
+        // Refused by a writer that took the latch first: the latch's next change (its `subscribe`) or the next
+        // `update()` tries again. When the latch already looks free, its release came before this answer: retry once
+        // now, never in a loop (a latch without `subscribe` or `getSnapshot` waits for the next `update()`).
+        restoreStarted = false;
+        if (
+          latch.subscribe &&
+          latch.getSnapshot &&
+          !latchHeld() &&
+          restoreBusyRetries < 1
+        ) {
+          restoreBusyRetries += 1;
           sync();
         }
       });
@@ -815,6 +858,13 @@ export function createCantonPrivySessionCore<
     guard<T>(promise: Promise<T>): Promise<T>;
     /** Throws {@link Superseded} when the context ended. */
     check(): void;
+    /**
+     * Marks the step as having taken effect (published state the user sees). A step superseded afterwards, while its
+     * wallet is still selected, keeps that state and reports `done`.
+     */
+    commit(): void;
+    /** Tells the latch the step is about to hand something to the wallet or ledger to submit. */
+    markSubmitted(): void;
   }
 
   async function runStep(
@@ -826,7 +876,9 @@ export function createCantonPrivySessionCore<
     const owner = walletScope;
     let result: CantonPrivySessionResult = FAILED;
     let ran = false;
-    let outcome: { readonly status: string };
+    // The wallet scope current when the step took effect (a created wallet's own, after `createWallet`), or null.
+    let committed: AbortController | null = null;
+    let outcome: { readonly status: string; readonly reason?: string };
     try {
       outcome = await latch.run(latchLabel, async (latchContext) => {
         ran = true;
@@ -844,6 +896,12 @@ export function createCantonPrivySessionCore<
         const scope: StepScope = {
           signal,
           check,
+          commit: () => {
+            committed = walletScope;
+          },
+          markSubmitted: () => {
+            latchContext.markSubmitted?.();
+          },
           guard: (promise) =>
             new Promise((resolve, reject) => {
               const onAbort = () => reject(new Superseded());
@@ -867,7 +925,7 @@ export function createCantonPrivySessionCore<
             }),
         };
         operation = step;
-        // A step that starts again supersedes the earlier failure.
+        // A step that starts again supersedes the earlier step failure (a failed build stays in `buildError`).
         error = null;
         publish();
         try {
@@ -876,7 +934,7 @@ export function createCantonPrivySessionCore<
           result = DONE;
         } catch (caught) {
           if (caught instanceof Superseded || signal.aborted || disposed) {
-            result = SUPERSEDED;
+            result = tookEffect() ? DONE : SUPERSEDED;
           } else {
             error = Object.freeze({ phase: step, error: caught });
             result = FAILED;
@@ -892,16 +950,26 @@ export function createCantonPrivySessionCore<
       outcome = { status: "failed" };
     }
     if (!ran) {
-      return outcome.status === "refused" && disposed
-        ? refused("disposed")
-        : refused("busy");
+      if (disposed) return refused("disposed");
+      if (outcome.status === "refused" && outcome.reason === "busy") {
+        return refused("busy");
+      }
+      if (outcome.status === "refused" && outcome.reason === "disposed") {
+        return refused("disposed");
+      }
+      return refused("latch-unavailable");
     }
     if (outcome.status !== "done" && outcome.status !== "failed") {
-      // The latch abandoned the run (a context change): whatever it found is not published.
-      if (result === DONE) result = SUPERSEDED;
+      // The latch abandoned the run (a context change): unless the step already took effect, it is not published.
+      if (result === DONE && !tookEffect()) result = SUPERSEDED;
     }
     sync();
     return result;
+
+    /** The step published state that is still current: its wallet is selected and the session is alive. */
+    function tookEffect(): boolean {
+      return committed !== null && !committed.signal.aborted && !disposed;
+    }
   }
 
   function stepPreconditions(): CantonPrivySessionRefusal | null {
@@ -928,8 +996,7 @@ export function createCantonPrivySessionCore<
       }),
     );
     scope.check();
-    discovery = Object.freeze({ ...listed });
-    return listed;
+    return Object.freeze({ ...listed });
   }
 
   async function onboardHint(
@@ -939,6 +1006,8 @@ export function createCantonPrivySessionCore<
     purpose: "recover-party" | "choose-party" | "create-party",
     scope: StepScope,
   ): Promise<CantonPrivyPartyResult> {
+    // Choosing or creating may allocate the party (topology the user signs); recovery of a listed party only reads.
+    if (purpose !== "recover-party") scope.markSubmitted();
     const result = await scope.guard(
       deps.onboard({
         wallet: userSignedWallet(wallet),
@@ -988,8 +1057,11 @@ export function createCantonPrivySessionCore<
       const loaded = await scope.guard(input.loadContext(scope.signal));
       scope.check();
       const ctx: CantonPrivySessionContext = Object.freeze({ ...loaded });
-      context = ctx;
       const listed = await listInto(wallet, scope);
+      // The context and the list take effect together.
+      context = ctx;
+      discovery = listed;
+      scope.commit();
       if (!options.recoverPreferred || partyId !== null) return;
       const preferred = preferredCantonPrivyParty({
         parties: listed.parties,
@@ -1017,7 +1089,8 @@ export function createCantonPrivySessionCore<
     return runStep("list-parties", async (scope) => {
       const wallet = selectedWallet();
       if (!wallet) throw new Superseded();
-      await listInto(wallet, scope);
+      discovery = await listInto(wallet, scope);
+      scope.commit();
     });
   }
 
@@ -1028,24 +1101,31 @@ export function createCantonPrivySessionCore<
     relist: boolean,
     scope: StepScope,
   ): Promise<void> {
+    // The party is in use from here on, whatever happens to the follow-ups below.
     partyId = onboarded.partyId;
     error = null;
+    const choice: CantonPrivySessionChoice = Object.freeze({
+      partyId: onboarded.partyId,
+      recovered: onboarded.recovered,
+      policyFollowed: null,
+    });
+    lastChoice = choice;
     rememberHint(wallet.address, hint);
-    publish();
+    scope.commit();
+    // Tears down the old party's provider at once (no write may sign as it); the new one builds after the step.
+    sync();
     if (relist) {
       // The new party joins the list, and the next suggestion moves on. Best effort.
       try {
-        await listInto(wallet, scope);
+        discovery = await listInto(wallet, scope);
       } catch (caught) {
         if (caught instanceof Superseded) throw caught;
       }
     }
     const policyFollowed = await followPolicy(onboarded.partyId, scope);
-    lastChoice = Object.freeze({
-      partyId: onboarded.partyId,
-      recovered: onboarded.recovered,
-      policyFollowed,
-    });
+    if (policyFollowed !== null) {
+      lastChoice = Object.freeze({ ...choice, policyFollowed });
+    }
   }
 
   function choose(hint: string): Promise<CantonPrivySessionResult> {
@@ -1133,6 +1213,7 @@ export function createCantonPrivySessionCore<
       if (address !== null) {
         pendingCreatedAddress = address;
         selectWallet(address, { preservePending: true });
+        scope.commit();
       }
     });
   }
@@ -1253,7 +1334,7 @@ function createOwnLatch(): CantonPrivyWriteLatch {
   let held = false;
   return {
     async run(_label, fn) {
-      if (held) return { status: "refused" };
+      if (held) return { status: "refused", reason: "busy" };
       held = true;
       const controller = new AbortController();
       try {

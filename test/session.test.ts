@@ -195,6 +195,80 @@ async function setup(
   };
 }
 
+/**
+ * A write latch shaped like node-sdk's `createWriteLatch` (src/wallets/latch.ts): single-flight, an epoch that
+ * `bump()` ends, `dropped` / `unknown-outcome` for an abandoned run, and `refused` with a reason.
+ */
+function nodeLikeLatch() {
+  const listeners = new Set<() => void>();
+  let holder: { readonly id: number; readonly label: string } | null = null;
+  let epoch = 0;
+  let nextId = 1;
+  let disposed = false;
+  const running = new Set<AbortController>();
+  const submitted: string[] = [];
+  const notify = () => listeners.forEach((listener) => listener());
+  const latch = {
+    submitted,
+    getSnapshot: () => ({ holder, epoch }),
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    async run<T>(
+      label: string,
+      fn: (context: {
+        readonly signal: AbortSignal;
+        markSubmitted(): void;
+      }) => Promise<T>,
+    ): Promise<{ readonly status: string; readonly reason?: string }> {
+      if (disposed) return { status: "refused", reason: "disposed" };
+      if (holder) return { status: "refused", reason: "busy" };
+      const own = { id: nextId, label };
+      nextId += 1;
+      holder = own;
+      const started = epoch;
+      const controller = new AbortController();
+      running.add(controller);
+      let marked = false;
+      notify();
+      const current = () => !disposed && epoch === started;
+      try {
+        await fn({
+          signal: controller.signal,
+          markSubmitted: () => {
+            marked = true;
+            submitted.push(label);
+          },
+        });
+        if (current()) return { status: "done" };
+      } catch {
+        if (current()) return { status: "failed" };
+      } finally {
+        running.delete(controller);
+        if (holder === own) {
+          holder = null;
+          notify();
+        }
+      }
+      return { status: marked ? "unknown-outcome" : "dropped" };
+    },
+    bump() {
+      epoch += 1;
+      for (const controller of [...running]) controller.abort();
+      notify();
+    },
+    dispose() {
+      disposed = true;
+      epoch += 1;
+      for (const controller of [...running]) controller.abort();
+    },
+  };
+  return latch;
+}
+
 async function waitForPhase(
   session: CantonPrivySession<FakeWallet>,
   phase: string,
@@ -815,6 +889,91 @@ describe("the provider", () => {
     expect(buildProvider).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps a failed build visible while other steps run, until retry", async () => {
+    const failure = new Error("build failed");
+    const buildProvider = vi
+      .fn<
+        (options: never) => ReturnType<typeof createCantonPrivyCip103Provider>
+      >()
+      .mockRejectedValueOnce(failure)
+      .mockImplementation((options) =>
+        createCantonPrivyCip103Provider(options),
+      );
+    const t = await setup({
+      existing: (key) => [`alice::${key.fingerprint}`],
+      deps: { buildProvider: (options) => buildProvider(options as never) },
+    });
+    t.session.update(t.hook());
+    await t.session.load();
+    await t.session.choose("alice");
+    const built = { phase: "build-provider", error: failure };
+    await vi.waitFor(() => {
+      expect(t.session.getSnapshot().error).toEqual(built);
+    });
+    expect(t.session.getSnapshot().buildFailed).toBe(true);
+    await expect(t.session.refreshParties()).resolves.toEqual({
+      status: "done",
+    });
+    t.session.clearError();
+    await expect(t.session.choose("alice")).resolves.toEqual({
+      status: "done",
+    });
+    expect(t.session.getSnapshot()).toMatchObject({
+      phase: "build-provider",
+      buildFailed: true,
+      error: built,
+    });
+    expect(buildProvider).toHaveBeenCalledTimes(1);
+    expect(t.session.retry()).toEqual({ status: "done" });
+    await waitForPhase(t.session, "ready");
+    expect(t.session.getSnapshot()).toMatchObject({
+      buildFailed: false,
+      error: null,
+    });
+  });
+
+  it("drops the old party's provider as soon as another party is chosen", async () => {
+    const policyGate = deferred<undefined>();
+    let gated = false;
+    const refreshPolicy = vi.fn(() =>
+      gated ? policyGate.promise : Promise.resolve(undefined),
+    );
+    const t = await setup({
+      existing: (key) => [
+        `alice::${key.fingerprint}`,
+        `bob::${key.fingerprint}`,
+      ],
+      session: { refreshPolicy },
+    });
+    t.session.update(t.hook());
+    await t.session.load();
+    await t.session.choose("alice");
+    await waitForPhase(t.session, "ready");
+    const option = t.session.asWalletOption();
+    const alice = t.session.getSnapshot().provider!;
+    await alice.request({ method: "connect" });
+    gated = true;
+    const choosing = t.session.choose("bob");
+    await vi.waitFor(() => {
+      expect(t.session.getSnapshot().partyId).toBe(`bob::${t.key.fingerprint}`);
+    });
+    // The policy re-read is still pending: no provider may sign as alice meanwhile.
+    expect(t.session.getSnapshot()).toMatchObject({
+      provider: null,
+      operation: "choose-party",
+    });
+    expect(option.live.getProvider()).toBeNull();
+    expect(option.live.getRetainKey()).toBe(`bob::${t.key.fingerprint}`);
+    await vi.waitFor(async () => {
+      expect(await alice.request({ method: "isConnected" })).toMatchObject({
+        isConnected: false,
+      });
+    });
+    policyGate.resolve(undefined);
+    await expect(choosing).resolves.toEqual({ status: "done" });
+    await waitForPhase(t.session, "ready");
+  });
+
   it("switches approval in place and rolls back when the provider refuses", async () => {
     const t = await setup({ existing: (key) => [`alice::${key.fingerprint}`] });
     t.session.update(t.hook());
@@ -860,7 +1019,7 @@ describe("the write latch", () => {
     const listeners = new Set<() => void>();
     const latch: CantonPrivyWriteLatch = {
       async run(label, fn) {
-        if (holder) return { status: "refused" };
+        if (holder) return { status: "refused", reason: "busy" };
         holder = { label };
         listeners.forEach((l) => l());
         try {
@@ -903,7 +1062,7 @@ describe("the write latch", () => {
     const listeners = new Set<() => void>();
     const latch: CantonPrivyWriteLatch = {
       async run(label, fn) {
-        if (holder) return { status: "refused" };
+        if (holder) return { status: "refused", reason: "busy" };
         holder = { label };
         listeners.forEach((l) => l());
         try {
@@ -963,6 +1122,107 @@ describe("the write latch", () => {
     });
     gate.resolve({ audience: AUDIENCE, networkId: NETWORK_ID });
     await expect(first).resolves.toEqual({ status: "done" });
+  });
+
+  it("reports a disposed shared latch as disposed, and a rejecting one as latch-unavailable", async () => {
+    const latch = nodeLikeLatch();
+    const t = await setup({ session: { latch } });
+    t.session.update(t.hook());
+    latch.dispose();
+    await expect(t.session.load()).resolves.toEqual({
+      status: "refused",
+      reason: "disposed",
+    });
+    const rejecting: CantonPrivyWriteLatch = {
+      run: () => Promise.reject(new Error("latch broke")),
+    };
+    const r = await setup({ session: { latch: rejecting } });
+    r.session.update(r.hook());
+    await expect(r.session.load()).resolves.toEqual({
+      status: "refused",
+      reason: "latch-unavailable",
+    });
+  });
+
+  it("does not spin restoring against a latch that keeps refusing", async () => {
+    // Without the fix, restore() then update() queued load() in a microtask forever and timers never ran.
+    const disposedLatch: CantonPrivyWriteLatch = {
+      run: async () => ({ status: "refused", reason: "disposed" }),
+      getSnapshot: () => ({ holder: null }),
+      subscribe: () => () => undefined,
+    };
+    const busyLatch: CantonPrivyWriteLatch = {
+      run: vi.fn(async () => ({ status: "refused", reason: "busy" })),
+    };
+    for (const latch of [disposedLatch, busyLatch]) {
+      const loadContext = vi.fn<CantonPrivySessionInput["loadContext"]>();
+      const t = await setup({ session: { latch, loadContext } });
+      t.session.asWalletOption().live.restore();
+      t.session.update(t.hook());
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(loadContext).not.toHaveBeenCalled();
+      expect(t.session.getSnapshot().phase).toBe("load");
+      t.session.dispose();
+    }
+    // A latch without getSnapshot that answers busy is tried once per update(), never in a loop.
+    expect(busyLatch.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a restore refused busy once the shared latch frees", async () => {
+    const latch = nodeLikeLatch();
+    const t = await setup({
+      existing: (key) => [`alice::${key.fingerprint}`],
+      partyPolicy: { storedPartyId: null },
+      session: { latch },
+    });
+    const write = deferred<void>();
+    const writing = latch.run("token", () => write.promise);
+    t.session.asWalletOption().live.restore();
+    t.session.update(t.hook());
+    await flush();
+    expect(t.loadContext).not.toHaveBeenCalled();
+    write.resolve();
+    await writing;
+    await vi.waitFor(() => {
+      expect(t.session.getSnapshot().phase).not.toBe("load");
+    });
+    expect(t.loadContext).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks the run submitted before onboarding a chosen or created party", async () => {
+    const latch = nodeLikeLatch();
+    const t = await setup({
+      existing: (key) => [`alice::${key.fingerprint}`],
+      session: { latch, latchLabel: "privy" },
+    });
+    t.session.update(t.hook());
+    await t.session.load({ recoverPreferred: true });
+    expect(latch.submitted).toEqual([]);
+    await t.session.choose("alice");
+    await t.session.create("bob");
+    expect(latch.submitted).toEqual(["privy", "privy"]);
+  });
+
+  it("keeps a created party and its notice when the latch abandons the follow-up re-read", async () => {
+    const latch = nodeLikeLatch();
+    const policyGate = deferred<undefined>();
+    const refreshPolicy = vi.fn(() => policyGate.promise);
+    const t = await setup({ session: { latch, refreshPolicy } });
+    t.session.update(t.hook());
+    await t.session.load();
+    const creating = t.session.create("bob");
+    await vi.waitFor(() => {
+      expect(refreshPolicy).toHaveBeenCalled();
+    });
+    // A connector disconnect bumps the latch during the policy re-read.
+    latch.bump();
+    await expect(creating).resolves.toEqual({ status: "done" });
+    const partyId = `bob::${t.key.fingerprint}`;
+    expect(t.session.getSnapshot()).toMatchObject({
+      partyId,
+      lastChoice: { partyId, recovered: false, policyFollowed: null },
+    });
+    await waitForPhase(t.session, "ready");
   });
 
   it("treats a run the latch abandoned as superseded", async () => {

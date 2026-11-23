@@ -12,8 +12,9 @@ changed; everything below is new in `@fairmint/canton-privy-sdk/browser`.
   outputs with `update({ ready, authenticated, user, walletsReady, wallets, signMessage, createWallet })`. The snapshot
   carries codes only: `phase` (`login`, `wallet`, `load`, `choose-party`, `build-provider`, `ready`), `operation`,
   `busy`, `walletStep`, `wallet`, `keyFingerprint`, `context`, `parties` (`cantonPrivyPartyChoices` rows),
-  `partiesComplete`, `suggestedHint`, `partyId`, `approval`, `provider`, `lastChoice` (with `policyFollowed`) and
-  `error { phase, error }`. Actions (`createWallet`, `load({ recoverPreferred })`, `refreshParties`, `choose`, `create`,
+  `partiesComplete`, `suggestedHint`, `partyId`, `approval`, `provider`, `lastChoice` (with `policyFollowed`),
+  `buildFailed` and `error { phase, error }`. A failed provider build stays visible (`buildFailed`, and `error` when no
+  step failure is shown) until `retry()` or another party, wallet or login, whatever other step runs meanwhile. Actions (`createWallet`, `load({ recoverPreferred })`, `refreshParties`, `choose`, `create`,
   `retry`) answer `done`, `failed`, `superseded` or `refused` with a reason code; `setApproval` switches the provider in
   place and rolls back when it refuses.
   - The app's backend facts come in as inputs: `backend({ purpose, signal })` (so the app can vary headers per call:
@@ -23,7 +24,12 @@ changed; everything below is new in `@fairmint/canton-privy-sdk/browser`.
     build finishes after its context ended is disconnected, never published. A logout forgets the wallet, context,
     parties and party.
   - Steps run inside an optional shared write latch (`CantonPrivyWriteLatch`, which node-sdk's `WriteLatch` satisfies),
-    and the provider is not built while anyone holds it.
+    and the provider is not built while anyone holds it. A latch refusal maps to `busy` or `disposed` by its `reason`
+    (anything else, or a rejecting `run`, is `latch-unavailable`); a step calls `markSubmitted()` before onboarding a
+    chosen or created party. A step the latch abandons after it took effect (a party in use, a list loaded) answers
+    `done` and keeps it; `superseded` means nothing was published. A returning visit's restore refused `busy` waits
+    for the latch's next release or the next `update()`, never retrying in a loop.
+  - Choosing another party drops the old party's provider at once, before the follow-up re-list and policy re-read.
   - The hint used per wallet address is remembered under `${storageKey}.party-prefix` (default `canton-privy`); a
     storage that throws behaves as empty.
   - `asWalletOption()` returns the session as a live wallet option, structurally node-sdk's `LiveWalletOption` (this
