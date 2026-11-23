@@ -739,14 +739,17 @@ For a user the reader has not seen yet, `userChanged(id)` discards every pending
 nobody is marked as having no token) and the next read fetches afresh. For a user a read already sampled it does
 nothing: React runs a child's mount effect before the parent's, so a read on login often samples the new user first,
 and that read keeps its token. Called without an id, it cannot tell and always discards, so that read's caller gets
-null. `timeoutMs` must be a whole number of milliseconds from 1 to 2147483647; anything else
+null. Every call clears the "no token" mark, and a fetch pending at a call never sets it (a read's `userId` sample can
+lag the push, so its fetch may have run logged out). Only a fetch that resolves with no token marks the user; a
+rejected fetch (a 429, a network blip) answers null and is retried on the next read. `timeoutMs` must be a whole number of milliseconds from 1 to 2147483647; anything else
 throws `INVALID_SIGNING_REQUEST`.
 
 After `createWallet()` succeeds, the session holds the new wallet selected until Privy lists it. Meanwhile
 `walletStep` is `unlisted` (never `create`) and another `createWallet()` is refused `wallet-exists` without calling
 Privy. The hold ends when Privy lists the wallet, on logout, or when `update()` sees another user `id`, which the
-session handles like a logout. `setWallet` (another wallet, or none) moves only the selection and keeps the hold, and
-a create that a wallet change superseded still sets it once Privy finishes.
+session handles like a logout. `setWallet` (another wallet, or none) moves only the selection and keeps the hold. The
+hold starts when `createWallet()` calls Privy's create, so a create a wallet change superseded keeps holding while
+Privy still runs it (and, once it finishes, until the wallet is listed); a create Privy rejects releases it.
 
 ## Privy-managed (server)
 

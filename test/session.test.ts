@@ -490,6 +490,59 @@ describe("wallet selection", () => {
     expect(createWallet).toHaveBeenCalledTimes(1);
   });
 
+  it("holds off a second create while a create a wallet change superseded is still running in Privy", async () => {
+    const [other, created] = [
+      await createEd25519Key("o"),
+      await createEd25519Key("c"),
+    ];
+    const t = await setup({ keys: [other!, created!] });
+    const gate = deferred<{ readonly address: string }>();
+    const createWallet = vi.fn(() => gate.promise);
+    t.session.update(t.hook({ wallets: [external(other!)], createWallet }));
+    t.session.setWallet(null);
+    const result = t.session.createWallet();
+    await flush();
+    t.session.setWallet(other!.address);
+    await expect(result).resolves.toEqual({ status: "superseded" });
+    expect(t.session.getSnapshot()).toMatchObject({ operation: null });
+    // Privy has not answered yet: no second create, and the step never says "create".
+    t.session.setWallet(null);
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+    expect(createWallet).toHaveBeenCalledTimes(1);
+    // Privy finishes: the hold moves to the created, unlisted wallet.
+    gate.resolve({ address: created!.address });
+    await flush();
+    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    expect(createWallet).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases the in-flight create hold when Privy rejects a superseded create", async () => {
+    const other = await createEd25519Key("o");
+    const t = await setup({ keys: [other!] });
+    const gate = deferred<{ readonly address: string }>();
+    const createWallet = vi.fn(() => gate.promise);
+    t.session.update(t.hook({ wallets: [external(other!)], createWallet }));
+    t.session.setWallet(null);
+    const result = t.session.createWallet();
+    await flush();
+    t.session.setWallet(other!.address);
+    await expect(result).resolves.toEqual({ status: "superseded" });
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+    gate.reject(new Error("privy failed"));
+    await flush();
+    expect(t.session.getSnapshot().walletStep).toBe("create");
+  });
+
   it("drops a just-created wallet's hold on logout and on another user", async () => {
     const created = await createEd25519Key("c");
     const t = await setup({ keys: [created!] });

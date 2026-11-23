@@ -202,9 +202,10 @@ export type CantonPrivySessionErrorPhase =
  * The wallet step: `loading` until Privy's wallet list is ready; `select` when it lists a wallet; `create` when it
  * lists none and the user has no linked Solana embedded wallet; `unlisted` when the user has one Privy does not list
  * yet (a reload lists it; a create would be refused), including a wallet `createWallet()` just created that Privy has
- * not listed yet (the session waits for it; `createWallet()` refuses `wallet-exists` meanwhile). That hold ends when
- * Privy lists the wallet, on logout or on another user, never on a wallet change (`setWallet`), and a create a wallet
- * change superseded still sets it once Privy finishes.
+ * not listed yet (the session waits for it; `createWallet()` refuses `wallet-exists` meanwhile). The hold starts when
+ * `createWallet()` calls Privy's create, not when it answers, so a create a wallet change superseded holds while Privy
+ * still runs it too; a create Privy rejects releases it. It ends when Privy lists the wallet, on logout or on another
+ * user, never on a wallet change (`setWallet`).
  */
 export type CantonPrivyWalletStep =
   "loading" | "create" | "select" | "unlisted";
@@ -299,7 +300,10 @@ export type CantonPrivySessionRefusal =
    * is another hint, or a backend that answers `findParty`.
    */
   | "lookup-unavailable"
-  /** `createWallet()` while Privy already has a linked Solana embedded wallet, or one this session created is unlisted. */
+  /**
+   * `createWallet()` while Privy already has a linked Solana embedded wallet, one this session created is unlisted, or
+   * a create a wallet change superseded is still running in Privy.
+   */
   | "wallet-exists"
   /** `createWallet()` with no `createWallet` in the hook state. */
   | "create-wallet-unavailable"
@@ -507,6 +511,10 @@ export function createCantonPrivySessionCore<
   // apart from the selection hold above: a wallet change never clears it, only a listing of it, a logout or another
   // user. Set when Privy's create resolves, even when a wallet change superseded the step.
   let createdUnlisted: string | null = null;
+  // Privy's create is running for this user (from the moment createWallet() calls it until it settles), even when a
+  // wallet change superseded the step: while set, no second create is offered or run either. Cleared when the call
+  // settles for the same user, or on logout or another user.
+  let createInFlight = false;
   // Bumped at every logout (and user switch), so a create that resolves afterwards sets no hold for the next user.
   let userEpoch = 0;
   // The Privy user as `update()` last saw it: logged in or not, and the last known `id` (null when none was given).
@@ -680,7 +688,7 @@ export function createCantonPrivySessionCore<
     if (!hook || !hook.walletsReady) return "loading";
     if (hook.wallets.length > 0) return "select";
     // A wallet just created and not listed yet: waiting for Privy, never another create.
-    if (createdUnlisted !== null) return "unlisted";
+    if (createdUnlisted !== null || createInFlight) return "unlisted";
     return hasLinkedSolanaEmbeddedWallet(hook.user) ? "unlisted" : "create";
   }
 
@@ -760,6 +768,7 @@ export function createCantonPrivySessionCore<
       selectedAddress !== null ||
       pendingCreatedAddress !== null ||
       createdUnlisted !== null ||
+      createInFlight ||
       context !== null ||
       discovery !== null ||
       partyId !== null ||
@@ -769,6 +778,7 @@ export function createCantonPrivySessionCore<
     heldWallet = null;
     pendingCreatedAddress = null;
     createdUnlisted = null;
+    createInFlight = false;
     userEpoch += 1;
     // The next login is a returning visit of its own: restore may run again.
     restoreStarted = false;
@@ -1452,25 +1462,45 @@ export function createCantonPrivySessionCore<
     if (!createPrivyWallet) {
       return Promise.resolve(refused("create-wallet-unavailable"));
     }
-    // Privy already links one, or this session created one Privy does not list yet (`createdUnlisted` clears once it
-    // is listed, or on logout or another user; a wallet change keeps it).
-    if (createdUnlisted !== null || hasLinkedSolanaEmbeddedWallet(hook?.user)) {
+    // Privy already links one, this session created one Privy does not list yet (`createdUnlisted` clears once it is
+    // listed, or on logout or another user; a wallet change keeps it), or a create a wallet change superseded is still
+    // running in Privy (`createInFlight`).
+    if (
+      createdUnlisted !== null ||
+      createInFlight ||
+      hasLinkedSolanaEmbeddedWallet(hook?.user)
+    ) {
       return Promise.resolve(refused("wallet-exists"));
     }
     return runStep("create-wallet", async (scope) => {
       const epoch = userEpoch;
-      const creation = createPrivyWallet();
+      // Held from the call on, not from its answer: a wallet change can supersede the step while Privy still creates.
+      createInFlight = true;
+      let creation: Promise<unknown>;
+      try {
+        creation = Promise.resolve(createPrivyWallet());
+      } catch (cause) {
+        createInFlight = false;
+        throw cause;
+      }
       // Privy's create takes effect whether or not this step is still current: once it resolves for the same user,
       // hold off a second create, even when a wallet change superseded the step (a logout or another user did not).
+      // Registered before the step's own await, so the hold moves from `createInFlight` to `createdUnlisted` first.
       creation.then(
         (created) => {
           if (disposed || epoch !== userEpoch) return;
+          createInFlight = false;
           const address = readWalletAddress(created);
-          if (address === null || isListed(address)) return;
-          createdUnlisted = address;
+          if (address !== null && !isListed(address)) {
+            createdUnlisted = address;
+          }
           if (scope.signal.aborted) publish();
         },
-        () => undefined,
+        () => {
+          if (disposed || epoch !== userEpoch) return;
+          createInFlight = false;
+          if (scope.signal.aborted) publish();
+        },
       );
       const created = await scope.guard(creation);
       scope.check();

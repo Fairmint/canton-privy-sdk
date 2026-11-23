@@ -37,9 +37,10 @@ removed or changed; everything below is new in `@fairmint/canton-privy-sdk/brows
 - **No second create while a created wallet is unlisted.** After `createWallet()` succeeds and until Privy lists the
   new wallet, `walletStep` is `unlisted` (it was `create`) and `createWallet()` is refused `wallet-exists` without
   calling Privy (it called Privy again). The hold ends when the wallet is listed, on logout, or on another user; a
-  wallet change (`setWallet`, to another wallet or none) moves only the selection and keeps the hold. A create that
-  Privy finished after a wallet change superseded the step (it answers `superseded`) sets the hold too; one that a
-  logout or another user superseded does not.
+  wallet change (`setWallet`, to another wallet or none) moves only the selection and keeps the hold. The hold starts
+  when `createWallet()` calls Privy's create, not when Privy answers: a create a wallet change superseded (it answers
+  `superseded`) holds while Privy still runs it and, once Privy finishes, until the wallet is listed; a create Privy
+  rejects releases it, and one that a logout or another user superseded holds nothing for the next user.
 - **Another user `id` is a logout.** `PrivyUserLike` gains an optional `id`; when `update()` sees it change from one
   `id` to another without a logout in between, the session forgets the old user's wallet, context, parties, party and
   last failure as a logout would. An update without an `id` never counts as another user.
@@ -106,9 +107,14 @@ removed or changed; everything below is new in `@fairmint/canton-privy-sdk/brows
   drops every pending fetch, so a read after it (A -> B -> A included) starts a fresh fetch in the new session, and
   the dropped fetch's answer goes to no caller and marks no one missing. A fetch that does not settle within
   `timeoutMs` (default 15 s; 1 to 2147483647 ms) answers null, is dropped, and marks no one missing; a rejected fetch
-  answers null too. `reader.userChanged(userId)` (called by the session given `identityTokenReader`, or by the app's
-  user-change effect) drops every pending fetch and clears the mark when the reader has not seen that user yet,
-  which also covers an A -> B -> A change that no read sampled, and keeps a fetch a read already started for it.
+  (a 429, a network blip) answers null and marks no one missing either, so one transient failure never leaves the
+  user without a token: only a fetch that resolved with no token marks the user. `reader.userChanged(userId)` (called
+  by the session given `identityTokenReader`, or by the app's user-change effect) drops every pending fetch when the
+  reader has not seen that user yet, which also covers an A -> B -> A change that no read sampled, and keeps a fetch a
+  read already started for it. Every push clears the missing mark, and a fetch pending at a push marks no one: a
+  read's `userId` sample can lag the push (the app's ref and the session update on different ticks), so after a
+  logout a read could sample the old user, fetch while logged out and mark that user missing; the user's next login
+  push clears it.
 - `StorageLike` (`getItem`, `setItem`, `removeItem`).
 
 ## 0.1.0-rc.8

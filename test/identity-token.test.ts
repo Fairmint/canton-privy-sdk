@@ -55,12 +55,10 @@ describe("createPrivyIdentityTokenReader", () => {
     await expect(read()).resolves.toBeNull();
     expect(fetch).toHaveBeenCalledTimes(1);
     user = "user-2";
-    // A failed fetch counts as none.
+    // A failed fetch answers none but marks no one: the next read asks again.
     await expect(read()).resolves.toBeNull();
-    await expect(read()).resolves.toBeNull();
-    expect(fetch).toHaveBeenCalledTimes(2);
-    user = "user-3";
     await expect(read()).resolves.toBe("token");
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   it("never answers one user's fetch to another, nor marks the new user missing", async () => {
@@ -402,6 +400,53 @@ describe("createPrivyIdentityTokenReader", () => {
     read.userChanged(null);
     answers[2]!("token-a");
     await expect(a3).resolves.toBeNull();
+  });
+
+  it("a push clears a missing mark a lagging sample set while logged out, even for a user already seen", async () => {
+    let user: string | null = "user-a";
+    let loggedIn = true;
+    const fetch = vi.fn(async () => (loggedIn ? "token-a" : null));
+    const read = createPrivyIdentityTokenReader({
+      current: () => null,
+      fetch,
+      userId: () => user,
+    });
+    await expect(read()).resolves.toBe("token-a");
+    // Logged out: the push says null, but the app's ref still answers A for a tick.
+    loggedIn = false;
+    read.userChanged(null);
+    await expect(read()).resolves.toBeNull();
+    // Logged in again as A: the push names the user that read sampled, and still clears its mark.
+    loggedIn = true;
+    read.userChanged("user-a");
+    await expect(read()).resolves.toBe("token-a");
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("a fetch pending at a push that kept it answers its caller but marks no one missing", async () => {
+    let user: string | null = null;
+    const answers: ((token: string | null) => void)[] = [];
+    const fetch = vi.fn(
+      () =>
+        new Promise<string | null>((res) => {
+          answers.push(res);
+        }),
+    );
+    const read = createPrivyIdentityTokenReader({
+      current: () => null,
+      fetch,
+      userId: () => user,
+    });
+    user = "user-a";
+    const first = read();
+    read.userChanged("user-a");
+    answers[0]!(null);
+    await expect(first).resolves.toBeNull();
+    // No mark: the next read fetches again.
+    const second = read();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    answers[1]!("token-a");
+    await expect(second).resolves.toBe("token-a");
   });
 
   it("userChanged clears the missing mark", async () => {
