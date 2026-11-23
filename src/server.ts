@@ -2370,7 +2370,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         throw fail(
           CODES.invalidInput,
           "Party not allowed.",
-          partyRefusalData(error),
+          { ...partyRefusalData(error), submitted: false },
           error,
         );
       }

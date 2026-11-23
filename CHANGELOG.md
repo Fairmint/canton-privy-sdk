@@ -25,15 +25,17 @@ choiceBlocker }` into rows (`current`, `stored`, `listed`, `blocker: "not-hosted
   until an embedded wallet is selected) and `createCantonPrivyUserSignedWallet(options)`.
 - **Fetch-client deadline and signal.** `createCantonPrivyFetchClient({ timeoutMs, signal })`: a call that runs out
   is aborted and rejects with -32603 `data.transport: "timeout"` (sent: outcome unknown); `signal` aborts every call
-  of the client, and an abort before dispatch submits nothing.
+  of the client, and an abort before dispatch (including while `getHeaders` is pending) submits nothing. `timeoutMs` above
+  2147483647 (the timer limit) throws `INVALID_SIGNING_REQUEST` at construction.
 - **Party refusal reasons.** `new CantonPrivyPartyRefusedError(message, { reason })` sends `reason` to the browser as
   `error.data.reason` (bounded: non-empty, single-line, at most `CANTON_PRIVY_CIP103_MAX_REASON_LENGTH`, 300);
   `message` stays on the server. `CantonPrivyCip103Error` surfaces a valid `data.reason` as `reason`.
-  `onboarding.authorizeParty` may now throw it too (before, any throw there was -32603).
+  `onboarding.authorizeParty` may now throw it too (before, any throw there was -32603); a refused `prepareParty`
+  answers `data.submitted: false` like the other onboarding refusals.
 - **Burn window.** `cantonPrivyTokenWalletPolicy({ burn: { maxExecuteBeforeMs, requireUtcInstant } })` narrows burn
   requests to a shorter `executeBefore` window and to `toISOString()` UTC instants; the backend and
   `createCantonPrivyServer` take it as `tokenWallet: { burn }` for their default policy. Passing `tokenWallet` together with `authorizeCommand`, or a
-  `tokenWallet` that is not an object with only `burn`, throws `INVALID_SIGNING_REQUEST` at construction instead of
+  `tokenWallet` or `burn` that is not an object (an array included) or has other keys, throws `INVALID_SIGNING_REQUEST` at construction instead of
   being ignored.
 
 ### Release note

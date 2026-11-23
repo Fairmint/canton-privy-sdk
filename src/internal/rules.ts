@@ -374,7 +374,7 @@ function burnPolicyCheck(
   if (burn === undefined) return () => true;
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
-  if (typeof burn !== "object" || burn === null) {
+  if (!isRecord(burn as unknown)) {
     throw invalid("burn must be an object.");
   }
   const { maxExecuteBeforeMs, requireUtcInstant } = burn;

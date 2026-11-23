@@ -419,6 +419,33 @@ export async function onboardCantonPrivyParty<
 type HeaderSource = () =>
   Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
 
+/** The longest delay `setTimeout` honours; a longer one fires after 1 ms. */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+/** Settles with `pending`, or rejects as soon as `signal` aborts (the pending work is left to finish unobserved). */
+function raceAbort<T>(
+  pending: T | Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new Error("aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    Promise.resolve(pending).then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 /**
  * A {@link CantonPrivyCip103Client} that POSTs every call (the CIP-0103 ops and the onboarding ops) to the backend's
  * one route. Errors are `CantonPrivyCip103Error`s: the code in the response body when there is one, else -32005 for
@@ -443,12 +470,14 @@ export function createCantonPrivyFetchClient(options: {
   const timeoutMs = options.timeoutMs;
   if (
     timeoutMs !== undefined &&
-    (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1)
+    (!Number.isSafeInteger(timeoutMs) ||
+      timeoutMs < 1 ||
+      timeoutMs > MAX_TIMER_DELAY_MS)
   ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "timeoutMs must be a positive whole number of milliseconds.",
+      "timeoutMs must be a positive whole number of milliseconds, at most 2147483647 (the timer limit, about 24.8 days).",
     );
   }
   const clientSignal = options.signal;
@@ -469,9 +498,14 @@ export function createCantonPrivyFetchClient(options: {
       try {
         let headers: Record<string, string>;
         try {
+          // Nothing was sent yet: a client or call already aborted does not even ask for headers.
+          throwIfAbortedBeforeDispatch(controller.signal);
+          const acquired = options.getHeaders?.();
           headers = {
             "content-type": "application/json",
-            ...((await options.getHeaders?.()) ?? {}),
+            ...((acquired === undefined
+              ? undefined
+              : await raceAbort(acquired, controller.signal)) ?? {}),
           };
         } catch {
           // fetch was never called, so nothing was sent: a disconnect is 4900 and any other failure is not submitted.

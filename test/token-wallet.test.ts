@@ -833,6 +833,9 @@ describe("token-wallet policy", () => {
       { maxExecuteBeforeMs: 367 * DAY },
       { requireUtcInstant: "yes" as unknown as boolean },
       null as unknown as { maxExecuteBeforeMs: number },
+      [{ maxExecuteBeforeMs: 8 * DAY }] as unknown as {
+        maxExecuteBeforeMs: number;
+      },
     ]) {
       expect(() => cantonPrivyTokenWalletPolicy({ burn: bad })).toThrow(
         /burn/u,

@@ -513,8 +513,51 @@ describe("createCantonPrivyFetchClient deadline and signal", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
+  it("accepts the largest timer delay", () => {
+    expect(() =>
+      createCantonPrivyFetchClient({
+        url: "/api/canton",
+        timeoutMs: 2_147_483_647,
+      }),
+    ).not.toThrow();
+  });
+
+  it("an abort while getHeaders is pending rejects the call as not submitted, and a pre-aborted client never calls getHeaders", async () => {
+    const controller = new AbortController();
+    const fetchSpy = vi.fn(hangingFetch);
+    const getHeaders = vi.fn(
+      () => new Promise<Record<string, string>>(() => {}),
+    );
+    const client = createCantonPrivyFetchClient({
+      url: "/api/canton",
+      fetch: fetchSpy as typeof fetch,
+      getHeaders,
+      signal: controller.signal,
+    });
+    const pending = client
+      .call("ledgerApi", account, {} as never, {})
+      .catch((e: unknown) => e);
+    await vi.waitFor(() => {
+      expect(getHeaders).toHaveBeenCalledTimes(1);
+    });
+    controller.abort();
+    await expect(pending).resolves.toMatchObject({ code: "SIGNING_ABORTED" });
+    await expect(
+      client.call("ledgerApi", account, {} as never, {}),
+    ).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
+    expect(getHeaders).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it("refuses an invalid timeout", () => {
-    for (const timeoutMs of [0, -1, 1.5, Number.NaN]) {
+    for (const timeoutMs of [
+      0,
+      -1,
+      1.5,
+      Number.NaN,
+      2_147_483_648,
+      30 * 86_400_000,
+    ]) {
       expect(() =>
         createCantonPrivyFetchClient({ url: "/api/canton", timeoutMs }),
       ).toThrow(/timeoutMs/u);

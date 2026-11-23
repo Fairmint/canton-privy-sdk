@@ -482,7 +482,7 @@ describe("createCantonPrivyServer tokenWallet", () => {
       code: "INVALID_SIGNING_REQUEST",
       message: expect.stringMatching(/authorizeCommand/u),
     });
-    for (const tokenWallet of ["narrow", null, { burns: {} }]) {
+    for (const tokenWallet of ["narrow", null, [], { burns: {} }]) {
       await expect(
         setup({
           authorizeCommand: undefined as never,
