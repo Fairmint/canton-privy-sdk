@@ -377,6 +377,13 @@ function burnPolicyCheck(
   if (!isRecord(burn as unknown)) {
     throw invalid("burn must be an object.");
   }
+  // A misspelt key must fail here, not leave the window unapplied.
+  const unknown = Object.keys(burn).filter(
+    (key) => key !== "maxExecuteBeforeMs" && key !== "requireUtcInstant",
+  );
+  if (unknown.length > 0) {
+    throw invalid(`burn has unknown keys: ${unknown.join(", ")}.`);
+  }
   const { maxExecuteBeforeMs, requireUtcInstant } = burn;
   if (
     maxExecuteBeforeMs !== undefined &&

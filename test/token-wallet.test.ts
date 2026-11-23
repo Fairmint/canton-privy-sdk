@@ -836,6 +836,10 @@ describe("token-wallet policy", () => {
       [{ maxExecuteBeforeMs: 8 * DAY }] as unknown as {
         maxExecuteBeforeMs: number;
       },
+      // A misspelt key fails rather than leaving the window unapplied.
+      { maxExecuteBefore: 8 * DAY } as unknown as {
+        maxExecuteBeforeMs: number;
+      },
     ]) {
       expect(() => cantonPrivyTokenWalletPolicy({ burn: bad })).toThrow(
         /burn/u,
