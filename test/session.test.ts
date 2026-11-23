@@ -3008,7 +3008,7 @@ describe("createWallet with an embedded wallet listed", () => {
     expect(t.session.getSnapshot().walletStep).toBe("create");
   });
 
-  it("refuses wallet-exists while Privy's list is not ready", async () => {
+  it("refuses not-ready while Privy's list is not ready", async () => {
     const [other, mine] = [
       await createEd25519Key("o"),
       await createEd25519Key("m"),
@@ -3022,7 +3022,7 @@ describe("createWallet with an embedded wallet listed", () => {
     expect(t.session.getSnapshot().walletStep).toBe("loading");
     await expect(t.session.createWallet()).resolves.toEqual({
       status: "refused",
-      reason: "wallet-exists",
+      reason: "not-ready",
     });
     // After an embedded wallet was listed and an external one selected, the list goes back to loading.
     t.session.update(
@@ -3039,7 +3039,91 @@ describe("createWallet with an embedded wallet listed", () => {
     expect(t.session.getSnapshot().walletStep).toBe("loading");
     await expect(t.session.createWallet()).resolves.toEqual({
       status: "refused",
+      reason: "not-ready",
+    });
+    expect(createWallet).not.toHaveBeenCalled();
+  });
+  it("does not latch the previous user's embedded wallet from a list that lags a user switch", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const t = await setup({ keys: [a!, b!] });
+    const createWallet = vi.fn(async () => ({ address: b!.address }));
+    t.session.update(
+      t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
+    );
+    // B logs in while Privy's list still carries A's embedded wallet for one render.
+    t.session.update(
+      t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "B" } }),
+    );
+    // Then the list catches up: B has no wallet.
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "B" } }));
+    expect(t.session.getSnapshot().walletStep).toBe("create");
+    await expect(t.session.createWallet()).resolves.toEqual({ status: "done" });
+    expect(createWallet).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not latch the previous user's embedded wallet from a list that lags for several renders", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const t = await setup({ keys: [a!, b!] });
+    const createWallet = vi.fn(async () => ({ address: b!.address }));
+    t.session.update(
+      t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
+    );
+    for (let i = 0; i < 2; i++) {
+      t.session.update(
+        t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "B" } }),
+      );
+    }
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "B" } }));
+    expect(t.session.getSnapshot().walletStep).toBe("create");
+    // A's own wallet still latches for A once A is back.
+    t.session.update(
+      t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
+    );
+    t.session.update(
+      t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
+    );
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "A" } }));
+    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+  });
+
+  it("re-checks the hold when a shared latch runs the create later", async () => {
+    const [a] = [await createEd25519Key("a")];
+    let gate = deferred<void>();
+    const latch: CantonPrivyWriteLatch = {
+      async run(_label, fn) {
+        await gate.promise;
+        await fn({ signal: new AbortController().signal });
+        return { status: "done" };
+      },
+    };
+    const t = await setup({ keys: [a!], session: { latch } });
+    const createWallet = vi.fn(async () => ({ address: a!.address }));
+    t.session.update(t.hook({ wallets: [], createWallet, user: {} }));
+    expect(t.session.getSnapshot().walletStep).toBe("create");
+    let creating = t.session.createWallet();
+    // While the latch holds the step, Privy links the user's embedded wallet (the list has not caught up).
+    const linked = {
+      linkedAccounts: [
+        { type: "wallet", walletClientType: "privy", chainType: "solana" },
+      ],
+    };
+    t.session.update(t.hook({ wallets: [], createWallet, user: linked }));
+    gate.resolve();
+    await expect(creating).resolves.toEqual({
+      status: "refused",
       reason: "wallet-exists",
+    });
+    // Or the list goes back to loading while the latch holds the step.
+    t.session.update(t.hook({ wallets: [], createWallet, user: {} }));
+    gate = deferred<void>();
+    creating = t.session.createWallet();
+    t.session.update(
+      t.hook({ walletsReady: false, wallets: [], createWallet, user: {} }),
+    );
+    gate.resolve();
+    await expect(creating).resolves.toEqual({
+      status: "refused",
+      reason: "not-ready",
     });
     expect(createWallet).not.toHaveBeenCalled();
   });

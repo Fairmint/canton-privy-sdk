@@ -735,15 +735,15 @@ useEffect(
 );
 ```
 
-For a user the reader has not seen yet, `userChanged(id)` discards every pending fetch (its callers get null and
-nobody is marked as having no token) and the next read fetches afresh. For a user a read already sampled it does
-nothing: React runs a child's mount effect before the parent's, so a read on login often samples the new user first,
-and that read keeps its token. Called without an id, it cannot tell and always discards, so that read's caller gets
-null. Every call clears the "no token" mark, and a fetch pending at a call never sets it (a read's `userId` sample can
-lag the push, so its fetch may have run logged out). Only a fetch that resolves with no token marks the user; a
-rejected fetch (a 429, a network blip) answers null and is retried on the next read. An extra `userChanged` call is
-safe but costs a refetch for a user with no token. `timeoutMs` must be a whole number of milliseconds from 1 to
-2147483647; anything else throws `INVALID_SIGNING_REQUEST`.
+Every `userChanged(id)` call discards every pending fetch (its callers get null and nobody is marked as having no
+token) and the next read fetches afresh, even when it names the user a read already sampled: React runs a child's
+mount effect before the parent's, so a read on login can start a fetch before Privy's session caught up, and that
+fetch must not answer the new user (its caller gets null and reads again). Every call also clears the "no token"
+mark. A fetch's end never samples `userId`: it can lag the push, and a lagging sample would count the old user as a
+new change and drop the new user's fetch. Only a fetch that resolves with no token marks the user; a rejected fetch
+(a 429, a network blip) answers null and is retried on the next read. An extra `userChanged` call is safe but costs
+a refetch. `timeoutMs` must be a whole number of milliseconds from 1 to 2147483647; anything else throws
+`INVALID_SIGNING_REQUEST`.
 
 The create hold starts when `createWallet()` calls Privy's create, not when it answers. While it is on, `walletStep`
 is `unlisted` (never `create`) and another `createWallet()` is refused `wallet-exists` without calling Privy. Once
@@ -753,11 +753,14 @@ so a list Privy has not caught up with (and `linkedAccounts` not updated yet) ne
 `createWallet()` is also refused while an embedded wallet is selected or held, and whenever Privy lists an embedded
 wallet, whatever is selected (an external wallet, or nothing) and whatever `linkedAccounts` says. Once Privy has listed
 an embedded wallet for the user, the refusal stays until logout or another user, even when a later list leaves it out
-(empty, or with only external wallets). It is refused as well while Privy's wallet list is not ready (`walletStep`
-`loading`), which may still bring the user's embedded wallet. A selected external
-wallet does not block it by itself: with no embedded wallet listed, the embedded wallet is created beside it and then
-selected. While the create runs, `update()` leaves the selection alone; once the step ends (or a logout or another user
-supersedes it), the session selects as usual, so a wallet Privy listed meanwhile is picked without another `update()`.
+(empty, or with only external wallets). An embedded wallet counts for the user only when `linkedAccounts` links it to
+them or it was not listed for another user earlier in the session: a list that lags a user switch and still carries
+the previous user's wallet is neither selected nor remembered for the new user. While Privy's wallet list is not
+ready (`walletStep` `loading`), which may still bring the user's embedded wallet, `createWallet()` is refused
+`not-ready`. Both refusals are checked again when the write latch runs the step. A selected external wallet does not
+block it by itself: with no embedded wallet listed, the embedded wallet is created beside it and then selected. While
+the create runs, `update()` leaves the selection alone; once the step ends (or a logout or another user supersedes
+it), the session selects as usual, so a wallet Privy listed meanwhile is picked without another `update()`.
 An external wallet held over an empty list does not block a create either.
 
 `setWallet` (another wallet, or none) moves only the selection and keeps the hold. A create a wallet change superseded

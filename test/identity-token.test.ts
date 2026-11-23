@@ -336,7 +336,7 @@ describe("createPrivyIdentityTokenReader", () => {
     await expect(a4).resolves.toBe("token-a2");
   });
 
-  it("keeps a read's fetch when the push for the user it sampled lands after it (child effect before parent)", async () => {
+  it("drops a read's fetch at every push, even one naming the user it sampled (child effect before parent)", async () => {
     for (const before of [undefined, "user-a", null] as const) {
       let user: string | null = before ?? null;
       const answers: ((token: string | null) => void)[] = [];
@@ -358,14 +358,82 @@ describe("createPrivyIdentityTokenReader", () => {
         await early;
       }
       user = "user-b";
-      // The child's mount effect reads first: it samples B and starts a fetch in B's session.
+      // The child's mount effect reads first: it samples B and starts a fetch that may predate B's session.
       const b1 = read();
-      // Then the parent's user-change effect pushes B, and again on a re-render: neither drops that fetch.
+      const calls = fetch.mock.calls.length;
+      // Then the parent's user-change effect pushes B: the fetch is dropped, and the next read fetches afresh.
       read.userChanged("user-b");
-      read.userChanged("user-b");
+      answers[answers.length - 1]!("stale");
+      await expect(b1).resolves.toBeNull();
+      const b2 = read();
+      expect(fetch).toHaveBeenCalledTimes(calls + 1);
       answers[answers.length - 1]!("token-b");
-      await expect(b1).resolves.toBe("token-b");
+      await expect(b2).resolves.toBe("token-b");
     }
+  });
+
+  it("a dropped fetch settling while userId lags never counts as a switch", async () => {
+    let user: string | null = "user-a";
+    const answers: ((token: string | null) => void)[] = [];
+    const fetch = vi.fn(
+      () =>
+        new Promise<string | null>((res) => {
+          answers.push(res);
+        }),
+    );
+    const read = createPrivyIdentityTokenReader({
+      current: () => null,
+      fetch,
+      userId: () => user,
+    });
+    const a1 = read();
+    read.userChanged("user-b");
+    user = "user-b";
+    const b1 = read();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    // A's dropped fetch settles while `userId` still (or again) answers A.
+    user = "user-a";
+    answers[0]!("token-a");
+    await expect(a1).resolves.toBeNull();
+    user = "user-b";
+    // B's fetch is still the one in flight: a read shares it, and it answers B.
+    const b2 = read();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    answers[1]!("token-b");
+    await expect(Promise.all([b1, b2])).resolves.toEqual([
+      "token-b",
+      "token-b",
+    ]);
+  });
+
+  it("a fetch a lagging sample started after a logout does not survive a same-id login", async () => {
+    let user: string | null = "user-a";
+    const answers: ((token: string | null) => void)[] = [];
+    const fetch = vi.fn(
+      () =>
+        new Promise<string | null>((res) => {
+          answers.push(res);
+        }),
+    );
+    const read = createPrivyIdentityTokenReader({
+      current: () => null,
+      fetch,
+      userId: () => user,
+    });
+    // Logged out: the push says null, but the app's ref still answers A, so this read samples A and fetches while
+    // Privy has no session.
+    read.userChanged(null);
+    const lagging = read();
+    user = null;
+    // A logs in again: the push names the user that read sampled, and still drops its fetch.
+    user = "user-a";
+    read.userChanged("user-a");
+    const a1 = read();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    answers[0]!("logged-out");
+    await expect(lagging).resolves.toBeNull();
+    answers[1]!("token-a");
+    await expect(a1).resolves.toBe("token-a");
   });
 
   it("drops a fetch across A -> B -> A pushed with ids, with no read in between", async () => {
@@ -423,7 +491,7 @@ describe("createPrivyIdentityTokenReader", () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
-  it("a fetch pending at a push that kept it answers its caller but marks no one missing", async () => {
+  it("a fetch pending at a push is dropped and marks no one missing", async () => {
     let user: string | null = null;
     const answers: ((token: string | null) => void)[] = [];
     const fetch = vi.fn(

@@ -10,20 +10,15 @@ export interface PrivyIdentityTokenReader {
   (): Promise<string | null>;
   /**
    * Tells the reader that Privy's user changed (a login, a logout, another user). Pass the new user's id, the value
-   * `userId` now returns (`user?.id ?? null`). When the reader has not already seen that user, every fetch pending at
-   * this call is discarded (its callers get null and it marks no one missing), and the next read starts a fresh fetch.
-   * When a read already sampled that user since the last change it knew of, the pending fetches are kept: that read
-   * already dropped the older fetches, and its own fetch ran in the new user's session. So a call that lands after a
-   * read (React runs a child's mount effect, which may read, before the parent's user-change effect) keeps that read's
-   * token, and a repeated call for the same user is harmless. Every call clears the missing mark, and a fetch pending at
-   * the call may still answer its callers but never marks anyone missing (a read's sample can lag the push, so its
-   * fetch may have run in another session).
+   * `userId` now returns (`user?.id ?? null`). Every call discards every fetch pending at the call (its callers get
+   * null and it marks no one missing) and clears the missing mark, even a call naming the user a read already sampled:
+   * that read's fetch may have run before Privy's session caught up (a fetch that ran logged out, or for the previous
+   * user, must never answer the new one), so the next read starts a fresh fetch. A read that started just before the
+   * call (React runs a child's mount effect, which may read, before the parent's user-change effect) therefore gets
+   * null; its caller reads again.
    *
-   * Without an id, the call cannot tell whether a read already saw the change, so it always discards every pending
-   * fetch: a read that sampled the new user before the call loses its token (its caller gets null). Pass the id.
-   *
-   * An extra call is safe but not free: it clears the missing mark, so a user Privy issues no token for costs one more
-   * fetch (a refetch of `/users/me`) on the next read.
+   * An extra call is safe but not free: it drops the pending fetch and clears the missing mark, so the next read costs
+   * one more fetch (a refetch of `/users/me`).
    *
    * Call it from the effect that sees `usePrivy().user` change (for example
    * `useEffect(() => reader.userChanged(user?.id ?? null), [user?.id, authenticated])`); `createCantonPrivySession`
@@ -41,17 +36,18 @@ export interface PrivyIdentityTokenReader {
  * `getIdentityToken` takes no user: it answers for whatever Privy session exists while it runs. So a fetch counts only
  * while no user change happened since it started. The reader learns of a change two ways: pushed, by `userChanged()`,
  * which the app must call from its user-change effect (or which `createCantonPrivySession` calls when it owns the
- * reader); and sampled, by reading `userId` at each call and at each fetch's end. Only the push closes the window where
- * the session goes A -> B -> A with no read in between: sampling alone sees A both times and would hand A a fetch that
- * ran during B's session. A change (pushed or sampled) drops every pending fetch and clears the missing mark; a push
- * naming a user the reader already sampled is not a new change (the sample already dropped the older fetches), so it
- * keeps the fetch that read started (that fetch may still answer, but marks no one missing). A push without an id
- * always counts as a change. After a change, a read starts a fresh fetch in the new session. A dropped fetch answers
- * its callers null and marks no one missing. A fetch that does not settle within `timeoutMs` answers null, is dropped
- * and marks no one missing, so a stalled request never blocks later reads. Only a fetch that resolved with no token
- * marks the user missing: a failed (rejected) fetch answers null and marks no one, so a transient failure (a 429, a
- * network blip) never leaves the user without a token. Every push clears the missing mark, and a fetch a push kept
- * marks no one. The reader resolves null when there is no token and never rejects.
+ * reader); and sampled, by reading `userId` when a read starts. Only the push closes the window where the session goes
+ * A -> B -> A with no read in between: sampling alone sees A both times and would hand A a fetch that ran during B's
+ * session. Every push, whatever id it names, drops every pending fetch and clears the missing mark; a sample that sees
+ * another user than the last one seen does the same. A fetch's end never samples: `userId` can lag a push (the app's
+ * ref and the push can update on different ticks), and a lagging sample taken then would count the old user as a new
+ * change, dropping the new user's fetch. A fetch whose `userId` no longer matches when it ends answers null and marks
+ * no one, without recording a change. After a change, a read starts a fresh fetch in the new session. A dropped fetch
+ * answers its callers null and marks no one missing. A fetch that does not settle within `timeoutMs` answers null, is
+ * dropped and marks no one missing, so a stalled request never blocks later reads. Only a fetch that resolved with no
+ * token marks the user missing: a failed (rejected) fetch answers null and marks no one, so a transient failure (a
+ * 429, a network blip) never leaves the user without a token. The reader resolves null when there is no token and
+ * never rejects.
  *
  * Throws `INVALID_SIGNING_REQUEST` when `timeoutMs` is not a whole number of milliseconds from 1 to 2147483647 (the
  * timer limit).
@@ -84,13 +80,9 @@ export function createPrivyIdentityTokenReader(input: {
   // an entry always belongs to the current user and generation.
   const pending = new Map<string | null, PendingFetch>();
   let missingFor: { readonly userId: string | null } | null = null;
-  // The user last seen and the session generation, bumped at every change seen.
+  // The user last seen (by a read's sample or a push) and the session generation, bumped at every change seen.
   let seenUser: { readonly userId: string | null } | null = null;
   let generation = 0;
-  // Bumped at every push. A fetch that started before a push may still answer its callers (when the push named a user
-  // a read already sampled) but never marks anyone missing: its read's sample may have lagged the push (the app's ref
-  // and the push can update on different ticks), so its none may come from a session that was not that user's.
-  let pushes = 0;
 
   /** A user change: a new generation, no pending fetch, no missing mark. */
   function newGeneration(): void {
@@ -99,7 +91,7 @@ export function createPrivyIdentityTokenReader(input: {
     missingFor = null;
   }
 
-  /** Reads the user and records a change it sees (the sampled guard). */
+  /** Reads the user and records a change it sees (the sampled guard). Only a read's start calls it. */
   function observeUser(): string | null {
     const userId = readUserId(input.userId);
     if (seenUser === null) {
@@ -113,7 +105,6 @@ export function createPrivyIdentityTokenReader(input: {
 
   function startFetch(userId: string | null): PendingFetch {
     const startedIn = generation;
-    const pushesAtStart = pushes;
     const promise = (async (): Promise<FetchOutcome> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -145,9 +136,9 @@ export function createPrivyIdentityTokenReader(input: {
       // Only this fetch's own entry is removed (a newer one for the same user stays).
       if (pending.get(userId) === entry) pending.delete(userId);
       // A user change was seen while it ran: its answer belongs to another session and marks no one.
-      if (observeUser() !== userId || generation !== startedIn) return;
-      // A push landed while it ran (one naming a user already sampled, so the fetch was kept): it marks no one.
-      if (pushes !== pushesAtStart) return;
+      if (generation !== startedIn) return;
+      // `userId` no longer names the fetch's user: it marks no one. Not recorded as a change: the value may lag a push.
+      if (readUserId(input.userId) !== userId) return;
       // A token marks nothing. It never has a missing mark to clear: a mark for this user is set only by a fetch of
       // this generation answering none, no fetch for the user starts while it is set, and fetches for one user and
       // generation run one at a time (an entry leaves the map only when its fetch settles or the generation changes).
@@ -165,31 +156,26 @@ export function createPrivyIdentityTokenReader(input: {
     if (missingFor !== null && missingFor.userId === userId) return null;
     const entry = pending.get(userId) ?? startFetch(userId);
     const outcome = await entry.promise;
-    // A user change was seen while the fetch ran: its answer is discarded.
-    if (observeUser() !== userId || generation !== entry.generation)
+    // A user change was seen while the fetch ran, or `userId` no longer names its user: its answer is discarded. The
+    // end of a fetch never records a change (see `startFetch`).
+    if (
+      generation !== entry.generation ||
+      readUserId(input.userId) !== userId
+    ) {
       return null;
+    }
     return outcome.kind === "answered" ? outcome.token : null;
   };
   return Object.assign(read, {
     userChanged(userId?: string | null): void {
-      pushes += 1;
-      // Every push clears the missing mark, even one that keeps the pending fetches below: a read whose sample lagged
-      // the push (it still saw the old user after a logout push) may have marked that user missing from a fetch that
-      // ran logged out. Clearing costs at most one fetch.
-      missingFor = null;
-      if (userId === undefined) {
-        newGeneration();
-        // The next sample records the user afresh rather than counting this change again.
-        seenUser = null;
-        return;
-      }
-      const id = typeof userId === "string" ? userId : null;
-      // Already seen (by a read's sample, which bumped the generation then, or by an earlier push): every pending fetch
-      // started after that change, in this user's session. An A -> B -> A change still drops them: B's push (or a
-      // read's sample of B) moved `seenUser` off A in between.
-      if (seenUser !== null && seenUser.userId === id) return;
-      seenUser = { userId: id };
+      // Every push is a change, even one naming the user a read already sampled: that read's fetch may have run
+      // before Privy's session caught up, so it is dropped with the rest, and the missing mark is cleared.
       newGeneration();
+      // Without an id, the next sample records the user afresh.
+      seenUser =
+        userId === undefined
+          ? null
+          : { userId: typeof userId === "string" ? userId : null };
     },
   });
 }
