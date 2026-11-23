@@ -1072,7 +1072,14 @@ describe("onboarding allocate hook", () => {
   });
 
   it("leaves out a reason that is empty, multi-line or too long", async () => {
-    for (const reason of ["  ", "two\nlines", "x".repeat(301)]) {
+    for (const reason of [
+      "  ",
+      "two\nlines",
+      "two\u2028lines",
+      "two\u2029lines",
+      "two\u0085lines",
+      "x".repeat(301),
+    ]) {
       expect(new CantonPrivyPartyRefusedError("x", { reason }).reason).toBe(
         undefined,
       );

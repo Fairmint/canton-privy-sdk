@@ -12,7 +12,7 @@ export function readCip103Reason(value: unknown): string | undefined {
   const reason = value.trim();
   return reason.length > 0 &&
     reason.length <= CANTON_PRIVY_CIP103_MAX_REASON_LENGTH &&
-    !/[\u0000-\u001f\u007f]/u.test(reason)
+    !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(reason) // controls, NEL and Unicode line breaks
     ? reason
     : undefined;
 }
