@@ -1,0 +1,1037 @@
+/**
+ * The framework-free Privy setup session (`createCantonPrivySession`), ported from the apiv2 Canton Wallet
+ * playground's `usePrivyCanton` hook: wallet selection, the returning visit, the party step, the provider build and
+ * the approval switch, driven with fake Privy hook state over the real backend in memory.
+ */
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  CantonPrivyCip103Error,
+  type CantonPrivyCip103Client,
+} from "../src/index.js";
+import {
+  createCantonPrivyFetchClient,
+  createCantonPrivySession,
+  type CantonPrivyBackendPurpose,
+  type CantonPrivyHookState,
+  type CantonPrivySession,
+  type CantonPrivySessionContext,
+  type CantonPrivySessionInput,
+  type CantonPrivyWriteLatch,
+  type PrivySolanaBrowserWallet,
+  type StorageLike,
+} from "../src/browser.js";
+import {
+  createCantonPrivySessionCore,
+  type CantonPrivySessionDeps,
+} from "../src/internal/session.js";
+import {
+  createCantonPrivyCip103Provider,
+  listCantonPrivyParties,
+  onboardCantonPrivyParty,
+} from "../src/browser.js";
+import {
+  AUDIENCE,
+  createEd25519Key,
+  createTestBackend,
+  createTestPartyLedger,
+  type TestKey,
+} from "./support.js";
+
+const NETWORK_ID = "canton:devnet";
+
+interface FakeWallet extends PrivySolanaBrowserWallet {
+  readonly address: string;
+  readonly standardWallet: {
+    readonly name: string;
+    readonly isPrivyWallet: boolean;
+  };
+}
+
+function embedded(key: TestKey): FakeWallet {
+  return {
+    address: key.address,
+    standardWallet: { name: "Privy", isPrivyWallet: true },
+  };
+}
+
+function external(key: TestKey): FakeWallet {
+  return {
+    address: key.address,
+    standardWallet: { name: "Phantom", isPrivyWallet: false },
+  };
+}
+
+function memoryStorage(initial: Record<string, string> = {}): StorageLike & {
+  readonly data: Map<string, string>;
+} {
+  const data = new Map(Object.entries(initial));
+  return {
+    data,
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => {
+      data.set(key, value);
+    },
+    removeItem: (key) => {
+      data.delete(key);
+    },
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flush(): Promise<void> {
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+}
+
+/** A session over the real backend in memory, with the given keys signing for their wallets. */
+async function setup(
+  options: {
+    readonly keys?: readonly TestKey[];
+    readonly existing?: (key: TestKey) => readonly string[];
+    readonly list?: boolean | { readonly complete: boolean };
+    readonly partyPolicy?: CantonPrivySessionContext["partyPolicy"];
+    readonly storage?: StorageLike | null;
+    readonly session?: Partial<CantonPrivySessionInput>;
+    readonly deps?: Partial<CantonPrivySessionDeps>;
+  } = {},
+) {
+  const keys = options.keys ?? [await createEd25519Key()];
+  const existing = keys.flatMap((key) => options.existing?.(key) ?? []);
+  const partyLedger = createTestPartyLedger({
+    lookup: true,
+    list: options.list ?? true,
+    existing,
+  });
+  const { backend } = await createTestBackend({ partyLedger });
+  const purposes: CantonPrivyBackendPurpose[] = [];
+  const signals: { purpose: CantonPrivyBackendPurpose; signal: AbortSignal }[] =
+    [];
+  const client = (signal: AbortSignal): CantonPrivyCip103Client =>
+    createCantonPrivyFetchClient({
+      url: "/api/canton",
+      signal,
+      fetch: async (_url, init) => {
+        const response = await backend.handle(JSON.parse(String(init?.body)), {
+          type: "session",
+        });
+        return new Response(JSON.stringify(response.body), {
+          status: response.status,
+        });
+      },
+    });
+  let policy = options.partyPolicy;
+  const loadContext = vi.fn(
+    async (_signal: AbortSignal): Promise<CantonPrivySessionContext> => ({
+      audience: AUDIENCE,
+      networkId: NETWORK_ID,
+      ...(policy ? { partyPolicy: policy } : {}),
+    }),
+  );
+  const confirm = vi.fn(async () => true);
+  const input: CantonPrivySessionInput = {
+    backend: ({ purpose, signal }) => {
+      purposes.push(purpose);
+      signals.push({ purpose, signal });
+      return client(signal);
+    },
+    loadContext,
+    confirm,
+    storage: options.storage === undefined ? memoryStorage() : options.storage,
+    ...options.session,
+  };
+  const session: CantonPrivySession<FakeWallet> = options.deps
+    ? createCantonPrivySessionCore<FakeWallet>(input, {
+        buildProvider: (o) => createCantonPrivyCip103Provider(o),
+        listParties: (o) => listCantonPrivyParties(o),
+        onboard: (o) => onboardCantonPrivyParty(o),
+        ...options.deps,
+      })
+    : createCantonPrivySession<FakeWallet>(input);
+  const byAddress = new Map(keys.map((key) => [key.address, key]));
+  const signMessage = vi.fn(
+    async (signInput: {
+      readonly wallet: FakeWallet;
+      readonly message: Uint8Array;
+    }) => {
+      const key = byAddress.get(signInput.wallet.address);
+      if (!key) throw new Error("unknown wallet");
+      return { signature: await key.sign(signInput.message) };
+    },
+  );
+  const hook = (
+    state: Partial<CantonPrivyHookState<FakeWallet>> = {},
+  ): CantonPrivyHookState<FakeWallet> => ({
+    ready: true,
+    authenticated: true,
+    user: null,
+    walletsReady: true,
+    wallets: keys.map(embedded),
+    signMessage,
+    ...state,
+  });
+  return {
+    keys,
+    key: keys[0]!,
+    session,
+    partyLedger,
+    purposes,
+    signals,
+    loadContext,
+    confirm,
+    signMessage,
+    hook,
+    setPolicy: (next: CantonPrivySessionContext["partyPolicy"]) => {
+      policy = next;
+    },
+  };
+}
+
+async function waitForPhase(
+  session: CantonPrivySession<FakeWallet>,
+  phase: string,
+): Promise<void> {
+  await vi.waitFor(() => {
+    expect(session.getSnapshot().phase).toBe(phase);
+  });
+}
+
+describe("wallet selection", () => {
+  it("waits for login, then selects Privy's embedded wallet over an external one", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const t = await setup({ keys: [a!, b!] });
+    expect(t.session.getSnapshot()).toMatchObject({
+      phase: "login",
+      walletStep: "loading",
+      wallet: null,
+    });
+    t.session.update(t.hook({ wallets: [external(a!), embedded(b!)] }));
+    const snapshot = t.session.getSnapshot();
+    expect(snapshot.phase).toBe("load");
+    expect(snapshot.wallet?.address).toBe(b!.address);
+    expect(snapshot.keyFingerprint).toBe(b!.fingerprint);
+    expect(snapshot.walletStep).toBe("select");
+  });
+
+  it("reports the wallet step as codes (solanaWalletStep)", async () => {
+    const t = await setup();
+    t.session.update(t.hook({ walletsReady: false, wallets: [] }));
+    expect(t.session.getSnapshot().walletStep).toBe("loading");
+    t.session.update(t.hook({ wallets: [] }));
+    expect(t.session.getSnapshot()).toMatchObject({
+      walletStep: "create",
+      phase: "wallet",
+    });
+    t.session.update(
+      t.hook({
+        wallets: [],
+        user: {
+          linkedAccounts: [
+            { type: "wallet", walletClientType: "privy", chainType: "solana" },
+          ],
+        },
+      }),
+    );
+    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+  });
+
+  it("is idempotent: the same hook state keeps the same snapshot", async () => {
+    const t = await setup();
+    const listener = vi.fn();
+    t.session.subscribe(listener);
+    const state = t.hook();
+    t.session.update(state);
+    const first = t.session.getSnapshot();
+    t.session.update(state);
+    t.session.update({ ...state });
+    expect(t.session.getSnapshot()).toBe(first);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(Object.isFrozen(first)).toBe(true);
+  });
+
+  it("holds a just-created wallet selected until Privy lists it", async () => {
+    const [other, created] = [
+      await createEd25519Key("o"),
+      await createEd25519Key("c"),
+    ];
+    const t = await setup({ keys: [other!, created!] });
+    const createWallet = vi.fn(async () => ({ address: created!.address }));
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    expect(t.session.getSnapshot().walletStep).toBe("create");
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "done",
+    });
+    expect(createWallet).toHaveBeenCalledTimes(1);
+    // Privy lists another wallet first: the created one stays selected (not listed yet, so no wallet to show).
+    t.session.update(t.hook({ wallets: [external(other!)], createWallet }));
+    expect(t.session.getSnapshot()).toMatchObject({
+      wallet: null,
+      phase: "wallet",
+    });
+    t.session.update(
+      t.hook({
+        wallets: [external(other!), embedded(created!)],
+        createWallet,
+      }),
+    );
+    expect(t.session.getSnapshot().wallet?.address).toBe(created!.address);
+  });
+
+  it("refuses a create Privy would refuse, and one without createWallet", async () => {
+    const t = await setup();
+    t.session.update(t.hook({ wallets: [] }));
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "create-wallet-unavailable",
+    });
+    t.session.update(
+      t.hook({
+        wallets: [],
+        createWallet: async () => ({}),
+        user: {
+          linkedAccounts: [
+            { type: "wallet", walletClientType: "privy", chainType: "solana" },
+          ],
+        },
+      }),
+    );
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    t.session.update(t.hook({ authenticated: false }));
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "logged-out",
+    });
+  });
+
+  it("forgets the wallet, context, parties and party on logout", async () => {
+    const t = await setup({ existing: (key) => [`alice::${key.fingerprint}`] });
+    t.session.update(t.hook());
+    await t.session.load();
+    await t.session.choose("alice");
+    await waitForPhase(t.session, "ready");
+    const provider = t.session.getSnapshot().provider!;
+    await provider.request({ method: "connect" });
+    t.session.update(t.hook({ authenticated: false }));
+    expect(t.session.getSnapshot()).toMatchObject({
+      phase: "login",
+      wallet: null,
+      context: null,
+      parties: null,
+      partyId: null,
+      provider: null,
+    });
+    await vi.waitFor(async () => {
+      expect(await provider.request({ method: "isConnected" })).toMatchObject({
+        isConnected: false,
+      });
+    });
+  });
+});
+
+describe("load and the returning visit", () => {
+  it("loads the context and lists the key's parties", async () => {
+    const t = await setup({
+      existing: (key) => [`alice::${key.fingerprint}`],
+    });
+    t.session.update(t.hook());
+    await expect(t.session.load()).resolves.toEqual({ status: "done" });
+    const snapshot = t.session.getSnapshot();
+    expect(snapshot.phase).toBe("choose-party");
+    expect(snapshot.context).toEqual({
+      audience: AUDIENCE,
+      networkId: NETWORK_ID,
+    });
+    expect(snapshot.parties).toEqual([
+      {
+        partyId: `alice::${t.key.fingerprint}`,
+        partyHint: "alice",
+        hostedHere: true,
+        current: false,
+        stored: false,
+        listed: true,
+        blocker: null,
+      },
+    ]);
+    expect(snapshot.partiesComplete).toBe(true);
+    expect(snapshot.suggestedHint).toBe("wallet");
+    expect(t.purposes).toEqual(["list-parties"]);
+  });
+
+  it("recovers the app's stored party first, then the hint this wallet used last", async () => {
+    const key = await createEd25519Key();
+    const storage = memoryStorage({
+      "app.party-prefix": JSON.stringify({ [key.address]: "bob" }),
+    });
+    const stored = await setup({
+      keys: [key],
+      existing: (k) => [`alice::${k.fingerprint}`, `bob::${k.fingerprint}`],
+      partyPolicy: { storedPartyId: `alice::${key.fingerprint}` },
+      storage,
+      session: { storageKey: "app" },
+    });
+    stored.session.update(stored.hook());
+    await stored.session.load({ recoverPreferred: true });
+    expect(stored.session.getSnapshot().partyId).toBe(
+      `alice::${key.fingerprint}`,
+    );
+    expect(stored.purposes.filter((p) => p !== "provider")).toEqual([
+      "list-parties",
+      "recover-party",
+    ]);
+    // Recovery is not a choice: nothing remembered, no lastChoice.
+    expect(stored.session.getSnapshot().lastChoice).toBeNull();
+
+    const remembered = await setup({
+      keys: [key],
+      existing: (k) => [`alice::${k.fingerprint}`, `bob::${k.fingerprint}`],
+      storage,
+      session: { storageKey: "app" },
+    });
+    remembered.session.update(remembered.hook());
+    await remembered.session.load({ recoverPreferred: true });
+    expect(remembered.session.getSnapshot().partyId).toBe(
+      `bob::${key.fingerprint}`,
+    );
+  });
+
+  it("waits for the user when nothing is preferred, and without recoverPreferred", async () => {
+    const t = await setup({ existing: (key) => [`alice::${key.fingerprint}`] });
+    t.session.update(t.hook());
+    await t.session.load({ recoverPreferred: true });
+    expect(t.session.getSnapshot()).toMatchObject({
+      phase: "choose-party",
+      partyId: null,
+    });
+    const s = await setup({
+      existing: (key) => [`alice::${key.fingerprint}`],
+      partyPolicy: { storedPartyId: "" },
+    });
+    s.session.update(s.hook());
+    await s.session.load();
+    expect(s.session.getSnapshot().partyId).toBeNull();
+  });
+
+  it("offers and recovers the stored party a truncated list left out", async () => {
+    const key = await createEd25519Key();
+    const storedPartyId = `old-name::${key.fingerprint}`;
+    const t = await setup({
+      keys: [key],
+      list: { complete: false },
+      existing: () => [storedPartyId],
+      partyPolicy: { storedPartyId },
+    });
+    // The participant's scan ran out before the stored party.
+    t.partyLedger.listPartiesMock.mockResolvedValue({
+      parties: [],
+      complete: false,
+    });
+    t.session.update(t.hook());
+    await t.session.load();
+    const snapshot = t.session.getSnapshot();
+    expect(snapshot.partiesComplete).toBe(false);
+    expect(snapshot.parties).toEqual([
+      expect.objectContaining({
+        partyId: storedPartyId,
+        stored: true,
+        listed: false,
+        blocker: null,
+      }),
+    ]);
+    await t.session.load({ recoverPreferred: true });
+    expect(t.session.getSnapshot().partyId).toBe(storedPartyId);
+  });
+
+  it("restores through the wallet option once logged in, once per session", async () => {
+    const key = await createEd25519Key();
+    const storage = memoryStorage({
+      "canton-privy.party-prefix": JSON.stringify({ [key.address]: "alice" }),
+    });
+    const t = await setup({
+      keys: [key],
+      existing: (k) => [`alice::${k.fingerprint}`],
+      storage,
+    });
+    const option = t.session.asWalletOption();
+    option.live.restore();
+    await flush();
+    expect(t.loadContext).not.toHaveBeenCalled();
+    t.session.update(t.hook());
+    await waitForPhase(t.session, "ready");
+    expect(option.live.getRetainKey()).toBe(`alice::${key.fingerprint}`);
+    expect(option.live.getProvider()).toBe(t.session.getSnapshot().provider);
+    option.live.restore();
+    t.session.update(t.hook({ wallets: [embedded(key)] }));
+    await flush();
+    expect(t.loadContext).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts a load whose wallet changed and publishes nothing", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const gate = deferred<CantonPrivySessionContext>();
+    let seen: AbortSignal | null = null;
+    const t = await setup({
+      keys: [a!, b!],
+      session: {
+        loadContext: (signal) => {
+          seen = signal;
+          return gate.promise;
+        },
+      },
+    });
+    t.session.update(t.hook({ wallets: [embedded(a!), embedded(b!)] }));
+    const pending = t.session.load();
+    await flush();
+    expect(t.session.getSnapshot()).toMatchObject({
+      operation: "load",
+      busy: true,
+    });
+    t.session.setWallet(b!.address);
+    expect(seen!.aborted).toBe(true);
+    await expect(pending).resolves.toEqual({ status: "superseded" });
+    gate.resolve({ audience: AUDIENCE, networkId: NETWORK_ID });
+    await flush();
+    expect(t.session.getSnapshot()).toMatchObject({
+      context: null,
+      operation: null,
+      busy: false,
+      error: null,
+    });
+  });
+
+  it("stores a failure with its step, and a new step clears it", async () => {
+    const failure = new Error("no synchronizer");
+    const loadContext = vi
+      .fn<CantonPrivySessionInput["loadContext"]>()
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValue({ audience: AUDIENCE, networkId: NETWORK_ID });
+    const t = await setup({ session: { loadContext } });
+    t.session.update(t.hook());
+    await expect(t.session.load()).resolves.toEqual({ status: "failed" });
+    expect(t.session.getSnapshot().error).toEqual({
+      phase: "load",
+      error: failure,
+    });
+    t.session.clearError();
+    expect(t.session.getSnapshot().error).toBeNull();
+    loadContext.mockRejectedValueOnce(failure);
+    await t.session.load();
+    expect(t.session.getSnapshot().error).not.toBeNull();
+    await expect(t.session.load()).resolves.toEqual({ status: "done" });
+    expect(t.session.getSnapshot().error).toBeNull();
+  });
+
+  it("refuses steps without login, wallet or load", async () => {
+    const t = await setup();
+    await expect(t.session.load()).resolves.toEqual({
+      status: "refused",
+      reason: "logged-out",
+    });
+    t.session.update(t.hook({ wallets: [] }));
+    await expect(t.session.load()).resolves.toEqual({
+      status: "refused",
+      reason: "no-wallet",
+    });
+    t.session.update(t.hook());
+    await expect(t.session.refreshParties()).resolves.toEqual({
+      status: "refused",
+      reason: "not-loaded",
+    });
+    await expect(t.session.choose("alice")).resolves.toEqual({
+      status: "refused",
+      reason: "not-loaded",
+    });
+    await expect(t.session.create("alice")).resolves.toEqual({
+      status: "refused",
+      reason: "not-loaded",
+    });
+  });
+});
+
+describe("the party step", () => {
+  it("uses an existing party by its old hint without validating it, and remembers it", async () => {
+    const key = await createEd25519Key();
+    const oldHint = `fairmint-${"x".repeat(44)}`;
+    const storage = memoryStorage();
+    const t = await setup({
+      keys: [key],
+      existing: (k) => [`${oldHint}::${k.fingerprint}`],
+      storage,
+    });
+    t.session.update(t.hook());
+    await t.session.load();
+    await expect(t.session.choose("nope")).resolves.toEqual({
+      status: "refused",
+      reason: "unknown-party",
+    });
+    await expect(t.session.choose(` ${oldHint} `)).resolves.toEqual({
+      status: "done",
+    });
+    expect(t.session.getSnapshot()).toMatchObject({
+      partyId: `${oldHint}::${key.fingerprint}`,
+      lastChoice: {
+        partyId: `${oldHint}::${key.fingerprint}`,
+        recovered: true,
+        policyFollowed: null,
+      },
+    });
+    expect(t.purposes).toContain("choose-party");
+    expect(JSON.parse(storage.data.get("canton-privy.party-prefix")!)).toEqual({
+      [key.address]: oldHint,
+    });
+    await waitForPhase(t.session, "ready");
+    expect(t.session.getSnapshot().parties?.[0]?.current).toBe(true);
+  });
+
+  it("blocks a create by policy or a taken hint, and checks the name", async () => {
+    const t = await setup({
+      existing: (key) => [`alice::${key.fingerprint}`],
+      partyPolicy: { choiceBlocker: "held elsewhere" },
+    });
+    t.session.update(t.hook());
+    await t.session.load();
+    expect(t.session.createBlocker("new")).toBe("policy");
+    await expect(t.session.create("new")).resolves.toEqual({
+      status: "refused",
+      reason: "policy",
+    });
+    const s = await setup({ existing: (key) => [`alice::${key.fingerprint}`] });
+    s.session.update(s.hook());
+    await s.session.load();
+    expect(s.session.createBlocker("alice")).toBe("taken");
+    expect(s.session.createBlocker(" ")).toBe("empty");
+    expect(s.session.createBlocker("a b")).toBe("charset");
+    expect(s.session.createBlocker("x".repeat(41))).toBe("too-long");
+    expect(s.session.createBlocker("bob")).toBeNull();
+    await expect(s.session.create("alice")).resolves.toEqual({
+      status: "refused",
+      reason: "taken",
+    });
+  });
+
+  it("creates a party, lists again and reports whether the stored party followed", async () => {
+    const key = await createEd25519Key();
+    const t = await setup({ keys: [key] });
+    t.session.update(t.hook());
+    await t.session.load();
+    expect(t.session.getSnapshot().parties).toEqual([]);
+    // The app's server stores the created party: the re-read policy names it.
+    t.setPolicy({ storedPartyId: `bob::${key.fingerprint}` });
+    await expect(t.session.create("bob")).resolves.toEqual({ status: "done" });
+    expect(t.session.getSnapshot()).toMatchObject({
+      partyId: `bob::${key.fingerprint}`,
+      lastChoice: { recovered: false, policyFollowed: true },
+      context: { partyPolicy: { storedPartyId: `bob::${key.fingerprint}` } },
+    });
+    expect(t.session.getSnapshot().parties).toEqual([
+      expect.objectContaining({
+        partyHint: "bob",
+        current: true,
+        stored: true,
+      }),
+    ]);
+    expect(t.purposes.filter((p) => p !== "provider")).toEqual([
+      "list-parties",
+      "create-party",
+      "list-parties",
+    ]);
+    // Topology approved in the app's dialog (auto is not requested: Privy's prompt is the default).
+    expect(t.signMessage).toHaveBeenCalled();
+  });
+
+  it("reports a stored party that did not follow the choice, and a failed re-read as null", async () => {
+    const key = await createEd25519Key();
+    const t = await setup({
+      keys: [key],
+      existing: (k) => [`alice::${k.fingerprint}`, `bob::${k.fingerprint}`],
+      partyPolicy: { storedPartyId: `alice::${key.fingerprint}` },
+    });
+    t.session.update(t.hook());
+    await t.session.load();
+    await t.session.choose("bob");
+    expect(t.session.getSnapshot().lastChoice?.policyFollowed).toBe(false);
+    const refreshPolicy = vi.fn(async () => {
+      throw new Error("offline");
+    });
+    const s = await setup({
+      keys: [key],
+      existing: (k) => [`alice::${k.fingerprint}`],
+      session: { refreshPolicy },
+    });
+    s.session.update(s.hook());
+    await s.session.load();
+    await expect(s.session.choose("alice")).resolves.toEqual({
+      status: "done",
+    });
+    expect(s.session.getSnapshot().lastChoice?.policyFollowed).toBeNull();
+  });
+
+  it("passes the backend's refusal reason through untouched", async () => {
+    const refusal = new CantonPrivyCip103Error(-32000, "Party not allowed.", {
+      reason: "Trading records name your stored party.",
+    });
+    const t = await setup({
+      existing: (key) => [`alice::${key.fingerprint}`],
+      deps: {
+        onboard: async () => {
+          throw refusal;
+        },
+      },
+    });
+    t.session.update(t.hook());
+    await t.session.load();
+    await expect(t.session.choose("alice")).resolves.toEqual({
+      status: "failed",
+    });
+    const { error } = t.session.getSnapshot();
+    expect(error?.phase).toBe("choose-party");
+    expect(error?.error).toBe(refusal);
+    expect((error?.error as CantonPrivyCip103Error).reason).toBe(
+      "Trading records name your stored party.",
+    );
+  });
+});
+
+describe("the provider", () => {
+  it("rebuilds on a party change and disconnects the old provider", async () => {
+    const t = await setup({
+      existing: (key) => [
+        `alice::${key.fingerprint}`,
+        `bob::${key.fingerprint}`,
+      ],
+    });
+    t.session.update(t.hook());
+    await t.session.load();
+    await t.session.choose("alice");
+    await waitForPhase(t.session, "ready");
+    const first = t.session.getSnapshot().provider!;
+    await first.request({ method: "connect" });
+    const providerSignal = t.signals.find((s) => s.purpose === "provider")!;
+    await t.session.choose("bob");
+    expect(providerSignal.signal.aborted).toBe(true);
+    await waitForPhase(t.session, "ready");
+    const second = t.session.getSnapshot().provider!;
+    expect(second).not.toBe(first);
+    expect(await first.request({ method: "isConnected" })).toMatchObject({
+      isConnected: false,
+    });
+    await second.request({ method: "connect" });
+    expect(await second.request({ method: "getPrimaryAccount" })).toMatchObject(
+      { partyId: `bob::${t.key.fingerprint}` },
+    );
+  });
+
+  it("disconnects a provider whose build finished after its context ended", async () => {
+    const builds: ReturnType<
+      typeof deferred<
+        Awaited<ReturnType<typeof createCantonPrivyCip103Provider>>
+      >
+    >[] = [];
+    const t = await setup({
+      existing: (key) => [
+        `alice::${key.fingerprint}`,
+        `bob::${key.fingerprint}`,
+      ],
+      deps: {
+        buildProvider: () => {
+          const gate =
+            deferred<
+              Awaited<ReturnType<typeof createCantonPrivyCip103Provider>>
+            >();
+          builds.push(gate);
+          return gate.promise;
+        },
+      },
+    });
+    t.session.update(t.hook());
+    await t.session.load();
+    await t.session.choose("alice");
+    expect(builds).toHaveLength(1);
+    expect(t.session.getSnapshot().phase).toBe("build-provider");
+    await t.session.choose("bob");
+    expect(builds).toHaveLength(2);
+    // The first build resolves late: it is disconnected, never published.
+    const late = await createCantonPrivyCip103Provider({
+      wallet: {
+        kind: "user-signed",
+        privyWallet: embedded(t.key),
+        signMessage: t.signMessage,
+      },
+      audience: AUDIENCE,
+      partyId: `alice::${t.key.fingerprint}`,
+      networkId: NETWORK_ID,
+      backend: { call: async () => ({}) as never },
+    });
+    await late.request({ method: "connect" });
+    builds[0]!.resolve(late);
+    await flush();
+    expect(t.session.getSnapshot().provider).toBeNull();
+    expect(await late.request({ method: "isConnected" })).toMatchObject({
+      isConnected: false,
+    });
+  });
+
+  it("stores a build failure and retries it", async () => {
+    const failure = new Error("build failed");
+    const buildProvider = vi
+      .fn<
+        (options: never) => ReturnType<typeof createCantonPrivyCip103Provider>
+      >()
+      .mockRejectedValueOnce(failure)
+      .mockImplementation((options) =>
+        createCantonPrivyCip103Provider(options),
+      );
+    const t = await setup({
+      existing: (key) => [`alice::${key.fingerprint}`],
+      deps: { buildProvider: (options) => buildProvider(options as never) },
+    });
+    t.session.update(t.hook());
+    expect(t.session.retry()).toEqual({
+      status: "refused",
+      reason: "nothing-to-retry",
+    });
+    await t.session.load();
+    await t.session.choose("alice");
+    await vi.waitFor(() => {
+      expect(t.session.getSnapshot().error).toEqual({
+        phase: "build-provider",
+        error: failure,
+      });
+    });
+    expect(t.session.getSnapshot().phase).toBe("build-provider");
+    expect(t.session.retry()).toEqual({ status: "done" });
+    await waitForPhase(t.session, "ready");
+    expect(t.session.getSnapshot().error).toBeNull();
+    expect(buildProvider).toHaveBeenCalledTimes(2);
+  });
+
+  it("switches approval in place and rolls back when the provider refuses", async () => {
+    const t = await setup({ existing: (key) => [`alice::${key.fingerprint}`] });
+    t.session.update(t.hook());
+    expect(t.session.getSnapshot().approval).toEqual({
+      requested: "prompt",
+      effective: "prompt",
+      lockedReason: null,
+    });
+    await t.session.load();
+    await t.session.choose("alice");
+    await waitForPhase(t.session, "ready");
+    const provider = t.session.getSnapshot().provider!;
+    t.session.setApproval("auto");
+    expect(provider.getApproval().requested).toBe("auto");
+    expect(t.session.getSnapshot().approval.effective).toBe("auto");
+    expect(t.session.getSnapshot().provider).toBe(provider);
+    const refusal = new Error("refused");
+    vi.spyOn(provider, "setApproval").mockImplementation(() => {
+      throw refusal;
+    });
+    t.session.setApproval("prompt");
+    expect(t.session.getSnapshot()).toMatchObject({
+      approval: { requested: "auto" },
+      error: { phase: "set-approval", error: refusal },
+    });
+  });
+
+  it("locks an external wallet to Privy's prompt", async () => {
+    const key = await createEd25519Key();
+    const t = await setup({ keys: [key], session: { approval: "auto" } });
+    t.session.update(t.hook({ wallets: [external(key)] }));
+    expect(t.session.getSnapshot().approval).toEqual({
+      requested: "auto",
+      effective: "prompt",
+      lockedReason: "external-wallet",
+    });
+  });
+});
+
+describe("the write latch", () => {
+  it("refuses a step while another holds the shared latch, and builds once it frees", async () => {
+    let holder: { label: string } | null = null;
+    const listeners = new Set<() => void>();
+    const latch: CantonPrivyWriteLatch = {
+      async run(label, fn) {
+        if (holder) return { status: "refused" };
+        holder = { label };
+        listeners.forEach((l) => l());
+        try {
+          await fn({ signal: new AbortController().signal });
+          return { status: "done" };
+        } finally {
+          holder = null;
+          listeners.forEach((l) => l());
+        }
+      },
+      getSnapshot: () => ({ holder }),
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+    const t = await setup({
+      existing: (key) => [`alice::${key.fingerprint}`],
+      session: { latch, latchLabel: "setup" },
+    });
+    t.session.update(t.hook());
+    await t.session.load();
+    // A token write holds the latch.
+    const write = deferred<void>();
+    const writing = latch.run("token", () => write.promise);
+    expect(t.session.getSnapshot().busy).toBe(true);
+    await expect(t.session.refreshParties()).resolves.toEqual({
+      status: "refused",
+      reason: "busy",
+    });
+    write.resolve();
+    await writing;
+    expect(t.session.getSnapshot().busy).toBe(false);
+    await t.session.choose("alice");
+    await waitForPhase(t.session, "ready");
+  });
+
+  it("does not build the provider while another writer holds the latch", async () => {
+    let holder: { label: string } | null = null;
+    const listeners = new Set<() => void>();
+    const latch: CantonPrivyWriteLatch = {
+      async run(label, fn) {
+        if (holder) return { status: "refused" };
+        holder = { label };
+        listeners.forEach((l) => l());
+        try {
+          await fn({ signal: new AbortController().signal });
+          return { status: "done" };
+        } finally {
+          holder = null;
+          listeners.forEach((l) => l());
+        }
+      },
+      getSnapshot: () => ({ holder }),
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+    const buildProvider = vi
+      .fn<
+        (options: never) => ReturnType<typeof createCantonPrivyCip103Provider>
+      >()
+      .mockRejectedValueOnce(new Error("first build failed"))
+      .mockImplementation((options) =>
+        createCantonPrivyCip103Provider(options),
+      );
+    const t = await setup({
+      existing: (key) => [`alice::${key.fingerprint}`],
+      session: { latch },
+      deps: { buildProvider: (options) => buildProvider(options as never) },
+    });
+    t.session.update(t.hook());
+    await t.session.load();
+    await t.session.choose("alice");
+    await vi.waitFor(() => {
+      expect(t.session.getSnapshot().error?.phase).toBe("build-provider");
+    });
+    const write = deferred<void>();
+    const writing = latch.run("token", () => write.promise);
+    expect(t.session.retry()).toEqual({ status: "done" });
+    await flush();
+    expect(buildProvider).toHaveBeenCalledTimes(1);
+    expect(t.session.getSnapshot().provider).toBeNull();
+    write.resolve();
+    await writing;
+    await waitForPhase(t.session, "ready");
+    expect(buildProvider).toHaveBeenCalledTimes(2);
+  });
+
+  it("runs one step at a time with its own latch", async () => {
+    const gate = deferred<CantonPrivySessionContext>();
+    const t = await setup({ session: { loadContext: () => gate.promise } });
+    t.session.update(t.hook());
+    const first = t.session.load();
+    await flush();
+    await expect(t.session.load()).resolves.toEqual({
+      status: "refused",
+      reason: "busy",
+    });
+    gate.resolve({ audience: AUDIENCE, networkId: NETWORK_ID });
+    await expect(first).resolves.toEqual({ status: "done" });
+  });
+
+  it("treats a run the latch abandoned as superseded", async () => {
+    const latch: CantonPrivyWriteLatch = {
+      async run(_label, fn) {
+        const controller = new AbortController();
+        const running = fn({ signal: controller.signal });
+        controller.abort();
+        await running;
+        return { status: "dropped" };
+      },
+    };
+    const gate = deferred<CantonPrivySessionContext>();
+    const t = await setup({
+      session: { latch, loadContext: () => gate.promise },
+    });
+    t.session.update(t.hook());
+    await expect(t.session.load()).resolves.toEqual({ status: "superseded" });
+    expect(t.session.getSnapshot().context).toBeNull();
+  });
+});
+
+describe("dispose", () => {
+  it("aborts calls, disconnects the provider and refuses afterwards", async () => {
+    const t = await setup({ existing: (key) => [`alice::${key.fingerprint}`] });
+    t.session.update(t.hook());
+    await t.session.load();
+    await t.session.choose("alice");
+    await waitForPhase(t.session, "ready");
+    const provider = t.session.getSnapshot().provider!;
+    await provider.request({ method: "connect" });
+    t.session.dispose();
+    t.session.dispose();
+    expect(t.session.getSnapshot().provider).toBeNull();
+    await vi.waitFor(async () => {
+      expect(await provider.request({ method: "isConnected" })).toMatchObject({
+        isConnected: false,
+      });
+    });
+    await expect(t.session.load()).resolves.toEqual({
+      status: "refused",
+      reason: "disposed",
+    });
+    expect(t.session.retry()).toEqual({
+      status: "refused",
+      reason: "disposed",
+    });
+  });
+
+  it("remembers nothing when storage throws", async () => {
+    const throwing: StorageLike = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("denied");
+      },
+      removeItem: () => {
+        throw new Error("denied");
+      },
+    };
+    const t = await setup({
+      existing: (key) => [`alice::${key.fingerprint}`],
+      storage: throwing,
+    });
+    t.session.update(t.hook());
+    await t.session.load({ recoverPreferred: true });
+    await expect(t.session.choose("alice")).resolves.toEqual({
+      status: "done",
+    });
+  });
+});

@@ -1,0 +1,1269 @@
+/**
+ * The Privy wallet's whole setup in the browser as one framework-free controller: Privy login and Solana wallet, the
+ * app's backend context, the key's parties (list, recover, choose, create) and the user-signed CIP-0103 provider. The
+ * page pushes Privy's hook outputs in with `update()` and renders `getSnapshot()`; every result and snapshot field is a
+ * code, never English. Browser-safe; re-exported from `@fairmint/canton-privy-sdk/browser`.
+ */
+import {
+  cantonPrivyCreatePartyBlocker,
+  cantonPrivyPartyChoices,
+  deriveCantonEd25519PublicKeyFingerprint,
+  preferredCantonPrivyParty,
+  solanaAddressToEd25519PublicKeyBase64,
+  type CantonPrivyCip103Client,
+  type CantonPrivyKnownContracts,
+  type CantonPrivyPartyChoice,
+  type CantonPrivyPartyDiscovery,
+  type CantonPrivyPartyHintError,
+  type CantonPrivyPartyPolicy,
+  type CantonPrivyPartyResult,
+} from "../index.js";
+import {
+  cantonPrivyApprovalState,
+  createCantonPrivyCip103Provider,
+  createCantonPrivyUserSignedWallet,
+  hasLinkedSolanaEmbeddedWallet,
+  listCantonPrivyParties,
+  onboardCantonPrivyParty,
+  pickPrivySolanaWallet,
+  type CantonPrivyAppConfirm,
+  type CantonPrivyApprovalMode,
+  type CantonPrivyUserSignedProvider,
+  type CantonPrivyUserSignedWallet,
+  type PrivySolanaBrowserWallet,
+  type PrivySolanaSignMessage,
+  type PrivyUserLike,
+} from "../browser.js";
+import {
+  defaultLocalStorage,
+  notifyListeners,
+  type StorageLike,
+} from "./observable.js";
+
+// ---------------------------------------------------------------------------
+// Inputs.
+
+/** What the page reads from Privy's hooks each render. Pass it to `session.update()` whenever it changes. */
+export interface CantonPrivyHookState<
+  TWallet extends PrivySolanaBrowserWallet,
+> {
+  /** `usePrivy().ready`. */
+  readonly ready: boolean;
+  /** `usePrivy().authenticated`. */
+  readonly authenticated: boolean;
+  /** `usePrivy().user` (only `linkedAccounts` is read). */
+  readonly user: PrivyUserLike | null;
+  /** `useWallets().ready` from `@privy-io/react-auth/solana`. */
+  readonly walletsReady: boolean;
+  /** `useWallets().wallets` from `@privy-io/react-auth/solana`. */
+  readonly wallets: readonly TWallet[];
+  /** `useSignMessage().signMessage`. A new function identity does not rebuild the provider: it is read at each call. */
+  readonly signMessage: PrivySolanaSignMessage<TWallet>;
+  /** `useCreateWallet().createWallet`, for `createWallet()`. Leave it out to disable that step. */
+  readonly createWallet?: () => Promise<unknown>;
+}
+
+/** The app's backend facts for this session, as the app's server answered them: never derived by the SDK. */
+export interface CantonPrivySessionContext {
+  /** The backend's binding audience. */
+  readonly audience: string;
+  /** `canton:<name>`, for example `canton:devnet`. */
+  readonly networkId: string;
+  /** The app's stored party and why it would refuse a choice, if the app has such a policy. */
+  readonly partyPolicy?: CantonPrivyPartyPolicy;
+}
+
+/**
+ * Why the session asks for a backend client, so the app can vary its headers per call (for example, a header that lets
+ * the server store the party the user chose, on `choose-party` and `create-party` only).
+ */
+export type CantonPrivyBackendPurpose =
+  | "list-parties"
+  | "recover-party"
+  | "choose-party"
+  | "create-party"
+  | "provider";
+
+/**
+ * The page's write latch, structurally (node-sdk's `WriteLatch` from `@fairmint/canton-node-sdk/wallets` satisfies
+ * it). Each setup step runs inside `run`, so a step never overlaps the page's other writes. `getSnapshot` and
+ * `subscribe`, when present, let the session report `busy` while anyone holds the latch and hold the provider build
+ * until it is free.
+ */
+export interface CantonPrivyWriteLatch {
+  run<T>(
+    label: string,
+    fn: (context: { readonly signal: AbortSignal }) => Promise<T>,
+  ): Promise<{ readonly status: string }>;
+  getSnapshot?(): { readonly holder: object | null };
+  subscribe?(listener: () => void): () => void;
+}
+
+/** What {@link createCantonPrivySession} takes. */
+export interface CantonPrivySessionInput {
+  /** A backend client per call purpose. `signal` aborts when the wallet, party or session changes. */
+  readonly backend: (input: {
+    readonly purpose: CantonPrivyBackendPurpose;
+    readonly signal: AbortSignal;
+  }) => CantonPrivyCip103Client;
+  /** Loads the app's context (its session route, a connected-synchronizer check). Throwing fails `load`. */
+  readonly loadContext: (
+    signal: AbortSignal,
+  ) => Promise<CantonPrivySessionContext>;
+  /**
+   * Re-reads the party policy after a choice or creation. Defaults to `loadContext(signal)`'s `partyPolicy`. A failure
+   * is ignored (best effort): `lastChoice.policyFollowed` is then null.
+   */
+  readonly refreshPolicy?: (
+    signal: AbortSignal,
+  ) => Promise<CantonPrivyPartyPolicy | undefined>;
+  /** The app's dialog for `auto` (`createCantonPrivyConfirmQueue().confirm`). */
+  readonly confirm: CantonPrivyAppConfirm;
+  /** The initially requested approval mode. Defaults to `"prompt"`. */
+  readonly approval?: CantonPrivyApprovalMode;
+  /** Read at each signature for the default Privy prompt (node-sdk's `WalletState`, structurally). */
+  readonly knownContracts?: () => CantonPrivyKnownContracts | null | undefined;
+  /** The base of `listParties`' suggested hint. Defaults to `wallet`. Public and permanent: never personal data. */
+  readonly hintBase?: string;
+  /**
+   * Where the hint last used per wallet address is remembered (a JSON map under `${storageKey}.party-prefix`; public
+   * data). Defaults to `globalThis.localStorage`; null disables it. A storage that throws behaves as empty.
+   */
+  readonly storage?: StorageLike | null;
+  /** Defaults to `canton-privy`. */
+  readonly storageKey?: string;
+  /** Shared with the page's other writers. Defaults to a latch of the session's own steps. */
+  readonly latch?: CantonPrivyWriteLatch;
+  /** The label each step holds the latch with. Defaults to `privy`. */
+  readonly latchLabel?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot and results.
+
+/** What the setup shows. */
+export type CantonPrivySessionPhase =
+  /** Privy is not ready, or the user is not logged in. */
+  | "login"
+  /** Logged in, no Solana wallet selected (`walletStep` says why). */
+  | "wallet"
+  /** Wallet selected; the context or the key's parties are not loaded. */
+  | "load"
+  /** Loaded; no party in use. */
+  | "choose-party"
+  /** Party in use; the provider is building (or failed: `error.phase === "build-provider"`). */
+  | "build-provider"
+  /** `provider` is set. */
+  | "ready";
+
+/** A setup step that holds the latch. */
+export type CantonPrivySessionStep =
+  "create-wallet" | "load" | "list-parties" | "choose-party" | "create-party";
+
+/** Where a failure happened. */
+export type CantonPrivySessionErrorPhase =
+  CantonPrivySessionStep | "build-provider" | "set-approval";
+
+/**
+ * The wallet step: `loading` until Privy's wallet list is ready; `select` when it lists a wallet; `create` when it
+ * lists none and the user has no linked Solana embedded wallet; `unlisted` when the user has one Privy does not list
+ * yet (a reload lists it; a create would be refused).
+ */
+export type CantonPrivyWalletStep =
+  "loading" | "create" | "select" | "unlisted";
+
+/** The approval switch's state (`cantonPrivyApprovalState`). */
+export interface CantonPrivySessionApproval {
+  readonly requested: CantonPrivyApprovalMode;
+  readonly effective: CantonPrivyApprovalMode;
+  readonly lockedReason: "external-wallet" | null;
+}
+
+/** The last party chosen or created through the session. */
+export interface CantonPrivySessionChoice {
+  readonly partyId: string;
+  /** True when an existing party was recovered (nothing signed); false when it was created. */
+  readonly recovered: boolean;
+  /**
+   * After the policy re-read: true when the app's stored party is now this one; false when another party is still
+   * stored; null when none is stored or the re-read failed.
+   */
+  readonly policyFollowed: boolean | null;
+}
+
+/** What the session shows. Frozen, and the same object until something it holds changes. */
+export interface CantonPrivySessionSnapshot<
+  TWallet extends PrivySolanaBrowserWallet,
+> {
+  readonly phase: CantonPrivySessionPhase;
+  /** The step in flight, or null. */
+  readonly operation: CantonPrivySessionStep | null;
+  /** True while `operation` is set or anyone holds the shared latch: the setup controls wait. */
+  readonly busy: boolean;
+  readonly walletStep: CantonPrivyWalletStep;
+  readonly wallets: readonly TWallet[];
+  /** The selected wallet when Privy lists it, else null. */
+  readonly wallet: TWallet | null;
+  /** The selected wallet key's Canton fingerprint, or null. */
+  readonly keyFingerprint: string | null;
+  /** The loaded context, or null before `load`. Kept across a wallet change; cleared on logout. */
+  readonly context: CantonPrivySessionContext | null;
+  /** The party step's rows for the selected key (`cantonPrivyPartyChoices`), or null before the list loaded. */
+  readonly parties: readonly CantonPrivyPartyChoice[] | null;
+  /** `listParties`' `complete`: false when the participant's list was cut short. */
+  readonly partiesComplete: boolean;
+  /** The confirmed-free hint for "create another party" (`""` before the list). */
+  readonly suggestedHint: string;
+  /** The party in use, or null. Always the selected key's (it ends in `::keyFingerprint`). */
+  readonly partyId: string | null;
+  readonly approval: CantonPrivySessionApproval;
+  /** The built provider (phase `ready`), else null. */
+  readonly provider: CantonPrivyUserSignedProvider | null;
+  /** The last choice or creation, for the app's notice. */
+  readonly lastChoice: CantonPrivySessionChoice | null;
+  /** The last failure. Cleared when a step starts, when a party is recovered or chosen, and by `clearError()`. */
+  readonly error: {
+    readonly phase: CantonPrivySessionErrorPhase;
+    readonly error: unknown;
+  } | null;
+}
+
+/** Why the session refused a call (nothing ran). */
+export type CantonPrivySessionRefusal =
+  /** A step or another latch holder is running. */
+  | "busy"
+  | "disposed"
+  | "logged-out"
+  /** No signing-capable wallet is selected. */
+  | "no-wallet"
+  /** `load()` has not succeeded for this wallet. */
+  | "not-loaded"
+  /** `choose(hint)` for a hint none of `parties` has. */
+  | "unknown-party"
+  /** `createWallet()` while Privy already has a linked Solana embedded wallet. */
+  | "wallet-exists"
+  /** `createWallet()` with no `createWallet` in the hook state. */
+  | "create-wallet-unavailable"
+  | "nothing-to-retry"
+  /** `create(hint)`: the hint is `empty`, `too-long`, `charset` or `taken`. */
+  | CantonPrivyPartyHintError
+  /** `create(hint)` while `partyPolicy.choiceBlocker` is set. */
+  | "policy";
+
+/** How a session call ended. */
+export type CantonPrivySessionResult =
+  | { readonly status: "done" }
+  | {
+      readonly status: "refused";
+      readonly reason: CantonPrivySessionRefusal;
+    }
+  /** `snapshot.error` holds the failure. */
+  | { readonly status: "failed" }
+  /** The wallet, login or session changed meanwhile: nothing was published. */
+  | { readonly status: "superseded" };
+
+/**
+ * The session as a live wallet option, structurally `LiveWalletOption` from `@fairmint/canton-node-sdk/wallets`
+ * (privy-sdk does not depend on node-sdk). Keep it in step with node-sdk's shape: widen it only compatibly.
+ */
+export interface CantonPrivyWalletOption {
+  readonly mode: "live";
+  /** Defaults to `privy`. */
+  readonly key: string;
+  readonly kind: "privy";
+  /** Defaults to `Privy`. */
+  readonly name: string;
+  readonly icon?: string;
+  availability(network: "devnet" | "mainnet"): { readonly available: true };
+  readonly live: {
+    subscribe(listener: () => void): () => void;
+    /** `snapshot.provider` (phase `ready`), else null. */
+    getProvider(): CantonPrivyUserSignedProvider | null;
+    /** `snapshot.partyId`: a rebuilt provider for the same party keeps the page's connection. */
+    getRetainKey(): string | null;
+    /**
+     * A returning visit: once logged in with a wallet selected and nothing loaded, the session runs
+     * `load({ recoverPreferred: true })` once.
+     */
+    restore(): void;
+  };
+}
+
+/** The Privy setup controller. Observable with `subscribe` and `getSnapshot` (`useSyncExternalStore`). */
+export interface CantonPrivySession<TWallet extends PrivySolanaBrowserWallet> {
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): CantonPrivySessionSnapshot<TWallet>;
+  /** Pushes Privy's hook outputs. Cheap and idempotent: it publishes only when something it uses changed. */
+  update(state: CantonPrivyHookState<TWallet>): void;
+  /** Selects a wallet by address (null clears). Another wallet aborts the old one's calls and clears its parties and party. */
+  setWallet(address: string | null): void;
+  /**
+   * Creates the user's first Solana embedded wallet (never an additional one: that is another key, so another party)
+   * and selects it, holding the selection while Privy does not list it yet.
+   */
+  createWallet(): Promise<CantonPrivySessionResult>;
+  /**
+   * `loadContext`, then the selected key's parties. With `recoverPreferred` (a returning visit), it also recovers
+   * `preferredCantonPrivyParty` (the stored party, else the hint this wallet used last), with purpose `recover-party`.
+   * Recovery only reads; it is not a choice.
+   */
+  load(options?: {
+    readonly recoverPreferred?: boolean;
+  }): Promise<CantonPrivySessionResult>;
+  /** Lists the key's parties again. Requires `load` first. */
+  refreshParties(): Promise<CantonPrivySessionResult>;
+  /**
+   * Uses one of `parties` by its hint, with purpose `choose-party` (a listed party is recovered: nothing is signed).
+   * The hint is not validated: an existing party keeps its own, possibly older, hint. Then it remembers the hint and
+   * re-reads the policy (`lastChoice.policyFollowed`).
+   */
+  choose(hint: string): Promise<CantonPrivySessionResult>;
+  /**
+   * Creates the party `hint::keyFingerprint` with purpose `create-party` (the user approves the topology). Refused
+   * with {@link CantonPrivySession.createBlocker}'s code. Then it remembers the hint, lists the parties again (best
+   * effort) and re-reads the policy.
+   */
+  create(hint: string): Promise<CantonPrivySessionResult>;
+  /**
+   * Sets the requested approval mode; with a provider, applied in place from its next signature (no rebuild). If the
+   * provider refuses it, `requested` rolls back to the provider's own and `error.phase` is `set-approval`.
+   */
+  setApproval(mode: CantonPrivyApprovalMode): void;
+  /** Builds the provider again after a `build-provider` failure; otherwise refused `nothing-to-retry`. */
+  retry(): CantonPrivySessionResult;
+  clearError(): void;
+  /** Why `create(hint)` would be refused, for the button: `policy`, a hint code, or null. */
+  createBlocker(hint: string): CantonPrivyPartyHintError | "policy" | null;
+  /** The session as a live wallet option for node-sdk's connector. */
+  asWalletOption(options?: {
+    readonly key?: string;
+    readonly name?: string;
+    readonly icon?: string;
+  }): CantonPrivyWalletOption;
+  /** Aborts every call and disconnects the built provider (cancelling its pending approvals). Idempotent. */
+  dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// Implementation.
+
+/** What the session builds providers with; tests replace it. */
+export interface CantonPrivySessionDeps {
+  readonly buildProvider: typeof createCantonPrivyCip103Provider;
+  readonly listParties: typeof listCantonPrivyParties;
+  readonly onboard: typeof onboardCantonPrivyParty;
+}
+
+const DEFAULT_DEPS: CantonPrivySessionDeps = {
+  buildProvider: (options) => createCantonPrivyCip103Provider(options),
+  listParties: (options) => listCantonPrivyParties(options),
+  onboard: (options) => onboardCantonPrivyParty(options),
+};
+
+/** Thrown inside a step whose context ended: the step publishes nothing. */
+class Superseded extends Error {
+  constructor() {
+    super("superseded");
+    this.name = "Superseded";
+  }
+}
+
+const DONE: CantonPrivySessionResult = Object.freeze({ status: "done" });
+const FAILED: CantonPrivySessionResult = Object.freeze({ status: "failed" });
+const SUPERSEDED: CantonPrivySessionResult = Object.freeze({
+  status: "superseded",
+});
+function refused(reason: CantonPrivySessionRefusal): CantonPrivySessionResult {
+  return Object.freeze({ status: "refused", reason });
+}
+
+/**
+ * Creates the Privy setup controller. One session per backend context: when the app's backend changes (another stage,
+ * API target or Canton provider), dispose this session and create another. Inside it, a wallet change aborts the old
+ * wallet's calls and a party change aborts the old provider's.
+ */
+export function createCantonPrivySession<
+  TWallet extends PrivySolanaBrowserWallet,
+>(input: CantonPrivySessionInput): CantonPrivySession<TWallet> {
+  return createCantonPrivySessionCore<TWallet>(input, DEFAULT_DEPS);
+}
+
+/** {@link createCantonPrivySession} with its provider and onboarding calls injected (tests). */
+export function createCantonPrivySessionCore<
+  TWallet extends PrivySolanaBrowserWallet,
+>(
+  input: CantonPrivySessionInput,
+  deps: CantonPrivySessionDeps,
+): CantonPrivySession<TWallet> {
+  const listeners = new Set<() => void>();
+  const latchLabel = input.latchLabel ?? "privy";
+  const storageKey = `${input.storageKey ?? "canton-privy"}.party-prefix`;
+  const storage =
+    input.storage === undefined ? defaultLocalStorage() : input.storage;
+  const latch: CantonPrivyWriteLatch = input.latch ?? createOwnLatch();
+
+  let disposed = false;
+  let hook: CantonPrivyHookState<TWallet> | null = null;
+  let selectedAddress: string | null = null;
+  let pendingCreatedAddress: string | null = null;
+  let walletScope = new AbortController();
+  let context: CantonPrivySessionContext | null = null;
+  let discovery: CantonPrivyPartyDiscovery | null = null;
+  let partyId: string | null = null;
+  let requested: CantonPrivyApprovalMode = input.approval ?? "prompt";
+  let operation: CantonPrivySessionStep | null = null;
+  let lastChoice: CantonPrivySessionChoice | null = null;
+  let error: CantonPrivySessionSnapshot<TWallet>["error"] = null;
+  let provider: CantonPrivyUserSignedProvider | null = null;
+  let buildIdentity: string | null = null;
+  let buildScope: AbortController | null = null;
+  let buildAttempt = 0;
+  let buildFailed = false;
+  let restoreWanted = false;
+  let restoreStarted = false;
+  let snapshot: CantonPrivySessionSnapshot<TWallet> | null = null;
+
+  // Memoized derivations, so an unchanged input keeps the same object in the snapshot.
+  let fingerprintMemo: { address: string | null; value: string | null } = {
+    address: null,
+    value: null,
+  };
+  let choicesMemo: {
+    discovery: CantonPrivyPartyDiscovery | null;
+    fingerprint: string | null;
+    partyId: string | null;
+    policy: CantonPrivyPartyPolicy | undefined;
+    value: readonly CantonPrivyPartyChoice[] | null;
+  } | null = null;
+  let approvalMemo: CantonPrivySessionApproval | null = null;
+
+  const unsubscribeLatch = latch.subscribe?.(() => sync());
+
+  // -------------------------------------------------------------------------
+  // Derived state.
+
+  function authenticated(): boolean {
+    return hook !== null && hook.ready && hook.authenticated;
+  }
+
+  function selectedWallet(): TWallet | null {
+    if (!hook || selectedAddress === null) return null;
+    return hook.wallets.find((w) => w.address === selectedAddress) ?? null;
+  }
+
+  function fingerprintOf(address: string | null): string | null {
+    if (fingerprintMemo.address === address) return fingerprintMemo.value;
+    let value: string | null = null;
+    if (address !== null) {
+      try {
+        value = deriveCantonEd25519PublicKeyFingerprint(
+          solanaAddressToEd25519PublicKeyBase64(address),
+        );
+      } catch {
+        value = null;
+      }
+    }
+    fingerprintMemo = { address, value };
+    return value;
+  }
+
+  function currentFingerprint(): string | null {
+    const wallet = selectedWallet();
+    return wallet ? fingerprintOf(wallet.address) : null;
+  }
+
+  function choices(): readonly CantonPrivyPartyChoice[] | null {
+    const fingerprint = currentFingerprint();
+    const policy = context?.partyPolicy;
+    if (
+      choicesMemo &&
+      choicesMemo.discovery === discovery &&
+      choicesMemo.fingerprint === fingerprint &&
+      choicesMemo.partyId === partyId &&
+      choicesMemo.policy === policy
+    ) {
+      return choicesMemo.value;
+    }
+    const value =
+      discovery === null || fingerprint === null
+        ? null
+        : Object.freeze(
+            cantonPrivyPartyChoices({
+              parties: discovery.parties,
+              publicKeyFingerprint: fingerprint,
+              currentPartyId: partyId,
+              ...(policy ? { partyPolicy: policy } : {}),
+            }).map((choice) => Object.freeze(choice)),
+          );
+    choicesMemo = { discovery, fingerprint, partyId, policy, value };
+    return value;
+  }
+
+  function approval(): CantonPrivySessionApproval {
+    const next = cantonPrivyApprovalState(selectedWallet(), requested);
+    if (
+      approvalMemo &&
+      approvalMemo.requested === next.requested &&
+      approvalMemo.effective === next.effective &&
+      approvalMemo.lockedReason === next.lockedReason
+    ) {
+      return approvalMemo;
+    }
+    approvalMemo = next;
+    return next;
+  }
+
+  function latchHeld(): boolean {
+    try {
+      return latch.getSnapshot?.().holder != null;
+    } catch {
+      return false;
+    }
+  }
+
+  function walletStep(): CantonPrivyWalletStep {
+    if (!hook || !hook.walletsReady) return "loading";
+    if (hook.wallets.length > 0) return "select";
+    return hasLinkedSolanaEmbeddedWallet(hook.user) ? "unlisted" : "create";
+  }
+
+  function phase(): CantonPrivySessionPhase {
+    if (!authenticated()) return "login";
+    if (selectedWallet() === null) return "wallet";
+    if (context === null || discovery === null) {
+      // A recovered party with the list still loading is not possible: recovery runs after the list.
+      return "load";
+    }
+    if (partyId === null) return "choose-party";
+    return provider === null ? "build-provider" : "ready";
+  }
+
+  function buildSnapshot(): CantonPrivySessionSnapshot<TWallet> {
+    return {
+      phase: phase(),
+      operation,
+      busy: operation !== null || latchHeld(),
+      walletStep: walletStep(),
+      wallets: hook?.wallets ?? EMPTY_WALLETS,
+      wallet: selectedWallet(),
+      keyFingerprint: currentFingerprint(),
+      context,
+      parties: choices(),
+      partiesComplete: discovery?.complete ?? false,
+      suggestedHint: discovery?.suggestedHint ?? "",
+      partyId,
+      approval: approval(),
+      provider,
+      lastChoice,
+      error,
+    };
+  }
+
+  function publish(): void {
+    const next = buildSnapshot();
+    if (snapshot && shallowEqual(snapshot, next)) return;
+    snapshot = Object.freeze(next);
+    notifyListeners(listeners);
+  }
+
+  // -------------------------------------------------------------------------
+  // Contexts.
+
+  function resetWalletScope(): void {
+    walletScope.abort();
+    walletScope = new AbortController();
+  }
+
+  function selectWallet(
+    address: string | null,
+    options: { readonly preservePending?: boolean } = {},
+  ): void {
+    if (!options.preservePending && pendingCreatedAddress !== address) {
+      pendingCreatedAddress = null;
+    }
+    if (address === selectedAddress) return;
+    selectedAddress = address;
+    resetWalletScope();
+    // Another key has other parties.
+    discovery = null;
+    partyId = null;
+    lastChoice = null;
+  }
+
+  function logOut(): void {
+    const hadState =
+      selectedAddress !== null ||
+      pendingCreatedAddress !== null ||
+      context !== null ||
+      discovery !== null ||
+      partyId !== null;
+    selectedAddress = null;
+    pendingCreatedAddress = null;
+    context = null;
+    discovery = null;
+    partyId = null;
+    lastChoice = null;
+    if (hadState) resetWalletScope();
+  }
+
+  /** Logged in: keeps a listed selection, holds a just-created wallet until listed, else picks Privy's embedded one. */
+  function autoSelect(): void {
+    if (!hook || !hook.walletsReady) return;
+    const wallets = hook.wallets;
+    if (
+      selectedAddress !== null &&
+      wallets.some((wallet) => wallet.address === selectedAddress)
+    ) {
+      if (pendingCreatedAddress === selectedAddress)
+        pendingCreatedAddress = null;
+      return;
+    }
+    if (
+      pendingCreatedAddress !== null &&
+      selectedAddress === pendingCreatedAddress
+    ) {
+      return;
+    }
+    const next = pickPrivySolanaWallet(wallets)?.address ?? null;
+    if (next !== selectedAddress) selectWallet(next);
+  }
+
+  /** The provider's identity: wallet, party, backend and attempt. Null while it cannot be built. */
+  function wantedIdentity(): string | null {
+    if (!authenticated() || context === null || partyId === null) return null;
+    const wallet = selectedWallet();
+    const fingerprint = currentFingerprint();
+    if (!wallet || !fingerprint || !partyId.endsWith(`::${fingerprint}`)) {
+      return null;
+    }
+    return [
+      wallet.address,
+      partyId,
+      context.audience,
+      context.networkId,
+      String(buildAttempt),
+    ].join("\n");
+  }
+
+  function tearDownProvider(): void {
+    buildScope?.abort();
+    buildScope = null;
+    buildIdentity = null;
+    buildFailed = false;
+    if (error?.phase === "build-provider") error = null;
+    if (provider) {
+      void disconnectProvider(provider);
+      provider = null;
+    }
+  }
+
+  function syncProvider(): void {
+    const wanted = disposed ? null : wantedIdentity();
+    if (wanted !== buildIdentity && buildIdentity !== null) tearDownProvider();
+    if (
+      wanted === null ||
+      buildIdentity !== null ||
+      operation !== null ||
+      latchHeld()
+    ) {
+      return;
+    }
+    const wallet = selectedWallet();
+    const ctx = context;
+    const party = partyId;
+    if (!wallet || !ctx || party === null) return;
+    buildIdentity = wanted;
+    buildFailed = false;
+    const scope = new AbortController();
+    buildScope = scope;
+    let started: Promise<CantonPrivyUserSignedProvider>;
+    try {
+      started = deps.buildProvider({
+        wallet: userSignedWallet(wallet),
+        audience: ctx.audience,
+        partyId: party,
+        networkId: ctx.networkId,
+        backend: input.backend({ purpose: "provider", signal: scope.signal }),
+      });
+    } catch (caught) {
+      started = Promise.reject(caught);
+    }
+    started.then(
+      (created) => {
+        if (scope.signal.aborted) {
+          void disconnectProvider(created);
+          return;
+        }
+        provider = created;
+        applyApproval(created);
+        publish();
+      },
+      (caught: unknown) => {
+        if (scope.signal.aborted) return;
+        buildFailed = true;
+        error = Object.freeze({ phase: "build-provider", error: caught });
+        publish();
+      },
+    );
+  }
+
+  function syncRestore(): void {
+    if (!restoreWanted || restoreStarted || disposed) return;
+    if (!authenticated() || selectedWallet() === null) return;
+    if (context !== null || discovery !== null || partyId !== null) {
+      // Something already loaded: there is nothing left to restore.
+      restoreStarted = true;
+      return;
+    }
+    if (operation !== null || latchHeld()) return;
+    restoreStarted = true;
+    queueMicrotask(() => {
+      void load({ recoverPreferred: true }).then((result) => {
+        // Refused by a writer that took the latch first: try again once it frees.
+        if (result.status === "refused" && result.reason === "busy") {
+          restoreStarted = false;
+          sync();
+        }
+      });
+    });
+  }
+
+  function sync(): void {
+    if (disposed) return;
+    syncProvider();
+    syncRestore();
+    publish();
+  }
+
+  // -------------------------------------------------------------------------
+  // Wallet, approval, storage.
+
+  function userSignedWallet(
+    privyWallet: TWallet,
+  ): CantonPrivyUserSignedWallet<TWallet> {
+    return createCantonPrivyUserSignedWallet<TWallet>({
+      privyWallet,
+      signMessage: (signInput) => {
+        if (!hook) {
+          return Promise.reject(new Error("Privy is not available."));
+        }
+        return hook.signMessage(signInput);
+      },
+      approval: requested,
+      appConfirm: input.confirm,
+      ...(input.knownContracts ? { knownContracts: input.knownContracts } : {}),
+    });
+  }
+
+  function applyApproval(target: CantonPrivyUserSignedProvider): void {
+    try {
+      if (target.getApproval().requested === requested) return;
+    } catch {
+      // Fall through to set it.
+    }
+    try {
+      target.setApproval(requested);
+    } catch (caught) {
+      error = Object.freeze({ phase: "set-approval", error: caught });
+      try {
+        requested = target.getApproval().requested;
+      } catch {
+        requested = "prompt";
+      }
+    }
+  }
+
+  function rememberedHint(address: string): string | null {
+    if (!storage) return null;
+    try {
+      const stored: unknown = JSON.parse(storage.getItem(storageKey) ?? "{}");
+      if (typeof stored !== "object" || stored === null) return null;
+      const hint: unknown = Reflect.get(stored, address);
+      return typeof hint === "string" && hint !== "" ? hint : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function rememberHint(address: string, hint: string): void {
+    if (!storage) return;
+    try {
+      const stored: unknown = JSON.parse(storage.getItem(storageKey) ?? "{}");
+      const next: Record<string, string> = {};
+      if (
+        typeof stored === "object" &&
+        stored !== null &&
+        !Array.isArray(stored)
+      ) {
+        for (const [key, value] of Object.entries(stored)) {
+          if (typeof value === "string") next[key] = value;
+        }
+      }
+      next[address] = hint;
+      storage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // Storage refused: a later visit recovers the stored party, or waits for the user's pick.
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Steps.
+
+  interface StepScope {
+    readonly signal: AbortSignal;
+    /** Awaits `promise`, ending the step as superseded as soon as its context ends. */
+    guard<T>(promise: Promise<T>): Promise<T>;
+    /** Throws {@link Superseded} when the context ended. */
+    check(): void;
+  }
+
+  async function runStep(
+    step: CantonPrivySessionStep,
+    body: (scope: StepScope) => Promise<void>,
+  ): Promise<CantonPrivySessionResult> {
+    if (disposed) return refused("disposed");
+    if (operation !== null) return refused("busy");
+    const owner = walletScope;
+    let result: CantonPrivySessionResult = FAILED;
+    let ran = false;
+    let outcome: { readonly status: string };
+    try {
+      outcome = await latch.run(latchLabel, async (latchContext) => {
+        ran = true;
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        const sources = [owner.signal, latchContext.signal];
+        for (const source of sources) {
+          if (source.aborted) controller.abort();
+          else source.addEventListener("abort", abort, { once: true });
+        }
+        const { signal } = controller;
+        const check = () => {
+          if (signal.aborted || disposed) throw new Superseded();
+        };
+        const scope: StepScope = {
+          signal,
+          check,
+          guard: (promise) =>
+            new Promise((resolve, reject) => {
+              const onAbort = () => reject(new Superseded());
+              if (signal.aborted) {
+                onAbort();
+                return;
+              }
+              signal.addEventListener("abort", onAbort, { once: true });
+              promise.then(
+                (value) => {
+                  signal.removeEventListener("abort", onAbort);
+                  if (signal.aborted) onAbort();
+                  else resolve(value);
+                },
+                (caught: unknown) => {
+                  signal.removeEventListener("abort", onAbort);
+                  if (signal.aborted) onAbort();
+                  else reject(caught);
+                },
+              );
+            }),
+        };
+        operation = step;
+        // A step that starts again supersedes the earlier failure.
+        error = null;
+        publish();
+        try {
+          check();
+          await body(scope);
+          result = DONE;
+        } catch (caught) {
+          if (caught instanceof Superseded || signal.aborted || disposed) {
+            result = SUPERSEDED;
+          } else {
+            error = Object.freeze({ phase: step, error: caught });
+            result = FAILED;
+          }
+        } finally {
+          for (const source of sources) {
+            source.removeEventListener("abort", abort);
+          }
+          operation = null;
+        }
+      });
+    } catch {
+      outcome = { status: "failed" };
+    }
+    if (!ran) {
+      return outcome.status === "refused" && disposed
+        ? refused("disposed")
+        : refused("busy");
+    }
+    if (outcome.status !== "done" && outcome.status !== "failed") {
+      // The latch abandoned the run (a context change): whatever it found is not published.
+      if (result === DONE) result = SUPERSEDED;
+    }
+    sync();
+    return result;
+  }
+
+  function stepPreconditions(): CantonPrivySessionRefusal | null {
+    if (disposed) return "disposed";
+    if (operation !== null) return "busy";
+    if (!authenticated()) return "logged-out";
+    if (!selectedWallet() || !currentFingerprint()) return "no-wallet";
+    return null;
+  }
+
+  async function listInto(
+    wallet: TWallet,
+    scope: StepScope,
+  ): Promise<CantonPrivyPartyDiscovery> {
+    const listed = await scope.guard(
+      deps.listParties({
+        wallet: userSignedWallet(wallet),
+        backend: input.backend({
+          purpose: "list-parties",
+          signal: scope.signal,
+        }),
+        ...(input.hintBase !== undefined ? { hintBase: input.hintBase } : {}),
+        signal: scope.signal,
+      }),
+    );
+    scope.check();
+    discovery = Object.freeze({ ...listed });
+    return listed;
+  }
+
+  async function onboardHint(
+    wallet: TWallet,
+    ctx: CantonPrivySessionContext,
+    hint: string,
+    purpose: "recover-party" | "choose-party" | "create-party",
+    scope: StepScope,
+  ): Promise<CantonPrivyPartyResult> {
+    const result = await scope.guard(
+      deps.onboard({
+        wallet: userSignedWallet(wallet),
+        audience: ctx.audience,
+        backend: input.backend({ purpose, signal: scope.signal }),
+        partyHint: hint,
+        signal: scope.signal,
+      }),
+    );
+    scope.check();
+    return result;
+  }
+
+  /** Re-reads the policy after a choice, best effort, and says whether the stored party followed. */
+  async function followPolicy(
+    chosen: string,
+    scope: StepScope,
+  ): Promise<boolean | null> {
+    let policy: CantonPrivyPartyPolicy | undefined;
+    try {
+      policy = await scope.guard(
+        input.refreshPolicy
+          ? input.refreshPolicy(scope.signal)
+          : input.loadContext(scope.signal).then((next) => next.partyPolicy),
+      );
+    } catch (caught) {
+      if (caught instanceof Superseded) throw caught;
+      return null;
+    }
+    scope.check();
+    if (policy && context)
+      context = Object.freeze({ ...context, partyPolicy: policy });
+    const stored = policy?.storedPartyId;
+    if (typeof stored !== "string" || stored === "") return null;
+    return stored === chosen;
+  }
+
+  function load(
+    options: { readonly recoverPreferred?: boolean } = {},
+  ): Promise<CantonPrivySessionResult> {
+    const blocked = stepPreconditions();
+    if (blocked) return Promise.resolve(refused(blocked));
+    return runStep("load", async (scope) => {
+      const wallet = selectedWallet();
+      const fingerprint = currentFingerprint();
+      if (!wallet || !fingerprint) throw new Superseded();
+      const loaded = await scope.guard(input.loadContext(scope.signal));
+      scope.check();
+      const ctx: CantonPrivySessionContext = Object.freeze({ ...loaded });
+      context = ctx;
+      const listed = await listInto(wallet, scope);
+      if (!options.recoverPreferred || partyId !== null) return;
+      const preferred = preferredCantonPrivyParty({
+        parties: listed.parties,
+        publicKeyFingerprint: fingerprint,
+        rememberedHint: rememberedHint(wallet.address),
+        ...(ctx.partyPolicy ? { partyPolicy: ctx.partyPolicy } : {}),
+      });
+      if (!preferred) return;
+      const recovered = await onboardHint(
+        wallet,
+        ctx,
+        preferred.partyHint,
+        "recover-party",
+        scope,
+      );
+      partyId = recovered.partyId;
+      error = null;
+    });
+  }
+
+  function refreshParties(): Promise<CantonPrivySessionResult> {
+    const blocked = stepPreconditions();
+    if (blocked) return Promise.resolve(refused(blocked));
+    if (context === null) return Promise.resolve(refused("not-loaded"));
+    return runStep("list-parties", async (scope) => {
+      const wallet = selectedWallet();
+      if (!wallet) throw new Superseded();
+      await listInto(wallet, scope);
+    });
+  }
+
+  async function settleChoice(
+    wallet: TWallet,
+    hint: string,
+    onboarded: CantonPrivyPartyResult,
+    relist: boolean,
+    scope: StepScope,
+  ): Promise<void> {
+    partyId = onboarded.partyId;
+    error = null;
+    rememberHint(wallet.address, hint);
+    publish();
+    if (relist) {
+      // The new party joins the list, and the next suggestion moves on. Best effort.
+      try {
+        await listInto(wallet, scope);
+      } catch (caught) {
+        if (caught instanceof Superseded) throw caught;
+      }
+    }
+    const policyFollowed = await followPolicy(onboarded.partyId, scope);
+    lastChoice = Object.freeze({
+      partyId: onboarded.partyId,
+      recovered: onboarded.recovered,
+      policyFollowed,
+    });
+  }
+
+  function choose(hint: string): Promise<CantonPrivySessionResult> {
+    const blocked = stepPreconditions();
+    if (blocked) return Promise.resolve(refused(blocked));
+    const rows = choices();
+    if (context === null || rows === null) {
+      return Promise.resolve(refused("not-loaded"));
+    }
+    const trimmed = typeof hint === "string" ? hint.trim() : "";
+    if (!rows.some((row) => row.partyHint === trimmed)) {
+      return Promise.resolve(refused("unknown-party"));
+    }
+    return runStep("choose-party", async (scope) => {
+      const wallet = selectedWallet();
+      const ctx = context;
+      if (!wallet || !ctx) throw new Superseded();
+      const onboarded = await onboardHint(
+        wallet,
+        ctx,
+        trimmed,
+        "choose-party",
+        scope,
+      );
+      await settleChoice(
+        wallet,
+        trimmed,
+        onboarded,
+        !onboarded.recovered,
+        scope,
+      );
+    });
+  }
+
+  function createBlocker(
+    hint: string,
+  ): CantonPrivyPartyHintError | "policy" | null {
+    const policy = context?.partyPolicy;
+    return cantonPrivyCreatePartyBlocker({
+      hint: typeof hint === "string" ? hint : "",
+      choices: choices() ?? discovery?.parties ?? [],
+      ...(policy ? { partyPolicy: policy } : {}),
+    });
+  }
+
+  function create(hint: string): Promise<CantonPrivySessionResult> {
+    const blocked = stepPreconditions();
+    if (blocked) return Promise.resolve(refused(blocked));
+    if (context === null || discovery === null) {
+      return Promise.resolve(refused("not-loaded"));
+    }
+    const blocker = createBlocker(hint);
+    if (blocker !== null) return Promise.resolve(refused(blocker));
+    const trimmed = hint.trim();
+    return runStep("create-party", async (scope) => {
+      const wallet = selectedWallet();
+      const ctx = context;
+      if (!wallet || !ctx) throw new Superseded();
+      const onboarded = await onboardHint(
+        wallet,
+        ctx,
+        trimmed,
+        "create-party",
+        scope,
+      );
+      await settleChoice(wallet, trimmed, onboarded, true, scope);
+    });
+  }
+
+  function createWallet(): Promise<CantonPrivySessionResult> {
+    if (disposed) return Promise.resolve(refused("disposed"));
+    if (operation !== null) return Promise.resolve(refused("busy"));
+    if (!authenticated()) return Promise.resolve(refused("logged-out"));
+    const createPrivyWallet = hook?.createWallet;
+    if (!createPrivyWallet) {
+      return Promise.resolve(refused("create-wallet-unavailable"));
+    }
+    if (hasLinkedSolanaEmbeddedWallet(hook?.user)) {
+      return Promise.resolve(refused("wallet-exists"));
+    }
+    return runStep("create-wallet", async (scope) => {
+      const created = await scope.guard(createPrivyWallet());
+      scope.check();
+      const address = readWalletAddress(created);
+      if (address !== null) {
+        pendingCreatedAddress = address;
+        selectWallet(address, { preservePending: true });
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // The controller.
+
+  const session: CantonPrivySession<TWallet> = {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot() {
+      if (snapshot === null) snapshot = Object.freeze(buildSnapshot());
+      return snapshot;
+    },
+    update(state) {
+      if (disposed) return;
+      hook = state;
+      if (!state.authenticated) logOut();
+      else autoSelect();
+      sync();
+    },
+    setWallet(address) {
+      if (disposed) return;
+      selectWallet(typeof address === "string" ? address : null);
+      sync();
+    },
+    createWallet,
+    load,
+    refreshParties,
+    choose,
+    create,
+    setApproval(mode) {
+      if (disposed || (mode !== "auto" && mode !== "prompt")) return;
+      requested = mode;
+      if (provider) applyApproval(provider);
+      publish();
+    },
+    retry() {
+      if (disposed) return refused("disposed");
+      if (!buildFailed || buildIdentity === null) {
+        return refused("nothing-to-retry");
+      }
+      buildAttempt += 1;
+      sync();
+      return DONE;
+    },
+    clearError() {
+      if (disposed || error === null) return;
+      error = null;
+      publish();
+    },
+    createBlocker,
+    asWalletOption(options = {}) {
+      const available = Object.freeze({ available: true as const });
+      return Object.freeze({
+        mode: "live" as const,
+        key: options.key ?? "privy",
+        kind: "privy" as const,
+        name: options.name ?? "Privy",
+        ...(options.icon !== undefined ? { icon: options.icon } : {}),
+        availability: () => available,
+        live: Object.freeze({
+          subscribe: (listener: () => void) => session.subscribe(listener),
+          getProvider: () => session.getSnapshot().provider,
+          getRetainKey: () => session.getSnapshot().partyId,
+          restore: () => {
+            if (disposed) return;
+            restoreWanted = true;
+            sync();
+          },
+        }),
+      });
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      walletScope.abort();
+      tearDownProvider();
+      unsubscribeLatch?.();
+      publish();
+      listeners.clear();
+    },
+  };
+
+  return session;
+}
+
+const EMPTY_WALLETS: readonly never[] = Object.freeze([]);
+
+function shallowEqual<T extends object>(left: T, right: T): boolean {
+  const keys = Object.keys(left) as (keyof T)[];
+  if (keys.length !== Object.keys(right).length) return false;
+  return keys.every((key) => Object.is(left[key], right[key]));
+}
+
+function readWalletAddress(wallet: unknown): string | null {
+  if (typeof wallet !== "object" || wallet === null) return null;
+  const address: unknown = Reflect.get(wallet, "address");
+  return typeof address === "string" && address !== "" ? address : null;
+}
+
+async function disconnectProvider(
+  provider: CantonPrivyUserSignedProvider,
+): Promise<void> {
+  try {
+    await provider.request({ method: "disconnect" });
+  } catch {
+    // A provider that already lost its session needs no disconnect.
+  }
+}
+
+/** The session's own latch when the app shares none: its steps are single-flight among themselves. */
+function createOwnLatch(): CantonPrivyWriteLatch {
+  let held = false;
+  return {
+    async run(_label, fn) {
+      if (held) return { status: "refused" };
+      held = true;
+      const controller = new AbortController();
+      try {
+        await fn({ signal: controller.signal });
+        return { status: "done" };
+      } catch {
+        return { status: "failed" };
+      } finally {
+        held = false;
+      }
+    },
+  };
+}

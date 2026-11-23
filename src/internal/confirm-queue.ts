@@ -1,0 +1,142 @@
+/**
+ * The app's own approval dialog for `auto`, as a framework-free queue: the page renders `getSnapshot()` and answers
+ * with `settle()`. Browser-safe; re-exported from `@fairmint/canton-privy-sdk/browser`.
+ */
+import {
+  describeCantonPrivySigningIntent,
+  type CantonPrivyKnownContracts,
+} from "../index.js";
+import type { CantonPrivyAppConfirm } from "../browser.js";
+import { notifyListeners } from "./observable.js";
+
+/** The request the app's dialog shows. */
+export interface CantonPrivyConfirmRequest {
+  /** Increases with every request, so the dialog can tell two requests with the same content apart. */
+  readonly id: number;
+  readonly title: string;
+  /**
+   * Every value in full: never shorten one (in `auto` this dialog is the only consent). A label may repeat (a
+   * `Warning` line); the order is fixed.
+   */
+  readonly lines: readonly (readonly [label: string, value: string])[];
+}
+
+/** One approval dialog at a time, observable with `subscribe` and `getSnapshot` (`useSyncExternalStore`). */
+export interface CantonPrivyConfirmQueue {
+  subscribe(listener: () => void): () => void;
+  /** The open request, or null. The same object until the request changes. */
+  getSnapshot(): CantonPrivyConfirmRequest | null;
+  /**
+   * Pass it as `appConfirm` (or the session's `confirm`): it describes the intent with
+   * `describeCantonPrivySigningIntent(intent, { knownContracts })` and asks. A description that throws (an intent too
+   * large to show in full) declines.
+   */
+  readonly confirm: CantonPrivyAppConfirm;
+  /**
+   * Asks with ready content (an app's own routes). One at a time: a second request while one is open resolves false
+   * at once. An aborted (or already aborted) `signal` closes the request as false. Never rejects.
+   */
+  ask(
+    content: Omit<CantonPrivyConfirmRequest, "id">,
+    signal?: AbortSignal,
+  ): Promise<boolean>;
+  /** The dialog's answer for the open request. Calling it again, or with no request open, does nothing. */
+  settle(approved: boolean): void;
+  /** Declines the open request and every later one. Idempotent. */
+  dispose(): void;
+}
+
+/**
+ * Creates the approval dialog's queue. `knownContracts` is read at each request, so an accept, reject, withdraw or
+ * cancel names the contract it acts on (node-sdk's `WalletState`, structurally); a getter that throws is ignored.
+ */
+export function createCantonPrivyConfirmQueue(
+  options: {
+    readonly knownContracts?: () =>
+      CantonPrivyKnownContracts | null | undefined;
+  } = {},
+): CantonPrivyConfirmQueue {
+  const listeners = new Set<() => void>();
+  let open: CantonPrivyConfirmRequest | null = null;
+  let resolveOpen: ((approved: boolean) => void) | null = null;
+  let nextId = 1;
+  let disposed = false;
+
+  function settle(approved: boolean): void {
+    const resolve = resolveOpen;
+    if (!resolve) return;
+    resolveOpen = null;
+    open = null;
+    resolve(approved);
+    notifyListeners(listeners);
+  }
+
+  function ask(
+    content: Omit<CantonPrivyConfirmRequest, "id">,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (disposed || resolveOpen !== null || signal?.aborted) {
+      return Promise.resolve(false);
+    }
+    return new Promise<boolean>((resolve) => {
+      const onAbort = () => {
+        if (resolveOpen === finish) settle(false);
+      };
+      const finish = (approved: boolean) => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(approved);
+      };
+      open = Object.freeze({
+        id: nextId++,
+        title: String(content.title),
+        lines: Object.freeze(
+          Array.from(content.lines, ([label, value]) =>
+            Object.freeze([String(label), String(value)] as const),
+          ),
+        ),
+      });
+      resolveOpen = finish;
+      signal?.addEventListener("abort", onAbort, { once: true });
+      notifyListeners(listeners);
+    });
+  }
+
+  const confirm: CantonPrivyAppConfirm = (intent, { signal }) => {
+    let content: Omit<CantonPrivyConfirmRequest, "id">;
+    try {
+      let knownContracts: CantonPrivyKnownContracts | null | undefined;
+      try {
+        knownContracts = options.knownContracts?.();
+      } catch {
+        knownContracts = undefined;
+      }
+      const described = describeCantonPrivySigningIntent(
+        intent,
+        knownContracts ? { knownContracts } : {},
+      );
+      content = { title: described.title, lines: described.lines };
+    } catch {
+      // Too large to show in full (or not describable): the signature is declined rather than shown cut.
+      return Promise.resolve(false);
+    }
+    return ask(content, signal);
+  };
+
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot: () => open,
+    confirm,
+    ask,
+    settle,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      settle(false);
+    },
+  };
+}
