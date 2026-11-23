@@ -20,6 +20,13 @@ allocation.
 
 ### Added
 
+- **Expired Canton Coin locks (node-sdk's `reclaimLockedTokens`).** New token-wallet action `releaseExpiredLock`: the
+  default policy allows `LockedAmulet_OwnerExpireLockV2` on `#splice-amulet:Splice.Amulet:LockedAmulet` with its empty
+  argument only (Splice makes the owner its only controller and refuses it before the lock expires; it only unlocks the
+  owner's own Canton Coin). The approval reads "Unlock expired lock", with the amount, instrument and expiry when
+  `knownContracts.holdings` (node-sdk's `WalletState.holdings`, new optional field) names the signer's locked holding.
+  `reclaimLockedTokens`' withdrawals of expired offers (DA and Canton Coin) were already allowed and described as
+  `withdrawTransferOffer`. An app that lists `actions` explicitly does not get it until it adds it.
 - **Party discovery.** New wire op `listParties` (a read: no `writes` gate, read budget, records nothing): every party
   of the caller's key that this participant knows (namespace = key fingerprint), as `{ parties: [{ partyId, partyHint,
 hostedHere }], complete }`, sorted by hint. Parties of the key on other participants are not visible.

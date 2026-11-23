@@ -999,6 +999,18 @@ export interface CantonPrivyKnownContracts {
     readonly instrumentAdmin: string;
     readonly instrumentIds: readonly string[];
   }[];
+  /**
+   * The party's holdings (node-sdk's `WalletState.holdings`): a locked one describes the release of its expired lock
+   * (`reclaimLockedTokens`) by its amount and expiry.
+   */
+  readonly holdings?: readonly {
+    readonly contractId: string;
+    readonly owner: string;
+    readonly amount: string;
+    readonly instrumentId: CantonPrivyInstrumentId;
+    readonly locked: boolean;
+    readonly lockExpiresAt?: string;
+  }[];
 }
 
 export interface CantonPrivyKnownTransferOffer {
@@ -1023,8 +1035,8 @@ export {
  * (`app-confirm`, where it is the only consent). Every token-wallet action `@fairmint/canton-node-sdk` builds is
  * described with what it moves and to whom: amounts, instruments (with their admin), the sender or receiver in full,
  * the memo or burn reference, a preapproval's admin and instruments. Pass `knownContracts` (node-sdk's
- * `wallet.loadState()`) to describe an accept, reject, withdraw or cancel by the contract it acts on. Any other command
- * shows its raw JSON, so an unrecognized command is never shown as something harmless.
+ * `wallet.loadState()`) to describe an accept, reject, withdraw, cancel or lock release by the contract it acts on.
+ * Any other command shows its raw JSON, so an unrecognized command is never shown as something harmless.
  *
  * `details` has the same content as labelled lines, for an app's own dialog.
  */
@@ -1409,6 +1421,39 @@ function describeTokenWalletCommand(
             : []),
           { label: "Preapproval", value: show(command.contractId) },
           { label: "Actor", value: party(command.actor) },
+        ],
+      };
+    }
+    case "releaseExpiredLock": {
+      // Only the signer's own locked holding is described by its amount; the ledger refuses anyone else's.
+      const holding = known?.holdings?.find(
+        (candidate) =>
+          candidate.contractId === command.contractId &&
+          candidate.owner === partyId &&
+          candidate.locked === true,
+      );
+      return {
+        title: "Unlock expired lock",
+        summary: holding
+          ? `Unlock ${amountOf(show, holding.amount, holding.instrumentId)}, your Canton Coin whose lock has expired; it becomes spendable again.`
+          : "Unlock your Canton Coin whose lock has expired; it becomes spendable again.",
+        buttonText: "Unlock",
+        details: [
+          ...(holding
+            ? [
+                { label: "Amount", value: show(holding.amount) },
+                ...instrumentLines(show, holding.instrumentId),
+                ...(holding.lockExpiresAt !== undefined
+                  ? [
+                      {
+                        label: "Lock expired",
+                        value: show(holding.lockExpiresAt),
+                      },
+                    ]
+                  : []),
+              ]
+            : []),
+          { label: "Locked holding", value: show(command.contractId) },
         ],
       };
     }

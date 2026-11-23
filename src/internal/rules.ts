@@ -11,6 +11,8 @@ import {
 } from "../index.js";
 import { cip103CommandParts, isRecord } from "./cip103.js";
 import {
+  AMULET_LOCKED_AMULET_TEMPLATE,
+  AMULET_OWNER_EXPIRE_LOCK_CHOICE,
   CANTON_PRIVY_TOKEN_WALLET_ACTIONS,
   DA_ALLOCATION_FACTORY_TEMPLATE,
   DA_BURN_REQUEST_TEMPLATE,
@@ -196,6 +198,15 @@ export const CANTON_PRIVY_CIP103_TOKEN_WALLET_ACTION_RULES: Readonly<
     allows: (input: CantonPrivyCip103RuleInput) =>
       parsed(input, "removeTransferPreapproval")?.actor ===
       input.account.partyId,
+  }),
+  // Only the empty argument node-sdk sends. The ledger enforces the rest: the choice's only controller is the holding's
+  // owner (the caller, who alone signs), and it fails unless the lock's expiresAt has passed. Its only effect is the
+  // owner's own Canton Coin, unlocked. The deprecated V1 choice and the holders' LockedAmulet_UnlockV2 stay refused.
+  releaseExpiredLock: Object.freeze({
+    templateId: AMULET_LOCKED_AMULET_TEMPLATE,
+    choice: AMULET_OWNER_EXPIRE_LOCK_CHOICE,
+    allows: (input: CantonPrivyCip103RuleInput) =>
+      parsed(input, "releaseExpiredLock") !== null,
   }),
 } satisfies Record<CantonPrivyTokenWalletAction, CantonPrivyCip103CommandRule>);
 
