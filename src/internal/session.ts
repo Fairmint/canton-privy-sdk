@@ -23,6 +23,7 @@ import {
   createCantonPrivyCip103Provider,
   createCantonPrivyUserSignedWallet,
   hasLinkedSolanaEmbeddedWallet,
+  isPrivyEmbeddedWallet,
   listCantonPrivyParties,
   onboardCantonPrivyParty,
   pickPrivySolanaWallet,
@@ -200,13 +201,14 @@ export type CantonPrivySessionErrorPhase =
 
 /**
  * The wallet step: `loading` until Privy's wallet list is ready; `select` when it lists a wallet; `create` when it
- * lists none, no wallet is selected or held, no create hold is on and the user has no linked Solana embedded wallet;
- * `unlisted` otherwise (the session waits for Privy; `createWallet()` refuses `wallet-exists` meanwhile): the user has
- * one Privy does not list yet (a reload lists it), a wallet is still selected or held over a momentary empty list, or
- * a create hold is on.
+ * lists none, no embedded wallet is selected or held, no create hold is on and the user has no linked Solana embedded
+ * wallet; `unlisted` otherwise (the session waits for Privy; `createWallet()` refuses `wallet-exists` meanwhile): the
+ * user has one Privy does not list yet (a reload lists it), an embedded wallet is still selected or held over a
+ * momentary empty list, or a create hold is on. A selected or held external wallet never makes it `unlisted`.
  *
  * A create hold starts when `createWallet()` calls Privy's create, not when it answers, so a create a wallet change
- * superseded holds while Privy still runs it too, for at most 60 seconds after the supersession; a create Privy rejects (or that throws) releases it. Once Privy answers with a wallet, the hold stays
+ * superseded holds while Privy still runs it too, for at most 60 seconds after the supersession; a create Privy
+ * rejects (or that throws) releases it. Once Privy answers with a wallet, the hold stays
  * until a ready, non-empty list leaves that wallet out after listing it, so a momentary empty list with stale
  * `linkedAccounts` never offers a second create. Logout and another user end every hold, never a wallet change
  * (`setWallet`): after a logout, a same-user login is offered `create` until Privy lists the wallet again.
@@ -305,9 +307,9 @@ export type CantonPrivySessionRefusal =
    */
   | "lookup-unavailable"
   /**
-   * `createWallet()` while a wallet is selected or held, Privy already has a linked Solana embedded wallet, one this
-   * session created is still held (see {@link CantonPrivyWalletStep}), or a create a wallet change superseded is still
-   * running in Privy.
+   * `createWallet()` while an embedded wallet is selected or held, Privy already has a linked Solana embedded wallet,
+   * one this session created is still held (see {@link CantonPrivyWalletStep}), or a create a wallet change superseded
+   * is still running in Privy.
    */
   | "wallet-exists"
   /** `createWallet()` with no `createWallet` in the hook state. */
@@ -368,14 +370,16 @@ export interface CantonPrivySession<TWallet extends PrivySolanaBrowserWallet> {
   /** Pushes Privy's hook outputs. Cheap and idempotent: it publishes only when something it uses changed. */
   update(state: CantonPrivyHookState<TWallet>): void;
   /**
-   * Selects a wallet by address (null clears). Another wallet aborts the old one's calls and clears its parties and party.
+   * Selects a wallet by address (null clears). Another wallet aborts the old one's calls and clears its parties and
+   * party.
    * It keeps the hold on a created wallet Privy does not list yet: no second `createWallet()` meanwhile.
    */
   setWallet(address: string | null): void;
   /**
    * Creates the user's first Solana embedded wallet (never an additional one: that is another key, so another party)
-   * and selects it, holding the selection while Privy does not list it yet. Refused `wallet-exists` while any wallet
-   * is selected (`setWallet(null)` first to create one beside a listed external wallet) or a create hold is on.
+   * and selects it, holding the selection while Privy does not list it yet. Refused `wallet-exists` while an embedded
+   * wallet is selected or held, or a create hold is on. A selected external wallet does not block it: the new wallet
+   * is created beside it and replaces the selection, and `update()` does not re-select a listed wallet meanwhile.
    */
   createWallet(): Promise<CantonPrivySessionResult>;
   /**
@@ -710,16 +714,29 @@ export function createCantonPrivySessionCore<
   }
 
   /**
-   * Why no create is offered or run: a wallet is selected or held (a momentary empty list keeps it), this session
-   * created one Privy has not been seen to drop, a create is still running in Privy, or Privy links one to the user.
+   * Why no create is offered or run: an embedded (or this session's created) wallet is selected or held (a momentary
+   * empty list keeps it), this session created one Privy has not been seen to drop, a create is still running in
+   * Privy, or Privy links one to the user. A selected external wallet never blocks a create: the embedded wallet is
+   * created beside it, and an external wallet held over an empty list leaves the user a way on.
    */
   function createHeld(): boolean {
     return (
-      selectedAddress !== null ||
+      embeddedSelected() ||
       createdWallet !== null ||
       createInFlight ||
       hasLinkedSolanaEmbeddedWallet(hook?.user)
     );
+  }
+
+  /** Whether the selected wallet, listed or held, is Privy's embedded wallet or one this session created. */
+  function embeddedSelected(): boolean {
+    if (selectedAddress === null) return false;
+    if (
+      selectedAddress === createdWallet ||
+      selectedAddress === pendingCreatedAddress
+    )
+      return true;
+    return isPrivyEmbeddedWallet(selectedWallet());
   }
 
   /** Records a wallet Privy created for this user (see `createdWallet`). */
@@ -845,6 +862,8 @@ export function createCantonPrivySessionCore<
   /** Logged in: keeps a listed selection, holds a just-created wallet until listed, else picks Privy's embedded one. */
   function autoSelect(): void {
     if (!hook || !hook.walletsReady || holdingSelection()) return;
+    // A running create selects its own wallet: re-selecting a listed one now would supersede it.
+    if (operation === "create-wallet") return;
     const wallets = hook.wallets;
     if (
       selectedAddress !== null &&
@@ -1512,8 +1531,8 @@ export function createCantonPrivySessionCore<
     if (!createPrivyWallet) {
       return Promise.resolve(refused("create-wallet-unavailable"));
     }
-    // A wallet is selected or held, Privy links one, this session created one Privy has not been seen to drop, or a
-    // create is still running in Privy (see `createHeld`).
+    // An embedded wallet is selected or held, Privy links one, this session created one Privy has not been seen to
+    // drop, or a create is still running in Privy (see `createHeld`).
     if (createHeld()) return Promise.resolve(refused("wallet-exists"));
     return runStep("create-wallet", async (scope) => {
       const epoch = userEpoch;
@@ -1534,7 +1553,8 @@ export function createCantonPrivySessionCore<
         throw cause;
       }
       // Bounded: a superseded create Privy never settles releases the hold after SUPERSEDED_CREATE_HOLD_MS, and
-      // "create" is offered again (unless a wallet is selected or held). A late success still records the wallet.
+      // "create" is offered again (unless an embedded wallet is selected or held). A late success still records the
+      // wallet.
       let timer: ReturnType<typeof setTimeout> | undefined;
       const startTimer = () => {
         timer = setTimeout(() => {

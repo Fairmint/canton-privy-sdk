@@ -505,6 +505,87 @@ describe("wallet selection", () => {
     expect(createWallet).toHaveBeenCalledTimes(1);
   });
 
+  it("creates an embedded wallet beside a selected external one across re-renders", async () => {
+    const [other, created] = [
+      await createEd25519Key("o"),
+      await createEd25519Key("c"),
+    ];
+    const t = await setup({ keys: [other!, created!] });
+    const gate = deferred<{ readonly address: string }>();
+    const createWallet = vi.fn(() => gate.promise);
+    t.session.update(t.hook({ wallets: [external(other!)], createWallet }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(other!.address);
+    // A selected external wallet does not block the create; no setWallet(null) needed.
+    const result = t.session.createWallet();
+    await flush();
+    // A re-render while Privy creates: the step keeps running.
+    t.session.update(t.hook({ wallets: [external(other!)], createWallet }));
+    expect(t.session.getSnapshot().operation).toBe("create-wallet");
+    gate.resolve({ address: created!.address });
+    await expect(result).resolves.toEqual({ status: "done" });
+    t.session.update(
+      t.hook({ wallets: [external(other!), embedded(created!)], createWallet }),
+    );
+    expect(t.session.getSnapshot().wallet?.address).toBe(created!.address);
+    expect(createWallet).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not re-select a listed wallet over a running create after setWallet(null)", async () => {
+    const [other, created] = [
+      await createEd25519Key("o"),
+      await createEd25519Key("c"),
+    ];
+    const t = await setup({ keys: [other!, created!] });
+    const gate = deferred<{ readonly address: string }>();
+    const createWallet = vi.fn(() => gate.promise);
+    const state = t.hook({ wallets: [external(other!)], createWallet });
+    t.session.update(state);
+    // setWallet(null), then a render before createWallet(): update() re-selects the external wallet, and the create
+    // is still allowed.
+    t.session.setWallet(null);
+    t.session.update(state);
+    expect(t.session.getSnapshot()).toMatchObject({ walletStep: "select" });
+    expect(t.session.getSnapshot().wallet?.address).toBe(other!.address);
+    t.session.setWallet(null);
+    const result = t.session.createWallet();
+    await flush();
+    // A render while Privy creates leaves the cleared selection alone: the create is not superseded.
+    t.session.update(t.hook({ wallets: [external(other!)], createWallet }));
+    expect(t.session.getSnapshot()).toMatchObject({
+      operation: "create-wallet",
+      wallet: null,
+    });
+    gate.resolve({ address: created!.address });
+    await expect(result).resolves.toEqual({ status: "done" });
+    t.session.update(
+      t.hook({ wallets: [external(other!), embedded(created!)], createWallet }),
+    );
+    expect(t.session.getSnapshot().wallet?.address).toBe(created!.address);
+    expect(createWallet).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers create when an external wallet held over an empty list is the user's only one", async () => {
+    const [other, created] = [
+      await createEd25519Key("o"),
+      await createEd25519Key("c"),
+    ];
+    const t = await setup({ keys: [other!, created!] });
+    const createWallet = vi.fn(async () => ({ address: created!.address }));
+    t.session.update(t.hook({ wallets: [external(other!)], createWallet }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(other!.address);
+    // The external wallet disconnects: Privy's list stays empty, the selection is held, and create is offered.
+    t.session.update(t.hook({ wallets: [], createWallet, user: {} }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(other!.address);
+    expect(t.session.getSnapshot().walletStep).toBe("create");
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "done",
+    });
+    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+    t.session.update(t.hook({ wallets: [embedded(created!)], createWallet }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(created!.address);
+    expect(createWallet).toHaveBeenCalledTimes(1);
+  });
+
   it("releases the hold of a superseded create Privy never settles after a bounded time", async () => {
     vi.useFakeTimers();
     try {

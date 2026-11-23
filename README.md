@@ -749,8 +749,9 @@ The create hold starts when `createWallet()` calls Privy's create, not when it a
 is `unlisted` (never `create`) and another `createWallet()` is refused `wallet-exists` without calling Privy. Once
 Privy answers, the session selects the new wallet and holds it until Privy lists it. After that, the hold lasts until
 a ready, non-empty list leaves the wallet out, so a momentary empty list (with `linkedAccounts` not updated yet)
-never offers a second create. `createWallet()` is also refused while any wallet is selected or held: call
-`setWallet(null)` first to create one beside a listed external wallet.
+never offers a second create. `createWallet()` is also refused while an embedded wallet is selected or held. A
+selected external wallet does not block it: the embedded wallet is created beside it and then selected, and `update()`
+leaves the selection alone while the create runs. An external wallet held over an empty list does not block it either.
 
 `setWallet` (another wallet, or none) moves only the selection and keeps the hold. A create a wallet change superseded
 keeps holding while Privy still runs it, for at most 60 seconds after the supersession, and then `create` is offered

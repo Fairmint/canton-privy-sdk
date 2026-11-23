@@ -47,8 +47,8 @@ export interface PrivyIdentityTokenReader {
  * mark; a push naming a user the reader already sampled is not a new change (the sample already dropped the older
  * fetches), so it keeps the fetch that read started (that fetch may still answer, but marks no one missing). A push
  * without an id always counts as a change. After a change, a read starts a fresh fetch in the new session. A dropped
- * fetch answers its callers null and marks no one missing. A fetch that does not settle within `timeoutMs` answers null, is dropped and marks no one
- * missing, so a stalled request never blocks later reads. Only a fetch that resolved with no token marks the user
+ * fetch answers its callers null and marks no one missing. A fetch that does not settle within `timeoutMs` answers
+ * null, is dropped and marks no one missing, so a stalled request never blocks later reads. Only a fetch that resolved with no token marks the user
  * missing: a failed (rejected) fetch answers null and marks no one, so a transient failure (a 429, a network blip)
  * never leaves the user without a token. Every push clears the missing mark, and a fetch a push kept marks no one. The
  * reader resolves null when there is no token and never rejects.
