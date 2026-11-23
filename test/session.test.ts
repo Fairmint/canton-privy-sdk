@@ -99,6 +99,8 @@ async function setup(
   options: {
     readonly keys?: readonly TestKey[];
     readonly existing?: (key: TestKey) => readonly string[];
+    /** Parties the participant lists but does not host. */
+    readonly notHosted?: (key: TestKey) => readonly string[];
     readonly list?: boolean | { readonly complete: boolean };
     readonly partyPolicy?: CantonPrivySessionContext["partyPolicy"];
     readonly storage?: StorageLike | null;
@@ -112,6 +114,7 @@ async function setup(
     lookup: true,
     list: options.list ?? true,
     existing,
+    notHosted: keys.flatMap((key) => options.notHosted?.(key) ?? []),
   });
   const { backend } = await createTestBackend({ partyLedger });
   const purposes: CantonPrivyBackendPurpose[] = [];
@@ -1295,6 +1298,137 @@ describe("the party lookup: not found versus unavailable", () => {
     });
     expect(t.session.createBlocker("alice")).toBe("taken");
     expect(t.partyLedger.allocate).not.toHaveBeenCalled();
+  });
+
+  it("never binds a listed party this participant does not host, with or without the lookup", async () => {
+    for (const deps of [noLookup, {}]) {
+      const latch = nodeLikeLatch();
+      const t = await setup({
+        notHosted: (key) => [`bob::${key.fingerprint}`],
+        session: { latch },
+        deps,
+      });
+      t.session.update(t.hook());
+      await t.session.load();
+      expect(t.session.getSnapshot().parties).toEqual([
+        expect.objectContaining({
+          partyHint: "bob",
+          listed: true,
+          blocker: "not-hosted",
+          missing: false,
+        }),
+      ]);
+      await expect(t.session.choose("bob")).resolves.toEqual({
+        status: "refused",
+        reason: deps === noLookup ? "lookup-unavailable" : "missing-party",
+      });
+      expect(t.session.getSnapshot()).toMatchObject({
+        partyId: null,
+        lastChoice: null,
+        provider: null,
+        parties: [expect.objectContaining({ listed: true, missing: false })],
+      });
+      expect(t.session.createBlocker("bob")).toBe("taken");
+      expect(t.partyLedger.allocate).not.toHaveBeenCalled();
+      expect(latch.submitted).toEqual([]);
+    }
+  });
+
+  it("recovers a listed preferred party by its listed ID when the backend has no lookup (-32601)", async () => {
+    const key = await createEd25519Key();
+    const storedPartyId = `alice::${key.fingerprint}`;
+    const latch = nodeLikeLatch();
+    const t = await setup({
+      keys: [key],
+      existing: () => [storedPartyId],
+      partyPolicy: { storedPartyId },
+      session: { latch },
+      deps: noLookup,
+    });
+    t.session.update(t.hook());
+    await expect(t.session.load({ recoverPreferred: true })).resolves.toEqual({
+      status: "done",
+    });
+    expect(t.session.getSnapshot()).toMatchObject({
+      partyId: storedPartyId,
+      error: null,
+      parties: [expect.objectContaining({ listed: true, missing: false })],
+    });
+    expect(t.confirm).not.toHaveBeenCalled();
+    expect(t.signMessage).not.toHaveBeenCalled();
+    expect(t.partyLedger.allocate).not.toHaveBeenCalled();
+    expect(latch.submitted).toEqual([]);
+  });
+
+  it("keeps an unlisted party's missing mark when the parties are listed again", async () => {
+    const key = await createEd25519Key();
+    const storedPartyId = `gone::${key.fingerprint}`;
+    const t = await setup({
+      keys: [key],
+      partyPolicy: { storedPartyId },
+    });
+    t.session.update(t.hook());
+    await t.session.load({ recoverPreferred: true });
+    expect(t.session.getSnapshot().parties).toEqual([
+      expect.objectContaining({ partyId: storedPartyId, missing: true }),
+    ]);
+    expect(t.session.createBlocker("gone")).toBeNull();
+    await expect(t.session.refreshParties()).resolves.toEqual({
+      status: "done",
+    });
+    expect(t.session.getSnapshot().parties).toEqual([
+      expect.objectContaining({
+        partyId: storedPartyId,
+        listed: false,
+        missing: true,
+      }),
+    ]);
+    expect(t.session.createBlocker("gone")).toBeNull();
+    await expect(t.session.load()).resolves.toEqual({ status: "done" });
+    expect(t.session.getSnapshot().parties?.[0]?.missing).toBe(true);
+    // Listed again: the mark goes.
+    t.partyLedger.parties.add(storedPartyId);
+    await expect(t.session.refreshParties()).resolves.toEqual({
+      status: "done",
+    });
+    expect(t.session.getSnapshot().parties).toEqual([
+      expect.objectContaining({
+        partyId: storedPartyId,
+        listed: true,
+        missing: false,
+      }),
+    ]);
+    expect(t.session.createBlocker("gone")).toBe("taken");
+  });
+
+  it("never marks a listed party missing, so it does not show missing once delisted", async () => {
+    const key = await createEd25519Key();
+    const storedPartyId = `alice::${key.fingerprint}`;
+    const t = await setup({
+      keys: [key],
+      existing: () => [storedPartyId],
+      partyPolicy: { storedPartyId },
+    });
+    t.session.update(t.hook());
+    await t.session.load();
+    t.partyLedger.findPartyMock.mockResolvedValueOnce({ exists: false });
+    await expect(t.session.choose("alice")).resolves.toEqual({
+      status: "refused",
+      reason: "missing-party",
+    });
+    // The participant drops it from the list; nothing looked it up since, so it is not known to be missing.
+    t.partyLedger.parties.delete(storedPartyId);
+    await expect(t.session.refreshParties()).resolves.toEqual({
+      status: "done",
+    });
+    expect(t.session.getSnapshot().parties).toEqual([
+      expect.objectContaining({
+        partyId: storedPartyId,
+        listed: false,
+        missing: false,
+      }),
+    ]);
+    expect(t.session.createBlocker("alice")).toBe("taken");
   });
 
   it("chooses a missing party that appeared since, clearing its mark", async () => {

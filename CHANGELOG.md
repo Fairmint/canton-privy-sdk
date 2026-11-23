@@ -38,8 +38,9 @@ changed; everything below is new in `@fairmint/canton-privy-sdk/browser`.
     allocates, and a party the backend says the participant lacks is refused `missing-party`. Only the backend's
     positive not-found answer counts as missing, and only a row the list left out (`listed: false`) is ever marked
     `missing`; a listed row's hint is always `taken`. A backend without `findParty` (-32601) is "unavailable", not
-    missing: a listed row is bound by its listed party ID, and an unlisted one is refused `lookup-unavailable` and stays
-    unmarked. A new list drops the marks of rows it lists. Creating a party is always the user's explicit `create`,
+    missing: a listed row this participant hosts is bound by its listed party ID, while a listed `not-hosted` row and
+    an unlisted one are refused `lookup-unavailable` and stay unmarked. A new list (`load`, `refreshParties`, a
+    choice's re-list) drops the marks of rows it lists and keeps those of rows it still leaves out. Creating a party is always the user's explicit `create`,
     which may take a `missing` row's hint.
   - A logout supersedes any step in flight, the first `createWallet()` included. The selected wallet, its party and
     provider hold while Privy's wallet list is loading or momentarily empty; only a list that really leaves the wallet

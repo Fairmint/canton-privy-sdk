@@ -276,8 +276,9 @@ export type CantonPrivySessionRefusal =
   /** `choose(hint)`: the backend answered that the participant does not have the party. Choosing never creates one. */
   | "missing-party"
   /**
-   * `choose(hint)` for a row the list left out (`listed: false`) when the backend has no lookup (-32601): nothing
-   * confirms the party exists, so it is not bound (and not marked `missing`).
+   * `choose(hint)` when the backend has no lookup (-32601) for a row the list left out (`listed: false`), whose
+   * existence nothing confirms, or a listed `not-hosted` row, which cannot sign here: it is not bound (and not marked
+   * `missing`).
    */
   | "lookup-unavailable"
   /** `createWallet()` while Privy already has a linked Solana embedded wallet. */
@@ -364,9 +365,9 @@ export interface CantonPrivySession<TWallet extends PrivySolanaBrowserWallet> {
    * time, even for a row marked `missing`: it never approves, signs or allocates, so `lastChoice.recovered` is true.
    * When the backend answers that the participant lacks the party it is refused `missing-party` (an unlisted row is
    * marked `missing`); creating a party is `create`. When the backend has no lookup (-32601), a listed row is bound by
-   * its listed party ID and an unlisted one is refused `lookup-unavailable`. The hint is not validated: an existing
-   * party keeps its own, possibly older, hint. Then it remembers the hint and re-reads the policy
-   * (`lastChoice.policyFollowed`).
+   * its listed party ID unless it is `not-hosted`; that row and an unlisted one are refused `lookup-unavailable`. The
+   * hint is not validated: an existing party keeps its own, possibly older, hint. Then it remembers the hint and
+   * re-reads the policy (`lastChoice.policyFollowed`).
    */
   choose(hint: string): Promise<CantonPrivySessionResult>;
   /**
@@ -1161,16 +1162,19 @@ export function createCantonPrivySessionCore<
   }
 
   /**
-   * A row's party from a lookup: the found party, else the listed party ID when the backend has no lookup (the
-   * participant listed it), else why not. Marks an unlisted row `missing` on a positive not-found answer only.
+   * A row's party from a lookup: the found party, else the listed party ID when the backend has no lookup and the
+   * participant listed the party as one it hosts (a listed `not-hosted` party cannot sign here), else why not. Marks
+   * an unlisted row `missing` on a positive not-found answer only.
    */
   function resolveRow(
-    row: Pick<CantonPrivySessionPartyChoice, "partyId" | "listed">,
+    row: Pick<CantonPrivySessionPartyChoice, "partyId" | "listed" | "blocker">,
     found: CantonPrivyPartyLookup,
   ): string | "missing-party" | "lookup-unavailable" {
     if (found.status === "found") return found.partyId;
     if (found.status === "unavailable") {
-      return row.listed ? row.partyId : "lookup-unavailable";
+      return row.listed && row.blocker === null
+        ? row.partyId
+        : "lookup-unavailable";
     }
     if (!row.listed && !missingPartyIds.has(row.partyId)) {
       missingPartyIds = new Set([...missingPartyIds, row.partyId]);
@@ -1221,7 +1225,8 @@ export function createCantonPrivySessionCore<
       // The context and the list take effect together.
       context = ctx;
       discovery = listed;
-      missingPartyIds = EMPTY_SET;
+      // Only a row the new list still leaves out can stay missing.
+      missingPartyIds = keepUnlisted(missingPartyIds, listed.parties);
       scope.commit();
       if (!options.recoverPreferred || partyId !== null) return;
       const preferred = preferredCantonPrivyParty({
@@ -1232,12 +1237,17 @@ export function createCantonPrivySessionCore<
       });
       if (!preferred) return;
       // A miss (the stored party is gone) leaves the session at choose-party: creating one is the user's action.
+      const listedPreferred = listed.parties.find(
+        (party) => party.partyId === preferred.partyId,
+      );
       const recovered = resolveRow(
         {
           partyId: preferred.partyId,
-          listed: listed.parties.some(
-            (party) => party.partyId === preferred.partyId,
-          ),
+          listed: listedPreferred !== undefined,
+          blocker:
+            listedPreferred && !listedPreferred.hostedHere
+              ? "not-hosted"
+              : null,
         },
         await lookUpHint(wallet, preferred.partyHint, "recover-party", scope),
       );
@@ -1258,7 +1268,8 @@ export function createCantonPrivySessionCore<
       const wallet = selectedWallet();
       if (!wallet) throw new Superseded();
       discovery = await listInto(wallet, scope);
-      missingPartyIds = EMPTY_SET;
+      // Only a row the new list still leaves out can stay missing.
+      missingPartyIds = keepUnlisted(missingPartyIds, discovery.parties);
       scope.commit();
     });
   }
