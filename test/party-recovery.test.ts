@@ -433,10 +433,12 @@ describe("onboarding with recovery", () => {
 
     const failing = await userSignedSetup();
     failing.partyLedger.findPartyMock.mockRejectedValueOnce({ status: 503 });
-    await expect(failing.onboard()).rejects.toMatchObject({
-      code: -32603,
-      data: { submitted: false },
-    });
+    await expect(failing.onboard({ partyHint: "alice" })).rejects.toMatchObject(
+      {
+        code: -32603,
+        data: { submitted: false },
+      },
+    );
     expect(failing.ops).toEqual(["findParty"]);
 
     // A transport failure of the lookup is marked not submitted, and creates nothing either.
@@ -452,7 +454,9 @@ describe("onboarding with recovery", () => {
         },
       }),
     });
-    await expect(unreachable.onboard()).rejects.toMatchObject({
+    await expect(
+      unreachable.onboard({ partyHint: "alice" }),
+    ).rejects.toMatchObject({
       code: -32603,
       data: { transport: "network", submitted: false },
     });
@@ -460,19 +464,19 @@ describe("onboarding with recovery", () => {
     expect(unreachable.signMessage).not.toHaveBeenCalled();
   });
 
-  it("derives the hint and a stable request ID when they are omitted", async () => {
+  it("creates a short default hint with a stable request ID when they are omitted", async () => {
     const setup = await userSignedSetup({
       partyLedger: createTestPartyLedger({
         lookup: true,
+        list: true,
         deterministicMultiHash: true,
       }),
     });
     // The first run's allocation answer is lost: the second run must send the same request.
-    const hint = deriveCantonPrivyPartyHint(setup.key.publicKeyBase64);
-    const partyId = deriveCantonPrivyPartyId(setup.key.publicKeyBase64);
+    const hint = "wallet";
+    const partyId = deriveCantonPrivyPartyId(setup.key.publicKeyBase64, hint);
     const first = await setup.onboard();
     expect(first).toMatchObject({ partyId, outcome: "created" });
-    expect(partyId.startsWith(`${hint}::`)).toBe(true);
     setup.partyLedger.parties.clear();
     await setup.onboard();
     const prepares = setup.sent.filter((body) => body["op"] === "prepareParty");

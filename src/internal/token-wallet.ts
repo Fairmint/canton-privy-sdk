@@ -22,6 +22,15 @@ export const DA_BURN_REQUEST_TEMPLATE =
   "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Burn:BurnRequest";
 export const DA_TRANSFER_PREAPPROVAL_TEMPLATE =
   "#utility-registry-app-v0:Utility.Registry.App.V0.Model.TransferPreapproval:TransferPreapproval";
+/** Splice's locked Canton Coin holding (node-sdk's `AMULET_TEMPLATES.lockedAmulet`). */
+export const AMULET_LOCKED_AMULET_TEMPLATE =
+  "#splice-amulet:Splice.Amulet:LockedAmulet";
+/**
+ * The owner's release of its own expired Canton Coin lock (node-sdk's `ownerExpireLockCommand`, run by
+ * `reclaimLockedTokens`). Splice makes the owner its only controller and asserts the lock's `expiresAt` has passed;
+ * it archives the `LockedAmulet` and creates the same `Amulet` for the owner, unlocked, and nothing else.
+ */
+export const AMULET_OWNER_EXPIRE_LOCK_CHOICE = "LockedAmulet_OwnerExpireLockV2";
 
 /** The token-standard metadata key node-sdk puts a transfer's memo under. */
 export const TRANSFER_REASON_META_KEY =
@@ -44,7 +53,8 @@ export type CantonPrivyTokenWalletAction =
   | "requestBurn"
   | "cancelBurnRequest"
   | "createTransferPreapproval"
-  | "removeTransferPreapproval";
+  | "removeTransferPreapproval"
+  | "releaseExpiredLock";
 
 export const CANTON_PRIVY_TOKEN_WALLET_ACTIONS: readonly CantonPrivyTokenWalletAction[] =
   Object.freeze([
@@ -58,6 +68,7 @@ export const CANTON_PRIVY_TOKEN_WALLET_ACTIONS: readonly CantonPrivyTokenWalletA
     "cancelBurnRequest",
     "createTransferPreapproval",
     "removeTransferPreapproval",
+    "releaseExpiredLock",
   ]);
 
 export interface CantonPrivyInstrumentId {
@@ -129,6 +140,12 @@ export type CantonPrivyTokenWalletCommand =
       readonly action: "removeTransferPreapproval";
       readonly contractId: string;
       readonly actor: string;
+    }
+  | {
+      /** The owner releases its own expired Canton Coin lock (`LockedAmulet_OwnerExpireLockV2`). */
+      readonly action: "releaseExpiredLock";
+      /** The `LockedAmulet`. */
+      readonly contractId: string;
     };
 
 const MAX_TEXT_LENGTH = 512;
@@ -221,6 +238,11 @@ export function parseCantonPrivyTokenWalletCommand(
           ? { action: "removeTransferPreapproval", contractId, actor }
           : null;
       }
+      case `${AMULET_LOCKED_AMULET_TEMPLATE} ${AMULET_OWNER_EXPIRE_LOCK_CHOICE}`:
+        // The choice takes no argument; node-sdk sends `{}`.
+        return isRecord(choiceArgument) && exactKeys(choiceArgument, [])
+          ? { action: "releaseExpiredLock", contractId }
+          : null;
       default:
         return null;
     }

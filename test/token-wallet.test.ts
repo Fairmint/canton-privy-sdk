@@ -57,6 +57,8 @@ const BURN_REQUEST =
   "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Burn:BurnRequest";
 const PREAPPROVAL =
   "#utility-registry-app-v0:Utility.Registry.App.V0.Model.TransferPreapproval:TransferPreapproval";
+const LOCKED_AMULET = "#splice-amulet:Splice.Amulet:LockedAmulet";
+const DSO = `DSO::1220${"5".repeat(64)}`;
 
 const extraArgs = () => ({
   context: { values: { "some/key": { tag: "AV_Text", value: "x" } } },
@@ -194,6 +196,18 @@ const nodeSdk = {
       choiceArgument: argument as Record<string, unknown>,
     },
   }),
+  // `ownerExpireLockCommand` (node-sdk's `reclaimLockedTokens`, for a Canton Coin lock no offer names).
+  ownerExpireLock: (
+    argument: unknown = {},
+    choice = "LockedAmulet_OwnerExpireLockV2",
+  ): CantonPrivyCip103Command => ({
+    ExerciseCommand: {
+      templateId: LOCKED_AMULET,
+      contractId: "00a0",
+      choice,
+      choiceArgument: argument as Record<string, unknown>,
+    },
+  }),
 };
 
 const allow = allowCantonPrivyCip103Choices(
@@ -217,13 +231,79 @@ describe("token-wallet rules", () => {
       preapprove: nodeSdk.createPreapproval(),
       preapproveAll: nodeSdk.createPreapproval({ instrumentAllowances: [] }),
       unpreapprove: nodeSdk.withdrawPreapproval(),
+      releaseExpiredLock: nodeSdk.ownerExpireLock(),
       selfTransfer: nodeSdk.transfer({ transfer: { receiver: ALICE } }),
       noMemo: nodeSdk.transfer({ transfer: { meta: { values: {} } } }),
     };
     for (const [name, command] of Object.entries(commands)) {
       expect([name, allowed(command)]).toEqual([name, true]);
     }
-    expect(CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES).toHaveLength(10);
+    expect(CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES).toHaveLength(11);
+  });
+
+  it("allow every command reclaimLockedTokens submits: DA and Canton Coin withdrawals, and the owner's lock release", () => {
+    // An expired offer is withdrawn like any other: the withdrawal has no deadline (DA's choice context, and Canton
+    // Coin's, which names the DSO's rules and open round, are the registries' own and shown in full).
+    const amuletContext = {
+      context: {
+        values: {
+          "amulet-rules": { tag: "AV_ContractId", value: "00aa" },
+          "open-round": { tag: "AV_ContractId", value: "00ab" },
+        },
+      },
+      meta: { values: {} },
+    };
+    expect(allowed(nodeSdk.instruction("TransferInstruction_Withdraw"))).toBe(
+      true,
+    );
+    expect(
+      allowed(
+        nodeSdk.instruction("TransferInstruction_Withdraw", {
+          extraArgs: amuletContext,
+        }),
+      ),
+    ).toBe(true);
+    expect(allowed(nodeSdk.ownerExpireLock())).toBe(true);
+    expect(
+      parseCantonPrivyTokenWalletCommand(nodeSdk.ownerExpireLock()),
+    ).toEqual({ action: "releaseExpiredLock", contractId: "00a0" });
+    // Only that choice with its empty argument: no other LockedAmulet choice (the holders' unlock, the deprecated V1
+    // expiry with its round, the DSO's expiry), no argument, no other template or command kind.
+    const refused = [
+      nodeSdk.ownerExpireLock({ openRoundCid: "00ab" }),
+      nodeSdk.ownerExpireLock({ extra: 1 }),
+      nodeSdk.ownerExpireLock(null),
+      nodeSdk.ownerExpireLock([]),
+      nodeSdk.ownerExpireLock(
+        { openRoundCid: "00ab" },
+        "LockedAmulet_OwnerExpireLock",
+      ),
+      nodeSdk.ownerExpireLock({}, "LockedAmulet_UnlockV2"),
+      nodeSdk.ownerExpireLock({}, "LockedAmulet_ExpireAmuletV2"),
+      nodeSdk.ownerExpireLock({}, "Archive"),
+      {
+        ExerciseCommand: {
+          templateId: "#splice-amulet:Splice.Amulet:Amulet",
+          contractId: "00a0",
+          choice: "LockedAmulet_OwnerExpireLockV2",
+          choiceArgument: {},
+        },
+      },
+      {
+        ExerciseByKeyCommand: {
+          templateId: LOCKED_AMULET,
+          contractKey: DSO,
+          choice: "LockedAmulet_OwnerExpireLockV2",
+          choiceArgument: {},
+        },
+      },
+    ];
+    for (const command of refused) {
+      expect([JSON.stringify(command), allowed(command)]).toEqual([
+        JSON.stringify(command),
+        false,
+      ]);
+    }
   });
 
   it("refuse a transfer that is not the caller's, names no inputs or has another shape", () => {
@@ -1968,6 +2048,43 @@ describe("describeCantonPrivySigningIntent", () => {
       return prompt.title;
     });
     expect(titles).toHaveLength(9);
+    // A lock release, by the signer's own locked holding when known, else by its contract only.
+    const holding = {
+      contractId: "00a0",
+      owner: ALICE,
+      amount: "7.5",
+      instrumentId: { admin: DSO, id: "Amulet" },
+      locked: true,
+      lockExpiresAt: iso(-DAY),
+    };
+    const release = describeCantonPrivySigningIntent(
+      intent(nodeSdk.ownerExpireLock()),
+      { knownContracts: { holdings: [holding] } },
+    );
+    expect(release.title).toBe("Unlock expired lock");
+    expect(release.buttonText).toBe("Unlock");
+    expect(release.description).toContain(
+      'Unlock 7.5 of instrument "Amulet", your Canton Coin whose lock has expired',
+    );
+    expect(detail(release, "Lock expired")).toBe(iso(-DAY));
+    expect(detail(release, "Instrument admin")).toBe(DSO);
+    expect(detail(release, "Locked holding")).toBe("00a0");
+    for (const known of [
+      undefined,
+      { holdings: [{ ...holding, owner: BOB }] },
+      { holdings: [{ ...holding, locked: false }] },
+    ]) {
+      const bare = describeCantonPrivySigningIntent(
+        intent(nodeSdk.ownerExpireLock()),
+        known ? { knownContracts: known } : {},
+      );
+      expect(bare.title).toBe("Unlock expired lock");
+      expect(bare.description).toContain(
+        "Unlock your Canton Coin whose lock has expired",
+      );
+      expect(detail(bare, "Amount")).toBeUndefined();
+      expect(detail(bare, "Locked holding")).toBe("00a0");
+    }
     titles.forEach((title, index) =>
       expect(title).toBe(
         [
@@ -2514,11 +2631,12 @@ describe("describeCantonPrivySigningIntent", () => {
       nodeSdk.cancelBurn(),
       nodeSdk.createPreapproval(),
       nodeSdk.withdrawPreapproval(),
+      nodeSdk.ownerExpireLock(),
     ];
     const prompts = all.map((command) =>
       describeCantonPrivySigningIntent(intent(command)),
     );
-    expect(new Set(prompts.map((p) => detail(p, "Action"))).size).toBe(10);
+    expect(new Set(prompts.map((p) => detail(p, "Action"))).size).toBe(11);
     for (const p of prompts) {
       expect(p.details?.[0]).toEqual({ label: "Action", value: p.title });
     }

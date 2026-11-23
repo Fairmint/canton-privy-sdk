@@ -1,5 +1,73 @@
 # Changelog
 
+## 0.1.0-rc.7
+
+Know the parties a key has on this participant before onboarding, short default hints, and one critical section around
+allocation.
+
+### Breaking
+
+- **The browser party ID is no longer derivable from the key.** Browser `onboardCantonPrivyParty` without `partyHint`
+  now recovers a hosted party of the key or creates `wallet::<fp>` (or `hintBase`, made unique), where rc.6 always
+  targeted `privy-<16 hex>::<fp>`. Code that computes a user's party with `deriveCantonPrivyPartyId(key)` disagrees with
+  what a new user gets: store the `partyId` onboarding returns (or list it). To keep the old target, pass
+  `partyHint: deriveCantonPrivyPartyHint(key)`. Existing rc.6 parties are still found and recovered.
+- **`resolveAccount` is asked with `{ op: "listParties" }`.** Like `findParty` and `prepareParty`, it must not require
+  the app's own party record for it (the claimed account is rc.6's `deriveCantonPrivyPartyId(key)`; only its key
+  counts). An rc.6-era `resolveAccount` that enumerates the ops it allows still works: a 4100 (or 4200, or -32601)
+  refusal of `listParties` makes the browser fall back to rc.6's default hint, so default onboarding keeps working, but
+  the app gets no party list until it allows `listParties`.
+
+### Added
+
+- **Expired Canton Coin locks (node-sdk's `reclaimLockedTokens`).** New token-wallet action `releaseExpiredLock`: the
+  default policy allows `LockedAmulet_OwnerExpireLockV2` on `#splice-amulet:Splice.Amulet:LockedAmulet` with its empty
+  argument only (Splice makes the owner its only controller and refuses it before the lock expires; it only unlocks the
+  owner's own Canton Coin). The approval reads "Unlock expired lock", with the amount, instrument and expiry when
+  `knownContracts.holdings` (node-sdk's `WalletState.holdings`, new optional field) names the signer's locked holding.
+  `reclaimLockedTokens`' withdrawals of expired offers (DA and Canton Coin) were already allowed and described as
+  `withdrawTransferOffer`. An app that lists `actions` explicitly does not get it until it adds it.
+- **Party discovery.** New wire op `listParties` (a read: no `writes` gate, read budget, records nothing): every party
+  of the caller's key that this participant knows (namespace = key fingerprint), as `{ parties: [{ partyId, partyHint,
+hostedHere }], complete }`, sorted by hint. Parties of the key on other participants are not visible.
+  `listCantonPrivyParties({ wallet, backend, hintBase?, signal? })` (`/browser`) adds `suggestedHint`, a hint the
+  backend confirmed free, for "create another". It never calls `findParty` (which records the party on a server with
+  `onAllocated`); a backend that cannot list answers no parties and rc.6's default hint.
+- The party port gains optional `listParties({ publicKeyBase64, publicKeyFingerprint, signal? })`.
+  `createNodeSdkPartyLedger` implements it over `GET /v2/parties` (node-sdk's `ListKnownParties`): one scan of the
+  participant's party store answers every key for `listCacheMs` (30 s; concurrent calls share it, parties it allocates
+  are added at once), bounded by `listPageSize` (1000), `listMaxPages` (10) and `listTimeoutMs` (10 s, a stalled page
+  included: the request is aborted at the deadline); `complete: false` when a bound stops it. When the list is
+  incomplete, or the port can only look parties up, the backend looks up the requested `hints` (at most 8) and rc.6's
+  default hint exactly; the browser asks for its suggestions in batches of 4, up to 16, so it never suggests a hint
+  nothing checked (`STATE_CONFLICT` from `listCantonPrivyParties` when none is free). The lookups stop when the
+  request's signal aborts; a port with `listParties` but no `findParty` whose list is incomplete answers the parties
+  its scan found with `hintsChecked: false` when hints are asked, so the browser still recovers a hosted party it
+  found and otherwise falls back to rc.6's default hint, never to an unchecked short hint.
+- `CantonPrivyCip103Backend.handle(body, auth, { signal? })`: `createCantonPrivyServer` passes the request's signal,
+  which the party listing and the `allocate` hook receive.
+- **`suggestCantonPrivyPartyHint({ base?, taken? })`** and **`CANTON_PRIVY_DEFAULT_PARTY_HINT`** (`wallet`) (root): a
+  short hint from the app's base name (lowercase `a-z0-9-`, at most 24 characters), made unique with `-2`, `-3`, ...
+  The hint is public and permanent on the ledger: pass an app label or a user-picked nickname, never personal data.
+- **`onboarding.allocate(input)`**: the app's critical section around the ledger allocation (lock, recheck,
+  `await input.allocate()`, persist). The backend hook gets `{ auth, account, partyId, partyHint, signal?, allocate }`;
+  `createCantonPrivyServer`'s gets the verified `caller` instead of `auth` (`CantonPrivyServerAllocateInput`).
+  `allocate()` resolves only with a checked `created` or `already-existed`. The backend sets no deadline on the hook:
+  it must settle on its own. **`CantonPrivyPartyRefusedError`** (`/server`) thrown before `allocate()` answers -32000
+  "Party not allowed." (`category: "not-allowed"`, `submitted: false`); another throw before it, or no `allocate()`
+  at all, is -32603 not submitted; once `allocate()` was called, any failure is -32002 (outcome unknown).
+
+### Changed
+
+- **Browser `onboardCantonPrivyParty` without `partyHint`** reads `listParties` first: it recovers a hosted party of the
+  key (rc.6's `privy-<16 hex>` first, else the first by hint; with several, the pick is deterministic but silent, so
+  apps that let the user choose list first and pass `partyHint`), else, when the list is complete, creates a party under
+  a short confirmed-free hint (`hintBase`, new option, else `wallet`). With an incomplete list and no hosted party found
+  (a lookup-only port included), it keeps rc.6's `privy-<16 hex>`, the same party for the key every time.
+- **Unchanged on purpose:** the managed (`/server`) entry and `deriveCantonPrivyPartyId` keep `privy-<16 hex>` as their
+  default. A managed wallet has no user to list for or choose, and server code that derives the managed party from the
+  key keeps working.
+
 ## 0.1.0-rc.6
 
 Batteries included: a few lines per side for the common case, with deny-by-default writes and recovery that never

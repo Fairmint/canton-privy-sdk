@@ -119,6 +119,10 @@ export function createTestPartyLedger(
     readonly existing?: readonly string[];
     /** `hostedHere` of every party found; defaults to true. */
     readonly hostedHere?: boolean;
+    /** Offer `listParties` (every known party in the key's namespace); `complete` defaults to true. */
+    readonly list?: boolean | { readonly complete: boolean };
+    /** Parties the participant knows but does not host. */
+    readonly notHosted?: readonly string[];
   } = {},
 ) {
   const parties = new Set<string>(options.existing ?? []);
@@ -149,12 +153,29 @@ export function createTestPartyLedger(
         ? { exists: true, hostedHere: options.hostedHere ?? true }
         : { exists: false },
   );
+  const notHosted = new Set<string>(options.notHosted ?? []);
+  const listParties = vi.fn<NonNullable<CantonPrivyPartyLedger["listParties"]>>(
+    async (input) => ({
+      parties: [
+        ...[...parties].map((partyId) => ({
+          partyId,
+          hostedHere: options.hostedHere ?? true,
+        })),
+        ...[...notHosted].map((partyId) => ({ partyId, hostedHere: false })),
+      ].filter((party) =>
+        party.partyId.endsWith(`::${input.publicKeyFingerprint}`),
+      ),
+      complete: typeof options.list === "object" ? options.list.complete : true,
+    }),
+  );
   return {
     generateTopology,
     allocate,
     ...(options.lookup ? { findParty } : {}),
+    ...(options.list ? { listParties } : {}),
     parties,
     findPartyMock: findParty,
+    listPartiesMock: listParties,
   };
 }
 

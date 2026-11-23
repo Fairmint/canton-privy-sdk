@@ -20,6 +20,7 @@ import {
   type CantonPrivyCip103Ledger,
   type CantonPrivyCip103Op,
   type CantonPrivyNodeSdkLedgerClient,
+  type CantonPrivyPartyAllocateInput,
   type CantonPrivyPartyAllocatedEvent,
   type CantonPrivyPartyLedger,
   type CantonPrivyReplayStore,
@@ -46,6 +47,17 @@ export interface CantonPrivyServerErrorEvent extends CantonPrivyCip103ErrorEvent
   readonly status: number;
 }
 
+/**
+ * What `createCantonPrivyServer`'s `onboarding.allocate` hook receives: the backend's
+ * {@link CantonPrivyPartyAllocateInput}, with the caller `verifyRequest` returned.
+ */
+export interface CantonPrivyServerAllocateInput<TApp = unknown> extends Omit<
+  CantonPrivyPartyAllocateInput<CantonPrivyServerCaller<TApp>>,
+  "auth"
+> {
+  readonly caller: CantonPrivyServerCaller<TApp>;
+}
+
 /** A fetch-style handler: mount `handle` on one route for GET and POST. */
 export interface CantonPrivyServer {
   handle(request: Request): Promise<Response>;
@@ -60,6 +72,7 @@ const OPS: ReadonlySet<string> = new Set<CantonPrivyCip103Op>([
   "execute",
   "ledgerApi",
   "findParty",
+  "listParties",
   "prepareParty",
   "allocateParty",
 ]);
@@ -84,7 +97,8 @@ const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
 /**
  * The app's server in a few lines: the CIP-0103 backend every user-signed provider reaches and the party onboarding
- * ops (`findParty`, `prepareParty`, `allocateParty`), behind one fetch-style `handle(request)` for one route.
+ * ops (`listParties`, `findParty`, `prepareParty`, `allocateParty`), behind one fetch-style `handle(request)` for one
+ * route.
  *
  * - `GET` answers the configuration a browser needs (`protocol`, `version`, `audience`, `networkId`, `onboarding`)
  *   to an authenticated caller. `POST` takes one wire call. Any other method is 405.
@@ -149,7 +163,7 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
     CantonPrivyServerCaller<TApp>
   >["authorizeCommand"];
   readonly limits?: {
-    /** Reads (`ledgerApi`, and `findParty` without `onAllocated`) per caller per minute. Defaults to 120. */
+    /** Reads (`ledgerApi`, `listParties`, and `findParty` without `onAllocated`) per caller per minute. Defaults to 120. */
     readonly readsPerMinute?: number;
     /** Writes per caller per minute. Defaults to 10. */
     readonly writesPerMinute?: number;
@@ -159,9 +173,11 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
     readonly limiter?: CantonPrivyRateLimiter;
   };
   /**
-   * Party onboarding (`findParty`, `prepareParty`, `allocateParty`). On by default, with the node-sdk party port when
-   * `ledgerClient` is given (a custom `ledger` needs `onboarding.ledger`). `false` turns it off (-32601).
+   * Party onboarding (`listParties`, `findParty`, `prepareParty`, `allocateParty`). On by default, with the node-sdk
+   * party port when `ledgerClient` is given (a custom `ledger` needs `onboarding.ledger`). `false` turns it off
+   * (-32601).
    *
+   * `listParties` is a read: every authenticated caller may list its own key's parties, with no `writes` gate.
    * Creating a party (`prepareParty`, `allocateParty`) is a write: it needs `writes` to return true, then any such
    * caller may create its own key's party (the backend checks the party is the key's; `authorizeParty` can narrow).
    * Recovery (`findParty`) needs no `writes` unless `onAllocated` is set: it then records the party in the app, so it
@@ -174,6 +190,14 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
         readonly authorizeParty?: NonNullable<
           BackendOptions<CantonPrivyServerCaller<TApp>>["onboarding"]
         >["authorizeParty"];
+        /**
+         * The app's critical section around the ledger allocation (lock, recheck, `await input.allocate()`, persist).
+         * Throw `CantonPrivyPartyRefusedError` before `allocate()` to refuse the party (-32000 "Party not allowed.",
+         * `submitted: false`); once `allocate()` was called, a failure is "outcome unknown" (-32002).
+         */
+        readonly allocate?: (
+          input: CantonPrivyServerAllocateInput<TApp>,
+        ) => Promise<void> | void;
         readonly onAllocated?: (
           event: CantonPrivyPartyAllocatedEvent<CantonPrivyServerCaller<TApp>>,
         ) => void | Promise<void>;
@@ -286,12 +310,25 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
         "Party onboarding needs onboarding.ledger with a custom ledger; pass onboarding: false to turn it off.",
       );
     }
+    if (
+      settings.allocate !== undefined &&
+      typeof settings.allocate !== "function"
+    ) {
+      throw invalid("onboarding.allocate must be a function.");
+    }
     recordsParties = settings.onAllocated !== undefined;
+    const allocateHook = settings.allocate;
     onboarding = {
       ledger: partyLedger,
       // The backend already holds the party to the caller's own key (its namespace is the key's fingerprint, and
       // resolveAccount tied the key to the caller), so by default any authenticated caller may create its own party.
       authorizeParty: settings.authorizeParty ?? (() => true),
+      ...(allocateHook !== undefined
+        ? {
+            allocate: ({ auth, ...rest }) =>
+              allocateHook(Object.freeze({ ...rest, caller: auth })),
+          }
+        : {}),
       ...(settings.onAllocated !== undefined
         ? { onAllocated: settings.onAllocated }
         : {}),
@@ -545,7 +582,9 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
       }
 
       dispatched = true;
-      const response = await backend.handle(body, caller);
+      const response = await backend.handle(body, caller, {
+        signal: request.signal,
+      });
       return json(response.status, response.body);
     } catch (cause) {
       // The backend answers its own errors, so this is the server's own failure. After hand-off the outcome is not
