@@ -12,7 +12,7 @@ changed; everything below is new in `@fairmint/canton-privy-sdk/browser`.
   outputs with `update({ ready, authenticated, user, walletsReady, wallets, signMessage, createWallet })`. The snapshot
   carries codes only: `phase` (`login`, `wallet`, `load`, `choose-party`, `build-provider`, `ready`), `operation`,
   `busy`, `walletStep`, `wallet`, `keyFingerprint`, `context`, `parties` (`cantonPrivyPartyChoices` rows, each with
-  `missing`: a lookup found the participant lacks it),
+  `missing`: the backend answered that the participant lacks a row the list left out),
   `partiesComplete`, `suggestedHint`, `partyId`, `approval`, `provider`, `lastChoice` (with `policyFollowed`),
   `buildFailed` and `error { phase, error }`. A failed provider build stays visible (`buildFailed`, and `error` when no
   step failure is shown) until `retry()` or another party, wallet or login, whatever other step runs meanwhile. Actions (`createWallet`, `load({ recoverPreferred })`, `refreshParties`, `choose`, `create`,
@@ -33,9 +33,14 @@ changed; everything below is new in `@fairmint/canton-privy-sdk/browser`.
   - Choosing another party drops the old party's provider at once, before the follow-up re-list and policy re-read.
   - Recovery (`load({ recoverPreferred })`, `restore()`) only looks the preferred party up (`findParty`): it never
     approves, signs, prepares or allocates, and when the participant lacks the party the session stays at
-    `choose-party` with that row marked `missing`. `choose` also only looks the party up (`findParty`, purpose
-    `choose-party`): it never approves, signs or allocates, and a row the participant lacks is refused `missing-party`.
-    Creating a party is always the user's explicit `create`, which may take a `missing` row's hint.
+    `choose-party` (with the same lookup rules as `choose` below). `choose` also only looks the party up (`findParty`, purpose `choose-party`), every time, even for
+    a `missing` row (a party that appeared since is chosen and its mark cleared): it never approves, signs or
+    allocates, and a party the backend says the participant lacks is refused `missing-party`. Only the backend's
+    positive not-found answer counts as missing, and only a row the list left out (`listed: false`) is ever marked
+    `missing`; a listed row's hint is always `taken`. A backend without `findParty` (-32601) is "unavailable", not
+    missing: a listed row is bound by its listed party ID, and an unlisted one is refused `lookup-unavailable` and stays
+    unmarked. A new list drops the marks of rows it lists. Creating a party is always the user's explicit `create`,
+    which may take a `missing` row's hint.
   - A logout supersedes any step in flight, the first `createWallet()` included. The selected wallet, its party and
     provider hold while Privy's wallet list is loading or momentarily empty; only a list that really leaves the wallet
     out drops it.
