@@ -24,6 +24,7 @@ import {
 } from "../src/browser.js";
 import {
   createCantonPrivySessionCore,
+  SUPERSEDED_CREATE_HOLD_MS,
   type CantonPrivySessionDeps,
 } from "../src/internal/session.js";
 import {
@@ -457,10 +458,115 @@ describe("wallet selection", () => {
       reason: "wallet-exists",
     });
     expect(createWallet).toHaveBeenCalledTimes(1);
-    // Listed: the hold clears.
+    // Listed, then a momentary empty list: the created wallet is selected and held, so still no "create".
     t.session.update(t.hook({ wallets: [embedded(created!)], createWallet }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(created!.address);
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    expect(t.session.getSnapshot()).toMatchObject({
+      walletStep: "unlisted",
+      phase: "load",
+    });
+    expect(t.session.getSnapshot().wallet?.address).toBe(created!.address);
+    // A ready, non-empty list that drops it ends the hold; with nothing selected, "create" is offered again.
+    t.session.update(t.hook({ wallets: [external(other!)], createWallet }));
+    t.session.setWallet(null);
     t.session.update(t.hook({ wallets: [], createWallet }));
     expect(t.session.getSnapshot().walletStep).toBe("create");
+  });
+
+  it("never creates a second wallet when a listed created wallet is held over a momentary empty list", async () => {
+    const created = await createEd25519Key("c");
+    const t = await setup({ keys: [created!] });
+    const createWallet = vi.fn(async () => ({ address: created!.address }));
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "done",
+    });
+    // Privy lists the wallet once, then answers a momentary empty list with linkedAccounts not updated yet.
+    t.session.update(t.hook({ wallets: [embedded(created!)], createWallet }));
+    t.session.update(t.hook({ wallets: [], createWallet, user: {} }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(created!.address);
+    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    // Even with the selection dropped, the wallet this session created holds until a non-empty list leaves it out.
+    t.session.setWallet(null);
+    t.session.update(t.hook({ wallets: [], createWallet, user: {} }));
+    expect(t.session.getSnapshot()).toMatchObject({
+      walletStep: "unlisted",
+      wallet: null,
+    });
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    expect(createWallet).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases the hold of a superseded create Privy never settles after a bounded time", async () => {
+    vi.useFakeTimers();
+    try {
+      const [other, created] = [
+        await createEd25519Key("o"),
+        await createEd25519Key("c"),
+      ];
+      const t = await setup({ keys: [other!, created!] });
+      const gate = deferred<{ readonly address: string }>();
+      const createWallet = vi.fn(() => gate.promise);
+      t.session.update(t.hook({ wallets: [external(other!)], createWallet }));
+      t.session.setWallet(null);
+      const result = t.session.createWallet();
+      await flush();
+      // Running and current: the step itself holds, with no timer.
+      await vi.advanceTimersByTimeAsync(SUPERSEDED_CREATE_HOLD_MS * 2);
+      expect(t.session.getSnapshot().operation).toBe("create-wallet");
+      t.session.setWallet(other!.address);
+      await expect(result).resolves.toEqual({ status: "superseded" });
+      t.session.setWallet(null);
+      t.session.update(t.hook({ wallets: [], createWallet }));
+      await vi.advanceTimersByTimeAsync(SUPERSEDED_CREATE_HOLD_MS - 1);
+      expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+      await expect(t.session.createWallet()).resolves.toEqual({
+        status: "refused",
+        reason: "wallet-exists",
+      });
+      // Bounded: past the limit, "create" is offered again.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(t.session.getSnapshot().walletStep).toBe("create");
+      // A late success still records the wallet: a second create is refused again.
+      gate.resolve({ address: created!.address });
+      await flush();
+      expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+      await expect(t.session.createWallet()).resolves.toEqual({
+        status: "refused",
+        reason: "wallet-exists",
+      });
+      expect(createWallet).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("releases the in-flight hold when the hook's createWallet throws synchronously", async () => {
+    const created = await createEd25519Key("c");
+    const t = await setup({ keys: [created!] });
+    const createWallet = vi.fn((): Promise<{ readonly address: string }> => {
+      throw new Error("privy threw");
+    });
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "failed",
+    });
+    expect(t.session.getSnapshot().walletStep).toBe("create");
+    createWallet.mockImplementation(async () => ({
+      address: created!.address,
+    }));
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "done",
+    });
+    expect(createWallet).toHaveBeenCalledTimes(2);
   });
 
   it("holds off a second create when a wallet change superseded a create Privy still finished", async () => {
@@ -536,6 +642,7 @@ describe("wallet selection", () => {
     await flush();
     t.session.setWallet(other!.address);
     await expect(result).resolves.toEqual({ status: "superseded" });
+    t.session.setWallet(null);
     t.session.update(t.hook({ wallets: [], createWallet }));
     expect(t.session.getSnapshot().walletStep).toBe("unlisted");
     gate.reject(new Error("privy failed"));

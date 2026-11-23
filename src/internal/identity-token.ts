@@ -22,6 +22,9 @@ export interface PrivyIdentityTokenReader {
    * Without an id, the call cannot tell whether a read already saw the change, so it always discards every pending
    * fetch: a read that sampled the new user before the call loses its token (its caller gets null). Pass the id.
    *
+   * An extra call is safe but not free: it clears the missing mark, so a user Privy issues no token for costs one more
+   * fetch (a refetch of `/users/me`) on the next read.
+   *
    * Call it from the effect that sees `usePrivy().user` change (for example
    * `useEffect(() => reader.userChanged(user?.id ?? null), [user?.id, authenticated])`); `createCantonPrivySession`
    * calls it for you, with the id, when the reader is passed as its `identityTokenReader`.
@@ -42,9 +45,9 @@ export interface PrivyIdentityTokenReader {
  * where the session goes A -> B -> A with no read in between: sampling alone sees A both times and would hand A a
  * fetch that ran during B's session. A change (pushed or sampled) drops every pending fetch and clears the missing
  * mark; a push naming a user the reader already sampled is not a new change (the sample already dropped the older
- * fetches), so it keeps the fetch that read started (that fetch may still answer, but marks no one missing). A push without an id always counts as a change. After a change,
- * a read starts a fresh fetch in the new session. A dropped fetch answers its callers null and
- * marks no one missing. A fetch that does not settle within `timeoutMs` answers null, is dropped and marks no one
+ * fetches), so it keeps the fetch that read started (that fetch may still answer, but marks no one missing). A push
+ * without an id always counts as a change. After a change, a read starts a fresh fetch in the new session. A dropped
+ * fetch answers its callers null and marks no one missing. A fetch that does not settle within `timeoutMs` answers null, is dropped and marks no one
  * missing, so a stalled request never blocks later reads. Only a fetch that resolved with no token marks the user
  * missing: a failed (rejected) fetch answers null and marks no one, so a transient failure (a 429, a network blip)
  * never leaves the user without a token. Every push clears the missing mark, and a fetch a push kept marks no one. The

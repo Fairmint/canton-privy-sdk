@@ -741,15 +741,22 @@ nothing: React runs a child's mount effect before the parent's, so a read on log
 and that read keeps its token. Called without an id, it cannot tell and always discards, so that read's caller gets
 null. Every call clears the "no token" mark, and a fetch pending at a call never sets it (a read's `userId` sample can
 lag the push, so its fetch may have run logged out). Only a fetch that resolves with no token marks the user; a
-rejected fetch (a 429, a network blip) answers null and is retried on the next read. `timeoutMs` must be a whole number of milliseconds from 1 to 2147483647; anything else
-throws `INVALID_SIGNING_REQUEST`.
+rejected fetch (a 429, a network blip) answers null and is retried on the next read. An extra `userChanged` call is
+safe but costs a refetch for a user with no token. `timeoutMs` must be a whole number of milliseconds from 1 to
+2147483647; anything else throws `INVALID_SIGNING_REQUEST`.
 
-After `createWallet()` succeeds, the session holds the new wallet selected until Privy lists it. Meanwhile
-`walletStep` is `unlisted` (never `create`) and another `createWallet()` is refused `wallet-exists` without calling
-Privy. The hold ends when Privy lists the wallet, on logout, or when `update()` sees another user `id`, which the
-session handles like a logout. `setWallet` (another wallet, or none) moves only the selection and keeps the hold. The
-hold starts when `createWallet()` calls Privy's create, so a create a wallet change superseded keeps holding while
-Privy still runs it (and, once it finishes, until the wallet is listed); a create Privy rejects releases it.
+The create hold starts when `createWallet()` calls Privy's create, not when it answers. While it is on, `walletStep`
+is `unlisted` (never `create`) and another `createWallet()` is refused `wallet-exists` without calling Privy. Once
+Privy answers, the session selects the new wallet and holds it until Privy lists it. After that, the hold lasts until
+a ready, non-empty list leaves the wallet out, so a momentary empty list (with `linkedAccounts` not updated yet)
+never offers a second create. `createWallet()` is also refused while any wallet is selected or held: call
+`setWallet(null)` first to create one beside a listed external wallet.
+
+`setWallet` (another wallet, or none) moves only the selection and keeps the hold. A create a wallet change superseded
+keeps holding while Privy still runs it, for at most 60 seconds after the supersession, and then `create` is offered
+again; a late answer still records the wallet and the hold returns. A create Privy rejects (or that throws) releases
+the hold. Logout ends every hold, and so does another user `id` seen by `update()`, which the session handles like a
+logout: a same-user login is offered `create` until Privy lists the wallet again.
 
 ## Privy-managed (server)
 
