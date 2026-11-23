@@ -21,7 +21,8 @@ choiceBlocker }` into rows (`current`, `stored`, `listed`, `blocker: "not-hosted
   present) and the same lines as `lines: [label, value][]`, for a dialog that renders rows.
 - **Browser helpers.** `pickPrivySolanaWallet(wallets)` (embedded first), `hasLinkedSolanaEmbeddedWallet(user)` (the
   check Privy's `createWallet` makes before refusing a second one), `cantonPrivyApprovalState(wallet, requested)`
-  (`{ mode, lockedReason: "external-wallet" | null }`) and `createCantonPrivyUserSignedWallet(options)`.
+  (`{ requested, effective, lockedReason: "external-wallet" | null }`, with `effective` the provider's rule: `"prompt"`
+  until an embedded wallet is selected) and `createCantonPrivyUserSignedWallet(options)`.
 - **Fetch-client deadline and signal.** `createCantonPrivyFetchClient({ timeoutMs, signal })`: a call that runs out
   is aborted and rejects with -32603 `data.transport: "timeout"` (sent: outcome unknown); `signal` aborts every call
   of the client, and an abort before dispatch submits nothing.

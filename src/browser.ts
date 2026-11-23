@@ -211,25 +211,28 @@ export function hasLinkedSolanaEmbeddedWallet(
 }
 
 /**
- * What an approval-mode switch shows for `wallet`: the mode signatures use (`mode`), and why it cannot be `auto`
- * (`lockedReason`). With no wallet selected yet it shows the requested mode, so the switch can be set before login; an
- * external wallet always shows Privy's prompt (`external-wallet`); the Privy embedded wallet uses the requested mode.
- * The same rule the provider's `getApproval().effective` applies.
+ * What an approval-mode switch shows for `wallet`, in the same shape as the provider's `getApproval()`: `requested` is
+ * the mode the app asked for, `effective` is the mode the next signature would use, and `lockedReason` says why
+ * `effective` cannot be `auto`. `effective` follows the provider's rule exactly: `auto` only when `requested` is
+ * `auto` and `wallet` is Privy's embedded wallet, otherwise `prompt`. So with no wallet selected yet `effective` is
+ * `prompt` (and `lockedReason` is null, since nothing is locked); a switch that should keep showing the user's choice
+ * before login reads `requested`. An external wallet is locked to Privy's prompt (`lockedReason: "external-wallet"`).
  */
 export function cantonPrivyApprovalState(
   wallet: PrivySolanaBrowserWallet | null | undefined,
   requested: CantonPrivyApprovalMode,
 ): {
-  readonly mode: CantonPrivyApprovalMode;
+  readonly requested: CantonPrivyApprovalMode;
+  readonly effective: CantonPrivyApprovalMode;
   readonly lockedReason: "external-wallet" | null;
 } {
-  if (wallet === null || wallet === undefined) {
-    return { mode: requested, lockedReason: null };
-  }
-  if (!isPrivyEmbeddedWallet(wallet)) {
-    return { mode: "prompt", lockedReason: "external-wallet" };
-  }
-  return { mode: requested, lockedReason: null };
+  const embedded = isPrivyEmbeddedWallet(wallet);
+  const effective = requested === "auto" && embedded ? "auto" : "prompt";
+  const lockedReason =
+    wallet !== null && wallet !== undefined && !embedded
+      ? "external-wallet"
+      : null;
+  return Object.freeze({ requested, effective, lockedReason });
 }
 
 /**

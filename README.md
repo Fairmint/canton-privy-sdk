@@ -496,9 +496,10 @@ CIP-0103 has no prompt parameter, so the wallet carries the approval mode. Both 
   `"auto"` without `appConfirm`, and leaves the mode unchanged. `provider.getApproval()` answers `{ requested,
 effective }` (`effective` is `"prompt"` for a non-embedded wallet).
 - `onboardCantonPrivyParty` takes the same wallet, so the same mode approves the party topology.
-- `cantonPrivyApprovalState(privyWallet, requested)` answers what an approval switch shows: `{ mode, lockedReason }`,
-  with `lockedReason: "external-wallet"` (and `mode: "prompt"`) for a wallet that is not Privy's embedded one, and the
-  requested mode before any wallet is selected. `createCantonPrivyUserSignedWallet({ privyWallet, signMessage,
+- `cantonPrivyApprovalState(privyWallet, requested)` answers what an approval switch shows, in `getApproval()`'s
+  shape: `{ requested, effective, lockedReason }`. `effective` is what a signature would use (`"auto"` only for
+  `"auto"` with Privy's embedded wallet; `"prompt"` with no wallet yet), and `lockedReason: "external-wallet"` marks a
+  wallet that is not Privy's embedded one. A switch that keeps the user's choice before login shows `requested`. `createCantonPrivyUserSignedWallet({ privyWallet, signMessage,
 approval, appConfirm, ... })` builds the wallet object with its `kind`.
 - For the app's own dialog, `describeCantonPrivySigningIntent(intent, { knownContracts })` returns `details` and the same
   lines as `lines: [label, value][]`. Show every value in full: in `"auto"` that dialog is the only consent.
