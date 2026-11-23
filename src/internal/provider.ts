@@ -1068,13 +1068,18 @@ async function discoverParties(
     for (const party of list.parties) found.set(party.partyId, party);
     if (!list.hintsChecked) {
       // The backend could not look the hints up (an incomplete list, no exact lookup): keep the parties it found, so a
-      // hosted one is still recovered, and offer only rc.6's default hint, as a backend that cannot list does.
+      // hosted one is still recovered, and offer only rc.6's default hint, as a backend that cannot list does, unless
+      // that hint is one of the found parties (then no hint can be confirmed free).
+      const parties = sorted();
+      const legacyHint = deriveCantonPrivyPartyHint(publicKeyBase64);
       return Object.freeze({
         list: Object.freeze({
-          parties: Object.freeze(sorted()),
+          parties: Object.freeze(parties),
           complete: false,
         }),
-        suggestedHint: deriveCantonPrivyPartyHint(publicKeyBase64),
+        suggestedHint: parties.some((party) => party.partyHint === legacyHint)
+          ? undefined
+          : legacyHint,
       });
     }
     for (const hint of hints) asked.add(hint);

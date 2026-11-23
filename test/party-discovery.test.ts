@@ -565,6 +565,32 @@ describe("listCantonPrivyParties and the default onboarding", () => {
     );
   });
 
+  it("offers no hint when the unchecked list already holds the rc.6 default", async () => {
+    const key = await createEd25519Key();
+    const legacy = deriveCantonPrivyPartyId(key.publicKeyBase64);
+    const partyLedger = createTestPartyLedger({
+      list: { complete: false },
+      existing: [legacy],
+    });
+    const backend = clientFor(await backendWith(partyLedger));
+    // Listing cannot confirm any free hint: it refuses rather than suggesting the found party's hint.
+    await expect(
+      listCantonPrivyParties({ wallet: walletOf(key), backend }),
+    ).rejects.toMatchObject({
+      code: "STATE_CONFLICT",
+    });
+    // Default onboarding still recovers it.
+    await expect(
+      onboardCantonPrivyParty({
+        wallet: walletOf(key),
+        audience: AUDIENCE,
+        backend,
+      }),
+    ).resolves.toMatchObject({
+      partyId: legacy,
+    });
+  });
+
   it("falls back to the rc.6 default when the backend cannot check the suggested hints", async () => {
     const key = await createEd25519Key();
     const legacy = deriveCantonPrivyPartyId(key.publicKeyBase64);
