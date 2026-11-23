@@ -124,6 +124,15 @@ const partyLedger = {
   async findParty(input) {
     return parties.has(input.partyId) ? { exists: true, hostedHere: true } : { exists: false };
   },
+  // A complete listing of the key's namespace, as the node-sdk port gives when its scan finishes.
+  async listParties(input) {
+    return {
+      parties: [...parties]
+        .filter((partyId) => partyId.endsWith("::" + input.publicKeyFingerprint))
+        .map((partyId) => ({ partyId, hostedHere: true })),
+      complete: true,
+    };
+  },
 };
 const operator = "operator::1220" + "2".repeat(64);
 const registryProvider = "provider::1220" + "3".repeat(64);

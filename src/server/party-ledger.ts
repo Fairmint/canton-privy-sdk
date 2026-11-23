@@ -451,8 +451,8 @@ export function createNodeSdkPartyLedger(options: {
       for (const [partyId, at] of allocatedHere) {
         if (at < horizon) {
           allocatedHere.delete(partyId);
-        } else if (at >= scan.startedAt && partyId.endsWith(suffix)) {
-          // Allocated here, so hosted here, after the scan began.
+        } else if (partyId.endsWith(suffix)) {
+          // Allocated here, so hosted here, whether or not this scan (or its pages) reached it yet.
           parties.set(partyId, true);
         }
       }

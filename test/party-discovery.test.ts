@@ -1296,6 +1296,44 @@ describe("createNodeSdkPartyLedger listParties", () => {
     expect(gets).toHaveLength(2);
   });
 
+  it("lists a party it allocated even when a later scan's pages do not hold it yet", async () => {
+    const key = await createEd25519Key();
+    let clock = 0;
+    const port = createNodeSdkPartyLedger({
+      ledgerClient: {
+        getApiUrl: () => "https://participant.example",
+        makeGetRequest: async <T>() =>
+          ({ partyDetails: [], nextPageToken: "" }) as T,
+        makePostRequest: async <T>() =>
+          ({ partyId: `fresh::${key.fingerprint}` }) as T,
+      },
+      listCacheMs: 1_000,
+      listTimeoutMs: 1_000,
+      now: () => clock,
+    });
+    await port.allocate({
+      partyId: `fresh::${key.fingerprint}`,
+      partyHint: "fresh",
+      synchronizerId: "sync",
+      publicKeyBase64: key.publicKeyBase64,
+      publicKeyFingerprint: key.fingerprint,
+      multiHashHex: "1220",
+      signatureBase64: "c2ln",
+      topologyTransactions: ["dA=="],
+      submissionId: "fresh",
+    });
+    // A new scan starts after the allocation (no cached scan), and the participant's pages do not list it yet.
+    clock = 1_500;
+    await expect(
+      port.listParties({
+        publicKeyBase64: key.publicKeyBase64,
+        publicKeyFingerprint: key.fingerprint,
+      }),
+    ).resolves.toMatchObject({
+      parties: [{ partyId: `fresh::${key.fingerprint}`, hostedHere: true }],
+    });
+  });
+
   it("drops expired allocations when it records one, without listing", async () => {
     const key = await createEd25519Key();
     let clock = 0;
