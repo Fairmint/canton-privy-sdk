@@ -25,8 +25,21 @@ interface PendingApprovalInternal {
 }
 
 interface PendingConfirmInternal {
+  readonly id: number;
   readonly intent: CantonPrivySigningIntent;
   readonly resolve: (confirmed: boolean) => void;
+}
+
+/**
+ * One counter for the page: a confirmation's id is never reused, even by a remounted wallet hook, so a dialog keyed or
+ * bound by it never answers another request.
+ */
+let lastConfirmId = 0;
+
+/** The app's confirmation (app-confirm) the dialog shows: answer it by this `id`. */
+export interface PendingConfirm {
+  readonly id: number;
+  readonly intent: CantonPrivySigningIntent;
 }
 
 /** The simulated Privy modal (privy-prompt): the prompt Privy would show and the bytes it would sign. */
@@ -46,8 +59,13 @@ export interface SimulatedPrivyWallet {
   readonly approve: () => Promise<void>;
   readonly reject: () => void;
   /** app-confirm: the app's own confirmation dialog is open. */
-  readonly pendingConfirm: CantonPrivySigningIntent | null;
-  readonly answerConfirm: (confirmed: boolean) => void;
+  readonly pendingConfirm: PendingConfirm | null;
+  /**
+   * The dialog's answer for the confirmation it rendered, by that confirmation's `id`. An id that is not the open
+   * confirmation's (one already answered, aborted or cancelled) does nothing, so a late click on a closed request never
+   * answers the next one.
+   */
+  readonly answerConfirm: (id: number, confirmed: boolean) => void;
   /** A new key (a new simulated Privy user); closes anything pending. */
   readonly rotate: () => Promise<void>;
   /** Closes any open dialog: the Privy modal rejects, the app dialog answers false. */
@@ -78,17 +96,32 @@ export function useSimulatedPrivyWallet(options: {
   const onSilentSignRef = useRef(options.onSilentSign);
   onSilentSignRef.current = options.onSilentSign;
 
-  /** Settle the app's dialog (false unless the user confirmed) and close it. Never throws. */
-  const settleConfirm = useCallback((confirmed: boolean) => {
-    const pending = pendingConfirmRef.current;
-    if (!pending) return;
-    pendingConfirmRef.current = null;
-    setPendingConfirm(null);
-    pending.resolve(confirmed);
-  }, []);
+  /**
+   * Settle this confirmation (false unless the user confirmed) and close it, only while it is the open one: an answer
+   * for a confirmation that already closed never reaches the next. Never throws.
+   */
+  const settleConfirm = useCallback(
+    (pending: PendingConfirmInternal, confirmed: boolean) => {
+      if (pendingConfirmRef.current !== pending) return;
+      pendingConfirmRef.current = null;
+      setPendingConfirm(null);
+      pending.resolve(confirmed === true);
+    },
+    [],
+  );
+
+  const answerConfirm = useCallback(
+    (id: number, confirmed: boolean) => {
+      const pending = pendingConfirmRef.current;
+      if (pending === null || pending.id !== id) return;
+      settleConfirm(pending, confirmed);
+    },
+    [settleConfirm],
+  );
 
   const cancelPending = useCallback(() => {
-    settleConfirm(false);
+    const open = pendingConfirmRef.current;
+    if (open) settleConfirm(open, false);
     const pending = pendingRef.current;
     if (pending) {
       pendingRef.current = null;
@@ -144,13 +177,17 @@ export function useSimulatedPrivyWallet(options: {
         return Promise.resolve(false);
       }
       return new Promise<boolean>((resolve) => {
-        const pending: PendingConfirmInternal = { intent, resolve };
+        const pending: PendingConfirmInternal = {
+          id: ++lastConfirmId,
+          intent,
+          resolve,
+        };
         pendingConfirmRef.current = pending;
         setPendingConfirm(pending);
         signal.addEventListener(
           "abort",
           () => {
-            if (pendingConfirmRef.current === pending) settleConfirm(false);
+            settleConfirm(pending, false);
           },
           { once: true },
         );
@@ -250,8 +287,10 @@ export function useSimulatedPrivyWallet(options: {
       : null,
     approve,
     reject,
-    pendingConfirm: pendingConfirm?.intent ?? null,
-    answerConfirm: settleConfirm,
+    pendingConfirm: pendingConfirm
+      ? { id: pendingConfirm.id, intent: pendingConfirm.intent }
+      : null,
+    answerConfirm,
     rotate: generateWallet,
     cancelPending,
   };

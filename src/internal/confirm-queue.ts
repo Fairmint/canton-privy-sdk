@@ -9,9 +9,18 @@ import {
 import type { CantonPrivyAppConfirm } from "../browser.js";
 import { notifyListeners } from "./observable.js";
 
+/**
+ * One counter for every queue: a queue made per session or per component (recreated on logout, a wallet change or a
+ * remount) never repeats an id an earlier queue's dialog was keyed or bound by.
+ */
+let lastRequestId = 0;
+
 /** The request the app's dialog shows. */
 export interface CantonPrivyConfirmRequest {
-  /** Increases with every request, so the dialog can tell two requests with the same content apart. */
+  /**
+   * Unique across every queue in the page (drawn from one module-wide counter), so a dialog keyed by it is remounted
+   * for every new request, even one from a queue created after another (per session, per component, after a logout).
+   */
   readonly id: number;
   readonly title: string;
   /**
@@ -66,7 +75,6 @@ export function createCantonPrivyConfirmQueue(
   const listeners = new Set<() => void>();
   let open: CantonPrivyConfirmRequest | null = null;
   let resolveOpen: ((approved: boolean) => void) | null = null;
-  let nextId = 1;
   let disposed = false;
 
   /** Closes whatever request is open (abort and dispose); never exposed. */
@@ -95,7 +103,7 @@ export function createCantonPrivyConfirmQueue(
         resolve(approved);
       };
       open = Object.freeze({
-        id: nextId++,
+        id: ++lastRequestId,
         title: String(content.title),
         lines: Object.freeze(
           Array.from(content.lines, ([label, value]) =>

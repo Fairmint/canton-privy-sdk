@@ -1,19 +1,33 @@
-import type { CantonPrivySigningIntent } from "@fairmint/canton-privy-sdk";
+import { useEffect, useState } from "react";
 
 import { intentSummary } from "./approval";
 import { useDialogFocus } from "./useDialogFocus";
+import type { PendingConfirm } from "./useSimulatedPrivyWallet";
+
+/** Confirm stays disabled this long after the dialog opens, so a click or key aimed at what was there before misses. */
+const ARM_DELAY_MS = 500;
 
 /**
  * The app's own confirmation (app-confirm), in the app's style rather than Privy's: what the user agrees to before
  * Privy signs with no UI of its own.
+ *
+ * Render it keyed by `request.id`: both buttons answer that request's id, never whatever request is open when the click
+ * lands, and a new request remounts the dialog with Confirm disarmed.
  */
 export function AppConfirmDialog({
-  intent,
-  onAnswer,
+  answerConfirm,
+  request,
 }: {
-  readonly intent: CantonPrivySigningIntent;
-  readonly onAnswer: (confirmed: boolean) => void;
+  readonly answerConfirm: (id: number, confirmed: boolean) => void;
+  readonly request: PendingConfirm;
 }) {
+  const { id, intent } = request;
+  const onAnswer = (confirmed: boolean) => answerConfirm(id, confirmed);
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setArmed(true), ARM_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, []);
   const summary = intentSummary(intent);
   const dialogRef = useDialogFocus<HTMLElement>(() => onAnswer(false));
   return (
@@ -60,6 +74,7 @@ export function AppConfirmDialog({
           </button>
           <button
             className="button button-primary"
+            disabled={!armed}
             onClick={() => onAnswer(true)}
             type="button"
           >

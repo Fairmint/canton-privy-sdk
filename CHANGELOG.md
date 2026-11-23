@@ -15,6 +15,10 @@ removed or changed; everything below is new in `@fairmint/canton-privy-sdk/brows
   `() => queue.settle(request.id, true)`. Never read the id from `queue.getSnapshot()` inside the click handler: that
   reads the request open when the click lands, so a stale click would approve a request the user never saw. Key the
   dialog by `request.id` (or re-arm its buttons) so a button never carries over from one request to the next.
+  Request ids are unique across every queue in the page (one module-wide counter), so a queue recreated per
+  session or per component never reissues an id an older queue's dialog is still keyed or bound by. The demo's
+  app-confirm dialog follows the same rules: it is keyed by its confirmation's id, answers by that id
+  (`answerConfirm(id, confirmed)`) and arms Confirm after a short delay.
 
 ### Added
 

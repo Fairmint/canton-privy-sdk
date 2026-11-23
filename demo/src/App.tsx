@@ -636,9 +636,12 @@ export function App() {
         />
       ) : null}
       {wallet.pendingConfirm ? (
+        // Keyed by the confirmation: a new request remounts the dialog (Confirm starts disarmed, focus moves to
+        // Cancel), and both buttons answer only the request this dialog rendered.
         <AppConfirmDialog
-          intent={wallet.pendingConfirm}
-          onAnswer={wallet.answerConfirm}
+          answerConfirm={wallet.answerConfirm}
+          key={wallet.pendingConfirm.id}
+          request={wallet.pendingConfirm}
         />
       ) : null}
     </div>

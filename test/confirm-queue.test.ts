@@ -24,23 +24,29 @@ describe("createCantonPrivyConfirmQueue", () => {
     expect(queue.getSnapshot()).toBeNull();
     const first = queue.ask({ title: "Send", lines: [["Amount", "10"]] });
     const open = queue.getSnapshot();
-    expect(open).toEqual({ id: 1, title: "Send", lines: [["Amount", "10"]] });
+    expect(open).toEqual({
+      id: expect.any(Number),
+      title: "Send",
+      lines: [["Amount", "10"]],
+    });
+    const firstId = open!.id;
     expect(Object.isFrozen(open)).toBe(true);
     await expect(queue.ask({ title: "Other", lines: [] })).resolves.toBe(false);
     expect(queue.getSnapshot()).toBe(open);
-    queue.settle(1, true);
+    queue.settle(firstId, true);
     await expect(first).resolves.toBe(true);
     expect(queue.getSnapshot()).toBeNull();
     expect(listener).toHaveBeenCalledTimes(2);
     const next = queue.ask({ title: "Again", lines: [] });
-    expect(queue.getSnapshot()?.id).toBe(2);
-    queue.settle(2, false);
+    const nextId = queue.getSnapshot()!.id;
+    expect(nextId).toBeGreaterThan(firstId);
+    queue.settle(nextId, false);
     await expect(next).resolves.toBe(false);
   });
 
   it("ignores a repeated settle and one with nothing open", async () => {
     const queue = createCantonPrivyConfirmQueue();
-    queue.settle(1, true);
+    queue.settle(0, true);
     const first = queue.ask({ title: "Send", lines: [] });
     const firstId = queue.getSnapshot()!.id;
     queue.settle(firstId, false);
@@ -131,13 +137,14 @@ describe("createCantonPrivyConfirmQueue", () => {
       signal: new AbortController().signal,
     });
     const described = describeCantonPrivySigningIntent(intent);
-    expect(queue.getSnapshot()).toEqual({
-      id: 1,
+    const rendered = queue.getSnapshot()!;
+    expect(rendered).toEqual({
+      id: expect.any(Number),
       title: described.title,
       lines: described.lines,
     });
     expect(knownContracts).toHaveBeenCalledTimes(1);
-    queue.settle(1, true);
+    queue.settle(rendered.id, true);
     await expect(pending).resolves.toBe(true);
   });
 
@@ -170,5 +177,41 @@ describe("createCantonPrivyConfirmQueue", () => {
     await expect(queue.ask({ title: "Send", lines: [] })).resolves.toBe(false);
     queue.settle(id + 1, true);
     expect(queue.getSnapshot()).toBeNull();
+  });
+
+  it("never repeats an id across queues, so a dialog keyed by it from an old queue never answers a new one", async () => {
+    // An app that creates the queue per session or per component: the old queue's dialog stays mounted, keyed and
+    // bound by its request's id, while the new queue opens its first request.
+    const oldQueue = createCantonPrivyConfirmQueue();
+    const oldPending = oldQueue.ask({ title: "Old", lines: [] });
+    const oldRendered = oldQueue.getSnapshot()!;
+    const seen = new Set<number>([oldRendered.id]);
+    oldQueue.dispose();
+    await expect(oldPending).resolves.toBe(false);
+
+    const newQueue = createCantonPrivyConfirmQueue();
+    const newPending = newQueue.ask({ title: "New", lines: [] });
+    const newRendered = newQueue.getSnapshot()!;
+    expect(newRendered.id).not.toBe(oldRendered.id);
+    // The old dialog's Approve, bound to its own request's id, answers nothing in the new queue.
+    newQueue.settle(oldRendered.id, true);
+    expect(newQueue.getSnapshot()).toBe(newRendered);
+    newQueue.settle(newRendered.id, false);
+    await expect(newPending).resolves.toBe(false);
+
+    // Interleaved queues alive at once never share an id either.
+    const queues = Array.from({ length: 5 }, () =>
+      createCantonPrivyConfirmQueue(),
+    );
+    for (let round = 0; round < 3; round += 1) {
+      for (const queue of queues) {
+        const pending = queue.ask({ title: "Send", lines: [] });
+        const id = queue.getSnapshot()!.id;
+        expect(seen.has(id)).toBe(false);
+        seen.add(id);
+        queue.settle(id, true);
+        await expect(pending).resolves.toBe(true);
+      }
+    }
   });
 });
