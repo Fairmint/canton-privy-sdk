@@ -66,9 +66,11 @@ import {
 } from "./internal/provider.js";
 
 import { classifyLedgerFailure } from "./internal/ledger-errors.js";
+import { readCip103Reason } from "./internal/reason.js";
 import {
   cantonPrivyPolicyRefusalCause,
   cantonPrivyTokenWalletPolicy,
+  type CantonPrivyBurnPolicy,
   type CantonPrivyCip103Read,
 } from "./internal/rules.js";
 
@@ -1166,6 +1168,7 @@ export {
   type CantonPrivyCip103LedgerReader,
   type CantonPrivyCip103Read,
   type CantonPrivyCip103RuleInput,
+  type CantonPrivyBurnPolicy,
 } from "./internal/rules.js";
 
 /** The HTTP status for a CIP-0103 error code. */
@@ -1311,15 +1314,37 @@ export interface CantonPrivyPartyAllocateInput<TAuth> {
 }
 
 /**
- * Thrown by the onboarding's `allocate` hook before it calls `allocate()` to refuse the party: the answer is -32000
- * "Party not allowed." with `submitted: false`. Thrown after `allocate()` was called, it is "outcome unknown" like any
- * other failure.
+ * Thrown by the onboarding's `authorizeParty` hook, or by its `allocate` hook before it calls `allocate()`, to refuse
+ * the party: the answer is -32000 "Party not allowed." with `submitted: false` and `data.category: "not-allowed"`.
+ * Thrown after `allocate()` was called, it is "outcome unknown" like any other failure.
+ *
+ * `message` stays on the server (it reaches `onError` as the cause). `reason`, when given, is sent to the browser as
+ * `error.data.reason`, where the client's `CantonPrivyCip103Error` surfaces it as `reason`: the app's own code or
+ * sentence saying why (for example why the user's stored party cannot be replaced). It must be safe to show the
+ * caller: never a secret, another user's data or an internal error. A reason that is empty, multi-line or longer than
+ * `CANTON_PRIVY_CIP103_MAX_REASON_LENGTH` (300) characters is left out.
  */
 export class CantonPrivyPartyRefusedError extends Error {
-  constructor(message = "Party not allowed.") {
+  readonly reason: string | undefined;
+
+  constructor(
+    message = "Party not allowed.",
+    options: { readonly reason?: string } = {},
+  ) {
     super(message);
     this.name = "CantonPrivyPartyRefusedError";
+    this.reason = readCip103Reason(options.reason);
   }
+}
+
+/** The -32000 data of a party refusal: its category, and the app's reason when it gave a valid one. */
+function partyRefusalData(
+  error: CantonPrivyPartyRefusedError,
+): Readonly<Record<string, unknown>> {
+  return {
+    category: "not-allowed",
+    ...(error.reason !== undefined ? { reason: error.reason } : {}),
+  };
 }
 
 /** What the onboarding's `onAllocated` hook receives: a party allocated or recovered for `auth`. */
@@ -1424,6 +1449,11 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     readonly packageIdSelectionPreference?: readonly string[];
   }) => Promise<boolean> | boolean;
   /**
+   * Options of the default token-wallet policy (ignored with `authorizeCommand`): `burn` narrows burn requests, for
+   * example `{ maxExecuteBeforeMs: 8 * 24 * 60 * 60_000, requireUtcInstant: true }`.
+   */
+  readonly tokenWallet?: { readonly burn?: CantonPrivyBurnPolicy };
+  /**
    * The app's own check, run before the command policy (`authorizeCommand`, or the default token-wallet policy). It can
    * only narrow: both must return exactly true, and a false from either (deny wins) or a throw refuses. A denial here
    * skips the policy and its coverage read.
@@ -1454,7 +1484,11 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   /** Party onboarding. Without it, `findParty`, `prepareParty` and `allocateParty` are -32601. */
   readonly onboarding?: {
     readonly ledger: CantonPrivyPartyLedger;
-    /** Deny-by-default: may this caller create this party? Asked for `prepareParty` only (a lookup creates nothing). */
+    /**
+     * Deny-by-default: may this caller create this party? Asked for `prepareParty` only (a lookup creates nothing).
+     * False refuses it (-32000 "Party not allowed."); throw {@link CantonPrivyPartyRefusedError} with a `reason` to tell
+     * the browser why. Any other throw is -32603.
+     */
     readonly authorizeParty: (input: {
       readonly auth: TAuth;
       readonly account: CantonPrivyCip103Account;
@@ -1605,6 +1639,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     options.authorizeCommand ??
     cantonPrivyTokenWalletPolicy({
       ledger,
+      ...(options.tokenWallet?.burn !== undefined
+        ? { burn: options.tokenWallet.burn }
+        : {}),
       ...(options.now !== undefined ? { now: options.now } : {}),
     });
   /** What threw behind an error the backend answers, for `onError`. */
@@ -2312,6 +2349,14 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     try {
       allowed = await party.authorizeParty({ auth, account, partyHint });
     } catch (error) {
+      if (error instanceof CantonPrivyPartyRefusedError) {
+        throw fail(
+          CODES.invalidInput,
+          "Party not allowed.",
+          partyRefusalData(error),
+          error,
+        );
+      }
       throw fail(
         CODES.internalError,
         "The party policy failed.",
@@ -2797,7 +2842,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           throw fail(
             CODES.invalidInput,
             "Party not allowed.",
-            { category: "not-allowed" },
+            partyRefusalData(error),
             error,
           );
         }

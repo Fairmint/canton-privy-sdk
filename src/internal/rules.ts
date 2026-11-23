@@ -340,6 +340,68 @@ export function allowCantonPrivyCip103Choices(
   };
 }
 
+/**
+ * How an app narrows burn requests (`AllocationFactory_RequestBurn`) beyond the default rule, which accepts any
+ * ISO-8601 timestamps with an `executeBefore` within a year. A burn request locks the holder's tokens until it runs or
+ * expires, so an app may want a shorter window.
+ */
+export interface CantonPrivyBurnPolicy {
+  /**
+   * The furthest `executeBefore` accepted, in milliseconds from the backend's clock (for example 8 days: node-sdk's
+   * default 7 days plus a day of slack). At most the default rule's year; it can only narrow.
+   */
+  readonly maxExecuteBeforeMs?: number;
+  /**
+   * Accept only UTC instants as `Date.prototype.toISOString` writes them (`YYYY-MM-DDTHH:mm:ss[.ffffff]Z`, what
+   * node-sdk sends) for `requestedAt` and `executeBefore`, refusing offsets and other ISO-8601 forms.
+   */
+  readonly requireUtcInstant?: boolean;
+}
+
+/** An ISO-8601 UTC instant as `Date.prototype.toISOString` (and node-sdk's `isoTime`) writes it. */
+const UTC_INSTANT_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/u;
+
+function burnPolicyCheck(
+  burn: CantonPrivyBurnPolicy | undefined,
+): (
+  action: Extract<
+    CantonPrivyTokenWalletCommand,
+    { readonly action: "requestBurn" }
+  >,
+  now: number,
+) => boolean {
+  if (burn === undefined) return () => true;
+  const invalid = (message: string) =>
+    new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
+  if (typeof burn !== "object" || burn === null) {
+    throw invalid("burn must be an object.");
+  }
+  const { maxExecuteBeforeMs, requireUtcInstant } = burn;
+  if (
+    maxExecuteBeforeMs !== undefined &&
+    (!Number.isSafeInteger(maxExecuteBeforeMs) ||
+      maxExecuteBeforeMs < 1 ||
+      maxExecuteBeforeMs > MAX_EXECUTE_BEFORE_MS)
+  ) {
+    throw invalid(
+      "burn.maxExecuteBeforeMs must be a positive whole number of milliseconds, at most a year (366 days).",
+    );
+  }
+  if (
+    requireUtcInstant !== undefined &&
+    typeof requireUtcInstant !== "boolean"
+  ) {
+    throw invalid("burn.requireUtcInstant must be a boolean.");
+  }
+  return (action, now) =>
+    (requireUtcInstant !== true ||
+      (UTC_INSTANT_PATTERN.test(action.requestedAt) &&
+        UTC_INSTANT_PATTERN.test(action.executeBefore))) &&
+    (maxExecuteBeforeMs === undefined ||
+      Date.parse(action.executeBefore) <= now + maxExecuteBeforeMs);
+}
+
 /** A ledger port's read, as the token-wallet policy's preapproval coverage check uses it. */
 export interface CantonPrivyCip103LedgerReader {
   read(input: CantonPrivyCip103Read): Promise<unknown>;
@@ -354,6 +416,8 @@ export interface CantonPrivyCip103LedgerReader {
  * - `ledger` adds a read before a `TransferPreapproval` create: refused while the party already holds a preapproval
  *   covering it (as node-sdk's wallet checks in the browser), and refused when the read fails. The backend passes its
  *   own ledger.
+ * - `burn` narrows burn requests (`requestBurn`): a shorter deadline window, and UTC instants only (see
+ *   {@link CantonPrivyBurnPolicy}).
  * - `authorize` is a last async check for the app (for example its own ledger read or a feature flag); the command is
  *   allowed only when it resolves true.
  */
@@ -362,6 +426,7 @@ export function cantonPrivyTokenWalletPolicy(
     readonly actions?: readonly CantonPrivyTokenWalletAction[];
     readonly rules?: readonly CantonPrivyCip103CommandRule[];
     readonly ledger?: CantonPrivyCip103LedgerReader;
+    readonly burn?: CantonPrivyBurnPolicy;
     readonly authorize?: (
       input: CantonPrivyCip103CommandCheckInput & {
         readonly account: CantonPrivyCip103Account;
@@ -392,6 +457,8 @@ export function cantonPrivyTokenWalletPolicy(
       "ledger must have a read function.",
     );
   }
+  const burnAllowed = burnPolicyCheck(options.burn);
+  const now = options.now ?? Date.now;
   const allow = allowCantonPrivyCip103Choices(
     [
       ...actions.map(
@@ -406,6 +473,9 @@ export function cantonPrivyTokenWalletPolicy(
     const { account } = input;
     if (!account || !allow(input)) return false;
     const action = parseCantonPrivyTokenWalletCommand(input.command);
+    if (action?.action === "requestBurn" && !burnAllowed(action, now())) {
+      return false;
+    }
     if (
       ledger !== undefined &&
       action?.action === "createTransferPreapproval" &&

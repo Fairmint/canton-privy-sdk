@@ -765,6 +765,106 @@ describe("token-wallet policy", () => {
     ).toThrow(/Unknown token-wallet action/u);
   });
 
+  it("narrows burn requests to a deadline window and UTC instants when the app asks", async () => {
+    // apiv2's rule: node-sdk's 7-day default plus a day of slack, UTC instants only.
+    const burn = { maxExecuteBeforeMs: 8 * DAY, requireUtcInstant: true };
+    const policy = cantonPrivyTokenWalletPolicy({ burn, now: () => NOW });
+    const loose = cantonPrivyTokenWalletPolicy({ now: () => NOW });
+    const allowed = [
+      nodeSdk.requestBurn(),
+      nodeSdk.requestBurn({ burn: { executeBefore: iso(8 * DAY) } }),
+      nodeSdk.requestBurn({
+        burn: { executeBefore: "2026-11-27T12:00:00.123456Z" },
+      }),
+    ];
+    for (const command of allowed) {
+      await expect(policy({ command, account: ACCOUNT })).resolves.toBe(true);
+    }
+    const narrowed = [
+      nodeSdk.requestBurn({ burn: { executeBefore: iso(8 * DAY + 1) } }),
+      nodeSdk.requestBurn({ burn: { executeBefore: iso(30 * DAY) } }),
+      nodeSdk.requestBurn({
+        burn: { executeBefore: "2026-11-27T13:00:00+01:00" },
+      }),
+      nodeSdk.requestBurn({
+        burn: { requestedAt: "2026-11-20T12:59:00+01:00" },
+      }),
+      nodeSdk.requestBurn({ burn: { executeBefore: "2026-11-27T12:00:00z" } }),
+      nodeSdk.requestBurn({
+        burn: { executeBefore: "2026-11-27T12:00:00.1234567Z" },
+      }),
+    ];
+    for (const command of narrowed) {
+      await expect(policy({ command, account: ACCOUNT })).resolves.toBe(false);
+    }
+    // The default rule still allows what is valid ISO-8601 within a year.
+    await expect(
+      loose({
+        command: narrowed[1] as CantonPrivyCip103Command,
+        account: ACCOUNT,
+      }),
+    ).resolves.toBe(true);
+    // Each option alone.
+    await expect(
+      cantonPrivyTokenWalletPolicy({
+        burn: { requireUtcInstant: true },
+        now: () => NOW,
+      })({
+        command: narrowed[1] as CantonPrivyCip103Command,
+        account: ACCOUNT,
+      }),
+    ).resolves.toBe(true);
+    await expect(
+      cantonPrivyTokenWalletPolicy({
+        burn: { maxExecuteBeforeMs: 8 * DAY },
+        now: () => NOW,
+      })({
+        command: narrowed[2] as CantonPrivyCip103Command,
+        account: ACCOUNT,
+      }),
+    ).resolves.toBe(true);
+    // Other actions are untouched.
+    await expect(
+      policy({ command: nodeSdk.transfer(), account: ACCOUNT }),
+    ).resolves.toBe(true);
+    for (const bad of [
+      { maxExecuteBeforeMs: 0 },
+      { maxExecuteBeforeMs: 1.5 },
+      { maxExecuteBeforeMs: 367 * DAY },
+      { requireUtcInstant: "yes" as unknown as boolean },
+      null as unknown as { maxExecuteBeforeMs: number },
+    ]) {
+      expect(() => cantonPrivyTokenWalletPolicy({ burn: bad })).toThrow(
+        /burn/u,
+      );
+    }
+  });
+
+  it("the backend's tokenWallet.burn narrows its default policy", async () => {
+    const key = await createEd25519Key();
+    const { backend } = await createTestBackend({
+      defaultPolicy: true,
+      now: () => NOW,
+      tokenWallet: { burn: { maxExecuteBeforeMs: 8 * DAY } },
+    });
+    const prepare = (commandId: string, executeBefore: string) =>
+      backend.handle(
+        envelope("prepare", key, {
+          commandId,
+          command: nodeSdk.requestBurn({
+            burn: { holder: key.partyId, executeBefore },
+          }),
+        }),
+        { type: "session" },
+      );
+    await expect(prepare("burn-1", iso(30 * DAY))).resolves.toMatchObject({
+      status: 400,
+      body: { error: { code: -32000, message: "Command not allowed." } },
+    });
+    const ok = await prepare("burn-2", iso(7 * DAY));
+    expect(ok.status).toBe(200);
+  });
+
   it("refuses a preapproval the party already holds, and refuses when the read fails", async () => {
     const preapproval = (instrumentIds: readonly string[]) => ({
       contractEntry: {
