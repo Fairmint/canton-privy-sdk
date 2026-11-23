@@ -232,12 +232,17 @@ export async function createCantonPrivyCip103Provider<
 }
 
 /**
- * Every party the user's Privy wallet key controls on the participant (`partyId`, `partyHint`, `hostedHere`), and a
- * short `suggestedHint` for creating another, before any onboarding: show the parties as "found" and offer "create
- * another". Read-only (backend `listParties`): no approval, no signature, nothing submitted or recorded. `hintBase` is
- * the suggestion's base, for example the account's display name or email local part (defaults to `wallet`).
- * `complete: false` means the participant's list could not be read to the end; the requested hints and the rc.6 default
- * were then looked up exactly. Choose a party, then pass its `partyHint` (or a new one) to {@link onboardCantonPrivyParty}.
+ * Every party of the user's Privy wallet key that this participant knows (`partyId`, `partyHint`, `hostedHere`), and a
+ * short `suggestedHint` the backend confirmed free, before any onboarding: show the parties as "found" and offer
+ * "create another". Parties of the same key on other participants are not visible here. Read-only (backend
+ * `listParties`): no approval, no signature, nothing submitted or recorded.
+ *
+ * `hintBase` is the suggestion's base (defaults to `wallet`). The hint is part of the party ID, which is public and
+ * permanent on the Canton ledger: use an app label or a nickname the user picks, never a name, email or other personal
+ * data. `complete: false` means this participant's list could not be read to the end; the suggested hints and rc.6's
+ * default were then looked up exactly. A backend that cannot list (rc.6, or a `resolveAccount` refusing `listParties`)
+ * answers no parties and rc.6's default hint as `suggestedHint`. Choose a party, then pass its `partyHint` (or a new
+ * one) to {@link onboardCantonPrivyParty}.
  */
 export async function listCantonPrivyParties<
   TWallet extends PrivySolanaBrowserWallet,
@@ -269,9 +274,11 @@ export async function listCantonPrivyParties<
 /**
  * Creates or recovers the external party whose key is the user's Privy wallet (`wallet.kind: "user-signed"`).
  *
- * Without `partyHint`, it reads the key's parties first (`listParties`): a hosted one is recovered (the rc.6 default
- * `privy-<16 hex>` first), else a new party is created under a short hint (`hintBase`, else `wallet`, made unique).
- * Apps that show the user's parties call {@link listCantonPrivyParties} first and pass the chosen `partyHint`.
+ * Without `partyHint`, it reads the key's parties first (`listParties`): a hosted one is recovered (rc.6's default
+ * `privy-<16 hex>` first, else the first by hint: with several, the pick is silent), else a new party is created under
+ * a short hint the backend confirmed free (`hintBase`, else `wallet`, made unique). Apps that let the user choose call
+ * {@link listCantonPrivyParties} first and pass the chosen `partyHint`. The party ID is no longer derivable from the
+ * key alone: store the returned `partyId`, or list it again.
  *
  * It then asks the backend for the exact party `partyHint::fingerprint` (`findParty`). When the participant has it,
  * the party is returned as `recovered` with no approval, no signature and no Privy UI. Otherwise: backend
@@ -293,7 +300,10 @@ export async function onboardCantonPrivyParty<
   readonly requestId?: string;
   /** The party ID's hint: the part before `::`. Defaults to an existing hosted party, else a short new hint. */
   readonly partyHint?: string;
-  /** The base of the new hint when `partyHint` is left out, for example the account's name. Defaults to `wallet`. */
+  /**
+   * The base of the new hint when `partyHint` is left out. Defaults to `wallet`. The hint is public and permanent on
+   * the ledger: an app label or a user-picked nickname, never personal data.
+   */
   readonly hintBase?: string;
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;

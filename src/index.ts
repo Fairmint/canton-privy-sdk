@@ -762,10 +762,12 @@ export interface CantonPrivyCip103Wire {
     readonly result: { readonly partyId: string; readonly exists: boolean };
   };
   /**
-   * Every party of the account's key on the participant: the parties whose namespace is the key's fingerprint. The
-   * account is any party ID in that namespace (the browser sends `deriveCantonPrivyPartyId(key)`); only its key
-   * counts. `hints` (at most 16) are looked up exactly as well when the participant's list could not be read to the end,
-   * so a hint the app is about to suggest or recover is never missed. A read: it creates and records nothing.
+   * Every party of the account's key that this participant knows: the parties whose namespace is the key's
+   * fingerprint (parties of the key on other participants are not visible). The account is any party ID in that
+   * namespace (the browser sends rc.6's `deriveCantonPrivyPartyId(key)`); only its key counts, so `resolveAccount`
+   * must not require the app's own party record for it. `hints` (at most 8) are looked up exactly as well when the
+   * participant's list could not be read to the end, so a hint the app is about to suggest or recover is never missed.
+   * A read: it creates and records nothing.
    */
   readonly listParties: {
     readonly params: { readonly hints?: readonly string[] };
@@ -890,9 +892,10 @@ const MAX_SUGGESTED_HINT_BASE_LENGTH = 24;
 
 /**
  * A short, readable party hint, unique among the key's parties: `base` reduced to lowercase letters, digits and dashes
- * (at most 24 characters; for example the account's display name or email local part), or `wallet`, then `-2`, `-3`, ...
- * until it is not one of `taken` (the hints `listParties` found). A party ID already carries the key's fingerprint, so
- * the hint only has to be unique within that key's own parties.
+ * (at most 24 characters), or `wallet`, then `-2`, `-3`, ... until it is not one of `taken` (the hints `listParties`
+ * found). A party ID already carries the key's fingerprint, so the hint only has to be unique within that key's own
+ * parties. The hint is public and permanent on the Canton ledger (every counterparty, Scan and explorers see the party
+ * ID): pass an app label or a nickname the user picks as `base`, never a name, email or other personal data.
  */
 export function suggestCantonPrivyPartyHint(
   options: {

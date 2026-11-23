@@ -31,8 +31,13 @@ const CONFIG: CantonPrivyNodeSdkRequestConfig = Object.freeze({
  * - `findParty` reads `/v2/parties/{party}`: 404 is not found; otherwise the party exists when the participant lists it,
  *   and `hostedHere` is its `isLocal`.
  * - `listParties` pages through `GET /v2/parties` (node-sdk's `ListKnownParties`) and keeps the parties whose
- *   namespace is the key's fingerprint (`::<fingerprint>` suffix). Read-only and bounded: at most `listMaxPages` pages
- *   of `listPageSize` and `listTimeoutMs` overall; when a bound stops it first, it answers `complete: false`.
+ *   namespace is the key's fingerprint (`::<fingerprint>` suffix). The participant API has no namespace filter, so
+ *   this reads the participant's whole party store: one scan serves every key and caller for `listCacheMs` (30 s by
+ *   default; concurrent calls share one scan), and parties this port allocates are added to it at once. Each scan is
+ *   bounded: at most `listMaxPages` pages of `listPageSize` and `listTimeoutMs` overall, a stalled page included (its
+ *   request is aborted at the deadline); when a bound stops it first, the answer is `complete: false` with what was
+ *   read. A caller's `signal` stops that caller's wait, not the shared scan. At the defaults one scan is at most 10
+ *   requests of 1000 parties.
  *
  * The client's own errors pass through for the backend to classify.
  */
@@ -48,10 +53,12 @@ export function createNodeSdkPartyLedger(options: {
   readonly userId?: string;
   /** Parties per `GET /v2/parties` page for `listParties`. Defaults to 1000; 1 to 10000. */
   readonly listPageSize?: number;
-  /** Pages `listParties` reads at most. Defaults to 20; 1 to 1000. */
+  /** Pages one `listParties` scan reads at most. Defaults to 10; 1 to 1000. */
   readonly listMaxPages?: number;
-  /** How long `listParties` keeps paging, in milliseconds. Defaults to 10 seconds; 100 to 120000. */
+  /** How long one `listParties` scan may take, in milliseconds, a stalled page included. Defaults to 10 seconds; 100 to 120000. */
   readonly listTimeoutMs?: number;
+  /** How long one participant scan answers `listParties` for every key, in milliseconds. Defaults to 30 seconds; 0 (no cache) to 600000. */
+  readonly listCacheMs?: number;
   readonly now?: () => number;
 }): Required<CantonPrivyPartyLedger> {
   const { ledgerClient } = options;
@@ -118,7 +125,7 @@ export function createNodeSdkPartyLedger(options: {
   );
   const listMaxPages = bounded(
     options.listMaxPages,
-    20,
+    10,
     1,
     1_000,
     "listMaxPages",
@@ -130,7 +137,130 @@ export function createNodeSdkPartyLedger(options: {
     120_000,
     "listTimeoutMs",
   );
+  const listCacheMs = bounded(
+    options.listCacheMs,
+    30_000,
+    0,
+    600_000,
+    "listCacheMs",
+  );
   const now = options.now ?? Date.now;
+
+  /** One read of the participant's party store: every `hint::namespace` party, by namespace. */
+  interface PartyScan {
+    readonly startedAt: number;
+    readonly byNamespace: ReadonlyMap<string, ReadonlyMap<string, boolean>>;
+    readonly complete: boolean;
+  }
+  let cachedScan: PartyScan | undefined;
+  let scanInFlight: Promise<PartyScan> | undefined;
+  /** Parties this port allocated, by ID, with when: a scan that started earlier may not hold them. */
+  const allocatedHere = new Map<string, number>();
+
+  async function scanParties(): Promise<PartyScan> {
+    const startedAt = now();
+    const deadline = startedAt + listTimeoutMs;
+    const byNamespace = new Map<string, Map<string, boolean>>();
+    const controller = new AbortController();
+    let expire: () => void = () => undefined;
+    const expired = new Promise<"expired">((resolve) => {
+      expire = () => resolve("expired");
+    });
+    const timer = setTimeout(() => {
+      expire();
+      controller.abort();
+    }, listTimeoutMs);
+    const finish = (complete: boolean): PartyScan => ({
+      startedAt,
+      byNamespace,
+      complete,
+    });
+    try {
+      let pageToken = "";
+      for (let page = 0; page < listMaxPages; page += 1) {
+        if (page > 0 && now() >= deadline) break;
+        const query = new URLSearchParams({ pageSize: String(listPageSize) });
+        if (pageToken !== "") query.set("pageToken", pageToken);
+        if (identityProviderId.length > 0) {
+          query.set("identity-provider-id", identityProviderId);
+        }
+        const request = ledgerClient.makeGetRequest<unknown>(
+          url(`/v2/parties?${query.toString()}`),
+          CONFIG,
+          { signal: controller.signal },
+        );
+        // Read below when it wins; once the deadline wins, its (abort) failure is not ours to report.
+        request.catch(() => undefined);
+        const response = await Promise.race([request, expired]);
+        if (response === "expired") break;
+        const details =
+          isRecord(response) && Array.isArray(response["partyDetails"])
+            ? (response["partyDetails"] as unknown[])
+            : null;
+        const next = isRecord(response) ? response["nextPageToken"] : undefined;
+        if (
+          details === null ||
+          (next !== undefined && typeof next !== "string")
+        ) {
+          throw invalidResponse(
+            "The participant returned an invalid party list.",
+          );
+        }
+        for (const detail of details) {
+          if (!isRecord(detail)) continue;
+          const party = detail["party"];
+          if (typeof party !== "string") continue;
+          const separator = party.indexOf("::");
+          // `hint::namespace` only: one separator, a non-empty hint and namespace.
+          if (
+            separator <= 0 ||
+            separator !== party.lastIndexOf("::") ||
+            separator + 2 >= party.length
+          ) {
+            continue;
+          }
+          const namespace = party.slice(separator + 2);
+          let parties = byNamespace.get(namespace);
+          if (parties === undefined) {
+            parties = new Map();
+            byNamespace.set(namespace, parties);
+          }
+          parties.set(
+            party,
+            (parties.get(party) ?? false) || detail["isLocal"] === true,
+          );
+        }
+        if (next === undefined || next === "") return finish(true);
+        if (next === pageToken) break;
+        pageToken = next;
+      }
+      return finish(false);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** The cached scan while it is fresh, else the scan in flight, else a new one. */
+  function currentScan(): Promise<PartyScan> {
+    if (
+      cachedScan !== undefined &&
+      now() - cachedScan.startedAt < listCacheMs
+    ) {
+      return Promise.resolve(cachedScan);
+    }
+    if (scanInFlight === undefined) {
+      const scan = scanParties().then((result) => {
+        if (listCacheMs > 0) cachedScan = result;
+        return result;
+      });
+      scanInFlight = scan;
+      const clear = () => {
+        if (scanInFlight === scan) scanInFlight = undefined;
+      };
+      scan.then(clear, clear);
+    }
+    return scanInFlight;
+  }
   const url = (path: string) => `${ledgerClient.getApiUrl()}${path}`;
   const invalidResponse = (message: string) =>
     new CantonPrivyError("TRANSPORT_INVALID_RESPONSE", "transport", message);
@@ -228,6 +358,7 @@ export function createNodeSdkPartyLedger(options: {
           }
           // Only a party this participant hosts counts, as in findParty recovery: never confirm one it does not host.
           if (found.exists && found.hostedHere !== false) {
+            allocatedHere.set(input.partyId, now());
             return { outcome: "already-existed" };
           }
         }
@@ -238,6 +369,7 @@ export function createNodeSdkPartyLedger(options: {
           "The participant allocated another party than the one signed.",
         );
       }
+      allocatedHere.set(input.partyId, now());
       return { outcome: "created" };
     },
 
@@ -276,67 +408,50 @@ export function createNodeSdkPartyLedger(options: {
     },
 
     async listParties(input) {
-      const suffix = `::${input.publicKeyFingerprint}`;
-      const deadline = now() + listTimeoutMs;
-      const parties = new Map<string, boolean>();
-      let pageToken = "";
-      for (let page = 0; page < listMaxPages; page += 1) {
-        if (page > 0 && now() >= deadline) break;
-        const query = new URLSearchParams({ pageSize: String(listPageSize) });
-        if (pageToken !== "") query.set("pageToken", pageToken);
-        if (identityProviderId.length > 0) {
-          query.set("identity-provider-id", identityProviderId);
-        }
-        const response = await ledgerClient.makeGetRequest<unknown>(
-          url(`/v2/parties?${query.toString()}`),
-          CONFIG,
+      const { signal } = input;
+      const aborted = () =>
+        new CantonPrivyError(
+          "TRANSPORT_FAILED",
+          "transport",
+          "The party listing was aborted.",
         );
-        const details =
-          isRecord(response) && Array.isArray(response["partyDetails"])
-            ? (response["partyDetails"] as unknown[])
-            : null;
-        const next = isRecord(response) ? response["nextPageToken"] : undefined;
-        if (
-          details === null ||
-          (next !== undefined && typeof next !== "string")
-        ) {
-          throw invalidResponse(
-            "The participant returned an invalid party list.",
-          );
+      if (signal?.aborted) throw aborted();
+      const pending = currentScan();
+      let scan: PartyScan;
+      if (signal) {
+        let onAbort: () => void = () => undefined;
+        const abortedWait = new Promise<never>((_, reject) => {
+          onAbort = () => reject(aborted());
+          signal.addEventListener("abort", onAbort, { once: true });
+        });
+        abortedWait.catch(() => undefined);
+        try {
+          scan = await Promise.race([pending, abortedWait]);
+        } finally {
+          signal.removeEventListener("abort", onAbort);
         }
-        for (const detail of details) {
-          if (!isRecord(detail)) continue;
-          const party = detail["party"];
-          if (
-            typeof party === "string" &&
-            party.endsWith(suffix) &&
-            party.indexOf("::") > 0 &&
-            party.indexOf("::") === party.length - suffix.length
-          ) {
-            parties.set(
-              party,
-              (parties.get(party) ?? false) || detail["isLocal"] === true,
-            );
-          }
+      } else {
+        scan = await pending;
+      }
+      const parties = new Map(
+        scan.byNamespace.get(input.publicKeyFingerprint) ?? [],
+      );
+      const suffix = `::${input.publicKeyFingerprint}`;
+      const horizon = now() - listCacheMs - listTimeoutMs;
+      for (const [partyId, at] of allocatedHere) {
+        if (at < horizon) {
+          allocatedHere.delete(partyId);
+        } else if (at >= scan.startedAt && partyId.endsWith(suffix)) {
+          // Allocated here, so hosted here, after the scan began.
+          parties.set(partyId, true);
         }
-        if (next === undefined || next === "") {
-          return {
-            parties: [...parties].map(([partyId, hostedHere]) => ({
-              partyId,
-              hostedHere,
-            })),
-            complete: true,
-          };
-        }
-        if (next === pageToken) break;
-        pageToken = next;
       }
       return {
         parties: [...parties].map(([partyId, hostedHere]) => ({
           partyId,
           hostedHere,
         })),
-        complete: false,
+        complete: scan.complete,
       };
     },
   };

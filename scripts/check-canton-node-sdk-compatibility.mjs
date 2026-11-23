@@ -39,11 +39,13 @@ import {
 import {
   createCantonPrivyFetchClient,
   createCantonPrivyCip103Provider,
+  listCantonPrivyParties,
 } from "@fairmint/canton-privy-sdk/browser";
 import {
   createCantonPrivyCip103Backend,
   createCantonPrivyServer,
   createNodeSdkCip103Ledger,
+  createNodeSdkPartyLedger,
   createCantonPrivyCip103Provider as createManagedProvider,
   createInMemoryCantonPrivyReplayStore,
   onboardCantonPrivyParty,
@@ -401,11 +403,67 @@ const serverWallet = {
 };
 const onboarded = await onboardUserSignedParty({ wallet: serverWallet, audience: "compat-server", backend: serverBackend });
 assert.equal(onboarded.outcome, "created");
-assert.deepEqual(serverOps, ["findParty", "prepareParty", "allocateParty"]);
+assert.equal(onboarded.partyId, "wallet::" + deriveCantonEd25519PublicKeyFingerprint(serverKey));
+// Default onboarding lists the key's parties first, then looks the chosen one up exactly.
+assert.deepEqual(serverOps, ["listParties", "findParty", "prepareParty", "allocateParty"]);
 serverOps.length = 0;
 const recoveredUser = await onboardUserSignedParty({ wallet: serverWallet, audience: "compat-server", backend: serverBackend });
 assert.equal(recoveredUser.outcome, "recovered");
-assert.deepEqual(serverOps, ["findParty"]);
+assert.deepEqual(serverOps, ["listParties", "findParty"]);
+serverOps.length = 0;
+// Listing is read-only: one listParties, never findParty.
+const discovered = await listCantonPrivyParties({ wallet: serverWallet, backend: serverBackend });
+assert.deepEqual(serverOps, ["listParties"]);
+assert.deepEqual(discovered.parties.map((party) => party.partyId), [onboarded.partyId]);
+assert.equal(discovered.suggestedHint, "wallet-2");
+
+// The node-sdk party port lists the key's parties over GET /v2/parties, through the published server.
+const serverFingerprint = deriveCantonEd25519PublicKeyFingerprint(serverKey);
+const partyGets = [];
+const portServer = await createCantonPrivyServer({
+  ledger,
+  audience: "compat-port",
+  network: "canton:devnet",
+  secret: "compatibility-server-secret-32-bytes!!",
+  synchronizerId: "global-domain::1220abcd",
+  verifyRequest: async () => ({
+    subject: "user-1",
+    identity: { linked_accounts: [{ type: "wallet", chain_type: "solana", address: serverAddress }] },
+  }),
+  onboarding: {
+    ledger: createNodeSdkPartyLedger({
+      ledgerClient: {
+        getApiUrl: () => "https://participant.example",
+        makeGetRequest: async (url, _config, options) => {
+          partyGets.push(url);
+          assert.ok(options.signal instanceof AbortSignal);
+          return {
+            partyDetails: [
+              { party: "nick::" + serverFingerprint, isLocal: true },
+              { party: "other::1220" + "9".repeat(64), isLocal: true },
+            ],
+            nextPageToken: "",
+          };
+        },
+        makePostRequest: async () => ({}),
+      },
+    }),
+  },
+});
+const portDiscovered = await listCantonPrivyParties({
+  wallet: serverWallet,
+  backend: createCantonPrivyFetchClient({
+    url: "https://app.example/api/canton",
+    fetch: async (url, init) => portServer.handle(new Request(url, init)),
+  }),
+  hintBase: "nick",
+});
+assert.deepEqual(portDiscovered, {
+  parties: [{ partyId: "nick::" + serverFingerprint, partyHint: "nick", hostedHere: true }],
+  complete: true,
+  suggestedHint: "nick-2",
+});
+assert.equal(partyGets.length, 1);
 holders.add(onboarded.partyId);
 const serverProvider = await createCantonPrivyCip103Provider({
   wallet: serverWallet,

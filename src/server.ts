@@ -681,7 +681,7 @@ function createInProcessCip103Client<TAuth>(
       const { signal } = callOptions;
       // Until handle() is entered nothing reached the backend, so an abort here is not submitted.
       throwIfAbortedBeforeDispatch(signal);
-      const handled = backend.handle(body, auth);
+      const handled = backend.handle(body, auth, signal ? { signal } : {});
       // If the abort wins the race, the backend's later failure must not go unhandled.
       handled.catch(() => undefined);
       const response = await (signal
@@ -1118,10 +1118,15 @@ export interface CantonPrivyCip103Response {
 }
 
 export interface CantonPrivyCip103Backend<TAuth> {
-  /** Handle one POSTed JSON body for the authenticated caller `auth`; send back `status` and `body` as JSON. */
+  /**
+   * Handle one POSTed JSON body for the authenticated caller `auth`; send back `status` and `body` as JSON. `signal`
+   * (optional) is the caller's request: the party listing stops waiting on the ledger once it aborts, and the
+   * `allocate` hook receives it.
+   */
   readonly handle: (
     body: unknown,
     auth: TAuth,
+    options?: { readonly signal?: AbortSignal },
   ) => Promise<CantonPrivyCip103Response>;
 }
 
@@ -1165,8 +1170,8 @@ const DEFAULT_MAX_PAGE_SIZE = 1_000;
 /** A POST that only reads or prepares: node-sdk may retry it and keeps a 5xx's status. */
 const READ_REQUEST = Object.freeze({ requestSemantics: "read" as const });
 const UNSERVED_HTTP_STATUSES: ReadonlySet<number> = new Set([404, 405, 501]);
-/** The most party hints one `listParties` looks up exactly. */
-const MAX_LISTED_HINTS = 16;
+/** The most party hints one `listParties` looks up exactly (plus rc.6's default), bounding its participant lookups. */
+const MAX_LISTED_HINTS = 8;
 /** `@fairmint/canton-node-sdk` asks for pages of 200 (`ACS_PAGE_SIZE`). */
 const MIN_MAX_PAGE_SIZE = 200;
 
@@ -1234,13 +1239,16 @@ export interface CantonPrivyPartyLedger {
   }): Promise<{ readonly exists: boolean; readonly hostedHere?: boolean }>;
   /**
    * Every party on this participant whose namespace is `publicKeyFingerprint` (the key's parties), for `listParties`.
-   * Read-only and bounded: stop after a bounded number of pages or time and answer `complete: false`. Optional: without
-   * it, `listParties` answers the exact `findParty` lookups of the requested hints only (`complete: false`).
-   * {@link createNodeSdkPartyLedger} implements it over `GET /v2/parties`.
+   * Read-only and bounded: stop after a bounded number of pages or time and answer `complete: false`; each call must
+   * settle within its bound even when one participant request stalls. `signal` is the caller's request: once it aborts
+   * its answer is no longer read. A listing is a read any authenticated caller may make, so keep it cheap (cache the
+   * participant's scan briefly). Optional: without it, `listParties` answers the exact `findParty` lookups of the
+   * requested hints only (`complete: false`). {@link createNodeSdkPartyLedger} implements it over `GET /v2/parties`.
    */
   listParties?(input: {
     readonly publicKeyBase64: string;
     readonly publicKeyFingerprint: string;
+    readonly signal?: AbortSignal;
   }): Promise<{
     readonly parties: readonly {
       readonly partyId: string;
@@ -1261,8 +1269,14 @@ export interface CantonPrivyPartyAllocateInput<TAuth> {
   readonly partyId: string;
   readonly partyHint: string;
   /**
+   * The caller's request, when the transport gave one (`createCantonPrivyServer` passes the HTTP request's signal). The
+   * backend sets no deadline on the hook: it must settle on its own, and may use this to give up waiting on a lock.
+   */
+  readonly signal?: AbortSignal;
+  /**
    * Hands the signed topology to the ledger. Call it at most once (a second call returns the same promise), and only
-   * while the hook runs. Once called, any failure is "outcome unknown" (-32002): the party may exist.
+   * while the hook runs. Its result is checked before it resolves (`created` or `already-existed`; anything else
+   * rejects). Once called, any failure is "outcome unknown" (-32002): the party may exist.
    */
   readonly allocate: () => Promise<{
     readonly outcome: "created" | "already-existed";
@@ -1592,12 +1606,14 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   async function handle(
     body: unknown,
     auth: TAuth,
+    handleOptions?: { readonly signal?: AbortSignal },
   ): Promise<CantonPrivyCip103Response> {
     const trace: Trace = {};
+    const signal = handleOptions?.signal;
     try {
       return {
         status: 200,
-        body: { result: await dispatch(body, auth, trace) },
+        body: { result: await dispatch(body, auth, trace, signal) },
       };
     } catch (error) {
       const failure =
@@ -1671,6 +1687,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     body: unknown,
     auth: TAuth,
     trace: Trace,
+    signal: AbortSignal | undefined,
   ): Promise<unknown> {
     if (
       !isRecord(body) ||
@@ -1715,6 +1732,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           onboarding,
           await authenticate(body["account"], auth, op),
           params,
+          signal,
         );
       } catch (error) {
         // A listing submits nothing.
@@ -1757,6 +1775,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           params,
           progress,
           auth,
+          signal,
         );
       } catch (error) {
         throw progress.handedToLedger ? error : notSubmitted(error);
@@ -2423,6 +2442,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     party: NonNullable<typeof onboarding>,
     account: CantonPrivyCip103Account,
     params: unknown,
+    signal: AbortSignal | undefined,
   ): Promise<CantonPrivyCip103Wire["listParties"]["result"]> {
     const hintsParam = isRecord(params) ? params["hints"] : undefined;
     if (
@@ -2450,6 +2470,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         listed = await party.ledger.listParties({
           publicKeyBase64,
           publicKeyFingerprint,
+          ...(signal ? { signal } : {}),
         });
       } catch (error) {
         throw ledgerFailure(
@@ -2545,6 +2566,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     params: unknown,
     progress: { handedToLedger: boolean },
     auth: TAuth,
+    signal: AbortSignal | undefined,
   ): Promise<CantonPrivyCip103Wire["allocateParty"]["result"]> {
     const submission = readSubmission(params);
     let verified: VerifiedCantonPrivySubmission<PartyState>;
@@ -2599,6 +2621,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
               partyHint: state.partyHint,
               ledgerAllocate,
               progress,
+              signal,
             });
     } catch (error) {
       if (!progress.handedToLedger) throw error;
@@ -2658,6 +2681,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       readonly partyHint: string;
       readonly ledgerAllocate: () => Promise<unknown>;
       readonly progress: { handedToLedger: boolean };
+      readonly signal: AbortSignal | undefined;
     },
   ): Promise<unknown> {
     let allocation: Promise<unknown> | undefined;
@@ -2670,7 +2694,16 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       }
       if (allocation === undefined) {
         input.progress.handedToLedger = true;
-        allocation = Promise.resolve().then(input.ledgerAllocate);
+        // The hook sees only a checked outcome; anything else rejects, and the backend answers "outcome unknown".
+        allocation = Promise.resolve()
+          .then(input.ledgerAllocate)
+          .then((result) => {
+            const outcome = isRecord(result) ? result["outcome"] : undefined;
+            if (outcome !== "created" && outcome !== "already-existed") {
+              throw new Error("The ledger returned an invalid allocation.");
+            }
+            return Object.freeze({ outcome });
+          });
         // The hook may not await it; its rejection is read below.
         allocation.catch(() => undefined);
       }
@@ -2685,6 +2718,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           account: input.account,
           partyId: input.partyId,
           partyHint: input.partyHint,
+          ...(input.signal ? { signal: input.signal } : {}),
           allocate,
         }),
       );
@@ -3028,6 +3062,8 @@ export interface CantonPrivyNodeSdkLedgerClient {
   makeGetRequest<T>(
     url: string,
     config?: CantonPrivyNodeSdkRequestConfig,
+    /** node-sdk's `HttpReadRequestOptions`: `signal` aborts the request (an older client may ignore it). */
+    options?: { readonly signal?: AbortSignal },
   ): Promise<T>;
   makePostRequest<T, Body = unknown>(
     url: string,

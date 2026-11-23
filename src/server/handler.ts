@@ -582,7 +582,9 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
       }
 
       dispatched = true;
-      const response = await backend.handle(body, caller);
+      const response = await backend.handle(body, caller, {
+        signal: request.signal,
+      });
       return json(response.status, response.body);
     } catch (cause) {
       // The backend answers its own errors, so this is the server's own failure. After hand-off the outcome is not

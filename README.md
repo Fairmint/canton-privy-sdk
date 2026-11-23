@@ -69,11 +69,12 @@ const backend = createCantonPrivyFetchClient({
   getHeaders,
 });
 
-// Every party this key already controls, before anything is signed: show them, or offer "create another".
+// Every party of this key on the participant, before anything is signed: show them, or offer "create another".
 const { parties, suggestedHint } = await listCantonPrivyParties({
   wallet,
   backend,
-  hintBase: user.displayName, // optional; the suggestion is short and unique, `wallet` by default
+  // Optional (`wallet` by default). The hint is public and permanent on the ledger: an app label, never personal data.
+  hintBase: "my-app",
 });
 const chosen = parties.find((party) => party.hostedHere)?.partyHint;
 
@@ -107,7 +108,7 @@ What the defaults guarantee:
 | In-memory replay store                                        | A fast first line on **one instance only**: the same operation is accepted once per process. Across instances the ledger's deduplication (above) is the guard; a custom port that cannot forward it needs a shared `replayStore`.                                                                                                                                                                                                                                                                                                                |
 | `synchronizerId` left out                                     | The participant's one connected synchronizer (`/v2/state/connected-synchronizers` for node-sdk's configured party, or `synchronizerParty`), cached for 60 seconds. None or several is -32603, not submitted: pass `synchronizerId` then.                                                                                                                                                                                                                                                                                                         |
 | Approval `"prompt"` / `"auto"`                                | `"prompt"` shows Privy's modal with `describeCantonPrivySigningIntent`. `"auto"` needs `appConfirm` (never a silent default) and signs silently only with Privy's embedded wallet; any other wallet always gets Privy's prompt. The mode is fixed when a signature's approval starts (after the backend prepared it); a `setApproval` after that applies from the next signature.                                                                                                                                                                |
-| Party onboarding                                              | `listCantonPrivyParties` shows every party of the user's key first (a read, no `writes`). Onboarding recovers an existing party without signing anything; otherwise creates it (which needs `writes`). Without a hint it recovers a hosted party of the key (rc.6's `privy-<16 hex>` first), else creates a short one (`wallet`, or the app's `hintBase`, made unique). The request ID is stable, so a retry targets the same party.                                                                                                             |
+| Party onboarding                                              | `listCantonPrivyParties` shows the user's key's parties on this participant first (a read, no `writes`). Onboarding recovers an existing party without signing anything; otherwise creates it (which needs `writes`). Without a hint it recovers a hosted party of the key (rc.6's `privy-<16 hex>` first), else creates a short one (`wallet`, or the app's `hintBase`, made unique). The request ID is stable, so a retry targets the same party.                                                                                              |
 | `describeCantonPrivySigningIntent`                            | Every token-wallet action is shown with its amount, instrument and admin, the full counterparty, the memo or burn reference; anything else is shown as raw JSON. Every value is shown losslessly: hidden characters, right-to-left characters, unusual whitespace and invisible line breaks are marked `\u{XXXX}` with a warning, and nothing is trimmed or cut. `details` opens with an `Action` line.                                                                                                                                          |
 | Errors and logs                                               | Short messages, a bounded `data.category` (and Canton's error ID) in every ledger failure, ledger refusals mapped to their CIP-0103 codes, and the real cause only to `onError`. The SDK never logs, and `onError` never receives the request, its headers, its body, a binding token, a signature or the secret.                                                                                                                                                                                                                                |
 
@@ -484,18 +485,33 @@ effective }` (`effective` is `"prompt"` for a non-embedded wallet).
 ### Party onboarding and recovery
 
 Know what the key controls before onboarding. `listCantonPrivyParties({ wallet, backend, hintBase?, signal? })`
-(browser) asks the backend's `listParties` for every party whose namespace is the key's fingerprint on the participant,
-and answers `{ parties: [{ partyId, partyHint, hostedHere }], complete, suggestedHint }`. Nothing is approved, signed,
-submitted or recorded. Show `parties` as "found" (only `hostedHere` ones can be used here), and offer "create another"
-with `suggestedHint`: short and readable (`hintBase` reduced to `a-z0-9-`, at most 24 characters, else `wallet`), with
-`-2`, `-3`, ... appended to avoid the hints found. A party ID already carries the key's fingerprint, so the hint only has
-to be unique among that key's parties. `suggestCantonPrivyPartyHint({ base, taken })` (root) is the same rule.
+(browser) asks the backend's `listParties` for every party whose namespace is the key's fingerprint **that this
+participant knows**, and answers `{ parties: [{ partyId, partyHint, hostedHere }], complete, suggestedHint }`. Parties
+of the same key on other participants are not visible. Nothing is approved, signed, submitted or recorded: listing never
+calls `findParty`, which records the party on a server with `onAllocated`. Show `parties` as "found" (only `hostedHere`
+ones can be used here), and offer "create another" with `suggestedHint`: short and readable (`hintBase` reduced to
+`a-z0-9-`, at most 24 characters, else `wallet`), with `-2`, `-3`, ... appended to avoid the hints found. A party ID
+already carries the key's fingerprint, so the hint only has to be unique among that key's parties.
+`suggestCantonPrivyPartyHint({ base, taken })` (root) is the same rule.
 
-The node-sdk port (`createNodeSdkPartyLedger`) pages `GET /v2/parties` and keeps the `::<fingerprint>` parties; it is
-bounded (`listPageSize` 1000, `listMaxPages` 20, `listTimeoutMs` 10 s by default). When a bound stops it, `complete` is
-false, and the backend then looks up exactly the hints the browser asked for (the first few suggestions) and rc.6's
-`privy-<16 hex>`, so neither an existing long-hint party nor the suggested one is missed. Against an rc.6 backend
-without `listParties` (-32601), the browser looks up the rc.6 default party only.
+The hint is part of the party ID, which is **public and permanent** on the Canton ledger: every counterparty, Scan and
+explorers see it, and it can never be changed or removed. Use an app label (`"my-app"`) or a nickname the user picks
+for `hintBase` and `partyHint`, never a display name, an email (or its local part) or other personal data.
+
+The node-sdk port (`createNodeSdkPartyLedger`) pages `GET /v2/parties` and keeps the `::<fingerprint>` parties. The
+participant API has no namespace filter, so this reads the participant's whole party store: one scan answers every key
+for `listCacheMs` (30 s by default; concurrent calls share it, and parties the port allocates are added at once). A scan
+is bounded: `listPageSize` 1000, `listMaxPages` 10, `listTimeoutMs` 10 s by default, a stalled page included (it is
+aborted at the deadline). So at the defaults one scan costs at most 10 participant requests, plus at most 9 exact
+lookups per `listParties` when the list is incomplete; `listParties` is charged to the read budget (120 per caller per
+minute). When a bound stops a scan, `complete` is false, and the backend then looks up exactly the hints the browser
+asked for (at most 8) and rc.6's `privy-<16 hex>`. The browser asks for the suggestions in batches of 4 (`wallet` to
+`wallet-4`, then `wallet-5` to `wallet-8`, ...), so `suggestedHint` is always a hint the backend checked; with none
+confirmed free after 16, it throws `STATE_CONFLICT` (pass `partyHint`).
+
+A backend that cannot list answers no parties, `complete: false`, and rc.6's default hint as `suggestedHint`
+(onboarding with it recovers that party when it exists, or creates it). That covers an rc.6 server (-32601) and an
+rc.6-era `resolveAccount` that refuses the new `listParties` op (4100, or 4200).
 
 `onboardCantonPrivyParty` (both entries) is idempotent and recovers before it creates:
 
@@ -511,11 +527,18 @@ without `listParties` (-32601), the browser looks up the rc.6 default party only
 
 Pass the `partyHint` the user chose. Left out (browser), onboarding reads `listParties` and recovers a party this
 participant hosts (rc.6's default `deriveCantonPrivyPartyHint(key)`, `privy-<16 hex>`, first; else the first by hint),
-or creates a new one under the suggested short hint (`hintBase`, else `wallet`). Against a backend without
-`listParties` it keeps rc.6's default hint. The managed entry still defaults to `deriveCantonPrivyPartyHint(key)`.
+or creates a new one under the suggested short hint (`hintBase`, else `wallet`). With several hosted parties the pick
+is deterministic but silent: apps that let the user choose call `listCantonPrivyParties` and pass `partyHint`. Against
+a backend that cannot list it keeps rc.6's default hint.
+
+**The party ID is no longer derivable from the key alone** (rc.7). A browser-onboarded party may be `wallet::<fp>`,
+`wallet-2::<fp>` or rc.6's `privy-<16 hex>::<fp>`: store the `partyId` onboarding returns, or list it again.
+`deriveCantonPrivyPartyId(key, hint?)` gives the ID for a known hint only. The managed (`/server`) entry keeps
+`deriveCantonPrivyPartyHint(key)` as its default on purpose: a managed wallet has no user to choose or list for, and
+server code that derives the managed party from the key keeps working.
+
 `requestId` defaults to a stable ID of the audience and the party, so every retry targets the same party with the same
-request (`deriveCantonPrivyPartyId(key, hint?)` gives the ID up front). A retry after a lost answer recovers the party,
-or gets `already-existed` from the allocation.
+request. A retry after a lost answer recovers the party, or gets `already-existed` from the allocation.
 
 On the server, `onboarding.onAllocated(event)` stores the app's own record: it is awaited and called for every
 allocated party (`created`, `already-existed`, `recovered: false`) and every party `findParty` finds (`recovered`,
