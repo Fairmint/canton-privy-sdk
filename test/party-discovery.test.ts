@@ -1042,6 +1042,103 @@ describe("onboarding allocate hook", () => {
     expect(partyLedger.allocate).not.toHaveBeenCalled();
   });
 
+  it("sends the refusal's reason as data.reason, and the browser surfaces it as the error's reason", async () => {
+    const key = await createEd25519Key();
+    const partyLedger = createTestPartyLedger({ lookup: true });
+    const reason = "stored-party-referenced";
+    const backend = await backendWith(partyLedger, async () => {
+      throw new CantonPrivyPartyRefusedError("row 42 is named by trades", {
+        reason,
+      });
+    });
+    const response = await allocateDirectly(backend, key);
+    // The server-side message stays on the server: only the reason travels.
+    expect(response.body).toEqual({
+      error: {
+        code: -32000,
+        message: "Party not allowed.",
+        data: { category: "not-allowed", reason, submitted: false },
+      },
+    });
+    const refused = await onboardCantonPrivyParty({
+      wallet: walletOf(key),
+      audience: AUDIENCE,
+      backend: clientFor(backend),
+      partyHint: "alice",
+    }).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(CantonPrivyCip103Error);
+    expect(refused).toMatchObject({ code: -32000, reason });
+    expect(partyLedger.allocate).not.toHaveBeenCalled();
+  });
+
+  it("leaves out a reason that is empty, multi-line or too long", async () => {
+    for (const reason of [
+      "  ",
+      "two\nlines",
+      "two\u2028lines",
+      "two\u2029lines",
+      "two\u0085lines",
+      "x".repeat(301),
+    ]) {
+      expect(new CantonPrivyPartyRefusedError("x", { reason }).reason).toBe(
+        undefined,
+      );
+    }
+    expect(
+      new CantonPrivyPartyRefusedError("x", { reason: " padded " }).reason,
+    ).toBe("padded");
+    const key = await createEd25519Key();
+    const backend = await backendWith(
+      createTestPartyLedger({ lookup: true }),
+      async () => {
+        throw new CantonPrivyPartyRefusedError("x", { reason: "a\nb" });
+      },
+    );
+    expect((await allocateDirectly(backend, key)).body).toEqual({
+      error: {
+        code: -32000,
+        message: "Party not allowed.",
+        data: { category: "not-allowed", submitted: false },
+      },
+    });
+  });
+
+  it("answers authorizeParty's refusal with its reason before anything is prepared", async () => {
+    const key = await createEd25519Key();
+    const partyLedger = createTestPartyLedger({ lookup: true });
+    const backend = await createCantonPrivyCip103Backend<string>({
+      audience: AUDIENCE,
+      secret: SECRET,
+      ledger: createTestLedger(),
+      synchronizerId: SYNCHRONIZER,
+      resolveAccount: async (_auth, claimed) => claimed,
+      authorizeCommand: () => true,
+      onboarding: {
+        ledger: partyLedger,
+        authorizeParty: () => {
+          throw new CantonPrivyPartyRefusedError("held", {
+            reason: "stored-elsewhere",
+          });
+        },
+      },
+    });
+    const response = await backend.handle(
+      envelope("prepareParty", accountOf(key), {
+        requestId: "party-1",
+        partyHint: "alice",
+      }),
+      "session",
+    );
+    expect(response.body).toMatchObject({
+      error: {
+        code: -32000,
+        message: "Party not allowed.",
+        data: { category: "not-allowed", reason: "stored-elsewhere" },
+      },
+    });
+    expect(partyLedger.generateTopology).not.toHaveBeenCalled();
+  });
+
   it("answers another failure before allocate(), or no allocate() at all, as -32603 not submitted", async () => {
     const key = await createEd25519Key();
     for (const hook of [

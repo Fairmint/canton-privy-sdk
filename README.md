@@ -245,7 +245,13 @@ and execute checks.
   ```
 
 - `resolveAccount` defaults to the linked-Solana-key check on `caller.identity`; `authorize`, `authorizeCommand`,
-  `synchronizerId`, `replayStore`, `ttlMs`, `maxPageSize` and `now` pass through to the backend.
+  `tokenWallet`, `synchronizerId`, `replayStore`, `ttlMs`, `maxPageSize` and `now` pass through to the backend.
+- To refuse a party with a reason the browser can show, throw `new CantonPrivyPartyRefusedError(message, { reason })`
+  from `onboarding.authorizeParty` or from `onboarding.allocate` before it calls `allocate()`. The answer stays -32000
+  "Party not allowed." with `data.category: "not-allowed"`, and carries `reason` as `data.reason`; the browser's
+  `CantonPrivyCip103Error` surfaces it as `error.reason`. `message` stays on the server (`onError`'s cause). The reason
+  is the app's own code or sentence, safe to show the caller; one that is empty, multi-line or over 300 characters is
+  left out.
 - `limits.limiter` takes a shared `CantonPrivyRateLimiter` (`consume({ key, kind, limit, windowMs })`);
   `createInMemoryCantonPrivyRateLimiter({ maxTrackedKeys })` is the default (a sliding window per key, least recently
   used keys forgotten beyond 10,000, so a caller with many subjects can reset its own budget: on several instances, or
@@ -320,9 +326,14 @@ const { status, body } = await backend.handle(await request.json(), {
   version a `#pkg:Module:Entity` reference runs, so `allowCantonPrivyCip103Choices` refuses any non-empty one
   (canton-node-sdk wallets never send one); a custom policy should do the same unless it checks the package IDs. The
   signing intent carries both fields too.
-- `cantonPrivyTokenWalletPolicy({ actions, rules, ledger, authorize })`: `actions` narrows the token wallet (for example
-  without `requestBurn`), `rules` adds the app's own rules, `ledger` turns on the preapproval coverage read, and
-  `authorize` is a last async check (a feature flag, the app's own ledger read). Each published rule
+- `cantonPrivyTokenWalletPolicy({ actions, rules, ledger, burn, authorize })`: `actions` narrows the token wallet (for
+  example without `requestBurn`), `rules` adds the app's own rules, `ledger` turns on the preapproval coverage read,
+  `burn` narrows burn requests, and `authorize` is a last async check (a feature flag, the app's own ledger read).
+  `burn: { maxExecuteBeforeMs, requireUtcInstant }` refuses a burn whose `executeBefore` is further than
+  `maxExecuteBeforeMs` from now (at most the default year), and with `requireUtcInstant: true` any `requestedAt` or
+  `executeBefore` that is not a `toISOString()` UTC instant (what node-sdk sends). The backend and
+  `createCantonPrivyServer` take it as `tokenWallet: { burn }` for their default policy (with
+  `authorizeCommand` too, construction throws: an app with its own policy narrows burns there), for example `{ maxExecuteBeforeMs: 8 * 24 * 60 * 60_000, requireUtcInstant: true }`. Each published rule
   (`CANTON_PRIVY_CIP103_TOKEN_WALLET_ACTION_RULES`) carries an `allows` predicate; an app rule can too. A rule without
   `allows` accepts every argument, so do not add one for a choice a published rule already covers.
 - node-sdk's `reclaimLockedTokens` needs nothing more: it withdraws expired offers with the same
@@ -485,6 +496,16 @@ CIP-0103 has no prompt parameter, so the wallet carries the approval mode. Both 
   `"auto"` without `appConfirm`, and leaves the mode unchanged. `provider.getApproval()` answers `{ requested,
 effective }` (`effective` is `"prompt"` for a non-embedded wallet).
 - `onboardCantonPrivyParty` takes the same wallet, so the same mode approves the party topology.
+- `cantonPrivyApprovalState(privyWallet, requested)` answers what an approval switch shows, in `getApproval()`'s
+  shape: `{ requested, effective, lockedReason }`. `effective` is what a signature would use (`"auto"` only for
+  `"auto"` with Privy's embedded wallet; `"prompt"` with no wallet yet), and `lockedReason: "external-wallet"` marks a
+  wallet that is not Privy's embedded one. A switch that keeps the user's choice before login shows `requested`. `createCantonPrivyUserSignedWallet({ privyWallet, signMessage,
+approval, appConfirm, ... })` builds the wallet object with its `kind`.
+- For the app's own dialog, `describeCantonPrivySigningIntent(intent, { knownContracts })` returns `details` and the same
+  lines as `lines: [label, value][]`. Show every value in full: in `"auto"` that dialog is the only consent.
+- A decline is not a failure: `isCantonPrivyUserRejection(error)` (root) is true for the provider's 4001 (the app's
+  confirm resolved false, or Privy's prompt was cancelled) and onboarding's `USER_REJECTED`, and false for a managed
+  policy denial or anything else. No message matching is needed.
 - Deprecated: the rc.5 object form `approval: { mode: "privy-prompt", prompt }` (= `approval: "prompt", prompt`) and
   `{ mode: "app-confirm", confirm }` (= `approval: "auto", appConfirm: confirm`) still work exactly as in rc.5,
   including the refusal of `app-confirm` for a wallet that is not Privy's embedded one. Passing the object together
@@ -501,6 +522,24 @@ ones can be used here), and offer "create another" with `suggestedHint`: short a
 `a-z0-9-`, at most 24 characters, else `wallet`), with `-2`, `-3`, ... appended to avoid the hints found. A party ID
 already carries the key's fingerprint, so the hint only has to be unique among that key's parties.
 `suggestCantonPrivyPartyHint({ base, taken })` (root) is the same rule.
+
+For an app's own party picker, the root entry has pure helpers that return codes, never UI text:
+
+- `validateCantonPrivyPartyHint(hint, taken?)` checks a hint the user typed for a **new** party: `null`, or `"empty"`,
+  `"too-long"` (over 40), `"charset"` (a letter or digit, then letters, digits, `-` and `_`) or `"taken"`. Existing
+  parties may have longer hints (rc.6's `privy-<16 hex>`, or other tools'): recover those by their own hint, unchecked.
+- `cantonPrivyPartyChoices({ parties, publicKeyFingerprint, currentPartyId?, partyPolicy? })` turns the list into rows
+  with `current`, `stored`, `listed` and `blocker` (`"not-hosted"` or null). `partyPolicy: { storedPartyId,
+choiceBlocker }` is what the app's server knows: the party it stored for the user (added as an unlisted row when a
+  list cut short left it out; one of another key is ignored), and why it would refuse a new choice now.
+- `preferredCantonPrivyParty({ parties, publicKeyFingerprint, rememberedHint?, partyPolicy? })` is the party a
+  returning visit recovers without asking: the stored one, else the remembered hint, when hosted here; else null.
+- `cantonPrivyCreatePartyBlocker({ hint, choices, partyPolicy? })` is why "create" waits: `"policy"` while
+  `choiceBlocker` is set (show the app's own words), else the hint's code.
+
+In the browser, `pickPrivySolanaWallet(wallets)` picks Privy's embedded wallet first (else the first listed), and
+`hasLinkedSolanaEmbeddedWallet(user)` says whether the Privy user already has one (Privy refuses a second create), so a
+wallet missing from a list that is still loading is waited for rather than created.
 
 The hint is part of the party ID, which is **public and permanent** on the Canton ledger: every counterparty, Scan and
 explorers see it, and it can never be changed or removed. Use an app label (`"my-app"`) or a nickname the user picks
@@ -665,6 +704,15 @@ and the real `cause`, for server logs. `@fairmint/canton-node-sdk` reports 4001 
 `rejected-by-user`, -32602, -32000 and -32003 as `failed`, and -32002 and 4900 as `unknown`. `signMessage` signs only
 text of 64 to 8192 bytes without control characters (so never a transaction hash or a topology multi-hash), which
 node-sdk's `proveWalletOwnership` message satisfies.
+
+A refusal can carry the app's reason in `data.reason` (see `CantonPrivyPartyRefusedError`), which the error surfaces as
+`reason`.
+
+`createCantonPrivyFetchClient({ url, getHeaders, fetch, timeoutMs, signal })`: `timeoutMs` bounds each call from
+dispatch until its answer is read; a call that runs out is aborted and rejects with -32603 and
+`data.transport: "timeout"` (it was sent, so a write's outcome is unknown). `signal` aborts every call of the client
+(for example when the app rebuilds its wallet), on top of each call's own signal; an abort before a call is sent
+submits nothing.
 
 Onboarding rejects with a `CantonPrivyError` (for example `USER_REJECTED`, `MANAGED_POLICY_DENIED`,
 `PRIVY_SIGNATURE_INVALID`, `SIGNING_REQUEST_EXPIRED`) or the backend's `CantonPrivyCip103Error`. A failed party lookup

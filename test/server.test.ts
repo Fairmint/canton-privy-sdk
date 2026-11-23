@@ -424,6 +424,78 @@ describe("createCantonPrivyServer party records", () => {
   });
 });
 
+describe("createCantonPrivyServer tokenWallet", () => {
+  const NOW = Date.parse("2026-11-20T12:00:00.000Z");
+  const DAY = 24 * 60 * 60_000;
+  const iso = (offsetMs: number) => new Date(NOW + offsetMs).toISOString();
+  const ADMIN = `registrar::1220${"b".repeat(64)}`;
+  const burnBody = (key: TestKey, commandId: string, executeBefore: string) =>
+    envelope("prepare", accountOf(key), {
+      commandId,
+      command: {
+        ExerciseCommand: {
+          templateId:
+            "#utility-registry-app-v0:Utility.Registry.App.V0.Service.AllocationFactory:AllocationFactory",
+          contractId: "00a1",
+          choice: "AllocationFactory_RequestBurn",
+          choiceArgument: {
+            expectedAdmin: ADMIN,
+            burn: {
+              instrumentId: { admin: ADMIN, id: "CNTN" },
+              amount: "3.0",
+              holder: key.partyId,
+              reference: "holder-burn-20261120T120000Z-abc123",
+              requestedAt: iso(-60_000),
+              executeBefore,
+              meta: { values: {} },
+            },
+            holdingCids: ["00c1"],
+            extraArgs: { context: { values: {} }, meta: { values: {} } },
+          },
+        },
+      },
+    });
+
+  it("narrows the default policy's burns with tokenWallet.burn", async () => {
+    const { server, key } = await setup({
+      authorizeCommand: undefined as never,
+      tokenWallet: { burn: { maxExecuteBeforeMs: 8 * DAY } },
+      writes: () => true,
+      now: () => NOW,
+    });
+    const tooLate = await server.handle(
+      post(burnBody(key, "burn-1", iso(30 * DAY))),
+    );
+    expect(tooLate.status).toBe(400);
+    expect(await bodyOf(tooLate)).toMatchObject({
+      error: { code: -32000, message: "Command not allowed." },
+    });
+    const ok = await server.handle(post(burnBody(key, "burn-2", iso(7 * DAY))));
+    expect(ok.status).toBe(200);
+  });
+
+  it("refuses tokenWallet with authorizeCommand, and a tokenWallet that is not an object of burn", async () => {
+    // setup passes the token-wallet rules as authorizeCommand.
+    await expect(
+      setup({ tokenWallet: { burn: { maxExecuteBeforeMs: 8 * DAY } } }),
+    ).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      message: expect.stringMatching(/authorizeCommand/u),
+    });
+    for (const tokenWallet of ["narrow", null, [], { burns: {} }]) {
+      await expect(
+        setup({
+          authorizeCommand: undefined as never,
+          tokenWallet: tokenWallet as never,
+        }),
+      ).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message: expect.stringMatching(/tokenWallet/u),
+      });
+    }
+  });
+});
+
 describe("createCantonPrivyServer rate limits", () => {
   it("allows 10 writes a minute per caller, counts reads apart, and restores the budget as the window slides", async () => {
     let time = 1_000_000;

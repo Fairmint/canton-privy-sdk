@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.1.0-rc.8
+
+App-facing helpers for a party picker and an approval switch, typed refusal reasons, a fetch-client deadline, and a
+configurable burn window. Nothing is removed; the only behaviour change is the opt-in options below.
+
+### Added
+
+- **Party picker helpers (root).** `validateCantonPrivyPartyHint(hint, taken?)` checks a new party's hint and answers a
+  code (`empty`, `too-long` over 40, `charset`, `taken`) or null; it is for new names only (existing parties keep
+  their hints, which may be longer). `cantonPrivyPartyChoices`, `preferredCantonPrivyParty` and
+  `cantonPrivyCreatePartyBlocker` turn `listParties`' answer plus the app's `partyPolicy: { storedPartyId,
+choiceBlocker }` into rows (`current`, `stored`, `listed`, `blocker: "not-hosted" | null`), a returning visit's
+  pick, and a create blocker (`"policy"` or a hint code). Codes only, no UI text.
+- **Decline detection (root).** `isCantonPrivyUserRejection(error)`: true for the provider's 4001 (the app's
+  `appConfirm` resolved false, or Privy's prompt was cancelled) and onboarding's `USER_REJECTED`; false for a managed
+  policy denial (4001 with `data.backendCode: "MANAGED_POLICY_DENIED"`) and everything else. Apps no longer match
+  messages.
+- **Approval lines.** `describeCantonPrivySigningIntent` now returns `CantonPrivyIntentDescription`: `details` (always
+  present) and the same lines as `lines: [label, value][]`, for a dialog that renders rows.
+- **Browser helpers.** `pickPrivySolanaWallet(wallets)` (embedded first), `hasLinkedSolanaEmbeddedWallet(user)` (the
+  check Privy's `createWallet` makes before refusing a second one), `cantonPrivyApprovalState(wallet, requested)`
+  (`{ requested, effective, lockedReason: "external-wallet" | null }`, with `effective` the provider's rule: `"prompt"`
+  until an embedded wallet is selected) and `createCantonPrivyUserSignedWallet(options)`.
+- **Fetch-client deadline and signal.** `createCantonPrivyFetchClient({ timeoutMs, signal })`: a call that runs out
+  is aborted and rejects with -32603 `data.transport: "timeout"` (sent: outcome unknown), even when a custom fetch or
+  its body read ignores the signal; `signal` aborts every call
+  of the client, and an abort before dispatch (including while `getHeaders` is pending) submits nothing. `timeoutMs` above
+  2147483647 (the timer limit) throws `INVALID_SIGNING_REQUEST` at construction.
+- **Party refusal reasons.** `new CantonPrivyPartyRefusedError(message, { reason })` sends `reason` to the browser as
+  `error.data.reason` (bounded: non-empty, single-line, at most `CANTON_PRIVY_CIP103_MAX_REASON_LENGTH`, 300);
+  `message` stays on the server. `CantonPrivyCip103Error` surfaces a valid `data.reason` as `reason`.
+  `onboarding.authorizeParty` may now throw it too (before, any throw there was -32603); a refused `prepareParty`
+  answers `data.submitted: false` like the other onboarding refusals.
+- **Burn window.** `cantonPrivyTokenWalletPolicy({ burn: { maxExecuteBeforeMs, requireUtcInstant } })` narrows burn
+  requests to a shorter `executeBefore` window and to `toISOString()` UTC instants; the backend and
+  `createCantonPrivyServer` take it as `tokenWallet: { burn }` for their default policy. Passing `tokenWallet` together with `authorizeCommand`, or a
+  `tokenWallet` or `burn` that is not an object (an array included) or has other keys, throws `INVALID_SIGNING_REQUEST` at construction instead of
+  being ignored.
+
+### Release note
+
+- The owner's release of an expired Canton Coin lock (`releaseExpiredLock`, `LockedAmulet_OwnerExpireLockV2`, listed
+  under rc.7) is in this release unchanged.
+
 ## 0.1.0-rc.7
 
 Know the parties a key has on this participant before onboarding, short default hints, and one critical section around

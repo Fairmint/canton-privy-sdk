@@ -162,6 +162,14 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
   readonly authorizeCommand?: BackendOptions<
     CantonPrivyServerCaller<TApp>
   >["authorizeCommand"];
+  /**
+   * Options of the default token-wallet policy: `burn` narrows burn requests, for example
+   * `{ maxExecuteBeforeMs: 8 * 24 * 60 * 60_000, requireUtcInstant: true }`. Combining it with `authorizeCommand`, or
+   * a value that is not an object with only `burn`, rejects construction with `INVALID_SIGNING_REQUEST`.
+   */
+  readonly tokenWallet?: BackendOptions<
+    CantonPrivyServerCaller<TApp>
+  >["tokenWallet"];
   readonly limits?: {
     /** Reads (`ledgerApi`, `listParties`, and `findParty` without `onAllocated`) per caller per minute. Defaults to 120. */
     readonly readsPerMinute?: number;
@@ -193,7 +201,7 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
         /**
          * The app's critical section around the ledger allocation (lock, recheck, `await input.allocate()`, persist).
          * Throw `CantonPrivyPartyRefusedError` before `allocate()` to refuse the party (-32000 "Party not allowed.",
-         * `submitted: false`); once `allocate()` was called, a failure is "outcome unknown" (-32002).
+         * `submitted: false`, and its `reason` as `data.reason`); once `allocate()` was called, a failure is "outcome unknown" (-32002).
          */
         readonly allocate?: (
           input: CantonPrivyServerAllocateInput<TApp>,
@@ -367,6 +375,9 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
       : {}),
     ...(options.authorizeCommand !== undefined
       ? { authorizeCommand: options.authorizeCommand }
+      : {}),
+    ...(options.tokenWallet !== undefined
+      ? { tokenWallet: options.tokenWallet }
       : {}),
     ...(options.synchronizerId !== undefined
       ? { synchronizerId: options.synchronizerId }

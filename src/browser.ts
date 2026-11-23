@@ -164,6 +164,92 @@ export interface CantonPrivyUserSignedWallet<
   readonly signingTimeoutMs?: number;
 }
 
+/**
+ * The wallet an app selects by default among the user's Privy Solana wallets (`useWallets().wallets` from
+ * `@privy-io/react-auth/solana`): the first Privy embedded wallet (the key Fairmint's flows create parties for, and
+ * the only one that can sign in `auto`), else the first listed one, else null.
+ */
+export function pickPrivySolanaWallet<TWallet extends PrivySolanaBrowserWallet>(
+  wallets: readonly TWallet[],
+): TWallet | null {
+  return (
+    wallets.find((wallet) => isPrivyEmbeddedWallet(wallet)) ??
+    wallets[0] ??
+    null
+  );
+}
+
+/** The fields of a Privy linked account that say whether it is an embedded Solana wallet. */
+export interface PrivyLinkedAccountLike {
+  readonly type?: string;
+  readonly walletClientType?: string;
+  readonly chainType?: string;
+}
+
+/** Privy's `user` (`usePrivy().user`), structurally: only its linked accounts are read. */
+export interface PrivyUserLike {
+  readonly linkedAccounts?: readonly PrivyLinkedAccountLike[] | null;
+}
+
+/**
+ * Whether the Privy user already has a Solana embedded wallet: the check Privy's `createWallet` makes on
+ * `user.linkedAccounts` before it refuses a create without `createAdditional`. An app that finds no listed wallet but
+ * this true should wait for (or reload) Privy's wallet list rather than offer a create Privy would refuse.
+ */
+export function hasLinkedSolanaEmbeddedWallet(
+  user: PrivyUserLike | null | undefined,
+): boolean {
+  const accounts = isRecord(user) ? user.linkedAccounts : undefined;
+  if (!Array.isArray(accounts)) return false;
+  return accounts.some(
+    (account: unknown) =>
+      isRecord(account) &&
+      account["type"] === "wallet" &&
+      account["walletClientType"] === "privy" &&
+      account["chainType"] === "solana",
+  );
+}
+
+/**
+ * What an approval-mode switch shows for `wallet`, in the same shape as the provider's `getApproval()`: `requested` is
+ * the mode the app asked for, `effective` is the mode the next signature would use, and `lockedReason` says why
+ * `effective` cannot be `auto`. `effective` follows the provider's rule exactly: `auto` only when `requested` is
+ * `auto` and `wallet` is Privy's embedded wallet, otherwise `prompt`. So with no wallet selected yet `effective` is
+ * `prompt` (and `lockedReason` is null, since nothing is locked); a switch that should keep showing the user's choice
+ * before login reads `requested`. An external wallet is locked to Privy's prompt (`lockedReason: "external-wallet"`).
+ */
+export function cantonPrivyApprovalState(
+  wallet: PrivySolanaBrowserWallet | null | undefined,
+  requested: CantonPrivyApprovalMode,
+): {
+  readonly requested: CantonPrivyApprovalMode;
+  readonly effective: CantonPrivyApprovalMode;
+  readonly lockedReason: "external-wallet" | null;
+} {
+  const embedded = isPrivyEmbeddedWallet(wallet);
+  const effective = requested === "auto" && embedded ? "auto" : "prompt";
+  const lockedReason =
+    wallet !== null && wallet !== undefined && !embedded
+      ? "external-wallet"
+      : null;
+  return Object.freeze({ requested, effective, lockedReason });
+}
+
+/**
+ * The user's Privy Solana wallet as a {@link CantonPrivyUserSignedWallet}, for {@link onboardCantonPrivyParty},
+ * {@link listCantonPrivyParties} and {@link createCantonPrivyCip103Provider} alike. `kind` is set for you; the other
+ * fields are the wallet's, checked when it is used. In `auto`, `appConfirm` resolving false is the user declining:
+ * the provider rejects with a `CantonPrivyCip103Error` 4001 and onboarding with a `CantonPrivyError` `USER_REJECTED`
+ * (`isCantonPrivyUserRejection` recognizes both).
+ */
+export function createCantonPrivyUserSignedWallet<
+  TWallet extends PrivySolanaBrowserWallet,
+>(
+  options: Omit<CantonPrivyUserSignedWallet<TWallet>, "kind">,
+): CantonPrivyUserSignedWallet<TWallet> {
+  return Object.freeze({ ...options, kind: "user-signed" as const });
+}
+
 /** The user-signed provider: a CIP-0103 provider whose approval mode can change without rebuilding it. */
 export interface CantonPrivyUserSignedProvider extends CantonPrivyCip103Provider {
   /**
@@ -333,72 +419,171 @@ export async function onboardCantonPrivyParty<
 type HeaderSource = () =>
   Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
 
+/** The longest delay `setTimeout` honours; a longer one fires after 1 ms. */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+/**
+ * Settles with `pending`, or rejects as soon as `signal` aborts. `pending` is always observed (a later rejection is
+ * not unhandled) and the abort listener is removed once either side settles.
+ */
+function raceAbort<T>(
+  pending: T | Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new Error("aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    Promise.resolve(pending).then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 /**
  * A {@link CantonPrivyCip103Client} that POSTs every call (the CIP-0103 ops and the onboarding ops) to the backend's
  * one route. Errors are `CantonPrivyCip103Error`s: the code in the response body when there is one, else -32005 for
- * HTTP 429 and -32603 otherwise.
+ * HTTP 429 and -32603 otherwise. A refusal's app reason (`error.data.reason`) is the error's `reason`.
+ *
+ * - `timeoutMs` bounds each call from the moment it is sent until its answer is read. A call that runs out is aborted
+ *   and rejects with -32603 and `data: { transport: "timeout" }`: it was sent, so a write's outcome is unknown.
+ * - `signal` aborts every call of this client (for example when the app rebuilds its wallet), on top of each call's own
+ *   signal. An abort before a call is sent rejects it as not submitted, like a call's own signal.
  */
 export function createCantonPrivyFetchClient(options: {
   readonly url: string;
   readonly getHeaders?: HeaderSource;
   readonly fetch?: typeof fetch;
+  /** Per-call deadline in milliseconds, from dispatch to the answer read. Unbounded by default. */
+  readonly timeoutMs?: number;
+  /** Aborts every call of this client. */
+  readonly signal?: AbortSignal;
 }): CantonPrivyCip103Client {
   const fetchImplementation = resolveFetch(options.fetch);
   const url = validateIdentifier(options.url, "url");
+  const timeoutMs = options.timeoutMs;
+  if (
+    timeoutMs !== undefined &&
+    (!Number.isSafeInteger(timeoutMs) ||
+      timeoutMs < 1 ||
+      timeoutMs > MAX_TIMER_DELAY_MS)
+  ) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "timeoutMs must be a positive whole number of milliseconds, at most 2147483647 (the timer limit, about 24.8 days).",
+    );
+  }
+  const clientSignal = options.signal;
   return {
     async call(op, account, params, callOptions) {
-      let headers: Record<string, string>;
-      try {
-        headers = {
-          "content-type": "application/json",
-          ...((await options.getHeaders?.()) ?? {}),
-        };
-      } catch {
-        // fetch was never called, so nothing was sent: a disconnect is 4900 and any other failure is not submitted.
-        throwIfAbortedBeforeDispatch(callOptions.signal);
-        throw new CantonPrivyCip103Error(
+      // One controller per call: the call's own signal and the client's signal abort it, and so does the deadline.
+      const controller = new AbortController();
+      const unlinkCall = linkAbortSignal(callOptions.signal, controller);
+      const unlinkClient = linkAbortSignal(clientSignal, controller);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
+      const timeoutError = () =>
+        new CantonPrivyCip103Error(
           CODES.internalError,
-          "The Canton backend could not be reached.",
-          { transport: "network", submitted: false },
+          "The Canton backend did not answer in time.",
+          { transport: "timeout" },
         );
-      }
-      // Until fetch is called nothing was sent, so an abort here is not submitted.
-      throwIfAbortedBeforeDispatch(callOptions.signal);
-      let response: Response;
       try {
-        response = await fetchImplementation(url, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            protocol: CANTON_PRIVY_CIP103_PROTOCOL,
-            version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
-            op,
-            account: {
-              partyId: account.partyId,
-              publicKeyBase64: account.publicKeyBase64,
-            },
-            params,
-          }),
-          ...(callOptions.signal ? { signal: callOptions.signal } : {}),
-        });
-      } catch {
-        throw new CantonPrivyCip103Error(
-          CODES.internalError,
-          "The Canton backend could not be reached.",
-          { transport: "network" },
-        );
+        let headers: Record<string, string>;
+        try {
+          // Nothing was sent yet: a client or call already aborted does not even ask for headers.
+          throwIfAbortedBeforeDispatch(controller.signal);
+          const acquired = options.getHeaders?.();
+          headers = {
+            "content-type": "application/json",
+            ...((acquired === undefined
+              ? undefined
+              : await raceAbort(acquired, controller.signal)) ?? {}),
+          };
+        } catch {
+          // fetch was never called, so nothing was sent: a disconnect is 4900 and any other failure is not submitted.
+          throwIfAbortedBeforeDispatch(controller.signal);
+          throw new CantonPrivyCip103Error(
+            CODES.internalError,
+            "The Canton backend could not be reached.",
+            { transport: "network", submitted: false },
+          );
+        }
+        // Until fetch is called nothing was sent, so an abort here is not submitted.
+        throwIfAbortedBeforeDispatch(controller.signal);
+        if (timeoutMs !== undefined) {
+          timer = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, timeoutMs);
+        }
+        let response: Response;
+        try {
+          response = await raceAbort(
+            fetchImplementation(url, {
+              method: "POST",
+              headers,
+              body: JSON.stringify({
+                protocol: CANTON_PRIVY_CIP103_PROTOCOL,
+                version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+                op,
+                account: {
+                  partyId: account.partyId,
+                  publicKeyBase64: account.publicKeyBase64,
+                },
+                params,
+              }),
+              // Only when something can abort it, so a fetch without signal support still works unbounded.
+              ...(callOptions.signal || clientSignal || timeoutMs !== undefined
+                ? { signal: controller.signal }
+                : {}),
+            }),
+            controller.signal,
+          );
+        } catch {
+          if (timedOut) throw timeoutError();
+          throw new CantonPrivyCip103Error(
+            CODES.internalError,
+            "The Canton backend could not be reached.",
+            { transport: "network" },
+          );
+        }
+        let json: unknown;
+        try {
+          // A body read that ignores the signal must not outlive the deadline either.
+          json = await raceAbort(response.json(), controller.signal);
+        } catch {
+          json = undefined;
+        }
+        if (timedOut) throw timeoutError();
+        // Aborted (by the client) while the body was read: the call was sent, so its outcome is unknown.
+        if (controller.signal.aborted) {
+          throw new CantonPrivyCip103Error(
+            CODES.internalError,
+            "The Canton backend could not be reached.",
+            { transport: "network" },
+          );
+        }
+        return decodeCip103Response({
+          ok: response.ok,
+          status: response.status,
+          json,
+        }) as never;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        unlinkCall();
+        unlinkClient();
       }
-      let json: unknown;
-      try {
-        json = await response.json();
-      } catch {
-        json = undefined;
-      }
-      return decodeCip103Response({
-        ok: response.ok,
-        status: response.status,
-        json,
-      }) as never;
     },
   };
 }
