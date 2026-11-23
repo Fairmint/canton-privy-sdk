@@ -527,6 +527,35 @@ describe("createCantonPrivyFetchClient deadline and signal", () => {
     });
   });
 
+  it("the client's signal rejects a call whose body read ignores the signal", async () => {
+    const controller = new AbortController();
+    let bodyRead = false;
+    const client = createCantonPrivyFetchClient({
+      url: "/api/canton",
+      fetch: (async () =>
+        ({
+          ok: true,
+          status: 200,
+          json: () => {
+            bodyRead = true;
+            return new Promise<unknown>(() => undefined);
+          },
+        }) as unknown as Response) as typeof fetch,
+      signal: controller.signal,
+    });
+    const inFlight = client
+      .call("ledgerApi", account, {} as never, {})
+      .catch((e: unknown) => e);
+    await vi.waitFor(() => {
+      expect(bodyRead).toBe(true);
+    });
+    controller.abort();
+    await expect(inFlight).resolves.toMatchObject({
+      code: CANTON_PRIVY_CIP103_ERROR_CODES.internalError,
+      data: { transport: "network" },
+    });
+  });
+
   it("answers within the deadline as usual, and clears its timer", async () => {
     vi.useFakeTimers();
     const client = createCantonPrivyFetchClient({

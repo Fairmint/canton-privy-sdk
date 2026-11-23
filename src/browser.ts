@@ -566,6 +566,14 @@ export function createCantonPrivyFetchClient(options: {
           json = undefined;
         }
         if (timedOut) throw timeoutError();
+        // Aborted (by the client) while the body was read: the call was sent, so its outcome is unknown.
+        if (controller.signal.aborted) {
+          throw new CantonPrivyCip103Error(
+            CODES.internalError,
+            "The Canton backend could not be reached.",
+            { transport: "network" },
+          );
+        }
         return decodeCip103Response({
           ok: response.ok,
           status: response.status,
