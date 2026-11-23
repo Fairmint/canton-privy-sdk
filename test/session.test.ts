@@ -467,11 +467,105 @@ describe("wallet selection", () => {
       phase: "load",
     });
     expect(t.session.getSnapshot().wallet?.address).toBe(created!.address);
-    // A ready, non-empty list that drops it ends the hold; with nothing selected, "create" is offered again.
+    // A ready, non-empty list that drops it (the external wallet still listed) does not end the hold either: only a
+    // logout or another user does, so "create" is never offered again for this user.
     t.session.update(t.hook({ wallets: [external(other!)], createWallet }));
     t.session.setWallet(null);
     t.session.update(t.hook({ wallets: [], createWallet }));
-    expect(t.session.getSnapshot().walletStep).toBe("create");
+    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    expect(createWallet).toHaveBeenCalledTimes(1);
+  });
+
+  it("never creates a second wallet when Privy's list drops the created wallet but keeps a selected external one", async () => {
+    const [other, created] = [
+      await createEd25519Key("o"),
+      await createEd25519Key("c"),
+    ];
+    const t = await setup({ keys: [other!, created!] });
+    const createWallet = vi.fn(async () => ({ address: created!.address }));
+    t.session.update(
+      t.hook({ wallets: [external(other!)], createWallet, user: {} }),
+    );
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "done",
+    });
+    t.session.update(
+      t.hook({
+        wallets: [external(other!), embedded(created!)],
+        createWallet,
+        user: {},
+      }),
+    );
+    t.session.setWallet(other!.address);
+    // The embedded wallet drops out for a moment while the external one stays listed and linkedAccounts is stale.
+    t.session.update(
+      t.hook({ wallets: [external(other!)], createWallet, user: {} }),
+    );
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    expect(createWallet).toHaveBeenCalledTimes(1);
+  });
+
+  it("selects the new user's wallet when another user is seen while a create is pending", async () => {
+    const [mine, theirs] = [
+      await createEd25519Key("a"),
+      await createEd25519Key("b"),
+    ];
+    const t = await setup({ keys: [mine!, theirs!] });
+    const gate = deferred<{ readonly address: string }>();
+    const createWallet = vi.fn(() => gate.promise);
+    t.session.update(
+      t.hook({ wallets: [], createWallet, user: { id: "did:privy:a" } }),
+    );
+    const result = t.session.createWallet();
+    await flush();
+    expect(t.session.getSnapshot().operation).toBe("create-wallet");
+    t.session.update(
+      t.hook({
+        wallets: [embedded(theirs!)],
+        createWallet,
+        user: { id: "did:privy:b" },
+      }),
+    );
+    // Selected at once, in the same update: the old user's create no longer holds the selection.
+    expect(t.session.getSnapshot().wallet?.address).toBe(theirs!.address);
+    await expect(result).resolves.toEqual({ status: "superseded" });
+    expect(t.session.getSnapshot()).toMatchObject({
+      operation: null,
+      phase: "load",
+    });
+    expect(t.session.getSnapshot().wallet?.address).toBe(theirs!.address);
+    // The old user's late answer selects nothing for the new user.
+    gate.resolve({ address: mine!.address });
+    await flush();
+    expect(t.session.getSnapshot().wallet?.address).toBe(theirs!.address);
+  });
+
+  it("selects a wallet listed while a create ran once Privy rejects the create", async () => {
+    const other = await createEd25519Key("o");
+    const t = await setup({ keys: [other!] });
+    const gate = deferred<{ readonly address: string }>();
+    const createWallet = vi.fn(() => gate.promise);
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    const result = t.session.createWallet();
+    await flush();
+    // Listed while the create runs: left alone, so the create is not superseded.
+    t.session.update(t.hook({ wallets: [external(other!)], createWallet }));
+    expect(t.session.getSnapshot()).toMatchObject({
+      operation: "create-wallet",
+      wallet: null,
+    });
+    gate.reject(new Error("privy failed"));
+    await expect(result).resolves.toEqual({ status: "failed" });
+    // The step is over: the only listed wallet is selected with no further update().
+    expect(t.session.getSnapshot().wallet?.address).toBe(other!.address);
+    expect(t.session.getSnapshot().walletStep).toBe("select");
   });
 
   it("never creates a second wallet when a listed created wallet is held over a momentary empty list", async () => {

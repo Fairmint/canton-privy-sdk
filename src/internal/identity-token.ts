@@ -41,17 +41,17 @@ export interface PrivyIdentityTokenReader {
  * `getIdentityToken` takes no user: it answers for whatever Privy session exists while it runs. So a fetch counts only
  * while no user change happened since it started. The reader learns of a change two ways: pushed, by `userChanged()`,
  * which the app must call from its user-change effect (or which `createCantonPrivySession` calls when it owns the
- * reader); and sampled, by reading `userId` at each call and at each fetch's end. Only the push closes the window
- * where the session goes A -> B -> A with no read in between: sampling alone sees A both times and would hand A a
- * fetch that ran during B's session. A change (pushed or sampled) drops every pending fetch and clears the missing
- * mark; a push naming a user the reader already sampled is not a new change (the sample already dropped the older
- * fetches), so it keeps the fetch that read started (that fetch may still answer, but marks no one missing). A push
- * without an id always counts as a change. After a change, a read starts a fresh fetch in the new session. A dropped
- * fetch answers its callers null and marks no one missing. A fetch that does not settle within `timeoutMs` answers
- * null, is dropped and marks no one missing, so a stalled request never blocks later reads. Only a fetch that resolved with no token marks the user
- * missing: a failed (rejected) fetch answers null and marks no one, so a transient failure (a 429, a network blip)
- * never leaves the user without a token. Every push clears the missing mark, and a fetch a push kept marks no one. The
- * reader resolves null when there is no token and never rejects.
+ * reader); and sampled, by reading `userId` at each call and at each fetch's end. Only the push closes the window where
+ * the session goes A -> B -> A with no read in between: sampling alone sees A both times and would hand A a fetch that
+ * ran during B's session. A change (pushed or sampled) drops every pending fetch and clears the missing mark; a push
+ * naming a user the reader already sampled is not a new change (the sample already dropped the older fetches), so it
+ * keeps the fetch that read started (that fetch may still answer, but marks no one missing). A push without an id
+ * always counts as a change. After a change, a read starts a fresh fetch in the new session. A dropped fetch answers
+ * its callers null and marks no one missing. A fetch that does not settle within `timeoutMs` answers null, is dropped
+ * and marks no one missing, so a stalled request never blocks later reads. Only a fetch that resolved with no token
+ * marks the user missing: a failed (rejected) fetch answers null and marks no one, so a transient failure (a 429, a
+ * network blip) never leaves the user without a token. Every push clears the missing mark, and a fetch a push kept
+ * marks no one. The reader resolves null when there is no token and never rejects.
  *
  * Throws `INVALID_SIGNING_REQUEST` when `timeoutMs` is not a whole number of milliseconds from 1 to 2147483647 (the
  * timer limit).
