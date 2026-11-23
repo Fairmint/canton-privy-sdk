@@ -933,6 +933,11 @@ function validatePartyHint(value: unknown, publicKeyBase64: string): string {
   return partyHint;
 }
 
+/** A party list and whether the backend looked up the requested hints (false: they are unchecked, none is known free). */
+interface CheckedPartyList extends CantonPrivyPartyList {
+  readonly hintsChecked: boolean;
+}
+
 /**
  * The key's parties, from the backend's `listParties`, checked: each is in the key's namespace and its hint is the part
  * before `::`. Null when the backend does not offer or refuses `listParties` ({@link LIST_UNAVAILABLE_CODES}). Any
@@ -943,7 +948,7 @@ async function readPartyList(
   publicKeyBase64: string,
   hints: readonly string[],
   signal: AbortSignal | undefined,
-): Promise<CantonPrivyPartyList | null> {
+): Promise<CheckedPartyList | null> {
   const fingerprint = deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64);
   // Any party ID in the key's namespace names the account; only its key counts.
   const account: CantonPrivyCip103Account = Object.freeze({
@@ -978,7 +983,8 @@ async function readPartyList(
   if (
     !isRecord(listed) ||
     !Array.isArray(listed["parties"]) ||
-    typeof listed["complete"] !== "boolean"
+    typeof listed["complete"] !== "boolean" ||
+    (listed["hintsChecked"] !== undefined && listed["hintsChecked"] !== false)
   ) {
     throw invalid();
   }
@@ -1008,6 +1014,7 @@ async function readPartyList(
   return Object.freeze({
     parties: Object.freeze(parties),
     complete: listed["complete"],
+    hintsChecked: listed["hintsChecked"] !== false,
   });
 }
 
@@ -1025,7 +1032,9 @@ interface PartyDiscovery {
  * the next {@link SUGGESTED_HINT_LOOKUPS} suggestions (`base`, `base-2`, ...) exactly, so when the participant's list is
  * incomplete the suggestion is still one the backend checked: while every hint asked so far is taken, the next batch is
  * asked, up to {@link MAX_SUGGESTION_BATCHES}. With none confirmed free after that, `suggestedHint` is undefined and the
- * parties found so far are still returned (onboarding may recover one; listing throws `STATE_CONFLICT`). A backend that cannot list answers `list: null` and rc.6's default hint (onboarding then recovers that
+ * parties found so far are still returned (onboarding may recover one; listing throws `STATE_CONFLICT`). When the
+ * backend says it could not check the hints (`hintsChecked: false`), the parties it found are returned with rc.6's
+ * default hint, as for a backend that cannot list. A backend that cannot list answers `list: null` and rc.6's default hint (onboarding then recovers that
  * party when it exists, or creates it). Read-only: the backend's `findParty` op, which may record a party, is never
  * called here.
  */
@@ -1057,6 +1066,17 @@ async function discoverParties(
       });
     }
     for (const party of list.parties) found.set(party.partyId, party);
+    if (!list.hintsChecked) {
+      // The backend could not look the hints up (an incomplete list, no exact lookup): keep the parties it found, so a
+      // hosted one is still recovered, and offer only rc.6's default hint, as a backend that cannot list does.
+      return Object.freeze({
+        list: Object.freeze({
+          parties: Object.freeze(sorted()),
+          complete: false,
+        }),
+        suggestedHint: deriveCantonPrivyPartyHint(publicKeyBase64),
+      });
+    }
     for (const hint of hints) asked.add(hint);
     const parties = sorted();
     const suggestedHint = suggestCantonPrivyPartyHint({

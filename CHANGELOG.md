@@ -41,8 +41,9 @@ hostedHere }], complete }`, sorted by hint. Parties of the key on other particip
   incomplete, or the port can only look parties up, the backend looks up the requested `hints` (at most 8) and rc.6's
   default hint exactly; the browser asks for its suggestions in batches of 4, up to 16, so it never suggests a hint
   nothing checked (`STATE_CONFLICT` from `listCantonPrivyParties` when none is free). The lookups stop when the
-  request's signal aborts; a port with `listParties` but no `findParty` whose list is incomplete is refused (4200) when
-  hints are asked, so the browser falls back to rc.6's default hint.
+  request's signal aborts; a port with `listParties` but no `findParty` whose list is incomplete answers the parties
+  its scan found with `hintsChecked: false` when hints are asked, so the browser still recovers a hosted party it
+  found and otherwise falls back to rc.6's default hint, never to an unchecked short hint.
 - `CantonPrivyCip103Backend.handle(body, auth, { signal? })`: `createCantonPrivyServer` passes the request's signal,
   which the party listing and the `allocate` hook receive.
 - **`suggestCantonPrivyPartyHint({ base?, taken? })`** and **`CANTON_PRIVY_DEFAULT_PARTY_HINT`** (`wallet`) (root): a

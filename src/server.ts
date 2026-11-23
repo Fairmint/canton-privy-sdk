@@ -2536,17 +2536,12 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       complete = listed["complete"];
     }
     const requestedHints = (hintsParam as string[] | undefined) ?? [];
-    if (
+    // An incomplete list and no exact lookup: the requested hints go unchecked. The parties the scan found are still
+    // answered (a hosted one can be recovered), marked so the caller never takes a hint outside them as free.
+    const hintsUnchecked =
       !complete &&
       typeof party.ledger.findParty !== "function" &&
-      requestedHints.length > 0
-    ) {
-      // The requested hints were not checked: answering would let the caller take a hint outside the scan as free.
-      throw fail(
-        CODES.unsupportedMethod,
-        "The party list is incomplete and the requested hints cannot be looked up.",
-      );
-    }
+      requestedHints.length > 0;
     if (!complete && typeof party.ledger.findParty === "function") {
       const lookupAborted = () =>
         new CantonPrivyError(
@@ -2610,7 +2605,11 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       .sort((a, b) =>
         a.partyHint < b.partyHint ? -1 : a.partyHint > b.partyHint ? 1 : 0,
       );
-    return Object.freeze({ parties: Object.freeze(parties), complete });
+    return Object.freeze({
+      parties: Object.freeze(parties),
+      complete,
+      ...(hintsUnchecked ? { hintsChecked: false as const } : {}),
+    });
   }
 
   async function allocateParty(

@@ -415,18 +415,35 @@ describe("backend listParties", () => {
     expect(partyLedger.findPartyMock.mock.calls.length).toBe(before);
   });
 
-  it("refuses requested hints it cannot check: an incomplete list without findParty is 4200", async () => {
+  it("marks requested hints it cannot check: an incomplete list without findParty answers hintsChecked: false", async () => {
     const key = await createEd25519Key();
-    const partyLedger = createTestPartyLedger({ list: { complete: false } });
+    const partyLedger = createTestPartyLedger({
+      list: { complete: false },
+      existing: [`wallet::${key.fingerprint}`],
+    });
     const backend = await backendWith(partyLedger);
+    // The scanned parties are still answered; only the hints are marked unchecked.
     expect(
       (
         await backend.handle(
-          envelope("listParties", accountOf(key), { hints: ["wallet"] }),
+          envelope("listParties", accountOf(key), { hints: ["wallet-2"] }),
           "s",
         )
       ).body,
-    ).toMatchObject({ error: { code: 4200, data: { submitted: false } } });
+    ).toEqual({
+      result: {
+        parties: [
+          {
+            partyId: `wallet::${key.fingerprint}`,
+            partyHint: "wallet",
+            hostedHere: true,
+          },
+        ],
+        complete: false,
+        hintsChecked: false,
+      },
+    });
+    partyLedger.parties.clear();
     // Without hints, the incomplete list itself is still answered.
     expect(
       (await backend.handle(envelope("listParties", accountOf(key), {}), "s"))
@@ -436,6 +453,38 @@ describe("backend listParties", () => {
 });
 
 describe("listCantonPrivyParties and the default onboarding", () => {
+  it("still recovers a hosted party an incomplete scan found when the backend cannot check the hints", async () => {
+    const key = await createEd25519Key();
+    const walletParty = `wallet::${key.fingerprint}`;
+    // Onboarded as wallet while the list was complete; the participant has since outgrown the scan, without findParty.
+    const partyLedger = createTestPartyLedger({
+      list: { complete: false },
+      existing: [walletParty],
+    });
+    const backend = clientFor(await backendWith(partyLedger));
+    await expect(
+      listCantonPrivyParties({ wallet: walletOf(key), backend }),
+    ).resolves.toEqual({
+      parties: [
+        { partyId: walletParty, partyHint: "wallet", hostedHere: true },
+      ],
+      complete: false,
+      suggestedHint: deriveCantonPrivyPartyHint(key.publicKeyBase64),
+    });
+    const wallet = walletOf(key);
+    await expect(
+      onboardCantonPrivyParty({ wallet, audience: AUDIENCE, backend }),
+    ).resolves.toMatchObject({ partyId: walletParty });
+    // No second party for the same key.
+    expect(
+      partyLedger.parties.has(deriveCantonPrivyPartyId(key.publicKeyBase64)),
+    ).toBe(false);
+    // Without findParty the port re-prepares the same party, and the ledger reports it already existed.
+    expect(partyLedger.generateTopology).toHaveBeenCalledWith(
+      expect.objectContaining({ partyHint: "wallet" }),
+    );
+  });
+
   it("falls back to the rc.6 default when the backend cannot check the suggested hints", async () => {
     const key = await createEd25519Key();
     const legacy = deriveCantonPrivyPartyId(key.publicKeyBase64);

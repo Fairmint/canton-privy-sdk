@@ -767,11 +767,16 @@ export interface CantonPrivyCip103Wire {
    * namespace (the browser sends rc.6's `deriveCantonPrivyPartyId(key)`); only its key counts, so `resolveAccount`
    * must not require the app's own party record for it. `hints` (at most 8) are looked up exactly as well when the
    * participant's list could not be read to the end, so a hint the app is about to suggest or recover is never missed.
+   * When they could not be (an incomplete list and a port without `findParty`), the answer carries
+   * `hintsChecked: false`: the parties the scan found still count, but no hint outside them is known to be free.
    * A read: it creates and records nothing.
    */
   readonly listParties: {
     readonly params: { readonly hints?: readonly string[] };
-    readonly result: CantonPrivyPartyList;
+    readonly result: CantonPrivyPartyList & {
+      /** False when the requested `hints` were not looked up (absent when they were, or when none were asked). */
+      readonly hintsChecked?: false;
+    };
   };
 }
 
