@@ -415,6 +415,86 @@ describe("backend listParties", () => {
     expect(partyLedger.findPartyMock.mock.calls.length).toBe(before);
   });
 
+  it("still looks up the rc.6 default and requested hints a complete (possibly cached) list does not show", async () => {
+    const key = await createEd25519Key();
+    const partyLedger = createTestPartyLedger({ lookup: true, list: true });
+    // Another server instance allocated `wallet` after this port's cached scan: the list does not show it.
+    partyLedger.listPartiesMock.mockResolvedValueOnce({
+      parties: [],
+      complete: true,
+    });
+    partyLedger.parties.add(`wallet::${key.fingerprint}`);
+    const backend = await backendWith(partyLedger);
+    const body = (
+      await backend.handle(
+        envelope("listParties", accountOf(key), { hints: ["wallet"] }),
+        "s",
+      )
+    ).body;
+    expect(body).toMatchObject({
+      result: {
+        parties: [{ partyId: `wallet::${key.fingerprint}`, hostedHere: true }],
+      },
+    });
+    expect(partyLedger.findPartyMock).toHaveBeenCalled();
+  });
+
+  it("skips a failed exact lookup when the list is complete, instead of failing the listing", async () => {
+    const key = await createEd25519Key();
+    const partyLedger = createTestPartyLedger({
+      lookup: true,
+      list: true,
+      existing: [`nick::${key.fingerprint}`],
+    });
+    partyLedger.findPartyMock.mockRejectedValue(new Error("lookup down"));
+    const backend = await backendWith(partyLedger);
+    expect(
+      (
+        await backend.handle(
+          envelope("listParties", accountOf(key), { hints: ["wallet"] }),
+          "s",
+        )
+      ).body,
+    ).toMatchObject({
+      result: {
+        parties: [{ partyId: `nick::${key.fingerprint}` }],
+        complete: true,
+      },
+    });
+  });
+
+  it("does not wait on a listParties port that ignores the request's signal", async () => {
+    const key = await createEd25519Key();
+    const partyLedger = createTestPartyLedger({ lookup: true, list: true });
+    partyLedger.listPartiesMock.mockImplementationOnce(
+      () => new Promise(() => undefined),
+    );
+    const backend = await backendWith(partyLedger);
+    const controller = new AbortController();
+    const pending = backend.handle(
+      envelope("listParties", accountOf(key), {}),
+      "s",
+      {
+        signal: controller.signal,
+      },
+    );
+    await vi.waitFor(() => {
+      expect(partyLedger.listPartiesMock).toHaveBeenCalledTimes(1);
+    });
+    controller.abort();
+    expect((await pending).body).toMatchObject({
+      error: { data: { submitted: false } },
+    });
+    // Already aborted: the port is never called.
+    const aborted = new AbortController();
+    aborted.abort();
+    await backend.handle(envelope("listParties", accountOf(key), {}), "s", {
+      signal: aborted.signal,
+    });
+    expect(partyLedger.listPartiesMock).toHaveBeenCalledTimes(1);
+    expect(partyLedger.findPartyMock).not.toHaveBeenCalled();
+  });
+
   it("marks requested hints it cannot check: an incomplete list without findParty answers hintsChecked: false", async () => {
     const key = await createEd25519Key();
     const partyLedger = createTestPartyLedger({

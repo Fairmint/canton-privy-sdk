@@ -472,7 +472,8 @@ assert.deepEqual(portDiscovered, {
   complete: true,
   suggestedHint: "nick-2",
 });
-assert.equal(partyGets.length, 1);
+// One listing scan; the exact lookups of the rc.6 default and the requested hints follow it.
+assert.equal(partyGets.filter((url) => url.includes("/v2/parties?")).length, 1);
 holders.add(onboarded.partyId);
 const serverProvider = await createCantonPrivyCip103Provider({
   wallet: serverWallet,

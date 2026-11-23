@@ -2495,11 +2495,24 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     if (typeof party.ledger.listParties === "function") {
       let listed: unknown;
       try {
-        listed = await party.ledger.listParties({
-          publicKeyBase64,
-          publicKeyFingerprint,
-          ...(signal ? { signal } : {}),
-        });
+        // The signal goes to the port, and the call is raced against it too: a port that ignores it does not hold
+        // the request open, and an already-aborted request never starts the scan.
+        const listParties = party.ledger.listParties.bind(party.ledger);
+        listed = await raceAbort(
+          () =>
+            listParties({
+              publicKeyBase64,
+              publicKeyFingerprint,
+              ...(signal ? { signal } : {}),
+            }),
+          signal,
+          () =>
+            new CantonPrivyError(
+              "TRANSPORT_FAILED",
+              "transport",
+              "The party listing was aborted.",
+            ),
+        );
       } catch (error) {
         throw ledgerFailure(
           error,
@@ -2542,7 +2555,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       !complete &&
       typeof party.ledger.findParty !== "function" &&
       requestedHints.length > 0;
-    if (!complete && typeof party.ledger.findParty === "function") {
+    // Exact lookups for the rc.6 default and the requested hints the list did not show, even when the list says
+    // complete: a cached scan can predate a party another server instance allocated since.
+    if (typeof party.ledger.findParty === "function") {
       const lookupAborted = () =>
         new CantonPrivyError(
           "TRANSPORT_FAILED",
@@ -2571,6 +2586,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
             lookupAborted,
           );
         } catch (error) {
+          // With a complete list the lookups only add to it: a failed one is skipped, unless the request was aborted.
+          if (complete && !signal?.aborted) continue;
           throw ledgerFailure(
             error,
             "The ledger could not look up the party.",
