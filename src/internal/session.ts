@@ -150,6 +150,16 @@ export interface CantonPrivySessionInput {
 // ---------------------------------------------------------------------------
 // Snapshot and results.
 
+/** A row of the session's party step: {@link CantonPrivyPartyChoice} plus what this session found out about it. */
+export interface CantonPrivySessionPartyChoice extends CantonPrivyPartyChoice {
+  /**
+   * True when this session looked the party up (a returning visit's recovery, or `choose`) and the participant does
+   * not have it, for example a stored party that is gone. `choose` refuses it (`missing-party`); `create` may take its
+   * hint again. Reset when the parties are listed again.
+   */
+  readonly missing: boolean;
+}
+
 /** What the setup shows. */
 export type CantonPrivySessionPhase =
   /** Privy is not ready, or the user is not logged in. */
@@ -218,7 +228,7 @@ export interface CantonPrivySessionSnapshot<
   /** The loaded context, or null before `load`. Kept across a wallet change; cleared on logout. */
   readonly context: CantonPrivySessionContext | null;
   /** The party step's rows for the selected key (`cantonPrivyPartyChoices`), or null before the list loaded. */
-  readonly parties: readonly CantonPrivyPartyChoice[] | null;
+  readonly parties: readonly CantonPrivySessionPartyChoice[] | null;
   /** `listParties`' `complete`: false when the participant's list was cut short. */
   readonly partiesComplete: boolean;
   /** The confirmed-free hint for "create another party" (`""` before the list). */
@@ -261,6 +271,8 @@ export type CantonPrivySessionRefusal =
   | "not-loaded"
   /** `choose(hint)` for a hint none of `parties` has. */
   | "unknown-party"
+  /** `choose(hint)` for a row the participant does not have (`missing`): choosing never creates a party. */
+  | "missing-party"
   /** `createWallet()` while Privy already has a linked Solana embedded wallet. */
   | "wallet-exists"
   /** `createWallet()` with no `createWallet` in the hook state. */
@@ -339,9 +351,10 @@ export interface CantonPrivySession<TWallet extends PrivySolanaBrowserWallet> {
   /** Lists the key's parties again. Requires `load` first. */
   refreshParties(): Promise<CantonPrivySessionResult>;
   /**
-   * Uses one of `parties` by its hint, with purpose `choose-party` (a listed party is recovered: nothing is signed).
-   * The hint is not validated: an existing party keeps its own, possibly older, hint. Then it remembers the hint and
-   * re-reads the policy (`lastChoice.policyFollowed`).
+   * Uses one of `parties` by its hint, with purpose `choose-party`. It only looks the party up (`findParty`): it never
+   * approves, signs or allocates, so `lastChoice.recovered` is true. A row the participant does not have is refused
+   * `missing-party` (and marked `missing`); creating a party is `create`. The hint is not validated: an existing party
+   * keeps its own, possibly older, hint. Then it remembers the hint and re-reads the policy (`lastChoice.policyFollowed`).
    */
   choose(hint: string): Promise<CantonPrivySessionResult>;
   /**
@@ -358,7 +371,10 @@ export interface CantonPrivySession<TWallet extends PrivySolanaBrowserWallet> {
   /** Builds the provider again after a `build-provider` failure; otherwise refused `nothing-to-retry`. */
   retry(): CantonPrivySessionResult;
   clearError(): void;
-  /** Why `create(hint)` would be refused, for the button: `policy`, a hint code, or null. */
+  /**
+   * Why `create(hint)` would be refused, for the button: `policy`, a hint code, or null. A `missing` row's hint is not
+   * `taken`.
+   */
   createBlocker(hint: string): CantonPrivyPartyHintError | "policy" | null;
   /** The session as a live wallet option for node-sdk's connector. */
   asWalletOption(options?: {
@@ -455,6 +471,8 @@ export function createCantonPrivySessionCore<
   let requested: CantonPrivyApprovalMode = input.approval ?? "prompt";
   let operation: CantonPrivySessionStep | null = null;
   let lastChoice: CantonPrivySessionChoice | null = null;
+  // The parties of the current list a lookup found missing (replaced, never mutated, so the rows memo sees a change).
+  let missingPartyIds: ReadonlySet<string> = EMPTY_SET;
   let error: CantonPrivySessionSnapshot<TWallet>["error"] = null;
   let provider: CantonPrivyUserSignedProvider | null = null;
   let buildIdentity: string | null = null;
@@ -480,7 +498,8 @@ export function createCantonPrivySessionCore<
     fingerprint: string | null;
     partyId: string | null;
     policy: CantonPrivyPartyPolicy | undefined;
-    value: readonly CantonPrivyPartyChoice[] | null;
+    missing: ReadonlySet<string>;
+    value: readonly CantonPrivySessionPartyChoice[] | null;
   } | null = null;
   let approvalMemo: CantonPrivySessionApproval | null = null;
 
@@ -541,7 +560,7 @@ export function createCantonPrivySessionCore<
     return wallet ? fingerprintOf(wallet.address) : null;
   }
 
-  function choices(): readonly CantonPrivyPartyChoice[] | null {
+  function choices(): readonly CantonPrivySessionPartyChoice[] | null {
     const fingerprint = currentFingerprint();
     const policy = context?.partyPolicy;
     if (
@@ -549,7 +568,8 @@ export function createCantonPrivySessionCore<
       choicesMemo.discovery === discovery &&
       choicesMemo.fingerprint === fingerprint &&
       choicesMemo.partyId === partyId &&
-      choicesMemo.policy === policy
+      choicesMemo.policy === policy &&
+      choicesMemo.missing === missingPartyIds
     ) {
       return choicesMemo.value;
     }
@@ -562,9 +582,21 @@ export function createCantonPrivySessionCore<
               publicKeyFingerprint: fingerprint,
               currentPartyId: partyId,
               ...(policy ? { partyPolicy: policy } : {}),
-            }).map((choice) => Object.freeze(choice)),
+            }).map((choice) =>
+              Object.freeze({
+                ...choice,
+                missing: missingPartyIds.has(choice.partyId),
+              }),
+            ),
           );
-    choicesMemo = { discovery, fingerprint, partyId, policy, value };
+    choicesMemo = {
+      discovery,
+      fingerprint,
+      partyId,
+      policy,
+      missing: missingPartyIds,
+      value,
+    };
     return value;
   }
 
@@ -660,8 +692,11 @@ export function createCantonPrivySessionCore<
     resetWalletScope();
     // Another key has other parties.
     discovery = null;
+    missingPartyIds = EMPTY_SET;
     partyId = null;
     lastChoice = null;
+    // The old wallet's failure is not this one's.
+    error = null;
   }
 
   function logOut(): void {
@@ -680,8 +715,11 @@ export function createCantonPrivySessionCore<
     restoreStarted = false;
     context = null;
     discovery = null;
+    missingPartyIds = EMPTY_SET;
     partyId = null;
     lastChoice = null;
+    // The logged-out user's failure is not the next user's.
+    error = null;
     if (hadState) resetWalletScope();
   }
 
@@ -931,7 +969,8 @@ export function createCantonPrivySessionCore<
 
   async function runStep(
     step: CantonPrivySessionStep,
-    body: (scope: StepScope) => Promise<void>,
+    /** Resolves with a refusal when the step found it cannot go on (it took no action). */
+    body: (scope: StepScope) => Promise<CantonPrivySessionRefusal | void>,
   ): Promise<CantonPrivySessionResult> {
     if (disposed) return refused("disposed");
     if (operation !== null) return refused("busy");
@@ -990,8 +1029,8 @@ export function createCantonPrivySessionCore<
         publish();
         try {
           check();
-          await body(scope);
-          result = DONE;
+          const refusal = await body(scope);
+          result = refusal ? refused(refusal) : DONE;
         } catch (caught) {
           if (caught instanceof Superseded || signal.aborted || disposed) {
             result = tookEffect() ? DONE : SUPERSEDED;
@@ -1063,16 +1102,18 @@ export function createCantonPrivySessionCore<
     wallet: TWallet,
     ctx: CantonPrivySessionContext,
     hint: string,
-    purpose: "choose-party" | "create-party",
     scope: StepScope,
   ): Promise<CantonPrivyPartyResult> {
-    // Choosing or creating may allocate the party (topology the user signs).
+    // Creating allocates the party (topology the user signs).
     scope.markSubmitted();
     const result = await scope.guard(
       deps.onboard({
         wallet: userSignedWallet(wallet),
         audience: ctx.audience,
-        backend: input.backend({ purpose, signal: scope.signal }),
+        backend: input.backend({
+          purpose: "create-party",
+          signal: scope.signal,
+        }),
         partyHint: hint,
         signal: scope.signal,
       }),
@@ -1081,19 +1122,17 @@ export function createCantonPrivySessionCore<
     return result;
   }
 
-  /** Recovery: looks the party up and never approves, signs or allocates. Null when the participant lacks it. */
+  /** Recovery or a choice: looks the party up and never approves, signs or allocates. Null when the participant lacks it. */
   async function lookUpHint(
     wallet: TWallet,
     hint: string,
+    purpose: "recover-party" | "choose-party",
     scope: StepScope,
   ): Promise<string | null> {
     const found = await scope.guard(
       deps.findParty({
         publicKeyBase64: solanaAddressToEd25519PublicKeyBase64(wallet.address),
-        backend: input.backend({
-          purpose: "recover-party",
-          signal: scope.signal,
-        }),
+        backend: input.backend({ purpose, signal: scope.signal }),
         partyHint: hint,
         signal: scope.signal,
       }),
@@ -1145,6 +1184,7 @@ export function createCantonPrivySessionCore<
       // The context and the list take effect together.
       context = ctx;
       discovery = listed;
+      missingPartyIds = EMPTY_SET;
       scope.commit();
       if (!options.recoverPreferred || partyId !== null) return;
       const preferred = preferredCantonPrivyParty({
@@ -1155,8 +1195,17 @@ export function createCantonPrivySessionCore<
       });
       if (!preferred) return;
       // A miss (the stored party is gone) leaves the session at choose-party: creating one is the user's action.
-      const recovered = await lookUpHint(wallet, preferred.partyHint, scope);
-      if (recovered === null) return;
+      const recovered = await lookUpHint(
+        wallet,
+        preferred.partyHint,
+        "recover-party",
+        scope,
+      );
+      if (recovered === null) {
+        // Shown as missing, so `choose` refuses it and `create` may take its hint again.
+        missingPartyIds = new Set([preferred.partyId]);
+        return;
+      }
       partyId = recovered;
       error = null;
     });
@@ -1170,6 +1219,7 @@ export function createCantonPrivySessionCore<
       const wallet = selectedWallet();
       if (!wallet) throw new Superseded();
       discovery = await listInto(wallet, scope);
+      missingPartyIds = EMPTY_SET;
       scope.commit();
     });
   }
@@ -1177,12 +1227,17 @@ export function createCantonPrivySessionCore<
   async function settleChoice(
     wallet: TWallet,
     hint: string,
-    onboarded: CantonPrivyPartyResult,
+    onboarded: Pick<CantonPrivyPartyResult, "partyId" | "recovered">,
     relist: boolean,
     scope: StepScope,
   ): Promise<void> {
     // The party is in use from here on, whatever happens to the follow-ups below.
     partyId = onboarded.partyId;
+    if (missingPartyIds.has(onboarded.partyId)) {
+      const next = new Set(missingPartyIds);
+      next.delete(onboarded.partyId);
+      missingPartyIds = next;
+    }
     error = null;
     const choice: CantonPrivySessionChoice = Object.freeze({
       partyId: onboarded.partyId,
@@ -1216,25 +1271,23 @@ export function createCantonPrivySessionCore<
       return Promise.resolve(refused("not-loaded"));
     }
     const trimmed = typeof hint === "string" ? hint.trim() : "";
-    if (!rows.some((row) => row.partyHint === trimmed)) {
-      return Promise.resolve(refused("unknown-party"));
-    }
+    const row = rows.find((candidate) => candidate.partyHint === trimmed);
+    if (!row) return Promise.resolve(refused("unknown-party"));
+    if (row.missing) return Promise.resolve(refused("missing-party"));
     return runStep("choose-party", async (scope) => {
       const wallet = selectedWallet();
-      const ctx = context;
-      if (!wallet || !ctx) throw new Superseded();
-      const onboarded = await onboardHint(
-        wallet,
-        ctx,
-        trimmed,
-        "choose-party",
-        scope,
-      );
+      if (!wallet || !context) throw new Superseded();
+      // A choice only binds an existing party: it never approves, signs or allocates (creating is `create`).
+      const found = await lookUpHint(wallet, trimmed, "choose-party", scope);
+      if (found === null) {
+        missingPartyIds = new Set([...missingPartyIds, row.partyId]);
+        return "missing-party";
+      }
       await settleChoice(
         wallet,
         trimmed,
-        onboarded,
-        !onboarded.recovered,
+        { partyId: found, recovered: true },
+        false,
         scope,
       );
     });
@@ -1246,7 +1299,11 @@ export function createCantonPrivySessionCore<
     const policy = context?.partyPolicy;
     return cantonPrivyCreatePartyBlocker({
       hint: typeof hint === "string" ? hint : "",
-      choices: choices() ?? discovery?.parties ?? [],
+      // A missing row's hint is free to create again.
+      choices:
+        choices()?.filter((choice) => !choice.missing) ??
+        discovery?.parties ??
+        [],
       ...(policy ? { partyPolicy: policy } : {}),
     });
   }
@@ -1264,13 +1321,7 @@ export function createCantonPrivySessionCore<
       const wallet = selectedWallet();
       const ctx = context;
       if (!wallet || !ctx) throw new Superseded();
-      const onboarded = await onboardHint(
-        wallet,
-        ctx,
-        trimmed,
-        "create-party",
-        scope,
-      );
+      const onboarded = await onboardHint(wallet, ctx, trimmed, scope);
       await settleChoice(wallet, trimmed, onboarded, true, scope);
     });
   }
@@ -1389,6 +1440,7 @@ export function createCantonPrivySessionCore<
 }
 
 const EMPTY_WALLETS: readonly never[] = Object.freeze([]);
+const EMPTY_SET: ReadonlySet<string> = new Set<string>();
 
 function shallowEqual<T extends object>(left: T, right: T): boolean {
   const keys = Object.keys(left) as (keyof T)[];

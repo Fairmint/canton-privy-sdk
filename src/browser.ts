@@ -980,6 +980,7 @@ export {
   type CantonPrivySessionContext,
   type CantonPrivySessionErrorPhase,
   type CantonPrivySessionInput,
+  type CantonPrivySessionPartyChoice,
   type CantonPrivySessionPhase,
   type CantonPrivySessionRefusal,
   type CantonPrivySessionResult,

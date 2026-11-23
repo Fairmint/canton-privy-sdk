@@ -326,6 +326,33 @@ describe("wallet selection", () => {
     expect(t.session.getSnapshot().walletStep).toBe("unlisted");
   });
 
+  it("clears a step's failure on logout and on a change to another wallet or to none", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const t = await setup({ keys: [a!, b!] });
+    t.session.update(t.hook({ wallets: [embedded(a!), embedded(b!)] }));
+    t.loadContext.mockRejectedValue(new Error("offline"));
+
+    await expect(t.session.load()).resolves.toEqual({ status: "failed" });
+    expect(t.session.getSnapshot().error?.phase).toBe("load");
+    t.session.update(t.hook({ authenticated: false }));
+    expect(t.session.getSnapshot().error).toBeNull();
+
+    t.session.update(t.hook({ wallets: [embedded(a!), embedded(b!)] }));
+    await expect(t.session.load()).resolves.toEqual({ status: "failed" });
+    // Selecting the same wallet again is no change: the failure stays.
+    t.session.setWallet(t.session.getSnapshot().wallet!.address);
+    expect(t.session.getSnapshot().error?.phase).toBe("load");
+    const other =
+      t.session.getSnapshot().wallet!.address === a!.address ? b! : a!;
+    t.session.setWallet(other.address);
+    expect(t.session.getSnapshot().error).toBeNull();
+
+    await expect(t.session.load()).resolves.toEqual({ status: "failed" });
+    expect(t.session.getSnapshot().error?.phase).toBe("load");
+    t.session.setWallet(null);
+    expect(t.session.getSnapshot().error).toBeNull();
+  });
+
   it("is idempotent: the same hook state keeps the same snapshot", async () => {
     const t = await setup();
     const listener = vi.fn();
@@ -466,6 +493,7 @@ describe("load and the returning visit", () => {
         stored: false,
         listed: true,
         blocker: null,
+        missing: false,
       },
     ]);
     expect(snapshot.partiesComplete).toBe(true);
@@ -590,6 +618,109 @@ describe("load and the returning visit", () => {
     expect(t.partyLedger.allocate).not.toHaveBeenCalled();
     expect(t.partyLedger.parties.has(storedPartyId)).toBe(false);
     expect(latch.submitted).toEqual([]);
+  });
+
+  it("refuses to choose a stored party a recovery found missing: choosing never allocates", async () => {
+    const key = await createEd25519Key();
+    const storedPartyId = `gone::${key.fingerprint}`;
+    const latch = nodeLikeLatch();
+    const t = await setup({
+      keys: [key],
+      existing: (k) => [`alice::${k.fingerprint}`],
+      partyPolicy: { storedPartyId },
+      session: { latch },
+    });
+    t.session.update(t.hook());
+    await t.session.load({ recoverPreferred: true });
+    expect(t.session.getSnapshot().parties).toEqual([
+      expect.objectContaining({ partyHint: "alice", missing: false }),
+      expect.objectContaining({
+        partyId: storedPartyId,
+        listed: false,
+        missing: true,
+      }),
+    ]);
+    t.partyLedger.findPartyMock.mockClear();
+    await expect(t.session.choose("gone")).resolves.toEqual({
+      status: "refused",
+      reason: "missing-party",
+    });
+    expect(t.session.getSnapshot()).toMatchObject({
+      phase: "choose-party",
+      partyId: null,
+      lastChoice: null,
+      error: null,
+    });
+    expect(t.partyLedger.findPartyMock).not.toHaveBeenCalled();
+    expect(t.confirm).not.toHaveBeenCalled();
+    expect(t.signMessage).not.toHaveBeenCalled();
+    expect(t.partyLedger.generateTopology).not.toHaveBeenCalled();
+    expect(t.partyLedger.allocate).not.toHaveBeenCalled();
+    expect(t.partyLedger.parties.has(storedPartyId)).toBe(false);
+    expect(t.purposes).not.toContain("choose-party");
+    expect(t.purposes).not.toContain("create-party");
+    expect(latch.submitted).toEqual([]);
+    // The missing row's hint is free to create (the user's explicit action); a listed party still chooses.
+    expect(t.session.createBlocker("gone")).toBeNull();
+    await expect(t.session.choose("alice")).resolves.toEqual({
+      status: "done",
+    });
+    expect(t.session.getSnapshot()).toMatchObject({
+      partyId: `alice::${key.fingerprint}`,
+      lastChoice: { partyId: `alice::${key.fingerprint}`, recovered: true },
+    });
+    expect(t.signMessage).not.toHaveBeenCalled();
+    expect(t.partyLedger.allocate).not.toHaveBeenCalled();
+    expect(latch.submitted).toEqual([]);
+    await waitForPhase(t.session, "ready");
+  });
+
+  it("refuses a choice whose lookup misses at choose time, marking the row missing", async () => {
+    const key = await createEd25519Key();
+    const storedPartyId = `gone::${key.fingerprint}`;
+    const latch = nodeLikeLatch();
+    const t = await setup({
+      keys: [key],
+      partyPolicy: { storedPartyId },
+      session: { latch },
+    });
+    t.session.update(t.hook());
+    // A plain load does not look the stored party up: the row is not yet known to be missing.
+    await t.session.load();
+    expect(t.session.getSnapshot().parties).toEqual([
+      expect.objectContaining({ partyId: storedPartyId, missing: false }),
+    ]);
+    expect(t.session.createBlocker("gone")).toBe("taken");
+    await expect(t.session.choose("gone")).resolves.toEqual({
+      status: "refused",
+      reason: "missing-party",
+    });
+    expect(t.partyLedger.findPartyMock).toHaveBeenCalledWith(
+      expect.objectContaining({ partyId: storedPartyId }),
+    );
+    expect(t.session.getSnapshot()).toMatchObject({
+      phase: "choose-party",
+      partyId: null,
+      lastChoice: null,
+      error: null,
+      parties: [
+        expect.objectContaining({ partyId: storedPartyId, missing: true }),
+      ],
+    });
+    expect(t.confirm).not.toHaveBeenCalled();
+    expect(t.signMessage).not.toHaveBeenCalled();
+    expect(t.partyLedger.generateTopology).not.toHaveBeenCalled();
+    expect(t.partyLedger.allocate).not.toHaveBeenCalled();
+    expect(t.purposes).not.toContain("create-party");
+    expect(latch.submitted).toEqual([]);
+    // Creating it is the user's explicit action, and clears the marker.
+    expect(t.session.createBlocker("gone")).toBeNull();
+    await expect(t.session.create("gone")).resolves.toEqual({ status: "done" });
+    expect(t.session.getSnapshot().partyId).toBe(storedPartyId);
+    expect(t.session.getSnapshot().parties?.some((row) => row.missing)).toBe(
+      false,
+    );
+    expect(latch.submitted).toEqual(["privy"]);
   });
 
   it("restores through the wallet option once logged in, once per session", async () => {
@@ -1013,7 +1144,7 @@ describe("the party step", () => {
     const t = await setup({
       existing: (key) => [`alice::${key.fingerprint}`],
       deps: {
-        onboard: async () => {
+        findParty: async () => {
           throw refusal;
         },
       },
@@ -1023,6 +1154,7 @@ describe("the party step", () => {
     await expect(t.session.choose("alice")).resolves.toEqual({
       status: "failed",
     });
+    expect(t.session.getSnapshot().partyId).toBeNull();
     const { error } = t.session.getSnapshot();
     expect(error?.phase).toBe("choose-party");
     expect(error?.error).toBe(refusal);
@@ -1452,7 +1584,7 @@ describe("the write latch", () => {
     expect(t.loadContext).toHaveBeenCalledTimes(1);
   });
 
-  it("marks the run submitted before onboarding a chosen or created party", async () => {
+  it("marks the run submitted before creating a party, never for a choice (a lookup)", async () => {
     const latch = nodeLikeLatch();
     const t = await setup({
       existing: (key) => [`alice::${key.fingerprint}`],
@@ -1462,8 +1594,9 @@ describe("the write latch", () => {
     await t.session.load({ recoverPreferred: true });
     expect(latch.submitted).toEqual([]);
     await t.session.choose("alice");
+    expect(latch.submitted).toEqual([]);
     await t.session.create("bob");
-    expect(latch.submitted).toEqual(["privy", "privy"]);
+    expect(latch.submitted).toEqual(["privy"]);
   });
 
   it("keeps a created party and its notice when the latch abandons the follow-up re-read", async () => {

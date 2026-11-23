@@ -11,7 +11,8 @@ changed; everything below is new in `@fairmint/canton-privy-sdk/browser`.
   (`subscribe`/`getSnapshot`, usable with `useSyncExternalStore`; no React import). The page pushes Privy's hook
   outputs with `update({ ready, authenticated, user, walletsReady, wallets, signMessage, createWallet })`. The snapshot
   carries codes only: `phase` (`login`, `wallet`, `load`, `choose-party`, `build-provider`, `ready`), `operation`,
-  `busy`, `walletStep`, `wallet`, `keyFingerprint`, `context`, `parties` (`cantonPrivyPartyChoices` rows),
+  `busy`, `walletStep`, `wallet`, `keyFingerprint`, `context`, `parties` (`cantonPrivyPartyChoices` rows, each with
+  `missing`: a lookup found the participant lacks it),
   `partiesComplete`, `suggestedHint`, `partyId`, `approval`, `provider`, `lastChoice` (with `policyFollowed`),
   `buildFailed` and `error { phase, error }`. A failed provider build stays visible (`buildFailed`, and `error` when no
   step failure is shown) until `retry()` or another party, wallet or login, whatever other step runs meanwhile. Actions (`createWallet`, `load({ recoverPreferred })`, `refreshParties`, `choose`, `create`,
@@ -22,17 +23,19 @@ changed; everything below is new in `@fairmint/canton-privy-sdk/browser`.
     `partyPolicy`) and an optional `refreshPolicy`.
   - A wallet change aborts the old wallet's calls, a party change disconnects the old provider, and a provider whose
     build finishes after its context ended is disconnected, never published. A logout forgets the wallet, context,
-    parties and party.
+    parties, party and last failure; a change to another wallet (or none) forgets the last failure too.
   - Steps run inside an optional shared write latch (`CantonPrivyWriteLatch`, which node-sdk's `WriteLatch` satisfies),
     and the provider is not built while anyone holds it. A latch refusal maps to `busy` or `disposed` by its `reason`
-    (anything else, or a rejecting `run`, is `latch-unavailable`); a step calls `markSubmitted()` before onboarding a
-    chosen or created party. A step the latch abandons after it took effect (a party in use, a list loaded) answers
+    (anything else, or a rejecting `run`, is `latch-unavailable`); a step calls `markSubmitted()` before creating a
+    party (a choice is a lookup and submits nothing). A step the latch abandons after it took effect (a party in use, a list loaded) answers
     `done` and keeps it; `superseded` means nothing was published. A returning visit's restore refused `busy` waits
     for the latch's next release or the next `update()`, never retrying in a loop.
   - Choosing another party drops the old party's provider at once, before the follow-up re-list and policy re-read.
   - Recovery (`load({ recoverPreferred })`, `restore()`) only looks the preferred party up (`findParty`): it never
     approves, signs, prepares or allocates, and when the participant lacks the party the session stays at
-    `choose-party`. Creating a party is always the user's explicit `create`.
+    `choose-party` with that row marked `missing`. `choose` also only looks the party up (`findParty`, purpose
+    `choose-party`): it never approves, signs or allocates, and a row the participant lacks is refused `missing-party`.
+    Creating a party is always the user's explicit `create`, which may take a `missing` row's hint.
   - A logout supersedes any step in flight, the first `createWallet()` included. The selected wallet, its party and
     provider hold while Privy's wallet list is loading or momentarily empty; only a list that really leaves the wallet
     out drops it.
