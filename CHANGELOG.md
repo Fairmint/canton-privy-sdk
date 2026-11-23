@@ -10,8 +10,11 @@ removed or changed; everything below is new in `@fairmint/canton-privy-sdk/brows
 - **`CantonPrivyConfirmQueue.settle(id, approved)`** replaces `settle(approved)`: the dialog answers the request it
   shows by its `id`, and a settle for any other `id` (a request already answered, aborted or disposed) does nothing.
   An id-less answer let a late click from an aborted request approve the next one, and in `auto` the dialog is the
-  only consent. Migration: capture the shown request's id in the handler, for example
-  `const request = queue.getSnapshot();` then `onApprove = () => queue.settle(request.id, true)`.
+  only consent. Migration: bind the buttons to the id of the request the dialog rendered (the snapshot it received
+  as props or in its render's closure), for example `<Dialog key={request.id} request={request} />` whose approve is
+  `() => queue.settle(request.id, true)`. Never read the id from `queue.getSnapshot()` inside the click handler: that
+  reads the request open when the click lands, so a stale click would approve a request the user never saw. Key the
+  dialog by `request.id` (or re-arm its buttons) so a button never carries over from one request to the next.
 
 ### Added
 
@@ -68,10 +71,13 @@ removed or changed; everything below is new in `@fairmint/canton-privy-sdk/brows
   describes the intent and asks; `ask(content, signal)` asks with ready content. One request at a time, an abort closes
   it as declined, a description too large to show in full declines, and `settle(request.id, approved)` answers that
   request once (an id that is not the open request's does nothing).
-- **Identity token.** `createPrivyIdentityTokenReader({ current, fetch, userId })` reads Privy's cached identity token
-  first, shares one fetch among the same user's concurrent callers (pending fetches are kept per user, so an
-  A -> B -> A switch shares A's), and does not ask again for a user it found none for (a later success for that user
-  clears it). A fetch whose user changed before it resolved is discarded: it answers no other user and marks no one missing.
+- **Identity token.** `createPrivyIdentityTokenReader({ current, fetch, userId, timeoutMs })` reads Privy's cached
+  identity token first, shares one fetch among the same user's concurrent callers, and does not ask again for a user
+  a fetch answered none for (a later success for that user, or a user change, clears it). A fetch counts only while
+  no user change was seen since it started (the reader sees `userId` at each call and at each fetch's end): a change
+  drops every pending fetch, so a read after it (A -> B -> A included) starts a fresh fetch in the new session, and
+  the dropped fetch's answer goes to no caller and marks no one missing. A fetch that does not settle within
+  `timeoutMs` (default 15 s) answers null, is dropped, and marks no one missing; a rejected fetch answers null too.
 - `StorageLike` (`getItem`, `setItem`, `removeItem`).
 
 ## 0.1.0-rc.8

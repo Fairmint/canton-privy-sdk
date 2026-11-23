@@ -47,8 +47,9 @@ describe("createCantonPrivyConfirmQueue", () => {
     queue.settle(firstId, true);
     await expect(first).resolves.toBe(false);
     const second = queue.ask({ title: "Send", lines: [] });
-    expect(queue.getSnapshot()).not.toBeNull();
-    queue.settle(queue.getSnapshot()!.id, true);
+    // The dialog binds its buttons to the request it rendered, never to getSnapshot() read at click time.
+    const rendered = queue.getSnapshot()!;
+    queue.settle(rendered.id, true);
     await expect(second).resolves.toBe(true);
   });
 
@@ -152,8 +153,8 @@ describe("createCantonPrivyConfirmQueue", () => {
     ).resolves.toBe(false);
     expect(queue.getSnapshot()).toBeNull();
     const pending = queue.confirm(messageIntent("ok"), { signal });
-    expect(queue.getSnapshot()).not.toBeNull();
-    queue.settle(queue.getSnapshot()!.id, true);
+    const rendered = queue.getSnapshot()!;
+    queue.settle(rendered.id, true);
     await expect(pending).resolves.toBe(true);
   });
 

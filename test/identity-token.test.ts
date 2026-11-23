@@ -131,7 +131,7 @@ describe("createPrivyIdentityTokenReader", () => {
     await expect(a3).resolves.toBe("token-a");
   });
 
-  it("shares A's pending fetch across an A -> B -> A switch", async () => {
+  it("starts a fresh fetch after an A -> B -> A switch and drops the fetch that straddled it", async () => {
     let user = "user-a";
     const answers: ((token: string | null) => void)[] = [];
     const fetch = vi.fn(
@@ -150,22 +150,121 @@ describe("createPrivyIdentityTokenReader", () => {
     const b1 = read();
     user = "user-a";
     const a2 = read();
-    // A's first fetch is still pending: the second A read shares it.
-    expect(fetch).toHaveBeenCalledTimes(2);
-    // A's fetch answered none while A is current: A is marked missing once, and not asked again.
+    // A's first fetch ran across the switch (it may have run under B's session): the new A read does not share it.
+    expect(fetch).toHaveBeenCalledTimes(3);
+    // The straddling fetch answers none (or another session's token) while A is current again: discarded, and A is
+    // not marked missing.
     answers[0]!(null);
-    // a1 started for A and A is current again, so it gets A's answer.
-    await expect(Promise.all([a1, a2])).resolves.toEqual([null, null]);
-    await expect(read()).resolves.toBeNull();
-    expect(fetch).toHaveBeenCalledTimes(2);
-    // B's answer arrives after the switch back: discarded, B is not marked.
+    await expect(a1).resolves.toBeNull();
     answers[1]!("token-b");
     await expect(b1).resolves.toBeNull();
-    user = "user-b";
-    const b2 = read();
+    answers[2]!("token-a");
+    await expect(a2).resolves.toBe("token-a");
+    // A later uncached read for A asks again.
+    const a3 = read();
+    expect(fetch).toHaveBeenCalledTimes(4);
+    answers[3]!("token-a2");
+    await expect(a3).resolves.toBe("token-a2");
+  });
+
+  it("never hands a straddling fetch's token to a read after a logout and login (A -> none -> A)", async () => {
+    let user: string | null = "user-a";
+    const answers: ((token: string | null) => void)[] = [];
+    const fetch = vi.fn(
+      () =>
+        new Promise<string | null>((res) => {
+          answers.push(res);
+        }),
+    );
+    const read = createPrivyIdentityTokenReader({
+      current: () => null,
+      fetch,
+      userId: () => user,
+    });
+    const a1 = read();
+    user = null;
+    const none = read();
+    user = "user-a";
+    const a2 = read();
     expect(fetch).toHaveBeenCalledTimes(3);
-    answers[2]!("token-b2");
-    await expect(b2).resolves.toBe("token-b2");
+    // The first fetch resolves with a token read under another session: it answers nobody.
+    answers[0]!("token-other");
+    await expect(a1).resolves.toBeNull();
+    answers[1]!(null);
+    await expect(none).resolves.toBeNull();
+    answers[2]!("token-a");
+    await expect(a2).resolves.toBe("token-a");
+  });
+
+  it("shares one fetch among the same user's reads while no switch is seen", async () => {
+    const answers: ((token: string | null) => void)[] = [];
+    const fetch = vi.fn(
+      () =>
+        new Promise<string | null>((res) => {
+          answers.push(res);
+        }),
+    );
+    const read = createPrivyIdentityTokenReader({
+      current: () => null,
+      fetch,
+      userId: () => "user-a",
+    });
+    const reads = Promise.all([read(), read(), read()]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    answers[0]!(null);
+    await expect(reads).resolves.toEqual([null, null, null]);
+    // Answered none for A with no switch: A is marked missing and not asked again.
+    await expect(read()).resolves.toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("a fetch that never settles times out, marks no one, and the next read fetches again", async () => {
+    vi.useFakeTimers();
+    try {
+      let user = "user-a";
+      const answers: ((token: string | null) => void)[] = [];
+      const fetch = vi.fn(
+        () =>
+          new Promise<string | null>((res) => {
+            answers.push(res);
+          }),
+      );
+      const read = createPrivyIdentityTokenReader({
+        current: () => null,
+        fetch,
+        userId: () => user,
+        timeoutMs: 1_000,
+      });
+      const stalled = read();
+      const joined = read();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(Promise.all([stalled, joined])).resolves.toEqual([
+        null,
+        null,
+      ]);
+      // Not marked missing, and the dead fetch is no longer shared.
+      const next = read();
+      expect(fetch).toHaveBeenCalledTimes(2);
+      answers[1]!("token-a");
+      await expect(next).resolves.toBe("token-a");
+      // A stalled fetch is also dropped by a user change: A -> B -> A starts afresh.
+      const stalledAgain = read();
+      expect(fetch).toHaveBeenCalledTimes(3);
+      user = "user-b";
+      const b = read();
+      user = "user-a";
+      const back = read();
+      expect(fetch).toHaveBeenCalledTimes(5);
+      answers[4]!("token-a2");
+      await expect(back).resolves.toBe("token-a2");
+      answers[3]!("token-b");
+      await expect(b).resolves.toBeNull();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(stalledAgain).resolves.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("an older null answer never leaves the user missing after a newer success", async () => {

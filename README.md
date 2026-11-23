@@ -655,18 +655,56 @@ session.update({
 await session.load({ recoverPreferred: true });
 ```
 
-The approval dialog renders `confirmQueue.getSnapshot()` and answers that request by its `id`. A settle for any other
-id (a request that was answered, aborted or disposed meanwhile) does nothing, so a late click never answers the next
-request:
+The approval dialog renders `confirmQueue.getSnapshot()` and answers the request it rendered by its `id`. A settle
+for any other id (a request that was answered, aborted or disposed meanwhile) does nothing, so a late click from a
+closed request never answers the next one. Two rules keep the id bound to what the user read:
 
-```ts
-const request = useSyncExternalStore(
-  confirmQueue.subscribe,
-  confirmQueue.getSnapshot,
-);
-// request === null: no dialog. Otherwise show request.title and every request.lines row in full, then:
-const approve = () => confirmQueue.settle(request.id, true);
-const decline = () => confirmQueue.settle(request.id, false);
+- Take the id from the snapshot the dialog rendered (its props or the render's closure). Never read
+  `confirmQueue.getSnapshot()` inside the click handler: that is whatever request is open when the click lands.
+- Never reuse armed buttons across requests. An abort can close request A and open B in the same tick, so a click
+  aimed at A could land on B's dialog. Key the dialog by `request.id` (a new request remounts it) and arm its buttons
+  only after a short delay.
+
+```tsx
+function ConfirmHost() {
+  const request = useSyncExternalStore(
+    confirmQueue.subscribe,
+    confirmQueue.getSnapshot,
+  );
+  // A new request remounts the dialog, so its buttons start disarmed.
+  return request ? <ConfirmDialog key={request.id} request={request} /> : null;
+}
+
+function ConfirmDialog({ request }: { request: CantonPrivyConfirmRequest }) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setArmed(true), 500);
+    return () => clearTimeout(timer);
+  }, []);
+  // Both buttons answer this rendered request's id. Show the title and every line in full.
+  return (
+    <dialog open>
+      <h2>{request.title}</h2>
+      <dl>
+        {request.lines.map(([label, value], index) => (
+          <Fragment key={index}>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </Fragment>
+        ))}
+      </dl>
+      <button onClick={() => confirmQueue.settle(request.id, false)}>
+        Decline
+      </button>
+      <button
+        disabled={!armed}
+        onClick={() => confirmQueue.settle(request.id, true)}
+      >
+        Approve
+      </button>
+    </dialog>
+  );
+}
 ```
 
 Every action answers `{ status: "done" | "failed" | "superseded" }` or `{ status: "refused", reason }`; a failure is

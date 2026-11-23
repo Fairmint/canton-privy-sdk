@@ -41,7 +41,9 @@ export interface CantonPrivyConfirmQueue {
     signal?: AbortSignal,
   ): Promise<boolean>;
   /**
-   * The dialog's answer for the request it shows: pass that request's `id` (from `getSnapshot()`). It answers only
+   * The dialog's answer for the request it shows: pass the `id` of the snapshot the dialog rendered (bound when it
+   * rendered, through its props or the render's closure), never `getSnapshot().id` read inside the click handler,
+   * which would be whatever request is open when the click lands. It answers only
    * while that request is the open one; an `id` that is not the open request's (a request that already closed, by an
    * answer, an abort or `dispose`, or one that was never shown) does nothing, so a late click from a closed dialog can
    * never answer the next request. Calling it again, or with no request open, does nothing.
