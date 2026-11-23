@@ -163,8 +163,9 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
     CantonPrivyServerCaller<TApp>
   >["authorizeCommand"];
   /**
-   * Options of the default token-wallet policy (ignored with `authorizeCommand`): `burn` narrows burn requests, for
-   * example `{ maxExecuteBeforeMs: 8 * 24 * 60 * 60_000, requireUtcInstant: true }`.
+   * Options of the default token-wallet policy: `burn` narrows burn requests, for example
+   * `{ maxExecuteBeforeMs: 8 * 24 * 60 * 60_000, requireUtcInstant: true }`. Combining it with `authorizeCommand`, or
+   * a value that is not an object with only `burn`, rejects construction with `INVALID_SIGNING_REQUEST`.
    */
   readonly tokenWallet?: BackendOptions<
     CantonPrivyServerCaller<TApp>

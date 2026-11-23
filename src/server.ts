@@ -1449,8 +1449,10 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     readonly packageIdSelectionPreference?: readonly string[];
   }) => Promise<boolean> | boolean;
   /**
-   * Options of the default token-wallet policy (ignored with `authorizeCommand`): `burn` narrows burn requests, for
-   * example `{ maxExecuteBeforeMs: 8 * 24 * 60 * 60_000, requireUtcInstant: true }`.
+   * Options of the default token-wallet policy: `burn` narrows burn requests, for example
+   * `{ maxExecuteBeforeMs: 8 * 24 * 60 * 60_000, requireUtcInstant: true }`. Construction throws
+   * `INVALID_SIGNING_REQUEST` when it is combined with `authorizeCommand` (whose own policy would leave it unused), when
+   * it is not an object, or when it has a key other than `burn`.
    */
   readonly tokenWallet?: { readonly burn?: CantonPrivyBurnPolicy };
   /**
@@ -1538,6 +1540,21 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     typeof options.authorizeCommand !== "function"
   ) {
     throw invalidOption("authorizeCommand must be a function.");
+  }
+  if (options.tokenWallet !== undefined) {
+    // `tokenWallet` configures the default policy only: with `authorizeCommand` it would be silently unused, so an
+    // app that set both to narrow burns would get the wider rule without knowing.
+    if (options.authorizeCommand !== undefined) {
+      throw invalidOption(
+        "tokenWallet configures the default token-wallet policy and cannot be combined with authorizeCommand.",
+      );
+    }
+    if (
+      !isRecord(options.tokenWallet) ||
+      !hasOnlyKeys(options.tokenWallet, ["burn"])
+    ) {
+      throw invalidOption("tokenWallet must be an object with only burn.");
+    }
   }
   if (
     options.authorize !== undefined &&

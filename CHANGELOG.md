@@ -32,7 +32,9 @@ choiceBlocker }` into rows (`current`, `stored`, `listed`, `blocker: "not-hosted
   `onboarding.authorizeParty` may now throw it too (before, any throw there was -32603).
 - **Burn window.** `cantonPrivyTokenWalletPolicy({ burn: { maxExecuteBeforeMs, requireUtcInstant } })` narrows burn
   requests to a shorter `executeBefore` window and to `toISOString()` UTC instants; the backend and
-  `createCantonPrivyServer` take it as `tokenWallet: { burn }` for their default policy.
+  `createCantonPrivyServer` take it as `tokenWallet: { burn }` for their default policy. Passing `tokenWallet` together with `authorizeCommand`, or a
+  `tokenWallet` that is not an object with only `burn`, throws `INVALID_SIGNING_REQUEST` at construction instead of
+  being ignored.
 
 ### Release note
 

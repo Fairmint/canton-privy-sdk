@@ -865,6 +865,39 @@ describe("token-wallet policy", () => {
     expect(ok.status).toBe(200);
   });
 
+  it("the backend refuses tokenWallet with authorizeCommand, and a tokenWallet that is not an object of burn", async () => {
+    for (const tokenWallet of [{ burn: { maxExecuteBeforeMs: 8 * DAY } }, {}]) {
+      // createTestBackend passes the token-wallet rules as authorizeCommand unless defaultPolicy is set.
+      await expect(createTestBackend({ tokenWallet })).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message: expect.stringMatching(/authorizeCommand/u),
+      });
+    }
+    for (const tokenWallet of [
+      "narrow",
+      null,
+      [],
+      { burns: { maxExecuteBeforeMs: 8 * DAY } },
+    ]) {
+      await expect(
+        createTestBackend({
+          defaultPolicy: true,
+          tokenWallet: tokenWallet as never,
+        }),
+      ).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message: expect.stringMatching(/tokenWallet/u),
+      });
+    }
+    // The burn window itself is checked at construction too.
+    await expect(
+      createTestBackend({
+        defaultPolicy: true,
+        tokenWallet: { burn: { maxExecuteBeforeMs: 0 } },
+      }),
+    ).rejects.toThrow(/burn/u);
+  });
+
   it("refuses a preapproval the party already holds, and refuses when the read fails", async () => {
     const preapproval = (instrumentIds: readonly string[]) => ({
       contractEntry: {

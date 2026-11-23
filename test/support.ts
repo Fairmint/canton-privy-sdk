@@ -228,7 +228,9 @@ export async function createTestBackend(
             ),
         }),
     ...(options.onError ? { onError: options.onError } : {}),
-    ...(options.tokenWallet ? { tokenWallet: options.tokenWallet } : {}),
+    ...(options.tokenWallet !== undefined
+      ? { tokenWallet: options.tokenWallet }
+      : {}),
     ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
     synchronizerId: SYNCHRONIZER,
     onboarding: { ledger: partyLedger, authorizeParty: () => true },

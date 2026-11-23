@@ -332,8 +332,8 @@ const { status, body } = await backend.handle(await request.json(), {
   `burn: { maxExecuteBeforeMs, requireUtcInstant }` refuses a burn whose `executeBefore` is further than
   `maxExecuteBeforeMs` from now (at most the default year), and with `requireUtcInstant: true` any `requestedAt` or
   `executeBefore` that is not a `toISOString()` UTC instant (what node-sdk sends). The backend and
-  `createCantonPrivyServer` take it as `tokenWallet: { burn }` for their default policy (ignored with
-  `authorizeCommand`), for example `{ maxExecuteBeforeMs: 8 * 24 * 60 * 60_000, requireUtcInstant: true }`. Each published rule
+  `createCantonPrivyServer` take it as `tokenWallet: { burn }` for their default policy (with
+  `authorizeCommand` too, construction throws: an app with its own policy narrows burns there), for example `{ maxExecuteBeforeMs: 8 * 24 * 60 * 60_000, requireUtcInstant: true }`. Each published rule
   (`CANTON_PRIVY_CIP103_TOKEN_WALLET_ACTION_RULES`) carries an `allows` predicate; an app rule can too. A rule without
   `allows` accepts every argument, so do not add one for a choice a published rule already covers.
 - node-sdk's `reclaimLockedTokens` needs nothing more: it withdraws expired offers with the same
