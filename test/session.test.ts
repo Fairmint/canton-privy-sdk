@@ -2614,6 +2614,362 @@ describe("the write latch", () => {
   });
 });
 
+/**
+ * A gate on the `nth` call (1-based) of whatever `wrap` is given: that call does its work, then waits for `release()`
+ * before answering, so the test releases it and lands a wallet switch or logout a chosen number of microtasks later.
+ */
+function gateCall(nth = 1) {
+  let calls = 0;
+  const arrived = deferred<void>();
+  const gate = deferred<void>();
+  return {
+    arrived: arrived.promise,
+    release: () => gate.resolve(),
+    async wrap<R>(work: Promise<R>): Promise<R> {
+      calls += 1;
+      const mine = calls === nth;
+      const value = await work;
+      if (mine) {
+        arrived.resolve();
+        await gate.promise;
+      }
+      return value;
+    },
+  };
+}
+
+/** Runs `fn` once `ticks` more microtasks have run. */
+function afterTicks(ticks: number, fn: () => void): void {
+  let left = ticks;
+  const step = () => {
+    if (left <= 0) fn();
+    else {
+      left -= 1;
+      queueMicrotask(step);
+    }
+  };
+  queueMicrotask(step);
+}
+
+type RaceSetup = Awaited<ReturnType<typeof setup>>;
+
+interface RaceSite {
+  /** The session, with the gated call injected. */
+  readonly build: (keys: readonly TestKey[]) => Promise<{
+    readonly t: RaceSetup;
+    readonly gate: { readonly arrived: Promise<void>; release(): void };
+  }>;
+  /**
+   * Checks what the abandoned step could leave behind that the snapshot does not show right away (a missing mark only
+   * shows once the parties are listed again).
+   */
+  readonly afterRace?: (t: RaceSetup) => Promise<void>;
+  /** Readies the step (load, and so on), then starts it. */
+  readonly start: (
+    t: RaceSetup,
+  ) => Promise<{ readonly pending: Promise<unknown> }>;
+}
+
+/** The real deps, each through `gate`. */
+function gatedDeps(
+  gate: ReturnType<typeof gateCall>,
+  which: "listParties" | "onboard" | "findParty",
+): Partial<CantonPrivySessionDeps> {
+  switch (which) {
+    case "listParties":
+      return { listParties: (o) => gate.wrap(listCantonPrivyParties(o)) };
+    case "onboard":
+      return { onboard: (o) => gate.wrap(onboardCantonPrivyParty(o)) };
+    case "findParty":
+      return {
+        findParty: (o) =>
+          gate.wrap(
+            lookUpPartyCore({
+              client: o.backend,
+              publicKeyBase64: o.publicKeyBase64,
+              partyHint: o.partyHint,
+              signal: o.signal,
+            }),
+          ),
+      };
+  }
+}
+const aliceOf = (key: TestKey) => [`alice::${key.fingerprint}`];
+
+const RACE_SITES: Record<string, RaceSite> = {
+  "load's list": {
+    build: async (keys) => {
+      const gate = gateCall();
+      return {
+        gate,
+        t: await setup({ keys, deps: gatedDeps(gate, "listParties") }),
+      };
+    },
+    start: async (t) => ({ pending: t.session.load() }),
+  },
+  "load's recovery": {
+    build: async (keys) => {
+      const gate = gateCall();
+      const t = await setup({
+        keys,
+        existing: aliceOf,
+        partyPolicy: { storedPartyId: `alice::${keys[0]!.fingerprint}` },
+        deps: gatedDeps(gate, "findParty"),
+      });
+      return { gate, t };
+    },
+    start: async (t) => ({
+      pending: t.session.load({ recoverPreferred: true }),
+    }),
+  },
+  refreshParties: {
+    build: async (keys) => {
+      const gate = gateCall(2);
+      return {
+        gate,
+        t: await setup({
+          keys,
+          existing: aliceOf,
+          deps: gatedDeps(gate, "listParties"),
+        }),
+      };
+    },
+    start: async (t) => {
+      await t.session.load();
+      return { pending: t.session.refreshParties() };
+    },
+  },
+  "choose's lookup": {
+    build: async (keys) => {
+      const gate = gateCall();
+      return {
+        gate,
+        t: await setup({
+          keys,
+          existing: aliceOf,
+          deps: gatedDeps(gate, "findParty"),
+        }),
+      };
+    },
+    start: async (t) => {
+      await t.session.load();
+      return { pending: t.session.choose("alice") };
+    },
+  },
+  "choose's lookup of a missing row": {
+    build: async (keys) => {
+      // The first lookup (the recovery) marks the stored party missing; the second is choose's.
+      const gate = gateCall(2);
+      const t = await setup({
+        keys,
+        partyPolicy: { storedPartyId: `gone::${keys[0]!.fingerprint}` },
+        deps: gatedDeps(gate, "findParty"),
+      });
+      return { gate, t };
+    },
+    start: async (t) => {
+      await t.session.load({ recoverPreferred: true });
+      return { pending: t.session.choose("gone") };
+    },
+    afterRace: async (t) => {
+      // The interrupt reset the marks: a mark the abandoned lookup set afterwards would show on the stored row.
+      await expect(t.session.load()).resolves.toEqual({ status: "done" });
+      expect(t.session.getSnapshot().parties?.some((row) => row.missing)).toBe(
+        false,
+      );
+    },
+  },
+  "create's onboarding": {
+    build: async (keys) => {
+      const gate = gateCall();
+      return {
+        gate,
+        t: await setup({ keys, deps: gatedDeps(gate, "onboard") }),
+      };
+    },
+    start: async (t) => {
+      await t.session.load();
+      return { pending: t.session.create("bob") };
+    },
+  },
+  "create's follow-up list": {
+    build: async (keys) => {
+      const gate = gateCall(2);
+      return {
+        gate,
+        t: await setup({ keys, deps: gatedDeps(gate, "listParties") }),
+      };
+    },
+    start: async (t) => {
+      await t.session.load();
+      return { pending: t.session.create("bob") };
+    },
+  },
+  "a choice's policy re-read": {
+    build: async (keys) => {
+      const gate = gateCall();
+      const policy: CantonPrivyPartyPolicy = {
+        storedPartyId: `alice::${keys[0]!.fingerprint}`,
+      };
+      const t = await setup({
+        keys,
+        existing: aliceOf,
+        session: {
+          refreshPolicy: () => gate.wrap(Promise.resolve(policy)),
+        },
+      });
+      return { gate, t };
+    },
+    start: async (t) => {
+      await t.session.load();
+      return { pending: t.session.choose("alice") };
+    },
+  },
+};
+
+const INTERRUPTS: Record<string, (t: RaceSetup) => void> = {
+  "a wallet switch": (t) => t.session.setWallet(t.keys[1]!.address),
+  // Away and back: the old step's state must not reach the same wallet's new scope.
+  "a wallet switch and back": (t) => {
+    t.session.setWallet(t.keys[1]!.address);
+    t.session.setWallet(t.keys[0]!.address);
+  },
+  // A logout and a login again with the same wallet: the old step's state must not reach the new login.
+  "a logout": (t) => {
+    t.session.update(t.hook({ authenticated: false }));
+    t.session.update(t.hook());
+  },
+};
+
+function stepState(session: CantonPrivySession<FakeWallet>) {
+  const { context, parties, partyId, lastChoice, error, wallet } =
+    session.getSnapshot();
+  return { context, parties, partyId, lastChoice, error, wallet };
+}
+
+describe("a wallet switch or logout between a helper's last check and its caller", () => {
+  const cases = Object.keys(RACE_SITES).flatMap((site) =>
+    Object.keys(INTERRUPTS)
+      // A missing mark the abandoned lookup set on another wallet's scope never shows: that wallet's rows do not
+      // carry this key's stored party. Its way back to the same wallet is covered.
+      .filter(
+        (interrupt) =>
+          site !== "choose's lookup of a missing row" ||
+          interrupt !== "a wallet switch",
+      )
+      .map((interrupt) => [site, interrupt] as const),
+  );
+  it.each(cases)(
+    "%s, interrupted by %s at any microtask, publishes nothing and reports superseded",
+    async (site, interrupt) => {
+      const keys = [await createEd25519Key("a"), await createEd25519Key("b")];
+      const runs: {
+        readonly ticks: number;
+        readonly running: boolean;
+        readonly result: unknown;
+        readonly state: ReturnType<typeof stepState>;
+        readonly after: ReturnType<typeof stepState> | null;
+      }[] = [];
+      for (let ticks = 0; ticks <= 40; ticks += 1) {
+        const { t, gate } = await RACE_SITES[site]!.build(keys);
+        t.session.update(t.hook({ wallets: keys.map(embedded) }));
+        const { pending } = await RACE_SITES[site]!.start(t);
+        await gate.arrived;
+        let running = false;
+        let after: ReturnType<typeof stepState> | null = null;
+        gate.release();
+        afterTicks(ticks, () => {
+          running = t.session.getSnapshot().operation !== null;
+          INTERRUPTS[interrupt]!(t);
+          after = stepState(t.session);
+        });
+        const result = await pending;
+        await flush();
+        runs.push({
+          ticks,
+          running,
+          result,
+          state: stepState(t.session),
+          after,
+        });
+        await RACE_SITES[site]!.afterRace?.(t);
+        if (!running) break;
+      }
+      // No state from the abandoned step lands after the switch or logout, whenever it came.
+      for (const run of runs) {
+        expect({ ticks: run.ticks, state: run.state }).toEqual({
+          ticks: run.ticks,
+          state: run.after,
+        });
+      }
+      // An interrupt before the step's last check supersedes it; once past it, the step reports its own result (its
+      // body returns a few microtasks before `operation` clears). So the superseded runs come first, then none.
+      const superseded = runs.map(
+        (run) => (run.result as { status: string }).status === "superseded",
+      );
+      expect(superseded[0]).toBe(true);
+      const firstOwn = superseded.indexOf(false);
+      if (firstOwn !== -1) {
+        expect(superseded.slice(firstOwn)).not.toContain(true);
+      }
+    },
+  );
+});
+
+describe("createWallet with an embedded wallet listed", () => {
+  it("refuses wallet-exists while an external wallet is selected and linkedAccounts is stale or absent", async () => {
+    const [other, mine] = [
+      await createEd25519Key("o"),
+      await createEd25519Key("m"),
+    ];
+    const t = await setup({ keys: [other!, mine!] });
+    const createWallet = vi.fn(async () => ({ address: other!.address }));
+    for (const user of [null, {}, { linkedAccounts: [] }]) {
+      t.session.update(
+        t.hook({
+          wallets: [external(other!), embedded(mine!)],
+          createWallet,
+          user,
+        }),
+      );
+      t.session.setWallet(other!.address);
+      expect(t.session.getSnapshot()).toMatchObject({ walletStep: "select" });
+      expect(t.session.getSnapshot().wallet?.address).toBe(other!.address);
+      await expect(t.session.createWallet()).resolves.toEqual({
+        status: "refused",
+        reason: "wallet-exists",
+      });
+    }
+    expect(createWallet).not.toHaveBeenCalled();
+  });
+
+  it("refuses wallet-exists with the selection cleared", async () => {
+    const [other, mine] = [
+      await createEd25519Key("o"),
+      await createEd25519Key("m"),
+    ];
+    const t = await setup({ keys: [other!, mine!] });
+    const createWallet = vi.fn(async () => ({ address: other!.address }));
+    t.session.update(
+      t.hook({
+        wallets: [external(other!), embedded(mine!)],
+        createWallet,
+        user: {},
+      }),
+    );
+    t.session.setWallet(null);
+    expect(t.session.getSnapshot()).toMatchObject({
+      walletStep: "select",
+      wallet: null,
+    });
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    expect(createWallet).not.toHaveBeenCalled();
+  });
+});
+
 describe("dispose", () => {
   it("aborts calls, disconnects the provider and refuses afterwards", async () => {
     const t = await setup({ existing: (key) => [`alice::${key.fingerprint}`] });

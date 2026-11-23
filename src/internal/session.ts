@@ -205,6 +205,8 @@ export type CantonPrivySessionErrorPhase =
  * wallet; `unlisted` otherwise (the session waits for Privy; `createWallet()` refuses `wallet-exists` meanwhile): the
  * user has one Privy does not list yet (a reload lists it), an embedded wallet is still selected or held over a
  * momentary empty list, or a create hold is on. A selected or held external wallet never makes it `unlisted`.
+ * Whenever Privy lists an embedded wallet the step is `select` and `createWallet()` refuses `wallet-exists`, whatever
+ * is selected (an external wallet, or nothing) and whatever `linkedAccounts` says.
  *
  * A create hold starts when `createWallet()` calls Privy's create, not when it answers, so a create a wallet change
  * superseded holds while Privy still runs it too, for at most 60 seconds after the supersession; a create Privy
@@ -307,9 +309,9 @@ export type CantonPrivySessionRefusal =
    */
   | "lookup-unavailable"
   /**
-   * `createWallet()` while an embedded wallet is selected or held, Privy already has a linked Solana embedded wallet,
-   * one this session created is still held (see {@link CantonPrivyWalletStep}), or a create a wallet change superseded
-   * is still running in Privy.
+   * `createWallet()` while Privy lists an embedded wallet (whatever is selected), an embedded wallet is selected or
+   * held, Privy already has a linked Solana embedded wallet, one this session created is still held (see
+   * {@link CantonPrivyWalletStep}), or a create a wallet change superseded is still running in Privy.
    */
   | "wallet-exists"
   /** `createWallet()` with no `createWallet` in the hook state. */
@@ -377,9 +379,11 @@ export interface CantonPrivySession<TWallet extends PrivySolanaBrowserWallet> {
   setWallet(address: string | null): void;
   /**
    * Creates the user's first Solana embedded wallet (never an additional one: that is another key, so another party)
-   * and selects it, holding the selection while Privy does not list it yet. Refused `wallet-exists` while an embedded
-   * wallet is selected or held, or a create hold is on. A selected external wallet does not block it: the new wallet
-   * is created beside it and replaces the selection, and `update()` does not re-select a listed wallet meanwhile.
+   * and selects it, holding the selection while Privy does not list it yet. Refused `wallet-exists` while Privy lists
+   * an embedded wallet (whatever is selected, or with nothing selected), an embedded wallet is selected or held, or a
+   * create hold is on. A selected external wallet does not block it by itself: with no embedded wallet listed, the new
+   * wallet is created beside it and replaces the selection, and `update()` does not re-select a listed wallet
+   * meanwhile.
    */
   createWallet(): Promise<CantonPrivySessionResult>;
   /**
@@ -711,17 +715,29 @@ export function createCantonPrivySessionCore<
   }
 
   /**
-   * Why no create is offered or run: an embedded (or this session's created) wallet is selected or held (a momentary
-   * empty list keeps it), this session created one (until logout or another user), a create is still running in
-   * Privy, or Privy links one to the user. A selected external wallet never blocks a create: the embedded wallet is
+   * Why no create is offered or run: Privy lists an embedded wallet (whatever is selected, or with nothing selected),
+   * an embedded (or this session's created) wallet is selected or held (a momentary empty list keeps it), this session
+   * created one (until logout or another user), a create is still running in Privy, or Privy links one to the user. A
+   * selected external wallet never blocks a create by itself: with no embedded wallet listed, the embedded wallet is
    * created beside it, and an external wallet held over an empty list leaves the user a way on.
    */
   function createHeld(): boolean {
     return (
+      embeddedListed() ||
       embeddedSelected() ||
       createdWallet !== null ||
       createInFlight ||
       hasLinkedSolanaEmbeddedWallet(hook?.user)
+    );
+  }
+
+  /**
+   * Whether Privy's current list has an embedded wallet: the user already has one, so a create would make a second
+   * key, even when `linkedAccounts` is absent or stale.
+   */
+  function embeddedListed(): boolean {
+    return (
+      hook?.wallets.some((wallet) => isPrivyEmbeddedWallet(wallet)) ?? false
     );
   }
 
@@ -1076,6 +1092,12 @@ export function createCantonPrivySessionCore<
     /** Throws {@link Superseded} when the context ended. */
     check(): void;
     /**
+     * `check()`, then `value`: wrap every `await` of a helper (`scope.resumed(await helper(...))`). A helper's own
+     * final check does not cover its caller, which resumes a microtask later: a wallet change or logout can land in
+     * between, so the caller checks again before it writes state or calls anything that does.
+     */
+    resumed<T>(value: T): T;
+    /**
      * Marks the step as having taken effect (published state the user sees). A step superseded afterwards, while its
      * wallet is still selected, keeps that state and reports `done`.
      */
@@ -1114,6 +1136,10 @@ export function createCantonPrivySessionCore<
         const scope: StepScope = {
           signal,
           check,
+          resumed: (value) => {
+            check();
+            return value;
+          },
           commit: () => {
             committed = walletScope;
           },
@@ -1332,7 +1358,7 @@ export function createCantonPrivySessionCore<
       const loaded = await scope.guard(input.loadContext(scope.signal));
       scope.check();
       const ctx: CantonPrivySessionContext = Object.freeze({ ...loaded });
-      const listed = await listInto(wallet, scope);
+      const listed = scope.resumed(await listInto(wallet, scope));
       // The context and the list take effect together.
       context = ctx;
       discovery = listed;
@@ -1360,7 +1386,9 @@ export function createCantonPrivySessionCore<
               ? "not-hosted"
               : null,
         },
-        await lookUpHint(wallet, preferred.partyHint, "recover-party", scope),
+        scope.resumed(
+          await lookUpHint(wallet, preferred.partyHint, "recover-party", scope),
+        ),
       );
       // An unlisted row the backend positively lacks is now shown `missing`, so `create` may take its hint again.
       if (recovered === "missing-party" || recovered === "lookup-unavailable") {
@@ -1378,7 +1406,7 @@ export function createCantonPrivySessionCore<
     return runStep("list-parties", async (scope) => {
       const wallet = selectedWallet();
       if (!wallet) throw new Superseded();
-      discovery = await listInto(wallet, scope);
+      discovery = scope.resumed(await listInto(wallet, scope));
       // Only a row the new list still leaves out can stay missing.
       missingPartyIds = keepUnlisted(missingPartyIds, discovery.parties);
       scope.commit();
@@ -1392,6 +1420,8 @@ export function createCantonPrivySessionCore<
     relist: boolean,
     scope: StepScope,
   ): Promise<void> {
+    // Its caller resumed from an await: the step may have ended since.
+    scope.check();
     // The party is in use from here on, whatever happens to the follow-ups below.
     partyId = onboarded.partyId;
     if (missingPartyIds.has(onboarded.partyId)) {
@@ -1413,14 +1443,16 @@ export function createCantonPrivySessionCore<
     if (relist) {
       // The new party joins the list, and the next suggestion moves on. Best effort.
       try {
-        discovery = await listInto(wallet, scope);
+        discovery = scope.resumed(await listInto(wallet, scope));
         // Only a row the new list still leaves out can stay missing.
         missingPartyIds = keepUnlisted(missingPartyIds, discovery.parties);
       } catch (caught) {
         if (caught instanceof Superseded) throw caught;
       }
     }
-    const policyFollowed = await followPolicy(onboarded.partyId, scope);
+    const policyFollowed = scope.resumed(
+      await followPolicy(onboarded.partyId, scope),
+    );
     if (policyFollowed !== null) {
       lastChoice = Object.freeze({ ...choice, policyFollowed });
     }
@@ -1443,7 +1475,7 @@ export function createCantonPrivySessionCore<
       // A choice only binds an existing party: it never approves, signs or allocates (creating is `create`).
       const resolved = resolveRow(
         row,
-        await lookUpHint(wallet, trimmed, "choose-party", scope),
+        scope.resumed(await lookUpHint(wallet, trimmed, "choose-party", scope)),
       );
       if (resolved === "missing-party" || resolved === "lookup-unavailable") {
         return resolved;
@@ -1488,7 +1520,9 @@ export function createCantonPrivySessionCore<
       const wallet = selectedWallet();
       const ctx = context;
       if (!wallet || !ctx) throw new Superseded();
-      const onboarded = await onboardHint(wallet, ctx, trimmed, scope);
+      const onboarded = scope.resumed(
+        await onboardHint(wallet, ctx, trimmed, scope),
+      );
       await settleChoice(wallet, trimmed, onboarded, true, scope);
     });
   }
@@ -1510,8 +1544,8 @@ export function createCantonPrivySessionCore<
     if (!createPrivyWallet) {
       return Promise.resolve(refused("create-wallet-unavailable"));
     }
-    // An embedded wallet is selected or held, Privy links one, this session created one, or a create is still running
-    // in Privy (see `createHeld`).
+    // Privy lists an embedded wallet, one is selected or held, Privy links one, this session created one, or a create
+    // is still running in Privy (see `createHeld`).
     if (createHeld()) return Promise.resolve(refused("wallet-exists"));
     const ran = runStep("create-wallet", async (scope) => {
       createStep = scope.signal;
