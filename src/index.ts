@@ -4,12 +4,17 @@ import { normalizeIdentifier } from "./internal/identifier.js";
 import { INVISIBLE_CHARACTERS } from "./internal/token-wallet.js";
 import { payloadHexSchema } from "./internal/schemas.js";
 import {
+  CANTON_PRIVY_CIP103_MAX_REASON_LENGTH,
+  readCip103Reason,
+} from "./internal/reason.js";
+import {
   parseCantonPrivyTokenWalletCommand,
   type CantonPrivyInstrumentId,
   type CantonPrivyTokenWalletCommand,
 } from "./internal/token-wallet.js";
 
 export { isCantonPrivyProvider } from "./internal/registry.js";
+export { CANTON_PRIVY_CIP103_MAX_REASON_LENGTH };
 export type { CantonPrivyCip103Provider } from "./internal/provider.js";
 
 export type CantonSigningPurpose =
@@ -593,7 +598,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 // CIP-0103 (Canton dApp API): types and codes the browser provider and the server backend share.
 
 /** This package's version, reported by the CIP-0103 provider's `status`. */
-export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.7";
+export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.8";
 
 /** CIP-0103 error codes (EIP-1193 and EIP-1474), as `ProviderRpcError.code`. */
 export const CANTON_PRIVY_CIP103_ERROR_CODES = {
@@ -648,10 +653,18 @@ export type CantonPrivyCip103ErrorCategory =
   | "schema"
   | "unknown";
 
-/** A CIP-0103 provider error (`ProviderRpcError`): what every rejected `request` and every backend error carries. */
+/**
+ * A CIP-0103 provider error (`ProviderRpcError`): what every rejected `request` and every backend error carries.
+ *
+ * `reason` is the app's own reason for a refusal, when the backend sent one in `data.reason` (for example the server's
+ * `CantonPrivyPartyRefusedError` with a `reason`): a non-empty single-line string of at most
+ * {@link CANTON_PRIVY_CIP103_MAX_REASON_LENGTH} characters, else left out. It is the app's value (a code or a
+ * sentence), shown or mapped by the app; the SDK never writes one.
+ */
 export class CantonPrivyCip103Error extends Error {
   readonly code: number;
   declare readonly data?: Readonly<Record<string, unknown>>;
+  declare readonly reason?: string;
 
   constructor(
     code: number,
@@ -667,8 +680,39 @@ export class CantonPrivyCip103Error extends Error {
         enumerable: true,
         value: Object.freeze({ ...data }),
       });
+      const reason = readCip103Reason(data["reason"]);
+      if (reason !== undefined) {
+        Object.defineProperty(this, "reason", {
+          configurable: true,
+          enumerable: true,
+          value: reason,
+        });
+      }
     }
   }
+}
+
+/**
+ * Whether `error` is the user declining a signature, a normal outcome rather than a failure: a
+ * {@link CantonPrivyCip103Error} (or any error object) with code 4001 (the provider's decline, in the app's own
+ * confirmation or in Privy's prompt), or a {@link CantonPrivyError} `USER_REJECTED` (onboarding's decline). A managed
+ * policy denial (4001 with `data.backendCode: "MANAGED_POLICY_DENIED"`) is not the user, so it is false; so is any
+ * other code, a string code `"4001"`, or a message that only reads like a decline.
+ */
+export function isCantonPrivyUserRejection(error: unknown): boolean {
+  if (error instanceof CantonPrivyError) return error.code === "USER_REJECTED";
+  if (typeof error !== "object" || error === null) return false;
+  if (
+    Reflect.get(error, "code") !== CANTON_PRIVY_CIP103_ERROR_CODES.userRejected
+  ) {
+    return false;
+  }
+  const data: unknown = Reflect.get(error, "data");
+  return !(
+    typeof data === "object" &&
+    data !== null &&
+    Reflect.get(data, "backendCode") === "MANAGED_POLICY_DENIED"
+  );
 }
 
 /** One Ledger JSON API v2 command, as CIP-0103 `prepareExecuteAndWait` carries it: exactly one of these keys. */
@@ -978,6 +1022,17 @@ export interface CantonPrivyApprovalDetail {
 }
 
 /**
+ * What {@link describeCantonPrivySigningIntent} returns: the prompt, always with `details`, and the same lines as
+ * `[label, value]` pairs for a dialog that renders rows. Every value is shown in full (never shortened): in `auto` the
+ * app's dialog is the only consent, so render each value whole. A label may repeat (a `Warning` line); the order is
+ * fixed.
+ */
+export interface CantonPrivyIntentDescription extends CantonPrivyApprovalPrompt {
+  readonly details: readonly CantonPrivyApprovalDetail[];
+  readonly lines: readonly (readonly [label: string, value: string])[];
+}
+
+/**
  * Contracts the app already read, so an approval that only names a contract (accept, reject, withdraw, cancel) can say
  * what it is. Structurally `@fairmint/canton-node-sdk`'s `WalletState` (`await wallet.loadState()`); any part may be
  * left out.
@@ -1028,6 +1083,17 @@ export interface CantonPrivyKnownTransferOffer {
 }
 
 export {
+  CANTON_PRIVY_MAX_NEW_PARTY_HINT_LENGTH,
+  cantonPrivyCreatePartyBlocker,
+  cantonPrivyPartyChoices,
+  preferredCantonPrivyParty,
+  validateCantonPrivyPartyHint,
+  type CantonPrivyPartyChoice,
+  type CantonPrivyPartyHintError,
+  type CantonPrivyPartyPolicy,
+} from "./internal/party-choice.js";
+
+export {
   CANTON_PRIVY_TOKEN_WALLET_ACTIONS,
   parseCantonPrivyTokenWalletCommand,
   type CantonPrivyInstrumentId,
@@ -1043,12 +1109,13 @@ export {
  * `wallet.loadState()`) to describe an accept, reject, withdraw, cancel or lock release by the contract it acts on.
  * Any other command shows its raw JSON, so an unrecognized command is never shown as something harmless.
  *
- * `details` has the same content as labelled lines, for an app's own dialog.
+ * `details` has the same content as labelled lines, for an app's own dialog, and `lines` the same again as
+ * `[label, value]` pairs.
  */
 export function describeCantonPrivySigningIntent(
   intent: CantonPrivySigningIntent,
   options: { readonly knownContracts?: CantonPrivyKnownContracts } = {},
-): CantonPrivyApprovalPrompt {
+): CantonPrivyIntentDescription {
   // Every value shown, in the description and in `details`, goes through one lossless function: nothing is trimmed,
   // collapsed or cut, so two different signed commands or messages never read the same. A value too large to show in
   // full is refused instead. Anything marked adds a `Warning` line. `details` opens with an `Action` line (the title), so
@@ -1471,7 +1538,7 @@ function prompt(
   details: readonly CantonPrivyApprovalDetail[],
   buttonText: string,
   marks: Marks,
-): CantonPrivyApprovalPrompt {
+): CantonPrivyIntentDescription {
   const lines = [
     { label: "Action", value: title },
     ...(marks.hidden
@@ -1496,6 +1563,9 @@ function prompt(
     ].join("\n"),
     buttonText,
     details: Object.freeze(lines.map((detail) => Object.freeze(detail))),
+    lines: Object.freeze(
+      lines.map(({ label, value }) => Object.freeze([label, value] as const)),
+    ),
   };
 }
 
