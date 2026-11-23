@@ -530,7 +530,12 @@ describe("createCantonPrivyServer end to end", () => {
       backend,
     });
     expect(created).toMatchObject({ outcome: "created", recovered: false });
-    expect(ops).toEqual(["findParty", "prepareParty", "allocateParty"]);
+    expect(ops).toEqual([
+      "listParties",
+      "findParty",
+      "prepareParty",
+      "allocateParty",
+    ]);
     expect(onAllocated).toHaveBeenLastCalledWith(
       expect.objectContaining({
         auth: expect.objectContaining({ subject: "user-1" }) as unknown,
@@ -550,7 +555,7 @@ describe("createCantonPrivyServer end to end", () => {
       recovered: true,
       receipt: undefined,
     } as unknown as typeof recovered);
-    expect(ops).toEqual(["findParty"]);
+    expect(ops).toEqual(["listParties", "findParty"]);
     expect(onAllocated).toHaveBeenLastCalledWith(
       expect.objectContaining({ outcome: "recovered", recovered: true }),
     );

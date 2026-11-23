@@ -593,7 +593,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 // CIP-0103 (Canton dApp API): types and codes the browser provider and the server backend share.
 
 /** This package's version, reported by the CIP-0103 provider's `status`. */
-export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.6";
+export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.7";
 
 /** CIP-0103 error codes (EIP-1193 and EIP-1474), as `ProviderRpcError.code`. */
 export const CANTON_PRIVY_CIP103_ERROR_CODES = {
@@ -761,6 +761,35 @@ export interface CantonPrivyCip103Wire {
     readonly params: { readonly partyHint: string };
     readonly result: { readonly partyId: string; readonly exists: boolean };
   };
+  /**
+   * Every party of the account's key on the participant: the parties whose namespace is the key's fingerprint. The
+   * account is any party ID in that namespace (the browser sends `deriveCantonPrivyPartyId(key)`); only its key
+   * counts. `hints` (at most 16) are looked up exactly as well when the participant's list could not be read to the end,
+   * so a hint the app is about to suggest or recover is never missed. A read: it creates and records nothing.
+   */
+  readonly listParties: {
+    readonly params: { readonly hints?: readonly string[] };
+    readonly result: CantonPrivyPartyList;
+  };
+}
+
+/** One party of a key, as `listParties` found it. */
+export interface CantonPrivyKnownParty {
+  /** `partyHint::fingerprint`. */
+  readonly partyId: string;
+  readonly partyHint: string;
+  /** Whether this participant hosts the party. Only a hosted party can be recovered and used here. */
+  readonly hostedHere: boolean;
+}
+
+/** What `listParties` answers: the key's parties, sorted by hint. */
+export interface CantonPrivyPartyList {
+  readonly parties: readonly CantonPrivyKnownParty[];
+  /**
+   * True when the participant's whole party list was read. False when its pages or time ran out (or the port can only
+   * look parties up exactly): `parties` then holds what was read plus the exact lookups of the requested hints.
+   */
+  readonly complete: boolean;
 }
 
 /** How a provider reaches the app's backend (see {@link CantonPrivyCip103Wire}). */
@@ -847,8 +876,52 @@ export type CantonPrivyPartyResult =
     };
 
 /**
- * The default party hint for a key: `privy-` and the 16 hex characters after the fingerprint's `1220` multihash prefix.
- * Deterministic, so onboarding the same key again targets the same party.
+ * What `listCantonPrivyParties` answers before onboarding: the key's parties on the participant (show them as "found"),
+ * and a short hint for creating another one.
+ */
+export interface CantonPrivyPartyDiscovery extends CantonPrivyPartyList {
+  /** A hint unique among `parties`: pass it (or the user's own) to `onboardCantonPrivyParty` to create another party. */
+  readonly suggestedHint: string;
+}
+
+/** The hint `suggestCantonPrivyPartyHint` uses when the app gives no base name. */
+export const CANTON_PRIVY_DEFAULT_PARTY_HINT = "wallet";
+const MAX_SUGGESTED_HINT_BASE_LENGTH = 24;
+
+/**
+ * A short, readable party hint, unique among the key's parties: `base` reduced to lowercase letters, digits and dashes
+ * (at most 24 characters; for example the account's display name or email local part), or `wallet`, then `-2`, `-3`, ...
+ * until it is not one of `taken` (the hints `listParties` found). A party ID already carries the key's fingerprint, so
+ * the hint only has to be unique within that key's own parties.
+ */
+export function suggestCantonPrivyPartyHint(
+  options: {
+    readonly base?: string;
+    readonly taken?: Iterable<string>;
+  } = {},
+): string {
+  const base =
+    (typeof options.base === "string" ? options.base : "")
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/gu, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/gu, "-")
+      .replace(/^-+|-+$/gu, "")
+      .slice(0, MAX_SUGGESTED_HINT_BASE_LENGTH)
+      .replace(/-+$/u, "") || CANTON_PRIVY_DEFAULT_PARTY_HINT;
+  const taken = new Set(options.taken ?? []);
+  if (!taken.has(base)) return base;
+  for (let suffix = 2; ; suffix += 1) {
+    const hint = `${base}-${suffix}`;
+    if (!taken.has(hint)) return hint;
+  }
+}
+
+/**
+ * The rc.6 default party hint for a key: `privy-` and the 16 hex characters after the fingerprint's `1220` multihash
+ * prefix. Deterministic. Onboarding no longer defaults to it (it suggests a short hint, see
+ * {@link suggestCantonPrivyPartyHint}), but `listParties` still looks it up exactly, so a party created under it is
+ * always found and recovered.
  */
 export function deriveCantonPrivyPartyHint(publicKeyBase64: string): string {
   return `privy-${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64).slice(4, 20)}`;

@@ -52,6 +52,7 @@ import { createWallet } from "@fairmint/canton-node-sdk/wallets";
 import {
   createCantonPrivyCip103Provider,
   createCantonPrivyFetchClient,
+  listCantonPrivyParties,
   onboardCantonPrivyParty,
   type CantonPrivyUserSignedWallet,
 } from "@fairmint/canton-privy-sdk/browser";
@@ -68,10 +69,19 @@ const backend = createCantonPrivyFetchClient({
   getHeaders,
 });
 
+// Every party this key already controls, before anything is signed: show them, or offer "create another".
+const { parties, suggestedHint } = await listCantonPrivyParties({
+  wallet,
+  backend,
+  hintBase: user.displayName, // optional; the suggestion is short and unique, `wallet` by default
+});
+const chosen = parties.find((party) => party.hostedHere)?.partyHint;
+
 const { partyId } = await onboardCantonPrivyParty({
   wallet,
   audience: "my-app",
   backend,
+  partyHint: chosen ?? suggestedHint, // an existing party is recovered without signing; a new one is created
 });
 const provider = await createCantonPrivyCip103Provider({
   wallet,
@@ -97,7 +107,7 @@ What the defaults guarantee:
 | In-memory replay store                                        | A fast first line on **one instance only**: the same operation is accepted once per process. Across instances the ledger's deduplication (above) is the guard; a custom port that cannot forward it needs a shared `replayStore`.                                                                                                                                                                                                                                                                                                                |
 | `synchronizerId` left out                                     | The participant's one connected synchronizer (`/v2/state/connected-synchronizers` for node-sdk's configured party, or `synchronizerParty`), cached for 60 seconds. None or several is -32603, not submitted: pass `synchronizerId` then.                                                                                                                                                                                                                                                                                                         |
 | Approval `"prompt"` / `"auto"`                                | `"prompt"` shows Privy's modal with `describeCantonPrivySigningIntent`. `"auto"` needs `appConfirm` (never a silent default) and signs silently only with Privy's embedded wallet; any other wallet always gets Privy's prompt. The mode is fixed when a signature's approval starts (after the backend prepared it); a `setApproval` after that applies from the next signature.                                                                                                                                                                |
-| Party onboarding                                              | Finds the exact party of the user's key first and recovers it without signing anything; otherwise creates it (which needs `writes`). The hint defaults to `privy-<16 hex>` of the key, and the request ID is stable, so a retry targets the same party.                                                                                                                                                                                                                                                                                          |
+| Party onboarding                                              | `listCantonPrivyParties` shows every party of the user's key first (a read, no `writes`). Onboarding recovers an existing party without signing anything; otherwise creates it (which needs `writes`). Without a hint it recovers a hosted party of the key (rc.6's `privy-<16 hex>` first), else creates a short one (`wallet`, or the app's `hintBase`, made unique). The request ID is stable, so a retry targets the same party.                                                                                                             |
 | `describeCantonPrivySigningIntent`                            | Every token-wallet action is shown with its amount, instrument and admin, the full counterparty, the memo or burn reference; anything else is shown as raw JSON. Every value is shown losslessly: hidden characters, right-to-left characters, unusual whitespace and invisible line breaks are marked `\u{XXXX}` with a warning, and nothing is trimmed or cut. `details` opens with an `Action` line.                                                                                                                                          |
 | Errors and logs                                               | Short messages, a bounded `data.category` (and Canton's error ID) in every ledger failure, ledger refusals mapped to their CIP-0103 codes, and the real cause only to `onError`. The SDK never logs, and `onError` never receives the request, its headers, its body, a binding token, a signature or the secret.                                                                                                                                                                                                                                |
 
@@ -206,11 +216,33 @@ and execute checks.
   (`getPartyId()`); construction refuses a client with none, so pass `synchronizerId` then.
 - Exactly one of `ledgerClient` (with `userId`; the node-sdk transaction and party ports are built for you) or a custom
   `ledger` (onboarding then needs `onboarding.ledger`, or `onboarding: false`).
-- `onboarding` is on by default (`findParty`, `prepareParty`, `allocateParty`). Creating a party (`prepareParty`,
+- `onboarding` is on by default (`listParties`, `findParty`, `prepareParty`, `allocateParty`). `listParties` is a read
+  with no `writes` gate: it answers the caller's own key's parties only. Creating a party (`prepareParty`,
   `allocateParty`) is a write and needs `writes` to return true; then any such caller may create its own key's party
   (the backend holds the party to the key; `onboarding.authorizeParty` can narrow it). Recovery (`findParty`) works
   without `writes`, unless `onboarding.onAllocated` is set: a hit then writes your record, so `findParty` is gated by
   `writes` (with `{ op: "findParty" }`) and charged to the write budget. `onboarding: false` answers -32601.
+- `onboarding.allocate(input)` wraps the ledger allocation of `allocateParty` with your critical section. It receives
+  `{ caller, account, partyId, partyHint, allocate }` once the signed topology is verified: lock, recheck your rules,
+  `await input.allocate()`, persist. Throw `CantonPrivyPartyRefusedError` before `allocate()` to refuse (-32000
+  "Party not allowed.", `submitted: false`); any other throw before it, or returning without calling it, is -32603,
+  `submitted: false`. Once `allocate()` was called, every failure is -32002 (outcome unknown: the party may exist).
+
+  ```ts
+  onboarding: {
+    allocate: async ({ caller, partyId, allocate }) => {
+      await db.transaction(async (tx) => {
+        await tx.lockUser(caller.subject);
+        if ((await tx.countParties(caller.subject)) >= 3) {
+          throw new CantonPrivyPartyRefusedError(); // nothing reached the ledger
+        }
+        await allocate();
+        await tx.upsertParty(caller.subject, partyId);
+      });
+    },
+  },
+  ```
+
 - `resolveAccount` defaults to the linked-Solana-key check on `caller.identity`; `authorize`, `authorizeCommand`,
   `synchronizerId`, `replayStore`, `ttlMs`, `maxPageSize` and `now` pass through to the backend.
 - `limits.limiter` takes a shared `CantonPrivyRateLimiter` (`consume({ key, kind, limit, windowMs })`);
@@ -451,6 +483,20 @@ effective }` (`effective` is `"prompt"` for a non-embedded wallet).
 
 ### Party onboarding and recovery
 
+Know what the key controls before onboarding. `listCantonPrivyParties({ wallet, backend, hintBase?, signal? })`
+(browser) asks the backend's `listParties` for every party whose namespace is the key's fingerprint on the participant,
+and answers `{ parties: [{ partyId, partyHint, hostedHere }], complete, suggestedHint }`. Nothing is approved, signed,
+submitted or recorded. Show `parties` as "found" (only `hostedHere` ones can be used here), and offer "create another"
+with `suggestedHint`: short and readable (`hintBase` reduced to `a-z0-9-`, at most 24 characters, else `wallet`), with
+`-2`, `-3`, ... appended to avoid the hints found. A party ID already carries the key's fingerprint, so the hint only has
+to be unique among that key's parties. `suggestCantonPrivyPartyHint({ base, taken })` (root) is the same rule.
+
+The node-sdk port (`createNodeSdkPartyLedger`) pages `GET /v2/parties` and keeps the `::<fingerprint>` parties; it is
+bounded (`listPageSize` 1000, `listMaxPages` 20, `listTimeoutMs` 10 s by default). When a bound stops it, `complete` is
+false, and the backend then looks up exactly the hints the browser asked for (the first few suggestions) and rc.6's
+`privy-<16 hex>`, so neither an existing long-hint party nor the suggested one is missed. Against an rc.6 backend
+without `listParties` (-32601), the browser looks up the rc.6 default party only.
+
 `onboardCantonPrivyParty` (both entries) is idempotent and recovers before it creates:
 
 1. It asks the backend for the exact party `partyHint::fingerprint` of the wallet's key (`findParty`). The backend
@@ -463,10 +509,13 @@ effective }` (`effective` is `"prompt"` for a non-embedded wallet).
 4. A backend without `findParty` (an rc.5 server, -32601) goes straight to step 3. Any other lookup failure is thrown
    (not submitted) and never followed by a creation.
 
-`partyHint` defaults to `deriveCantonPrivyPartyHint(key)`, `privy-` and the 16 hex characters after the key
-fingerprint's `1220` prefix, and `requestId` to a stable ID of the audience and the party, so every retry targets the
-same party with the same request (`deriveCantonPrivyPartyId(key, hint?)` gives the ID up front). A retry after a lost
-answer recovers the party, or gets `already-existed` from the allocation.
+Pass the `partyHint` the user chose. Left out (browser), onboarding reads `listParties` and recovers a party this
+participant hosts (rc.6's default `deriveCantonPrivyPartyHint(key)`, `privy-<16 hex>`, first; else the first by hint),
+or creates a new one under the suggested short hint (`hintBase`, else `wallet`). Against a backend without
+`listParties` it keeps rc.6's default hint. The managed entry still defaults to `deriveCantonPrivyPartyHint(key)`.
+`requestId` defaults to a stable ID of the audience and the party, so every retry targets the same party with the same
+request (`deriveCantonPrivyPartyId(key, hint?)` gives the ID up front). A retry after a lost answer recovers the party,
+or gets `already-existed` from the allocation.
 
 On the server, `onboarding.onAllocated(event)` stores the app's own record: it is awaited and called for every
 allocated party (`created`, `already-existed`, `recovered: false`) and every party `findParty` finds (`recovered`,

@@ -14,6 +14,7 @@ import {
   deriveCantonEd25519PublicKeyFingerprint,
   deriveCantonPrivyPartyHint,
   deriveCantonPrivyStableId,
+  suggestCantonPrivyPartyHint,
   hexToBytes,
   isCantonPrivyCip103ErrorCode,
   normalizeEd25519PublicKeyForCanton,
@@ -23,6 +24,9 @@ import {
   type CantonPrivyCip103Client,
   type CantonPrivyCip103ErrorCategory,
   type CantonPrivyErrorPhase,
+  type CantonPrivyKnownParty,
+  type CantonPrivyPartyDiscovery,
+  type CantonPrivyPartyList,
   type CantonPrivyPartyResult,
   type CantonPrivyPreparedOperation,
   type CantonPrivySigningIntent,
@@ -891,13 +895,192 @@ function ledgerFacts(
   };
 }
 
+/** How many suggested hints (`base`, `base-2`, ...) `listParties` is asked to look up exactly. */
+const SUGGESTED_HINT_LOOKUPS = 4;
+
+/** `partyHint` as onboarding accepts it: trimmed, bounded, without `::`, and a party ID of at most 256 characters. */
+function validatePartyHint(value: unknown, publicKeyBase64: string): string {
+  const partyHint = validateIdentifier(value, "partyHint");
+  if (partyHint.includes("::")) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "partyHint must not contain the Canton party separator (::).",
+    );
+  }
+  if (
+    `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`
+      .length > 256
+  ) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "partyHint is too long: the party id would exceed 256 characters.",
+    );
+  }
+  return partyHint;
+}
+
 /**
- * Creates or recovers the party whose key is the seam's wallet. First backend `findParty` looks up the exact party
- * `partyHint::fingerprint`: when it exists, it is returned as `recovered` and nothing is approved, signed or submitted.
- * Otherwise: backend `prepareParty`, check the prepared topology, `authorize`, recheck, `sign`, recheck and verify,
- * backend `allocateParty`. A backend without `findParty` (-32601, an rc.5 server) goes straight to creation; any other
- * lookup failure is thrown, never followed by a creation. Topology signing is outside CIP-0103; this is the one call
- * that is not a provider method.
+ * The key's parties, from the backend's `listParties`, checked: each is in the key's namespace and its hint is the part
+ * before `::`. Null when the backend does not offer `listParties` (-32601, an rc.6 or older server). Any other failure
+ * is thrown, marked not submitted (a listing submits nothing).
+ */
+async function readPartyList(
+  client: CantonPrivyCip103Client,
+  publicKeyBase64: string,
+  hints: readonly string[],
+  signal: AbortSignal | undefined,
+): Promise<CantonPrivyPartyList | null> {
+  const fingerprint = deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64);
+  // Any party ID in the key's namespace names the account; only its key counts.
+  const account: CantonPrivyCip103Account = Object.freeze({
+    partyId: `${deriveCantonPrivyPartyHint(publicKeyBase64)}::${fingerprint}`,
+    publicKeyBase64,
+  });
+  let listed: unknown;
+  try {
+    listed = await client.call(
+      "listParties",
+      account,
+      { hints: [...hints] },
+      signal ? { signal } : {},
+    );
+  } catch (error) {
+    if (error instanceof CantonPrivyCip103Error) {
+      if (error.code === CODES.methodNotFound) return null;
+      if (error.data?.["submitted"] === false) throw error;
+      throw new CantonPrivyCip103Error(error.code, error.message, {
+        ...error.data,
+        submitted: false,
+      });
+    }
+    throw error;
+  }
+  const invalid = () =>
+    new CantonPrivyError(
+      "TRANSPORT_INVALID_RESPONSE",
+      "transport",
+      "The backend's party list is invalid.",
+    );
+  if (
+    !isRecord(listed) ||
+    !Array.isArray(listed["parties"]) ||
+    typeof listed["complete"] !== "boolean"
+  ) {
+    throw invalid();
+  }
+  const parties: CantonPrivyKnownParty[] = [];
+  const seen = new Set<string>();
+  for (const entry of listed["parties"] as unknown[]) {
+    if (
+      !isRecord(entry) ||
+      !isBoundedIdentifier(entry["partyId"]) ||
+      typeof entry["partyHint"] !== "string" ||
+      typeof entry["hostedHere"] !== "boolean" ||
+      readPartyNamespace(entry["partyId"]) !== fingerprint ||
+      entry["partyId"] !== `${entry["partyHint"]}::${fingerprint}`
+    ) {
+      throw invalid();
+    }
+    if (seen.has(entry["partyId"])) continue;
+    seen.add(entry["partyId"]);
+    parties.push(
+      Object.freeze({
+        partyId: entry["partyId"],
+        partyHint: entry["partyHint"],
+        hostedHere: entry["hostedHere"],
+      }),
+    );
+  }
+  return Object.freeze({
+    parties: Object.freeze(parties),
+    complete: listed["complete"],
+  });
+}
+
+/** The suggested hints `listParties` looks up exactly when the participant's list is incomplete. */
+function suggestionCandidates(hintBase: string | undefined): string[] {
+  const base = suggestCantonPrivyPartyHint(
+    hintBase !== undefined ? { base: hintBase } : {},
+  );
+  return [
+    base,
+    ...Array.from(
+      { length: SUGGESTED_HINT_LOOKUPS - 1 },
+      (_, index) => `${base}-${index + 2}`,
+    ),
+  ];
+}
+
+/**
+ * Every party the key controls on the participant, and a short hint for another one: the shared core of both
+ * `listCantonPrivyParties` entries. Read-only: nothing is approved, signed, submitted or recorded. An rc.6 backend
+ * without `listParties` is asked for the rc.6 default party (`findParty`) instead, and the answer is `complete: false`.
+ */
+export async function listPartiesCore(options: {
+  readonly client: CantonPrivyCip103Client;
+  readonly publicKeyBase64: string;
+  readonly hintBase?: string;
+  readonly signal?: AbortSignal;
+}): Promise<CantonPrivyPartyDiscovery> {
+  throwIfAborted(options.signal, "transport");
+  const client = validateClient(options.client);
+  const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
+    options.publicKeyBase64,
+  );
+  if (options.hintBase !== undefined && typeof options.hintBase !== "string") {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "hintBase must be a string.",
+    );
+  }
+  let list = await readPartyList(
+    client,
+    publicKeyBase64,
+    suggestionCandidates(options.hintBase),
+    options.signal,
+  );
+  if (list === null) {
+    const partyHint = deriveCantonPrivyPartyHint(publicKeyBase64);
+    const partyId = `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`;
+    const exists = await findExistingParty(
+      client,
+      Object.freeze({ partyId, publicKeyBase64 }),
+      partyHint,
+      options.signal,
+    );
+    list = Object.freeze({
+      parties: Object.freeze(
+        exists ? [Object.freeze({ partyId, partyHint, hostedHere: true })] : [],
+      ),
+      complete: false,
+    });
+  }
+  throwIfAborted(options.signal, "transport");
+  return Object.freeze({
+    ...list,
+    suggestedHint: suggestCantonPrivyPartyHint({
+      ...(options.hintBase !== undefined ? { base: options.hintBase } : {}),
+      taken: list.parties.map((party) => party.partyHint),
+    }),
+  });
+}
+
+/**
+ * Creates or recovers the party whose key is the seam's wallet.
+ *
+ * Which party: `partyHint` when given. Otherwise the backend's `listParties` is read first: a party this participant
+ * hosts is recovered (the rc.6 default `privy-<16 hex>` first, else the first by hint), and with none a new party is
+ * created under a short suggested hint (`hintBase`, else `wallet`, made unique). A backend without `listParties` keeps
+ * the rc.6 default hint.
+ *
+ * Then backend `findParty` looks up the exact party `partyHint::fingerprint`: when it exists, it is returned as
+ * `recovered` and nothing is approved, signed or submitted. Otherwise: backend `prepareParty`, check the prepared
+ * topology, `authorize`, recheck, `sign`, recheck and verify, backend `allocateParty`. A backend without `findParty`
+ * (-32601, an rc.5 server) goes straight to creation; any other lookup failure is thrown, never followed by a creation.
+ * Topology signing is outside CIP-0103; this is the one call that is not a provider method.
  */
 export async function runOnboardingCore<TContext>(options: {
   readonly seam: Cip103SigningSeam<TContext>;
@@ -905,8 +1088,10 @@ export async function runOnboardingCore<TContext>(options: {
   readonly client: CantonPrivyCip103Client;
   /** Defaults to a stable ID of the audience and party, so a retry shares it. */
   readonly requestId?: string;
-  /** Defaults to {@link deriveCantonPrivyPartyHint} of the wallet's key. */
+  /** Defaults to an existing hosted party of the key, else a short suggested hint (see above). */
   readonly partyHint?: string;
+  /** The base of the suggested hint when `partyHint` is left out, for example the account's name. */
+  readonly hintBase?: string;
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
   readonly signal?: AbortSignal;
@@ -920,35 +1105,57 @@ export async function runOnboardingCore<TContext>(options: {
   const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
     seam.publicKeyBase64,
   );
-  const partyHint = validateIdentifier(
-    options.partyHint ?? deriveCantonPrivyPartyHint(publicKeyBase64),
-    "partyHint",
-  );
-  if (partyHint.includes("::")) {
+  const givenHint =
+    options.partyHint === undefined
+      ? undefined
+      : validatePartyHint(options.partyHint, publicKeyBase64);
+  if (options.hintBase !== undefined && typeof options.hintBase !== "string") {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "partyHint must not contain the Canton party separator (::).",
+      "hintBase must be a string.",
     );
+  }
+  if (options.requestId !== undefined) {
+    validateIdentifier(options.requestId, "requestId");
   }
   const maxPreparedTtlMs = validateRequestTtl(
     options.maxPreparedTtlMs ?? DEFAULT_PREPARED_TTL_MS,
   );
   const now = options.now ?? Date.now;
-  const partyId = `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`;
-  const requestId = validateIdentifier(
-    options.requestId ??
-      deriveCantonPrivyStableId("party", [audience, partyId]),
-    "requestId",
-  );
-  const account: CantonPrivyCip103Account = Object.freeze({
-    partyId,
-    publicKeyBase64,
-  });
   const controller = new AbortController();
   const cleanup = linkAbortSignal(options.signal, controller);
   const signal = controller.signal;
   try {
+    let partyHint: string;
+    if (givenHint !== undefined) {
+      partyHint = givenHint;
+    } else {
+      let list: CantonPrivyPartyList | null;
+      try {
+        list = await readPartyList(
+          client,
+          publicKeyBase64,
+          suggestionCandidates(options.hintBase),
+          signal,
+        );
+      } catch (error) {
+        throwIfAborted(signal, abortPhase);
+        throw error;
+      }
+      throwIfAborted(signal, abortPhase);
+      partyHint = chooseDefaultHint(list, publicKeyBase64, options.hintBase);
+    }
+    const partyId = `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`;
+    const requestId = validateIdentifier(
+      options.requestId ??
+        deriveCantonPrivyStableId("party", [audience, partyId]),
+      "requestId",
+    );
+    const account: CantonPrivyCip103Account = Object.freeze({
+      partyId,
+      publicKeyBase64,
+    });
     let exists: boolean;
     try {
       exists = await findExistingParty(client, account, partyHint, signal);
@@ -1056,6 +1263,27 @@ export async function runOnboardingCore<TContext>(options: {
 }
 
 /**
+ * The hint onboarding uses when the app gave none: with no `listParties` (an older backend), the rc.6 default; else a
+ * hosted party of the key (the rc.6 default first, then the first by hint); else a short new hint unique among them.
+ */
+function chooseDefaultHint(
+  list: CantonPrivyPartyList | null,
+  publicKeyBase64: string,
+  hintBase: string | undefined,
+): string {
+  const legacy = deriveCantonPrivyPartyHint(publicKeyBase64);
+  if (list === null) return legacy;
+  const hosted = list.parties.filter((party) => party.hostedHere);
+  const existing =
+    hosted.find((party) => party.partyHint === legacy) ?? hosted[0];
+  if (existing !== undefined) return existing.partyHint;
+  return suggestCantonPrivyPartyHint({
+    ...(hintBase !== undefined ? { base: hintBase } : {}),
+    taken: list.parties.map((party) => party.partyHint),
+  });
+}
+
+/**
  * Whether the backend found the exact party. A backend without the lookup (-32601) answers false, so onboarding creates
  * the party as rc.5 did. Any other failure is thrown, marked not submitted (a lookup submits nothing), so a failed lookup
  * never leads to a creation.
@@ -1064,11 +1292,16 @@ async function findExistingParty(
   client: CantonPrivyCip103Client,
   account: CantonPrivyCip103Account,
   partyHint: string,
-  signal: AbortSignal,
+  signal: AbortSignal | undefined,
 ): Promise<boolean> {
   let found: unknown;
   try {
-    found = await client.call("findParty", account, { partyHint }, { signal });
+    found = await client.call(
+      "findParty",
+      account,
+      { partyHint },
+      signal ? { signal } : {},
+    );
   } catch (error) {
     if (error instanceof CantonPrivyCip103Error) {
       if (error.code === CODES.methodNotFound) return false;

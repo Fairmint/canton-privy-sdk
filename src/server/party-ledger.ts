@@ -30,6 +30,9 @@ const CONFIG: CantonPrivyNodeSdkRequestConfig = Object.freeze({
  *   grants no rights when it is empty, its default).
  * - `findParty` reads `/v2/parties/{party}`: 404 is not found; otherwise the party exists when the participant lists it,
  *   and `hostedHere` is its `isLocal`.
+ * - `listParties` pages through `GET /v2/parties` (node-sdk's `ListKnownParties`) and keeps the parties whose
+ *   namespace is the key's fingerprint (`::<fingerprint>` suffix). Read-only and bounded: at most `listMaxPages` pages
+ *   of `listPageSize` and `listTimeoutMs` overall; when a bound stops it first, it answers `complete: false`.
  *
  * The client's own errors pass through for the backend to classify.
  */
@@ -43,6 +46,13 @@ export function createNodeSdkPartyLedger(options: {
    * Only a new allocation grants it: a party that already existed keeps the rights it has.
    */
   readonly userId?: string;
+  /** Parties per `GET /v2/parties` page for `listParties`. Defaults to 1000; 1 to 10000. */
+  readonly listPageSize?: number;
+  /** Pages `listParties` reads at most. Defaults to 20; 1 to 1000. */
+  readonly listMaxPages?: number;
+  /** How long `listParties` keeps paging, in milliseconds. Defaults to 10 seconds; 100 to 120000. */
+  readonly listTimeoutMs?: number;
+  readonly now?: () => number;
 }): Required<CantonPrivyPartyLedger> {
   const { ledgerClient } = options;
   if (
@@ -82,6 +92,45 @@ export function createNodeSdkPartyLedger(options: {
       "userId is invalid.",
     );
   }
+  const bounded = (
+    value: number | undefined,
+    fallback: number,
+    min: number,
+    max: number,
+    label: string,
+  ) => {
+    const resolved = value ?? fallback;
+    if (!Number.isSafeInteger(resolved) || resolved < min || resolved > max) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        `${label} must be an integer from ${min} to ${max}.`,
+      );
+    }
+    return resolved;
+  };
+  const listPageSize = bounded(
+    options.listPageSize,
+    1_000,
+    1,
+    10_000,
+    "listPageSize",
+  );
+  const listMaxPages = bounded(
+    options.listMaxPages,
+    20,
+    1,
+    1_000,
+    "listMaxPages",
+  );
+  const listTimeoutMs = bounded(
+    options.listTimeoutMs,
+    10_000,
+    100,
+    120_000,
+    "listTimeoutMs",
+  );
+  const now = options.now ?? Date.now;
   const url = (path: string) => `${ledgerClient.getApiUrl()}${path}`;
   const invalidResponse = (message: string) =>
     new CantonPrivyError("TRANSPORT_INVALID_RESPONSE", "transport", message);
@@ -224,6 +273,71 @@ export function createNodeSdkPartyLedger(options: {
       );
       if (!isRecord(entry)) return { exists: false };
       return { exists: true, hostedHere: entry["isLocal"] === true };
+    },
+
+    async listParties(input) {
+      const suffix = `::${input.publicKeyFingerprint}`;
+      const deadline = now() + listTimeoutMs;
+      const parties = new Map<string, boolean>();
+      let pageToken = "";
+      for (let page = 0; page < listMaxPages; page += 1) {
+        if (page > 0 && now() >= deadline) break;
+        const query = new URLSearchParams({ pageSize: String(listPageSize) });
+        if (pageToken !== "") query.set("pageToken", pageToken);
+        if (identityProviderId.length > 0) {
+          query.set("identity-provider-id", identityProviderId);
+        }
+        const response = await ledgerClient.makeGetRequest<unknown>(
+          url(`/v2/parties?${query.toString()}`),
+          CONFIG,
+        );
+        const details =
+          isRecord(response) && Array.isArray(response["partyDetails"])
+            ? (response["partyDetails"] as unknown[])
+            : null;
+        const next = isRecord(response) ? response["nextPageToken"] : undefined;
+        if (
+          details === null ||
+          (next !== undefined && typeof next !== "string")
+        ) {
+          throw invalidResponse(
+            "The participant returned an invalid party list.",
+          );
+        }
+        for (const detail of details) {
+          if (!isRecord(detail)) continue;
+          const party = detail["party"];
+          if (
+            typeof party === "string" &&
+            party.endsWith(suffix) &&
+            party.indexOf("::") > 0 &&
+            party.indexOf("::") === party.length - suffix.length
+          ) {
+            parties.set(
+              party,
+              (parties.get(party) ?? false) || detail["isLocal"] === true,
+            );
+          }
+        }
+        if (next === undefined || next === "") {
+          return {
+            parties: [...parties].map(([partyId, hostedHere]) => ({
+              partyId,
+              hostedHere,
+            })),
+            complete: true,
+          };
+        }
+        if (next === pageToken) break;
+        pageToken = next;
+      }
+      return {
+        parties: [...parties].map(([partyId, hostedHere]) => ({
+          partyId,
+          hostedHere,
+        })),
+        complete: false,
+      };
     },
   };
   return port;

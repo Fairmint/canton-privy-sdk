@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.1.0-rc.7
+
+Know every party a key controls before onboarding, short default hints, and one critical section around allocation.
+
+### Added
+
+- **Party discovery.** New wire op `listParties` (a read: no `writes` gate, read budget, records nothing): every party
+  on the participant whose namespace is the caller's key fingerprint, as `{ parties: [{ partyId, partyHint,
+hostedHere }], complete }`, sorted by hint. `listCantonPrivyParties({ wallet, backend, hintBase?, signal? })`
+  (`/browser`) adds `suggestedHint` for "create another". The party port gains optional `listParties`;
+  `createNodeSdkPartyLedger` implements it over `GET /v2/parties` (node-sdk's `ListKnownParties`), paged and bounded
+  (`listPageSize`, `listMaxPages`, `listTimeoutMs`; `complete: false` when a bound stops it). When the list is
+  incomplete, or the port can only look parties up, the backend looks up the requested `hints` (at most 16) and rc.6's
+  default hint exactly. Against an rc.6 backend (-32601) the browser looks up rc.6's default party only.
+- **`suggestCantonPrivyPartyHint({ base?, taken? })`** and **`CANTON_PRIVY_DEFAULT_PARTY_HINT`** (`wallet`) (root): a
+  short hint from the app's base name (lowercase `a-z0-9-`, at most 24 characters), made unique with `-2`, `-3`, ...
+- **`onboarding.allocate(input)`**: the app's critical section around the ledger allocation (lock, recheck,
+  `await input.allocate()`, persist). The backend hook gets `{ auth, account, partyId, partyHint, allocate }`;
+  `createCantonPrivyServer`'s gets the verified `caller` instead of `auth` (`CantonPrivyServerAllocateInput`).
+  **`CantonPrivyPartyRefusedError`** (`/server`) thrown before `allocate()` answers -32000 "Party not allowed."
+  (`category: "not-allowed"`, `submitted: false`); another throw before it, or no `allocate()` at all, is -32603 not
+  submitted; once `allocate()` was called, any failure is -32002 (outcome unknown).
+
+### Changed
+
+- **Browser `onboardCantonPrivyParty` without `partyHint`** reads `listParties` first: it recovers a hosted party of the
+  key (rc.6's `privy-<16 hex>` first, else the first by hint), else creates a party under a short suggested hint
+  (`hintBase`, new option, else `wallet`). Previously it always targeted `privy-<16 hex>`. Existing rc.6 parties are
+  still found and recovered. Migration: pass `partyHint: deriveCantonPrivyPartyHint(key)` to keep the old target. The
+  managed (`/server`) entry keeps `privy-<16 hex>` as its default.
+- `resolveAccount` is asked with `{ op: "listParties" }` too; like `prepareParty`, it must not require the app's own
+  party record for it. The claimed account is any party ID in the key's namespace (the browser sends
+  `deriveCantonPrivyPartyId(key)`).
+
 ## 0.1.0-rc.6
 
 Batteries included: a few lines per side for the common case, with deny-by-default writes and recovery that never
