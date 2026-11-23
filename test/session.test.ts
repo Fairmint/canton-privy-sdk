@@ -398,6 +398,97 @@ describe("wallet selection", () => {
     expect(t.session.getSnapshot().wallet?.address).toBe(created!.address);
   });
 
+  it("does not offer or run a second create while a just-created wallet is not listed yet", async () => {
+    const created = await createEd25519Key("c");
+    const t = await setup({ keys: [created!] });
+    const createWallet = vi.fn(async () => ({ address: created!.address }));
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "done",
+    });
+    // Privy has not listed the new wallet nor linked it on the user yet: the step waits, never "create".
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    expect(t.session.getSnapshot()).toMatchObject({
+      walletStep: "unlisted",
+      phase: "wallet",
+    });
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    expect(createWallet).toHaveBeenCalledTimes(1);
+    // Listed: the hold clears and the wallet is selected.
+    t.session.update(t.hook({ wallets: [embedded(created!)], createWallet }));
+    expect(t.session.getSnapshot()).toMatchObject({
+      walletStep: "select",
+      phase: "load",
+    });
+    expect(t.session.getSnapshot().wallet?.address).toBe(created!.address);
+  });
+
+  it("drops a just-created wallet's hold on logout and on another user", async () => {
+    const created = await createEd25519Key("c");
+    const t = await setup({ keys: [created!] });
+    const createWallet = vi.fn(async () => ({ address: created!.address }));
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    await t.session.createWallet();
+    t.session.update(
+      t.hook({ authenticated: false, wallets: [], createWallet }),
+    );
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    expect(t.session.getSnapshot().walletStep).toBe("create");
+
+    // Another user (a new Privy `id` without a logout in between) is handled as a logout too.
+    t.session.update(
+      t.hook({ wallets: [], createWallet, user: { id: "did:privy:a" } }),
+    );
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "done",
+    });
+    t.session.update(
+      t.hook({ wallets: [], createWallet, user: { id: "did:privy:a" } }),
+    );
+    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+    t.session.update(
+      t.hook({ wallets: [], createWallet, user: { id: "did:privy:b" } }),
+    );
+    expect(t.session.getSnapshot()).toMatchObject({
+      walletStep: "create",
+      wallet: null,
+    });
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "done",
+    });
+    expect(createWallet).toHaveBeenCalledTimes(3);
+  });
+
+  it("tells the identity-token reader of every user change it sees", async () => {
+    const userChanged = vi.fn();
+    const t = await setup({
+      session: { identityTokenReader: { userChanged } },
+    });
+    t.session.update(t.hook({ user: { id: "did:privy:a" } }));
+    expect(userChanged).toHaveBeenCalledTimes(1);
+    // The same user again, or an update with no id, is no change.
+    t.session.update(t.hook({ user: { id: "did:privy:a" } }));
+    t.session.update(t.hook({ user: null }));
+    expect(userChanged).toHaveBeenCalledTimes(1);
+    // A -> B -> A without a logout: two changes.
+    t.session.update(t.hook({ user: { id: "did:privy:b" } }));
+    t.session.update(t.hook({ user: { id: "did:privy:a" } }));
+    expect(userChanged).toHaveBeenCalledTimes(3);
+    // A logout and a login.
+    t.session.update(t.hook({ authenticated: false, user: null }));
+    t.session.update(t.hook({ user: { id: "did:privy:a" } }));
+    expect(userChanged).toHaveBeenCalledTimes(5);
+    // A reader that throws does not break the session.
+    userChanged.mockImplementation(() => {
+      throw new Error("boom");
+    });
+    t.session.update(t.hook({ authenticated: false, user: null }));
+    expect(t.session.getSnapshot().phase).toBe("login");
+  });
+
   it("lets a logout supersede the first createWallet while it is pending", async () => {
     const created = await createEd25519Key("c");
     const t = await setup({ keys: [created!] });

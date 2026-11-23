@@ -297,4 +297,116 @@ describe("createPrivyIdentityTokenReader", () => {
     answers[2]!("token-a2");
     await expect(a3).resolves.toBe("token-a2");
   });
+
+  it("discards a fetch that ran across A -> B -> A with no read in between, once told of the changes", async () => {
+    let user = "user-a";
+    const answers: ((token: string | null) => void)[] = [];
+    const fetch = vi.fn(
+      () =>
+        new Promise<string | null>((res) => {
+          answers.push(res);
+        }),
+    );
+    const read = createPrivyIdentityTokenReader({
+      current: () => null,
+      fetch,
+      userId: () => user,
+    });
+    const a1 = read();
+    // The app's user-change effect: A -> B -> A, with no read for the reader to sample B.
+    user = "user-b";
+    read.userChanged();
+    user = "user-a";
+    read.userChanged();
+    // The fetch ran (at least partly) under B's session: its answer goes to nobody.
+    answers[0]!("token-b");
+    await expect(a1).resolves.toBeNull();
+    // Nor does its none mark A missing: a new read for A fetches again.
+    const a2 = read();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    answers[1]!("token-a");
+    await expect(a2).resolves.toBe("token-a");
+
+    const a3 = read();
+    read.userChanged();
+    read.userChanged();
+    answers[2]!(null);
+    await expect(a3).resolves.toBeNull();
+    const a4 = read();
+    expect(fetch).toHaveBeenCalledTimes(4);
+    answers[3]!("token-a2");
+    await expect(a4).resolves.toBe("token-a2");
+  });
+
+  it("userChanged clears the missing mark", async () => {
+    const fetch = vi
+      .fn<() => Promise<string | null>>()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue("token");
+    const read = createPrivyIdentityTokenReader({
+      current: () => null,
+      fetch,
+      userId: () => "user-a",
+    });
+    await expect(read()).resolves.toBeNull();
+    await expect(read()).resolves.toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    read.userChanged();
+    await expect(read()).resolves.toBe("token");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("a dropped fetch settling does not remove the newer fetch for the same user", async () => {
+    let user = "user-a";
+    const answers: ((token: string | null) => void)[] = [];
+    const fetch = vi.fn(
+      () =>
+        new Promise<string | null>((res) => {
+          answers.push(res);
+        }),
+    );
+    const read = createPrivyIdentityTokenReader({
+      current: () => null,
+      fetch,
+      userId: () => user,
+    });
+    const a1 = read();
+    user = "user-b";
+    const b1 = read();
+    user = "user-a";
+    const a2 = read();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    // fetch1 (dropped) settles while fetch3 for A is pending.
+    answers[0]!("stale");
+    await expect(a1).resolves.toBeNull();
+    // A read for A between fetch1 settling and fetch3 settling shares fetch3: no fourth fetch.
+    const a3 = read();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    answers[2]!("token-a");
+    await expect(Promise.all([a2, a3])).resolves.toEqual([
+      "token-a",
+      "token-a",
+    ]);
+    answers[1]!("token-b");
+    await expect(b1).resolves.toBeNull();
+  });
+
+  it("refuses a timeoutMs that is not a whole number of milliseconds from 1 to 2147483647", () => {
+    const base = {
+      current: () => null,
+      fetch: async () => null,
+      userId: () => "user-a",
+    };
+    for (const timeoutMs of [0, -1, 1.5, Number.NaN, Infinity, 2_147_483_648]) {
+      expect(() =>
+        createPrivyIdentityTokenReader({ ...base, timeoutMs }),
+      ).toThrow(expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }));
+    }
+    expect(() =>
+      createPrivyIdentityTokenReader({ ...base, timeoutMs: 1 }),
+    ).not.toThrow();
+    expect(() =>
+      createPrivyIdentityTokenReader({ ...base, timeoutMs: 2_147_483_647 }),
+    ).not.toThrow();
+  });
 });

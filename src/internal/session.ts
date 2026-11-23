@@ -34,6 +34,7 @@ import {
   type PrivySolanaSignMessage,
   type PrivyUserLike,
 } from "../browser.js";
+import type { PrivyIdentityTokenReader } from "./identity-token.js";
 import { lookUpPartyCore, type CantonPrivyPartyLookup } from "./provider.js";
 import {
   defaultLocalStorage,
@@ -52,7 +53,10 @@ export interface CantonPrivyHookState<
   readonly ready: boolean;
   /** `usePrivy().authenticated`. */
   readonly authenticated: boolean;
-  /** `usePrivy().user` (only `linkedAccounts` is read). */
+  /**
+   * `usePrivy().user` (`linkedAccounts`, and `id` when given: a change from one `id` to another is handled as a logout
+   * followed by a login).
+   */
   readonly user: PrivyUserLike | null;
   /** `useWallets().ready` from `@privy-io/react-auth/solana`. */
   readonly walletsReady: boolean;
@@ -145,6 +149,12 @@ export interface CantonPrivySessionInput {
   readonly latch?: CantonPrivyWriteLatch;
   /** The label each step holds the latch with. Defaults to `privy`. */
   readonly latchLabel?: string;
+  /**
+   * The page's identity-token reader (`createPrivyIdentityTokenReader`). The session calls its `userChanged()` at every
+   * user change it sees through `update()` (a login, a logout, another user `id`), so a fetch that ran under another
+   * user's Privy session never answers this one. An app that passes it here need not call `userChanged()` itself.
+   */
+  readonly identityTokenReader?: Pick<PrivyIdentityTokenReader, "userChanged">;
 }
 
 // ---------------------------------------------------------------------------
@@ -189,7 +199,8 @@ export type CantonPrivySessionErrorPhase =
 /**
  * The wallet step: `loading` until Privy's wallet list is ready; `select` when it lists a wallet; `create` when it
  * lists none and the user has no linked Solana embedded wallet; `unlisted` when the user has one Privy does not list
- * yet (a reload lists it; a create would be refused).
+ * yet (a reload lists it; a create would be refused), including a wallet `createWallet()` just created that Privy has
+ * not listed yet (the session waits for it; `createWallet()` refuses `wallet-exists` meanwhile).
  */
 export type CantonPrivyWalletStep =
   "loading" | "create" | "select" | "unlisted";
@@ -483,7 +494,11 @@ export function createCantonPrivySessionCore<
   let selectedAddress: string | null = null;
   // The selected wallet as Privy last listed it, held while the list is not definitive (loading or empty).
   let heldWallet: TWallet | null = null;
+  // A wallet createWallet() created, held selected until Privy lists it. While set, no second create is offered.
   let pendingCreatedAddress: string | null = null;
+  // The Privy user as `update()` last saw it: logged in or not, and the last known `id` (null when none was given).
+  let wasAuthenticated = false;
+  let seenUserId: string | null = null;
   let walletScope = new AbortController();
   let context: CantonPrivySessionContext | null = null;
   let discovery: CantonPrivyPartyDiscovery | null = null;
@@ -646,6 +661,8 @@ export function createCantonPrivySessionCore<
   function walletStep(): CantonPrivyWalletStep {
     if (!hook || !hook.walletsReady) return "loading";
     if (hook.wallets.length > 0) return "select";
+    // A wallet just created and not listed yet: waiting for Privy, never another create.
+    if (pendingCreatedAddress !== null) return "unlisted";
     return hasLinkedSolanaEmbeddedWallet(hook.user) ? "unlisted" : "create";
   }
 
@@ -1397,6 +1414,14 @@ export function createCantonPrivySessionCore<
     });
   }
 
+  function notifyUserChanged(): void {
+    try {
+      input.identityTokenReader?.userChanged();
+    } catch {
+      // The reader's failure is not the session's.
+    }
+  }
+
   function createWallet(): Promise<CantonPrivySessionResult> {
     if (disposed) return Promise.resolve(refused("disposed"));
     if (operation !== null) return Promise.resolve(refused("busy"));
@@ -1405,7 +1430,12 @@ export function createCantonPrivySessionCore<
     if (!createPrivyWallet) {
       return Promise.resolve(refused("create-wallet-unavailable"));
     }
-    if (hasLinkedSolanaEmbeddedWallet(hook?.user)) {
+    // Privy already links one, or this session created one Privy does not list yet (`pendingCreatedAddress` clears
+    // once it is listed, or on logout or another user).
+    if (
+      pendingCreatedAddress !== null ||
+      hasLinkedSolanaEmbeddedWallet(hook?.user)
+    ) {
       return Promise.resolve(refused("wallet-exists"));
     }
     return runStep("create-wallet", async (scope) => {
@@ -1437,8 +1467,21 @@ export function createCantonPrivySessionCore<
     update(state) {
       if (disposed) return;
       hook = state;
-      if (!state.authenticated) logOut();
-      else autoSelect();
+      const authenticatedNow = state.authenticated;
+      const userId = readUserId(state.user);
+      // Another known user without a logout in between: forget the old user's state as a logout would.
+      const switched =
+        authenticatedNow &&
+        userId !== null &&
+        seenUserId !== null &&
+        userId !== seenUserId;
+      const userChanged = switched || authenticatedNow !== wasAuthenticated;
+      wasAuthenticated = authenticatedNow;
+      if (!authenticatedNow) seenUserId = null;
+      else if (userId !== null) seenUserId = userId;
+      if (!authenticatedNow || switched) logOut();
+      if (authenticatedNow) autoSelect();
+      if (userChanged) notifyUserChanged();
       sync();
     },
     setWallet(address) {
@@ -1566,4 +1609,14 @@ function createOwnLatch(): CantonPrivyWriteLatch {
       }
     },
   };
+}
+
+/** `user.id` when it is a non-empty string, else null (an unknown id never counts as another user). */
+function readUserId(user: PrivyUserLike | null): string | null {
+  try {
+    const id: unknown = user?.id;
+    return typeof id === "string" && id !== "" ? id : null;
+  } catch {
+    return null;
+  }
 }

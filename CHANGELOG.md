@@ -19,6 +19,22 @@ removed or changed; everything below is new in `@fairmint/canton-privy-sdk/brows
   session or per component never reissues an id an older queue's dialog is still keyed or bound by. The demo's
   app-confirm dialog follows the same rules: it is keyed by its confirmation's id, answers by that id
   (`answerConfirm(id, confirmed)`) and arms Confirm after a short delay.
+- **`createPrivyIdentityTokenReader` validates `timeoutMs`.** A `timeoutMs` that is not a whole number from 1 to
+  2147483647 (the timer limit) now throws `INVALID_SIGNING_REQUEST` at construction, as
+  `createCantonPrivyFetchClient` does, instead of falling back to the default.
+- **The reader must hear of user changes.** `createPrivyIdentityTokenReader` now returns a
+  `PrivyIdentityTokenReader`: still callable as before, plus `userChanged()`. Sampling `userId` at reads cannot see
+  an A -> B -> A change with no read in between, so a fetch that ran under B's Privy session was answered to A (or
+  its none marked A as having no token). `userChanged()` discards every pending fetch (callers get null, nobody is
+  marked) and clears the mark. Migration: pass the reader to `createCantonPrivySession` as `identityTokenReader`
+  (the session calls it at every login, logout and user `id` change; pass `user` with its `id`), or call
+  `reader.userChanged()` from the app's Privy user-change effect. The sampling stays as a second guard.
+- **No second create while a created wallet is unlisted.** After `createWallet()` succeeds and until Privy lists the
+  new wallet, `walletStep` is `unlisted` (it was `create`) and `createWallet()` is refused `wallet-exists` without
+  calling Privy (it called Privy again). The hold ends when the wallet is listed, on logout, or on another user.
+- **Another user `id` is a logout.** `PrivyUserLike` gains an optional `id`; when `update()` sees it change from one
+  `id` to another without a logout in between, the session forgets the old user's wallet, context, parties, party and
+  last failure as a logout would. An update without an `id` never counts as another user.
 
 ### Added
 
@@ -77,11 +93,14 @@ removed or changed; everything below is new in `@fairmint/canton-privy-sdk/brows
   request once (an id that is not the open request's does nothing).
 - **Identity token.** `createPrivyIdentityTokenReader({ current, fetch, userId, timeoutMs })` reads Privy's cached
   identity token first, shares one fetch among the same user's concurrent callers, and does not ask again for a user
-  a fetch answered none for (a later success for that user, or a user change, clears it). A fetch counts only while
+  a fetch answered none for (a user change clears it). A fetch counts only while
   no user change was seen since it started (the reader sees `userId` at each call and at each fetch's end): a change
   drops every pending fetch, so a read after it (A -> B -> A included) starts a fresh fetch in the new session, and
   the dropped fetch's answer goes to no caller and marks no one missing. A fetch that does not settle within
-  `timeoutMs` (default 15 s) answers null, is dropped, and marks no one missing; a rejected fetch answers null too.
+  `timeoutMs` (default 15 s; 1 to 2147483647 ms) answers null, is dropped, and marks no one missing; a rejected fetch
+  answers null too. `reader.userChanged()` (called by the session given `identityTokenReader`, or by the app's
+  user-change effect) drops every pending fetch and clears the mark, which also covers an A -> B -> A change that
+  no read sampled.
 - `StorageLike` (`getItem`, `setItem`, `removeItem`).
 
 ## 0.1.0-rc.8

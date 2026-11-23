@@ -1,4 +1,22 @@
 /** Privy's identity token for an app's backend headers, read without hammering Privy. Browser-safe. */
+import { CantonPrivyError } from "../index.js";
+
+/**
+ * What {@link createPrivyIdentityTokenReader} returns: call it to read the token, and call `userChanged()` from the
+ * app's Privy user-change effect.
+ */
+export interface PrivyIdentityTokenReader {
+  /** The identity token, or null when there is none. Never rejects. */
+  (): Promise<string | null>;
+  /**
+   * Tells the reader that Privy's user changed (a login, a logout, another user). Every fetch pending at this call is
+   * discarded (its callers get null and it marks no one missing), the missing mark is cleared, and the next read starts
+   * a fresh fetch. Call it from the effect that sees `usePrivy().user` change (for example
+   * `useEffect(() => reader.userChanged(), [user?.id, authenticated])`); `createCantonPrivySession` calls it for you when
+   * the reader is passed as its `identityTokenReader`. An extra call is harmless: it only drops in-flight fetches.
+   */
+  userChanged(): void;
+}
 
 /**
  * Reads Privy's identity token the cheap way: the hook's cached token first (`current`, `useIdentityToken()`'s
@@ -7,12 +25,18 @@
  * tokens) is not asked again until a user change. This avoids Privy's 429 on `/users/me`.
  *
  * `getIdentityToken` takes no user: it answers for whatever Privy session exists while it runs. So a fetch counts only
- * while no user change was seen since it started. The reader sees `userId` at each call and at each fetch's end; a
- * change it sees (A -> B, A -> logged out, and the way back) drops every pending fetch, clears the missing mark, and
- * a read after it starts a fresh fetch in the new session. A dropped fetch answers its callers null and marks no one
- * missing. A fetch that does not settle within `timeoutMs` answers null, is dropped and marks no one missing, so a
- * stalled request never blocks later reads. The reader resolves null when there is no token and never rejects: a
- * failed fetch counts as none.
+ * while no user change happened since it started. The reader learns of a change two ways: pushed, by `userChanged()`,
+ * which the app must call from its user-change effect (or which `createCantonPrivySession` calls when it owns the
+ * reader); and sampled, by reading `userId` at each call and at each fetch's end. Only the push closes the window
+ * where the session goes A -> B -> A with no read in between: sampling alone sees A both times and would hand A a
+ * fetch that ran during B's session. A change (pushed or sampled) drops every pending fetch and clears the missing
+ * mark, and a read after it starts a fresh fetch in the new session. A dropped fetch answers its callers null and
+ * marks no one missing. A fetch that does not settle within `timeoutMs` answers null, is dropped and marks no one
+ * missing, so a stalled request never blocks later reads. The reader resolves null when there is no token and never
+ * rejects: a failed fetch counts as none.
+ *
+ * Throws `INVALID_SIGNING_REQUEST` when `timeoutMs` is not a whole number of milliseconds from 1 to 2147483647 (the
+ * timer limit).
  */
 export function createPrivyIdentityTokenReader(input: {
   /** `useIdentityToken().identityToken`, through a ref. */
@@ -21,15 +45,23 @@ export function createPrivyIdentityTokenReader(input: {
   readonly fetch: () => Promise<string | null>;
   /** `usePrivy().user?.id`, through a ref. */
   readonly userId: () => string | null;
-  /** How long one fetch may run before it answers null (default 15 000 ms). */
+  /** How long one fetch may run before it answers null: 1 to 2147483647 ms (default 15 000 ms). */
   readonly timeoutMs?: number;
-}): () => Promise<string | null> {
-  const timeoutMs =
-    typeof input.timeoutMs === "number" &&
-    Number.isFinite(input.timeoutMs) &&
-    input.timeoutMs > 0
-      ? input.timeoutMs
-      : DEFAULT_TIMEOUT_MS;
+}): PrivyIdentityTokenReader {
+  const requestedTimeout = input.timeoutMs;
+  if (
+    requestedTimeout !== undefined &&
+    (!Number.isSafeInteger(requestedTimeout) ||
+      requestedTimeout < 1 ||
+      requestedTimeout > MAX_TIMER_DELAY_MS)
+  ) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "timeoutMs must be a positive whole number of milliseconds, at most 2147483647 (the timer limit, about 24.8 days).",
+    );
+  }
+  const timeoutMs = requestedTimeout ?? DEFAULT_TIMEOUT_MS;
   // Pending fetches by user, each tagged with the session generation it started in. A user change clears the map, so
   // an entry always belongs to the current user and generation.
   const pending = new Map<string | null, PendingFetch>();
@@ -38,16 +70,21 @@ export function createPrivyIdentityTokenReader(input: {
   let seenUser: { readonly userId: string | null } | null = null;
   let generation = 0;
 
-  /** Reads the user and records a change: a new generation, no pending fetch, no missing mark. */
+  /** A user change: a new generation, no pending fetch, no missing mark. */
+  function newGeneration(): void {
+    generation += 1;
+    pending.clear();
+    missingFor = null;
+  }
+
+  /** Reads the user and records a change it sees (the sampled guard). */
   function observeUser(): string | null {
     const userId = readUserId(input.userId);
     if (seenUser === null) {
       seenUser = { userId };
     } else if (seenUser.userId !== userId) {
       seenUser = { userId };
-      generation += 1;
-      pending.clear();
-      missingFor = null;
+      newGeneration();
     }
     return userId;
   }
@@ -85,18 +122,17 @@ export function createPrivyIdentityTokenReader(input: {
       if (pending.get(userId) === entry) pending.delete(userId);
       // A user change was seen while it ran: its answer belongs to another session and marks no one.
       if (observeUser() !== userId || generation !== startedIn) return;
-      if (outcome.kind !== "answered") return;
-      if (outcome.token) {
-        if (missingFor !== null && missingFor.userId === userId)
-          missingFor = null;
-      } else {
+      // A token marks nothing. It never has a missing mark to clear: a mark for this user is set only by a fetch of
+      // this generation answering none, no fetch for the user starts while it is set, and fetches for one user and
+      // generation run one at a time (an entry leaves the map only when its fetch settles or the generation changes).
+      if (outcome.kind === "answered" && outcome.token === null) {
         missingFor = { userId };
       }
     });
     return entry;
   }
 
-  return async () => {
+  const read = async (): Promise<string | null> => {
     const cached = readToken(input.current);
     if (cached) return cached;
     const userId = observeUser();
@@ -108,9 +144,19 @@ export function createPrivyIdentityTokenReader(input: {
       return null;
     return outcome.kind === "answered" ? outcome.token : null;
   };
+  return Object.assign(read, {
+    userChanged(): void {
+      newGeneration();
+      // The next sample records the user afresh rather than counting this change again.
+      seenUser = null;
+    },
+  });
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+
+/** The longest delay `setTimeout` honours; a longer one fires after 1 ms. */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 type FetchOutcome =
   | { readonly kind: "answered"; readonly token: string | null }

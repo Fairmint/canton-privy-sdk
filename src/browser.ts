@@ -186,8 +186,12 @@ export interface PrivyLinkedAccountLike {
   readonly chainType?: string;
 }
 
-/** Privy's `user` (`usePrivy().user`), structurally: only its linked accounts are read. */
+/**
+ * Privy's `user` (`usePrivy().user`), structurally: its linked accounts, and its `id` where given
+ * (`createCantonPrivySession` treats a change of `id` as another user).
+ */
 export interface PrivyUserLike {
+  readonly id?: string | null;
   readonly linkedAccounts?: readonly PrivyLinkedAccountLike[] | null;
 }
 
@@ -995,5 +999,8 @@ export {
   type CantonPrivyConfirmQueue,
   type CantonPrivyConfirmRequest,
 } from "./internal/confirm-queue.js";
-export { createPrivyIdentityTokenReader } from "./internal/identity-token.js";
+export {
+  createPrivyIdentityTokenReader,
+  type PrivyIdentityTokenReader,
+} from "./internal/identity-token.js";
 export type { StorageLike } from "./internal/observable.js";
