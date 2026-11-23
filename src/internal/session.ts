@@ -354,7 +354,7 @@ export interface CantonPrivySession<TWallet extends PrivySolanaBrowserWallet> {
    * Recovery only looks the party up (`findParty`): it never approves, signs or allocates, and it is not a choice. When
    * the backend answers that the participant does not have the party, the session stays at `choose-party` (a row the
    * list left out is marked `missing`). A backend without the lookup (-32601) recovers a listed party by its listed ID
-   * and leaves an unlisted one unbound and unmarked.
+   * and leaves an unlisted one unbound and unmarked (its hint is then free for `create`, which recovers it if it exists).
    */
   load(options?: {
     readonly recoverPreferred?: boolean;
@@ -366,7 +366,8 @@ export interface CantonPrivySession<TWallet extends PrivySolanaBrowserWallet> {
    * time, even for a row marked `missing`: it never approves, signs or allocates, so `lastChoice.recovered` is true.
    * When the backend answers that the participant lacks the party it is refused `missing-party` (an unlisted row is
    * marked `missing`); creating a party is `create`. When the backend has no lookup (-32601), a listed row is bound by
-   * its listed party ID unless it is `not-hosted`; that row and an unlisted one are refused `lookup-unavailable`. The
+   * its listed party ID unless it is `not-hosted`; that row and an unlisted one are refused `lookup-unavailable` (an
+   * unlisted one's hint is then free for `create`, whose onboarding recovers the party if it exists). The
    * hint is not validated: an existing party keeps its own, possibly older, hint. Then it remembers the hint and
    * re-reads the policy (`lastChoice.policyFollowed`).
    */
@@ -387,7 +388,9 @@ export interface CantonPrivySession<TWallet extends PrivySolanaBrowserWallet> {
   clearError(): void;
   /**
    * Why `create(hint)` would be refused, for the button: `policy`, a hint code, or null. A `missing` row's hint is not
-   * `taken`; a listed row's always is.
+   * `taken`, nor is the hint of a row the list left out whose last lookup was unavailable (-32601), unless it is the
+   * party in use: `choose` refuses that row `lookup-unavailable`, and `create`'s onboarding recovers the party if it
+   * exists. A listed row's hint always is.
    */
   createBlocker(hint: string): CantonPrivyPartyHintError | "policy" | null;
   /** The session as a live wallet option for node-sdk's connector. */
@@ -490,6 +493,9 @@ export function createCantonPrivySessionCore<
   let lastChoice: CantonPrivySessionChoice | null = null;
   // The parties of the current list a lookup found missing (replaced, never mutated, so the rows memo sees a change).
   let missingPartyIds: ReadonlySet<string> = EMPTY_SET;
+  // Unlisted parties of the current list whose last lookup was unavailable (-32601): not known to exist, so their hint
+  // is not `taken` and `create` may try it (its onboarding recovers an existing party). Same lifecycle as the marks.
+  let unavailablePartyIds: ReadonlySet<string> = EMPTY_SET;
   let error: CantonPrivySessionSnapshot<TWallet>["error"] = null;
   let provider: CantonPrivyUserSignedProvider | null = null;
   let buildIdentity: string | null = null;
@@ -711,6 +717,7 @@ export function createCantonPrivySessionCore<
     // Another key has other parties.
     discovery = null;
     missingPartyIds = EMPTY_SET;
+    unavailablePartyIds = EMPTY_SET;
     partyId = null;
     lastChoice = null;
     // The old wallet's failure is not this one's.
@@ -734,6 +741,7 @@ export function createCantonPrivySessionCore<
     context = null;
     discovery = null;
     missingPartyIds = EMPTY_SET;
+    unavailablePartyIds = EMPTY_SET;
     partyId = null;
     lastChoice = null;
     // The logged-out user's failure is not the next user's.
@@ -1165,12 +1173,19 @@ export function createCantonPrivySessionCore<
   /**
    * A row's party from a lookup: the found party, else the listed party ID when the backend has no lookup and the
    * participant listed the party as one it hosts (a listed `not-hosted` party cannot sign here), else why not. Marks
-   * an unlisted row `missing` on a positive not-found answer only, and clears the mark on a hit.
+   * an unlisted row `missing` on a positive not-found answer only, and clears the mark on a hit. Remembers an unlisted
+   * row whose lookup was unavailable until a later answer about it (or a list that lists it).
    */
   function resolveRow(
     row: Pick<CantonPrivySessionPartyChoice, "partyId" | "listed" | "blocker">,
     found: CantonPrivyPartyLookup,
   ): string | "missing-party" | "lookup-unavailable" {
+    if (found.status !== "unavailable") {
+      unavailablePartyIds = without(
+        without(unavailablePartyIds, row.partyId),
+        found.status === "found" ? found.partyId : row.partyId,
+      );
+    }
     if (found.status === "found") {
       if (
         missingPartyIds.has(row.partyId) ||
@@ -1184,6 +1199,9 @@ export function createCantonPrivySessionCore<
       return found.partyId;
     }
     if (found.status === "unavailable") {
+      if (!row.listed && !unavailablePartyIds.has(row.partyId)) {
+        unavailablePartyIds = new Set([...unavailablePartyIds, row.partyId]);
+      }
       return row.listed && row.blocker === null
         ? row.partyId
         : "lookup-unavailable";
@@ -1239,6 +1257,7 @@ export function createCantonPrivySessionCore<
       discovery = listed;
       // Only a row the new list still leaves out can stay missing.
       missingPartyIds = keepUnlisted(missingPartyIds, listed.parties);
+      unavailablePartyIds = keepUnlisted(unavailablePartyIds, listed.parties);
       scope.commit();
       if (!options.recoverPreferred || partyId !== null) return;
       const preferred = preferredCantonPrivyParty({
@@ -1282,6 +1301,10 @@ export function createCantonPrivySessionCore<
       discovery = await listInto(wallet, scope);
       // Only a row the new list still leaves out can stay missing.
       missingPartyIds = keepUnlisted(missingPartyIds, discovery.parties);
+      unavailablePartyIds = keepUnlisted(
+        unavailablePartyIds,
+        discovery.parties,
+      );
       scope.commit();
     });
   }
@@ -1300,6 +1323,8 @@ export function createCantonPrivySessionCore<
       next.delete(onboarded.partyId);
       missingPartyIds = next;
     }
+    // The party is in use: its hint is taken whatever the lookup said.
+    unavailablePartyIds = without(unavailablePartyIds, onboarded.partyId);
     error = null;
     const choice: CantonPrivySessionChoice = Object.freeze({
       partyId: onboarded.partyId,
@@ -1317,6 +1342,10 @@ export function createCantonPrivySessionCore<
         discovery = await listInto(wallet, scope);
         // Only a row the new list still leaves out can stay missing.
         missingPartyIds = keepUnlisted(missingPartyIds, discovery.parties);
+        unavailablePartyIds = keepUnlisted(
+          unavailablePartyIds,
+          discovery.parties,
+        );
       } catch (caught) {
         if (caught instanceof Superseded) throw caught;
       }
@@ -1365,9 +1394,17 @@ export function createCantonPrivySessionCore<
     const policy = context?.partyPolicy;
     return cantonPrivyCreatePartyBlocker({
       hint: typeof hint === "string" ? hint : "",
-      // A missing row's hint is free to create again (only an unlisted row is ever missing: a listed one is taken).
+      // A missing row's hint is free to create again (only an unlisted row is ever missing: a listed one is taken), and
+      // so is an unlisted row whose lookup was unavailable: nothing confirms it exists, and `create`'s onboarding
+      // recovers it if it does. Otherwise choosing it (`lookup-unavailable`) and creating it would both be refused.
       choices:
-        choices()?.filter((choice) => !choice.missing) ??
+        choices()?.filter(
+          (choice) =>
+            !choice.missing &&
+            (choice.listed ||
+              choice.partyId === partyId ||
+              !unavailablePartyIds.has(choice.partyId)),
+        ) ??
         discovery?.parties ??
         [],
       ...(policy ? { partyPolicy: policy } : {}),
@@ -1519,6 +1556,14 @@ function keepUnlisted(
   );
   if (kept.length === ids.size) return ids;
   return kept.length === 0 ? EMPTY_SET : new Set(kept);
+}
+
+/** The set without `id` (the same set when it lacks it). */
+function without(ids: ReadonlySet<string>, id: string): ReadonlySet<string> {
+  if (!ids.has(id)) return ids;
+  const next = new Set(ids);
+  next.delete(id);
+  return next.size === 0 ? EMPTY_SET : next;
 }
 
 function shallowEqual<T extends object>(left: T, right: T): boolean {
