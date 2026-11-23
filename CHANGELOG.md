@@ -36,11 +36,11 @@ removed or changed; everything below is new in `@fairmint/canton-privy-sdk/brows
 - **No second create while a created wallet is unlisted.** After `createWallet()` succeeds and until Privy lists the
   new wallet, `walletStep` is `unlisted` (it was `create`) and `createWallet()` is refused `wallet-exists` without
   calling Privy (it called Privy again). `createWallet()` is also refused `wallet-exists` once Privy has listed an
-  embedded wallet for the user (until logout or another user; a wallet listed for another user earlier in the
-  session, from a list that lags a switch, never counts), and refused `not-ready` (a new refusal reason) while Privy's
-  wallet list is not ready. Both are checked again when the write latch runs the step. The hold ends when the wallet
-  is listed, on logout, or on another user; a wallet change (`setWallet`, to another wallet or none) moves only the
-  selection and keeps the hold. The hold starts
+  embedded wallet for the user (until logout or another user; a wallet listed or created for another user earlier in
+  the session, from a list that lags a user change, never counts, even across a render with no user `id`), and refused
+  `not-ready` (a new refusal reason) while Privy's wallet list is not ready. Both are checked again when the write
+  latch runs the step. The hold ends when the wallet is listed, on logout, or on another user; a wallet change
+  (`setWallet`, to another wallet or none) moves only the selection and keeps the hold. The hold starts
   when `createWallet()` calls Privy's create, not when Privy answers: a create a wallet change superseded (it answers
   `superseded`) holds while Privy still runs it and, once Privy finishes, until the wallet is listed; a create Privy
   rejects releases it, and one that a logout or another user superseded holds nothing for the next user.

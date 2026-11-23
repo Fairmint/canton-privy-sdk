@@ -3127,6 +3127,110 @@ describe("createWallet with an embedded wallet listed", () => {
     });
     expect(createWallet).not.toHaveBeenCalled();
   });
+
+  it("latches the new user's own embedded wallet listed on the render that brings the switch", async () => {
+    const [a, x] = [await createEd25519Key("a"), await createEd25519Key("x")];
+    const t = await setup({ keys: [a!, x!] });
+    const createWallet = vi.fn(async () => ({ address: a!.address }));
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "B" } }));
+    // A's user and wallets arrive in one render.
+    t.session.update(
+      t.hook({
+        wallets: [embedded(a!), external(x!)],
+        createWallet,
+        user: { id: "A" },
+      }),
+    );
+    // Privy drops the embedded wallet for a render and keeps the external one.
+    t.session.update(
+      t.hook({ wallets: [external(x!)], createWallet, user: { id: "A" } }),
+    );
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    t.session.setWallet(x!.address);
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "A" } }));
+    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+    expect(createWallet).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["an empty user", {}],
+    ["no user", null],
+  ])(
+    "never latches a known user's wallet for the next user from a render with %s",
+    async (_name, user) => {
+      const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+      const t = await setup({ keys: [a!, b!] });
+      const createWallet = vi.fn(async () => ({ address: b!.address }));
+      t.session.update(
+        t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
+      );
+      t.session.update(
+        t.hook({ authenticated: false, wallets: [], createWallet, user: null }),
+      );
+      // Authenticated before Privy fills the user, with the list still carrying A's wallet.
+      t.session.update(t.hook({ wallets: [embedded(a!)], createWallet, user }));
+      t.session.update(
+        t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "B" } }),
+      );
+      // A's wallet is never picked for B.
+      expect(t.session.getSnapshot().wallet).toBeNull();
+      t.session.update(
+        t.hook({ wallets: [], createWallet, user: { id: "B" } }),
+      );
+      expect(t.session.getSnapshot().walletStep).toBe("create");
+      await expect(t.session.createWallet()).resolves.toEqual({
+        status: "done",
+      });
+      expect(createWallet).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("moves a latch taken before the user's id arrived to that user", async () => {
+    const [a, x] = [await createEd25519Key("a"), await createEd25519Key("x")];
+    const t = await setup({ keys: [a!, x!] });
+    const createWallet = vi.fn(async () => ({ address: a!.address }));
+    t.session.update(
+      t.hook({
+        wallets: [embedded(a!), external(x!)],
+        createWallet,
+        user: {},
+      }),
+    );
+    t.session.setWallet(x!.address);
+    // The id arrives while Privy drops the embedded wallet and keeps the selected external one.
+    t.session.update(
+      t.hook({ wallets: [external(x!)], createWallet, user: { id: "A" } }),
+    );
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    expect(createWallet).not.toHaveBeenCalled();
+  });
+
+  it("never latches a wallet this session created for one user as the next user's", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const t = await setup({ keys: [a!, b!] });
+    const createWallet = vi.fn(async () => ({ address: a!.address }));
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "A" } }));
+    await expect(t.session.createWallet()).resolves.toEqual({ status: "done" });
+    // B logs in before Privy ever listed A's new wallet, and the list lags with it.
+    for (let i = 0; i < 2; i++) {
+      t.session.update(
+        t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "B" } }),
+      );
+    }
+    expect(t.session.getSnapshot().wallet).toBeNull();
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "B" } }));
+    expect(t.session.getSnapshot().walletStep).toBe("create");
+  });
 });
 
 describe("dispose", () => {
