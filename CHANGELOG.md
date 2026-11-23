@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.1.0-rc.9
+
+Framework-free browser controllers, so an app's Privy wallet page is display and wiring only. Nothing is removed or
+changed; everything below is new in `@fairmint/canton-privy-sdk/browser`.
+
+### Added
+
+- **Setup session.** `createCantonPrivySession(input)` runs the whole Privy setup as one observable
+  (`subscribe`/`getSnapshot`, usable with `useSyncExternalStore`; no React import). The page pushes Privy's hook
+  outputs with `update({ ready, authenticated, user, walletsReady, wallets, signMessage, createWallet })`. The snapshot
+  carries codes only: `phase` (`login`, `wallet`, `load`, `choose-party`, `build-provider`, `ready`), `operation`,
+  `busy`, `walletStep`, `wallet`, `keyFingerprint`, `context`, `parties` (`cantonPrivyPartyChoices` rows),
+  `partiesComplete`, `suggestedHint`, `partyId`, `approval`, `provider`, `lastChoice` (with `policyFollowed`) and
+  `error { phase, error }`. Actions (`createWallet`, `load({ recoverPreferred })`, `refreshParties`, `choose`, `create`,
+  `retry`) answer `done`, `failed`, `superseded` or `refused` with a reason code; `setApproval` switches the provider in
+  place and rolls back when it refuses.
+  - The app's backend facts come in as inputs: `backend({ purpose, signal })` (so the app can vary headers per call:
+    `list-parties`, `recover-party`, `choose-party`, `create-party`, `provider`), `loadContext` (audience, network id,
+    `partyPolicy`) and an optional `refreshPolicy`.
+  - A wallet change aborts the old wallet's calls, a party change disconnects the old provider, and a provider whose
+    build finishes after its context ended is disconnected, never published. A logout forgets the wallet, context,
+    parties and party.
+  - Steps run inside an optional shared write latch (`CantonPrivyWriteLatch`, which node-sdk's `WriteLatch` satisfies),
+    and the provider is not built while anyone holds it.
+  - The hint used per wallet address is remembered under `${storageKey}.party-prefix` (default `canton-privy`); a
+    storage that throws behaves as empty.
+  - `asWalletOption()` returns the session as a live wallet option, structurally node-sdk's `LiveWalletOption` (this
+    package still does not depend on node-sdk); its `restore()` runs one silent `load({ recoverPreferred: true })` once
+    the user is logged in.
+- **Approval dialog queue.** `createCantonPrivyConfirmQueue({ knownContracts })`: `confirm` (pass it as `appConfirm`)
+  describes the intent and asks; `ask(content, signal)` asks with ready content. One request at a time, an abort closes
+  it as declined, a description too large to show in full declines, and `settle` answers it once.
+- **Identity token.** `createPrivyIdentityTokenReader({ current, fetch, userId })` reads Privy's cached identity token
+  first, shares one fetch among concurrent callers, and does not ask again for a user it found none for.
+- `StorageLike` (`getItem`, `setItem`, `removeItem`).
+
 ## 0.1.0-rc.8
 
 App-facing helpers for a party picker and an approval switch, typed refusal reasons, a fetch-client deadline, and a

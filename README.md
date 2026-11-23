@@ -603,6 +603,63 @@ make it an upsert. If it throws after an allocation, the answer is -32603 with `
 as -32002 with the party): onboard again to recover the party and call it again. A party that exists but is not hosted
 on this participant (`hostedHere: false`) is refused with -32000 `not-allowed`.
 
+### Framework-free setup session
+
+`createCantonPrivySession` wraps the steps above (wallet, `listCantonPrivyParties`, `onboardCantonPrivyParty`,
+`createCantonPrivyCip103Provider`, the approval switch) in one controller with `subscribe` and `getSnapshot`, so a page
+renders a snapshot of codes and calls actions. It imports no framework; in React,
+`useSyncExternalStore(session.subscribe, session.getSnapshot)`.
+
+```ts
+import {
+  createCantonPrivyConfirmQueue,
+  createCantonPrivyFetchClient,
+  createCantonPrivySession,
+} from "@fairmint/canton-privy-sdk/browser";
+
+const confirmQueue = createCantonPrivyConfirmQueue({
+  knownContracts: () => walletStateRef.current,
+});
+// One session per backend: dispose it and create another when the backend changes.
+const session = createCantonPrivySession({
+  backend: ({ purpose, signal }) =>
+    createCantonPrivyFetchClient({ url: "/api/canton", signal, getHeaders }),
+  loadContext: async (signal) => {
+    const answer = await fetchMySession(signal); // the app's own route
+    return {
+      audience: answer.audience,
+      networkId: answer.networkId,
+      partyPolicy: {
+        storedPartyId: answer.storedPartyId,
+        choiceBlocker: answer.choiceBlocker,
+      },
+    };
+  },
+  confirm: confirmQueue.confirm,
+  approval: "auto",
+  storageKey: "my-app.canton-wallet",
+});
+
+// Each render: Privy's hook outputs.
+session.update({
+  ready,
+  authenticated,
+  user,
+  walletsReady,
+  wallets,
+  signMessage,
+  createWallet,
+});
+
+// Then, by snapshot.phase: login → wallet (createWallet / setWallet) → load → choose-party (choose / create) → ready.
+await session.load({ recoverPreferred: true });
+```
+
+Every action answers `{ status: "done" | "failed" | "superseded" }` or `{ status: "refused", reason }`; a failure is
+kept as `snapshot.error { phase, error }` (a party refusal keeps its `reason`). `session.asWalletOption()` hands the
+session to `@fairmint/canton-node-sdk/wallets`' connector as a live option. `createPrivyIdentityTokenReader` reads
+Privy's identity token for the app's `getHeaders` without refetching the user on every call.
+
 ## Privy-managed (server)
 
 ```ts
