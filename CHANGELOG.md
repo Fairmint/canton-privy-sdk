@@ -39,11 +39,10 @@ changed; everything below is new in `@fairmint/canton-privy-sdk/browser`.
     positive not-found answer counts as missing, and only a row the list left out (`listed: false`) is ever marked
     `missing`; a listed row's hint is always `taken`. A backend without `findParty` (-32601) is "unavailable", not
     missing: a listed row this participant hosts is bound by its listed party ID, while a listed `not-hosted` row and
-    an unlisted one are refused `lookup-unavailable` and stay unmarked. Such an unlisted row is not a dead end: nothing
-    confirms the party exists, so `createBlocker` does not count its hint `taken` (unless it is the party in use) and
-    `create` runs its onboarding, which recovers the party if it exists and allocates it otherwise (the hint and policy
-    checks still apply). The session forgets an unavailable lookup like a `missing` mark: on logout, on a wallet change,
-    when a new list lists the row, and when a later lookup answers. A new list (`load`, `refreshParties`, a
+    an unlisted one are refused `lookup-unavailable` and stay unmarked. Such an unlisted row's hint stays `taken` for
+    `create` as well, on purpose: without `findParty`, `create`'s onboarding cannot look the party up either, so it would
+    ask the user to approve and sign a topology for a party that may already exist. The way on is another hint, or a
+    backend that answers `findParty`. A new list (`load`, `refreshParties`, a
     choice's re-list) drops the marks of rows it lists and keeps those of rows it still leaves out. Any lookup that finds the party (a choice or a later recovery) clears its mark. Creating a party is always the user's explicit `create`,
     which may take a `missing` row's hint.
   - A logout supersedes any step in flight, the first `createWallet()` included. The selected wallet, its party and
