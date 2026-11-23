@@ -790,8 +790,9 @@ export function createCantonPrivySessionCore<
   function syncRestore(): void {
     if (!restoreWanted || restoreStarted || restoreInFlight || disposed) return;
     if (!authenticated() || selectedWallet() === null) return;
-    if (context !== null || discovery !== null || partyId !== null) {
-      // Something already loaded: there is nothing left to restore.
+    if (discovery !== null || partyId !== null) {
+      // This wallet's parties are already loaded: there is nothing left to restore. (The backend context alone may be
+      // left over from another wallet; it does not count.)
       restoreStarted = true;
       return;
     }
@@ -803,6 +804,8 @@ export function createCantonPrivySessionCore<
         restoreInFlight = false;
         if (result.status !== "refused" || result.reason !== "busy") {
           restoreBusyRetries = 0;
+          // A logout or wallet change re-armed restore while this one ran (and was superseded): run it for them now.
+          if (!restoreStarted) sync();
           return;
         }
         // Refused by a writer that took the latch first: the latch's next change (its `subscribe`) or the next

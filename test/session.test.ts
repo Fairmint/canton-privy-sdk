@@ -616,6 +616,58 @@ describe("load and the returning visit", () => {
     expect(t.loadContext).toHaveBeenCalledTimes(1);
   });
 
+  it("restores the new wallet's parties after a switch, though the backend context is kept", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const storage = memoryStorage({
+      "canton-privy.party-prefix": JSON.stringify({
+        [a!.address]: "alice",
+        [b!.address]: "bob",
+      }),
+    });
+    const t = await setup({
+      keys: [a!, b!],
+      existing: (k) =>
+        k === a ? [`alice::${k.fingerprint}`] : [`bob::${k.fingerprint}`],
+      storage,
+    });
+    const option = t.session.asWalletOption();
+    option.live.restore();
+    t.session.update(t.hook({ wallets: [embedded(a!), embedded(b!)] }));
+    await waitForPhase(t.session, "ready");
+    t.session.setWallet(b!.address);
+    // The old context is still there, but b's parties are not: restore loads them.
+    await waitForPhase(t.session, "ready");
+    expect(option.live.getRetainKey()).toBe(`bob::${b!.fingerprint}`);
+    expect(t.loadContext).toHaveBeenCalledTimes(2);
+  });
+
+  it("restores for a new login when a logout superseded the pending restore", async () => {
+    const key = await createEd25519Key();
+    const storage = memoryStorage({
+      "canton-privy.party-prefix": JSON.stringify({ [key.address]: "alice" }),
+    });
+    const gate = deferred<CantonPrivySessionContext>();
+    const t = await setup({
+      keys: [key],
+      existing: (k) => [`alice::${k.fingerprint}`],
+      storage,
+    });
+    t.loadContext.mockImplementationOnce(() => gate.promise);
+    const option = t.session.asWalletOption();
+    option.live.restore();
+    t.session.update(t.hook());
+    await vi.waitFor(() => {
+      expect(t.session.getSnapshot().operation).toBe("load");
+    });
+    // Logout and a new login while the first restore is still pending.
+    t.session.update(t.hook({ authenticated: false }));
+    t.session.update(t.hook());
+    gate.resolve({ audience: AUDIENCE, networkId: NETWORK_ID });
+    await waitForPhase(t.session, "ready");
+    expect(option.live.getRetainKey()).toBe(`alice::${key.fingerprint}`);
+    expect(t.loadContext).toHaveBeenCalledTimes(2);
+  });
+
   it("restores again after a logout and a new login, and when asked again after a failure", async () => {
     const key = await createEd25519Key();
     const storage = memoryStorage({
