@@ -655,6 +655,20 @@ session.update({
 await session.load({ recoverPreferred: true });
 ```
 
+The approval dialog renders `confirmQueue.getSnapshot()` and answers that request by its `id`. A settle for any other
+id (a request that was answered, aborted or disposed meanwhile) does nothing, so a late click never answers the next
+request:
+
+```ts
+const request = useSyncExternalStore(
+  confirmQueue.subscribe,
+  confirmQueue.getSnapshot,
+);
+// request === null: no dialog. Otherwise show request.title and every request.lines row in full, then:
+const approve = () => confirmQueue.settle(request.id, true);
+const decline = () => confirmQueue.settle(request.id, false);
+```
+
 Every action answers `{ status: "done" | "failed" | "superseded" }` or `{ status: "refused", reason }`; a failure is
 kept as `snapshot.error { phase, error }` (a party refusal keeps its `reason`). `session.asWalletOption()` hands the
 session to `@fairmint/canton-node-sdk/wallets`' connector as a live option. `createPrivyIdentityTokenReader` reads

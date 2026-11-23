@@ -2,8 +2,16 @@
 
 ## 0.1.0-rc.9
 
-Framework-free browser controllers, so an app's Privy wallet page is display and wiring only. Nothing is removed or
-changed; everything below is new in `@fairmint/canton-privy-sdk/browser`.
+Framework-free browser controllers, so an app's Privy wallet page is display and wiring only. Nothing from rc.8 is
+removed or changed; everything below is new in `@fairmint/canton-privy-sdk/browser`.
+
+### Breaking (against earlier rc.9 builds)
+
+- **`CantonPrivyConfirmQueue.settle(id, approved)`** replaces `settle(approved)`: the dialog answers the request it
+  shows by its `id`, and a settle for any other `id` (a request already answered, aborted or disposed) does nothing.
+  An id-less answer let a late click from an aborted request approve the next one, and in `auto` the dialog is the
+  only consent. Migration: capture the shown request's id in the handler, for example
+  `const request = queue.getSnapshot();` then `onApprove = () => queue.settle(request.id, true)`.
 
 ### Added
 
@@ -58,10 +66,12 @@ changed; everything below is new in `@fairmint/canton-privy-sdk/browser`.
     the user is logged in, again after a logout or wallet change, and again when called while nothing is loaded.
 - **Approval dialog queue.** `createCantonPrivyConfirmQueue({ knownContracts })`: `confirm` (pass it as `appConfirm`)
   describes the intent and asks; `ask(content, signal)` asks with ready content. One request at a time, an abort closes
-  it as declined, a description too large to show in full declines, and `settle` answers it once.
+  it as declined, a description too large to show in full declines, and `settle(request.id, approved)` answers that
+  request once (an id that is not the open request's does nothing).
 - **Identity token.** `createPrivyIdentityTokenReader({ current, fetch, userId })` reads Privy's cached identity token
-  first, shares one fetch among the same user's concurrent callers, and does not ask again for a user it found none
-  for. A fetch whose user changed before it resolved is discarded: it answers no other user and marks no one missing.
+  first, shares one fetch among the same user's concurrent callers (pending fetches are kept per user, so an
+  A -> B -> A switch shares A's), and does not ask again for a user it found none for (a later success for that user
+  clears it). A fetch whose user changed before it resolved is discarded: it answers no other user and marks no one missing.
 - `StorageLike` (`getItem`, `setItem`, `removeItem`).
 
 ## 0.1.0-rc.8

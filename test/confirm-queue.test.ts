@@ -28,27 +28,85 @@ describe("createCantonPrivyConfirmQueue", () => {
     expect(Object.isFrozen(open)).toBe(true);
     await expect(queue.ask({ title: "Other", lines: [] })).resolves.toBe(false);
     expect(queue.getSnapshot()).toBe(open);
-    queue.settle(true);
+    queue.settle(1, true);
     await expect(first).resolves.toBe(true);
     expect(queue.getSnapshot()).toBeNull();
     expect(listener).toHaveBeenCalledTimes(2);
     const next = queue.ask({ title: "Again", lines: [] });
     expect(queue.getSnapshot()?.id).toBe(2);
-    queue.settle(false);
+    queue.settle(2, false);
     await expect(next).resolves.toBe(false);
   });
 
   it("ignores a repeated settle and one with nothing open", async () => {
     const queue = createCantonPrivyConfirmQueue();
-    queue.settle(true);
+    queue.settle(1, true);
     const first = queue.ask({ title: "Send", lines: [] });
-    queue.settle(false);
-    queue.settle(true);
+    const firstId = queue.getSnapshot()!.id;
+    queue.settle(firstId, false);
+    queue.settle(firstId, true);
     await expect(first).resolves.toBe(false);
     const second = queue.ask({ title: "Send", lines: [] });
     expect(queue.getSnapshot()).not.toBeNull();
-    queue.settle(true);
+    queue.settle(queue.getSnapshot()!.id, true);
     await expect(second).resolves.toBe(true);
+  });
+
+  it("ignores a settle for an id that is not the open request's", async () => {
+    const queue = createCantonPrivyConfirmQueue();
+    const listener = vi.fn();
+    queue.subscribe(listener);
+    const pending = queue.ask({ title: "Send", lines: [] });
+    const open = queue.getSnapshot()!;
+    queue.settle(open.id + 1, true);
+    queue.settle(0, false);
+    expect(queue.getSnapshot()).toBe(open);
+    expect(listener).toHaveBeenCalledTimes(1);
+    queue.settle(open.id, true);
+    await expect(pending).resolves.toBe(true);
+  });
+
+  it.each([true, false])(
+    "a stale handler of an aborted request (approved: %s) never answers the next one",
+    async (approved) => {
+      const queue = createCantonPrivyConfirmQueue();
+      const controller = new AbortController();
+      const a = queue.ask({ title: "A", lines: [] }, controller.signal);
+      const aId = queue.getSnapshot()!.id;
+      // The dialog's handler captured A's id; A aborts and B opens before the click lands.
+      const staleHandler = () => queue.settle(aId, approved);
+      controller.abort();
+      await expect(a).resolves.toBe(false);
+      let bAnswer: boolean | undefined;
+      const b = queue.ask({ title: "B", lines: [] });
+      void b.then((answer) => {
+        bAnswer = answer;
+      });
+      const bOpen = queue.getSnapshot()!;
+      expect(bOpen.id).not.toBe(aId);
+      staleHandler();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(queue.getSnapshot()).toBe(bOpen);
+      expect(bAnswer).toBeUndefined();
+      queue.settle(bOpen.id, !approved);
+      await expect(b).resolves.toBe(!approved);
+    },
+  );
+
+  it("a stale handler of an answered request never answers the next one", async () => {
+    const queue = createCantonPrivyConfirmQueue();
+    const a = queue.ask({ title: "A", lines: [] });
+    const aId = queue.getSnapshot()!.id;
+    queue.settle(aId, false);
+    await expect(a).resolves.toBe(false);
+    const b = queue.ask({ title: "B", lines: [] });
+    const bOpen = queue.getSnapshot()!;
+    // A double click: the second settle for A lands while B is open.
+    queue.settle(aId, true);
+    expect(queue.getSnapshot()).toBe(bOpen);
+    queue.settle(bOpen.id, false);
+    await expect(b).resolves.toBe(false);
   });
 
   it("closes as declined when the signal aborts, or was already aborted", async () => {
@@ -78,7 +136,7 @@ describe("createCantonPrivyConfirmQueue", () => {
       lines: described.lines,
     });
     expect(knownContracts).toHaveBeenCalledTimes(1);
-    queue.settle(true);
+    queue.settle(1, true);
     await expect(pending).resolves.toBe(true);
   });
 
@@ -95,17 +153,21 @@ describe("createCantonPrivyConfirmQueue", () => {
     expect(queue.getSnapshot()).toBeNull();
     const pending = queue.confirm(messageIntent("ok"), { signal });
     expect(queue.getSnapshot()).not.toBeNull();
-    queue.settle(true);
+    queue.settle(queue.getSnapshot()!.id, true);
     await expect(pending).resolves.toBe(true);
   });
 
   it("declines the open request and every later one once disposed", async () => {
     const queue = createCantonPrivyConfirmQueue();
     const pending = queue.ask({ title: "Send", lines: [] });
+    const id = queue.getSnapshot()!.id;
     queue.dispose();
     queue.dispose();
+    // The dialog's handler, still holding the disposed request's id, answers nothing.
+    queue.settle(id, true);
     await expect(pending).resolves.toBe(false);
     await expect(queue.ask({ title: "Send", lines: [] })).resolves.toBe(false);
+    queue.settle(id + 1, true);
     expect(queue.getSnapshot()).toBeNull();
   });
 });

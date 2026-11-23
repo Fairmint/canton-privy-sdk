@@ -130,4 +130,72 @@ describe("createPrivyIdentityTokenReader", () => {
     answers[2]!("token-a");
     await expect(a3).resolves.toBe("token-a");
   });
+
+  it("shares A's pending fetch across an A -> B -> A switch", async () => {
+    let user = "user-a";
+    const answers: ((token: string | null) => void)[] = [];
+    const fetch = vi.fn(
+      () =>
+        new Promise<string | null>((res) => {
+          answers.push(res);
+        }),
+    );
+    const read = createPrivyIdentityTokenReader({
+      current: () => null,
+      fetch,
+      userId: () => user,
+    });
+    const a1 = read();
+    user = "user-b";
+    const b1 = read();
+    user = "user-a";
+    const a2 = read();
+    // A's first fetch is still pending: the second A read shares it.
+    expect(fetch).toHaveBeenCalledTimes(2);
+    // A's fetch answered none while A is current: A is marked missing once, and not asked again.
+    answers[0]!(null);
+    // a1 started for A and A is current again, so it gets A's answer.
+    await expect(Promise.all([a1, a2])).resolves.toEqual([null, null]);
+    await expect(read()).resolves.toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    // B's answer arrives after the switch back: discarded, B is not marked.
+    answers[1]!("token-b");
+    await expect(b1).resolves.toBeNull();
+    user = "user-b";
+    const b2 = read();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    answers[2]!("token-b2");
+    await expect(b2).resolves.toBe("token-b2");
+  });
+
+  it("an older null answer never leaves the user missing after a newer success", async () => {
+    let user = "user-a";
+    const answers: ((token: string | null) => void)[] = [];
+    const fetch = vi.fn(
+      () =>
+        new Promise<string | null>((res) => {
+          answers.push(res);
+        }),
+    );
+    const read = createPrivyIdentityTokenReader({
+      current: () => null,
+      fetch,
+      userId: () => user,
+    });
+    const a1 = read();
+    user = "user-b";
+    // A's older fetch answers none while B is current: discarded and A is not marked.
+    answers[0]!(null);
+    await expect(a1).resolves.toBeNull();
+    user = "user-a";
+    const a2 = read();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    answers[1]!("token-a");
+    await expect(a2).resolves.toBe("token-a");
+    // A later uncached read for A fetches again (it is not marked missing).
+    const a3 = read();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    answers[2]!("token-a2");
+    await expect(a3).resolves.toBe("token-a2");
+  });
 });

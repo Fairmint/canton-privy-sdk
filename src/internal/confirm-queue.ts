@@ -1,6 +1,6 @@
 /**
  * The app's own approval dialog for `auto`, as a framework-free queue: the page renders `getSnapshot()` and answers
- * with `settle()`. Browser-safe; re-exported from `@fairmint/canton-privy-sdk/browser`.
+ * with `settle(request.id, approved)`. Browser-safe; re-exported from `@fairmint/canton-privy-sdk/browser`.
  */
 import {
   describeCantonPrivySigningIntent,
@@ -40,8 +40,13 @@ export interface CantonPrivyConfirmQueue {
     content: Omit<CantonPrivyConfirmRequest, "id">,
     signal?: AbortSignal,
   ): Promise<boolean>;
-  /** The dialog's answer for the open request. Calling it again, or with no request open, does nothing. */
-  settle(approved: boolean): void;
+  /**
+   * The dialog's answer for the request it shows: pass that request's `id` (from `getSnapshot()`). It answers only
+   * while that request is the open one; an `id` that is not the open request's (a request that already closed, by an
+   * answer, an abort or `dispose`, or one that was never shown) does nothing, so a late click from a closed dialog can
+   * never answer the next request. Calling it again, or with no request open, does nothing.
+   */
+  settle(id: number, approved: boolean): void;
   /** Declines the open request and every later one. Idempotent. */
   dispose(): void;
 }
@@ -62,7 +67,8 @@ export function createCantonPrivyConfirmQueue(
   let nextId = 1;
   let disposed = false;
 
-  function settle(approved: boolean): void {
+  /** Closes whatever request is open (abort and dispose); never exposed. */
+  function closeOpen(approved: boolean): void {
     const resolve = resolveOpen;
     if (!resolve) return;
     resolveOpen = null;
@@ -80,7 +86,7 @@ export function createCantonPrivyConfirmQueue(
     }
     return new Promise<boolean>((resolve) => {
       const onAbort = () => {
-        if (resolveOpen === finish) settle(false);
+        if (resolveOpen === finish) closeOpen(false);
       };
       const finish = (approved: boolean) => {
         signal?.removeEventListener("abort", onAbort);
@@ -132,11 +138,15 @@ export function createCantonPrivyConfirmQueue(
     getSnapshot: () => open,
     confirm,
     ask,
-    settle,
+    settle(id, approved) {
+      // Bound to the shown request: a stale handler (an earlier, closed request's) never answers the open one.
+      if (open === null || open.id !== id) return;
+      closeOpen(approved === true);
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
-      settle(false);
+      closeOpen(false);
     },
   };
 }
