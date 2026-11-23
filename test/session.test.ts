@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CantonPrivyCip103Error,
   type CantonPrivyCip103Client,
+  type CantonPrivyPartyPolicy,
 } from "../src/index.js";
 import {
   createCantonPrivyFetchClient,
@@ -30,6 +31,7 @@ import {
   listCantonPrivyParties,
   onboardCantonPrivyParty,
 } from "../src/browser.js";
+import { findPartyCore } from "../src/internal/provider.js";
 import {
   AUDIENCE,
   createEd25519Key,
@@ -153,6 +155,13 @@ async function setup(
         buildProvider: (o) => createCantonPrivyCip103Provider(o),
         listParties: (o) => listCantonPrivyParties(o),
         onboard: (o) => onboardCantonPrivyParty(o),
+        findParty: (o) =>
+          findPartyCore({
+            client: o.backend,
+            publicKeyBase64: o.publicKeyBase64,
+            partyHint: o.partyHint,
+            signal: o.signal,
+          }),
         ...options.deps,
       })
     : createCantonPrivySession<FakeWallet>(input);
@@ -359,6 +368,28 @@ describe("wallet selection", () => {
     expect(t.session.getSnapshot().wallet?.address).toBe(created!.address);
   });
 
+  it("lets a logout supersede the first createWallet while it is pending", async () => {
+    const created = await createEd25519Key("c");
+    const t = await setup({ keys: [created!] });
+    const gate = deferred<{ readonly address: string }>();
+    const createWallet = vi.fn(() => gate.promise);
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    const result = t.session.createWallet();
+    await flush();
+    expect(t.session.getSnapshot().operation).toBe("create-wallet");
+    // Nothing is selected yet, but the step in flight belongs to the user who logs out.
+    t.session.update(
+      t.hook({ authenticated: false, wallets: [], createWallet }),
+    );
+    gate.resolve({ address: created!.address });
+    await expect(result).resolves.toEqual({ status: "superseded" });
+    expect(t.session.getSnapshot()).toMatchObject({
+      phase: "login",
+      operation: null,
+      wallet: null,
+    });
+  });
+
   it("refuses a create Privy would refuse, and one without createWallet", async () => {
     const t = await setup();
     t.session.update(t.hook({ wallets: [] }));
@@ -526,6 +557,41 @@ describe("load and the returning visit", () => {
     expect(t.session.getSnapshot().partyId).toBe(storedPartyId);
   });
 
+  it("recovers by lookup only: a stored party the participant lacks waits at choose-party", async () => {
+    const key = await createEd25519Key();
+    const storedPartyId = `gone::${key.fingerprint}`;
+    const latch = nodeLikeLatch();
+    const t = await setup({
+      keys: [key],
+      list: { complete: false },
+      partyPolicy: { storedPartyId },
+      session: { latch },
+    });
+    t.partyLedger.listPartiesMock.mockResolvedValue({
+      parties: [],
+      complete: false,
+    });
+    t.session.update(t.hook());
+    await expect(t.session.load({ recoverPreferred: true })).resolves.toEqual({
+      status: "done",
+    });
+    expect(t.session.getSnapshot()).toMatchObject({
+      phase: "choose-party",
+      partyId: null,
+      error: null,
+    });
+    // Looked up; no approval, no signature, no topology, no allocation, nothing marked submitted.
+    expect(t.partyLedger.findPartyMock).toHaveBeenCalledWith(
+      expect.objectContaining({ partyId: storedPartyId }),
+    );
+    expect(t.confirm).not.toHaveBeenCalled();
+    expect(t.signMessage).not.toHaveBeenCalled();
+    expect(t.partyLedger.generateTopology).not.toHaveBeenCalled();
+    expect(t.partyLedger.allocate).not.toHaveBeenCalled();
+    expect(t.partyLedger.parties.has(storedPartyId)).toBe(false);
+    expect(latch.submitted).toEqual([]);
+  });
+
   it("restores through the wallet option once logged in, once per session", async () => {
     const key = await createEd25519Key();
     const storage = memoryStorage({
@@ -548,6 +614,116 @@ describe("load and the returning visit", () => {
     t.session.update(t.hook({ wallets: [embedded(key)] }));
     await flush();
     expect(t.loadContext).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores again after a logout and a new login, and when asked again after a failure", async () => {
+    const key = await createEd25519Key();
+    const storage = memoryStorage({
+      "canton-privy.party-prefix": JSON.stringify({ [key.address]: "alice" }),
+    });
+    const t = await setup({
+      keys: [key],
+      existing: (k) => [`alice::${k.fingerprint}`],
+      storage,
+    });
+    const option = t.session.asWalletOption();
+    option.live.restore();
+    t.session.update(t.hook());
+    await waitForPhase(t.session, "ready");
+    t.session.update(t.hook({ authenticated: false }));
+    expect(t.session.getSnapshot().partyId).toBeNull();
+    // The next login recovers the party again, with no further restore() call.
+    t.session.update(t.hook());
+    await waitForPhase(t.session, "ready");
+    expect(t.loadContext).toHaveBeenCalledTimes(2);
+    expect(option.live.getRetainKey()).toBe(`alice::${key.fingerprint}`);
+
+    // A restore that failed runs again when restore() is called again.
+    const failing = await setup({
+      keys: [key],
+      existing: (k) => [`alice::${k.fingerprint}`],
+      storage,
+    });
+    failing.loadContext.mockRejectedValueOnce(new Error("offline"));
+    const again = failing.session.asWalletOption();
+    again.live.restore();
+    failing.session.update(failing.hook());
+    await vi.waitFor(() => {
+      expect(failing.session.getSnapshot().error?.phase).toBe("load");
+    });
+    again.live.restore();
+    await waitForPhase(failing.session, "ready");
+    expect(failing.loadContext).toHaveBeenCalledTimes(2);
+  });
+
+  it("holds the selected wallet, its party and provider while Privy's list is loading or empty", async () => {
+    const [key, other] = [
+      await createEd25519Key("a"),
+      await createEd25519Key("b"),
+    ];
+    const t = await setup({
+      keys: [key!, other!],
+      existing: (k) => [`alice::${k.fingerprint}`],
+    });
+    t.session.update(t.hook({ wallets: [embedded(key!)] }));
+    await t.session.load();
+    await t.session.choose("alice");
+    await waitForPhase(t.session, "ready");
+    const { provider, partyId } = t.session.getSnapshot();
+    t.session.update(t.hook({ walletsReady: false, wallets: [] }));
+    expect(t.session.getSnapshot()).toMatchObject({
+      phase: "ready",
+      provider,
+      partyId,
+    });
+    t.session.update(t.hook({ wallets: [] }));
+    expect(t.session.getSnapshot()).toMatchObject({
+      phase: "ready",
+      provider,
+      partyId,
+    });
+    expect(t.session.getSnapshot().wallet?.address).toBe(key!.address);
+    // A definitive list without the wallet drops it.
+    t.session.update(t.hook({ wallets: [embedded(other!)] }));
+    expect(t.session.getSnapshot()).toMatchObject({
+      partyId: null,
+      provider: null,
+    });
+    expect(t.session.getSnapshot().wallet?.address).toBe(other!.address);
+  });
+
+  it("observes a step's work even when its context ended before the guard, so a late rejection is handled", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      let session: CantonPrivySession<FakeWallet> | null = null;
+      let hookState: CantonPrivyHookState<FakeWallet> | null = null;
+      const late = new Error("aborted late");
+      const t = await setup({
+        session: {
+          loadContext: () => {
+            // The user logs out while the work starts: the step's signal is aborted before it is guarded.
+            session!.update({ ...hookState!, authenticated: false });
+            return new Promise((_resolve, reject) => {
+              setTimeout(() => reject(late), 0);
+            });
+          },
+        },
+      });
+      session = t.session;
+      hookState = t.hook();
+      t.session.update(hookState);
+      await expect(t.session.load()).resolves.toEqual({
+        status: "superseded",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
   });
 
   it("aborts a load whose wallet changed and publishes nothing", async () => {
@@ -748,6 +924,34 @@ describe("the party step", () => {
       status: "done",
     });
     expect(s.session.getSnapshot().lastChoice?.policyFollowed).toBeNull();
+  });
+
+  it("replaces the cached policy after every successful refresh, and keeps it only when one fails", async () => {
+    const key = await createEd25519Key();
+    const storedPartyId = `alice::${key.fingerprint}`;
+    const refreshPolicy = vi
+      .fn<
+        (signal: AbortSignal) => Promise<CantonPrivyPartyPolicy | undefined>
+      >()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(undefined);
+    const t = await setup({
+      keys: [key],
+      existing: (k) => [`alice::${k.fingerprint}`, `bob::${k.fingerprint}`],
+      partyPolicy: { storedPartyId },
+      session: { refreshPolicy },
+    });
+    t.session.update(t.hook());
+    await t.session.load();
+    await t.session.choose("bob");
+    // A failed refresh keeps the policy it had.
+    expect(t.session.getSnapshot().context?.partyPolicy).toEqual({
+      storedPartyId,
+    });
+    await t.session.choose("alice");
+    // A successful refresh with no policy clears it.
+    expect(t.session.getSnapshot().context?.partyPolicy).toBeUndefined();
+    expect(refreshPolicy).toHaveBeenCalledTimes(2);
   });
 
   it("passes the backend's refusal reason through untouched", async () => {
@@ -998,6 +1202,13 @@ describe("the provider", () => {
     expect(t.session.getSnapshot()).toMatchObject({
       approval: { requested: "auto" },
       error: { phase: "set-approval", error: refusal },
+    });
+    // A later switch the provider accepts clears the stale failure.
+    vi.mocked(provider.setApproval).mockRestore();
+    t.session.setApproval("prompt");
+    expect(t.session.getSnapshot()).toMatchObject({
+      approval: { requested: "prompt" },
+      error: null,
     });
   });
 

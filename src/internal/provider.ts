@@ -1155,6 +1155,45 @@ export async function listPartiesCore(options: {
 }
 
 /**
+ * Looks up the exact party `partyHint::fingerprint` with the backend's `findParty`, and only that: the lookup-only half
+ * of onboarding, for a recovery that must never approve, sign, prepare or allocate. Resolves the party ID when this
+ * participant has the party, else null (a backend without `findParty`, -32601, counts as not found). Any other lookup
+ * failure is thrown.
+ */
+export async function findPartyCore(options: {
+  readonly client: CantonPrivyCip103Client;
+  readonly publicKeyBase64: string;
+  readonly partyHint: string;
+  readonly signal?: AbortSignal;
+}): Promise<string | null> {
+  throwIfAborted(options.signal, "transport");
+  const client = validateClient(options.client);
+  const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
+    options.publicKeyBase64,
+  );
+  const partyHint = validatePartyHint(options.partyHint, publicKeyBase64);
+  const partyId = `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`;
+  const account: CantonPrivyCip103Account = Object.freeze({
+    partyId,
+    publicKeyBase64,
+  });
+  let exists: boolean;
+  try {
+    exists = await findExistingParty(
+      client,
+      account,
+      partyHint,
+      options.signal,
+    );
+  } catch (error) {
+    throwIfAborted(options.signal, "transport");
+    throw error;
+  }
+  throwIfAborted(options.signal, "transport");
+  return exists ? partyId : null;
+}
+
+/**
  * Creates or recovers the party whose key is the seam's wallet.
  *
  * Which party: `partyHint` when given. Otherwise the backend's `listParties` is read first: a party this participant

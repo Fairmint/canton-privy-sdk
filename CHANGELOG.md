@@ -30,16 +30,26 @@ changed; everything below is new in `@fairmint/canton-privy-sdk/browser`.
     `done` and keeps it; `superseded` means nothing was published. A returning visit's restore refused `busy` waits
     for the latch's next release or the next `update()`, never retrying in a loop.
   - Choosing another party drops the old party's provider at once, before the follow-up re-list and policy re-read.
+  - Recovery (`load({ recoverPreferred })`, `restore()`) only looks the preferred party up (`findParty`): it never
+    approves, signs, prepares or allocates, and when the participant lacks the party the session stays at
+    `choose-party`. Creating a party is always the user's explicit `create`.
+  - A logout supersedes any step in flight, the first `createWallet()` included. The selected wallet, its party and
+    provider hold while Privy's wallet list is loading or momentarily empty; only a list that really leaves the wallet
+    out drops it.
+  - Every successful policy re-read replaces the cached `partyPolicy` (an absent one clears it); only a failed re-read
+    keeps it. A later approval switch that succeeds clears a `set-approval` failure.
+  - A step's work is always observed, so its rejection after the step was superseded is never unhandled.
   - The hint used per wallet address is remembered under `${storageKey}.party-prefix` (default `canton-privy`); a
     storage that throws behaves as empty.
   - `asWalletOption()` returns the session as a live wallet option, structurally node-sdk's `LiveWalletOption` (this
     package still does not depend on node-sdk); its `restore()` runs one silent `load({ recoverPreferred: true })` once
-    the user is logged in.
+    the user is logged in, again after a logout or wallet change, and again when called while nothing is loaded.
 - **Approval dialog queue.** `createCantonPrivyConfirmQueue({ knownContracts })`: `confirm` (pass it as `appConfirm`)
   describes the intent and asks; `ask(content, signal)` asks with ready content. One request at a time, an abort closes
   it as declined, a description too large to show in full declines, and `settle` answers it once.
 - **Identity token.** `createPrivyIdentityTokenReader({ current, fetch, userId })` reads Privy's cached identity token
-  first, shares one fetch among concurrent callers, and does not ask again for a user it found none for.
+  first, shares one fetch among the same user's concurrent callers, and does not ask again for a user it found none
+  for. A fetch whose user changed before it resolved is discarded: it answers no other user and marks no one missing.
 - `StorageLike` (`getItem`, `setItem`, `removeItem`).
 
 ## 0.1.0-rc.8

@@ -34,6 +34,7 @@ import {
   type PrivySolanaSignMessage,
   type PrivyUserLike,
 } from "../browser.js";
+import { findPartyCore } from "./provider.js";
 import {
   defaultLocalStorage,
   notifyListeners,
@@ -306,7 +307,8 @@ export interface CantonPrivyWalletOption {
     getRetainKey(): string | null;
     /**
      * A returning visit: once logged in with a wallet selected and nothing loaded, the session runs
-     * `load({ recoverPreferred: true })` once.
+     * `load({ recoverPreferred: true })` once. A logout or another wallet arms it again, and so does calling
+     * `restore()` again while nothing is loaded (after a failed or superseded restore).
      */
     restore(): void;
   };
@@ -328,7 +330,8 @@ export interface CantonPrivySession<TWallet extends PrivySolanaBrowserWallet> {
   /**
    * `loadContext`, then the selected key's parties. With `recoverPreferred` (a returning visit), it also recovers
    * `preferredCantonPrivyParty` (the stored party, else the hint this wallet used last), with purpose `recover-party`.
-   * Recovery only reads; it is not a choice.
+   * Recovery only looks the party up (`findParty`): it never approves, signs or allocates, and it is not a choice. When
+   * the participant does not have the party, the session stays at `choose-party`.
    */
   load(options?: {
     readonly recoverPreferred?: boolean;
@@ -375,12 +378,26 @@ export interface CantonPrivySessionDeps {
   readonly buildProvider: typeof createCantonPrivyCip103Provider;
   readonly listParties: typeof listCantonPrivyParties;
   readonly onboard: typeof onboardCantonPrivyParty;
+  /** Lookup only (`findParty`): the party ID when the participant has `partyHint::fingerprint`, else null. */
+  readonly findParty: (options: {
+    readonly publicKeyBase64: string;
+    readonly backend: CantonPrivyCip103Client;
+    readonly partyHint: string;
+    readonly signal: AbortSignal;
+  }) => Promise<string | null>;
 }
 
 const DEFAULT_DEPS: CantonPrivySessionDeps = {
   buildProvider: (options) => createCantonPrivyCip103Provider(options),
   listParties: (options) => listCantonPrivyParties(options),
   onboard: (options) => onboardCantonPrivyParty(options),
+  findParty: (options) =>
+    findPartyCore({
+      client: options.backend,
+      publicKeyBase64: options.publicKeyBase64,
+      partyHint: options.partyHint,
+      signal: options.signal,
+    }),
 };
 
 /** Thrown inside a step whose context ended: the step publishes nothing. */
@@ -428,6 +445,8 @@ export function createCantonPrivySessionCore<
   let disposed = false;
   let hook: CantonPrivyHookState<TWallet> | null = null;
   let selectedAddress: string | null = null;
+  // The selected wallet as Privy last listed it, held while the list is not definitive (loading or empty).
+  let heldWallet: TWallet | null = null;
   let pendingCreatedAddress: string | null = null;
   let walletScope = new AbortController();
   let context: CantonPrivySessionContext | null = null;
@@ -445,6 +464,8 @@ export function createCantonPrivySessionCore<
   let buildError: CantonPrivySessionSnapshot<TWallet>["error"] = null;
   let restoreWanted = false;
   let restoreStarted = false;
+  // A restore's load is queued or running: no second one starts meanwhile.
+  let restoreInFlight = false;
   // A restore refused `busy` retries at once at most this often before waiting for the latch's next change.
   let restoreBusyRetries = 0;
   let snapshot: CantonPrivySessionSnapshot<TWallet> | null = null;
@@ -477,7 +498,26 @@ export function createCantonPrivySessionCore<
 
   function selectedWallet(): TWallet | null {
     if (!hook || selectedAddress === null) return null;
-    return hook.wallets.find((w) => w.address === selectedAddress) ?? null;
+    const listed = hook.wallets.find((w) => w.address === selectedAddress);
+    if (listed) {
+      heldWallet = listed;
+      return listed;
+    }
+    return holdingSelection() ? heldWallet : null;
+  }
+
+  /**
+   * Privy's list is not definitive (still loading, or momentarily empty) and the selected wallet was listed before:
+   * the selection, and so its party and provider, holds until a list that really leaves the wallet out.
+   */
+  function holdingSelection(): boolean {
+    return (
+      hook !== null &&
+      selectedAddress !== null &&
+      heldWallet !== null &&
+      heldWallet.address === selectedAddress &&
+      (!hook.walletsReady || hook.wallets.length === 0)
+    );
   }
 
   function fingerprintOf(address: string | null): string | null {
@@ -602,6 +642,9 @@ export function createCantonPrivySessionCore<
   function resetWalletScope(): void {
     walletScope.abort();
     walletScope = new AbortController();
+    // Another wallet, or none: a returning visit's restore may run again for what comes next.
+    restoreStarted = false;
+    restoreBusyRetries = 0;
   }
 
   function selectWallet(
@@ -613,6 +656,7 @@ export function createCantonPrivySessionCore<
     }
     if (address === selectedAddress) return;
     selectedAddress = address;
+    heldWallet = null;
     resetWalletScope();
     // Another key has other parties.
     discovery = null;
@@ -626,9 +670,14 @@ export function createCantonPrivySessionCore<
       pendingCreatedAddress !== null ||
       context !== null ||
       discovery !== null ||
-      partyId !== null;
+      partyId !== null ||
+      // A step in flight (the first createWallet included) belongs to the logged-out user: supersede it.
+      operation !== null;
     selectedAddress = null;
+    heldWallet = null;
     pendingCreatedAddress = null;
+    // The next login is a returning visit of its own: restore may run again.
+    restoreStarted = false;
     context = null;
     discovery = null;
     partyId = null;
@@ -638,7 +687,7 @@ export function createCantonPrivySessionCore<
 
   /** Logged in: keeps a listed selection, holds a just-created wallet until listed, else picks Privy's embedded one. */
   function autoSelect(): void {
-    if (!hook || !hook.walletsReady) return;
+    if (!hook || !hook.walletsReady || holdingSelection()) return;
     const wallets = hook.wallets;
     if (
       selectedAddress !== null &&
@@ -739,7 +788,7 @@ export function createCantonPrivySessionCore<
   }
 
   function syncRestore(): void {
-    if (!restoreWanted || restoreStarted || disposed) return;
+    if (!restoreWanted || restoreStarted || restoreInFlight || disposed) return;
     if (!authenticated() || selectedWallet() === null) return;
     if (context !== null || discovery !== null || partyId !== null) {
       // Something already loaded: there is nothing left to restore.
@@ -748,8 +797,10 @@ export function createCantonPrivySessionCore<
     }
     if (operation !== null || latchHeld()) return;
     restoreStarted = true;
+    restoreInFlight = true;
     queueMicrotask(() => {
       void load({ recoverPreferred: true }).then((result) => {
+        restoreInFlight = false;
         if (result.status !== "refused" || result.reason !== "busy") {
           restoreBusyRetries = 0;
           return;
@@ -798,14 +849,22 @@ export function createCantonPrivySessionCore<
     });
   }
 
+  function clearApprovalError(): void {
+    if (error?.phase === "set-approval") error = null;
+  }
+
   function applyApproval(target: CantonPrivyUserSignedProvider): void {
     try {
-      if (target.getApproval().requested === requested) return;
+      if (target.getApproval().requested === requested) {
+        clearApprovalError();
+        return;
+      }
     } catch {
       // Fall through to set it.
     }
     try {
       target.setApproval(requested);
+      clearApprovalError();
     } catch (caught) {
       error = Object.freeze({ phase: "set-approval", error: caught });
       try {
@@ -905,11 +964,7 @@ export function createCantonPrivySessionCore<
           guard: (promise) =>
             new Promise((resolve, reject) => {
               const onAbort = () => reject(new Superseded());
-              if (signal.aborted) {
-                onAbort();
-                return;
-              }
-              signal.addEventListener("abort", onAbort, { once: true });
+              // The work is always observed, so its late rejection after an abort is never unhandled.
               promise.then(
                 (value) => {
                   signal.removeEventListener("abort", onAbort);
@@ -922,6 +977,8 @@ export function createCantonPrivySessionCore<
                   else reject(caught);
                 },
               );
+              if (signal.aborted) onAbort();
+              else signal.addEventListener("abort", onAbort, { once: true });
             }),
         };
         operation = step;
@@ -1003,11 +1060,11 @@ export function createCantonPrivySessionCore<
     wallet: TWallet,
     ctx: CantonPrivySessionContext,
     hint: string,
-    purpose: "recover-party" | "choose-party" | "create-party",
+    purpose: "choose-party" | "create-party",
     scope: StepScope,
   ): Promise<CantonPrivyPartyResult> {
-    // Choosing or creating may allocate the party (topology the user signs); recovery of a listed party only reads.
-    if (purpose !== "recover-party") scope.markSubmitted();
+    // Choosing or creating may allocate the party (topology the user signs).
+    scope.markSubmitted();
     const result = await scope.guard(
       deps.onboard({
         wallet: userSignedWallet(wallet),
@@ -1019,6 +1076,27 @@ export function createCantonPrivySessionCore<
     );
     scope.check();
     return result;
+  }
+
+  /** Recovery: looks the party up and never approves, signs or allocates. Null when the participant lacks it. */
+  async function lookUpHint(
+    wallet: TWallet,
+    hint: string,
+    scope: StepScope,
+  ): Promise<string | null> {
+    const found = await scope.guard(
+      deps.findParty({
+        publicKeyBase64: solanaAddressToEd25519PublicKeyBase64(wallet.address),
+        backend: input.backend({
+          purpose: "recover-party",
+          signal: scope.signal,
+        }),
+        partyHint: hint,
+        signal: scope.signal,
+      }),
+    );
+    scope.check();
+    return found;
   }
 
   /** Re-reads the policy after a choice, best effort, and says whether the stored party followed. */
@@ -1038,8 +1116,11 @@ export function createCantonPrivySessionCore<
       return null;
     }
     scope.check();
-    if (policy && context)
-      context = Object.freeze({ ...context, partyPolicy: policy });
+    // A successful refresh replaces the cached policy, an absent one included; only a failed refresh keeps it.
+    if (context) {
+      const { partyPolicy: _previous, ...rest } = context;
+      context = Object.freeze(policy ? { ...rest, partyPolicy: policy } : rest);
+    }
     const stored = policy?.storedPartyId;
     if (typeof stored !== "string" || stored === "") return null;
     return stored === chosen;
@@ -1070,14 +1151,10 @@ export function createCantonPrivySessionCore<
         ...(ctx.partyPolicy ? { partyPolicy: ctx.partyPolicy } : {}),
       });
       if (!preferred) return;
-      const recovered = await onboardHint(
-        wallet,
-        ctx,
-        preferred.partyHint,
-        "recover-party",
-        scope,
-      );
-      partyId = recovered.partyId;
+      // A miss (the stored party is gone) leaves the session at choose-party: creating one is the user's action.
+      const recovered = await lookUpHint(wallet, preferred.partyHint, scope);
+      if (recovered === null) return;
+      partyId = recovered;
       error = null;
     });
   }
@@ -1253,6 +1330,7 @@ export function createCantonPrivySessionCore<
       if (disposed || (mode !== "auto" && mode !== "prompt")) return;
       requested = mode;
       if (provider) applyApproval(provider);
+      else clearApprovalError();
       publish();
     },
     retry() {
@@ -1286,6 +1364,8 @@ export function createCantonPrivySessionCore<
           restore: () => {
             if (disposed) return;
             restoreWanted = true;
+            // Asked again: runs again when nothing is loaded (after a logout, a failure or a superseded restore).
+            if (!restoreInFlight) restoreStarted = false;
             sync();
           },
         }),
