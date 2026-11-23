@@ -338,6 +338,72 @@ describe("createPrivyIdentityTokenReader", () => {
     await expect(a4).resolves.toBe("token-a2");
   });
 
+  it("keeps a read's fetch when the push for the user it sampled lands after it (child effect before parent)", async () => {
+    for (const before of [undefined, "user-a", null] as const) {
+      let user: string | null = before ?? null;
+      const answers: ((token: string | null) => void)[] = [];
+      const fetch = vi.fn(
+        () =>
+          new Promise<string | null>((res) => {
+            answers.push(res);
+          }),
+      );
+      const read = createPrivyIdentityTokenReader({
+        current: () => null,
+        fetch,
+        userId: () => user,
+      });
+      // A read before the login (or none at all, when `before` is undefined).
+      if (before !== undefined) {
+        const early = read();
+        answers[0]!(null);
+        await early;
+      }
+      user = "user-b";
+      // The child's mount effect reads first: it samples B and starts a fetch in B's session.
+      const b1 = read();
+      // Then the parent's user-change effect pushes B, and again on a re-render: neither drops that fetch.
+      read.userChanged("user-b");
+      read.userChanged("user-b");
+      answers[answers.length - 1]!("token-b");
+      await expect(b1).resolves.toBe("token-b");
+    }
+  });
+
+  it("drops a fetch across A -> B -> A pushed with ids, with no read in between", async () => {
+    let user: string | null = "user-a";
+    const answers: ((token: string | null) => void)[] = [];
+    const fetch = vi.fn(
+      () =>
+        new Promise<string | null>((res) => {
+          answers.push(res);
+        }),
+    );
+    const read = createPrivyIdentityTokenReader({
+      current: () => null,
+      fetch,
+      userId: () => user,
+    });
+    const a1 = read();
+    user = "user-b";
+    read.userChanged("user-b");
+    user = "user-a";
+    read.userChanged("user-a");
+    answers[0]!(null);
+    await expect(a1).resolves.toBeNull();
+    // Its none marked no one: A fetches again.
+    const a2 = read();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    answers[1]!("token-a");
+    await expect(a2).resolves.toBe("token-a");
+    // A logout pushed as null drops a pending fetch too.
+    const a3 = read();
+    user = null;
+    read.userChanged(null);
+    answers[2]!("token-a");
+    await expect(a3).resolves.toBeNull();
+  });
+
   it("userChanged clears the missing mark", async () => {
     const fetch = vi
       .fn<() => Promise<string | null>>()

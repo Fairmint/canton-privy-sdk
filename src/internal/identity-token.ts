@@ -2,20 +2,29 @@
 import { CantonPrivyError } from "../index.js";
 
 /**
- * What {@link createPrivyIdentityTokenReader} returns: call it to read the token, and call `userChanged()` from the
+ * What {@link createPrivyIdentityTokenReader} returns: call it to read the token, and call `userChanged(userId)` from the
  * app's Privy user-change effect.
  */
 export interface PrivyIdentityTokenReader {
   /** The identity token, or null when there is none. Never rejects. */
   (): Promise<string | null>;
   /**
-   * Tells the reader that Privy's user changed (a login, a logout, another user). Every fetch pending at this call is
-   * discarded (its callers get null and it marks no one missing), the missing mark is cleared, and the next read starts
-   * a fresh fetch. Call it from the effect that sees `usePrivy().user` change (for example
-   * `useEffect(() => reader.userChanged(), [user?.id, authenticated])`); `createCantonPrivySession` calls it for you when
-   * the reader is passed as its `identityTokenReader`. An extra call is harmless: it only drops in-flight fetches.
+   * Tells the reader that Privy's user changed (a login, a logout, another user). Pass the new user's id, the value
+   * `userId` now returns (`user?.id ?? null`). When the reader has not already seen that user, every fetch pending at
+   * this call is discarded (its callers get null and it marks no one missing), the missing mark is cleared, and the
+   * next read starts a fresh fetch. When a read already sampled that user since the last change it knew of, the call
+   * does nothing: that read already dropped the older fetches, and its own fetch ran in the new user's session. So a
+   * call that lands after a read (React runs a child's mount effect, which may read, before the parent's user-change
+   * effect) keeps that read's token, and a repeated call for the same user is harmless.
+   *
+   * Without an id, the call cannot tell whether a read already saw the change, so it always discards every pending
+   * fetch: a read that sampled the new user before the call loses its token (its caller gets null). Pass the id.
+   *
+   * Call it from the effect that sees `usePrivy().user` change (for example
+   * `useEffect(() => reader.userChanged(user?.id ?? null), [user?.id, authenticated])`); `createCantonPrivySession`
+   * calls it for you, with the id, when the reader is passed as its `identityTokenReader`.
    */
-  userChanged(): void;
+  userChanged(userId?: string | null): void;
 }
 
 /**
@@ -30,7 +39,9 @@ export interface PrivyIdentityTokenReader {
  * reader); and sampled, by reading `userId` at each call and at each fetch's end. Only the push closes the window
  * where the session goes A -> B -> A with no read in between: sampling alone sees A both times and would hand A a
  * fetch that ran during B's session. A change (pushed or sampled) drops every pending fetch and clears the missing
- * mark, and a read after it starts a fresh fetch in the new session. A dropped fetch answers its callers null and
+ * mark; a push naming a user the reader already sampled is not a new change (the sample already dropped the older
+ * fetches), so it keeps the fetch that read started. A push without an id always counts as a change. After a change,
+ * a read starts a fresh fetch in the new session. A dropped fetch answers its callers null and
  * marks no one missing. A fetch that does not settle within `timeoutMs` answers null, is dropped and marks no one
  * missing, so a stalled request never blocks later reads. The reader resolves null when there is no token and never
  * rejects: a failed fetch counts as none.
@@ -145,10 +156,20 @@ export function createPrivyIdentityTokenReader(input: {
     return outcome.kind === "answered" ? outcome.token : null;
   };
   return Object.assign(read, {
-    userChanged(): void {
+    userChanged(userId?: string | null): void {
+      if (userId === undefined) {
+        newGeneration();
+        // The next sample records the user afresh rather than counting this change again.
+        seenUser = null;
+        return;
+      }
+      const id = typeof userId === "string" ? userId : null;
+      // Already seen (by a read's sample, which bumped the generation then, or by an earlier push): every pending fetch
+      // started after that change, in this user's session. An A -> B -> A change still drops them: B's push (or a
+      // read's sample of B) moved `seenUser` off A in between.
+      if (seenUser !== null && seenUser.userId === id) return;
+      seenUser = { userId: id };
       newGeneration();
-      // The next sample records the user afresh rather than counting this change again.
-      seenUser = null;
     },
   });
 }

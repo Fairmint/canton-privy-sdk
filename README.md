@@ -724,21 +724,29 @@ Privy's identity token for the app's `getHeaders` without refetching the user on
 The reader needs to hear of every Privy user change. Privy's `getIdentityToken` answers for whichever session exists
 while it runs, and sampling `userId` at each read misses a change that comes and goes between reads (A -> B -> A):
 a fetch that ran under B would answer A. Pass the reader to `createCantonPrivySession` as `identityTokenReader` (the
-session calls `reader.userChanged()` at every login, logout and user `id` change it sees, so pass `user` with its
-`id` to `update()`), or, when the app uses the reader without the session, call it from the app's user-change effect:
+session calls `reader.userChanged(id)` at every login, logout and user `id` change it sees, so pass `user` with its
+`id` to `update()`), or, when the app uses the reader without the session, call it from the app's user-change effect
+with the new user's id:
 
 ```ts
-useEffect(() => identityToken.userChanged(), [authenticated, user?.id]);
+useEffect(
+  () => identityToken.userChanged(user?.id ?? null),
+  [authenticated, user?.id],
+);
 ```
 
-`userChanged()` discards every pending fetch (its callers get null and nobody is marked as having no token) and the
-next read fetches afresh. `timeoutMs` must be a whole number of milliseconds from 1 to 2147483647; anything else
+For a user the reader has not seen yet, `userChanged(id)` discards every pending fetch (its callers get null and
+nobody is marked as having no token) and the next read fetches afresh. For a user a read already sampled it does
+nothing: React runs a child's mount effect before the parent's, so a read on login often samples the new user first,
+and that read keeps its token. Called without an id, it cannot tell and always discards, so that read's caller gets
+null. `timeoutMs` must be a whole number of milliseconds from 1 to 2147483647; anything else
 throws `INVALID_SIGNING_REQUEST`.
 
 After `createWallet()` succeeds, the session holds the new wallet selected until Privy lists it. Meanwhile
 `walletStep` is `unlisted` (never `create`) and another `createWallet()` is refused `wallet-exists` without calling
 Privy. The hold ends when Privy lists the wallet, on logout, or when `update()` sees another user `id`, which the
-session handles like a logout.
+session handles like a logout. `setWallet` (another wallet, or none) moves only the selection and keeps the hold, and
+a create that a wallet change superseded still sets it once Privy finishes.
 
 ## Privy-managed (server)
 

@@ -426,6 +426,70 @@ describe("wallet selection", () => {
     expect(t.session.getSnapshot().wallet?.address).toBe(created!.address);
   });
 
+  it("keeps the no-second-create hold when the app selects another wallet, or none", async () => {
+    const [other, created] = [
+      await createEd25519Key("o"),
+      await createEd25519Key("c"),
+    ];
+    const t = await setup({ keys: [other!, created!] });
+    const createWallet = vi.fn(async () => ({ address: created!.address }));
+    t.session.update(t.hook({ wallets: [external(other!)], createWallet }));
+    t.session.setWallet(null);
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "done",
+    });
+    // The picker selects the listed external wallet: the selection moves, the hold stays.
+    t.session.setWallet(other!.address);
+    expect(t.session.getSnapshot().wallet?.address).toBe(other!.address);
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    // Nothing listed and nothing selected: still waiting for Privy, never "create".
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    t.session.setWallet(null);
+    expect(t.session.getSnapshot()).toMatchObject({
+      walletStep: "unlisted",
+      wallet: null,
+    });
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    expect(createWallet).toHaveBeenCalledTimes(1);
+    // Listed: the hold clears.
+    t.session.update(t.hook({ wallets: [embedded(created!)], createWallet }));
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    expect(t.session.getSnapshot().walletStep).toBe("create");
+  });
+
+  it("holds off a second create when a wallet change superseded a create Privy still finished", async () => {
+    const [other, created] = [
+      await createEd25519Key("o"),
+      await createEd25519Key("c"),
+    ];
+    const t = await setup({ keys: [other!, created!] });
+    const gate = deferred<{ readonly address: string }>();
+    const createWallet = vi.fn(() => gate.promise);
+    t.session.update(t.hook({ wallets: [external(other!)], createWallet }));
+    t.session.setWallet(null);
+    const result = t.session.createWallet();
+    await flush();
+    expect(t.session.getSnapshot().operation).toBe("create-wallet");
+    t.session.setWallet(other!.address);
+    gate.resolve({ address: created!.address });
+    await expect(result).resolves.toEqual({ status: "superseded" });
+    expect(t.session.getSnapshot()).toMatchObject({ operation: null });
+    expect(t.session.getSnapshot().wallet?.address).toBe(other!.address);
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+    expect(createWallet).toHaveBeenCalledTimes(1);
+  });
+
   it("drops a just-created wallet's hold on logout and on another user", async () => {
     const created = await createEd25519Key("c");
     const t = await setup({ keys: [created!] });
@@ -481,6 +545,18 @@ describe("wallet selection", () => {
     t.session.update(t.hook({ authenticated: false, user: null }));
     t.session.update(t.hook({ user: { id: "did:privy:a" } }));
     expect(userChanged).toHaveBeenCalledTimes(5);
+    // Each call names the new user (null after a logout), so a read that already sampled it keeps its fetch.
+    expect(userChanged.mock.calls).toEqual([
+      ["did:privy:a"],
+      ["did:privy:b"],
+      ["did:privy:a"],
+      [null],
+      ["did:privy:a"],
+    ]);
+    // A login whose update carries no id passes none: the reader then drops every pending fetch.
+    t.session.update(t.hook({ authenticated: false, user: null }));
+    t.session.update(t.hook({ user: null }));
+    expect(userChanged).toHaveBeenLastCalledWith(undefined);
     // A reader that throws does not break the session.
     userChanged.mockImplementation(() => {
       throw new Error("boom");
@@ -509,6 +585,9 @@ describe("wallet selection", () => {
       operation: null,
       wallet: null,
     });
+    // The create resolved for the logged-out user: it holds nothing for the next login.
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    expect(t.session.getSnapshot().walletStep).toBe("create");
   });
 
   it("refuses a create Privy would refuse, and one without createWallet", async () => {
