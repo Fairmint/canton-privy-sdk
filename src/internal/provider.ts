@@ -1011,18 +1011,21 @@ async function readPartyList(
   });
 }
 
-/** What discovery found: the checked list (null when the backend cannot list) and a hint confirmed free. */
+/**
+ * What discovery found: the checked list (null when the backend cannot list) and a hint confirmed free, or undefined
+ * when none could be confirmed (every suggestion asked was taken).
+ */
 interface PartyDiscovery {
   readonly list: CantonPrivyPartyList | null;
-  readonly suggestedHint: string;
+  readonly suggestedHint: string | undefined;
 }
 
 /**
  * Reads the key's parties and a short hint confirmed free among them. Each `listParties` call asks the backend to look up
  * the next {@link SUGGESTED_HINT_LOOKUPS} suggestions (`base`, `base-2`, ...) exactly, so when the participant's list is
  * incomplete the suggestion is still one the backend checked: while every hint asked so far is taken, the next batch is
- * asked, up to {@link MAX_SUGGESTION_BATCHES}. With none confirmed free after that, it throws `STATE_CONFLICT` (pass
- * `partyHint`). A backend that cannot list answers `list: null` and rc.6's default hint (onboarding then recovers that
+ * asked, up to {@link MAX_SUGGESTION_BATCHES}. With none confirmed free after that, `suggestedHint` is undefined and the
+ * parties found so far are still returned (onboarding may recover one; listing throws `STATE_CONFLICT`). A backend that cannot list answers `list: null` and rc.6's default hint (onboarding then recovers that
  * party when it exists, or creates it). Read-only: the backend's `findParty` op, which may record a party, is never
  * called here.
  */
@@ -1036,6 +1039,10 @@ async function discoverParties(
   const base = suggestCantonPrivyPartyHint(baseOptions);
   const found = new Map<string, CantonPrivyKnownParty>();
   const asked = new Set<string>();
+  const sorted = () =>
+    [...found.values()].sort((a, b) =>
+      a.partyHint < b.partyHint ? -1 : a.partyHint > b.partyHint ? 1 : 0,
+    );
   for (let batch = 0; batch < MAX_SUGGESTION_BATCHES; batch += 1) {
     const hints = Array.from({ length: SUGGESTED_HINT_LOOKUPS }, (_, index) => {
       const ordinal = batch * SUGGESTED_HINT_LOOKUPS + index + 1;
@@ -1051,9 +1058,7 @@ async function discoverParties(
     }
     for (const party of list.parties) found.set(party.partyId, party);
     for (const hint of hints) asked.add(hint);
-    const parties = [...found.values()].sort((a, b) =>
-      a.partyHint < b.partyHint ? -1 : a.partyHint > b.partyHint ? 1 : 0,
-    );
+    const parties = sorted();
     const suggestedHint = suggestCantonPrivyPartyHint({
       ...baseOptions,
       taken: parties.map((party) => party.partyHint),
@@ -1068,11 +1073,14 @@ async function discoverParties(
       });
     }
   }
-  throw new CantonPrivyError(
-    "STATE_CONFLICT",
-    "state",
-    "No free party hint could be confirmed for this key: pass partyHint.",
-  );
+  // Every suggestion asked was taken (or the backend stopped listing): keep what was found, confirm no hint.
+  return Object.freeze({
+    list: Object.freeze({
+      parties: Object.freeze(sorted()),
+      complete: false,
+    }),
+    suggestedHint: undefined,
+  });
 }
 
 /**
@@ -1107,6 +1115,13 @@ export async function listPartiesCore(options: {
     options.signal,
   );
   throwIfAborted(options.signal, "transport");
+  if (suggestedHint === undefined) {
+    throw new CantonPrivyError(
+      "STATE_CONFLICT",
+      "state",
+      "No free party hint could be confirmed for this key: pass partyHint.",
+    );
+  }
   return Object.freeze({
     parties: list?.parties ?? Object.freeze([]),
     complete: list?.complete ?? false,
@@ -1119,8 +1134,8 @@ export async function listPartiesCore(options: {
  *
  * Which party: `partyHint` when given. Otherwise the backend's `listParties` is read first: a party this participant
  * hosts is recovered (the rc.6 default `privy-<16 hex>` first, else the first by hint), and with none a new party is
- * created under a short suggested hint (`hintBase`, else `wallet`, made unique). A backend without `listParties` keeps
- * the rc.6 default hint.
+ * created under a short suggested hint (`hintBase`, else `wallet`, made unique) when the list is complete. A backend
+ * without `listParties`, or an incomplete list with no hosted party, keeps the rc.6 default hint.
  *
  * Then backend `findParty` looks up the exact party `partyHint::fingerprint`: when it exists, it is returned as
  * `recovered` and nothing is approved, signed or submitted. Otherwise: backend `prepareParty`, check the prepared
@@ -1310,8 +1325,10 @@ export async function runOnboardingCore<TContext>(options: {
 
 /**
  * The hint onboarding uses when the app gave none: with no list (a backend that cannot list), rc.6's default; else a
- * hosted party of the key (rc.6's default first, then the first by hint, so the pick is deterministic); else the short
- * new hint discovery confirmed free. Apps that let the user choose among several parties call `listCantonPrivyParties`
+ * hosted party of the key (rc.6's default first, then the first by hint, so the pick is deterministic); else, when the
+ * list is complete, the short new hint discovery confirmed free. When the list is incomplete and showed no hosted party,
+ * another one may exist beyond it, so onboarding never opens a new short hint then: it keeps rc.6's default, which is
+ * the same party for the key every time (recovered when it exists, else created, as in rc.6). Apps that let the user choose among several parties call `listCantonPrivyParties`
  * first and pass `partyHint`.
  */
 function chooseDefaultHint(
@@ -1319,12 +1336,14 @@ function chooseDefaultHint(
   publicKeyBase64: string,
 ): string {
   const { list, suggestedHint } = discovery;
-  if (list === null) return suggestedHint;
   const legacy = deriveCantonPrivyPartyHint(publicKeyBase64);
+  if (list === null) return legacy;
   const hosted = list.parties.filter((party) => party.hostedHere);
   const existing =
     hosted.find((party) => party.partyHint === legacy) ?? hosted[0];
-  return existing !== undefined ? existing.partyHint : suggestedHint;
+  if (existing !== undefined) return existing.partyHint;
+  if (!list.complete || suggestedHint === undefined) return legacy;
+  return suggestedHint;
 }
 
 /**

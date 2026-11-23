@@ -515,7 +515,14 @@ lookups per `listParties` when the list is incomplete; `listParties` is charged 
 minute). When a bound stops a scan, `complete` is false, and the backend then looks up exactly the hints the browser
 asked for (at most 8) and rc.6's `privy-<16 hex>`. The browser asks for the suggestions in batches of 4 (`wallet` to
 `wallet-4`, then `wallet-5` to `wallet-8`, ...), so `suggestedHint` is always a hint the backend checked; with none
-confirmed free after 16, it throws `STATE_CONFLICT` (pass `partyHint`).
+confirmed free after 16, `listCantonPrivyParties` throws `STATE_CONFLICT` (pass `partyHint`). The lookups stop when
+the request's signal aborts. A port that lists but cannot look up (`listParties` without `findParty`) cannot check the
+hints when its list is incomplete, so that request is refused (4200) and the browser falls back as below.
+
+Default onboarding opens a new short hint only when the list is complete. When it is incomplete and shows no hosted
+party of the key (another may exist beyond it), onboarding keeps rc.6's `privy-<16 hex>`: the same party for the key
+every time, recovered when it exists, else created. A hosted party found in an incomplete list is still recovered,
+even when no free suggestion could be confirmed.
 
 A backend that cannot list answers no parties, `complete: false`, and rc.6's default hint as `suggestedHint`
 (onboarding with it recovers that party when it exists, or creates it). That covers an rc.6 server (-32601) and an

@@ -468,6 +468,7 @@ describe("onboarding with recovery", () => {
     const setup = await userSignedSetup({
       partyLedger: createTestPartyLedger({
         lookup: true,
+        list: true,
         deterministicMultiHash: true,
       }),
     });

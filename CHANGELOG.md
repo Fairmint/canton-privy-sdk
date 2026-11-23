@@ -40,7 +40,9 @@ hostedHere }], complete }`, sorted by hint. Parties of the key on other particip
   included: the request is aborted at the deadline); `complete: false` when a bound stops it. When the list is
   incomplete, or the port can only look parties up, the backend looks up the requested `hints` (at most 8) and rc.6's
   default hint exactly; the browser asks for its suggestions in batches of 4, up to 16, so it never suggests a hint
-  nothing checked (`STATE_CONFLICT` when none is free).
+  nothing checked (`STATE_CONFLICT` from `listCantonPrivyParties` when none is free). The lookups stop when the
+  request's signal aborts; a port with `listParties` but no `findParty` whose list is incomplete is refused (4200) when
+  hints are asked, so the browser falls back to rc.6's default hint.
 - `CantonPrivyCip103Backend.handle(body, auth, { signal? })`: `createCantonPrivyServer` passes the request's signal,
   which the party listing and the `allocate` hook receive.
 - **`suggestCantonPrivyPartyHint({ base?, taken? })`** and **`CANTON_PRIVY_DEFAULT_PARTY_HINT`** (`wallet`) (root): a
@@ -58,8 +60,9 @@ hostedHere }], complete }`, sorted by hint. Parties of the key on other particip
 
 - **Browser `onboardCantonPrivyParty` without `partyHint`** reads `listParties` first: it recovers a hosted party of the
   key (rc.6's `privy-<16 hex>` first, else the first by hint; with several, the pick is deterministic but silent, so
-  apps that let the user choose list first and pass `partyHint`), else creates a party under a short confirmed-free hint
-  (`hintBase`, new option, else `wallet`).
+  apps that let the user choose list first and pass `partyHint`), else, when the list is complete, creates a party under
+  a short confirmed-free hint (`hintBase`, new option, else `wallet`). With an incomplete list and no hosted party found
+  (a lookup-only port included), it keeps rc.6's `privy-<16 hex>`, the same party for the key every time.
 - **Unchanged on purpose:** the managed (`/server`) entry and `deriveCantonPrivyPartyId` keep `privy-<16 hex>` as their
   default. A managed wallet has no user to list for or choose, and server code that derives the managed party from the
   key keeps working.

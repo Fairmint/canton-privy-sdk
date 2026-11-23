@@ -372,9 +372,124 @@ describe("backend listParties", () => {
         .body,
     ).toMatchObject({ error: { code: -32603, data: { submitted: false } } });
   });
+
+  it("stops the fallback lookups when the request's signal aborts", async () => {
+    const key = await createEd25519Key();
+    const partyLedger = createTestPartyLedger({
+      lookup: true,
+      list: { complete: false },
+    });
+    // The first lookup stalls; the port's lookup takes no signal.
+    partyLedger.findPartyMock.mockImplementationOnce(
+      () => new Promise(() => undefined),
+    );
+    const backend = await backendWith(partyLedger);
+    const controller = new AbortController();
+    const pending = backend.handle(
+      envelope("listParties", accountOf(key), { hints: ["wallet"] }),
+      "session",
+      { signal: controller.signal },
+    );
+    await vi.waitFor(() => {
+      expect(partyLedger.findPartyMock).toHaveBeenCalledTimes(1);
+    });
+    controller.abort();
+    expect((await pending).body).toMatchObject({
+      error: { data: { submitted: false } },
+    });
+    expect(partyLedger.findPartyMock).toHaveBeenCalledTimes(1);
+
+    // Already aborted: no lookup at all.
+    const before = partyLedger.findPartyMock.mock.calls.length;
+    const aborted = new AbortController();
+    aborted.abort();
+    expect(
+      (
+        await backend.handle(
+          envelope("listParties", accountOf(key), { hints: ["wallet"] }),
+          "session",
+          { signal: aborted.signal },
+        )
+      ).body,
+    ).toMatchObject({ error: { data: { submitted: false } } });
+    expect(partyLedger.findPartyMock.mock.calls.length).toBe(before);
+  });
+
+  it("refuses requested hints it cannot check: an incomplete list without findParty is 4200", async () => {
+    const key = await createEd25519Key();
+    const partyLedger = createTestPartyLedger({ list: { complete: false } });
+    const backend = await backendWith(partyLedger);
+    expect(
+      (
+        await backend.handle(
+          envelope("listParties", accountOf(key), { hints: ["wallet"] }),
+          "s",
+        )
+      ).body,
+    ).toMatchObject({ error: { code: 4200, data: { submitted: false } } });
+    // Without hints, the incomplete list itself is still answered.
+    expect(
+      (await backend.handle(envelope("listParties", accountOf(key), {}), "s"))
+        .body,
+    ).toEqual({ result: { parties: [], complete: false } });
+  });
 });
 
 describe("listCantonPrivyParties and the default onboarding", () => {
+  it("falls back to the rc.6 default when the backend cannot check the suggested hints", async () => {
+    const key = await createEd25519Key();
+    const legacy = deriveCantonPrivyPartyId(key.publicKeyBase64);
+    // wallet exists but lies beyond the truncated list, and the port cannot look it up.
+    const partyLedger = createTestPartyLedger({
+      list: { complete: false },
+      existing: [`wallet::${key.fingerprint}`],
+    });
+    partyLedger.listPartiesMock.mockResolvedValue({
+      parties: [],
+      complete: false,
+    });
+    const backend = clientFor(await backendWith(partyLedger));
+    await expect(
+      listCantonPrivyParties({ wallet: walletOf(key), backend }),
+    ).resolves.toEqual({
+      parties: [],
+      complete: false,
+      suggestedHint: deriveCantonPrivyPartyHint(key.publicKeyBase64),
+    });
+    await expect(
+      onboardCantonPrivyParty({
+        wallet: walletOf(key),
+        audience: AUDIENCE,
+        backend,
+      }),
+    ).resolves.toMatchObject({ partyId: legacy, outcome: "created" });
+  });
+
+  it("keeps the rc.6 default instead of a new short hint when an incomplete list shows no hosted party", async () => {
+    const key = await createEd25519Key();
+    const legacy = deriveCantonPrivyPartyId(key.publicKeyBase64);
+    const partyLedger = createTestPartyLedger({
+      lookup: true,
+      list: { complete: false },
+    });
+    const backend = clientFor(await backendWith(partyLedger));
+    const first = await onboardCantonPrivyParty({
+      wallet: walletOf(key),
+      audience: AUDIENCE,
+      backend,
+    });
+    expect(first).toMatchObject({ partyId: legacy, outcome: "created" });
+    // The same party every time: a repeat recovers it rather than opening wallet.
+    await expect(
+      onboardCantonPrivyParty({
+        wallet: walletOf(key),
+        audience: AUDIENCE,
+        backend,
+      }),
+    ).resolves.toMatchObject({ partyId: legacy, outcome: "recovered" });
+    expect(partyLedger.parties.has(`wallet::${key.fingerprint}`)).toBe(false);
+  });
+
   it("returns the found parties and a suggestion unique among them", async () => {
     const key = await createEd25519Key();
     const partyLedger = createTestPartyLedger({
@@ -624,12 +739,19 @@ describe("listCantonPrivyParties and the default onboarding", () => {
           `${index === 0 ? "wallet" : `wallet-${index + 1}`}::${key.fingerprint}`,
       ),
     });
+    const backend = clientFor(await backendWith(partyLedger));
     await expect(
-      listCantonPrivyParties({
-        wallet: walletOf(key),
-        backend: clientFor(await backendWith(partyLedger)),
-      }),
+      listCantonPrivyParties({ wallet: walletOf(key), backend }),
     ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
+    // Default onboarding needs no free hint when it found a hosted party: it recovers it.
+    const wallet = walletOf(key);
+    await expect(
+      onboardCantonPrivyParty({ wallet, audience: AUDIENCE, backend }),
+    ).resolves.toMatchObject({
+      partyId: `wallet::${key.fingerprint}`,
+      outcome: "recovered",
+    });
+    expect(wallet.signMessage).not.toHaveBeenCalled();
   });
 
   it("recovers an existing long-hint party by default without signing", async () => {
@@ -1123,6 +1245,47 @@ describe("createNodeSdkPartyLedger listParties", () => {
     clock += 30_000;
     await port.listParties(inputOf(key));
     expect(gets).toHaveLength(2);
+  });
+
+  it("drops expired allocations when it records one, without listing", async () => {
+    const key = await createEd25519Key();
+    let clock = 0;
+    let allocated = 0;
+    const port = createNodeSdkPartyLedger({
+      ledgerClient: {
+        getApiUrl: () => "https://participant.example",
+        makeGetRequest: async <T>() => ({ partyDetails: [] }) as T,
+        makePostRequest: async <T>() => {
+          allocated += 1;
+          return { partyId: `p${allocated}::${key.fingerprint}` } as T;
+        },
+      },
+      listCacheMs: 1_000,
+      listTimeoutMs: 1_000,
+      now: () => clock,
+    });
+    const allocate = (hint: string) =>
+      port.allocate({
+        partyId: `${hint}::${key.fingerprint}`,
+        partyHint: hint,
+        synchronizerId: "sync",
+        publicKeyBase64: key.publicKeyBase64,
+        publicKeyFingerprint: key.fingerprint,
+        multiHashHex: "1220",
+        signatureBase64: "c2ln",
+        topologyTransactions: ["dA=="],
+        submissionId: hint,
+      });
+    const deleted = vi.spyOn(Map.prototype, "delete");
+    try {
+      await allocate("p1");
+      clock += 2_001;
+      await allocate("p2");
+      expect(deleted).toHaveBeenCalledWith(`p1::${key.fingerprint}`);
+      expect(deleted).not.toHaveBeenCalledWith(`p2::${key.fingerprint}`);
+    } finally {
+      deleted.mockRestore();
+    }
   });
 
   it("refuses an invalid answer and invalid bounds", async () => {

@@ -156,6 +156,16 @@ export function createNodeSdkPartyLedger(options: {
   let scanInFlight: Promise<PartyScan> | undefined;
   /** Parties this port allocated, by ID, with when: a scan that started earlier may not hold them. */
   const allocatedHere = new Map<string, number>();
+  /** Entries older than any scan that could still answer: a scan read after them holds those parties. */
+  const allocationHorizon = () => now() - listCacheMs - listTimeoutMs;
+  /** Records an allocation and drops expired ones, so the map holds one cache window, not the process lifetime. */
+  function rememberAllocation(partyId: string) {
+    const horizon = allocationHorizon();
+    for (const [id, at] of allocatedHere) {
+      if (at < horizon) allocatedHere.delete(id);
+    }
+    allocatedHere.set(partyId, now());
+  }
 
   async function scanParties(): Promise<PartyScan> {
     const startedAt = now();
@@ -358,7 +368,7 @@ export function createNodeSdkPartyLedger(options: {
           }
           // Only a party this participant hosts counts, as in findParty recovery: never confirm one it does not host.
           if (found.exists && found.hostedHere !== false) {
-            allocatedHere.set(input.partyId, now());
+            rememberAllocation(input.partyId);
             return { outcome: "already-existed" };
           }
         }
@@ -369,7 +379,7 @@ export function createNodeSdkPartyLedger(options: {
           "The participant allocated another party than the one signed.",
         );
       }
-      allocatedHere.set(input.partyId, now());
+      rememberAllocation(input.partyId);
       return { outcome: "created" };
     },
 
@@ -437,7 +447,7 @@ export function createNodeSdkPartyLedger(options: {
         scan.byNamespace.get(input.publicKeyFingerprint) ?? [],
       );
       const suffix = `::${input.publicKeyFingerprint}`;
-      const horizon = now() - listCacheMs - listTimeoutMs;
+      const horizon = allocationHorizon();
       for (const [partyId, at] of allocatedHere) {
         if (at < horizon) {
           allocatedHere.delete(partyId);

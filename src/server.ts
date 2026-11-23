@@ -985,6 +985,32 @@ function wrapManagedError(
   });
 }
 
+/**
+ * Starts `start()` unless `signal` already aborted, then answers it or `aborted()` once `signal` aborts first. The
+ * port's request may still finish in the background; its answer is then ignored.
+ */
+async function raceAbort<T>(
+  start: () => Promise<T>,
+  signal: AbortSignal | undefined,
+  aborted: () => Error,
+): Promise<T> {
+  if (!signal) return start();
+  if (signal.aborted) throw aborted();
+  const promise = start();
+  let onAbort: () => void = () => undefined;
+  const abortedWait = new Promise<never>((_, reject) => {
+    onAbort = () => reject(aborted());
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  abortedWait.catch(() => undefined);
+  promise.catch(() => undefined);
+  try {
+    return await Promise.race([promise, abortedWait]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 function readString(
   record: Record<string, unknown>,
   key: string,
@@ -1243,7 +1269,8 @@ export interface CantonPrivyPartyLedger {
    * settle within its bound even when one participant request stalls. `signal` is the caller's request: once it aborts
    * its answer is no longer read. A listing is a read any authenticated caller may make, so keep it cheap (cache the
    * participant's scan briefly). Optional: without it, `listParties` answers the exact `findParty` lookups of the
-   * requested hints only (`complete: false`). {@link createNodeSdkPartyLedger} implements it over `GET /v2/parties`.
+   * requested hints only (`complete: false`). With it but without `findParty`, an incomplete answer cannot check the
+   * requested hints, so such a request is refused (4200) and the browser falls back to rc.6's default hint. {@link createNodeSdkPartyLedger} implements it over `GET /v2/parties`.
    */
   listParties?(input: {
     readonly publicKeyBase64: string;
@@ -2436,7 +2463,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
 
   /**
    * Every party of the caller's key: the port's list, filtered again to the key's namespace, plus (when that list is not
-   * complete) exact lookups of the requested hints and the rc.6 default hint. Never records anything.
+   * complete) exact lookups of the requested hints and the rc.6 default hint, each stopped by the request's `signal`. An
+   * incomplete list whose requested hints cannot be looked up (no `findParty`) is refused (4200). Never records anything.
    */
   async function listParties(
     party: NonNullable<typeof onboarding>,
@@ -2507,21 +2535,46 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       }
       complete = listed["complete"];
     }
+    const requestedHints = (hintsParam as string[] | undefined) ?? [];
+    if (
+      !complete &&
+      typeof party.ledger.findParty !== "function" &&
+      requestedHints.length > 0
+    ) {
+      // The requested hints were not checked: answering would let the caller take a hint outside the scan as free.
+      throw fail(
+        CODES.unsupportedMethod,
+        "The party list is incomplete and the requested hints cannot be looked up.",
+      );
+    }
     if (!complete && typeof party.ledger.findParty === "function") {
+      const lookupAborted = () =>
+        new CantonPrivyError(
+          "TRANSPORT_FAILED",
+          "transport",
+          "The party lookup was aborted.",
+        );
       const hints = new Set<string>([
         deriveCantonPrivyPartyHint(publicKeyBase64),
-        ...((hintsParam as string[] | undefined) ?? []),
+        ...requestedHints,
       ]);
       for (const hint of hints) {
         const partyId = `${hint}::${publicKeyFingerprint}`;
         if (found.has(partyId) || partyId.length > 256) continue;
         let lookup: unknown;
         try {
-          lookup = await party.ledger.findParty({
-            partyId,
-            publicKeyBase64,
-            publicKeyFingerprint,
-          });
+          // Checked before each lookup and raced against it: a port's lookup takes no signal.
+          const findParty = party.ledger.findParty.bind(party.ledger);
+          lookup = await raceAbort(
+            () =>
+              findParty({
+                partyId,
+                publicKeyBase64,
+                publicKeyFingerprint,
+              }),
+            signal,
+            lookupAborted,
+          );
         } catch (error) {
           throw ledgerFailure(
             error,
