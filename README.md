@@ -756,13 +756,15 @@ listed an embedded wallet for the user, the refusal stays until logout or anothe
 it out (empty, or with only external wallets). An embedded wallet counts for the user only when `linkedAccounts` links
 it to them or it was not listed (or created by the session) for another user earlier in the session: a list that lags
 a user change and still carries the previous user's wallet is neither selected nor remembered for the new user, even
-across a render where Privy has no user `id` yet. A wallet first listed on the render that brings a new user counts
-for that user. While Privy's wallet list is not ready (`walletStep` `loading`), which may still bring the user's
-embedded wallet, `createWallet()` is refused `not-ready`. Both refusals are checked again when the write latch runs
-the step. A selected external wallet does not block it by itself: with no embedded wallet listed, the embedded wallet
-is created beside it and then selected. While the create runs, `update()` leaves the selection alone; once the step
-ends (or a logout or another user supersedes it), the session selects as usual, so a wallet Privy listed meanwhile is
-picked without another `update()`.
+across a render where Privy has no user `id` yet. On the first render of a login that follows another login in the
+session (a switch, or a login after a logout), and on the render that brings that login's first `id`, an embedded
+wallet the session has not seen before counts (and is selected) only when `linkedAccounts` links it: the previous
+user's list may never have been ready. A later render that still lists it counts it. While Privy's wallet list is
+not ready (`walletStep` `loading`), which may still bring the user's embedded wallet, `createWallet()` is refused
+`not-ready`. Both refusals are checked again when the write latch runs the step. A selected external wallet does not
+block it by itself: with no embedded wallet listed, the embedded wallet is created beside it and then selected. While
+the create runs, `update()` leaves the selection alone; once the step ends (or a logout or another user supersedes
+it), the session selects as usual, so a wallet Privy listed meanwhile is picked without another `update()`.
 An external wallet held over an empty list does not block a create either.
 
 `setWallet` (another wallet, or none) moves only the selection and keeps the hold. A create a wallet change superseded

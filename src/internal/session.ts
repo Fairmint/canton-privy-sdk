@@ -212,8 +212,10 @@ export type CantonPrivySessionErrorPhase =
  * offers `create` either: the step is `unlisted` over an empty list, and the refusal holds until logout or another
  * user. An embedded wallet counts as listed for this user unless it was listed (or created) for another user earlier
  * in the session and `linkedAccounts` does not link it to this one: a list that lags a user change and still carries
- * the previous user's wallet never holds the new user's create, even across a render with no `id` yet. A wallet
- * first listed on the update that brings a new user's `id` counts for that user.
+ * the previous user's wallet never holds the new user's create, even across a render with no `id` yet. On the first
+ * update of a login that follows another login in the session (a switch, or a login after a logout), and on the one
+ * that brings that login's first `id`, a wallet not seen before counts only when `linkedAccounts` links it (the
+ * previous user's list may never have been ready); a later update that still lists it counts it.
  *
  * A create hold starts when `createWallet()` calls Privy's create, not when it answers, so a create a wallet change
  * superseded holds while Privy still runs it too, for at most 60 seconds after the supersession; a create Privy
@@ -549,17 +551,29 @@ export function createCantonPrivySessionCore<
   // `linkedAccounts` is stale). Set when Privy's create resolves, even when a wallet change superseded the step;
   // cleared only on logout or another user.
   let createdWallet: string | null = null;
-  // An embedded wallet Privy listed for this user in this session, and the user it was listed for (the `id`
-  // `update()` knew then, or null): the user has one, so no create is offered or run, even once a list leaves it out
-  // (Privy's Solana list can keep external wallets while it briefly drops the embedded one, with `linkedAccounts`
-  // stale). Set by `update()` (see `recordEmbedded`); cleared on logout or another user, and counted only for its user
-  // (a latch taken with no `id` known moves to the first `id` that follows).
-  let seenEmbedded: { readonly userId: string | null } | null = null;
-  // Which user each embedded wallet Privy listed (or this session created) in this session belongs to (by address;
-  // null when no `id` was known, and a known owner is never replaced by null). Kept across logouts and user switches: a
-  // list that lags a user change can still carry the previous user's embedded wallet, and that wallet is never the new
-  // user's.
-  const embeddedOwners = new Map<string, string | null>();
+  // The login with no `id` known yet: a fresh token per login, so a wallet recorded for it is never counted for a
+  // user of a later login. Replaced on logout and user switch; its wallets and latch move to the first `id` that
+  // follows within the same login.
+  let anonymousOwner: AnonymousOwner = { anonymous: true };
+  // The owner of the embedded wallet Privy listed for this user in this session (see `currentOwner`): the user has
+  // one, so no create is offered or run, even once a list leaves it out (Privy's Solana list can keep external wallets
+  // while it briefly drops the embedded one, with `linkedAccounts` stale). Set by `update()` (see `recordEmbedded`);
+  // cleared on logout or another user, and counted only for its owner.
+  let seenEmbedded: EmbeddedOwner | null = null;
+  // Which owner each embedded wallet Privy listed (or this session created) in this session belongs to, by address.
+  // Kept across logouts and user switches: a list that lags a user change can still carry the previous user's
+  // embedded wallet, and that wallet is never the new user's. A wallet recorded with no `id` known keeps that login's
+  // token, which no later login matches, and moves to the `id` once it arrives in the same login.
+  const embeddedOwners = new Map<string, EmbeddedOwner>();
+  // The current update is the first of a login (or a user switch) after an earlier login in this session, or the
+  // update that brings that login's first `id`: Privy's list can still carry the previous user's wallets, so an
+  // embedded wallet with no recorded owner counts for this user only when `linkedAccounts` links it. Recomputed by
+  // every `update()`.
+  let afterOtherLogin = false;
+  // A login was seen earlier in this session (any user, with or without an `id`).
+  let loggedInBefore = false;
+  // The current login started after an earlier one in this session.
+  let loginAfterOther = false;
   // Privy's create is running for this user (from the moment createWallet() calls it until it settles): while set,
   // no second create is offered or run either. Cleared when the call settles for the same user, on logout or another
   // user, or {@link SUPERSEDED_CREATE_HOLD_MS} after the step was superseded with the call still pending.
@@ -752,7 +766,7 @@ export function createCantonPrivySessionCore<
   function createHeld(): boolean {
     return (
       !hook?.walletsReady ||
-      seenEmbedded?.userId === seenUserId ||
+      (seenEmbedded !== null && seenEmbedded === currentOwner()) ||
       embeddedListed() ||
       embeddedSelected() ||
       createdWallet !== null ||
@@ -771,54 +785,82 @@ export function createCantonPrivySessionCore<
     );
   }
 
+  /** Who the current user's embedded wallets belong to: the user's `id`, or this login's token while none is known. */
+  function currentOwner(): EmbeddedOwner {
+    return seenUserId ?? anonymousOwner;
+  }
+
   /**
-   * Records the embedded wallets Privy lists for the current user (`seenUserId`) and latches `seenEmbedded` for that
-   * user. A wallet counts unless it was listed (or created) for another known user earlier in this session and
-   * `linkedAccounts` does not link it to this one: Privy's list can lag a user switch by a render and still carry the
-   * previous user's wallet, and latching it would refuse the new user's create until logout. A wallet first listed on
-   * the update that brings a new user's `id` counts for that user (Privy usually updates the user and the list in one
-   * render). With no `id` known yet, a wallet a known user owns neither counts nor changes owner; any other counts
-   * for the unknown user, and that latch moves to the first `id` that follows (see `update()`).
+   * Records the embedded wallets Privy lists for the current user (see `currentOwner`) and latches `seenEmbedded` for
+   * that user. A wallet listed (or created) for another owner earlier in this session (another user, or an earlier
+   * login with no `id`) is never this user's unless `linkedAccounts` links it to this user's `id`: Privy's list can lag
+   * a user change by a render and still carry the previous user's wallet, and latching it would refuse the new user's
+   * create until logout. A wallet with no recorded owner counts for this user, except on the first update of a login
+   * or switch after an earlier login, where only a wallet `linkedAccounts` links counts (the previous user's list may
+   * never have been seen ready); a later update that still lists it records it.
    */
   function recordEmbedded(): void {
-    const userId = seenUserId;
-    const linked = linkedSolanaEmbeddedAddresses(hook?.user ?? null);
+    const owner = currentOwner();
     for (const wallet of hook?.wallets ?? EMPTY_WALLETS) {
-      if (!isPrivyEmbeddedWallet(wallet)) continue;
+      if (!isPrivyEmbeddedWallet(wallet) || ownedElsewhere(wallet)) continue;
       const address = readWalletAddress(wallet);
-      const owner = address === null ? undefined : embeddedOwners.get(address);
-      const knownOwner = owner !== undefined && owner !== null;
-      if (knownOwner && owner !== userId) {
-        // Another known user's wallet: never this user's, unless `linkedAccounts` links it to a known user here.
-        if (userId === null || address === null || !linked.has(address)) {
-          continue;
-        }
-      }
-      if (address !== null) recordOwner(address, userId);
-      seenEmbedded = { userId };
+      if (address !== null) recordOwner(address, owner);
+      seenEmbedded = owner;
     }
   }
 
-  /** Records `address` as an embedded wallet of `userId`; an unknown user never replaces a known owner. */
-  function recordOwner(address: string, userId: string | null): void {
-    if (userId === null && embeddedOwners.get(address) != null) return;
-    embeddedOwners.set(address, userId);
+  /** Records `address` as an embedded wallet of `owner`; a login with no `id` never replaces a user's ownership. */
+  function recordOwner(address: string, owner: EmbeddedOwner): void {
+    if (
+      typeof owner !== "string" &&
+      typeof embeddedOwners.get(address) === "string"
+    )
+      return;
+    embeddedOwners.set(address, owner);
   }
 
   /**
-   * Whether `wallet` is an embedded wallet Privy listed (or this session created) for another known user earlier in
-   * this session and `linkedAccounts` does not link to the current one, or any known user's while no `id` is known
-   * yet: a list that lags a user change still carries it.
+   * Moves this login's no-`id` wallets and latch to the `id` that just arrived. When this login followed another one,
+   * a list seen with no `id` may have lagged the previous user's: only a wallet this login created or `linkedAccounts`
+   * links moves, the others lose their owner (and count again only once listed after this update), and the latch
+   * moves only with a moved wallet.
    */
-  function listedForOther(wallet: TWallet): boolean {
+  function claimAnonymous(userId: string): void {
+    const linked = linkedSolanaEmbeddedAddresses(hook?.user ?? null);
+    let claimed = false;
+    for (const [address, owner] of embeddedOwners) {
+      if (owner !== anonymousOwner) continue;
+      if (
+        !loginAfterOther ||
+        address === createdWallet ||
+        linked.has(address)
+      ) {
+        embeddedOwners.set(address, userId);
+        claimed = true;
+      } else {
+        embeddedOwners.delete(address);
+      }
+    }
+    if (seenEmbedded === anonymousOwner) {
+      seenEmbedded = claimed || !loginAfterOther ? userId : null;
+    }
+  }
+
+  /**
+   * Whether `wallet` is an embedded wallet that must not count as the current user's. With an `id` known: one listed
+   * (or created) for another owner earlier in this session (another user, or an earlier login with no `id`), or, on
+   * the first update after another login (see `afterOtherLogin`), one with no recorded owner, unless `linkedAccounts`
+   * links it to this user. With no `id` known: one a known user owns. A list that lags a user change still carries it.
+   */
+  function ownedElsewhere(wallet: TWallet): boolean {
     if (!isPrivyEmbeddedWallet(wallet)) return false;
     const address = readWalletAddress(wallet);
     if (address === null) return false;
     const owner = embeddedOwners.get(address);
-    if (owner === undefined || owner === null || owner === seenUserId) {
-      return false;
-    }
-    if (seenUserId === null) return true;
+    if (owner === currentOwner()) return false;
+    // With no `id` known, logins cannot be told apart: only a known user's wallet is another's.
+    if (seenUserId === null) return typeof owner === "string";
+    if (owner === undefined && !afterOtherLogin) return false;
     return !linkedSolanaEmbeddedAddresses(hook?.user ?? null).has(address);
   }
 
@@ -920,6 +962,8 @@ export function createCantonPrivySessionCore<
     pendingCreatedAddress = null;
     createdWallet = null;
     seenEmbedded = null;
+    // A wallet the logged-out login recorded with no `id` is another user's from now on.
+    anonymousOwner = { anonymous: true };
     createInFlight = false;
     createStep = null;
     userEpoch += 1;
@@ -942,9 +986,13 @@ export function createCantonPrivySessionCore<
     // was superseded (a logout, another user, a wallet change), or ends, `autoSelect` runs as usual.
     if (createStep !== null && !createStep.aborted) return;
     const wallets = hook.wallets;
+    // A listed selection stays, unless it turned out to be another user's (a wallet picked before the `id` arrived).
     if (
       selectedAddress !== null &&
-      wallets.some((wallet) => wallet.address === selectedAddress)
+      wallets.some(
+        (wallet) =>
+          wallet.address === selectedAddress && !ownedElsewhere(wallet),
+      )
     ) {
       if (pendingCreatedAddress === selectedAddress)
         pendingCreatedAddress = null;
@@ -958,7 +1006,7 @@ export function createCantonPrivySessionCore<
     }
     // Never another user's embedded wallet from a list that lags a user switch.
     const next =
-      pickPrivySolanaWallet(wallets.filter((wallet) => !listedForOther(wallet)))
+      pickPrivySolanaWallet(wallets.filter((wallet) => !ownedElsewhere(wallet)))
         ?.address ?? null;
     if (next !== selectedAddress) selectWallet(next);
   }
@@ -1713,7 +1761,7 @@ export function createCantonPrivySessionCore<
           if (address !== null) {
             createdWallet = address;
             // The creating user's wallet: a list that lags a later user switch never counts it for the next user.
-            recordOwner(address, seenUserId);
+            recordOwner(address, currentOwner());
           }
           release();
         },
@@ -1760,17 +1808,22 @@ export function createCantonPrivySessionCore<
         seenUserId !== null &&
         userId !== seenUserId;
       const userChanged = switched || authenticatedNow !== wasAuthenticated;
+      const loginStarts = authenticatedNow && userChanged;
       wasAuthenticated = authenticatedNow;
       const idArrived =
         authenticatedNow && seenUserId === null && userId !== null;
       if (!authenticatedNow) seenUserId = null;
       else if (userId !== null) seenUserId = userId;
       if (!authenticatedNow || switched) logOut();
-      // A latch taken while no `id` was known belongs to the first `id` that follows (no switch can come in between:
-      // a logout clears it).
-      if (idArrived && seenEmbedded?.userId === null) {
-        seenEmbedded = { userId: seenUserId };
-      }
+      if (loginStarts) loginAfterOther = loggedInBefore;
+      // This login's no-`id` wallets and latch belong to the first `id` that follows (no switch can come in between:
+      // a logout replaces the token).
+      if (idArrived) claimAnonymous(userId);
+      // The window covers a login's first update and the one that brings its first `id`.
+      afterOtherLogin = loginStarts
+        ? loggedInBefore
+        : idArrived && loginAfterOther;
+      if (authenticatedNow) loggedInBefore = true;
       if (authenticatedNow) recordEmbedded();
       if (authenticatedNow) autoSelect();
       if (userChanged) {
@@ -1850,6 +1903,14 @@ export function createCantonPrivySessionCore<
 const EMPTY_WALLETS: readonly never[] = Object.freeze([]);
 const EMPTY_SET: ReadonlySet<string> = new Set<string>();
 
+/** A login with no `id` known yet, compared by identity: each login gets its own. */
+interface AnonymousOwner {
+  readonly anonymous: true;
+}
+
+/** Who an embedded wallet belongs to: a user's `id`, or a login with no `id` known yet. */
+type EmbeddedOwner = string | AnonymousOwner;
+
 /** The ids a new list still leaves out (the same set when nothing changed, so the rows memo holds). */
 function keepUnlisted(
   ids: ReadonlySet<string>,
@@ -1905,7 +1966,6 @@ function createOwnLatch(): CantonPrivyWriteLatch {
   };
 }
 
-/** `user.id` when it is a non-empty string, else null (an unknown id never counts as another user). */
 /** The addresses `linkedAccounts` links to the user as Solana embedded wallets. */
 function linkedSolanaEmbeddedAddresses(
   user: PrivyUserLike | null,
@@ -1928,6 +1988,7 @@ function linkedSolanaEmbeddedAddresses(
   return addresses;
 }
 
+/** `user.id` when it is a non-empty string, else null (an unknown id never counts as another user). */
 function readUserId(user: PrivyUserLike | null): string | null {
   try {
     const id: unknown = user?.id;

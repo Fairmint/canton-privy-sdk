@@ -37,7 +37,8 @@ removed or changed; everything below is new in `@fairmint/canton-privy-sdk/brows
   new wallet, `walletStep` is `unlisted` (it was `create`) and `createWallet()` is refused `wallet-exists` without
   calling Privy (it called Privy again). `createWallet()` is also refused `wallet-exists` once Privy has listed an
   embedded wallet for the user (until logout or another user; a wallet listed or created for another user earlier in
-  the session, from a list that lags a user change, never counts, even across a render with no user `id`), and refused
+  the session, from a list that lags a user change, never counts, even across a render with no user `id`, and on the
+  first render after another login a wallet never seen before counts only when `linkedAccounts` links it), and refused
   `not-ready` (a new refusal reason) while Privy's wallet list is not ready. Both are checked again when the write
   latch runs the step. The hold ends when the wallet is listed, on logout, or on another user; a wallet change
   (`setWallet`, to another wallet or none) moves only the selection and keeps the hold. The hold starts
