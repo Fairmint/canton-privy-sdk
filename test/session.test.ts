@@ -2968,6 +2968,81 @@ describe("createWallet with an embedded wallet listed", () => {
     });
     expect(createWallet).not.toHaveBeenCalled();
   });
+
+  it("keeps refusing once a later list drops the embedded wallet it listed, until logout", async () => {
+    const [other, mine] = [
+      await createEd25519Key("o"),
+      await createEd25519Key("m"),
+    ];
+    const t = await setup({ keys: [other!, mine!] });
+    const createWallet = vi.fn(async () => ({ address: mine!.address }));
+    t.session.update(
+      t.hook({
+        wallets: [external(other!), embedded(mine!)],
+        createWallet,
+        user: {},
+      }),
+    );
+    t.session.setWallet(other!.address);
+    // Privy's Solana list keeps the external wallet and briefly drops the embedded one; linkedAccounts is absent.
+    t.session.update(
+      t.hook({ wallets: [external(other!)], createWallet, user: {} }),
+    );
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    // An empty list: waiting for Privy, never create.
+    t.session.update(t.hook({ wallets: [], createWallet, user: {} }));
+    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    expect(createWallet).not.toHaveBeenCalled();
+    // Logout ends it: a new login with nothing listed is offered create.
+    t.session.update(
+      t.hook({ authenticated: false, wallets: [], createWallet, user: null }),
+    );
+    t.session.update(t.hook({ wallets: [], createWallet, user: {} }));
+    expect(t.session.getSnapshot().walletStep).toBe("create");
+  });
+
+  it("refuses wallet-exists while Privy's list is not ready", async () => {
+    const [other, mine] = [
+      await createEd25519Key("o"),
+      await createEd25519Key("m"),
+    ];
+    const t = await setup({ keys: [other!, mine!] });
+    const createWallet = vi.fn(async () => ({ address: mine!.address }));
+    // A returning user's first load: Privy has not listed the embedded wallet it already has.
+    t.session.update(
+      t.hook({ walletsReady: false, wallets: [], createWallet, user: {} }),
+    );
+    expect(t.session.getSnapshot().walletStep).toBe("loading");
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    // After an embedded wallet was listed and an external one selected, the list goes back to loading.
+    t.session.update(
+      t.hook({
+        wallets: [external(other!), embedded(mine!)],
+        createWallet,
+        user: {},
+      }),
+    );
+    t.session.setWallet(other!.address);
+    t.session.update(
+      t.hook({ walletsReady: false, wallets: [], createWallet, user: {} }),
+    );
+    expect(t.session.getSnapshot().walletStep).toBe("loading");
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    expect(createWallet).not.toHaveBeenCalled();
+  });
 });
 
 describe("dispose", () => {

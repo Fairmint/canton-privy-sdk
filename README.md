@@ -751,7 +751,10 @@ Privy answers, the session selects the new wallet and holds it until Privy lists
 logout or another user: no list that leaves the wallet out ends it, whether empty or still carrying external wallets,
 so a list Privy has not caught up with (and `linkedAccounts` not updated yet) never offers a second create.
 `createWallet()` is also refused while an embedded wallet is selected or held, and whenever Privy lists an embedded
-wallet, whatever is selected (an external wallet, or nothing) and whatever `linkedAccounts` says. A selected external
+wallet, whatever is selected (an external wallet, or nothing) and whatever `linkedAccounts` says. Once Privy has listed
+an embedded wallet for the user, the refusal stays until logout or another user, even when a later list leaves it out
+(empty, or with only external wallets). It is refused as well while Privy's wallet list is not ready (`walletStep`
+`loading`), which may still bring the user's embedded wallet. A selected external
 wallet does not block it by itself: with no embedded wallet listed, the embedded wallet is created beside it and then
 selected. While the create runs, `update()` leaves the selection alone; once the step ends (or a logout or another user
 supersedes it), the session selects as usual, so a wallet Privy listed meanwhile is picked without another `update()`.
