@@ -1,5 +1,122 @@
 # Changelog
 
+## 0.1.0-rc.9
+
+Framework-free browser controllers, so an app's Privy wallet page is display and wiring only. Nothing from rc.8 is
+removed or changed; everything below is new in `@fairmint/canton-privy-sdk/browser`.
+
+### Breaking (against earlier rc.9 builds)
+
+- **`CantonPrivyConfirmQueue.settle(id, approved)`** replaces `settle(approved)`: the dialog answers the request it
+  shows by its `id`, and a settle for any other `id` (a request already answered, aborted or disposed) does nothing.
+  An id-less answer let a late click from an aborted request approve the next one, and in `auto` the dialog is the
+  only consent. Migration: bind the buttons to the id of the request the dialog rendered (the snapshot it received
+  as props or in its render's closure), for example `<Dialog key={request.id} request={request} />` whose approve is
+  `() => queue.settle(request.id, true)`. Never read the id from `queue.getSnapshot()` inside the click handler: that
+  reads the request open when the click lands, so a stale click would approve a request the user never saw. Key the
+  dialog by `request.id` (or re-arm its buttons) so a button never carries over from one request to the next.
+  Request ids are unique across every queue in the page (one module-wide counter), so a queue recreated per
+  session or per component never reissues an id an older queue's dialog is still keyed or bound by. The demo's
+  app-confirm dialog follows the same rules: it is keyed by its confirmation's id, answers by that id
+  (`answerConfirm(id, confirmed)`) and arms Confirm after a short delay.
+- **`createPrivyIdentityTokenReader` validates `timeoutMs`.** A `timeoutMs` that is not a whole number from 1 to
+  2147483647 (the timer limit) now throws `INVALID_SIGNING_REQUEST` at construction, as
+  `createCantonPrivyFetchClient` does, instead of falling back to the default.
+- **The reader must hear of user changes.** `createPrivyIdentityTokenReader` now returns a
+  `PrivyIdentityTokenReader`: still callable as before, plus `userChanged(userId)`. Sampling `userId` at reads cannot
+  see an A -> B -> A change with no read in between, so a fetch that ran under B's Privy session was answered to A
+  (or its none marked A as having no token). `userChanged(userId)` with a user the reader has not seen yet discards
+  every pending fetch (callers get null, nobody is marked) and clears the mark; with the user a read already sampled
+  it does nothing, so a read that ran before the push (a child's mount effect runs before the parent's user-change
+  effect, so the first backend call after a login is such a read) keeps its token, and a repeated push is harmless.
+  Called without an id it always discards (it cannot tell whether a read already saw the change), so pass the id.
+  Migration: pass the reader to `createCantonPrivySession` as `identityTokenReader` (the session calls it with the
+  new `id`, or null after a logout, at every login, logout and user `id` change; pass `user` with its `id`), or call
+  `reader.userChanged(user?.id ?? null)` from the app's Privy user-change effect. The sampling stays as a second
+  guard.
+- **No second create while a created wallet is unlisted.** After `createWallet()` succeeds and until Privy lists the
+  new wallet, `walletStep` is `unlisted` (it was `create`) and `createWallet()` is refused `wallet-exists` without
+  calling Privy (it called Privy again). The hold ends when the wallet is listed, on logout, or on another user; a
+  wallet change (`setWallet`, to another wallet or none) moves only the selection and keeps the hold. The hold starts
+  when `createWallet()` calls Privy's create, not when Privy answers: a create a wallet change superseded (it answers
+  `superseded`) holds while Privy still runs it and, once Privy finishes, until the wallet is listed; a create Privy
+  rejects releases it, and one that a logout or another user superseded holds nothing for the next user.
+- **Another user `id` is a logout.** `PrivyUserLike` gains an optional `id`; when `update()` sees it change from one
+  `id` to another without a logout in between, the session forgets the old user's wallet, context, parties, party and
+  last failure as a logout would. An update without an `id` never counts as another user.
+
+### Added
+
+- **Setup session.** `createCantonPrivySession(input)` runs the whole Privy setup as one observable
+  (`subscribe`/`getSnapshot`, usable with `useSyncExternalStore`; no React import). The page pushes Privy's hook
+  outputs with `update({ ready, authenticated, user, walletsReady, wallets, signMessage, createWallet })`. The snapshot
+  carries codes only: `phase` (`login`, `wallet`, `load`, `choose-party`, `build-provider`, `ready`), `operation`,
+  `busy`, `walletStep`, `wallet`, `keyFingerprint`, `context`, `parties` (`cantonPrivyPartyChoices` rows, each with
+  `missing`: the backend answered that the participant lacks a row the list left out),
+  `partiesComplete`, `suggestedHint`, `partyId`, `approval`, `provider`, `lastChoice` (with `policyFollowed`),
+  `buildFailed` and `error { phase, error }`. A failed provider build stays visible (`buildFailed`, and `error` when no
+  step failure is shown) until `retry()` or another party, wallet or login, whatever other step runs meanwhile. Actions (`createWallet`, `load({ recoverPreferred })`, `refreshParties`, `choose`, `create`,
+  `retry`) answer `done`, `failed`, `superseded` or `refused` with a reason code; `setApproval` switches the provider in
+  place and rolls back when it refuses.
+  - The app's backend facts come in as inputs: `backend({ purpose, signal })` (so the app can vary headers per call:
+    `list-parties`, `recover-party`, `choose-party`, `create-party`, `provider`), `loadContext` (audience, network id,
+    `partyPolicy`) and an optional `refreshPolicy`.
+  - A wallet change aborts the old wallet's calls, a party change disconnects the old provider, and a provider whose
+    build finishes after its context ended is disconnected, never published. A logout forgets the wallet, context,
+    parties, party and last failure; a change to another wallet (or none) forgets the last failure too.
+  - Steps run inside an optional shared write latch (`CantonPrivyWriteLatch`, which node-sdk's `WriteLatch` satisfies),
+    and the provider is not built while anyone holds it. A latch refusal maps to `busy` or `disposed` by its `reason`
+    (anything else, or a rejecting `run`, is `latch-unavailable`); a step calls `markSubmitted()` before creating a
+    party (a choice is a lookup and submits nothing). A step the latch abandons after it took effect (a party in use, a list loaded) answers
+    `done` and keeps it; `superseded` means nothing was published. A returning visit's restore refused `busy` waits
+    for the latch's next release or the next `update()`, never retrying in a loop.
+  - Choosing another party drops the old party's provider at once, before the follow-up re-list and policy re-read.
+  - Recovery (`load({ recoverPreferred })`, `restore()`) only looks the preferred party up (`findParty`): it never
+    approves, signs, prepares or allocates, and when the participant lacks the party the session stays at
+    `choose-party` (with the same lookup rules as `choose` below). `choose` also only looks the party up (`findParty`, purpose `choose-party`), every time, even for
+    a `missing` row (a party that appeared since is chosen and its mark cleared): it never approves, signs or
+    allocates, and a party the backend says the participant lacks is refused `missing-party`. Only the backend's
+    positive not-found answer counts as missing, and only a row the list left out (`listed: false`) is ever marked
+    `missing`; a listed row's hint is always `taken`. A backend without `findParty` (-32601) is "unavailable", not
+    missing: a listed row this participant hosts is bound by its listed party ID, while a listed `not-hosted` row and
+    an unlisted one are refused `lookup-unavailable` and stay unmarked. Such an unlisted row's hint stays `taken` for
+    `create` as well, on purpose: without `findParty`, `create`'s onboarding cannot look the party up either, so it would
+    ask the user to approve and sign a topology for a party that may already exist. The way on is another hint, or a
+    backend that answers `findParty`. A new list (`load`, `refreshParties`, a
+    choice's re-list) drops the marks of rows it lists and keeps those of rows it still leaves out. Any lookup that finds the party (a choice or a later recovery) clears its mark. Creating a party is always the user's explicit `create`,
+    which may take a `missing` row's hint.
+  - A logout supersedes any step in flight, the first `createWallet()` included. The selected wallet, its party and
+    provider hold while Privy's wallet list is loading or momentarily empty; only a list that really leaves the wallet
+    out drops it.
+  - Every successful policy re-read replaces the cached `partyPolicy` (an absent one clears it); only a failed re-read
+    keeps it. A later approval switch that succeeds clears a `set-approval` failure.
+  - A step's work is always observed, so its rejection after the step was superseded is never unhandled.
+  - The hint used per wallet address is remembered under `${storageKey}.party-prefix` (default `canton-privy`); a
+    storage that throws behaves as empty.
+  - `asWalletOption()` returns the session as a live wallet option, structurally node-sdk's `LiveWalletOption` (this
+    package still does not depend on node-sdk); its `restore()` runs one silent `load({ recoverPreferred: true })` once
+    the user is logged in, again after a logout or wallet change, and again when called while nothing is loaded.
+- **Approval dialog queue.** `createCantonPrivyConfirmQueue({ knownContracts })`: `confirm` (pass it as `appConfirm`)
+  describes the intent and asks; `ask(content, signal)` asks with ready content. One request at a time, an abort closes
+  it as declined, a description too large to show in full declines, and `settle(request.id, approved)` answers that
+  request once (an id that is not the open request's does nothing).
+- **Identity token.** `createPrivyIdentityTokenReader({ current, fetch, userId, timeoutMs })` reads Privy's cached
+  identity token first, shares one fetch among the same user's concurrent callers, and does not ask again for a user
+  a fetch answered none for (a user change clears it). A fetch counts only while
+  no user change was seen since it started (the reader sees `userId` at each call and at each fetch's end): a change
+  drops every pending fetch, so a read after it (A -> B -> A included) starts a fresh fetch in the new session, and
+  the dropped fetch's answer goes to no caller and marks no one missing. A fetch that does not settle within
+  `timeoutMs` (default 15 s; 1 to 2147483647 ms) answers null, is dropped, and marks no one missing; a rejected fetch
+  (a 429, a network blip) answers null and marks no one missing either, so one transient failure never leaves the
+  user without a token: only a fetch that resolved with no token marks the user. `reader.userChanged(userId)` (called
+  by the session given `identityTokenReader`, or by the app's user-change effect) drops every pending fetch when the
+  reader has not seen that user yet, which also covers an A -> B -> A change that no read sampled, and keeps a fetch a
+  read already started for it. Every push clears the missing mark, and a fetch pending at a push marks no one: a
+  read's `userId` sample can lag the push (the app's ref and the session update on different ticks), so after a
+  logout a read could sample the old user, fetch while logged out and mark that user missing; the user's next login
+  push clears it.
+- `StorageLike` (`getItem`, `setItem`, `removeItem`).
+
 ## 0.1.0-rc.8
 
 App-facing helpers for a party picker and an approval switch, typed refusal reasons, a fetch-client deadline, and a

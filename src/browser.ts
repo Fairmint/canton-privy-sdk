@@ -186,8 +186,12 @@ export interface PrivyLinkedAccountLike {
   readonly chainType?: string;
 }
 
-/** Privy's `user` (`usePrivy().user`), structurally: only its linked accounts are read. */
+/**
+ * Privy's `user` (`usePrivy().user`), structurally: its linked accounts, and its `id` where given
+ * (`createCantonPrivySession` treats a change of `id` as another user).
+ */
 export interface PrivyUserLike {
+  readonly id?: string | null;
   readonly linkedAccounts?: readonly PrivyLinkedAccountLike[] | null;
 }
 
@@ -966,3 +970,37 @@ function isUserRejection(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   return /reject|cancel|declin/iu.test(`${error.name} ${error.message}`);
 }
+
+// ---------------------------------------------------------------------------
+// Framework-free controllers: the Privy setup session, the approval dialog's queue, the identity-token reader.
+
+export {
+  createCantonPrivySession,
+  type CantonPrivyBackendPurpose,
+  type CantonPrivyHookState,
+  type CantonPrivySession,
+  type CantonPrivySessionApproval,
+  type CantonPrivySessionChoice,
+  type CantonPrivySessionContext,
+  type CantonPrivySessionErrorPhase,
+  type CantonPrivySessionInput,
+  type CantonPrivySessionPartyChoice,
+  type CantonPrivySessionPhase,
+  type CantonPrivySessionRefusal,
+  type CantonPrivySessionResult,
+  type CantonPrivySessionSnapshot,
+  type CantonPrivySessionStep,
+  type CantonPrivyWalletOption,
+  type CantonPrivyWalletStep,
+  type CantonPrivyWriteLatch,
+} from "./internal/session.js";
+export {
+  createCantonPrivyConfirmQueue,
+  type CantonPrivyConfirmQueue,
+  type CantonPrivyConfirmRequest,
+} from "./internal/confirm-queue.js";
+export {
+  createPrivyIdentityTokenReader,
+  type PrivyIdentityTokenReader,
+} from "./internal/identity-token.js";
+export type { StorageLike } from "./internal/observable.js";

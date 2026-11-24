@@ -1155,6 +1155,68 @@ export async function listPartiesCore(options: {
 }
 
 /**
+ * What a lookup-only `findParty` answered: `found` (this participant has the party), `not-found` (the backend answered
+ * that it does not), or `unavailable` (the backend has no lookup, -32601, so nothing is known either way).
+ */
+export type CantonPrivyPartyLookup =
+  | { readonly status: "found"; readonly partyId: string }
+  | { readonly status: "not-found" }
+  | { readonly status: "unavailable" };
+
+/**
+ * Looks up the exact party `partyHint::fingerprint` with the backend's `findParty`, and only that: the lookup-only half
+ * of onboarding, for a recovery or a choice that must never approve, sign, prepare or allocate. Only a positive answer
+ * is `not-found`; a backend without `findParty` (-32601) is `unavailable`. Any other lookup failure is thrown.
+ */
+export async function lookUpPartyCore(options: {
+  readonly client: CantonPrivyCip103Client;
+  readonly publicKeyBase64: string;
+  readonly partyHint: string;
+  readonly signal?: AbortSignal;
+}): Promise<CantonPrivyPartyLookup> {
+  throwIfAborted(options.signal, "transport");
+  const client = validateClient(options.client);
+  const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
+    options.publicKeyBase64,
+  );
+  const partyHint = validatePartyHint(options.partyHint, publicKeyBase64);
+  const partyId = `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`;
+  const account: CantonPrivyCip103Account = Object.freeze({
+    partyId,
+    publicKeyBase64,
+  });
+  let answer: PartyLookupAnswer;
+  try {
+    answer = await findExistingParty(
+      client,
+      account,
+      partyHint,
+      options.signal,
+    );
+  } catch (error) {
+    throwIfAborted(options.signal, "transport");
+    throw error;
+  }
+  throwIfAborted(options.signal, "transport");
+  if (answer === "found") return Object.freeze({ status: "found", partyId });
+  return Object.freeze({ status: answer });
+}
+
+/**
+ * {@link lookUpPartyCore} as a party ID or null: null both when the backend answered not found and when it has no
+ * lookup (-32601). Callers that must tell those apart use {@link lookUpPartyCore}.
+ */
+export async function findPartyCore(options: {
+  readonly client: CantonPrivyCip103Client;
+  readonly publicKeyBase64: string;
+  readonly partyHint: string;
+  readonly signal?: AbortSignal;
+}): Promise<string | null> {
+  const found = await lookUpPartyCore(options);
+  return found.status === "found" ? found.partyId : null;
+}
+
+/**
  * Creates or recovers the party whose key is the seam's wallet.
  *
  * Which party: `partyHint` when given. Otherwise the backend's `listParties` is read first: a party this participant
@@ -1244,7 +1306,10 @@ export async function runOnboardingCore<TContext>(options: {
     });
     let exists: boolean;
     try {
-      exists = await findExistingParty(client, account, partyHint, signal);
+      // No lookup (-32601) creates the party as rc.5 did.
+      exists =
+        (await findExistingParty(client, account, partyHint, signal)) ===
+        "found";
     } catch (error) {
       // A cancelled lookup that rejects is a cancellation, not a backend failure.
       throwIfAborted(signal, abortPhase);
@@ -1371,17 +1436,19 @@ function chooseDefaultHint(
   return suggestedHint;
 }
 
+type PartyLookupAnswer = "found" | "not-found" | "unavailable";
+
 /**
- * Whether the backend found the exact party. A backend without the lookup (-32601) answers false, so onboarding creates
- * the party as rc.5 did. Any other failure is thrown, marked not submitted (a lookup submits nothing), so a failed lookup
- * never leads to a creation.
+ * Whether the backend found the exact party. A backend without the lookup (-32601) answers `unavailable` (onboarding
+ * then creates the party as rc.5 did). Any other failure is thrown, marked not submitted (a lookup submits nothing), so
+ * a failed lookup never leads to a creation.
  */
 async function findExistingParty(
   client: CantonPrivyCip103Client,
   account: CantonPrivyCip103Account,
   partyHint: string,
   signal: AbortSignal | undefined,
-): Promise<boolean> {
+): Promise<PartyLookupAnswer> {
   let found: unknown;
   try {
     found = await client.call(
@@ -1392,7 +1459,7 @@ async function findExistingParty(
     );
   } catch (error) {
     if (error instanceof CantonPrivyCip103Error) {
-      if (error.code === CODES.methodNotFound) return false;
+      if (error.code === CODES.methodNotFound) return "unavailable";
       if (error.data?.["submitted"] === false) throw error;
       throw new CantonPrivyCip103Error(error.code, error.message, {
         ...error.data,
@@ -1412,7 +1479,7 @@ async function findExistingParty(
       "The backend's party lookup does not match the party.",
     );
   }
-  return found["exists"];
+  return found["exists"] ? "found" : "not-found";
 }
 
 /**

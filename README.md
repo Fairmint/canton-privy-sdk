@@ -603,6 +603,165 @@ make it an upsert. If it throws after an allocation, the answer is -32603 with `
 as -32002 with the party): onboard again to recover the party and call it again. A party that exists but is not hosted
 on this participant (`hostedHere: false`) is refused with -32000 `not-allowed`.
 
+### Framework-free setup session
+
+`createCantonPrivySession` wraps the steps above (wallet, `listCantonPrivyParties`, `onboardCantonPrivyParty`,
+`createCantonPrivyCip103Provider`, the approval switch) in one controller with `subscribe` and `getSnapshot`, so a page
+renders a snapshot of codes and calls actions. It imports no framework; in React,
+`useSyncExternalStore(session.subscribe, session.getSnapshot)`.
+
+```ts
+import {
+  createCantonPrivyConfirmQueue,
+  createCantonPrivyFetchClient,
+  createCantonPrivySession,
+  createPrivyIdentityTokenReader,
+} from "@fairmint/canton-privy-sdk/browser";
+
+// Privy's identity token for getHeaders, read through refs to the hook outputs.
+const identityToken = createPrivyIdentityTokenReader({
+  current: () => identityTokenRef.current, // useIdentityToken().identityToken
+  fetch: getIdentityToken, // from @privy-io/react-auth
+  userId: () => userRef.current?.id ?? null, // usePrivy().user
+});
+const confirmQueue = createCantonPrivyConfirmQueue({
+  knownContracts: () => walletStateRef.current,
+});
+// One session per backend: dispose it and create another when the backend changes.
+const session = createCantonPrivySession({
+  backend: ({ purpose, signal }) =>
+    createCantonPrivyFetchClient({ url: "/api/canton", signal, getHeaders }),
+  loadContext: async (signal) => {
+    const answer = await fetchMySession(signal); // the app's own route
+    return {
+      audience: answer.audience,
+      networkId: answer.networkId,
+      partyPolicy: {
+        storedPartyId: answer.storedPartyId,
+        choiceBlocker: answer.choiceBlocker,
+      },
+    };
+  },
+  confirm: confirmQueue.confirm,
+  approval: "auto",
+  storageKey: "my-app.canton-wallet",
+  // The session tells the reader of every login, logout and user change it sees through update().
+  identityTokenReader: identityToken,
+});
+
+// Each render: Privy's hook outputs.
+session.update({
+  ready,
+  authenticated,
+  user,
+  walletsReady,
+  wallets,
+  signMessage,
+  createWallet,
+});
+
+// Then, by snapshot.phase: login → wallet (createWallet / setWallet) → load → choose-party (choose / create) → ready.
+await session.load({ recoverPreferred: true });
+```
+
+The approval dialog renders `confirmQueue.getSnapshot()` and answers the request it rendered by its `id`. A settle
+for any other id (a request that was answered, aborted or disposed meanwhile) does nothing, so a late click from a
+closed request never answers the next one. Two rules keep the id bound to what the user read:
+
+- Take the id from the snapshot the dialog rendered (its props or the render's closure). Never read
+  `confirmQueue.getSnapshot()` inside the click handler: that is whatever request is open when the click lands.
+- Never reuse armed buttons across requests. An abort can close request A and open B in the same tick, so a click
+  aimed at A could land on B's dialog. Key the dialog by `request.id` (a new request remounts it) and arm its buttons
+  only after a short delay.
+
+```tsx
+function ConfirmHost() {
+  const request = useSyncExternalStore(
+    confirmQueue.subscribe,
+    confirmQueue.getSnapshot,
+  );
+  // A new request remounts the dialog, so its buttons start disarmed.
+  return request ? <ConfirmDialog key={request.id} request={request} /> : null;
+}
+
+function ConfirmDialog({ request }: { request: CantonPrivyConfirmRequest }) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setArmed(true), 500);
+    return () => clearTimeout(timer);
+  }, []);
+  // Both buttons answer this rendered request's id. Show the title and every line in full.
+  return (
+    <dialog open>
+      <h2>{request.title}</h2>
+      <dl>
+        {request.lines.map(([label, value], index) => (
+          <Fragment key={index}>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </Fragment>
+        ))}
+      </dl>
+      <button onClick={() => confirmQueue.settle(request.id, false)}>
+        Decline
+      </button>
+      <button
+        disabled={!armed}
+        onClick={() => confirmQueue.settle(request.id, true)}
+      >
+        Approve
+      </button>
+    </dialog>
+  );
+}
+```
+
+Every action answers `{ status: "done" | "failed" | "superseded" }` or `{ status: "refused", reason }`; a failure is
+kept as `snapshot.error { phase, error }` (a party refusal keeps its `reason`). `session.asWalletOption()` hands the
+session to `@fairmint/canton-node-sdk/wallets`' connector as a live option. `createPrivyIdentityTokenReader` reads
+Privy's identity token for the app's `getHeaders` without refetching the user on every call.
+
+The reader needs to hear of every Privy user change. Privy's `getIdentityToken` answers for whichever session exists
+while it runs, and sampling `userId` at each read misses a change that comes and goes between reads (A -> B -> A):
+a fetch that ran under B would answer A. Pass the reader to `createCantonPrivySession` as `identityTokenReader` (the
+session calls `reader.userChanged(id)` at every login, logout and user `id` change it sees, so pass `user` with its
+`id` to `update()`), or, when the app uses the reader without the session, call it from the app's user-change effect
+with the new user's id:
+
+```ts
+useEffect(
+  () => identityToken.userChanged(user?.id ?? null),
+  [authenticated, user?.id],
+);
+```
+
+For a user the reader has not seen yet, `userChanged(id)` discards every pending fetch (its callers get null and
+nobody is marked as having no token) and the next read fetches afresh. For a user a read already sampled it does
+nothing: React runs a child's mount effect before the parent's, so a read on login often samples the new user first,
+and that read keeps its token. Called without an id, it cannot tell and always discards, so that read's caller gets
+null. Every call clears the "no token" mark, and a fetch pending at a call never sets it (a read's `userId` sample can
+lag the push, so its fetch may have run logged out). Only a fetch that resolves with no token marks the user; a
+rejected fetch (a 429, a network blip) answers null and is retried on the next read. An extra `userChanged` call is
+safe but costs a refetch for a user with no token. `timeoutMs` must be a whole number of milliseconds from 1 to
+2147483647; anything else throws `INVALID_SIGNING_REQUEST`.
+
+The create hold starts when `createWallet()` calls Privy's create, not when it answers. While it is on, `walletStep`
+is `unlisted` (never `create`) and another `createWallet()` is refused `wallet-exists` without calling Privy. Once
+Privy answers, the session selects the new wallet and holds it until Privy lists it. After that, the hold lasts until
+logout or another user: no list that leaves the wallet out ends it, whether empty or still carrying external wallets,
+so a list Privy has not caught up with (and `linkedAccounts` not updated yet) never offers a second create.
+`createWallet()` is also refused while an embedded wallet is selected or held. A selected external wallet does not
+block it: the embedded wallet is created beside it and then selected. While the create runs, `update()` leaves the
+selection alone; once the step ends (or a logout or another user supersedes it), the session selects as usual, so a
+wallet Privy listed meanwhile is picked without another `update()`. An external wallet held over an empty list does not
+block a create either.
+
+`setWallet` (another wallet, or none) moves only the selection and keeps the hold. A create a wallet change superseded
+keeps holding while Privy still runs it, for at most 60 seconds after the supersession, and then `create` is offered
+again; a late answer still records the wallet and the hold returns. A create Privy rejects (or that throws) releases
+the hold. Logout ends every hold, and so does another user `id` seen by `update()`, which the session handles like a
+logout: a same-user login is offered `create` until Privy lists the wallet again.
+
 ## Privy-managed (server)
 
 ```ts
