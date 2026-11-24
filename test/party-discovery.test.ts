@@ -333,6 +333,8 @@ describe("backend listParties", () => {
       { hints: ["a::b"] },
       { hints: ["wallet:"] },
       { hints: ["my/app"] },
+      // Within the identifier bound, but a party ID over 255 characters.
+      { hints: ["a".repeat(300)] },
       { hints: Array.from({ length: 17 }, (_, index) => `h${index}`) },
       { other: true },
     ]) {

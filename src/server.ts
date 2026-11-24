@@ -2597,6 +2597,11 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     } catch (error) {
       if (!isExternalPartyError(error)) throw error;
       switch (error.code) {
+        case "INVALID_INPUT":
+          // A requested hint node-sdk refuses (for example one over 255 characters as a party ID): the caller's params.
+          throw badParams(
+            `listParties takes { hints? } with at most ${MAX_LISTED_HINTS} party hints.`,
+          );
         case "INVALID_RESPONSE":
           throw fail(
             CODES.internalError,
