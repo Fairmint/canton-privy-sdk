@@ -130,8 +130,38 @@ executeBefore)`. A command whose `executeBefore` is less than a second away is r
 - With a longer lifetime, execute's ledger deduplication period grows with it (up to 24 hours + 5 minutes, still under
   Canton's 7-day default maximum), and so do the replay-claim window and the window an approval may take.
 
+### Declines, by code (breaking)
+
+- **A Privy decline is detected by Privy's error codes, never by a message regex.** `signRawHash`'s only UI is Privy's
+  MFA step; the user cancelling it is 4001 (`USER_REJECTED` in onboarding) when the rejection is `@privy-io/js-sdk-core`'s
+  `code: "mfa_canceled"` (enrollment), `@privy-io/react-auth`'s client error `type: "client_error"` with message exactly
+  "MFA canceled" (verification; Privy's own check), or a numeric `code: 4001` (an app's own prompt around
+  `signRawHash`). The `/reject|cancel|declin/` match is gone: a Privy failure whose message only reads like a decline
+  (a policy violation that "rejected" the request, `allowlist_rejected`, a plain "User rejected the request") is now
+  the not-submitted failure it is (-32000 for a transaction, -32603 for a message, `PRIVY_SIGNING_FAILED` in
+  onboarding), not 4001, and `isCantonPrivyUserRejection` is false for it. The dApp may retry, which asks `appConfirm`
+  again.
+- **`appConfirm` must resolve a boolean.** `false` is the user declining (4001, `USER_REJECTED`), as before; any other
+  value (`undefined`, `"true"`, 1, an object) is now a failure (-32000 not submitted, `PRIVY_SIGNING_FAILED` not
+  retryable), not a decline. Nothing is signed either way.
+- Onboarding's `USER_REJECTED` carries `safeContext.declinedIn`: `app-confirm` or `privy-mfa`. Not on the provider's
+  wire.
+- `@privy-io/react-auth` `>=3.51.4 <4` is declared as an optional peer dependency (the SDK still never imports it; 3.51.4
+  is the first release whose `signRawHash` runs Privy's MFA step). README "Supported Privy versions".
+- `npm run check:boundaries` requires `@privy-io/react-auth` to be an optional peer and a devDependency, never a
+  dependency (the core's import graph already admits only `dependencies`), and `npm run smoke:package` checks that
+  installing the package alone does not install it.
+
 ### Tests
 
+- Declines against Privy's real error classes (`PrivyClientError`, `PrivyApiError`, `PrivyErrorCode`) and predicates
+  (`errorIndicatesMfaCanceled`, `errorIndicatesMfaTimeout`, `errorIndicatesMfaVerificationFailed`,
+  `errorIndicatesMaxMfaRetries`): each decline shape is 4001 (transaction and message) and `USER_REJECTED` (onboarding),
+  each failure shape is not, with nothing executed or allocated; non-boolean `appConfirm` results; a throwing getter or
+  Proxy. A drift guard checks the pinned versions against react-auth's own pins and the peer range, and that
+  react-auth's bundle still throws its unexported "MFA canceled" client error. `useSignRawHash`, `useCreateWallet` and
+  `usePrivy().user` are type-checked against the SDK's seams. The two Privy-rejection tests now use the real MFA cancel
+  shapes; the old message-only fixture is a failure test.
 - Prepared-operation lifetime: the default, a 24-hour `ttlMs` signable until its expiry and verified on an instance
   whose own `ttlMs` is 1 minute, the ceiling and non-positive or fractional values refused at construction (issuer,
   backend, `createCantonPrivyServer`, both providers), clamping to the ledger's `maxRecordTime` (execute then -32002,
@@ -156,6 +186,11 @@ executeBefore)`. A command whose `executeBefore` is less than a second away is r
   `@protobuf-ts/runtime`). Only `./server` loads it: `src/server/prepared-hash.ts`, never the root or `/browser` entry.
 - `@privy-io/node` is an optional peer dependency (`>=0.42.0 <0.43.0`, the first release with the `canton` chain type)
   and a devDependency (0.42.0), used for types by `/privy-node` only. The core installs without it.
+- `@privy-io/react-auth` is an optional peer dependency (`>=3.51.4 <4`) and a devDependency (3.52.1), with
+  `@privy-io/js-sdk-core` 0.81.0 and `@privy-io/api-base` 2.1.1 (react-auth's own pins) as devDependencies, for the
+  decline and type tests only. A root `overrides` entry gives `@privy-io/node`'s optional `@solana/kit` peer the
+  version react-auth's tree installs (8.6.0), since npm otherwise refuses the two together (`ERESOLVE`); it applies to
+  this repository's install only, never to an app's.
 
 ## 0.1.0-rc.13
 

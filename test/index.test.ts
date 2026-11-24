@@ -8,6 +8,7 @@ import {
   bytesToBase64,
   deriveCantonEd25519PublicKeyFingerprint,
   deriveCantonPrivyStableId,
+  isCantonPrivyUserRejection,
   describeCantonPrivySigningIntent,
   normalizeEd25519PublicKeyForCanton,
   normalizePrivySignatureBytes,
@@ -49,6 +50,7 @@ import {
   toHex,
   type TestAuth,
 } from "./support.js";
+import { PRIVY_DECLINES, PRIVY_FAILURES } from "./privy-errors.js";
 
 interface TestEd25519Key {
   readonly publicKeyBase64: string;
@@ -550,6 +552,70 @@ describe("user-signed onboarding", () => {
     expect(signRawHash).not.toHaveBeenCalled();
     expect(partyLedger.allocate).not.toHaveBeenCalled();
   });
+
+  it("says where the user declined: the app's appConfirm resolving false", async () => {
+    const { onboard } = await userSignedSetup({ confirm: async () => false });
+    await expect(onboard()).rejects.toMatchObject({
+      code: "USER_REJECTED",
+      retryable: false,
+      safeContext: { declinedIn: "app-confirm" },
+    });
+  });
+
+  it.each(PRIVY_DECLINES)(
+    "%s in Privy is USER_REJECTED and allocates nothing",
+    async (_name, make) => {
+      const { signRawHash, partyLedger, onboard } = await userSignedSetup();
+      signRawHash.mockRejectedValueOnce(make() as never);
+      const error: unknown = await onboard().catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(CantonPrivyError);
+      expect(error).toMatchObject({
+        code: "USER_REJECTED",
+        safeContext: { declinedIn: "privy-mfa" },
+      });
+      expect(isCantonPrivyUserRejection(error)).toBe(true);
+      expect(partyLedger.allocate).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(PRIVY_FAILURES)(
+    "%s in Privy is PRIVY_SIGNING_FAILED, not a decline, and allocates nothing",
+    async (_name, make) => {
+      const { signRawHash, partyLedger, onboard } = await userSignedSetup();
+      const cause = make();
+      signRawHash.mockRejectedValueOnce(cause as never);
+      const error: unknown = await onboard().catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(CantonPrivyError);
+      expect(error).toMatchObject({
+        code: "PRIVY_SIGNING_FAILED",
+        retryable: true,
+      });
+      expect((error as Error).cause).toBe(cause);
+      expect(isCantonPrivyUserRejection(error)).toBe(false);
+      expect(partyLedger.allocate).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["undefined", undefined],
+    ["the string 'true'", "true"],
+    ["the number 1", 1],
+  ])(
+    "appConfirm resolving %s is PRIVY_SIGNING_FAILED, not a decline, and nothing is signed",
+    async (_name, value) => {
+      const { signRawHash, partyLedger, onboard } = await userSignedSetup({
+        confirm: (async () => value) as unknown as CantonPrivyAppConfirm,
+      });
+      const error: unknown = await onboard().catch((caught: unknown) => caught);
+      expect(error).toMatchObject({
+        code: "PRIVY_SIGNING_FAILED",
+        retryable: false,
+      });
+      expect(isCantonPrivyUserRejection(error)).toBe(false);
+      expect(signRawHash).not.toHaveBeenCalled();
+      expect(partyLedger.allocate).not.toHaveBeenCalled();
+    },
+  );
 
   it("fails closed on a wrong signature", async () => {
     const other = await createEd25519Key("mallory");

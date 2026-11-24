@@ -33,6 +33,13 @@ export const OPTIONAL_ENTRY_PEERS = Object.freeze({
 });
 
 /**
+ * Optional peers no entry imports: the app passes their values in (`@privy-io/react-auth`'s `useSignRawHash`,
+ * `useCreateWallet` and `usePrivy().user`) and the SDK takes them structurally. Declared to state the supported range;
+ * a devDependency for the tests; never installed with the package.
+ */
+export const STRUCTURAL_PEERS = Object.freeze(["@privy-io/react-auth"]);
+
+/**
  * Optional entries that use their peer's types only: the app passes in the peer's client, so the built JavaScript never
  * imports the peer (or a `node:` builtin, or the browser entry) and the entry loads without it. Only the declaration
  * files name the peer.
@@ -210,7 +217,8 @@ export function checkTypeOnlyEntry({ distDir, entry, allowedPackages }) {
 
 /**
  * The package's dependency policy: `dependencies` hold only {@link ALLOWED_CORE_DEPENDENCIES}; each optional entry's
- * peer is an optional peer dependency (and a devDependency, for the tests), never a dependency.
+ * peer, and each {@link STRUCTURAL_PEERS} entry, is an optional peer dependency (and a devDependency, for the tests),
+ * never a dependency.
  */
 export function assertDependencyPolicy(pkg) {
   const dependencies = Object.keys(pkg.dependencies ?? {});
@@ -221,7 +229,10 @@ export function assertDependencyPolicy(pkg) {
       );
     }
   }
-  for (const peers of Object.values(OPTIONAL_ENTRY_PEERS)) {
+  for (const peers of [
+    ...Object.values(OPTIONAL_ENTRY_PEERS),
+    STRUCTURAL_PEERS,
+  ]) {
     for (const name of peers) {
       if (dependencies.includes(name)) {
         throw new Error(`${name} must not be a dependency.`);

@@ -582,8 +582,8 @@ export class CantonPrivyCip103Error extends Error {
 
 /**
  * Whether `error` is the user declining a signature, a normal outcome rather than a failure: a
- * {@link CantonPrivyCip103Error} (or any error object) with code 4001 (the provider's decline, in the app's own
- * confirmation or in Privy's prompt), or a {@link CantonPrivyError} `USER_REJECTED` (onboarding's decline). A managed
+ * {@link CantonPrivyCip103Error} (or any error object) with code 4001 (the provider's decline: the app's `appConfirm`
+ * resolving false, or the user cancelling Privy's MFA step), or a {@link CantonPrivyError} `USER_REJECTED` (onboarding's decline). A managed
  * policy denial (4001 with `data.backendCode: "MANAGED_POLICY_DENIED"`) is not the user, so it is false; so is any
  * other code, a string code `"4001"`, or a message that only reads like a decline.
  */

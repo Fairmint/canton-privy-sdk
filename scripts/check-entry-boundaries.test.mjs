@@ -278,14 +278,17 @@ const goodPackage = () => ({
   peerDependencies: {
     "@fairmint/canton-node-sdk": ">=0.0.297 <0.1.0",
     "@privy-io/node": ">=0.42.0 <0.43.0",
+    "@privy-io/react-auth": ">=3.51.4 <4",
   },
   peerDependenciesMeta: {
     "@fairmint/canton-node-sdk": { optional: true },
     "@privy-io/node": { optional: true },
+    "@privy-io/react-auth": { optional: true },
   },
   devDependencies: {
     "@fairmint/canton-node-sdk": "0.0.297",
     "@privy-io/node": "0.42.0",
+    "@privy-io/react-auth": "3.52.1",
   },
   exports: { "./node-sdk": {}, "./privy-node": {} },
 });
@@ -350,6 +353,34 @@ for (const [name, mutate, pattern] of [
       delete pkg.devDependencies["@privy-io/node"];
     },
     /@privy-io\/node must be a devDependency/u,
+  ],
+  [
+    "@privy-io/react-auth as a dependency",
+    (pkg) => {
+      pkg.dependencies["@privy-io/react-auth"] = "3.52.1";
+    },
+    /dependencies must hold only/u,
+  ],
+  [
+    "a non-optional @privy-io/react-auth peer",
+    (pkg) => {
+      delete pkg.peerDependenciesMeta["@privy-io/react-auth"];
+    },
+    /@privy-io\/react-auth must be an optional peer dependency/u,
+  ],
+  [
+    "no @privy-io/react-auth peer",
+    (pkg) => {
+      delete pkg.peerDependencies["@privy-io/react-auth"];
+    },
+    /@privy-io\/react-auth must be a peer dependency/u,
+  ],
+  [
+    "no @privy-io/react-auth devDependency",
+    (pkg) => {
+      delete pkg.devDependencies["@privy-io/react-auth"];
+    },
+    /@privy-io\/react-auth must be a devDependency/u,
   ],
   [
     "no ./privy-node export",

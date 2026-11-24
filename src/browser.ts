@@ -30,6 +30,7 @@ import {
   type CantonPrivyCip103Provider,
   type Cip103SigningSeam,
 } from "./internal/provider.js";
+import { classifyPrivySignRejection } from "./internal/privy-decline.js";
 import { privyRawSignatureToBytes } from "./internal/raw-signature.js";
 
 export type { CantonPrivyCip103Provider };
@@ -38,8 +39,9 @@ export type { CantonPrivyCip103Provider };
 // Approval: the app's own dialog approves each signature.
 
 /**
- * The app's own approval of a signature: resolve true only after the user agreed in the app's UI; false is the user
- * declining (4001). Privy shows no approval UI for a `canton` wallet's raw-hash signature (`useSignRawHash` takes no UI
+ * The app's own approval of a signature: resolve true only after the user agreed in the app's UI, false when the user
+ * declined (4001, `USER_REJECTED` in onboarding). Any other value, or a throw, is the app failing, not the user
+ * declining: reported as a failure, never 4001, and nothing is signed. Privy shows no approval UI for a `canton` wallet's raw-hash signature (`useSignRawHash` takes no UI
  * options), so this is the only consent. Every request is approved after the backend prepared it, so approval spends
  * the prepared operation's lifetime (5 minutes by default). `async () => true` is an explicit opt-in to unattended
  * signing by any script running in the page. `signal` aborts when the provider disconnects.
@@ -102,9 +104,10 @@ export interface CantonPrivyUserSignedWallet<
   readonly kind: "user-signed";
   readonly privyWallet: TWallet;
   /**
-   * `useSignRawHash().signRawHash` from `@privy-io/react-auth/extended-chains`. Called with the wallet's address,
-   * `chainType: "canton"` and the hash; Privy signs it with no UI of its own. Its signature is verified against the
-   * wallet's key before anything is submitted.
+   * `useSignRawHash().signRawHash` from `@privy-io/react-auth/extended-chains` (>=3.51.4 <4). Called with the wallet's
+   * address, `chainType: "canton"` and the hash; Privy shows no approval UI. With MFA on the wallet it may show its MFA
+   * verification, and the user cancelling it is a decline (4001); any other rejection is a failure. Its signature is
+   * verified against the wallet's key before anything is submitted.
    */
   signRawHash(input: PrivyCantonSignRawHashInput): Promise<unknown>;
   /** Required: the app's approval of every signature (see {@link CantonPrivyAppConfirm}). */
@@ -193,9 +196,9 @@ export function pickPrivyCantonWallet<TWallet extends PrivyCantonBrowserWallet>(
 /**
  * The user's Privy `canton` wallet as a {@link CantonPrivyUserSignedWallet}, for {@link onboardCantonPrivyParty},
  * {@link listCantonPrivyParties} and {@link createCantonPrivyCip103Provider} alike. `kind` is set for you; the other
- * fields are the wallet's, checked when it is used. `appConfirm` resolving false is the user declining: the provider
- * rejects with a `CantonPrivyCip103Error` 4001 and onboarding with a `CantonPrivyError` `USER_REJECTED`
- * (`isCantonPrivyUserRejection` recognizes both).
+ * fields are the wallet's, checked when it is used. `appConfirm` resolving false, or the user cancelling Privy's MFA
+ * step, is the user declining: the provider rejects with a `CantonPrivyCip103Error` 4001 and onboarding with a
+ * `CantonPrivyError` `USER_REJECTED` (`isCantonPrivyUserRejection` recognizes both).
  */
 export function createCantonPrivyUserSignedWallet<
   TWallet extends PrivyCantonBrowserWallet,
@@ -648,12 +651,13 @@ async function signWithPrivy(input: {
       abortPromise(controller.signal),
     ]).catch((error: unknown) => {
       if (error instanceof CantonPrivyError) throw error;
-      if (isUserRejection(error)) {
+      // Decided by Privy's error codes, never by the message: see classifyPrivySignRejection.
+      if (classifyPrivySignRejection(error) === "user-declined") {
         throw new CantonPrivyError(
           "USER_REJECTED",
           "browser-sign",
-          "The user rejected the Privy signing request.",
-          { cause: error },
+          "The user cancelled Privy's verification; nothing was signed.",
+          { cause: error, safeContext: { declinedIn: "privy-mfa" } },
         );
       }
       throw new CantonPrivyError(
@@ -704,11 +708,22 @@ async function confirmInApp(
   } finally {
     cleanup();
   }
-  if (confirmed !== true) {
+  if (confirmed === false) {
+    // The user declining in the app's own dialog: an explicit false, no message matching.
     throw new CantonPrivyError(
       "USER_REJECTED",
       "browser-sign",
       "The user did not approve the Canton request.",
+      { safeContext: { declinedIn: "app-confirm" } },
+    );
+  }
+  if (confirmed !== true) {
+    // An app bug (appConfirm must resolve a boolean), not the user declining: a failure, never 4001. Nothing is signed
+    // either way.
+    throw new CantonPrivyError(
+      "PRIVY_SIGNING_FAILED",
+      "browser-sign",
+      "appConfirm must resolve true or false; nothing was signed.",
     );
   }
   throwIfAborted(signal);
@@ -739,11 +754,6 @@ function resolveFetch(value: typeof fetch | undefined): typeof fetch {
     );
   }
   return value ?? ((input, init) => globalThis.fetch(input, init));
-}
-
-function isUserRejection(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  return /reject|cancel|declin/iu.test(`${error.name} ${error.message}`);
 }
 
 // ---------------------------------------------------------------------------

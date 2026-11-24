@@ -70,7 +70,8 @@
   },
   "peerDependencies": {
     "@fairmint/canton-node-sdk": ">=0.0.297 <0.1.0",
-    "@privy-io/node": ">=0.42.0 <0.43.0"
+    "@privy-io/node": ">=0.42.0 <0.43.0",
+    "@privy-io/react-auth": ">=3.51.4 <4"
   },
   "peerDependenciesMeta": {
     "@fairmint/canton-node-sdk": {
@@ -78,12 +79,18 @@
     },
     "@privy-io/node": {
       "optional": true
+    },
+    "@privy-io/react-auth": {
+      "optional": true
     }
   },
   "devDependencies": {
     "@canton-network/core-ledger-proto": "1.17.0",
     "@fairmint/canton-node-sdk": "0.0.297",
+    "@privy-io/api-base": "2.1.1",
+    "@privy-io/js-sdk-core": "0.81.0",
     "@privy-io/node": "0.42.0",
+    "@privy-io/react-auth": "3.52.1",
     "@types/node": "26.6.6",
     "prettier": "3.10.0",
     "typescript": "7.0.2",
@@ -94,5 +101,10 @@
   },
   "publishConfig": {
     "access": "restricted"
+  },
+  "overrides": {
+    "@privy-io/node": {
+      "@solana/kit": "8.6.0"
+    }
   }
 }

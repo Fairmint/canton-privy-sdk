@@ -224,7 +224,7 @@ describe("isCantonPrivyUserRejection", () => {
         new CantonPrivyError("USER_REJECTED", "browser-sign", "no"),
       ),
     ).toBe(true);
-    // A Privy prompt cancel (code 4001) on a plain error or object.
+    // An EIP-1193-style 4001 on a plain error or object.
     expect(
       isCantonPrivyUserRejection(
         Object.assign(new Error("User rejected the request."), { code: 4001 }),

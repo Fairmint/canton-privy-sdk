@@ -563,17 +563,26 @@ Privy shows no approval UI for a raw-hash signature, so the app's own dialog is 
 
 - `appConfirm(intent, { signal })` is required. It runs once the backend prepared the operation, with the
   `CantonPrivySigningIntent` (the prepared operation for a transaction or a party, or the message), and resolves true
-  only after the user agreed; false is 4001, and a throw is a not-submitted failure. Privy is asked to sign only after
-  it resolved true. `appConfirm: async () => true` lets any script in the page sign unattended.
+  only after the user agreed; false is 4001. Any other value (`undefined`, `"true"`, 1) or a throw is the app failing,
+  a not-submitted failure (-32000, or `PRIVY_SIGNING_FAILED` in onboarding), never 4001. Privy is asked to sign only
+  after it resolved exactly true. `appConfirm: async () => true` lets any script in the page sign unattended.
 - For the dialog, `describeCantonPrivySigningIntent(intent, { knownContracts })` returns `details` and the same lines
   as `lines: [label, value][]`, and `createCantonPrivyConfirmQueue` queues one dialog at a time. Show every value in
   full: this dialog is the only consent.
 - `onboardCantonPrivyParty` takes the same wallet, so the same dialog approves the party topology.
 - `createCantonPrivyUserSignedWallet({ privyWallet, signRawHash, appConfirm, signingTimeoutMs? })` builds the wallet
   object with its `kind`.
+- Declines are recognized by code, never by message. Privy's only UI on `signRawHash` is MFA (when the wallet has it):
+  the user cancelling it is a decline (4001), detected from Privy's codes: `@privy-io/js-sdk-core`'s `mfa_canceled`
+  (enrollment) and `@privy-io/react-auth`'s client error "MFA canceled" (verification). A numeric 4001 thrown by an app
+  that wraps `signRawHash` behind its own prompt is a decline too. Every other Privy error (an API error such as
+  `mfa_required` or `policy_violation`, an MFA timeout or failed verification, "Wallet not found", anything unknown) is a
+  not-submitted failure: -32000 for a transaction, -32603 for a message, `PRIVY_SIGNING_FAILED` in onboarding, even
+  when its message reads like a decline. In onboarding, `safeContext.declinedIn` says where the user declined
+  (`app-confirm` or `privy-mfa`).
 - A decline is not a failure: `isCantonPrivyUserRejection(error)` (root) is true for the provider's 4001 (the app's
-  confirm resolved false, or Privy's signing was cancelled) and onboarding's `USER_REJECTED`, and false for a managed
-  policy denial or anything else. No message matching is needed.
+  confirm resolved false, or the user cancelled Privy's MFA step) and onboarding's `USER_REJECTED`, and false for a
+  managed policy denial or anything else. No message matching is needed.
 
 ### Party onboarding and recovery
 
@@ -997,7 +1006,7 @@ through `privyCantonPublicKeyToBase64`, root), send the hash unchanged as `0x` +
 
 | Code   | When                                                                                                                                                                                                                                                                                                                                             | Submitted?                          |
 | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------- |
-| 4001   | The user declined (in the app's confirm or in Privy), or the managed policy denied it (`data.backendCode: "MANAGED_POLICY_DENIED"`)                                                                                                                                                                                                              | No                                  |
+| 4001   | The user declined (in the app's `appConfirm`, or by cancelling Privy's MFA step), or the managed policy denied it (`data.backendCode: "MANAGED_POLICY_DENIED"`)                                                                                                                                                                                  | No                                  |
 | 4900   | `disconnect` (or the managed provider's `signal`) aborted the request before the signed `execute` was sent to the backend (with a custom client, before the provider called its `execute`)                                                                                                                                                       | No                                  |
 | -32602 | Invalid parameters (including `actAs`/`readAs` naming another party)                                                                                                                                                                                                                                                                             | No                                  |
 | -32000 | Refused before the backend executed it: another request is awaiting approval, the command policy, a managed policy failure, a backend, network, rate-limit or Privy failure, or a backend `execute` refusal found before the ledger was asked (bad signature or token, another account's operation); `data.backendCode` keeps the backend's code | No                                  |
@@ -1108,6 +1117,15 @@ It depends on no Canton client. For the optional `/node-sdk` entry, also install
 ```bash
 npm install @fairmint/canton-node-sdk
 ```
+
+### Supported Privy versions
+
+`@privy-io/react-auth` `>=3.51.4 <4` is an optional peer dependency. The SDK never imports it: the app passes in
+`useSignRawHash().signRawHash`, `useCreateWallet().createWallet` and `usePrivy().user`, which the SDK takes
+structurally. 3.51.4 is the first version whose `signRawHash` runs Privy's MFA step, so the first that can report the
+user cancelling it; older versions sign, but a decline there cannot happen. The decline shapes and the hooks' types are
+tested against the pinned devDependency (`@privy-io/react-auth` 3.52.1, with its own `@privy-io/js-sdk-core` 0.81.0
+and `@privy-io/api-base` 2.1.1); a test fails if a Privy bump changes them.
 
 ## Repository checks
 

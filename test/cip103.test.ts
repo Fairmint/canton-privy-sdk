@@ -36,6 +36,13 @@ import {
 } from "../src/server.js";
 import { createCantonPrivyOperationIssuer } from "../src/internal/issuer.js";
 import { readFileSync } from "node:fs";
+import { isCantonPrivyUserRejection } from "../src/index.js";
+import {
+  PRIVY_DECLINES,
+  PRIVY_FAILURES,
+  mfaEnrollmentCanceled,
+  reactAuthMfaCanceled,
+} from "./privy-errors.js";
 import {
   createCantonPrivyCip103Provider as createManagedProvider,
   onboardCantonPrivyParty as onboardManagedParty,
@@ -561,13 +568,11 @@ describe("CIP-0103 provider", () => {
     ]);
   });
 
-  it("Privy rejection: 4001, prepared but not executed", async () => {
+  it("Privy MFA cancel: 4001, prepared but not executed", async () => {
     const rejected = await setup();
     const events: unknown[] = [];
     rejected.provider.on("txChanged", (event) => events.push(event));
-    rejected.privy.signRawHash.mockRejectedValueOnce(
-      new Error("User rejected the request"),
-    );
+    rejected.privy.signRawHash.mockRejectedValueOnce(reactAuthMfaCanceled());
     await expect(
       rejected.provider.request(prepareExecute({ commandId: "cmd-r" })),
     ).rejects.toMatchObject({ code: 4001 });
@@ -579,6 +584,112 @@ describe("CIP-0103 provider", () => {
       { status: "pending", commandId: "cmd-r" },
       { status: "failed", commandId: "cmd-r" },
     ]);
+  });
+
+  describe("declines, by code (never by message)", () => {
+    it.each(PRIVY_DECLINES)(
+      "%s: a transaction is 4001, prepared, never executed",
+      async (_name, make) => {
+        const { provider, ledger, privy } = await setup();
+        privy.signRawHash.mockRejectedValueOnce(make());
+        const error: unknown = await provider
+          .request(prepareExecute({ commandId: "cmd-decline" }))
+          .catch((caught: unknown) => caught);
+        expect(error).toMatchObject({
+          code: 4001,
+          data: { commandId: "cmd-decline", submitted: false },
+        });
+        expect(isCantonPrivyUserRejection(error)).toBe(true);
+        expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
+        expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(PRIVY_FAILURES)(
+      "%s: a transaction is -32000 not submitted, not the user declining",
+      async (_name, make) => {
+        const { provider, ledger, privy } = await setup();
+        privy.signRawHash.mockRejectedValueOnce(make());
+        const error: unknown = await provider
+          .request(prepareExecute({ commandId: "cmd-fail" }))
+          .catch((caught: unknown) => caught);
+        expect(error).toMatchObject({
+          code: -32000,
+          data: { commandId: "cmd-fail", submitted: false },
+        });
+        expect(isCantonPrivyUserRejection(error)).toBe(false);
+        expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
+        expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(PRIVY_DECLINES)("%s: a message is 4001", async (_name, make) => {
+      const { key, provider, privy } = await setup();
+      privy.signRawHash.mockRejectedValueOnce(make());
+      const error: unknown = await provider
+        .request({
+          method: "signMessage",
+          params: { message: ownershipMessage(key.partyId) },
+        })
+        .catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ code: 4001 });
+      expect(isCantonPrivyUserRejection(error)).toBe(true);
+    });
+
+    it.each(PRIVY_FAILURES)(
+      "%s: a message is -32603, not the user declining",
+      async (_name, make) => {
+        const { key, provider, privy } = await setup();
+        privy.signRawHash.mockRejectedValueOnce(make());
+        const error: unknown = await provider
+          .request({
+            method: "signMessage",
+            params: { message: ownershipMessage(key.partyId) },
+          })
+          .catch((caught: unknown) => caught);
+        expect(error).toMatchObject({ code: -32603 });
+        expect(isCantonPrivyUserRejection(error)).toBe(false);
+      },
+    );
+
+    it("never copies Privy's error message onto the wire", async () => {
+      const { provider, privy } = await setup();
+      privy.signRawHash.mockRejectedValueOnce(
+        Object.assign(new Error("secret-token-abc"), { code: "mfa_canceled" }),
+      );
+      const error: unknown = await provider
+        .request(prepareExecute({ commandId: "cmd-leak" }))
+        .catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ code: 4001 });
+      expect(JSON.stringify(toSafeCantonPrivyError(error))).not.toContain(
+        "secret-token-abc",
+      );
+      expect((error as Error).message).not.toContain("secret-token-abc");
+    });
+
+    it.each([
+      ["undefined", undefined],
+      ["the string 'true'", "true"],
+      ["the number 1", 1],
+      ["an object", { approved: true }],
+    ])(
+      "appConfirm resolving %s is a failure, not a decline, and nothing is signed",
+      async (_name, value) => {
+        const { provider, ledger, privy } = await setup({
+          confirm: (async () => value) as unknown as CantonPrivyAppConfirm,
+        });
+        const error: unknown = await provider
+          .request(prepareExecute({ commandId: "cmd-odd" }))
+          .catch((caught: unknown) => caught);
+        expect(error).toMatchObject({
+          code: -32000,
+          data: { commandId: "cmd-odd", submitted: false },
+        });
+        expect(isCantonPrivyUserRejection(error)).toBe(false);
+        expect(privy.signRawHash).not.toHaveBeenCalled();
+        expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it("reports a confirm that throws as a failure, not as the user declining", async () => {
@@ -1369,15 +1480,13 @@ describe("CIP-0103 provider", () => {
     expect(events.slice(2)).toEqual(["pending", "failed"]);
   });
 
-  it("answers 4001 when the user rejects a message in Privy", async () => {
+  it("Privy MFA cancel: answers 4001 when the user cancels a message in Privy", async () => {
     const { key, provider, privy } = await setup();
     const events: unknown[] = [];
     provider.on("messageSignature", (event) =>
       events.push((event as { status: string }).status),
     );
-    privy.signRawHash.mockRejectedValueOnce(
-      new Error("User rejected the request"),
-    );
+    privy.signRawHash.mockRejectedValueOnce(mfaEnrollmentCanceled());
     await expect(
       provider.request({
         method: "signMessage",

@@ -13,12 +13,16 @@ import { fileURLToPath } from "node:url";
 import {
   ALLOWED_CORE_DEPENDENCIES,
   OPTIONAL_ENTRY_PEERS,
+  STRUCTURAL_PEERS,
   TYPE_ONLY_PEER_ENTRIES,
 } from "./check-entry-boundaries.mjs";
 
 const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const pkg = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8"));
-const OPTIONAL_PEERS = Object.values(OPTIONAL_ENTRY_PEERS).flat();
+const OPTIONAL_PEERS = [
+  ...Object.values(OPTIONAL_ENTRY_PEERS).flat(),
+  ...STRUCTURAL_PEERS,
+];
 /** What each optional entry exports, checked once its peer is installed. */
 const OPTIONAL_ENTRY_EXPORTS = {
   "node-sdk": [
