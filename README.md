@@ -760,11 +760,15 @@ enforces one embedded wallet per user. Its `createWallet()` without `createAddit
 options, so pass `useCreateWallet().createWallet` unwrapped) throws "User already has an embedded wallet." for a user
 who has one, and `createWallet()` answers that refusal `wallet-exists` (not `failed`), releases its hold and selects the
 wallet once Privy lists it. After a later login in the page (after a logout, or another user `id`), Privy's list may
-still be the previous user's for any number of renders, so an embedded wallet is selected only when `linkedAccounts`
-links its address (ahead of any it does not link), or, with none linked, once the embedded wallets Privy lists differ
-from those of that login's first ready render: the session waits until Privy's list or `linkedAccounts` changes, not
-for the next render. An in-place switch whose first states carry no `id` is taken for the same user until an `id`
-arrives (a known gap). A create that settles after a logout or another user selects nothing for the next user. While Privy's wallet list is not
+still show the previous user's wallet for any number of renders, alone or beside the new user's own. The session
+records the departing login's embedded wallets (those Privy listed for it, and the one it created) and its `id` at the
+logout or switch, and until the next one an embedded wallet among them is never auto-selected, never held over an
+empty or loading list and does not block the new user's create, unless the new user's `linkedAccounts` links its
+address. Auto-select picks among the other wallets, a linked embedded one first, so the `select` step may list the
+previous user's wallet with nothing selected until Privy catches up. A login with the same non-empty `id` as the
+departing one is the same user returning: nothing is excluded. `setWallet()` may still pick an excluded wallet (the
+user's choice); it is kept while listed, not held over an empty list. An in-place switch whose first states carry no
+`id` is taken for the same user until an `id` arrives (a known gap). A create that settles after a logout or another user selects nothing for the next user. While Privy's wallet list is not
 ready (`walletStep` `loading`), which may still bring the user's embedded wallet, `createWallet()` is refused
 `not-ready`. Both refusals are checked again when the write latch runs the step. A selected external wallet does not
 block it by itself: with no embedded wallet listed, the embedded wallet is created beside it and then selected. While

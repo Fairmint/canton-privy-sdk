@@ -217,14 +217,19 @@ export type CantonPrivySessionErrorPhase =
  * (`setWallet`).
  *
  * Selection: after a later login in the page (after a logout, or another `id`), Privy's list may still be the previous
- * user's, and an app calls `update()` on every render, so the same lagging list can arrive any number of times. The
- * session records the embedded wallets Privy lists on that login's first ready update, and selects an embedded wallet
- * only when `linkedAccounts` links its address (a linked one goes ahead of any other), or, with none linked, once the
- * listed embedded wallets differ from the recorded ones: it waits until Privy's list or `linkedAccounts` changes,
- * however many updates repeat the lagging state. A page's first login is not gated. A create that settles after a
- * logout or another user selects nothing. Known gap: another user is seen only by a logout or a new non-empty `id`,
- * so an in-place switch whose first states carry no `id` (or a switch from a login that never had one) is taken for
- * the same user until an `id` arrives.
+ * user's for any number of updates (an app calls `update()` on every render), and may list it beside the new user's
+ * own. At the logout (or the switch) the session records the departing login's embedded wallets (those Privy listed
+ * while it was logged in, and the one selected or created), with its `id`. Until the next logout or switch, those
+ * wallets are excluded: an embedded wallet among them is never auto-selected, never held over an empty or loading
+ * list, and does not count as the new user's for the create guards, unless the new user's `linkedAccounts` links its
+ * address. Auto-select picks among the other wallets, an embedded wallet `linkedAccounts` links first. So the `select`
+ * step may list the previous user's wallet, with nothing selected (and create allowed when nothing else holds it),
+ * until Privy catches up. A new login with the same non-empty `id` as the departing one is the same user returning:
+ * nothing is excluded. `setWallet()` may still select an excluded wallet (the user's choice); it is then kept while
+ * listed but not held over an empty list. A page's first login excludes nothing. A create that settles after a logout
+ * or another user selects nothing. Known gap: another user is seen only by a logout or a new non-empty `id`, so an
+ * in-place switch whose first states carry no `id` (or a switch from a login that never had one) is taken for the
+ * same user until an `id` arrives.
  */
 export type CantonPrivyWalletStep =
   "loading" | "create" | "select" | "unlisted";
@@ -554,16 +559,14 @@ export function createCantonPrivySessionCore<
   // `linkedAccounts` is stale). Set when Privy's create resolves, even when a wallet change superseded the step;
   // cleared only on logout or another user.
   let createdWallet: string | null = null;
-  // The embedded wallet addresses Privy listed on the first ready update of a login that followed another login in
-  // this page (after a logout, or another `id`): Privy's list may still be the previous user's then, and an app calls
-  // `update()` on every render, so the same lagging list can arrive any number of times. While the listed embedded
-  // addresses equal this set, `autoSelect` takes an embedded wallet only when `linkedAccounts` links its address. Null
-  // when no gate applies (a page's first login has no previous user's list) or before the snapshot is taken.
-  let walletsAtLogin: ReadonlySet<string> | null = null;
-  // A later login's snapshot is still to be taken on its first ready update.
-  let walletsAtLoginPending = false;
-  // A user was logged in earlier in this page.
-  let hadLogin = false;
+  // The embedded wallet addresses of the current login: those Privy listed while it was logged in (a lagging list
+  // included). Recorded as `previousLoginWallets` at its logout or switch.
+  let loginWallets = new Set<string>();
+  // The departing login's embedded wallets and `id` (null when it had none), recorded at the last logout or switch.
+  // Privy's list may still show them for any number of updates after it, so until the next logout or switch an
+  // embedded wallet among them is not the current user's (see `excludedWallet`).
+  let previousLoginWallets: ReadonlySet<string> = EMPTY_SET;
+  let previousLoginUserId: string | null = null;
   // Privy's create is running for this user (from the moment createWallet() calls it until it settles): while set,
   // no second create is offered or run either. Cleared when the call settles for the same user, on logout or another
   // user, or {@link SUPERSEDED_CREATE_HOLD_MS} after the step was superseded with the call still pending.
@@ -652,8 +655,35 @@ export function createCantonPrivySessionCore<
       selectedAddress !== null &&
       heldWallet !== null &&
       heldWallet.address === selectedAddress &&
-      (!hook.walletsReady || hook.wallets.length === 0)
+      (!hook.walletsReady || hook.wallets.length === 0) &&
+      // The previous login's wallet, selected by hand, is not held over a list that may be the new user's.
+      !excludedWallet(selectedAddress)
     );
+  }
+
+  /**
+   * Whether this address is one of the previous login's embedded wallets and not the current user's: recorded at the
+   * last logout or switch, not linked by the current user's `linkedAccounts`, and the current user is not the
+   * departing one returning (the same non-empty `id`).
+   */
+  function excludedWallet(address: string): boolean {
+    if (!previousLoginWallets.has(address)) return false;
+    const userId = readUserId(hook?.user ?? null);
+    if (userId !== null && userId === previousLoginUserId) return false;
+    return !linksSolanaEmbeddedAddress(hook?.user, address);
+  }
+
+  /**
+   * At a logout or switch: the departing login's embedded wallets (every one Privy listed for it, so its selected one
+   * too, and the one it created) become the excluded ones until the next logout or switch.
+   */
+  function recordDepartingLogin(departingUserId: string | null): void {
+    const wallets = new Set(loginWallets);
+    if (createdWallet !== null) wallets.add(createdWallet);
+    if (pendingCreatedAddress !== null) wallets.add(pendingCreatedAddress);
+    previousLoginWallets = wallets;
+    previousLoginUserId = departingUserId;
+    loginWallets = new Set();
   }
 
   function fingerprintOf(address: string | null): string | null {
@@ -769,11 +799,16 @@ export function createCantonPrivySessionCore<
 
   /**
    * Whether Privy's current list has an embedded wallet: the user already has one, so a create would make a second
-   * key, even when `linkedAccounts` is absent or stale.
+   * key, even when `linkedAccounts` is absent or stale. The previous login's wallets (`excludedWallet`) do not count:
+   * a list still lagging after a logout or switch never blocks the new user's create for good (Privy itself refuses a
+   * real second wallet, answered `wallet-exists`).
    */
   function embeddedListed(): boolean {
     return (
-      hook?.wallets.some((wallet) => isPrivyEmbeddedWallet(wallet)) ?? false
+      hook?.wallets.some(
+        (wallet) =>
+          isPrivyEmbeddedWallet(wallet) && !excludedWallet(wallet.address),
+      ) ?? false
     );
   }
 
@@ -910,24 +945,21 @@ export function createCantonPrivySessionCore<
     ) {
       return;
     }
-    // After a later login, Privy's list may still be the previous user's for as many updates as the app sends. An
-    // embedded wallet `linkedAccounts` links is taken at once, ahead of any it does not link (the previous user's can
-    // still be listed beside it); with none linked, an embedded wallet is taken only once the listed embedded
-    // addresses differ from those of the login's first ready update (Privy's list changed).
+    // After a later login, Privy's list may still show the previous login's wallets for as many updates as the app
+    // sends: those are never taken (unless `linkedAccounts` links them, or the same user returned). Among the others,
+    // an embedded wallet `linkedAccounts` links goes first.
     let candidates: readonly TWallet[] = wallets;
-    if (walletsAtLogin !== null) {
-      const linked = wallets.filter(
+    if (previousLoginWallets.size > 0) {
+      candidates = wallets.filter(
+        (wallet) =>
+          !isPrivyEmbeddedWallet(wallet) || !excludedWallet(wallet.address),
+      );
+      const linked = candidates.filter(
         (wallet) =>
           isPrivyEmbeddedWallet(wallet) &&
           linksSolanaEmbeddedAddress(hook?.user, wallet.address),
       );
       if (linked.length > 0) candidates = linked;
-      else if (
-        walletsAtLogin.size > 0 &&
-        sameAddressSet(embeddedAddresses(wallets), walletsAtLogin)
-      ) {
-        return;
-      }
     }
     const next = pickPrivySolanaWallet(candidates)?.address ?? null;
     if (next !== selectedAddress) selectWallet(next);
@@ -1740,19 +1772,18 @@ export function createCantonPrivySessionCore<
         seenUserId !== null &&
         userId !== seenUserId;
       const userChanged = switched || authenticatedNow !== wasAuthenticated;
+      // The login that ends now (a logout or a switch): its wallets are excluded for the next login.
+      if (wasAuthenticated && (!authenticatedNow || switched)) {
+        recordDepartingLogin(seenUserId);
+      }
       wasAuthenticated = authenticatedNow;
       if (!authenticatedNow) seenUserId = null;
       else if (userId !== null) seenUserId = userId;
       if (!authenticatedNow || switched) logOut();
-      if (authenticatedNow && userChanged) {
-        // A later login (after a logout, or another `id`) may first see the previous user's list.
-        walletsAtLogin = null;
-        walletsAtLoginPending = hadLogin;
-        hadLogin = true;
-      }
-      if (authenticatedNow && state.walletsReady && walletsAtLoginPending) {
-        walletsAtLogin = embeddedAddresses(state.wallets);
-        walletsAtLoginPending = false;
+      if (authenticatedNow && state.walletsReady) {
+        for (const wallet of state.wallets) {
+          if (isPrivyEmbeddedWallet(wallet)) loginWallets.add(wallet.address);
+        }
       }
       if (authenticatedNow) autoSelect();
       if (userChanged) {
@@ -1914,26 +1945,6 @@ function isEmbeddedWalletExistsError(cause: unknown): boolean {
   } catch {
     return false;
   }
-}
-
-/** The addresses of Privy's embedded wallets in a list. */
-function embeddedAddresses(
-  wallets: readonly PrivySolanaBrowserWallet[],
-): ReadonlySet<string> {
-  const addresses = new Set<string>();
-  for (const wallet of wallets) {
-    if (isPrivyEmbeddedWallet(wallet)) addresses.add(wallet.address);
-  }
-  return addresses;
-}
-
-function sameAddressSet(
-  a: ReadonlySet<string>,
-  b: ReadonlySet<string>,
-): boolean {
-  if (a.size !== b.size) return false;
-  for (const address of a) if (!b.has(address)) return false;
-  return true;
 }
 
 /** Whether `linkedAccounts` links this address as a Solana embedded wallet of the user. */
