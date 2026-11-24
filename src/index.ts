@@ -657,7 +657,14 @@ export interface CantonPrivyCip103Wire {
     readonly result: CantonPrivyPreparedOperation;
   };
   readonly execute: {
-    readonly params: CantonPrivySignedSubmission;
+    readonly params: CantonPrivySignedSubmission & {
+      /**
+       * Set (true) by the organization functions: the binding token must be an organization operation's (prepared with
+       * `organization`), so the backend's `organization.authorizeActor` hook is asked for `execute`. Refused (-32602,
+       * `submitted: false`) otherwise, before the replay claim.
+       */
+      readonly organization?: true;
+    };
     readonly result: {
       readonly commandId: string;
       readonly updateId: string;
@@ -708,7 +715,8 @@ export interface CantonPrivyCip103Wire {
    * Asks the backend whether the caller may approve or reject an organization operation it prepared: it checks the
    * binding token (this backend's, this account's, unexpired, an organization operation) and then its
    * `organization.authorizeActor` hook. Nothing is signed or submitted. Server only: the organization functions call it
-   * in-process, and `createCantonPrivyServer` does not serve it.
+   * in-process, and `createCantonPrivyServer` does not serve it. The result carries the operation as the binding token
+   * authenticates it, so the caller acts only on that operation's payload, never on fields it was handed alongside.
    */
   readonly organizationAction: {
     readonly params: {
@@ -720,6 +728,8 @@ export interface CantonPrivyCip103Wire {
     readonly result: {
       readonly operationId: string;
       readonly action: "approve" | "reject";
+      /** The prepared operation the binding token authenticates (its payload is what Privy's intent must sign). */
+      readonly operation: CantonPrivyPreparedOperation;
     };
   };
   readonly listParties: {

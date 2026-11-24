@@ -23,14 +23,20 @@ userJwts }` (Privy's `authorization_context`). Too few approvals is refused befo
   meets the threshold also executes), `resumeCantonPrivyOrganizationTransaction` (pending, or verify Privy's signature
   against the party's key and execute) and `rejectCantonPrivyOrganizationTransaction`. The returned
   `CantonPrivyOrganizationTicket` is plain JSON holding the binding token: any instance with the backend's secret
-  resumes it, and the ledger's deduplication (or a shared replay store) executes it once. The intent is read and
-  checked (`RAW_SIGN`, this wallet, exactly the prepared hash) before any approval or rejection.
+  resumes it, and the ledger's deduplication (or a shared replay store) executes it once. Before any approval or
+  rejection the backend authenticates the ticket's binding token and returns its operation; the ticket must hold exactly
+  that operation, and the intent is read and checked (`RAW_SIGN`, this wallet, exactly that operation's hash), so a
+  ticket whose payload and intent were swapped for another proposal's is `SIGNER_PARTY_MISMATCH` before Privy is asked.
+  The execute is marked an organization's: a ticket built from a plain `prepare` is -32602 (`submitted: false`) and
+  never skips `authorizeActor`.
 - **Backend `organization: { authorizeActor, maxTtlMs? }`.** Deny by default: `authorizeActor({ auth, account,
 action, operationId? })` must return exactly true for `propose` (at `prepare`), `approve` and `reject` (the new
   `organizationAction` op, which checks the binding token and signs nothing) and `execute` (before the replay claim).
   An organization `prepare` may live up to `maxTtlMs` (default and maximum `CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS`, 24
   hours, Canton's default preparation-time tolerance), and no longer than a token-wallet transfer's or burn's
-  `executeBefore`; its execute deduplicates for that whole lifetime. `createCantonPrivyServer` does not serve
+  `executeBefore`, measured at issuance (time spent preparing counts) whatever the lifetime (`organization.ttlMs`, or
+  the backend's own `ttlMs` for a synchronous quorum provider's `organization: {}`); less than 1 second left is -32602
+  (`submitted: false`). Its execute deduplicates for that whole lifetime. `createCantonPrivyServer` does not serve
   `organizationAction` over HTTP.
 - **Adapter methods** (optional, structural): `createKeyQuorumWallet`, `createRawSignIntent`, `getIntent`,
   `authorizeIntent`, `rejectIntent`; `rawSign` receives `quorum` for a quorum-owned wallet.
@@ -40,8 +46,10 @@ action, operationId? })` must return exactly true for `propose` (at `prepare`), 
 - `PrivyManagedWalletRecord.ownerAuthorizationPublicKeyDerBase64` is optional: a record carries it or
   `ownerKeyQuorum`, exactly one. A single-key wallet is checked as before; when its record reports
   `additionalSignerIds`, they must now match the configured ones (none by default).
-- The wire `prepare` takes `organization?: { ttlMs? }`, and `CantonPrivyCip103Wire` has `organizationAction`. A backend
-  without `organization` refuses both, so user-signed and single-key managed flows are unchanged.
+- The wire `prepare` takes `organization?: { ttlMs? }`, and `CantonPrivyCip103Wire` has `organizationAction` (its
+  result carries the authenticated `operation`). A backend without `organization` refuses both, so user-signed and
+  single-key managed flows are unchanged. The wire `execute` takes `organization?: true`: the binding token must then be
+  an organization operation's (-32602 otherwise, before the replay claim).
 
 ## 0.1.0-rc.13
 

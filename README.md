@@ -1081,17 +1081,22 @@ await rejectCantonPrivyOrganizationTransaction({
 - **Lifetime.** `ttlMs` is the prepared operation's lifetime and the intent's custom expiry. The backend caps it at
   `organization.maxTtlMs` (default and maximum 24 hours: Canton's default `preparationTimeRecordTimeTolerance`, past
   which the synchronizer refuses a prepared transaction however it was signed), and at a token-wallet transfer's or
-  burn's own `executeBefore`. Lower `maxTtlMs` if your synchronizer's tolerance is lower. Each execute deduplicates for
+  burn's own `executeBefore`, measured when the operation is issued (time spent preparing counts) and applied to every
+  organization operation, a synchronous quorum provider's (the backend's own `ttlMs`) included; less than 1 second left
+  is -32602 (`submitted: false`). Lower `maxTtlMs` if your synchronizer's tolerance is lower. Each execute deduplicates for
   the operation's whole lifetime plus 5 minutes, so keep the participant's maximum deduplication duration (7 days by
   default) above that. The ledger may still refuse a transaction that waited (a contract archived meanwhile, a ledger
   time bound passed): that is -32003, nothing happened, and the organization may propose again.
 - **Resumable anywhere.** Nothing lives in memory. The ticket holds the backend's binding token, which carries the
   prepared transaction and is checked with the shared `secret`; the intent's state lives at Privy; and the ledger's
   deduplication (or a shared `replayStore`) makes the execute happen once. Store the ticket with your proposal.
-- **Checked on every call.** The ticket's wallet, party, key and audience; the intent is read before an approval or a
-  rejection and must be a `RAW_SIGN` intent on this wallet over exactly the prepared hash (`SIGNER_PARTY_MISMATCH`
-  otherwise, so a tampered ticket can never make a member approve another intent); Privy's signature is verified
-  against the party's key before execute, and again by the backend.
+- **Checked on every call.** The ticket's wallet, party, key and audience. Before an approval or a rejection the
+  backend authenticates the binding token and returns its operation; the ticket must hold exactly that operation, and
+  the intent is read and must be a `RAW_SIGN` intent on this wallet over exactly its hash (`SIGNER_PARTY_MISMATCH`
+  otherwise, so a tampered ticket, even one whose payload and intent were swapped for another proposal's, can never make
+  a member approve or reject another intent). Privy's signature is verified against the party's key before execute, and
+  again by the backend against the authenticated payload; the execute is marked an organization's, so a ticket built
+  from a plain `prepare` is refused (-32602) instead of skipping `authorizeActor`.
 - **Outcomes.** `pending` (with Privy's per-quorum `approvals`) or `executed` (`commandId`, `updateId`,
   `completionOffset`). A rejected intent is `USER_REJECTED`, an expired one (or an unsigned one past the prepared
   operation's expiry) `SIGNING_REQUEST_EXPIRED`, a failed or dismissed one `PRIVY_SIGNING_FAILED`: none submitted

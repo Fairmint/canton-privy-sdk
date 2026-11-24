@@ -773,7 +773,10 @@ export async function proposeCantonPrivyOrganizationTransaction<TAuth>(
 /**
  * Reads the organization's transaction from Privy and, once the quorum approved it and Privy signed it, executes it:
  * the signature is verified against the party's key over the exact prepared hash, then backend `execute` (asking
- * `organization.authorizeActor` for `execute`) submits the prepared transaction the binding token carries, once.
+ * `organization.authorizeActor` for `execute`) submits the prepared transaction the binding token carries, once. The
+ * execute names the operation an organization's, so a ticket built from a plain `prepare` is refused (-32602,
+ * `submitted: false`) and never skips the hook; a ticket whose payload was swapped executes nothing, since the backend
+ * verifies Privy's signature against the payload its binding token authenticates.
  * Server only; any instance holding the backend's secret can resume any ticket.
  *
  * Returns `pending` until then, or `executed`. Throws `USER_REJECTED` when the intent was rejected,
@@ -795,8 +798,9 @@ export async function resumeCantonPrivyOrganizationTransaction<TAuth>(
 /**
  * One member's approval of a proposed transaction, then {@link resumeCantonPrivyOrganizationTransaction}'s answer (so
  * the approval that meets the threshold also executes it). The backend's `organization.authorizeActor` must allow
- * `approve` for `auth` first; the intent is read and checked against the ticket (wallet and exact hash) before Privy is
- * asked to count the approval. Server only.
+ * `approve` for `auth` first, and returns the operation the ticket's binding token authenticates: the ticket must hold
+ * exactly that operation (`SIGNER_PARTY_MISMATCH` otherwise), and the intent is read and checked against it (wallet and
+ * exact hash) before Privy is asked to count the approval. Server only.
  *
  * `approval` is the app's own key (`{ authorizationKey: true }`, only when it is a quorum member) or a member's Privy
  * access token (`{ userId, jwt }`; Privy checks the token is that member's). The token goes to the adapter only.
@@ -810,7 +814,7 @@ export async function approveCantonPrivyOrganizationTransaction<TAuth>(
   },
 ): Promise<CantonPrivyOrganizationStatus> {
   const org = await openOrganization(options, ["getIntent", "authorizeIntent"]);
-  const ticket = parseOrganizationTicket(options.ticket, org);
+  const stored = parseOrganizationTicket(options.ticket, org);
   const approval = options.approval as unknown;
   let approver:
     { readonly authorizationKeyRef: string } | { readonly userJwt: string };
@@ -831,18 +835,13 @@ export async function approveCantonPrivyOrganizationTransaction<TAuth>(
     const users = validateQuorumApprovalUsers(org.spec, [approval]);
     approver = { userJwt: users.userJwts[0] as string };
   }
-  await org.client.call(
-    "organizationAction",
-    org.account,
-    {
-      action: "approve",
-      operationId: ticket.prepared.operationId,
-      requestId: ticket.prepared.requestId,
-      bindingToken: ticket.prepared.bindingToken,
-    },
-    options.signal ? { signal: options.signal } : {},
+  const ticket = await authenticateOrganizationTicket(
+    org,
+    stored,
+    "approve",
+    options.signal,
   );
-  // Read first: the member approves exactly this wallet's intent for exactly the prepared hash, never another.
+  // Read first: the member approves exactly this wallet's intent for exactly the authenticated hash, never another.
   const current = await readIntent(org, ticket, options.signal);
   if (current.status !== "pending") {
     return organizationStatus(org, ticket, current, options.signal);
@@ -863,7 +862,8 @@ export async function approveCantonPrivyOrganizationTransaction<TAuth>(
 
 /**
  * Rejects a proposed transaction at Privy, so it can never be signed. The backend's `organization.authorizeActor` must
- * allow `reject` for `auth` first, and the intent must be the ticket's (wallet and exact hash). Server only.
+ * allow `reject` for `auth` first, the ticket must hold exactly the operation its binding token authenticates, and the
+ * intent must be that operation's (wallet and exact hash). Server only.
  */
 export async function rejectCantonPrivyOrganizationTransaction<TAuth>(
   options: CantonPrivyOrganizationOptions<TAuth> & {
@@ -871,17 +871,11 @@ export async function rejectCantonPrivyOrganizationTransaction<TAuth>(
   },
 ): Promise<void> {
   const org = await openOrganization(options, ["getIntent", "rejectIntent"]);
-  const ticket = parseOrganizationTicket(options.ticket, org);
-  await org.client.call(
-    "organizationAction",
-    org.account,
-    {
-      action: "reject",
-      operationId: ticket.prepared.operationId,
-      requestId: ticket.prepared.requestId,
-      bindingToken: ticket.prepared.bindingToken,
-    },
-    options.signal ? { signal: options.signal } : {},
+  const ticket = await authenticateOrganizationTicket(
+    org,
+    parseOrganizationTicket(options.ticket, org),
+    "reject",
+    options.signal,
   );
   const current = await readIntent(org, ticket, options.signal);
   if (current.status === "rejected") return;
@@ -1037,6 +1031,79 @@ function parseOrganizationTicket(
     intentId,
     prepared,
   });
+}
+
+/**
+ * Asks the backend (`organizationAction`) whether the caller may `action` the ticket's operation, and returns the ticket
+ * with the operation the binding token authenticates. Every field of the stored ticket's operation must be that
+ * operation's: a ticket that kept a valid binding token but swapped its payload (and its intent) for another proposal's
+ * is `SIGNER_PARTY_MISMATCH`, before Privy is asked anything, so an approval or a rejection only ever reaches the intent
+ * over the authenticated hash.
+ */
+async function authenticateOrganizationTicket(
+  org: OrganizationContext,
+  ticket: CantonPrivyOrganizationTicket,
+  action: "approve" | "reject",
+  signal: AbortSignal | undefined,
+): Promise<CantonPrivyOrganizationTicket> {
+  const result = await org.client.call(
+    "organizationAction",
+    org.account,
+    {
+      action,
+      operationId: ticket.prepared.operationId,
+      requestId: ticket.prepared.requestId,
+      bindingToken: ticket.prepared.bindingToken,
+    },
+    signal ? { signal } : {},
+  );
+  let authenticated: CantonPrivyPreparedOperation | undefined;
+  try {
+    authenticated = isRecord(result)
+      ? parseCantonPrivyPreparedOperation(result["operation"])
+      : undefined;
+  } catch {
+    authenticated = undefined;
+  }
+  if (authenticated === undefined) {
+    throw new CantonPrivyError(
+      "TRANSPORT_INVALID_RESPONSE",
+      "transport",
+      "The backend did not return the authenticated operation.",
+    );
+  }
+  if (!sameJson(authenticated, ticket.prepared)) {
+    throw new CantonPrivyError(
+      "SIGNER_PARTY_MISMATCH",
+      "raw-sign",
+      "The organization ticket is not the operation its binding token authenticates.",
+      { safeContext: { operationId: authenticated.operationId } },
+    );
+  }
+  return Object.freeze({ ...ticket, prepared: authenticated });
+}
+
+/** Deep equality of two JSON values, whatever their object key order (a stored ticket may come back reordered). */
+function sameJson(left: unknown, right: unknown): boolean {
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((item, index) => sameJson(item, right[index]))
+    );
+  }
+  if (isRecord(left) || isRecord(right)) {
+    if (!isRecord(left) || !isRecord(right)) return false;
+    const keys = Object.keys(left);
+    return (
+      keys.length === Object.keys(right).length &&
+      keys.every(
+        (key) => Object.hasOwn(right, key) && sameJson(left[key], right[key]),
+      )
+    );
+  }
+  return Object.is(left, right);
 }
 
 async function readIntent(
@@ -1280,6 +1347,8 @@ async function organizationStatus(
         bindingToken: prepared.bindingToken,
         publicKeyBase64: org.account.publicKeyBase64,
         signatureBase64,
+        // Only an organization operation's token, so the backend asks `organization.authorizeActor` for `execute`.
+        organization: true,
       },
       signal ? { signal } : {},
     );
@@ -2922,8 +2991,10 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
      * The longest lifetime an organization `prepare` may ask for (`organization.ttlMs`), so that several people can
      * approve one prepared operation. Defaults to and at most {@link CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS} (24 hours);
      * lower it when your synchronizer's `preparationTimeRecordTimeTolerance` is lower. A token-wallet command's own
-     * `executeBefore` shortens it further. Every execute deduplicates for the operation's whole lifetime, so the
-     * participant's maximum deduplication duration (7 days by default) must stay above it plus 5 minutes.
+     * `executeBefore` shortens every organization operation's lifetime further (the requested `ttlMs` or, without one,
+     * the backend's `ttlMs`), measured at issuance; less than 1 second left is -32602. Every execute deduplicates for
+     * the operation's whole lifetime, so the participant's maximum deduplication duration (7 days by default) must stay
+     * above it plus 5 minutes.
      */
     readonly maxTtlMs?: number;
   };
@@ -3588,10 +3659,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       );
     }
 
-    let lifetimeMs = requestedTtlMs;
-    if (lifetimeMs !== undefined) {
-      // An operation that waits for approval must not outlive the command's own deadline.
-      let executeBefore: number | undefined;
+    // An organization operation waits for approval, so it must not outlive the command's own deadline.
+    let executeBefore: number | undefined;
+    if (organizationParam !== undefined) {
       try {
         const action = parseCantonPrivyTokenWalletCommand(command);
         if (
@@ -3603,16 +3673,19 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       } catch {
         executeBefore = undefined;
       }
-      if (executeBefore !== undefined && Number.isFinite(executeBefore)) {
-        lifetimeMs = Math.min(lifetimeMs, executeBefore - now());
-        if (lifetimeMs < 1_000) {
-          throw fail(
-            CODES.invalidParams,
-            "The command's executeBefore leaves no time to approve it.",
-            { submitted: false },
-          );
-        }
+      if (executeBefore !== undefined && !Number.isFinite(executeBefore)) {
+        executeBefore = undefined;
       }
+    }
+    const noTimeToApprove = () =>
+      fail(
+        CODES.invalidParams,
+        "The command's executeBefore leaves no time to approve it.",
+        { submitted: false },
+      );
+    // Refused before the ledger is asked when the deadline already leaves no time; cut again at issuance below.
+    if (executeBefore !== undefined && executeBefore - now() < 1_000) {
+      throw noTimeToApprove();
     }
 
     const synchronizerId = await resolveSynchronizer(
@@ -3668,9 +3741,19 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           commandId,
           ...(organizationParam !== undefined ? { organization: true } : {}),
         },
-        ...(lifetimeMs !== undefined ? { ttlMs: lifetimeMs } : {}),
+        ...(requestedTtlMs !== undefined ? { ttlMs: requestedTtlMs } : {}),
+        // Cut at issuance, from the `issuedAt` it stamps, whatever lifetime applies (`organization.ttlMs` or the
+        // backend's own `ttlMs`): time spent preparing never carries the expiry past `executeBefore`.
+        ...(executeBefore !== undefined ? { notAfterMs: executeBefore } : {}),
       });
-    } catch {
+    } catch (error) {
+      if (
+        error instanceof CantonPrivyError &&
+        error.code === "SIGNING_REQUEST_EXPIRED"
+      ) {
+        // Preparation used up what remained of the window.
+        throw noTimeToApprove();
+      }
       throw fail(
         CODES.internalError,
         "The prepared transaction could not be issued.",
@@ -3771,7 +3854,11 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       action,
       operationId: inspected.operation.operationId,
     });
-    return { operationId: inspected.operation.operationId, action };
+    return {
+      operationId: inspected.operation.operationId,
+      action,
+      operation: inspected.operation,
+    };
   }
 
   async function resolveSynchronizer(
@@ -3853,7 +3940,20 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     progress: { handedToLedger: boolean },
     auth: TAuth,
   ): Promise<CantonPrivyCip103Wire["execute"]["result"]> {
-    const submission = readSubmission(params);
+    // `organization: true` (the organization functions): only an organization operation's token, so the hook is asked.
+    let requireOrganization = false;
+    let submitted = params;
+    if (isRecord(params) && "organization" in params) {
+      if (params["organization"] !== true) {
+        throw badParams(
+          "execute takes organization: true, or no organization.",
+        );
+      }
+      const { organization: _organization, ...rest } = params;
+      requireOrganization = true;
+      submitted = rest;
+    }
+    const submission = readSubmission(submitted);
     let verified: VerifiedCantonPrivySubmission<Cip103SubmissionState>;
     let actorRefusal: CantonPrivyCip103Error | undefined;
     try {
@@ -3869,7 +3969,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           // An organization operation's execute is an act for the organization too: asked before the claim, so a
           // refused caller leaves it unclaimed for an allowed one.
           beforeClaim: async ({ operation, state }) => {
-            if (!isRecord(state) || state.organization !== true) return;
+            if (!isRecord(state) || state.organization !== true) {
+              if (!requireOrganization) return;
+              actorRefusal = badParams(
+                "The prepared operation is not an organization's.",
+              );
+              throw actorRefusal;
+            }
             if (!organization) {
               actorRefusal = unauthorized(
                 "Organization approval is not offered.",

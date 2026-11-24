@@ -60,6 +60,11 @@ export interface IssueCantonPrivyOperationInput<
   readonly state?: TState;
   /** This operation's lifetime, instead of the issuer's `ttlMs`: at least 1 second and at most the issuer's `maxTtlMs`. */
   readonly ttlMs?: number;
+  /**
+   * A deadline (epoch ms) the operation must not outlive: its lifetime is cut to end there, measured from the
+   * `issuedAt` it is stamped with. Less than 1 second left is `SIGNING_REQUEST_EXPIRED`, and nothing is issued.
+   */
+  readonly notAfterMs?: number;
 }
 
 export interface VerifiedCantonPrivySubmission<
@@ -209,7 +214,7 @@ export async function createCantonPrivyOperationIssuer(options: {
       // Normalized as the request validation below does, so every spelling of one operation hashes to one ID.
       const partyId = validateRequiredString(input.partyId, "partyId");
       const payloadHex = input.payloadHex.trim().toLowerCase();
-      const lifetimeMs = input.ttlMs ?? ttlMs;
+      let lifetimeMs = input.ttlMs ?? ttlMs;
       if (
         !Number.isSafeInteger(lifetimeMs) ||
         lifetimeMs < 1_000 ||
@@ -222,6 +227,16 @@ export async function createCantonPrivyOperationIssuer(options: {
         );
       }
       const issuedAtMs = now();
+      if (input.notAfterMs !== undefined) {
+        lifetimeMs = Math.min(lifetimeMs, input.notAfterMs - issuedAtMs);
+        if (!(lifetimeMs >= 1_000)) {
+          throw new CantonPrivyError(
+            "SIGNING_REQUEST_EXPIRED",
+            "input",
+            "The operation's deadline leaves no time to sign it.",
+          );
+        }
+      }
       // Independent of the request ID: the signature covers only the payload, so one payload must be one operation
       // (one replay claim) however many requests name it. The request ID stays bound in the token.
       const operationId = deriveCantonPrivyStableId("op", [

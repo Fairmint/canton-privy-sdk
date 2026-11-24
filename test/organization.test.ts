@@ -969,6 +969,203 @@ describe("approval over time (Privy intents)", () => {
     expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
   });
 
+  it("acts only on the intent of the backend-authenticated payload: a ticket whose intent and payload were swapped is refused", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await propose(env);
+    // A second proposal on the same wallet: its intent signs another hash.
+    const second = await proposeCantonPrivyOrganizationTransaction({
+      ...env.base(ALICE),
+      ttlMs: HOUR,
+      command: mintOfferCommand("00d2"),
+      commandId: "org-accept-2",
+    });
+    // The first ticket's binding token, operation and request IDs, with the second's intent and both payload encodings.
+    const swapped: CantonPrivyOrganizationTicket = {
+      ...ticket,
+      intentId: second.ticket.intentId,
+      prepared: {
+        ...ticket.prepared,
+        payloadHex: second.ticket.prepared.payloadHex,
+        payloadBase64: second.ticket.prepared.payloadBase64,
+      },
+    };
+    await expect(
+      approveCantonPrivyOrganizationTransaction({
+        ...env.base(ALICE),
+        ticket: swapped,
+        approval: { userId: ALICE, jwt: JWTS[ALICE] as string },
+      }),
+    ).rejects.toMatchObject({ code: "SIGNER_PARTY_MISMATCH" });
+    await expect(
+      rejectCantonPrivyOrganizationTransaction({
+        ...env.base(BOB),
+        ticket: swapped,
+      }),
+    ).rejects.toMatchObject({ code: "SIGNER_PARTY_MISMATCH" });
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+    expect(env.privy.adapter.rejectIntent).not.toHaveBeenCalled();
+    expect(env.privy.intents.get(second.ticket.intentId)?.status).toBe(
+      "pending",
+    );
+
+    // Once the members approved the second intent at Privy, the swapped ticket still executes nothing:
+    for (const userId of [ALICE, BOB]) {
+      await env.privy.adapter.authorizeIntent({
+        intentId: second.ticket.intentId,
+        userJwt: JWTS[userId] as string,
+      });
+    }
+    // Privy's signature covers the second hash, and the backend verifies it against the authenticated payload.
+    await expect(
+      resumeCantonPrivyOrganizationTransaction({
+        ...env.base("job"),
+        ticket: swapped,
+      }),
+    ).rejects.toMatchObject({
+      code: -32602,
+      message: "The signature does not cover the prepared operation.",
+      data: { submitted: false },
+    });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("refuses a ticket built from a plain (non-organization) preparation, so the execute hook cannot be skipped", async () => {
+    const env = await setup({ appKeyMember: false });
+    const account = {
+      partyId: env.partyId,
+      publicKeyBase64: env.key.publicKeyBase64,
+    };
+    // A plain prepare for the organization's party: its binding token carries no organization marker.
+    const plain = await env.backend.handle(
+      {
+        protocol: "canton-privy-cip103",
+        version: 1,
+        op: "prepare",
+        account,
+        params: { commandId: "plain-1", command: mintOfferCommand() },
+      },
+      { userId: ALICE },
+    );
+    expect(plain.status).toBe(200);
+    const prepared = (
+      plain.body as { result: CantonPrivyOrganizationTicket["prepared"] }
+    ).result;
+    // Its hash is put to the quorum at Privy, and the members approve it there.
+    const intent = await env.privy.adapter.createRawSignIntent!({
+      walletId: "org-wallet",
+      payloadHex: prepared.payloadHex,
+      expiresAt: prepared.expiresAt,
+      idempotencyKey: "plain-1",
+    });
+    for (const userId of [ALICE, BOB]) {
+      await env.privy.adapter.authorizeIntent!({
+        intentId: intent.intentId,
+        userJwt: JWTS[userId] as string,
+      });
+    }
+    const ticket: CantonPrivyOrganizationTicket = {
+      version: 1,
+      walletId: "org-wallet",
+      intentId: intent.intentId,
+      prepared,
+    };
+    const before = env.authorizeActor.mock.calls.length;
+    for (const userId of [MALLORY, BOB]) {
+      await expect(
+        resumeCantonPrivyOrganizationTransaction({
+          ...env.base(userId),
+          ticket,
+        }),
+      ).rejects.toMatchObject({
+        code: -32602,
+        message: "The prepared operation is not an organization's.",
+        data: { submitted: false },
+      });
+    }
+    expect(env.authorizeActor.mock.calls.length).toBe(before);
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("caps an organization operation's lifetime at executeBefore right before issuance, with or without ttlMs", async () => {
+    const env = await setup({ authorizeCommand: () => true });
+    const account = {
+      partyId: env.partyId,
+      publicKeyBase64: env.key.publicKeyBase64,
+    };
+    const party = (digit: string) => `p::1220${digit.repeat(64)}`;
+    const transfer = (executeBefore: number): CantonPrivyCip103Command => ({
+      ExerciseCommand: {
+        templateId: TRANSFER_FACTORY,
+        contractId: "00fac",
+        choice: "TransferFactory_Transfer",
+        choiceArgument: {
+          expectedAdmin: party("1"),
+          transfer: {
+            sender: env.partyId,
+            receiver: party("3"),
+            amount: "12.5",
+            instrumentId: { admin: party("1"), id: "CNTN" },
+            requestedAt: new Date(NOW - 60_000).toISOString(),
+            executeBefore: new Date(executeBefore).toISOString(),
+            inputHoldingCids: ["00c1"],
+            meta: { values: {} },
+          },
+          extraArgs: { context: { values: {} }, meta: { values: {} } },
+        },
+      },
+    });
+    const prepare = (
+      commandId: string,
+      command: CantonPrivyCip103Command,
+      organization: { readonly ttlMs?: number },
+    ) =>
+      env.backend.handle(
+        {
+          protocol: "canton-privy-cip103",
+          version: 1,
+          op: "prepare",
+          account,
+          params: { commandId, command, organization },
+        },
+        { userId: ALICE },
+      );
+    const expiresAt = (response: { readonly body: unknown }) =>
+      (response.body as { result: { expiresAt: string } }).result.expiresAt;
+
+    // A synchronous quorum provider sends `organization: {}`: the backend's own 5-minute lifetime, still capped.
+    const soon = NOW + 60_000;
+    expect(expiresAt(await prepare("sync-1", transfer(soon), {}))).toBe(
+      new Date(soon).toISOString(),
+    );
+
+    // Preparation takes 20 minutes: the cap is measured from issuance, not from the request.
+    const slow = (ms: number) => {
+      const original = env.ledger.prepareSubmission.getMockImplementation()!;
+      env.ledger.prepareSubmission.mockImplementationOnce(async (input) => {
+        env.advance(ms);
+        return original(input);
+      });
+    };
+    const deadline = NOW + HOUR;
+    slow(20 * 60_000);
+    const late = await prepare("slow-1", transfer(deadline), {
+      ttlMs: 2 * HOUR,
+    });
+    expect(expiresAt(late)).toBe(new Date(deadline).toISOString());
+
+    // Preparation consumed what remained of the window: refused, nothing issued.
+    slow(HOUR);
+    expect(
+      (await prepare("slow-2", transfer(deadline), { ttlMs: 2 * HOUR })).body,
+    ).toMatchObject({
+      error: {
+        code: -32602,
+        message: "The command's executeBefore leaves no time to approve it.",
+        data: { submitted: false },
+      },
+    });
+  });
+
   it("bounds the lifetime: by the backend's maximum, and by the command's own executeBefore", async () => {
     const env = await setup({ authorizeCommand: () => true });
     await expect(
