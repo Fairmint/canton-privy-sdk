@@ -1,4 +1,12 @@
 import { sha256 } from "@noble/hashes/sha2.js";
+import {
+  DEFAULT_EXTERNAL_PARTY_HINT,
+  buildExternalPartyId,
+  decodeEd25519PublicKey as decodeCantonEd25519PublicKey,
+  fingerprintRawEd25519PublicKey,
+  isExternalPartyError,
+  suggestExternalPartyHint,
+} from "@fairmint/canton-node-sdk/external-parties";
 
 import { normalizeIdentifier } from "./internal/identifier.js";
 import { INVISIBLE_CHARACTERS } from "./internal/token-wallet.js";
@@ -180,16 +188,13 @@ export function toSafeCantonPrivyError(error: unknown): {
  */
 export { CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH } from "./internal/schemas.js";
 
+/** The Canton fingerprint of an Ed25519 key: node-sdk's `deriveCantonEd25519PublicKeyFingerprint` (`ExternalParties`). */
 export function deriveCantonEd25519PublicKeyFingerprint(
   publicKeyBase64: string,
 ): string {
-  const raw = decodeEd25519PublicKey(publicKeyBase64);
-  const purpose = new Uint8Array(4);
-  new DataView(purpose.buffer).setInt32(0, 12, false);
-  const payload = new Uint8Array(purpose.length + raw.length);
-  payload.set(purpose);
-  payload.set(raw, purpose.length);
-  return `1220${bytesToHex(sha256(payload))}`;
+  return fingerprintRawEd25519PublicKey(
+    decodeEd25519PublicKey(publicKeyBase64),
+  );
 }
 
 export function solanaAddressToEd25519PublicKeyBase64(address: string): string {
@@ -404,72 +409,27 @@ export function hexToBytes(value: string): Uint8Array {
   );
 }
 
+/**
+ * The raw 32-byte key of a raw or DER Ed25519 public key, refusing small-order and non-canonical keys: node-sdk's
+ * `decodeEd25519PublicKey`, its refusal as this package's `INVALID_SIGNING_REQUEST`. The base64 is read here first, so a
+ * malformed value keeps this package's message.
+ */
 function decodeEd25519PublicKey(value: string): Uint8Array {
   const bytes = base64ToBytes(value);
-  if (bytes.length === 32) {
-    assertCanonicalEd25519PublicKey(bytes);
-    return bytes;
-  }
-  const derPrefix = hexToBytes("302a300506032b6570032100");
-  if (
-    bytes.length === 44 &&
-    derPrefix.every((byte, index) => bytes[index] === byte)
-  ) {
-    const raw = bytes.slice(derPrefix.length);
-    assertCanonicalEd25519PublicKey(raw);
-    return raw;
-  }
-  throw new CantonPrivyError(
-    "INVALID_SIGNING_REQUEST",
-    "input",
-    "Ed25519 public keys must contain 32 raw bytes or 44 DER bytes.",
-  );
-}
-
-const ED25519_FIELD_PRIME_LE = hexToBytes(
-  "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
-);
-const ED25519_SMALL_ORDER_PUBLIC_KEYS_HEX = new Set([
-  "0000000000000000000000000000000000000000000000000000000000000000",
-  "0100000000000000000000000000000000000000000000000000000000000000",
-  "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
-  "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
-  "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39cccecfd7792ac037a900",
-  "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39cccecfd7792ac037a980",
-  "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
-  "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
-]);
-
-function assertCanonicalEd25519PublicKey(raw: Uint8Array): void {
-  if (ED25519_SMALL_ORDER_PUBLIC_KEYS_HEX.has(bytesToHex(raw))) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "The Ed25519 public key is not safe for Canton signing.",
-    );
-  }
-  const encodedY = Uint8Array.from(raw);
-  encodedY[31] = (encodedY[31] ?? 0) & 0x7f;
-  if (compareLittleEndian(encodedY, ED25519_FIELD_PRIME_LE) >= 0) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "The Ed25519 public key is not canonically encoded.",
-    );
+  try {
+    return decodeCantonEd25519PublicKey(bytesToBase64(bytes));
+  } catch (error) {
+    throw asInputError(error);
   }
 }
 
-function compareLittleEndian(left: Uint8Array, right: Uint8Array): number {
-  for (
-    let index = Math.max(left.length, right.length) - 1;
-    index >= 0;
-    index -= 1
-  ) {
-    const leftByte = left[index] ?? 0;
-    const rightByte = right[index] ?? 0;
-    if (leftByte !== rightByte) return leftByte - rightByte;
-  }
-  return 0;
+/** node-sdk's `INVALID_INPUT` refusal as this package's `INVALID_SIGNING_REQUEST`; anything else as it is. */
+function asInputError(error: unknown): unknown {
+  return isExternalPartyError(error, "INVALID_INPUT")
+    ? new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", error.message, {
+        cause: error,
+      })
+    : error;
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -598,7 +558,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 // CIP-0103 (Canton dApp API): types and codes the browser provider and the server backend share.
 
 /** This package's version, reported by the CIP-0103 provider's `status`. */
-export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.11";
+export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.12";
 
 /** CIP-0103 error codes (EIP-1193 and EIP-1474), as `ProviderRpcError.code`. */
 export const CANTON_PRIVY_CIP103_ERROR_CODES = {
@@ -935,16 +895,17 @@ export interface CantonPrivyPartyDiscovery extends CantonPrivyPartyList {
   readonly suggestedHint: string;
 }
 
-/** The hint `suggestCantonPrivyPartyHint` uses when the app gives no base name. */
-export const CANTON_PRIVY_DEFAULT_PARTY_HINT = "wallet";
-const MAX_SUGGESTED_HINT_BASE_LENGTH = 24;
+/** The hint `suggestCantonPrivyPartyHint` uses when the app gives no base name: node-sdk's `DEFAULT_EXTERNAL_PARTY_HINT`. */
+export const CANTON_PRIVY_DEFAULT_PARTY_HINT: string =
+  DEFAULT_EXTERNAL_PARTY_HINT;
 
 /**
  * A short, readable party hint, unique among the key's parties: `base` reduced to lowercase letters, digits and dashes
  * (at most 24 characters), or `wallet`, then `-2`, `-3`, ... until it is not one of `taken` (the hints `listParties`
- * found). A party ID already carries the key's fingerprint, so the hint only has to be unique within that key's own
- * parties. The hint is public and permanent on the Canton ledger (every counterparty, Scan and explorers see the party
- * ID): pass an app label or a nickname the user picks as `base`, never a name, email or other personal data.
+ * found). node-sdk's `suggestExternalPartyHint`. A party ID already carries the key's fingerprint, so the hint only has
+ * to be unique within that key's own parties. The hint is public and permanent on the Canton ledger (every
+ * counterparty, Scan and explorers see the party ID): pass an app label or a nickname the user picks as `base`, never a
+ * name, email or other personal data.
  */
 export function suggestCantonPrivyPartyHint(
   options: {
@@ -952,21 +913,10 @@ export function suggestCantonPrivyPartyHint(
     readonly taken?: Iterable<string>;
   } = {},
 ): string {
-  const base =
-    (typeof options.base === "string" ? options.base : "")
-      .normalize("NFKD")
-      .replace(/[\u0300-\u036f]/gu, "")
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/gu, "-")
-      .replace(/^-+|-+$/gu, "")
-      .slice(0, MAX_SUGGESTED_HINT_BASE_LENGTH)
-      .replace(/-+$/u, "") || CANTON_PRIVY_DEFAULT_PARTY_HINT;
-  const taken = new Set(options.taken ?? []);
-  if (!taken.has(base)) return base;
-  for (let suffix = 2; ; suffix += 1) {
-    const hint = `${base}-${suffix}`;
-    if (!taken.has(hint)) return hint;
-  }
+  return suggestExternalPartyHint({
+    ...(typeof options.base === "string" ? { base: options.base } : {}),
+    ...(options.taken !== undefined ? { taken: options.taken } : {}),
+  });
 }
 
 /**
@@ -1004,15 +954,14 @@ export function deriveCantonPrivyPartyId(
       "partyHint must not contain the Canton party separator (::).",
     );
   }
-  const partyId = `${hint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`;
-  if (partyId.length > 256) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "partyHint is too long: the party id would exceed 256 characters.",
+  try {
+    return buildExternalPartyId(
+      hint,
+      deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
     );
+  } catch (error) {
+    throw asInputError(error);
   }
-  return partyId;
 }
 
 /** One labelled line of an approval prompt, for an app's own dialog. */

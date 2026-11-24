@@ -12,6 +12,7 @@ import {
   base64ToBytes,
   bytesToBase64,
   deriveCantonEd25519PublicKeyFingerprint,
+  deriveCantonPrivyPartyId,
   deriveCantonPrivyPartyHint,
   deriveCantonPrivyStableId,
   suggestCantonPrivyPartyHint,
@@ -910,7 +911,10 @@ const LIST_UNAVAILABLE_CODES: ReadonlySet<number> = new Set([
   CODES.unauthorized,
 ]);
 
-/** `partyHint` as onboarding accepts it: trimmed, bounded, without `::`, and a party ID of at most 256 characters. */
+/**
+ * `partyHint` as onboarding accepts it: trimmed, bounded, without `::`, and a party ID node-sdk's `buildExternalPartyId`
+ * accepts (Daml-LF Party characters, no trailing `:`, at most 255 characters).
+ */
 function validatePartyHint(value: unknown, publicKeyBase64: string): string {
   const partyHint = validateIdentifier(value, "partyHint");
   if (partyHint.includes("::")) {
@@ -920,16 +924,8 @@ function validatePartyHint(value: unknown, publicKeyBase64: string): string {
       "partyHint must not contain the Canton party separator (::).",
     );
   }
-  if (
-    `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`
-      .length > 256
-  ) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "partyHint is too long: the party id would exceed 256 characters.",
-    );
-  }
+  // The same checks, messages and 255-character limit as deriveCantonPrivyPartyId (node-sdk's buildExternalPartyId).
+  deriveCantonPrivyPartyId(publicKeyBase64, partyHint);
   return partyHint;
 }
 

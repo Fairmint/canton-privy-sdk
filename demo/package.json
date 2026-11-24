@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit"
   },
   "dependencies": {
-    "@fairmint/canton-node-sdk": "0.0.288",
+    "@fairmint/canton-node-sdk": "0.0.297",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

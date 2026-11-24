@@ -654,8 +654,8 @@ describe("party hint helpers", () => {
       key.partyId,
     );
     expect(() =>
-      deriveCantonPrivyPartyId(key.publicKeyBase64, "a".repeat(187)),
-    ).toThrow(/256/u);
+      deriveCantonPrivyPartyId(key.publicKeyBase64, "a".repeat(186)),
+    ).toThrow(/255/u);
   });
 });
 
