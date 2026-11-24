@@ -38,6 +38,10 @@
     "./node-sdk": {
       "types": "./dist/node-sdk.d.ts",
       "import": "./dist/node-sdk.js"
+    },
+    "./privy-node": {
+      "types": "./dist/privy-node.d.ts",
+      "import": "./dist/privy-node.js"
     }
   },
   "files": [
@@ -65,16 +69,21 @@
     "zod": "4.6.7"
   },
   "peerDependencies": {
-    "@fairmint/canton-node-sdk": ">=0.0.297 <0.1.0"
+    "@fairmint/canton-node-sdk": ">=0.0.297 <0.1.0",
+    "@privy-io/node": ">=0.42.0 <0.43.0"
   },
   "peerDependenciesMeta": {
     "@fairmint/canton-node-sdk": {
+      "optional": true
+    },
+    "@privy-io/node": {
       "optional": true
     }
   },
   "devDependencies": {
     "@canton-network/core-ledger-proto": "1.17.0",
     "@fairmint/canton-node-sdk": "0.0.297",
+    "@privy-io/node": "0.42.0",
     "@types/node": "26.6.6",
     "prettier": "3.10.0",
     "typescript": "7.0.2",

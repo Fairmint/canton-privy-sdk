@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import {
   ALLOWED_CORE_DEPENDENCIES,
   OPTIONAL_ENTRY_PEERS,
+  TYPE_ONLY_PEER_ENTRIES,
 } from "./check-entry-boundaries.mjs";
 
 const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -24,6 +25,10 @@ const OPTIONAL_ENTRY_EXPORTS = {
     "createNodeSdkCip103Ledger",
     "createNodeSdkPartyLedger",
     "createNodeSdkCantonPrivyServer",
+  ],
+  "privy-node": [
+    "createPrivyNodeManagedWalletAdapter",
+    "privyNodeAuthorizationKey",
   ],
 };
 const packOutput = execFileSync("npm", ["pack", "--json", "--silent"], {
@@ -196,9 +201,11 @@ try {
       "  );",
       'if (refused?.code !== "WALLET_KIND_UNSUPPORTED") throw new Error(`Expected WALLET_KIND_UNSUPPORTED, got ${String(refused?.code)}.`);',
       "",
-      "// Without its optional peer, an optional entry fails to load, naming the peer.",
+      "// Without its optional peer, an optional entry fails to load, naming the peer; a type-only entry loads and works.",
       `const optional = ${JSON.stringify(OPTIONAL_ENTRY_PEERS)};`,
+      `const typeOnly = ${JSON.stringify(TYPE_ONLY_PEER_ENTRIES)};`,
       "for (const [entry, peers] of Object.entries(optional)) {",
+      "  if (typeOnly.includes(entry)) continue;",
       "  const error = await import(`@fairmint/canton-privy-sdk/${entry}`).then(",
       "    () => null,",
       "    (caught) => caught,",
@@ -207,6 +214,23 @@ try {
       '    throw new Error(`Expected /${entry} to fail with ERR_MODULE_NOT_FOUND naming ${peers.join(", ")}, got ${String(error?.code)}: ${String(error?.message)}`);',
       "  }",
       "}",
+      'const privyNode = await import("@fairmint/canton-privy-sdk/privy-node");',
+      `for (const name of ${JSON.stringify(OPTIONAL_ENTRY_EXPORTS["privy-node"])}) {`,
+      '  if (typeof privyNode[name] !== "function") throw new Error(`Missing privy-node export ${name}.`);',
+      "}",
+      'const { generateKeyPairSync } = await import("node:crypto");',
+      'const pair = generateKeyPairSync("ec", { namedCurve: "P-256" });',
+      'const privateKey = pair.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");',
+      'const spki = pair.publicKey.export({ format: "der", type: "spki" }).toString("base64");',
+      'const authorizationKey = await privyNode.privyNodeAuthorizationKey({ keyRef: "k", privateKey });',
+      'if (authorizationKey.keyRef !== "k" || authorizationKey.publicKeyDerBase64 !== spki) throw new Error("privyNodeAuthorizationKey derived the wrong public key.");',
+      "let invalid = null;",
+      "try {",
+      "  privyNode.createPrivyNodeManagedWalletAdapter({});",
+      "} catch (error) {",
+      "  invalid = error;",
+      "}",
+      'if (invalid?.code !== "INVALID_SIGNING_REQUEST") throw new Error(`Expected INVALID_SIGNING_REQUEST, got ${String(invalid?.code)}.`);',
       "",
     ].join("\n"),
   );

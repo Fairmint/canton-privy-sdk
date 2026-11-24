@@ -25,11 +25,19 @@ export const ALLOWED_CORE_DEPENDENCIES = Object.freeze([
 
 /**
  * Optional entries, each with the optional peer dependency it alone may import. Add a row (and its peer) for another
- * optional entry, for example `"privy-node": ["@privy-io/node"]`.
+ * optional entry.
  */
 export const OPTIONAL_ENTRY_PEERS = Object.freeze({
   "node-sdk": Object.freeze(["@fairmint/canton-node-sdk"]),
+  "privy-node": Object.freeze(["@privy-io/node"]),
 });
+
+/**
+ * Optional entries that use their peer's types only: the app passes in the peer's client, so the built JavaScript never
+ * imports the peer (or a `node:` builtin, or the browser entry) and the entry loads without it. Only the declaration
+ * files name the peer.
+ */
+export const TYPE_ONLY_PEER_ENTRIES = Object.freeze(["privy-node"]);
 
 /** The core entries: they reach no optional entry and import only `dependencies`. */
 export const CORE_ENTRIES = Object.freeze(["index", "browser", "server"]);
@@ -64,6 +72,11 @@ export function assertSafeEntrySource(label, source) {
       );
     }
   }
+  assertNoOptionalEntryImport(label, source);
+}
+
+/** Fails when `source` imports an optional entry (`./node-sdk.js`, `./privy-node.js`, ...) or an optional peer. */
+export function assertNoOptionalEntryImport(label, source) {
   for (const specifier of collectSpecifiers(source)) {
     if (forbiddenSpecifier(specifier)) {
       throw new Error(
@@ -107,20 +120,23 @@ function isOptionalEntryFile(distDir, file, optionalEntries) {
 }
 
 /**
- * Walks the relative imports of `dist/<entry>.js` and `dist/<entry>.d.ts` transitively. Fails when a reached file
- * belongs to an optional entry other than `entry` itself, or when a bare import names a package outside
- * `allowedPackages` (`node:` builtins are allowed here; the browser-safety patterns check those separately).
+ * Walks the relative imports of `dist/<entry>.js` and `dist/<entry>.d.ts` transitively (the `.js` graph alone with
+ * `declarations: false`). Fails when a reached file belongs to an optional entry other than `entry` itself, or when a
+ * bare import names a package outside `allowedPackages`. `node:` builtins are allowed unless `allowNodeBuiltins` is
+ * false (the browser-safety patterns check the browser-safe entries separately).
  */
 export function checkEntryImportGraph({
   distDir,
   entry,
   allowedPackages,
   optionalEntries = Object.keys(OPTIONAL_ENTRY_PEERS),
+  declarations = true,
+  allowNodeBuiltins = true,
 }) {
   const foreign = optionalEntries.filter((name) => name !== entry);
-  const queue = [`${entry}.js`, `${entry}.d.ts`].map((name) =>
-    join(distDir, name),
-  );
+  const queue = (
+    declarations ? [`${entry}.js`, `${entry}.d.ts`] : [`${entry}.js`]
+  ).map((name) => join(distDir, name));
   const seen = new Set();
   const packages = new Set();
   while (queue.length > 0) {
@@ -147,7 +163,12 @@ export function checkEntryImportGraph({
         queue.push(target);
         continue;
       }
-      if (specifier.startsWith("node:")) continue;
+      if (specifier.startsWith("node:")) {
+        if (allowNodeBuiltins) continue;
+        throw new Error(
+          `${entry} entry imports ${specifier} (${relative(distDir, file)}), and must not import node: builtins.`,
+        );
+      }
       const name = packageNameOf(specifier);
       if (!allowedPackages.includes(name)) {
         throw new Error(
@@ -157,7 +178,34 @@ export function checkEntryImportGraph({
       packages.add(name);
     }
   }
-  return { files: seen.size, packages: [...packages].sort() };
+  return {
+    files: seen.size,
+    packages: [...packages].sort(),
+    modules: [...seen]
+      .map((file) => relative(distDir, file).split(sep).join("/"))
+      .sort(),
+  };
+}
+
+/**
+ * A type-only optional entry's built JavaScript: no runtime import of its peer, no `node:` builtin, and never the
+ * browser entry.
+ */
+export function checkTypeOnlyEntry({ distDir, entry, allowedPackages }) {
+  const result = checkEntryImportGraph({
+    distDir,
+    entry,
+    allowedPackages,
+    declarations: false,
+    allowNodeBuiltins: false,
+  });
+  const browser = result.modules.find(
+    (module) => module === "browser.js" || module.startsWith("browser/"),
+  );
+  if (browser) {
+    throw new Error(`${entry} entry reaches the browser entry (${browser}).`);
+  }
+  return result;
 }
 
 /**
@@ -217,6 +265,18 @@ export function checkBuiltEntryBoundaries() {
   ]) {
     assertSafeEntrySource(label, source);
   }
+  // The server entry and its modules may hold managed-wallet code, but import no optional entry or peer either.
+  const serverModules = existsSync(join(distDir, "server"))
+    ? readdirSync(join(distDir, "server"))
+        .filter((name) => name.endsWith(".js"))
+        .map((name) => [`server/${name}`, read(`server/${name}`)])
+    : [];
+  for (const [label, source] of [
+    ["server", read("server.js")],
+    ...serverModules,
+  ]) {
+    assertNoOptionalEntryImport(label, source);
+  }
   // The browser entry in particular: never the server entry, never a module under server/.
   if (/["'](?:\.{1,2}\/)+server(?:\.js["']|\/)/u.test(browser)) {
     throw new Error("browser entry imports server code.");
@@ -238,6 +298,10 @@ export function checkBuiltEntryBoundaries() {
       entry,
       allowedPackages: [...core, ...peers],
     });
+  }
+  // A type-only entry's JavaScript imports only the core dependencies: it loads without its peer.
+  for (const entry of TYPE_ONLY_PEER_ENTRIES) {
+    checkTypeOnlyEntry({ distDir, entry, allowedPackages: core });
   }
   return results;
 }

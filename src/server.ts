@@ -190,6 +190,10 @@ export interface PrivyManagedWalletRecord {
   readonly policyIds: NonEmptyStrings;
 }
 
+/**
+ * The app's port to Privy's managed-wallet API. A ready-made one over `@privy-io/node` is
+ * `createPrivyNodeManagedWalletAdapter` in `@fairmint/canton-privy-sdk/privy-node`.
+ */
 export interface PrivyManagedWalletAdapter {
   readonly findWalletByExternalIds: (input: {
     readonly externalIds: NonEmptyStrings;

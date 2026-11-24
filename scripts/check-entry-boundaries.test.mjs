@@ -10,13 +10,16 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   ALLOWED_CORE_DEPENDENCIES,
   assertDependencyPolicy,
+  assertNoOptionalEntryImport,
   assertSafeEntrySource,
   checkBuiltEntryBoundaries,
   checkEntryImportGraph,
+  checkTypeOnlyEntry,
   collectSpecifiers,
   packageNameOf,
 } from "./check-entry-boundaries.mjs";
@@ -272,10 +275,19 @@ const goodPackage = () => ({
     "@noble/hashes": "2.4.0",
     zod: "4.6.7",
   },
-  peerDependencies: { "@fairmint/canton-node-sdk": ">=0.0.297 <0.1.0" },
-  peerDependenciesMeta: { "@fairmint/canton-node-sdk": { optional: true } },
-  devDependencies: { "@fairmint/canton-node-sdk": "0.0.297" },
-  exports: { "./node-sdk": {} },
+  peerDependencies: {
+    "@fairmint/canton-node-sdk": ">=0.0.297 <0.1.0",
+    "@privy-io/node": ">=0.42.0 <0.43.0",
+  },
+  peerDependenciesMeta: {
+    "@fairmint/canton-node-sdk": { optional: true },
+    "@privy-io/node": { optional: true },
+  },
+  devDependencies: {
+    "@fairmint/canton-node-sdk": "0.0.297",
+    "@privy-io/node": "0.42.0",
+  },
+  exports: { "./node-sdk": {}, "./privy-node": {} },
 });
 
 test("the dependency policy accepts the core dependencies and an optional node-sdk peer", () => {
@@ -319,6 +331,34 @@ for (const [name, mutate, pattern] of [
     /must be a devDependency/u,
   ],
   [
+    "@privy-io/node as a dependency",
+    (pkg) => {
+      pkg.dependencies["@privy-io/node"] = "0.42.0";
+    },
+    /dependencies must hold only/u,
+  ],
+  [
+    "a non-optional @privy-io/node peer",
+    (pkg) => {
+      delete pkg.peerDependenciesMeta["@privy-io/node"];
+    },
+    /@privy-io\/node must be an optional peer dependency/u,
+  ],
+  [
+    "no @privy-io/node devDependency",
+    (pkg) => {
+      delete pkg.devDependencies["@privy-io/node"];
+    },
+    /@privy-io\/node must be a devDependency/u,
+  ],
+  [
+    "no ./privy-node export",
+    (pkg) => {
+      delete pkg.exports["./privy-node"];
+    },
+    /must export \.\/privy-node/u,
+  ],
+  [
     "no ./node-sdk export",
     (pkg) => {
       delete pkg.exports;
@@ -348,4 +388,140 @@ test("the built entries pass the graph and dependency checks", (context) => {
     );
   }
   assert.ok(results["node-sdk"].packages.includes("@fairmint/canton-node-sdk"));
+  for (const entry of ["index", "browser", "server", "node-sdk"]) {
+    assert.ok(!results[entry].packages.includes("@privy-io/node"), entry);
+  }
+  // Its declarations name the peer's types; its JavaScript does not import it.
+  assert.ok(results["privy-node"].packages.includes("@privy-io/node"));
+  const runtime = checkTypeOnlyEntry({
+    distDir: fileURLToPath(new URL("../dist/", import.meta.url)),
+    entry: "privy-node",
+    allowedPackages: ALLOWED_CORE_DEPENDENCIES,
+  });
+  assert.ok(runtime.modules.includes("index.js"));
+  assert.ok(!runtime.modules.includes("server.js"));
 });
+
+// The core never imports @privy-io/node or the ./privy-node entry.
+for (const label of ["root", "browser", "server", "internal/provider.js"]) {
+  for (const [name, source] of [
+    [
+      "named @privy-io/node import",
+      'import { PrivyClient } from "@privy-io/node";',
+    ],
+    ["dynamic @privy-io/node import", 'await import("@privy-io/node");'],
+    ["@privy-io/node subpath import", 'import "@privy-io/node/resources";'],
+    ["privy-node entry re-export", 'export * from "./privy-node.js";'],
+    [
+      "privy-node entry from internal/",
+      'import { createPrivyNodeManagedWalletAdapter } from "../privy-node.js";',
+    ],
+  ]) {
+    test(`rejects ${name} in ${label}`, () => {
+      assert.throws(
+        () => assertNoOptionalEntryImport(label, source),
+        /imports an optional entry or its peer/u,
+      );
+    });
+  }
+}
+
+test("accepts a doc comment naming @privy-io/node in backticks", () => {
+  assert.doesNotThrow(() =>
+    assertNoOptionalEntryImport(
+      "server",
+      "/** A ready-made adapter over `@privy-io/node` is in `/privy-node`. */\nexport const a = 1;",
+    ),
+  );
+});
+
+const privyNodeFixture = (source, extra = {}) =>
+  writeFixture({
+    "privy-node.js": source,
+    "privy-node.d.ts":
+      'import type { Wallet } from "@privy-io/node";\nexport declare const w: Wallet;',
+    "index.js": 'import { sha256 } from "@noble/hashes/sha2.js";',
+    "browser.js": "export const b = 1;",
+    ...extra,
+  });
+
+test("a type-only entry may name its peer in declarations only", () => {
+  const dir = privyNodeFixture(
+    'import { CantonPrivyError } from "./index.js";',
+  );
+  try {
+    assert.deepEqual(
+      checkTypeOnlyEntry({
+        distDir: dir,
+        entry: "privy-node",
+        allowedPackages: ALLOWED_CORE_DEPENDENCIES,
+      }).modules,
+      ["index.js", "privy-node.js"],
+    );
+    assert.ok(
+      checkEntryImportGraph({
+        distDir: dir,
+        entry: "privy-node",
+        allowedPackages: [...ALLOWED_CORE_DEPENDENCIES, "@privy-io/node"],
+      }).packages.includes("@privy-io/node"),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+for (const [name, source, extra, pattern] of [
+  [
+    "a runtime import of its peer",
+    'import { PrivyClient } from "@privy-io/node";',
+    {},
+    /privy-node entry imports @privy-io\/node/u,
+  ],
+  [
+    "a dynamic import of its peer",
+    'const m = await import("@privy-io/node");',
+    {},
+    /privy-node entry imports @privy-io\/node/u,
+  ],
+  [
+    "a node: builtin",
+    'import { createPublicKey } from "node:crypto";',
+    {},
+    /must not import node: builtins/u,
+  ],
+  [
+    "a node: builtin reached through a module",
+    'import "./x.js";',
+    { "x.js": 'import "node:fs";' },
+    /must not import node: builtins/u,
+  ],
+  [
+    "the browser entry",
+    'import { b } from "./browser.js";',
+    {},
+    /reaches the browser entry/u,
+  ],
+  [
+    "the node-sdk entry",
+    'import "./node-sdk.js";',
+    { "node-sdk.js": "" },
+    /reaches the optional entry module node-sdk\.js/u,
+  ],
+]) {
+  test(`a type-only entry refuses ${name}`, () => {
+    const dir = privyNodeFixture(source, extra);
+    try {
+      assert.throws(
+        () =>
+          checkTypeOnlyEntry({
+            distDir: dir,
+            entry: "privy-node",
+            allowedPackages: ALLOWED_CORE_DEPENDENCIES,
+          }),
+        pattern,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}

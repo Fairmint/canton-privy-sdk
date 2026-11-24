@@ -68,8 +68,31 @@
   node-sdk's `createExternalPartyDirectory` (the party scan over the client) stays in node-sdk, behind
   `createNodeSdkPartyLedger`. No public export of the root, `/browser` or `/server` changed other than the moves above.
 
+### Added
+
+- **`@fairmint/canton-privy-sdk/privy-node`: a ready-made `PrivyManagedWalletAdapter` over `@privy-io/node`** (server
+  only), so the managed quick start needs no hand-written adapter. `createPrivyNodeManagedWalletAdapter({ client,
+authorizationContext })` takes the app's `PrivyClient` (typed as `PrivyNodeClient`, the part it calls) and a function
+  from the wallet's `authorizationKey.keyRef` to Privy's authorization context (`authorization_private_keys`, or
+  `sign_fns` for a KMS); `privyNodeAuthorizationKey({ keyRef, privateKey })` derives the `{ keyRef,
+publicKeyDerBase64 }` the wallet config takes from Privy's base64 PKCS#8 P-256 key. The adapter looks wallets up by
+  `external_id` in order, reads the owner from the wallet's key quorum and refuses (`WALLET_OWNERSHIP_MISMATCH`, before
+  any signing) an owner that is not exactly one key at threshold 1 without users or nested quorums, a wallet with
+  additional signers, and an exported or imported wallet; it creates `canton` wallets owned by the authorization key
+  with the policy IDs and idempotency key, and raw-signs `0x` + the hash with the request expiry. No authorization
+  context for the key is `AUTHORIZATION_KEY_UNAVAILABLE` with no request to Privy. Privy failures are
+  `PRIVY_UNAVAILABLE` with `safeContext.privyStatus` only and no `cause`, since Privy's errors echo the response body;
+  the app secret, the authorization key and signatures never reach a message, `safeContext` or `cause`. Every exact
+  check (key, chain, address, external ID, owner key, policy set, signature) stays in the core. Tested against a fake
+  Privy HTTP API through a real `PrivyClient`.
+- `PrivyNodeClient` and `PrivyNodeManagedWalletAdapterOptions` types.
+
 ### Changed
 
+- `npm run check:boundaries` also forbids `@privy-io/node` and `./privy-node.js` in the root, `/browser`, `/server`
+  (and its modules) and `/node-sdk`, and checks that the built `/privy-node` JavaScript imports neither `@privy-io/node`
+  (its declarations alone name it), a `node:` builtin nor the browser entry. `npm run smoke:package` checks that
+  `/privy-node` loads and works without `@privy-io/node` installed.
 - `npm run check:boundaries` now also walks the built import graph (`.js` and `.d.ts`) of each entry: `.`, `./browser`
   and `./server` may import only `dependencies` and never reach `/node-sdk`; `./node-sdk` may add its peer. It checks
   the dependency policy too (only the core dependencies; node-sdk an optional peer and a devDependency), and cleans
@@ -86,6 +109,8 @@
   devDependency (0.0.297, for the tests and the differential test).
 - Added `@canton-network/core-tx-hashing` 1.2.0 (Apache-2.0; it brings `@canton-network/core-ledger-proto` and
   `@protobuf-ts/runtime`). Only `./server` loads it: `src/server/prepared-hash.ts`, never the root or `/browser` entry.
+- `@privy-io/node` is an optional peer dependency (`>=0.42.0 <0.43.0`, the first release with the `canton` chain type)
+  and a devDependency (0.42.0), used for types by `/privy-node` only. The core installs without it.
 
 ## 0.1.0-rc.13
 

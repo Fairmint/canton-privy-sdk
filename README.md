@@ -15,7 +15,7 @@ digest, lowercase hex), so Privy shows the same fingerprint the party ID ends wi
 the prepared transaction hash or topology multi-hash directly with raw signing (`0x` and the hash: no rehash, no
 prefix), and the provider verifies every signature against the party's key before anything is submitted.
 
-The package has three core entry points and one optional one:
+The package has three core entry points and two optional ones:
 
 - `@fairmint/canton-privy-sdk`: shared types and pure helpers (wire protocol, signing intents, keys, errors)
 - `@fairmint/canton-privy-sdk/browser`: the `user-signed` wallet kind (the provider, party onboarding and the fetch
@@ -25,6 +25,10 @@ The package has three core entry points and one optional one:
 - `@fairmint/canton-privy-sdk/node-sdk` (optional, server only): the ledger and party ports over
   `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, and `createNodeSdkCantonPrivyServer`. It needs the optional peer
   dependency `@fairmint/canton-node-sdk` (>= 0.0.297); the three core entries never import it.
+- `@fairmint/canton-privy-sdk/privy-node` (optional, server only): a ready-made `PrivyManagedWalletAdapter` over
+  `@privy-io/node`'s `PrivyClient`, for the `privy-managed` kind (see [Privy-managed (server)](#privy-managed-server)).
+  It uses the optional peer dependency `@privy-io/node` (tested range `>=0.42.0 <0.43.0`) for its types only: the app
+  passes its own client. The three core entries never import it.
 
 The browser entry never imports server code; a managed provider is server-only. The core entries depend only on
 `@noble/hashes`, `zod` and (the server entry) `@canton-network/core-tx-hashing`: no Canton client. See [`package.json`](package.json)
@@ -847,12 +851,40 @@ logout: a same-user login is offered `create` until Privy lists the wallet again
 
 ## Privy-managed (server)
 
+`npm install @privy-io/node` (0.42.x, the first release with the `canton` chain type) for the ready-made adapter in
+`/privy-node`.
+
 ```ts
 import { createWallet } from "@fairmint/canton-node-sdk/wallets";
+import { PrivyClient } from "@privy-io/node";
+import {
+  createPrivyNodeManagedWalletAdapter,
+  privyNodeAuthorizationKey,
+} from "@fairmint/canton-privy-sdk/privy-node";
 import {
   createCantonPrivyCip103Provider,
   onboardCantonPrivyParty,
 } from "@fairmint/canton-privy-sdk/server";
+
+// The stage's Privy authorization key (base64 PKCS#8 P-256, as Privy's dashboard gives it). Its public key names the
+// wallet's owner; the private key signs each raw-sign request and never enters the SDK's state.
+const authorizationPrivateKey = process.env.PRIVY_AUTHORIZATION_PRIVATE_KEY!;
+const authorizationKey = await privyNodeAuthorizationKey({
+  keyRef: "devnet",
+  privateKey: authorizationPrivateKey,
+});
+const privy = createPrivyNodeManagedWalletAdapter({
+  // Keep the client's logLevel below "debug": Privy's debug logs print the authorization-signature header.
+  client: new PrivyClient({
+    appId: process.env.PRIVY_APP_ID!,
+    appSecret: process.env.PRIVY_APP_SECRET!,
+  }),
+  // The authorization context for a key reference; { sign_fns: [...] } signs with a key held in a KMS instead.
+  authorizationContext: (keyRef) =>
+    keyRef === authorizationKey.keyRef
+      ? { authorization_private_keys: [authorizationPrivateKey] }
+      : undefined,
+});
 
 const wallet = {
   kind: "privy-managed",
@@ -860,7 +892,7 @@ const wallet = {
   chainType: "canton", // required, and the only chain type
   displayName: "Treasury",
   authorizationKey, // { keyRef, publicKeyDerBase64 }: the stage's P-256 authorization key
-  privy, // PrivyManagedWalletAdapter over Privy's server API (below)
+  privy, // the PrivyManagedWalletAdapter above
   policy: {
     id: "treasury-v1",
     privyPolicyIds: ["<privy policy id>"],
@@ -929,49 +961,30 @@ await createWallet({ provider, partyId, network: "devnet" }).acceptMintOffer(
 - Raw-sign idempotency keys cover the wallet, the operation, the policy, the payload and its expiry, so a re-prepared
   operation is signed anew.
 
-A sketch of the adapter over `@privy-io/node` (0.42), mapping Privy's wallet onto `PrivyManagedWalletRecord`. Privy's `public_key` for a
-`canton` wallet is hex (`00` and the 32-byte key); `privyCantonPublicKeyToBase64` (root) converts it. `rawSign`
-receives the hash as `payloadHex`: send it as `params: { hash: "0x" + payloadHex }`, unchanged, and return the
+`createPrivyNodeManagedWalletAdapter({ client, authorizationContext })` (`/privy-node`) is thin; every exact check
+stays in the core:
+
+- `findWalletByExternalIds` lists Privy's wallets by `external_id`, one ID at a time in order (current first, then
+  legacy), for any chain type, so a legacy ID naming another chain's wallet is refused rather than replaced. Two wallets
+  for one ID are `PRIVY_INVALID_RESPONSE`.
+- The owner key comes from the wallet's key quorum (`owner_id`), which must be exactly one authorization key with
+  threshold 1, no users and no nested quorums; the wallet must have no additional signers (they can override its
+  policies) and must never have been exported or imported. Anything else is `WALLET_OWNERSHIP_MISMATCH`, before any
+  signing. `public_key` (hex, `00` and the 32-byte key) is converted with `privyCantonPublicKeyToBase64`.
+- `createWallet` calls `wallets().create` with `chain_type: "canton"`, the external ID, `owner: { public_key }`, the
+  policy IDs and the SDK's idempotency key.
+- `rawSign` calls `wallets().rawSign` with `params: { hash: "0x" + payloadHex }` (no rehash, no prefix), the SDK's
+  idempotency key, `request_expiry` (the operation's expiry) and the `authorization_context` for the wallet's `keyRef`.
+  No context for the key (`undefined`, empty, or a throw) is `AUTHORIZATION_KEY_UNAVAILABLE`, and Privy is not called.
+  The response must be `encoding: "hex"`; the core then verifies the signature against the party's key.
+- A Privy failure is `PRIVY_UNAVAILABLE` with `safeContext.privyStatus` (the HTTP status) only and no `cause`: Privy's
+  error echoes the response body and carries the headers. It is retryable for a connection failure, 408, 429 and 5xx.
+- `@privy-io/node`'s `wallets().create` and `rawSign` take no abort signal, so an abort leaves the request running; the
+  SDK still stops waiting for it.
+
+A hand-written `PrivyManagedWalletAdapter` still works: return `PrivyManagedWalletRecord`s (Privy's `public_key`
+through `privyCantonPublicKeyToBase64`, root), send the hash unchanged as `0x` + `payloadHex`, and return the
 `signature` as `signatureHex`.
-
-```ts
-import { privyCantonPublicKeyToBase64 } from "@fairmint/canton-privy-sdk";
-
-const record = (wallet: Wallet): PrivyManagedWalletRecord => ({
-  walletId: wallet.id,
-  externalId: wallet.external_id!,
-  chainType: wallet.chain_type as "canton", // checked by the SDK
-  address: wallet.address, // the Canton fingerprint, checked against the key
-  publicKeyBase64: privyCantonPublicKeyToBase64(wallet.public_key!),
-  ownerAuthorizationPublicKeyDerBase64: ownerKeyOf(wallet), // the owner key quorum's P-256 key
-  policyIds: wallet.policy_ids as [string, ...string[]],
-});
-const privy: PrivyManagedWalletAdapter = {
-  // Your lookup of the wallet by external_id (current first, then legacy), as record(...), or null.
-  findWalletByExternalIds: async ({ externalIds }) =>
-    findByExternalId(externalIds),
-  createWallet: async (input) =>
-    record(
-      await client.wallets().create({
-        chain_type: input.chainType, // "canton"
-        external_id: input.externalId,
-        display_name: input.displayName,
-        owner: { public_key: input.ownerAuthorizationPublicKeyDerBase64 },
-        policy_ids: [...input.policyIds],
-        idempotency_key: input.idempotencyKey,
-      }),
-    ),
-  rawSign: async (input) => {
-    const { signature } = await client.wallets().rawSign(input.walletId, {
-      params: { hash: `0x${input.payloadHex}` }, // no rehash, no prefix
-      idempotency_key: input.idempotencyKey,
-      request_expiry: Date.parse(input.expiresAt),
-      authorization_context: authorizationContextFor(input.authorizationKeyRef),
-    });
-    return { signatureHex: signature };
-  },
-};
-```
 
 ## Errors
 
