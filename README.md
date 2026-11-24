@@ -769,7 +769,7 @@ the other wallets, a linked embedded one first, so the `select` step may list th
 selected until Privy catches up. A user returning with the same `id` gets their own wallet again; the page's first
 login and unrecorded wallets are never excluded. `setWallet()` may still pick an excluded wallet (the user's choice);
 it is kept while listed, not held over an empty list. The rule is id-based: while Privy's first states after a logout
-still carry the old user object, or carry no `id`, it cannot tell the users apart (transient), and an in-place switch
+still carry the old user object, or carry no `id`, it cannot tell the users apart, and a wallet recorded for the wrong user in that window stays excluded for the other one until `linkedAccounts` links it, and an in-place switch
 whose first states carry no `id` is taken for the same user until an `id` arrives (a known gap). Privy itself still
 refuses a real second wallet (`wallet-exists`). A create that settles after a logout or another user selects nothing for the next user. While Privy's wallet list is not
 ready (`walletStep` `loading`), which may still bring the user's embedded wallet, `createWallet()` is refused

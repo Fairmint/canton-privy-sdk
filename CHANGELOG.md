@@ -24,7 +24,7 @@ Fixes to rc.9's setup session and identity-token reader in `@fairmint/canton-pri
   with the same `id` gets their own wallet again, whatever logins came between. `setWallet()` may still pick an
   excluded wallet (kept while listed, not held over an empty list). A page's first login is unchanged. The rule is
   id-based: while Privy's first states after a logout still carry the old user object, or no `id`, it cannot tell the
-  users apart (transient); an in-place switch whose first states carry no `id` is taken for the same user until an
+  users apart, and a wallet recorded for the wrong user then stays excluded for the other until `linkedAccounts` links it; an in-place switch whose first states carry no `id` is taken for the same user until an
   `id` arrives (a known gap). Privy itself still refuses a real second wallet.
 - **New refusal `not-ready`.** `createWallet()` while Privy's wallet list is not ready (`walletStep` `loading`) is
   refused `not-ready` (it called Privy): the list may still bring the user's embedded wallet. Add it to an exhaustive

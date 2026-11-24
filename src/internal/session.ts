@@ -228,7 +228,7 @@ export type CantonPrivySessionErrorPhase =
  * their own wallet again, whatever logins came between. `setWallet()` may still select an excluded wallet (the user's
  * choice); it is then kept while listed but not held over an empty list. A page's first login excludes nothing. A
  * create that settles after a logout or another user selects nothing. The rule is id-based: while Privy's first states
- * after a logout still carry the old user object, or carry no `id`, it cannot tell the users apart (transient); Privy
+ * after a logout still carry the old user object, or carry no `id`, it cannot tell the users apart, and a wallet recorded for the wrong user then stays excluded for the other until `linkedAccounts` links it; Privy
  * itself still refuses a real second wallet (`wallet-exists`). Known gap: another user is seen only by a logout or a
  * new non-empty `id`, so an in-place switch whose first states carry no `id` (or a switch from a login that never had
  * one) is taken for the same user until an `id` arrives.
@@ -672,7 +672,7 @@ export function createCantonPrivySessionCore<
    * `id`, or an earlier id-less login), and not linked by the current user's `linkedAccounts`. A wallet with no record
    * (so every wallet of the page's first login) is never excluded; a returning user with the same `id` matches its own
    * records. The rule is id-based: while Privy's first states after a logout still carry the old user object, or carry
-   * no `id`, it cannot tell the users apart (transient). Privy itself still refuses a real second wallet.
+   * no `id`, it cannot tell the users apart, and a wallet recorded for the wrong user then stays excluded for the other until `linkedAccounts` links it. Privy itself still refuses a real second wallet.
    */
   function excludedWallet(address: string): boolean {
     const owner = walletOwners.get(address);
