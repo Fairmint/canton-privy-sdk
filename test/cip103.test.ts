@@ -7,6 +7,7 @@ import {
   deriveCantonEd25519PublicKeyFingerprint,
   isCantonPrivyProvider,
   normalizeEd25519PublicKeyForCanton,
+  toSafeCantonPrivyError,
   type CantonPrivyCip103Account,
   type CantonPrivyCip103Client,
   type CantonPrivyCip103Command,
@@ -340,6 +341,27 @@ function ownershipMessage(partyId: string): string {
     "Issued At: 2026-11-16T12:00:00.000Z",
     "Expiration Time: 2026-11-16T12:05:00.000Z",
   ].join("\n");
+}
+
+/** The binding token with `state.preparedTransaction` replaced and the original MAC kept (a transport's substitution). */
+function withPreparedTransaction(
+  token: string,
+  preparedTransaction: string,
+): string {
+  const [prefix, body, mac, ...rest] = token.split(".");
+  if (prefix === undefined || body === undefined || mac === undefined) {
+    throw new Error("unexpected binding token shape");
+  }
+  const decoded = JSON.parse(
+    Buffer.from(body, "base64url").toString("utf8"),
+  ) as { operation: unknown; state: Record<string, unknown> };
+  decoded.state = { ...decoded.state, preparedTransaction };
+  return [
+    prefix,
+    Buffer.from(JSON.stringify(decoded), "utf8").toString("base64url"),
+    mac,
+    ...rest,
+  ].join(".");
 }
 
 describe("CIP-0103 provider", () => {
@@ -718,6 +740,48 @@ describe("CIP-0103 provider", () => {
       data: { submitted: false, backendCode: 4100 },
     });
     for (const { ledger } of [badSignature, badToken]) {
+      expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses execute when a transport substitutes the prepared transaction", async () => {
+    const other = await buildPreparedTransaction({
+      partyId: "mallory::1220ab",
+      commandId: "cmd-sub",
+      note: "substituted",
+    });
+    const substitute = (mutate: (params: Record<string, unknown>) => void) =>
+      setup({
+        hook: async (op, body, forward) => {
+          if (op === "execute")
+            mutate(body["params"] as Record<string, unknown>);
+          return forward();
+        },
+      });
+    const swapped = await substitute((params) => {
+      params["bindingToken"] = withPreparedTransaction(
+        String(params["bindingToken"]),
+        other.preparedTransaction,
+      );
+    });
+    await expect(
+      swapped.provider.request(prepareExecute({ commandId: "cmd-sub" })),
+    ).rejects.toMatchObject({
+      code: -32000,
+      data: { commandId: "cmd-sub", submitted: false, backendCode: 4100 },
+    });
+    const added = await substitute((params) => {
+      params["preparedTransaction"] = other.preparedTransaction;
+    });
+    await expect(
+      added.provider.request(prepareExecute({ commandId: "cmd-sub" })),
+    ).rejects.toMatchObject({
+      code: -32000,
+      data: { commandId: "cmd-sub", submitted: false, backendCode: -32602 },
+    });
+    for (const { privy, ledger } of [swapped, added]) {
+      // The user signed the real hash once; nothing reached the ledger.
+      expect(privy.signRawHash).toHaveBeenCalledTimes(1);
       expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
     }
   });
@@ -1935,6 +1999,142 @@ describe("CIP-0103 backend", () => {
     expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
   });
 
+  it("never executes bytes other than the ones prepared and signed", async () => {
+    const { key, account: alice } = await account();
+    const ledger = createLedger();
+    const { backend } = await createBackend({ ledger });
+    const opA = await prepareOp(backend, alice);
+    const resultB = (await backend.handle(
+      envelope("prepare", alice, {
+        commandId: "cmd-b",
+        command: mintOfferCommand("00d2"),
+      }),
+      SESSION,
+    )) as {
+      body: {
+        result: {
+          operationId: string;
+          requestId: string;
+          bindingToken: string;
+          payloadHex: string;
+        };
+      };
+    };
+    const opB = resultB.body.result;
+    const [preparedA, preparedB] = await Promise.all(
+      ledger.mocks.prepareSubmission.mock.results.map(
+        (result) =>
+          result.value as ReturnType<
+            CantonPrivyCip103Ledger["prepareSubmission"]
+          >,
+      ),
+    );
+    if (!preparedA || !preparedB) throw new Error("expected two prepares");
+    const txA = preparedA.preparedTransaction;
+    const txB = preparedB.preparedTransaction;
+    expect(txA).not.toBe(txB);
+    expect(opA.payloadHex).toBe(preparedA.preparedTransactionHashHex);
+    const goodA = await signedSubmission(key, opA);
+    const goodB = await signedSubmission(key, opB);
+
+    // A token that looks valid: the same operation, issued under another secret, carrying B's bytes.
+    const attacker = await createCantonPrivyOperationIssuer({
+      audience: AUDIENCE,
+      secret: "attacker-binding-secret-with-32-bytes!",
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+    });
+    const forged = await attacker.issue({
+      requestId: opA.requestId,
+      purpose: "interactive-submission",
+      partyId: alice.partyId,
+      publicKeyBase64: alice.publicKeyBase64,
+      synchronizerId: SYNCHRONIZER,
+      payloadHex: opA.payloadHex,
+      context: {
+        commandId: "cmd",
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+      },
+      state: {
+        preparedTransaction: txB,
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+        commandId: "cmd",
+      },
+    });
+    // The operation ID does not depend on the secret.
+    expect(forged.operationId).toBe(opA.operationId);
+
+    const cases: [string, Record<string, unknown>, number, number][] = [
+      [
+        "B's bytes in A's token, A's MAC kept",
+        {
+          ...goodA,
+          bindingToken: withPreparedTransaction(goodA.bindingToken, txB),
+        },
+        401,
+        4100,
+      ],
+      [
+        "A token from another secret, with A's genuine signature",
+        { ...goodA, bindingToken: forged.bindingToken },
+        401,
+        4100,
+      ],
+      [
+        "an extra preparedTransaction param",
+        { ...goodA, preparedTransaction: txB },
+        400,
+        -32602,
+      ],
+      [
+        "B's operation with A's signature",
+        { ...goodB, signatureBase64: goodA.signatureBase64 },
+        400,
+        -32602,
+      ],
+      [
+        "A's operation ID with B's token",
+        { ...goodA, bindingToken: goodB.bindingToken },
+        401,
+        4100,
+      ],
+    ];
+    for (const [name, submission, status, code] of cases) {
+      await expect(
+        backend.handle(envelope("execute", alice, submission), SESSION),
+        name,
+      ).resolves.toMatchObject({
+        status,
+        body: { error: { code, data: { submitted: false } } },
+      });
+    }
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+
+    // Neither operation was used up, and each executes exactly the bytes its prepare returned.
+    await expect(
+      backend.handle(envelope("execute", alice, goodA), SESSION),
+    ).resolves.toMatchObject({ status: 200 });
+    await expect(
+      backend.handle(envelope("execute", alice, goodB), SESSION),
+    ).resolves.toMatchObject({ status: 200 });
+    expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledTimes(2);
+    expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        preparedTransaction: txA,
+        signatureBase64: goodA.signatureBase64,
+        submissionId: opA.operationId,
+      }),
+    );
+    expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        preparedTransaction: txB,
+        signatureBase64: goodB.signatureBase64,
+        submissionId: opB.operationId,
+      }),
+    );
+  });
+
   it("answers 4200 for a read the participant does not serve, so node-sdk falls back", async () => {
     const { account: alice } = await account();
     const ledger = createLedger();
@@ -2595,6 +2795,52 @@ describe("privy-managed provider", () => {
       ).rejects.toThrowError(/wallet\.privy/u);
     }
     expect(setup.adapter.findWalletByExternalIds).not.toHaveBeenCalled();
+  });
+
+  it("refuses a wallet with no authorization key, before Privy, without leaking it", async () => {
+    const setup = await managedSetup();
+    const real = setup.wallet.authorizationKey;
+    const secretRef = "ssm://stage/secret-ref-XYZ";
+    const values: unknown[] = [
+      undefined,
+      null,
+      {},
+      "ssm://stage/secret-ref-XYZ",
+      { keyRef: secretRef },
+      { publicKeyDerBase64: real.publicKeyDerBase64 },
+      { keyRef: "", publicKeyDerBase64: real.publicKeyDerBase64 },
+      { keyRef: "   ", publicKeyDerBase64: real.publicKeyDerBase64 },
+      { keyRef: secretRef, publicKeyDerBase64: "" },
+      { keyRef: secretRef, publicKeyDerBase64: "   " },
+      { keyRef: secretRef, publicKeyDerBase64: "not base64!" },
+    ];
+    for (const authorizationKey of values) {
+      const error = await createManagedProvider({
+        wallet: {
+          ...setup.wallet,
+          authorizationKey: authorizationKey as never,
+        },
+        audience: AUDIENCE,
+        partyId: setup.key.partyId,
+        networkId: "canton:devnet",
+        backend: setup.backend,
+        auth: { type: "managed", publicKeyBase64: setup.key.publicKeyBase64 },
+      }).catch((caught: unknown) => caught);
+      const name = JSON.stringify(authorizationKey) ?? "undefined";
+      expect(error, name).toMatchObject({
+        code: "AUTHORIZATION_KEY_UNAVAILABLE",
+        phase: "authorization-key",
+        retryable: false,
+      });
+      const text = `${String((error as Error).message)}\n${JSON.stringify(toSafeCantonPrivyError(error))}`;
+      expect(text, name).not.toContain("secret-ref-XYZ");
+      expect(text, name).not.toContain(real.publicKeyDerBase64);
+    }
+    expect(setup.adapter.findWalletByExternalIds).not.toHaveBeenCalled();
+    expect(setup.adapter.createWallet).not.toHaveBeenCalled();
+    expect(setup.adapter.rawSign).not.toHaveBeenCalled();
+    expect(setup.wallet.policy.authorize).not.toHaveBeenCalled();
+    expect(setup.ledger.prepareSubmission).not.toHaveBeenCalled();
   });
 
   it("signs a message only when allowMessage and the policy both allow it", async () => {

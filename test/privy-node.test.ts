@@ -626,6 +626,28 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
     }
   });
 
+  it("refuses a wallet with no authorization key before any Privy request", async () => {
+    for (const authorizationKey of [
+      undefined,
+      { keyRef: "stage" },
+      { keyRef: " ", publicKeyDerBase64: "" },
+    ]) {
+      const s = await setup({
+        wallet: { authorizationKey: authorizationKey as never },
+      });
+      for (const run of [() => s.onboard(), () => s.provider()]) {
+        const error = await run().catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(CantonPrivyError);
+        expect(error).toMatchObject({
+          code: "AUTHORIZATION_KEY_UNAVAILABLE",
+          phase: "authorization-key",
+        });
+        expectNoSecrets(error, [APP_SECRET, s.authorization.privateKey]);
+      }
+      expect(s.api.requests).toHaveLength(0);
+    }
+  });
+
   it("refuses a signature from another key before execute", async () => {
     const s = await setup();
     await s.onboard();

@@ -11,6 +11,7 @@ import {
   normalizePrivySignatureBytes,
   privyCantonPublicKeyToBase64,
   privyCantonWalletPublicKeyBase64,
+  toSafeCantonPrivyError,
   verifyCantonEd25519Signature,
   type CantonPrivyCip103Client,
   type CantonPrivyPreparedOperation,
@@ -947,6 +948,62 @@ describe("privy-managed wallet resolution and onboarding", () => {
       }),
     ).rejects.toMatchObject({ code: "AUTHORIZATION_KEY_UNAVAILABLE" });
     expect(adapter.findWalletByExternalIds).not.toHaveBeenCalled();
+  });
+
+  it("refuses onboarding with no authorization key, creating no wallet and allocating nothing", async () => {
+    const { adapter, authorizationKey, policy, partyLedger, wallet, onboard } =
+      await managedSetup();
+    const secretRef = "ssm://stage/secret-ref-XYZ";
+    const der = authorizationKey.publicKeyDerBase64;
+    for (const value of [
+      undefined,
+      null,
+      {},
+      { keyRef: secretRef },
+      { keyRef: "", publicKeyDerBase64: der },
+      { keyRef: "   ", publicKeyDerBase64: der },
+      { keyRef: secretRef, publicKeyDerBase64: "" },
+      { keyRef: secretRef, publicKeyDerBase64: "not base64!" },
+    ]) {
+      const name = JSON.stringify(value) ?? "undefined";
+      // allowCreate: deny by default even where a wallet may be created.
+      const error = await onboard({
+        wallet: { ...wallet, authorizationKey: value as never },
+        allowCreate: true,
+      }).catch((caught: unknown) => caught);
+      expect(error, name).toBeInstanceOf(CantonPrivyError);
+      expect(error, name).toMatchObject({
+        code: "AUTHORIZATION_KEY_UNAVAILABLE",
+        phase: "authorization-key",
+      });
+      const text = `${(error as Error).message}\n${JSON.stringify(toSafeCantonPrivyError(error))}`;
+      expect(text, name).not.toContain("secret-ref-XYZ");
+      expect(text, name).not.toContain(der);
+    }
+    expect(adapter.findWalletByExternalIds).not.toHaveBeenCalled();
+    expect(adapter.createWallet).not.toHaveBeenCalled();
+    expect(adapter.rawSign).not.toHaveBeenCalled();
+    expect(policy.authorize).not.toHaveBeenCalled();
+    expect(partyLedger.generateTopology).not.toHaveBeenCalled();
+    expect(partyLedger.allocate).not.toHaveBeenCalled();
+  });
+
+  it("raw-signs with the authorization keyRef it validated, trimmed", async () => {
+    const { adapter, authorizationKey, wallet, onboard } = await managedSetup();
+    await expect(
+      onboard({
+        wallet: {
+          ...wallet,
+          authorizationKey: {
+            ...authorizationKey,
+            keyRef: `  ${authorizationKey.keyRef}  `,
+          },
+        },
+      }),
+    ).resolves.toMatchObject({ outcome: "created" });
+    expect(adapter.rawSign).toHaveBeenCalledWith(
+      expect.objectContaining({ authorizationKeyRef: authorizationKey.keyRef }),
+    );
   });
 
   it("maps malformed managed-wallet metadata to a typed Privy response error", async () => {

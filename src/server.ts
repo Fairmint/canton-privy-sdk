@@ -594,6 +594,8 @@ function createManagedSeam(
   const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
     wallet.publicKeyBase64,
   );
+  // The reference resolveManagedWallet validated (trimmed), fixed for the seam's lifetime.
+  const authorizationKeyRef = spec.authorizationKey.keyRef.trim();
   return {
     kind: "privy-managed",
     publicKeyBase64,
@@ -672,7 +674,7 @@ function createManagedSeam(
       try {
         const pending = spec.privy.rawSign({
           walletId: wallet.walletId,
-          authorizationKeyRef: spec.authorizationKey.keyRef,
+          authorizationKeyRef,
           payloadHex,
           idempotencyKey,
           expiresAt,
@@ -819,12 +821,31 @@ async function validateAuthorizationKey(
       "wallet.authorizationKey is required.",
     );
   }
-  const keyRef = validateRequiredString(value.keyRef, "authorization keyRef");
-  const publicKeyDerBase64 = validateRequiredString(
-    value.publicKeyDerBase64,
-    "authorization publicKeyDerBase64",
-  );
-  const der = base64ToBytes(publicKeyDerBase64);
+  // Missing or blank configuration is a missing key, not caller input; no message names the values.
+  const required = (field: unknown): string => {
+    const normalized = typeof field === "string" ? field.trim() : "";
+    if (!normalized || normalized.length > 512 || /[\r\n]/u.test(normalized)) {
+      throw new CantonPrivyError(
+        "AUTHORIZATION_KEY_UNAVAILABLE",
+        "authorization-key",
+        "wallet.authorizationKey needs a keyRef and a P-256 publicKeyDerBase64.",
+      );
+    }
+    return normalized;
+  };
+  const keyRef = required(value.keyRef);
+  const publicKeyDerBase64 = required(value.publicKeyDerBase64);
+  let der: Uint8Array;
+  try {
+    der = base64ToBytes(publicKeyDerBase64);
+  } catch (cause) {
+    throw new CantonPrivyError(
+      "AUTHORIZATION_KEY_UNAVAILABLE",
+      "authorization-key",
+      "The Privy authorization key must be a P-256 SPKI public key.",
+      { cause },
+    );
+  }
   const p256SpkiPrefix = base64ToBytes("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE");
   if (
     der.length !== 91 ||

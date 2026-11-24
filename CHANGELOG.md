@@ -102,6 +102,21 @@ publicKeyDerBase64 }` the wallet config takes from Privy's base64 PKCS#8 P-256 k
 - Custom `CantonPrivyCip103Ledger` ports and test doubles must return a real prepared transaction (the JSON API's base64
   protobuf, unchanged) and Canton's own 32-byte hash of it; a placeholder transaction or hash is now refused.
   `createNodeSdkCip103Ledger` already does.
+- A privy-managed wallet whose `authorizationKey` is missing, blank or has no `keyRef` or `publicKeyDerBase64` (or a DER
+  that is not base64) is now `AUTHORIZATION_KEY_UNAVAILABLE` (phase `authorization-key`), not `INVALID_SIGNING_REQUEST`
+  (phase `input`). Either way it is refused before any Privy call, and no message names the key reference or the key.
+  Raw signing passes Privy the trimmed `keyRef` that was validated, not the value as written.
+
+### Tests
+
+- Negative tests from the grant, end to end through the CIP-0103 backend and the browser provider: an execute whose
+  binding token carries other prepared-transaction bytes under the original MAC, a token for the same operation issued
+  under another secret with a genuine signature over the prepared hash, an extra `preparedTransaction` param, another
+  operation's signature and another operation's token are each refused as not submitted, the ledger is never called,
+  neither operation is used up, and each then executes exactly the bytes its prepare returned.
+- A managed wallet with no authorization key (missing, empty or blank fields, not base64) is refused on the provider,
+  onboarding (with `allowCreate`) and `/privy-node` paths before any Privy request, wallet creation, policy call or
+  ledger call, without its key reference or key in the error or `toSafeCantonPrivyError`.
 
 ### Dependencies
 
