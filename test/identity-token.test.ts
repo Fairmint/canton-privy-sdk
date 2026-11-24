@@ -336,7 +336,7 @@ describe("createPrivyIdentityTokenReader", () => {
     await expect(a4).resolves.toBe("token-a2");
   });
 
-  it("keeps a read's fetch when the push for the user it sampled lands after it (child effect before parent)", async () => {
+  it("drops a read's fetch at every push, even one naming the user it sampled (child effect before parent)", async () => {
     for (const before of [undefined, "user-a", null] as const) {
       let user: string | null = before ?? null;
       const answers: ((token: string | null) => void)[] = [];
@@ -358,14 +358,82 @@ describe("createPrivyIdentityTokenReader", () => {
         await early;
       }
       user = "user-b";
-      // The child's mount effect reads first: it samples B and starts a fetch in B's session.
+      // The child's mount effect reads first: it samples B and starts a fetch that may predate B's session.
       const b1 = read();
-      // Then the parent's user-change effect pushes B, and again on a re-render: neither drops that fetch.
+      const calls = fetch.mock.calls.length;
+      // Then the parent's user-change effect pushes B: the fetch is dropped, and the next read fetches afresh.
       read.userChanged("user-b");
-      read.userChanged("user-b");
+      answers[answers.length - 1]!("stale");
+      await expect(b1).resolves.toBeNull();
+      const b2 = read();
+      expect(fetch).toHaveBeenCalledTimes(calls + 1);
       answers[answers.length - 1]!("token-b");
-      await expect(b1).resolves.toBe("token-b");
+      await expect(b2).resolves.toBe("token-b");
     }
+  });
+
+  it("a dropped fetch settling while userId lags never counts as a switch", async () => {
+    let user: string | null = "user-a";
+    const answers: ((token: string | null) => void)[] = [];
+    const fetch = vi.fn(
+      () =>
+        new Promise<string | null>((res) => {
+          answers.push(res);
+        }),
+    );
+    const read = createPrivyIdentityTokenReader({
+      current: () => null,
+      fetch,
+      userId: () => user,
+    });
+    const a1 = read();
+    read.userChanged("user-b");
+    user = "user-b";
+    const b1 = read();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    // A's dropped fetch settles while `userId` still (or again) answers A.
+    user = "user-a";
+    answers[0]!("token-a");
+    await expect(a1).resolves.toBeNull();
+    user = "user-b";
+    // B's fetch is still the one in flight: a read shares it, and it answers B.
+    const b2 = read();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    answers[1]!("token-b");
+    await expect(Promise.all([b1, b2])).resolves.toEqual([
+      "token-b",
+      "token-b",
+    ]);
+  });
+
+  it("a fetch a lagging sample started after a logout does not survive a same-id login", async () => {
+    let user: string | null = "user-a";
+    const answers: ((token: string | null) => void)[] = [];
+    const fetch = vi.fn(
+      () =>
+        new Promise<string | null>((res) => {
+          answers.push(res);
+        }),
+    );
+    const read = createPrivyIdentityTokenReader({
+      current: () => null,
+      fetch,
+      userId: () => user,
+    });
+    // Logged out: the push says null, but the app's ref still answers A, so this read samples A and fetches while
+    // Privy has no session.
+    read.userChanged(null);
+    const lagging = read();
+    user = null;
+    // A logs in again: the push names the user that read sampled, and still drops its fetch.
+    user = "user-a";
+    read.userChanged("user-a");
+    const a1 = read();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    answers[0]!("logged-out");
+    await expect(lagging).resolves.toBeNull();
+    answers[1]!("token-a");
+    await expect(a1).resolves.toBe("token-a");
   });
 
   it("drops a fetch across A -> B -> A pushed with ids, with no read in between", async () => {
@@ -402,7 +470,7 @@ describe("createPrivyIdentityTokenReader", () => {
     await expect(a3).resolves.toBeNull();
   });
 
-  it("a push clears a missing mark a lagging sample set while logged out, even for a user already seen", async () => {
+  it("a push of another user clears the missing mark set while logged out", async () => {
     let user: string | null = "user-a";
     let loggedIn = true;
     const fetch = vi.fn(async () => (loggedIn ? "token-a" : null));
@@ -412,18 +480,18 @@ describe("createPrivyIdentityTokenReader", () => {
       userId: () => user,
     });
     await expect(read()).resolves.toBe("token-a");
-    // Logged out: the push says null, but the app's ref still answers A for a tick.
+    // Logged out: the push says null, but the app's ref still answers A for a tick (never sampled after a push).
     loggedIn = false;
     read.userChanged(null);
     await expect(read()).resolves.toBeNull();
-    // Logged in again as A: the push names the user that read sampled, and still clears its mark.
+    // Logged in again as A: a change from null, so the mark is cleared.
     loggedIn = true;
     read.userChanged("user-a");
     await expect(read()).resolves.toBe("token-a");
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
-  it("a fetch pending at a push that kept it answers its caller but marks no one missing", async () => {
+  it("a fetch pending at a push is dropped and marks no one missing", async () => {
     let user: string | null = null;
     const answers: ((token: string | null) => void)[] = [];
     const fetch = vi.fn(
@@ -500,6 +568,138 @@ describe("createPrivyIdentityTokenReader", () => {
     ]);
     answers[1]!("token-b");
     await expect(b1).resolves.toBeNull();
+  });
+
+  describe("once the app pushes", () => {
+    function pendingReader(userId: () => string | null) {
+      const answers: ((token: string | null) => void)[] = [];
+      const fetch = vi.fn(
+        () =>
+          new Promise<string | null>((res) => {
+            answers.push(res);
+          }),
+      );
+      const read = createPrivyIdentityTokenReader({
+        current: () => null,
+        fetch,
+        userId,
+      });
+      return { read, fetch, answers };
+    }
+
+    it("a read after a push keeps its fetch and answers its token, even while userId lags", async () => {
+      // The app's ref still answers A when B is pushed, and flips back and forth meanwhile.
+      let user: string | null = "user-a";
+      const { read, fetch, answers } = pendingReader(() => user);
+      read.userChanged("user-b");
+      const b1 = read();
+      user = "user-b";
+      const b2 = read();
+      user = "user-a";
+      const b3 = read();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      answers[0]!("token-b");
+      await expect(Promise.all([b1, b2, b3])).resolves.toEqual([
+        "token-b",
+        "token-b",
+        "token-b",
+      ]);
+    });
+
+    it("a repeated push of the same user keeps the pending fetch and the missing mark", async () => {
+      const { read, fetch, answers } = pendingReader(() => "user-b");
+      read.userChanged("user-b");
+      const b1 = read();
+      read.userChanged("user-b");
+      read.userChanged("user-b");
+      const b2 = read();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      answers[0]!(null);
+      await expect(Promise.all([b1, b2])).resolves.toEqual([null, null]);
+      read.userChanged("user-b");
+      await expect(read()).resolves.toBeNull();
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("a logout then a login of the same user drops the pending fetch", async () => {
+      const { read, fetch, answers } = pendingReader(() => "user-a");
+      read.userChanged("user-a");
+      const a1 = read();
+      read.userChanged(null);
+      read.userChanged("user-a");
+      const a2 = read();
+      expect(fetch).toHaveBeenCalledTimes(2);
+      answers[0]!("logged-out");
+      answers[1]!("token-a");
+      await expect(Promise.all([a1, a2])).resolves.toEqual([null, "token-a"]);
+    });
+
+    it("a push without an id always drops the pending fetch", async () => {
+      const { read, fetch, answers } = pendingReader(() => "user-a");
+      read.userChanged();
+      const first = read();
+      read.userChanged();
+      const second = read();
+      expect(fetch).toHaveBeenCalledTimes(2);
+      answers[0]!("stale");
+      answers[1]!("token");
+      await expect(Promise.all([first, second])).resolves.toEqual([
+        null,
+        "token",
+      ]);
+    });
+
+    it("after a push with no id, reads sample userId, so an id that arrives later starts its own session", async () => {
+      let user: string | null = null;
+      const fetch = vi
+        .fn<() => Promise<string | null>>()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValue("tok-b");
+      const read = createPrivyIdentityTokenReader({
+        current: () => null,
+        fetch,
+        userId: () => user,
+      });
+      read.userChanged(null);
+      read.userChanged(undefined);
+      await expect(read()).resolves.toBeNull();
+      await expect(read()).resolves.toBeNull();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      user = "b";
+      await expect(read()).resolves.toBe("tok-b");
+      expect(fetch).toHaveBeenCalledTimes(2);
+      // The session's later push of the same id keeps the user's state.
+      read.userChanged("b");
+      await expect(read()).resolves.toBe("tok-b");
+    });
+
+    it("a push with an id stops the sampling a push with no id started", async () => {
+      let user: string | null = "user-b";
+      const { read, fetch, answers } = pendingReader(() => user);
+      read.userChanged();
+      read.userChanged("user-b");
+      const b1 = read();
+      user = "user-a";
+      const b2 = read();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      answers[0]!("token-b");
+      await expect(Promise.all([b1, b2])).resolves.toEqual([
+        "token-b",
+        "token-b",
+      ]);
+    });
+
+    it("before any push, a read's sample of another user still drops the pending fetch", async () => {
+      let user: string | null = "user-a";
+      const { read, fetch, answers } = pendingReader(() => user);
+      const a1 = read();
+      user = "user-b";
+      const b1 = read();
+      expect(fetch).toHaveBeenCalledTimes(2);
+      answers[0]!("token-a");
+      answers[1]!("token-b");
+      await expect(Promise.all([a1, b1])).resolves.toEqual([null, "token-b"]);
+    });
   });
 
   it("refuses a timeoutMs that is not a whole number of milliseconds from 1 to 2147483647", () => {

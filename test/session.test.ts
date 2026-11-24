@@ -12,6 +12,7 @@ import {
 } from "../src/index.js";
 import {
   createCantonPrivyFetchClient,
+  createPrivyIdentityTokenReader,
   createCantonPrivySession,
   type CantonPrivyBackendPurpose,
   type CantonPrivyHookState,
@@ -62,6 +63,19 @@ function external(key: TestKey): FakeWallet {
   return {
     address: key.address,
     standardWallet: { name: "Phantom", isPrivyWallet: false },
+  };
+}
+
+/** A Privy user whose `linkedAccounts` links `keys` as Solana embedded wallets. */
+function linkedUser(id: string, ...keys: TestKey[]) {
+  return {
+    id,
+    linkedAccounts: keys.map((key) => ({
+      type: "wallet",
+      walletClientType: "privy",
+      chainType: "solana",
+      address: key.address,
+    })),
   };
 }
 
@@ -341,7 +355,13 @@ describe("wallet selection", () => {
     t.session.update(t.hook({ authenticated: false }));
     expect(t.session.getSnapshot().error).toBeNull();
 
-    t.session.update(t.hook({ wallets: [embedded(a!), embedded(b!)] }));
+    // A later login: Privy's embedded wallet is selected at once when `linkedAccounts` links it.
+    t.session.update(
+      t.hook({
+        wallets: [embedded(a!), embedded(b!)],
+        user: linkedUser("alice", a!, b!),
+      }),
+    );
     await expect(t.session.load()).resolves.toEqual({ status: "failed" });
     // Selecting the same wallet again is no change: the failure stays.
     t.session.setWallet(t.session.getSnapshot().wallet!.address);
@@ -530,10 +550,11 @@ describe("wallet selection", () => {
       t.hook({
         wallets: [embedded(theirs!)],
         createWallet,
-        user: { id: "did:privy:b" },
+        user: linkedUser("did:privy:b", theirs!),
       }),
     );
-    // Selected at once, in the same update: the old user's create no longer holds the selection.
+    // Selected at once, in the same update (linkedAccounts links it to the new user): the old user's create no longer
+    // holds the selection.
     expect(t.session.getSnapshot().wallet?.address).toBe(theirs!.address);
     await expect(result).resolves.toEqual({ status: "superseded" });
     expect(t.session.getSnapshot()).toMatchObject({
@@ -892,12 +913,36 @@ describe("wallet selection", () => {
     t.session.update(t.hook({ authenticated: false, user: null }));
     t.session.update(t.hook({ user: null }));
     expect(userChanged).toHaveBeenLastCalledWith(undefined);
+    // Its id, once it arrives, is pushed once.
+    const before = userChanged.mock.calls.length;
+    t.session.update(t.hook({ user: { id: "did:privy:b" } }));
+    t.session.update(t.hook({ user: { id: "did:privy:b" } }));
+    expect(userChanged.mock.calls.slice(before)).toEqual([["did:privy:b"]]);
     // A reader that throws does not break the session.
     userChanged.mockImplementation(() => {
       throw new Error("boom");
     });
     t.session.update(t.hook({ authenticated: false, user: null }));
     expect(t.session.getSnapshot().phase).toBe("login");
+  });
+
+  it("an id-less login whose first read finds no token still reads the user's token once the id arrives", async () => {
+    let token: string | null = null;
+    const fetch = vi.fn(async () => token);
+    // The app's ref has no id either: only the session learns it.
+    const reader = createPrivyIdentityTokenReader({
+      current: () => null,
+      fetch,
+      userId: () => null,
+    });
+    const t = await setup({ session: { identityTokenReader: reader } });
+    t.session.update(t.hook({ authenticated: false, user: null }));
+    t.session.update(t.hook({ user: null }));
+    await expect(reader()).resolves.toBeNull();
+    token = "tok-b";
+    t.session.update(t.hook({ user: { id: "did:privy:b" } }));
+    await expect(reader()).resolves.toBe("tok-b");
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("lets a logout supersede the first createWallet while it is pending", async () => {
@@ -1301,7 +1346,8 @@ describe("load and the returning visit", () => {
     });
     // Logout and a new login while the first restore is still pending.
     t.session.update(t.hook({ authenticated: false }));
-    t.session.update(t.hook());
+    // A later login: Privy's embedded wallet is selected at once when `linkedAccounts` links it.
+    t.session.update(t.hook({ user: linkedUser("alice", key) }));
     gate.resolve({ audience: AUDIENCE, networkId: NETWORK_ID });
     await waitForPhase(t.session, "ready");
     expect(option.live.getRetainKey()).toBe(`alice::${key.fingerprint}`);
@@ -1325,7 +1371,8 @@ describe("load and the returning visit", () => {
     t.session.update(t.hook({ authenticated: false }));
     expect(t.session.getSnapshot().partyId).toBeNull();
     // The next login recovers the party again, with no further restore() call.
-    t.session.update(t.hook());
+    // A later login: Privy's embedded wallet is selected at once when `linkedAccounts` links it.
+    t.session.update(t.hook({ user: linkedUser("alice", key) }));
     await waitForPhase(t.session, "ready");
     expect(t.loadContext).toHaveBeenCalledTimes(2);
     expect(option.live.getRetainKey()).toBe(`alice::${key.fingerprint}`);
@@ -2611,6 +2658,992 @@ describe("the write latch", () => {
     t.session.update(t.hook());
     await expect(t.session.load()).resolves.toEqual({ status: "superseded" });
     expect(t.session.getSnapshot().context).toBeNull();
+  });
+});
+
+/**
+ * A gate on the `nth` call (1-based) of whatever `wrap` is given: that call does its work, then waits for `release()`
+ * before answering, so the test releases it and lands a wallet switch or logout a chosen number of microtasks later.
+ */
+function gateCall(nth = 1) {
+  let calls = 0;
+  const arrived = deferred<void>();
+  const gate = deferred<void>();
+  return {
+    arrived: arrived.promise,
+    release: () => gate.resolve(),
+    async wrap<R>(work: Promise<R>): Promise<R> {
+      calls += 1;
+      const mine = calls === nth;
+      const value = await work;
+      if (mine) {
+        arrived.resolve();
+        await gate.promise;
+      }
+      return value;
+    },
+  };
+}
+
+/** Runs `fn` once `ticks` more microtasks have run. */
+function afterTicks(ticks: number, fn: () => void): void {
+  let left = ticks;
+  const step = () => {
+    if (left <= 0) fn();
+    else {
+      left -= 1;
+      queueMicrotask(step);
+    }
+  };
+  queueMicrotask(step);
+}
+
+type RaceSetup = Awaited<ReturnType<typeof setup>>;
+
+interface RaceSite {
+  /** The session, with the gated call injected. */
+  readonly build: (keys: readonly TestKey[]) => Promise<{
+    readonly t: RaceSetup;
+    readonly gate: { readonly arrived: Promise<void>; release(): void };
+  }>;
+  /**
+   * Checks what the abandoned step could leave behind that the snapshot does not show right away (a missing mark only
+   * shows once the parties are listed again).
+   */
+  readonly afterRace?: (t: RaceSetup) => Promise<void>;
+  /** Readies the step (load, and so on), then starts it. */
+  readonly start: (
+    t: RaceSetup,
+  ) => Promise<{ readonly pending: Promise<unknown> }>;
+}
+
+/** The real deps, each through `gate`. */
+function gatedDeps(
+  gate: ReturnType<typeof gateCall>,
+  which: "listParties" | "onboard" | "findParty",
+): Partial<CantonPrivySessionDeps> {
+  switch (which) {
+    case "listParties":
+      return { listParties: (o) => gate.wrap(listCantonPrivyParties(o)) };
+    case "onboard":
+      return { onboard: (o) => gate.wrap(onboardCantonPrivyParty(o)) };
+    case "findParty":
+      return {
+        findParty: (o) =>
+          gate.wrap(
+            lookUpPartyCore({
+              client: o.backend,
+              publicKeyBase64: o.publicKeyBase64,
+              partyHint: o.partyHint,
+              signal: o.signal,
+            }),
+          ),
+      };
+  }
+}
+const aliceOf = (key: TestKey) => [`alice::${key.fingerprint}`];
+
+const RACE_SITES: Record<string, RaceSite> = {
+  "load's list": {
+    build: async (keys) => {
+      const gate = gateCall();
+      return {
+        gate,
+        t: await setup({ keys, deps: gatedDeps(gate, "listParties") }),
+      };
+    },
+    start: async (t) => ({ pending: t.session.load() }),
+  },
+  "load's recovery": {
+    build: async (keys) => {
+      const gate = gateCall();
+      const t = await setup({
+        keys,
+        existing: aliceOf,
+        partyPolicy: { storedPartyId: `alice::${keys[0]!.fingerprint}` },
+        deps: gatedDeps(gate, "findParty"),
+      });
+      return { gate, t };
+    },
+    start: async (t) => ({
+      pending: t.session.load({ recoverPreferred: true }),
+    }),
+  },
+  refreshParties: {
+    build: async (keys) => {
+      const gate = gateCall(2);
+      return {
+        gate,
+        t: await setup({
+          keys,
+          existing: aliceOf,
+          deps: gatedDeps(gate, "listParties"),
+        }),
+      };
+    },
+    start: async (t) => {
+      await t.session.load();
+      return { pending: t.session.refreshParties() };
+    },
+  },
+  "choose's lookup": {
+    build: async (keys) => {
+      const gate = gateCall();
+      return {
+        gate,
+        t: await setup({
+          keys,
+          existing: aliceOf,
+          deps: gatedDeps(gate, "findParty"),
+        }),
+      };
+    },
+    start: async (t) => {
+      await t.session.load();
+      return { pending: t.session.choose("alice") };
+    },
+  },
+  "choose's lookup of a missing row": {
+    build: async (keys) => {
+      // The first lookup (the recovery) marks the stored party missing; the second is choose's.
+      const gate = gateCall(2);
+      const t = await setup({
+        keys,
+        partyPolicy: { storedPartyId: `gone::${keys[0]!.fingerprint}` },
+        deps: gatedDeps(gate, "findParty"),
+      });
+      return { gate, t };
+    },
+    start: async (t) => {
+      await t.session.load({ recoverPreferred: true });
+      return { pending: t.session.choose("gone") };
+    },
+    afterRace: async (t) => {
+      // The interrupt reset the marks: a mark the abandoned lookup set afterwards would show on the stored row.
+      await expect(t.session.load()).resolves.toEqual({ status: "done" });
+      expect(t.session.getSnapshot().parties?.some((row) => row.missing)).toBe(
+        false,
+      );
+    },
+  },
+  "create's onboarding": {
+    build: async (keys) => {
+      const gate = gateCall();
+      return {
+        gate,
+        t: await setup({ keys, deps: gatedDeps(gate, "onboard") }),
+      };
+    },
+    start: async (t) => {
+      await t.session.load();
+      return { pending: t.session.create("bob") };
+    },
+  },
+  "create's follow-up list": {
+    build: async (keys) => {
+      const gate = gateCall(2);
+      return {
+        gate,
+        t: await setup({ keys, deps: gatedDeps(gate, "listParties") }),
+      };
+    },
+    start: async (t) => {
+      await t.session.load();
+      return { pending: t.session.create("bob") };
+    },
+  },
+  "a choice's policy re-read": {
+    build: async (keys) => {
+      const gate = gateCall();
+      const policy: CantonPrivyPartyPolicy = {
+        storedPartyId: `alice::${keys[0]!.fingerprint}`,
+      };
+      const t = await setup({
+        keys,
+        existing: aliceOf,
+        session: {
+          refreshPolicy: () => gate.wrap(Promise.resolve(policy)),
+        },
+      });
+      return { gate, t };
+    },
+    start: async (t) => {
+      await t.session.load();
+      return { pending: t.session.choose("alice") };
+    },
+  },
+};
+
+const INTERRUPTS: Record<string, (t: RaceSetup) => void> = {
+  "a wallet switch": (t) => t.session.setWallet(t.keys[1]!.address),
+  // Away and back: the old step's state must not reach the same wallet's new scope.
+  "a wallet switch and back": (t) => {
+    t.session.setWallet(t.keys[1]!.address);
+    t.session.setWallet(t.keys[0]!.address);
+  },
+  // A logout and a login again with the same wallet: the old step's state must not reach the new login.
+  "a logout": (t) => {
+    t.session.update(t.hook({ authenticated: false }));
+    // `linkedAccounts` links the wallets, so the login's first ready update selects the wallet.
+    t.session.update(t.hook({ user: linkedUser("alice", ...t.keys) }));
+  },
+};
+
+function stepState(session: CantonPrivySession<FakeWallet>) {
+  const { context, parties, partyId, lastChoice, error, wallet } =
+    session.getSnapshot();
+  return { context, parties, partyId, lastChoice, error, wallet };
+}
+
+describe("a wallet switch or logout between a helper's last check and its caller", () => {
+  const cases = Object.keys(RACE_SITES).flatMap((site) =>
+    Object.keys(INTERRUPTS)
+      // A missing mark the abandoned lookup set on another wallet's scope never shows: that wallet's rows do not
+      // carry this key's stored party. Its way back to the same wallet is covered.
+      .filter(
+        (interrupt) =>
+          site !== "choose's lookup of a missing row" ||
+          interrupt !== "a wallet switch",
+      )
+      .map((interrupt) => [site, interrupt] as const),
+  );
+  it.each(cases)(
+    "%s, interrupted by %s at any microtask, publishes nothing and reports superseded",
+    async (site, interrupt) => {
+      const keys = [await createEd25519Key("a"), await createEd25519Key("b")];
+      const runs: {
+        readonly ticks: number;
+        readonly running: boolean;
+        readonly result: unknown;
+        readonly state: ReturnType<typeof stepState>;
+        readonly after: ReturnType<typeof stepState> | null;
+      }[] = [];
+      for (let ticks = 0; ticks <= 40; ticks += 1) {
+        const { t, gate } = await RACE_SITES[site]!.build(keys);
+        t.session.update(t.hook({ wallets: keys.map(embedded) }));
+        const { pending } = await RACE_SITES[site]!.start(t);
+        await gate.arrived;
+        let running = false;
+        let after: ReturnType<typeof stepState> | null = null;
+        gate.release();
+        afterTicks(ticks, () => {
+          running = t.session.getSnapshot().operation !== null;
+          INTERRUPTS[interrupt]!(t);
+          after = stepState(t.session);
+        });
+        const result = await pending;
+        await flush();
+        runs.push({
+          ticks,
+          running,
+          result,
+          state: stepState(t.session),
+          after,
+        });
+        await RACE_SITES[site]!.afterRace?.(t);
+        if (!running) break;
+      }
+      // No state from the abandoned step lands after the switch or logout, whenever it came.
+      for (const run of runs) {
+        expect({ ticks: run.ticks, state: run.state }).toEqual({
+          ticks: run.ticks,
+          state: run.after,
+        });
+      }
+      // An interrupt before the step's last check supersedes it; once past it, the step reports its own result (its
+      // body returns a few microtasks before `operation` clears). So the superseded runs come first, then none.
+      const superseded = runs.map(
+        (run) => (run.result as { status: string }).status === "superseded",
+      );
+      expect(superseded[0]).toBe(true);
+      const firstOwn = superseded.indexOf(false);
+      if (firstOwn !== -1) {
+        expect(superseded.slice(firstOwn)).not.toContain(true);
+      }
+    },
+  );
+});
+
+describe("createWallet with an embedded wallet listed", () => {
+  it("refuses wallet-exists while an external wallet is selected and linkedAccounts is stale or absent", async () => {
+    const [other, mine] = [
+      await createEd25519Key("o"),
+      await createEd25519Key("m"),
+    ];
+    const t = await setup({ keys: [other!, mine!] });
+    const createWallet = vi.fn(async () => ({ address: other!.address }));
+    for (const user of [null, {}, { linkedAccounts: [] }]) {
+      t.session.update(
+        t.hook({
+          wallets: [external(other!), embedded(mine!)],
+          createWallet,
+          user,
+        }),
+      );
+      t.session.setWallet(other!.address);
+      expect(t.session.getSnapshot()).toMatchObject({ walletStep: "select" });
+      expect(t.session.getSnapshot().wallet?.address).toBe(other!.address);
+      await expect(t.session.createWallet()).resolves.toEqual({
+        status: "refused",
+        reason: "wallet-exists",
+      });
+    }
+    expect(createWallet).not.toHaveBeenCalled();
+  });
+
+  it("refuses wallet-exists with the selection cleared", async () => {
+    const [other, mine] = [
+      await createEd25519Key("o"),
+      await createEd25519Key("m"),
+    ];
+    const t = await setup({ keys: [other!, mine!] });
+    const createWallet = vi.fn(async () => ({ address: other!.address }));
+    t.session.update(
+      t.hook({
+        wallets: [external(other!), embedded(mine!)],
+        createWallet,
+        user: {},
+      }),
+    );
+    t.session.setWallet(null);
+    expect(t.session.getSnapshot()).toMatchObject({
+      walletStep: "select",
+      wallet: null,
+    });
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    expect(createWallet).not.toHaveBeenCalled();
+  });
+
+  it("offers create from the current list only: a list that drops the embedded wallet is not remembered", async () => {
+    const [a, x] = [await createEd25519Key("a"), await createEd25519Key("x")];
+    const t = await setup({ keys: [a!, x!] });
+    const createWallet = vi.fn(async () => ({ address: a!.address }));
+    const listed = [external(x!), embedded(a!)];
+    const user = { id: "A" };
+    t.session.update(t.hook({ wallets: listed, createWallet, user }));
+    t.session.update(t.hook({ wallets: listed, createWallet, user }));
+    t.session.setWallet(x!.address);
+    t.session.update(t.hook({ wallets: [external(x!)], createWallet, user }));
+    // Privy itself refuses a second embedded wallet; here its create answers, and the session holds it.
+    expect(t.session.getSnapshot().walletStep).toBe("select");
+    await expect(t.session.createWallet()).resolves.toEqual({ status: "done" });
+    expect(createWallet).toHaveBeenCalledTimes(1);
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+  });
+
+  it("answers Privy's already-exists refusal wallet-exists, releases the hold and selects the wallet once listed", async () => {
+    const [a] = [await createEd25519Key("a")];
+    const t = await setup({ keys: [a!] });
+    // Privy's createWallet() without createAdditional, for a user who has an embedded wallet it has not listed yet.
+    const createWallet = vi.fn(async (...args: unknown[]) => {
+      expect(args).toEqual([]);
+      throw new Error("User already has an embedded wallet.");
+    });
+    const user = { id: "A" };
+    t.session.update(t.hook({ wallets: [], createWallet, user }));
+    expect(t.session.getSnapshot().walletStep).toBe("create");
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    expect(t.session.getSnapshot().error).toBeNull();
+    // The in-flight hold is released: nothing is remembered, Privy answers again.
+    expect(t.session.getSnapshot().walletStep).toBe("create");
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    expect(createWallet).toHaveBeenCalledTimes(2);
+    // Once Privy lists the wallet, it is selected.
+    t.session.update(t.hook({ wallets: [embedded(a!)], createWallet, user }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
+    // An error carrying Privy's code is the same refusal.
+    const coded = await setup({ keys: [a!] });
+    const codedCreate = vi.fn(async () => {
+      throw Object.assign(new Error("refused"), {
+        code: "embedded_wallet_already_exists",
+      });
+    });
+    coded.session.update(
+      coded.hook({ wallets: [], createWallet: codedCreate, user }),
+    );
+    await expect(coded.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    // Any other rejection is a failure.
+    const failing = await setup({ keys: [a!] });
+    failing.session.update(
+      failing.hook({
+        wallets: [],
+        createWallet: async () => {
+          throw new Error("network");
+        },
+        user,
+      }),
+    );
+    await expect(failing.session.createWallet()).resolves.toEqual({
+      status: "failed",
+    });
+  });
+
+  it("refuses not-ready while Privy's list is not ready", async () => {
+    const [other, mine] = [
+      await createEd25519Key("o"),
+      await createEd25519Key("m"),
+    ];
+    const t = await setup({ keys: [other!, mine!] });
+    const createWallet = vi.fn(async () => ({ address: mine!.address }));
+    // A returning user's first load: Privy has not listed the embedded wallet it already has.
+    t.session.update(
+      t.hook({ walletsReady: false, wallets: [], createWallet, user: {} }),
+    );
+    expect(t.session.getSnapshot().walletStep).toBe("loading");
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "not-ready",
+    });
+    // After an embedded wallet was listed and an external one selected, the list goes back to loading.
+    t.session.update(
+      t.hook({
+        wallets: [external(other!), embedded(mine!)],
+        createWallet,
+        user: {},
+      }),
+    );
+    t.session.setWallet(other!.address);
+    t.session.update(
+      t.hook({ walletsReady: false, wallets: [], createWallet, user: {} }),
+    );
+    expect(t.session.getSnapshot().walletStep).toBe("loading");
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "not-ready",
+    });
+    expect(createWallet).not.toHaveBeenCalled();
+  });
+  it("re-checks the hold when a shared latch runs the create later", async () => {
+    const [a] = [await createEd25519Key("a")];
+    let gate = deferred<void>();
+    const latch: CantonPrivyWriteLatch = {
+      async run(_label, fn) {
+        await gate.promise;
+        await fn({ signal: new AbortController().signal });
+        return { status: "done" };
+      },
+    };
+    const t = await setup({ keys: [a!], session: { latch } });
+    const createWallet = vi.fn(async () => ({ address: a!.address }));
+    t.session.update(t.hook({ wallets: [], createWallet, user: {} }));
+    expect(t.session.getSnapshot().walletStep).toBe("create");
+    let creating = t.session.createWallet();
+    // While the latch holds the step, Privy links the user's embedded wallet (the list has not caught up).
+    const linked = {
+      linkedAccounts: [
+        { type: "wallet", walletClientType: "privy", chainType: "solana" },
+      ],
+    };
+    t.session.update(t.hook({ wallets: [], createWallet, user: linked }));
+    gate.resolve();
+    await expect(creating).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    // Or the list goes back to loading while the latch holds the step.
+    t.session.update(t.hook({ wallets: [], createWallet, user: {} }));
+    gate = deferred<void>();
+    creating = t.session.createWallet();
+    t.session.update(
+      t.hook({ walletsReady: false, wallets: [], createWallet, user: {} }),
+    );
+    gate.resolve();
+    await expect(creating).resolves.toEqual({
+      status: "refused",
+      reason: "not-ready",
+    });
+    expect(createWallet).not.toHaveBeenCalled();
+  });
+});
+
+describe("embedded wallets across logins", () => {
+  it.each([
+    ["a logout", "logout"],
+    ["a logout and a loading first update", "logout-loading"],
+    ["an in-place switch", "switch"],
+    ["a logout, with no ids", "no-ids"],
+  ])(
+    "a list that lags %s does not select A's wallet on B's first ready update, and B with no wallet is offered create",
+    async (_name, how) => {
+      const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+      const t = await setup({ keys: [a!, b!] });
+      const createWallet = vi.fn(async () => ({ address: b!.address }));
+      const userA = how === "no-ids" ? {} : { id: "A" };
+      const userB = how === "no-ids" ? {} : { id: "B" };
+      t.session.update(
+        t.hook({ wallets: [embedded(a!)], createWallet, user: userA }),
+      );
+      expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
+      if (how !== "switch") {
+        t.session.update(
+          t.hook({
+            authenticated: false,
+            wallets: [],
+            createWallet,
+            user: null,
+          }),
+        );
+      }
+      if (how === "logout-loading") {
+        t.session.update(
+          t.hook({
+            walletsReady: false,
+            wallets: [],
+            createWallet,
+            user: userB,
+          }),
+        );
+      }
+      t.session.update(
+        t.hook({ wallets: [embedded(a!)], createWallet, user: userB }),
+      );
+      expect(t.session.getSnapshot().wallet).toBeNull();
+      // Privy catches up: B has no wallet. Nothing remembered blocks B's create.
+      t.session.update(t.hook({ wallets: [], createWallet, user: userB }));
+      expect(t.session.getSnapshot().walletStep).toBe("create");
+      await expect(t.session.createWallet()).resolves.toEqual({
+        status: "done",
+      });
+      expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+      await expect(t.session.createWallet()).resolves.toEqual({
+        status: "refused",
+        reason: "wallet-exists",
+      });
+      expect(createWallet).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ["a switch", false],
+    ["a logout", true],
+  ])(
+    "selects B's own wallet on B's first ready update after %s, whether or not linkedAccounts links it",
+    async (_name, viaLogout) => {
+      const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+      for (const linked of [true, false]) {
+        const t = await setup({ keys: [a!, b!] });
+        const createWallet = vi.fn(async () => ({ address: b!.address }));
+        t.session.update(
+          t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
+        );
+        if (viaLogout) {
+          t.session.update(
+            t.hook({
+              authenticated: false,
+              wallets: [],
+              createWallet,
+              user: null,
+            }),
+          );
+        }
+        const userB = linked ? linkedUser("B", b!) : { id: "B" };
+        t.session.update(
+          t.hook({ wallets: [embedded(b!)], createWallet, user: userB }),
+        );
+        // B's wallet is not one of A's: it is selected at once.
+        expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
+        await expect(t.session.createWallet()).resolves.toEqual({
+          status: "refused",
+          reason: "wallet-exists",
+        });
+        for (let i = 0; i < 3; i += 1) {
+          t.session.update(
+            t.hook({ wallets: [embedded(b!)], createWallet, user: userB }),
+          );
+          expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
+        }
+        const userBLinked = linkedUser("B", b!);
+        t.session.update(
+          t.hook({ wallets: [embedded(b!)], createWallet, user: userBLinked }),
+        );
+        expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
+        // Held over a momentary empty list: no second create.
+        t.session.update(
+          t.hook({ wallets: [], createWallet, user: userBLinked }),
+        );
+        expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+        await expect(t.session.createWallet()).resolves.toEqual({
+          status: "refused",
+          reason: "wallet-exists",
+        });
+        expect(createWallet).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("never selects or holds a create that settles after a user switch for the new user", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const t = await setup({ keys: [a!, b!] });
+    const pending = deferred<{ address: string }>();
+    const createWallet = vi.fn(() => pending.promise);
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "A" } }));
+    const creating = t.session.createWallet();
+    await vi.waitFor(() => expect(createWallet).toHaveBeenCalledTimes(1));
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "B" } }));
+    pending.resolve({ address: a!.address });
+    await expect(creating).resolves.toEqual({ status: "superseded" });
+    await flush();
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "B" } }));
+    expect(t.session.getSnapshot()).toMatchObject({
+      wallet: null,
+      walletStep: "create",
+    });
+  });
+
+  it("selects B's wallet once linkedAccounts links it when a list led the switch", async () => {
+    const [b] = [await createEd25519Key("b")];
+    const t = await setup({ keys: [b!] });
+    const createWallet = vi.fn(async () => ({ address: b!.address }));
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "A" } }));
+    // Privy's list updates before user.id: a ready update for A already lists B's wallet.
+    t.session.update(
+      t.hook({ wallets: [embedded(b!)], createWallet, user: { id: "A" } }),
+    );
+    t.session.update(
+      t.hook({ wallets: [embedded(b!)], createWallet, user: { id: "B" } }),
+    );
+    expect(t.session.getSnapshot().wallet).toBeNull();
+    t.session.update(
+      t.hook({ wallets: [embedded(b!)], createWallet, user: { id: "B" } }),
+    );
+    expect(t.session.getSnapshot().wallet).toBeNull();
+    t.session.update(
+      t.hook({
+        wallets: [embedded(b!)],
+        createWallet,
+        user: linkedUser("B", b!),
+      }),
+    );
+    expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
+    // A logging in again with nothing listed is offered create: nothing was remembered for A.
+    t.session.update(
+      t.hook({ authenticated: false, wallets: [], createWallet, user: null }),
+    );
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "A" } }));
+    expect(t.session.getSnapshot().walletStep).toBe("create");
+  });
+
+  it.each([
+    ["a logout", true],
+    ["an in-place switch", false],
+  ])(
+    "a lagging list repeated on every render after %s never selects or holds A's wallet for B",
+    async (_name, viaLogout) => {
+      const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+      const t = await setup({ keys: [a!, b!] });
+      const createWallet = vi.fn(async () => ({ address: b!.address }));
+      t.session.update(
+        t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
+      );
+      expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
+      if (viaLogout) {
+        t.session.update(
+          t.hook({
+            authenticated: false,
+            wallets: [],
+            createWallet,
+            user: null,
+          }),
+        );
+      }
+      // The app calls update() on every render with the same lagging state object.
+      const lagging = t.hook({
+        wallets: [embedded(a!)],
+        createWallet,
+        user: { id: "B" },
+      });
+      for (let i = 0; i < 5; i += 1) {
+        t.session.update(lagging);
+        expect(t.session.getSnapshot().wallet).toBeNull();
+      }
+      // Privy catches up: B has no wallet, nothing is held over the empty list, and B gets exactly one create.
+      t.session.update(
+        t.hook({ wallets: [], createWallet, user: { id: "B" } }),
+      );
+      expect(t.session.getSnapshot()).toMatchObject({
+        wallet: null,
+        walletStep: "create",
+      });
+      await expect(t.session.createWallet()).resolves.toEqual({
+        status: "done",
+      });
+      expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+      await expect(t.session.createWallet()).resolves.toEqual({
+        status: "refused",
+        reason: "wallet-exists",
+      });
+      expect(createWallet).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ["a logout", true],
+    ["an in-place switch", false],
+  ])(
+    "after %s and a lagging list, selects B's wallet once Privy's list changes to include it",
+    async (_name, viaLogout) => {
+      const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+      const t = await setup({ keys: [a!, b!] });
+      const createWallet = vi.fn(async () => ({ address: b!.address }));
+      t.session.update(
+        t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
+      );
+      if (viaLogout) {
+        t.session.update(
+          t.hook({
+            authenticated: false,
+            wallets: [],
+            createWallet,
+            user: null,
+          }),
+        );
+      }
+      const lagging = t.hook({
+        wallets: [embedded(a!)],
+        createWallet,
+        user: { id: "B" },
+      });
+      t.session.update(lagging);
+      t.session.update(lagging);
+      expect(t.session.getSnapshot().wallet).toBeNull();
+      // Privy's list changes to B's own wallet (linkedAccounts not given): it is selected.
+      const caughtUp = t.hook({
+        wallets: [embedded(b!)],
+        createWallet,
+        user: { id: "B" },
+      });
+      t.session.update(caughtUp);
+      expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
+      t.session.update(caughtUp);
+      expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
+      await expect(t.session.createWallet()).resolves.toEqual({
+        status: "refused",
+        reason: "wallet-exists",
+      });
+      expect(createWallet).not.toHaveBeenCalled();
+    },
+  );
+
+  it("after a logout, B's first ready list empty: A's lagging wallet repeated is never selected or held, and B creates once", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const t = await setup({ keys: [a!, b!] });
+    const createWallet = vi.fn(async () => ({ address: b!.address }));
+    t.session.update(
+      t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
+    );
+    expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
+    t.session.update(
+      t.hook({ authenticated: false, wallets: [], createWallet, user: null }),
+    );
+    // B's first ready list is empty, then Privy's lagging list shows A's wallet, on every render.
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "B" } }));
+    expect(t.session.getSnapshot().walletStep).toBe("create");
+    const lagging = t.hook({
+      wallets: [embedded(a!)],
+      createWallet,
+      user: { id: "B" },
+    });
+    for (let i = 0; i < 4; i += 1) {
+      t.session.update(lagging);
+      expect(t.session.getSnapshot()).toMatchObject({
+        wallet: null,
+        walletStep: "select",
+      });
+    }
+    // Privy catches up: nothing is held over B's empty list, and B is offered create.
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "B" } }));
+    expect(t.session.getSnapshot()).toMatchObject({
+      wallet: null,
+      walletStep: "create",
+    });
+    await expect(t.session.createWallet()).resolves.toEqual({ status: "done" });
+    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    expect(createWallet).toHaveBeenCalledTimes(1);
+  });
+
+  it("B may create while only A's lagging wallet is listed, and creates once", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const t = await setup({ keys: [a!, b!] });
+    const createWallet = vi.fn(async () => ({ address: b!.address }));
+    t.session.update(
+      t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
+    );
+    t.session.update(
+      t.hook({ authenticated: false, wallets: [], createWallet, user: null }),
+    );
+    t.session.update(
+      t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "B" } }),
+    );
+    expect(t.session.getSnapshot().wallet).toBeNull();
+    await expect(t.session.createWallet()).resolves.toEqual({ status: "done" });
+    // Privy lists B's created wallet: it is selected, and no second create runs.
+    t.session.update(
+      t.hook({
+        wallets: [embedded(a!), embedded(b!)],
+        createWallet,
+        user: { id: "B" },
+      }),
+    );
+    expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    expect(createWallet).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["a logout", true],
+    ["an in-place switch", false],
+  ])(
+    "after %s, a lagging list with A's wallet and B's unlinked one selects B's",
+    async (_name, viaLogout) => {
+      const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+      const t = await setup({ keys: [a!, b!] });
+      t.session.update(t.hook({ wallets: [embedded(a!)], user: { id: "A" } }));
+      if (viaLogout) {
+        t.session.update(
+          t.hook({ authenticated: false, wallets: [], user: null }),
+        );
+      }
+      t.session.update(t.hook({ wallets: [], user: { id: "B" } }));
+      t.session.update(
+        t.hook({ wallets: [embedded(a!), embedded(b!)], user: { id: "B" } }),
+      );
+      expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
+    },
+  );
+
+  it("a returning user with the same id gets their wallet auto-selected without linkedAccounts", async () => {
+    const [a] = [await createEd25519Key("a")];
+    const t = await setup({ keys: [a!] });
+    t.session.update(t.hook({ wallets: [embedded(a!)], user: { id: "A" } }));
+    t.session.update(t.hook({ authenticated: false, wallets: [], user: null }));
+    t.session.update(t.hook({ wallets: [embedded(a!)], user: { id: "A" } }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
+  });
+
+  it("A, then B with A's lagging wallet before B's own, then A again: A's wallet is auto-selected for A", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const t = await setup({ keys: [a!, b!] });
+    t.session.update(t.hook({ wallets: [embedded(a!)], user: { id: "A" } }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
+    t.session.update(t.hook({ authenticated: false, wallets: [], user: null }));
+    // B's first ready list still shows A's wallet, then Privy lists B's own.
+    t.session.update(t.hook({ wallets: [embedded(a!)], user: { id: "B" } }));
+    expect(t.session.getSnapshot().wallet).toBeNull();
+    t.session.update(t.hook({ wallets: [embedded(b!)], user: { id: "B" } }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
+    t.session.update(t.hook({ authenticated: false, wallets: [], user: null }));
+    // A returns with no linkedAccounts: A's own wallet is A's, not B's.
+    t.session.update(t.hook({ wallets: [embedded(a!)], user: { id: "A" } }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
+  });
+
+  it("A, then B whose list is never ready, then C with A's lagging wallet: never selected or held for C, and C is offered create", async () => {
+    const [a] = [await createEd25519Key("a")];
+    const t = await setup({ keys: [a!] });
+    t.session.update(t.hook({ wallets: [embedded(a!)], user: { id: "A" } }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
+    t.session.update(t.hook({ authenticated: false, wallets: [], user: null }));
+    t.session.update(
+      t.hook({ walletsReady: false, wallets: [], user: { id: "B" } }),
+    );
+    t.session.update(t.hook({ authenticated: false, wallets: [], user: null }));
+    for (let i = 0; i < 3; i += 1) {
+      t.session.update(t.hook({ wallets: [embedded(a!)], user: { id: "C" } }));
+      expect(t.session.getSnapshot().wallet).toBeNull();
+    }
+    t.session.update(t.hook({ wallets: [], user: { id: "C" } }));
+    expect(t.session.getSnapshot()).toMatchObject({
+      wallet: null,
+      walletStep: "create",
+    });
+  });
+
+  it("an in-place switch with a lagging list that empties and lags again never selects or holds A's wallet", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const t = await setup({ keys: [a!, b!] });
+    const createWallet = vi.fn(async () => ({ address: b!.address }));
+    t.session.update(
+      t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
+    );
+    expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "B" } }));
+    for (let i = 0; i < 3; i += 1) {
+      t.session.update(
+        t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "B" } }),
+      );
+      expect(t.session.getSnapshot().wallet).toBeNull();
+    }
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "B" } }));
+    expect(t.session.getSnapshot()).toMatchObject({
+      wallet: null,
+      walletStep: "create",
+    });
+  });
+
+  it("selects B's own wallet beside A's lagging one when linkedAccounts links it, and keeps a manual pick of A's", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const t = await setup({ keys: [a!, b!] });
+    t.session.update(t.hook({ wallets: [embedded(a!)], user: { id: "A" } }));
+    t.session.update(t.hook({ authenticated: false, wallets: [], user: null }));
+    // A's wallet listed after B's: linkedAccounts picks B's.
+    t.session.update(
+      t.hook({
+        wallets: [embedded(a!), embedded(b!)],
+        user: linkedUser("B", b!),
+      }),
+    );
+    expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
+    // The user picks A's wallet by hand: kept while listed, never held over an empty list.
+    t.session.setWallet(a!.address);
+    t.session.update(
+      t.hook({
+        wallets: [embedded(a!), embedded(b!)],
+        user: linkedUser("B", b!),
+      }),
+    );
+    expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
+    t.session.update(t.hook({ wallets: [], user: linkedUser("B", b!) }));
+    expect(t.session.getSnapshot().wallet).toBeNull();
+  });
+
+  it("after a lagging list, selects B's wallet as soon as linkedAccounts links it", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const t = await setup({ keys: [a!, b!] });
+    t.session.update(t.hook({ wallets: [embedded(a!)], user: { id: "A" } }));
+    t.session.update(t.hook({ authenticated: false, wallets: [], user: null }));
+    const lagging = t.hook({ wallets: [embedded(a!)], user: { id: "B" } });
+    t.session.update(lagging);
+    t.session.update(lagging);
+    // Privy's list shows A's wallet and B's own, and linkedAccounts links B's: B's is selected, never A's.
+    t.session.update(
+      t.hook({
+        wallets: [embedded(a!), embedded(b!)],
+        user: linkedUser("B", b!),
+      }),
+    );
+    expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
   });
 });
 

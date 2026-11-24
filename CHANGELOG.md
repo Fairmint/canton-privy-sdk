@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.1.0-rc.10
+
+Fixes to rc.9's setup session and identity-token reader in `@fairmint/canton-privy-sdk/browser`.
+
+### Changed
+
+- **`createWallet()` never makes a second key for a user who has one.** It is now also refused `wallet-exists`
+  whenever Privy lists an embedded wallet, whatever is selected (an external wallet, or nothing) and whatever
+  `linkedAccounts` says. Every refusal is read from the current state (plus the create holds of this login): Privy
+  enforces one embedded wallet per user, since its `createWallet()` without `createAdditional` (the session never
+  passes it) throws "User already has an embedded wallet.", and the session now answers that refusal `wallet-exists`
+  (it was `failed`), releases the hold and selects the wallet once Privy lists it. The refusals are checked again when
+  the write latch runs the step.
+- **A later login never takes the previous login's embedded wallets.** After a logout or another user `id`, Privy's
+  list can lag and still show the previous user's wallet for any number of renders, empty or beside the new user's
+  own. For the page's lifetime the session records each embedded wallet's owner (the login, by `id` or alone when it
+  has none, on whose ready list it appeared while not another owner's, or that created it); an embedded wallet
+  recorded for another owner is never auto-selected, never held over an empty or loading list, and does not block the
+  current user's create, unless the current user's `linkedAccounts` links its address. Auto-select picks among the
+  other wallets, a linked embedded one first, so the new user's own wallet is selected as soon as Privy lists it. The
+  `select` step may list the previous user's wallet, with nothing selected, until Privy catches up. A user returning
+  with the same `id` gets their own wallet again, whatever logins came between. `setWallet()` may still pick an
+  excluded wallet (kept while listed, not held over an empty list). A page's first login is unchanged. The rule is
+  id-based: while Privy's first states after a logout still carry the old user object, or no `id`, it cannot tell the
+  users apart, and a wallet recorded for the wrong user then stays excluded for the other until `linkedAccounts` links it; an in-place switch whose first states carry no `id` is taken for the same user until an
+  `id` arrives (a known gap). Privy itself still refuses a real second wallet.
+- **New refusal `not-ready`.** `createWallet()` while Privy's wallet list is not ready (`walletStep` `loading`) is
+  refused `not-ready` (it called Privy): the list may still bring the user's embedded wallet. Add it to an exhaustive
+  switch over `CantonPrivySessionRefusal`.
+- **The identity-token reader follows the app's pushes.** Once `userChanged()` has been called, the reader takes the
+  user from its calls only and does not sample `userId` (a ref that lags the push no longer drops the new user's
+  fetch), except while the last call gave no id: reads then sample `userId`, and the session pushes the id once it
+  arrives, so an id-less login's "no token" mark never outlives it. A call naming another user than the last call (null
+  after a logout counts, so a logout then a login of the same user are two changes; the first call and a call with no
+  id always count) drops every pending fetch and clears the "no token" mark; a repeated call for the same user keeps
+  them. In rc.9 a push naming a user a read had already sampled kept that read's fetch, which could have run before
+  Privy's session caught up. Before the first call, sampling works as in rc.9. A fetch's end never records a change.
+
+### Fixed
+
+- A session step no longer writes state after a wallet change or logout that lands between a helper's last check and
+  its caller resuming (`load`, `refreshParties`, `choose`, `create`).
+
 ## 0.1.0-rc.9
 
 Framework-free browser controllers, so an app's Privy wallet page is display and wiring only. Nothing from rc.8 is
