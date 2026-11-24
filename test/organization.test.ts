@@ -550,6 +550,27 @@ describe("synchronous quorum signing", () => {
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 
+  it("refuses a message with too few approvals as -32000 with the backend code, before the policy or Privy is asked", async () => {
+    const env = await setup({ appKeyMember: false });
+    const provider = await createCantonPrivyCip103Provider({
+      ...env.base(ALICE),
+      networkId: "canton:devnet",
+      allowMessage: () => true,
+      approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
+    });
+    const error = (await provider
+      .request({
+        method: "signMessage",
+        params: { message: `Acme treasury ownership ${"x".repeat(40)}` },
+      })
+      .catch((caught: unknown) => caught)) as CantonPrivyCip103Error;
+    expect(error).toMatchObject({
+      code: -32000,
+      data: { backendCode: "QUORUM_APPROVALS_INSUFFICIENT" },
+    });
+    expect(env.privy.adapter.rawSign).not.toHaveBeenCalled();
+  });
+
   it("refuses an approval from a user who is not a member", async () => {
     const env = await setup();
     await expect(
@@ -697,6 +718,53 @@ describe("approval over time (Privy intents)", () => {
       ["approve", CAROL],
       ["execute", CAROL],
     ]);
+  });
+
+  it("reports a cancellation while the backend executes as outcome unknown (-32002), never as not submitted", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await propose(env);
+    await approveCantonPrivyOrganizationTransaction({
+      ...env.base(ALICE),
+      ticket,
+      approval: { userId: ALICE, jwt: JWTS[ALICE] as string },
+    });
+    const controller = new AbortController();
+    // The ledger has the submission and never answers; the caller gives up meanwhile.
+    env.ledger.executeSubmissionAndWait.mockImplementationOnce(() => {
+      queueMicrotask(() => controller.abort());
+      return new Promise(() => undefined);
+    });
+    const error = (await approveCantonPrivyOrganizationTransaction({
+      ...env.base(CAROL),
+      ticket,
+      approval: { userId: CAROL, jwt: JWTS[CAROL] as string },
+      signal: controller.signal,
+    }).catch((caught: unknown) => caught)) as CantonPrivyCip103Error;
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    expect(error).toBeInstanceOf(CantonPrivyCip103Error);
+    expect(error.code).toBe(-32002);
+    expect(error.data?.["submitted"]).not.toBe(false);
+  });
+
+  it("keeps an abort found before execute is dispatched as not submitted", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await propose(env);
+    await approveCantonPrivyOrganizationTransaction({
+      ...env.base(ALICE),
+      ticket,
+      approval: { userId: ALICE, jwt: JWTS[ALICE] as string },
+    });
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      approveCantonPrivyOrganizationTransaction({
+        ...env.base(CAROL),
+        ticket,
+        approval: { userId: CAROL, jwt: JWTS[CAROL] as string },
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 
   it("refuses a replay: a second resume after execution is outcome unknown, never a second submission", async () => {

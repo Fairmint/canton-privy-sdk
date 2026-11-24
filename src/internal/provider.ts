@@ -848,6 +848,10 @@ export function createCip103ProviderCore<TContext>(options: {
           return fail(CODES.disconnected, error.message);
         case "INVALID_SIGNING_REQUEST":
           return fail(CODES.invalidParams, error.message);
+        case "QUORUM_APPROVALS_INSUFFICIENT":
+          return fail(CODES.invalidInput, error.message, {
+            backendCode: error.code,
+          });
         default:
           return fail(CODES.internalError, error.message);
       }
@@ -1611,6 +1615,15 @@ export function validateIdentifier(value: unknown, label: string): string {
 
 /** Abort errors a client threw before it handed the request to the backend: nothing was sent. */
 const abortedBeforeDispatch = new WeakSet<object>();
+
+/** Whether `error` is the abort a {@link CantonPrivyCip103Client} found before dispatching: nothing was sent. */
+export function wasAbortedBeforeDispatch(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    abortedBeforeDispatch.has(error)
+  );
+}
 
 /**
  * For a {@link CantonPrivyCip103Client}: call right before the request is handed to the backend. Its abort error says

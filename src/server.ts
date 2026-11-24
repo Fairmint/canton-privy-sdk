@@ -62,6 +62,7 @@ import {
   runOnboardingCore,
   throwIfAborted,
   throwIfAbortedBeforeDispatch,
+  wasAbortedBeforeDispatch,
   validateIdentifier,
   type CantonPrivyCip103Provider,
   type Cip103SigningSeam,
@@ -1268,18 +1269,23 @@ async function organizationStatus(
     );
   }
   throwIfAborted(signal, "raw-sign");
-  const executed: unknown = await org.client.call(
-    "execute",
-    org.account,
-    {
-      operationId: prepared.operationId,
-      requestId: prepared.requestId,
-      bindingToken: prepared.bindingToken,
-      publicKeyBase64: org.account.publicKeyBase64,
-      signatureBase64,
-    },
-    signal ? { signal } : {},
-  );
+  let executed: unknown;
+  try {
+    executed = await org.client.call(
+      "execute",
+      org.account,
+      {
+        operationId: prepared.operationId,
+        requestId: prepared.requestId,
+        bindingToken: prepared.bindingToken,
+        publicKeyBase64: org.account.publicKeyBase64,
+        signatureBase64,
+      },
+      signal ? { signal } : {},
+    );
+  } catch (error) {
+    throw organizationExecuteFailure(error, prepared.operationId);
+  }
   const updateId = isRecord(executed) ? executed["updateId"] : undefined;
   const completionOffset = isRecord(executed)
     ? executed["completionOffset"]
@@ -1305,6 +1311,33 @@ async function organizationStatus(
     updateId,
     completionOffset,
   });
+}
+
+/**
+ * A failed organization `execute`, as the caller should read it. It stays as it is when nothing was sent (the client
+ * found the abort before dispatch), when the ledger rejected it (-32003), or when the backend refused it before the
+ * ledger (`submitted: false`). Anything else, a cancellation or transport failure after dispatch included, may have
+ * submitted the transaction, so it is -32002 outcome unknown and must not be proposed again automatically.
+ */
+function organizationExecuteFailure(
+  error: unknown,
+  operationId: string,
+): unknown {
+  if (wasAbortedBeforeDispatch(error)) return error;
+  if (error instanceof CantonPrivyCip103Error) {
+    if (
+      error.code === CODES.resourceUnavailable ||
+      error.code === CODES.transactionRejected ||
+      error.data?.["submitted"] === false
+    ) {
+      return error;
+    }
+  }
+  return new CantonPrivyCip103Error(
+    CODES.resourceUnavailable,
+    "The transaction outcome is unknown; do not automatically resubmit.",
+    { operationId },
+  );
 }
 
 interface ManagedSpec {
