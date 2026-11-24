@@ -15,17 +15,14 @@ import {
   assertPrivyIdentityLinkedCantonKey,
   cantonPrivyCip103HttpStatus,
   createCantonPrivyCip103Backend,
-  createNodeSdkCip103Ledger,
   type CantonPrivyCip103ErrorEvent,
   type CantonPrivyCip103Ledger,
   type CantonPrivyCip103Op,
-  type CantonPrivyNodeSdkLedgerClient,
   type CantonPrivyPartyAllocateInput,
   type CantonPrivyPartyAllocatedEvent,
   type CantonPrivyPartyLedger,
   type CantonPrivyReplayStore,
 } from "../server.js";
-import { createNodeSdkPartyLedger } from "./party-ledger.js";
 import {
   createInMemoryCantonPrivyRateLimiter,
   type CantonPrivyRateLimiter,
@@ -95,41 +92,13 @@ const DEFAULT_WRITES_PER_MINUTE = 10;
 const DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
-/**
- * The app's server in a few lines: the CIP-0103 backend every user-signed provider reaches and the party onboarding
- * ops (`listParties`, `findParty`, `prepareParty`, `allocateParty`), behind one fetch-style `handle(request)` for one
- * route.
- *
- * - `GET` answers the configuration a browser needs (`protocol`, `version`, `audience`, `networkId`, `onboarding`)
- *   to an authenticated caller. `POST` takes one wire call. Any other method is 405.
- * - Every POST is checked in this order: body size (413), JSON content type (415), JSON (400), a known operation (404,
- *   before authentication), `verifyRequest` (401), the caller's rate limit (429), the `writes` gate, then the backend.
- *   A refused write therefore still spends the caller's write budget. The limits apply to authenticated POSTs only:
- *   unauthenticated floods (and GETs) need rate limiting at the edge.
- * - Deny by default: `prepare`, `execute`, `prepareParty` and `allocateParty` run only when `writes(caller, { op })`
- *   returns exactly true; without `writes`, the server serves reads and lookups only. With `onboarding.onAllocated`
- *   set, `findParty` is a write too (a hit records the party in the app), so recovery then also needs `writes`. The
- *   command policy is the token-wallet allowlist, which `authorize` can only narrow.
- * - Every refusal the server itself answers carries `data.submitted: false`. The SDK never logs: `onError` gets the
- *   op, party, subject, code, message, category, Canton error ID, status and cause, never the request, its headers,
- *   its body, a binding token, a signature or the secret.
- *
- * The defaults are per instance: the replay store and the rate limiter live in this process's memory. On several
- * instances, pass a shared `replayStore` (or rely on the ledger's deduplication, which the node-sdk port forwards) and a
- * shared `limits.limiter`. The in-memory limiter also forgets the least recently used callers past 10,000, so a shared
- * limiter is the real control.
- */
-export async function createCantonPrivyServer<TApp = unknown>(options: {
-  /** `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`; exactly one of `ledgerClient` (with `userId`) or `ledger`. */
-  readonly ledgerClient?: CantonPrivyNodeSdkLedgerClient;
+/** {@link createCantonPrivyServer}'s options. */
+export interface CantonPrivyServerOptions<TApp = unknown> {
   /**
-   * The participant user prepare and execute run as; required with `ledgerClient`. The default onboarding port also
-   * allocates each new party with it, so the participant grants it `CanActAs` on that party. Without `synchronizerId`, the
-   * client also needs a configured party (node-sdk's `getPartyId()`) to look the synchronizer up; construction checks.
+   * The backend's {@link CantonPrivyCip103Ledger} port. Over `@fairmint/canton-node-sdk`, use
+   * `createNodeSdkCantonPrivyServer` (or `createNodeSdkCip103Ledger`) from `@fairmint/canton-privy-sdk/node-sdk`.
    */
-  readonly userId?: string;
-  /** A custom {@link CantonPrivyCip103Ledger} port, instead of `ledgerClient`. */
-  readonly ledger?: CantonPrivyCip103Ledger;
+  readonly ledger: CantonPrivyCip103Ledger;
   /** The binding audience; the browser's providers pass the same value. */
   readonly audience: string;
   /** `canton:<name>`, for example `canton:devnet`: the browser provider's `networkId`, which `GET` answers as `networkId`. */
@@ -181,9 +150,9 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
     readonly limiter?: CantonPrivyRateLimiter;
   };
   /**
-   * Party onboarding (`listParties`, `findParty`, `prepareParty`, `allocateParty`). On by default, with the node-sdk
-   * party port when `ledgerClient` is given (a custom `ledger` needs `onboarding.ledger`). `false` turns it off
-   * (-32601).
+   * Party onboarding (`listParties`, `findParty`, `prepareParty`, `allocateParty`). On by default, over
+   * `onboarding.ledger` (required unless onboarding is off; `createNodeSdkCantonPrivyServer` defaults it to the node-sdk
+   * party port). `false` turns it off (-32601).
    *
    * `listParties` is a read: every authenticated caller may list its own key's parties, with no `writes` gate.
    * Creating a party (`prepareParty`, `allocateParty`) is a write: it needs `writes` to return true, then any such
@@ -217,16 +186,49 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
   readonly ttlMs?: number;
   readonly maxPageSize?: number;
   readonly now?: () => number;
-}): Promise<CantonPrivyServer> {
+}
+
+/**
+ * The app's server in a few lines: the CIP-0103 backend every user-signed provider reaches and the party onboarding
+ * ops (`listParties`, `findParty`, `prepareParty`, `allocateParty`), behind one fetch-style `handle(request)` for one
+ * route.
+ *
+ * - `GET` answers the configuration a browser needs (`protocol`, `version`, `audience`, `networkId`, `onboarding`)
+ *   to an authenticated caller. `POST` takes one wire call. Any other method is 405.
+ * - Every POST is checked in this order: body size (413), JSON content type (415), JSON (400), a known operation (404,
+ *   before authentication), `verifyRequest` (401), the caller's rate limit (429), the `writes` gate, then the backend.
+ *   A refused write therefore still spends the caller's write budget. The limits apply to authenticated POSTs only:
+ *   unauthenticated floods (and GETs) need rate limiting at the edge.
+ * - Deny by default: `prepare`, `execute`, `prepareParty` and `allocateParty` run only when `writes(caller, { op })`
+ *   returns exactly true; without `writes`, the server serves reads and lookups only. With `onboarding.onAllocated`
+ *   set, `findParty` is a write too (a hit records the party in the app), so recovery then also needs `writes`. The
+ *   command policy is the token-wallet allowlist, which `authorize` can only narrow.
+ * - Every refusal the server itself answers carries `data.submitted: false`. The SDK never logs: `onError` gets the
+ *   op, party, subject, code, message, category, Canton error ID, status and cause, never the request, its headers,
+ *   its body, a binding token, a signature or the secret.
+ *
+ * The defaults are per instance: the replay store and the rate limiter live in this process's memory. On several
+ * instances, pass a shared `replayStore` (or rely on the ledger's deduplication, which the node-sdk port forwards) and a
+ * shared `limits.limiter`. The in-memory limiter also forgets the least recently used callers past 10,000, so a shared
+ * limiter is the real control.
+ */
+export async function createCantonPrivyServer<TApp = unknown>(
+  options: CantonPrivyServerOptions<TApp>,
+): Promise<CantonPrivyServer> {
   type Caller = CantonPrivyServerCaller<TApp>;
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
 
-  if ((options.ledger === undefined) === (options.ledgerClient === undefined)) {
-    throw invalid("Pass exactly one of ledgerClient (with userId) or ledger.");
+  // rc.13 and earlier took node-sdk's client here; refuse it by name so an upgrading JavaScript caller learns where it went.
+  if (isRecord(options) && ("ledgerClient" in options || "userId" in options)) {
+    throw invalid(
+      "ledgerClient and userId moved to @fairmint/canton-privy-sdk/node-sdk: use createNodeSdkCantonPrivyServer, or pass ledger and onboarding.ledger.",
+    );
   }
-  if (options.ledgerClient !== undefined && options.userId === undefined) {
-    throw invalid("userId is required with ledgerClient.");
+  if (options.ledger === undefined) {
+    throw invalid(
+      "ledger is required: pass a CantonPrivyCip103Ledger, or use createNodeSdkCantonPrivyServer from @fairmint/canton-privy-sdk/node-sdk.",
+    );
   }
   const network = options.network;
   if (typeof network !== "string" || !NETWORK_ID_PATTERN.test(network)) {
@@ -280,23 +282,7 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
     throw invalid("limits.limiter must be a CantonPrivyRateLimiter.");
   }
 
-  if (
-    options.synchronizerId === undefined &&
-    options.ledgerClient !== undefined &&
-    !hasConfiguredParty(options.ledgerClient)
-  ) {
-    // The node-sdk port asks the participant for the connected synchronizers on behalf of the client's configured
-    // party; without one, every prepare and onboarding would fail with -32603. Say so now.
-    throw invalid(
-      "Pass synchronizerId, or configure the ledgerClient with a party (node-sdk's getPartyId) so the synchronizer can be looked up.",
-    );
-  }
-  const ledger =
-    options.ledger ??
-    createNodeSdkCip103Ledger({
-      ledgerClient: options.ledgerClient as CantonPrivyNodeSdkLedgerClient,
-      userId: options.userId as string,
-    });
+  const ledger = options.ledger;
   let onboarding: BackendOptions<Caller>["onboarding"];
   let recordsParties = false;
   if (options.onboarding !== false) {
@@ -304,15 +290,7 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
     if (!isRecord(settings)) {
       throw invalid("onboarding must be false or an object.");
     }
-    const partyLedger =
-      settings.ledger ??
-      (options.ledgerClient !== undefined
-        ? // The same participant user that prepares and executes gets CanActAs on each party it allocates.
-          createNodeSdkPartyLedger({
-            ledgerClient: options.ledgerClient,
-            userId: options.userId as string,
-          })
-        : undefined);
+    const partyLedger = settings.ledger;
     if (partyLedger === undefined) {
       throw invalid(
         "Party onboarding needs onboarding.ledger with a custom ledger; pass onboarding: false to turn it off.",
@@ -662,17 +640,4 @@ async function readText(
     offset += chunk.byteLength;
   }
   return new TextDecoder().decode(bytes);
-}
-
-/** Whether node-sdk's client has a party configured (its `getPartyId()` answers one rather than throwing). */
-function hasConfiguredParty(
-  ledgerClient: CantonPrivyNodeSdkLedgerClient,
-): boolean {
-  if (typeof ledgerClient.getPartyId !== "function") return false;
-  try {
-    const party: unknown = ledgerClient.getPartyId();
-    return typeof party === "string" && party.length > 0;
-  } catch {
-    return false;
-  }
 }

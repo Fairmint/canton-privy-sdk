@@ -18,12 +18,14 @@ import {
 } from "../src/browser.js";
 import {
   createCantonPrivyCip103Backend,
-  createNodeSdkPartyLedger,
   onboardCantonPrivyParty as onboardManagedParty,
   type CantonPrivyCip103Op,
-  type CantonPrivyNodeSdkLedgerClient,
   type CantonPrivyPartyAllocatedEvent,
 } from "../src/server.js";
+import {
+  createNodeSdkPartyLedger,
+  type CantonPrivyNodeSdkLedgerClient,
+} from "../src/node-sdk.js";
 import { readPartyNamespace } from "../src/internal/cip103.js";
 import {
   AUDIENCE,

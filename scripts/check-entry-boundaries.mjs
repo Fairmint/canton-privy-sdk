@@ -1,11 +1,12 @@
-import { readFileSync, readdirSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const forbiddenPatterns = [
   /["']node:[^"']*["']/u,
   // `./server.js` from an entry, `../server.js` (or deeper) from a shared module under internal/.
   /["'](?:\.{1,2}\/)+server\.js["']/u,
-  // Anything under src/server/ (the fetch handler, the rate limiter, the node-sdk party port) is server-only too.
+  // Anything under src/server/ (the fetch handler, the rate limiter, the ledger helpers) is server-only too.
   /["'](?:\.{1,2}\/)+server\//u,
   // Managed-wallet code is server-only: the root, the browser entry and every shared module (the provider core
   // included) must not name the authorization key, Privy raw signing or the managed-wallet resolution.
@@ -15,6 +16,46 @@ const forbiddenPatterns = [
   /resolveManagedWallet/u,
 ];
 
+/** The packages the core (root, `/browser`, `/server`) may depend on at runtime: a hashing library and zod. */
+export const ALLOWED_CORE_DEPENDENCIES = Object.freeze([
+  "@canton-network/core-tx-hashing",
+  "@noble/hashes",
+  "zod",
+]);
+
+/**
+ * Optional entries, each with the optional peer dependency it alone may import. Add a row (and its peer) for another
+ * optional entry, for example `"privy-node": ["@privy-io/node"]`.
+ */
+export const OPTIONAL_ENTRY_PEERS = Object.freeze({
+  "node-sdk": Object.freeze(["@fairmint/canton-node-sdk"]),
+});
+
+/** The core entries: they reach no optional entry and import only `dependencies`. */
+export const CORE_ENTRIES = Object.freeze(["index", "browser", "server"]);
+
+/**
+ * Import specifiers the core must not name: an optional entry (`./node-sdk.js`, anything under `node-sdk/`) and its
+ * peer package (`@fairmint/canton-node-sdk` and its subpaths). Matched on specifiers only, so a doc comment or a string
+ * naming node-sdk (the shared error brand) is fine.
+ */
+function forbiddenSpecifier(specifier) {
+  if (specifier.startsWith(".")) {
+    for (const entry of Object.keys(OPTIONAL_ENTRY_PEERS)) {
+      const pattern = new RegExp(
+        `^(?:\\.{1,2}/)+${entry.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?:\\.js$|/)`,
+        "u",
+      );
+      if (pattern.test(specifier)) return true;
+    }
+    return false;
+  }
+  const name = packageNameOf(specifier);
+  return Object.values(OPTIONAL_ENTRY_PEERS).some((peers) =>
+    peers.includes(name),
+  );
+}
+
 export function assertSafeEntrySource(label, source) {
   for (const forbidden of forbiddenPatterns) {
     if (forbidden.test(source)) {
@@ -23,13 +64,148 @@ export function assertSafeEntrySource(label, source) {
       );
     }
   }
+  for (const specifier of collectSpecifiers(source)) {
+    if (forbiddenSpecifier(specifier)) {
+      throw new Error(
+        `${label} entry imports an optional entry or its peer: ${specifier}`,
+      );
+    }
+  }
+}
+
+/**
+ * Every module specifier in `source`: static `import`/`export ... from "x"`, side-effect `import "x"`, dynamic
+ * `import("x")` and, in a declaration file, `import("x")` type references.
+ */
+export function collectSpecifiers(source) {
+  const specifiers = new Set();
+  const patterns = [
+    /\b(?:import|export)\s[^"';]*?\bfrom\s*["']([^"']+)["']/gu,
+    /\bimport\s*["']([^"']+)["']/gu,
+    /\bimport\s*\(\s*["']([^"']+)["']\s*\)/gu,
+  ];
+  for (const pattern of patterns) {
+    for (const match of source.matchAll(pattern)) specifiers.add(match[1]);
+  }
+  return [...specifiers];
+}
+
+/** The package a bare specifier names: `@scope/name` or `name`. */
+export function packageNameOf(specifier) {
+  const parts = specifier.split("/");
+  return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
+}
+
+function isOptionalEntryFile(distDir, file, optionalEntries) {
+  const path = relative(distDir, file).split(sep).join("/");
+  return optionalEntries.some(
+    (entry) =>
+      path === `${entry}.js` ||
+      path === `${entry}.d.ts` ||
+      path.startsWith(`${entry}/`),
+  );
+}
+
+/**
+ * Walks the relative imports of `dist/<entry>.js` and `dist/<entry>.d.ts` transitively. Fails when a reached file
+ * belongs to an optional entry other than `entry` itself, or when a bare import names a package outside
+ * `allowedPackages` (`node:` builtins are allowed here; the browser-safety patterns check those separately).
+ */
+export function checkEntryImportGraph({
+  distDir,
+  entry,
+  allowedPackages,
+  optionalEntries = Object.keys(OPTIONAL_ENTRY_PEERS),
+}) {
+  const foreign = optionalEntries.filter((name) => name !== entry);
+  const queue = [`${entry}.js`, `${entry}.d.ts`].map((name) =>
+    join(distDir, name),
+  );
+  const seen = new Set();
+  const packages = new Set();
+  while (queue.length > 0) {
+    const file = queue.shift();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    if (!existsSync(file)) {
+      throw new Error(
+        `${entry}: ${relative(distDir, file)} is imported but not built.`,
+      );
+    }
+    if (isOptionalEntryFile(distDir, file, foreign)) {
+      throw new Error(
+        `${entry} entry reaches the optional entry module ${relative(distDir, file)}.`,
+      );
+    }
+    for (const specifier of collectSpecifiers(readFileSync(file, "utf8"))) {
+      if (specifier.startsWith(".")) {
+        let target = resolve(dirname(file), specifier);
+        // A declaration file names `./x.js`; its types are `./x.d.ts`.
+        if (file.endsWith(".d.ts") && target.endsWith(".js")) {
+          target = `${target.slice(0, -3)}.d.ts`;
+        }
+        queue.push(target);
+        continue;
+      }
+      if (specifier.startsWith("node:")) continue;
+      const name = packageNameOf(specifier);
+      if (!allowedPackages.includes(name)) {
+        throw new Error(
+          `${entry} entry imports ${specifier} (${relative(distDir, file)}), outside its allowed packages: ${allowedPackages.join(", ")}.`,
+        );
+      }
+      packages.add(name);
+    }
+  }
+  return { files: seen.size, packages: [...packages].sort() };
+}
+
+/**
+ * The package's dependency policy: `dependencies` hold only {@link ALLOWED_CORE_DEPENDENCIES}; each optional entry's
+ * peer is an optional peer dependency (and a devDependency, for the tests), never a dependency.
+ */
+export function assertDependencyPolicy(pkg) {
+  const dependencies = Object.keys(pkg.dependencies ?? {});
+  for (const name of dependencies) {
+    if (!ALLOWED_CORE_DEPENDENCIES.includes(name)) {
+      throw new Error(
+        `dependencies must hold only ${ALLOWED_CORE_DEPENDENCIES.join(", ")}; found ${name}.`,
+      );
+    }
+  }
+  for (const peers of Object.values(OPTIONAL_ENTRY_PEERS)) {
+    for (const name of peers) {
+      if (dependencies.includes(name)) {
+        throw new Error(`${name} must not be a dependency.`);
+      }
+      if (typeof pkg.peerDependencies?.[name] !== "string") {
+        throw new Error(`${name} must be a peer dependency.`);
+      }
+      if (pkg.peerDependenciesMeta?.[name]?.optional !== true) {
+        throw new Error(`${name} must be an optional peer dependency.`);
+      }
+      if (typeof pkg.devDependencies?.[name] !== "string") {
+        throw new Error(`${name} must be a devDependency (for the tests).`);
+      }
+    }
+  }
+  for (const entry of Object.keys(OPTIONAL_ENTRY_PEERS)) {
+    if (pkg.exports?.[`./${entry}`] === undefined) {
+      throw new Error(`package.json must export ./${entry}.`);
+    }
+  }
 }
 
 export function checkBuiltEntryBoundaries() {
-  const read = (path) =>
-    readFileSync(new URL(`../dist/${path}`, import.meta.url), "utf8");
+  const distDir = fileURLToPath(new URL("../dist/", import.meta.url));
+  const pkg = JSON.parse(
+    readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+  );
+  assertDependencyPolicy(pkg);
+
+  const read = (path) => readFileSync(join(distDir, path), "utf8");
   // Shared modules the browser entry imports must be browser-safe too.
-  const internal = readdirSync(new URL("../dist/internal/", import.meta.url))
+  const internal = readdirSync(join(distDir, "internal"))
     .filter((name) => name.endsWith(".js"))
     .map((name) => [`internal/${name}`, read(`internal/${name}`)]);
 
@@ -45,12 +221,36 @@ export function checkBuiltEntryBoundaries() {
   if (/["'](?:\.{1,2}\/)+server(?:\.js["']|\/)/u.test(browser)) {
     throw new Error("browser entry imports server code.");
   }
+
+  // The import graph of each entry, .js and .d.ts: the core reaches only its dependencies; an optional entry also its peer.
+  const core = Object.keys(pkg.dependencies ?? {});
+  const results = {};
+  for (const entry of CORE_ENTRIES) {
+    results[entry] = checkEntryImportGraph({
+      distDir,
+      entry,
+      allowedPackages: core,
+    });
+  }
+  for (const [entry, peers] of Object.entries(OPTIONAL_ENTRY_PEERS)) {
+    results[entry] = checkEntryImportGraph({
+      distDir,
+      entry,
+      allowedPackages: [...core, ...peers],
+    });
+  }
+  return results;
 }
 
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  checkBuiltEntryBoundaries();
+  const results = checkBuiltEntryBoundaries();
+  for (const [entry, { files, packages }] of Object.entries(results)) {
+    console.log(
+      `${entry}: ${files} modules, packages: ${packages.join(", ") || "none"}`,
+    );
+  }
   console.log("Browser/server entry boundaries passed.");
 }

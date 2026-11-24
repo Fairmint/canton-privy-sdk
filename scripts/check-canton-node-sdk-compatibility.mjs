@@ -14,16 +14,26 @@ const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const compatibilityDir = mkdtempSync(
   join(tmpdir(), "canton-privy-node-sdk-compatibility-"),
 );
-/** The node-sdk this package pins (its external-party discovery is a runtime dependency), unless one is requested. */
-const pinnedNodeSdkVersion = JSON.parse(
+const packageJson = JSON.parse(
   readFileSync(join(packageRoot, "package.json"), "utf8"),
-).dependencies["@fairmint/canton-node-sdk"];
+);
+// node-sdk is an optional peer, used only by the `/node-sdk` entry; the core never imports it.
+if (
+  typeof packageJson.peerDependencies?.["@fairmint/canton-node-sdk"] !==
+  "string"
+) {
+  throw new Error(
+    "package.json must list @fairmint/canton-node-sdk in peerDependencies (optional, for the /node-sdk entry).",
+  );
+}
+/** The node-sdk the tests run against (the devDependency pin), unless one is requested. */
+const pinnedNodeSdkVersion =
+  packageJson.devDependencies["@fairmint/canton-node-sdk"];
 const requestedNodeSdkVersion =
   process.env.CANTON_NODE_SDK_VERSION?.trim() || pinnedNodeSdkVersion;
 /** The proto types the smoke's fake participant builds prepared transactions with (a devDependency here). */
-const ledgerProtoVersion = JSON.parse(
-  readFileSync(join(packageRoot, "package.json"), "utf8"),
-).devDependencies["@canton-network/core-ledger-proto"];
+const ledgerProtoVersion =
+  packageJson.devDependencies["@canton-network/core-ledger-proto"];
 let tarballPath;
 
 /**
@@ -49,13 +59,16 @@ import {
 import {
   createCantonPrivyCip103Backend,
   createCantonPrivyServer,
-  createNodeSdkCip103Ledger,
-  createNodeSdkPartyLedger,
   createCantonPrivyCip103Provider as createManagedProvider,
   createInMemoryCantonPrivyReplayStore,
   onboardCantonPrivyParty,
   onboardCantonPrivyParty as onboardManagedParty,
 } from "@fairmint/canton-privy-sdk/server";
+import {
+  createNodeSdkCantonPrivyServer,
+  createNodeSdkCip103Ledger,
+  createNodeSdkPartyLedger,
+} from "@fairmint/canton-privy-sdk/node-sdk";
 import { onboardCantonPrivyParty as onboardUserSignedParty } from "@fairmint/canton-privy-sdk/browser";
 import { PreparedTransaction } from "@canton-network/core-ledger-proto";
 import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
@@ -549,7 +562,47 @@ const serverProvider = await createCantonPrivyCip103Provider({
 });
 const serverMinted = await Wallets.createWallet({ provider: serverProvider, partyId: onboarded.partyId, network: "devnet", registry }).acceptMintOffer("00d1");
 assert.equal(serverMinted.updateId, "update-1");
-console.log("CIP-0103 provider runtime smoke passed for both wallet kinds and createCantonPrivyServer.");
+
+// The one-call server over node-sdk's client: constructs with the node-sdk ports, and needs a configured party when
+// it must look the synchronizer up.
+const nodeSdkClient = {
+  getApiUrl: () => "https://participant.example",
+  makeGetRequest: async () => ({}),
+  makePostRequest: async () => ({}),
+};
+const nodeSdkServer = await createNodeSdkCantonPrivyServer({
+  ledgerClient: nodeSdkClient,
+  userId: "app-user",
+  audience: "compat-node-sdk",
+  network: "canton:devnet",
+  secret: "compatibility-server-secret-32-bytes!!",
+  synchronizerId: "global-domain::1220abcd",
+  verifyRequest: async () => null,
+});
+assert.equal(typeof nodeSdkServer.handle, "function");
+await assert.rejects(
+  createNodeSdkCantonPrivyServer({
+    ledgerClient: nodeSdkClient,
+    userId: "app-user",
+    audience: "compat-node-sdk",
+    network: "canton:devnet",
+    secret: "compatibility-server-secret-32-bytes!!",
+    verifyRequest: async () => null,
+  }),
+  /synchronizerId/,
+);
+await assert.rejects(
+  createCantonPrivyServer({
+    ledgerClient: nodeSdkClient,
+    userId: "app-user",
+    audience: "compat-node-sdk",
+    network: "canton:devnet",
+    secret: "compatibility-server-secret-32-bytes!!",
+    verifyRequest: async () => null,
+  }),
+  /moved to @fairmint.canton-privy-sdk.node-sdk/,
+);
+console.log("CIP-0103 provider runtime smoke passed for both wallet kinds, createCantonPrivyServer and createNodeSdkCantonPrivyServer.");
 `;
 
 try {
@@ -611,10 +664,8 @@ ${
     ? `
 import type { Cip103Provider } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
 import type { createCantonPrivyCip103Provider as createUserSignedProvider } from "@fairmint/canton-privy-sdk/browser";
-import type {
-  CantonPrivyNodeSdkLedgerClient,
-  createCantonPrivyCip103Provider as createManagedProvider,
-} from "@fairmint/canton-privy-sdk/server";
+import type { createCantonPrivyCip103Provider as createManagedProvider } from "@fairmint/canton-privy-sdk/server";
+import type { CantonPrivyNodeSdkLedgerClient } from "@fairmint/canton-privy-sdk/node-sdk";
 import type { LedgerJsonApiClient } from "@fairmint/canton-node-sdk";
 
 // createNodeSdkCip103Ledger takes node-sdk's own client, with no cast.

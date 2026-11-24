@@ -9,10 +9,12 @@ import {
 } from "../src/index.js";
 import {
   createCantonPrivyCip103Backend,
-  createNodeSdkCip103Ledger,
   type CantonPrivyCip103ErrorEvent,
-  type CantonPrivyNodeSdkLedgerClient,
 } from "../src/server.js";
+import {
+  createNodeSdkCip103Ledger,
+  type CantonPrivyNodeSdkLedgerClient,
+} from "../src/node-sdk.js";
 import {
   AUDIENCE,
   SECRET,

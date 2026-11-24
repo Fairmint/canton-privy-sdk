@@ -6,7 +6,7 @@ import {
   fingerprintRawEd25519PublicKey,
   isExternalPartyError,
   suggestExternalPartyHint,
-} from "@fairmint/canton-node-sdk/external-parties";
+} from "./internal/external-parties.js";
 
 import { normalizeIdentifier } from "./internal/identifier.js";
 import { INVISIBLE_CHARACTERS } from "./internal/token-wallet.js";

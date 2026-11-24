@@ -24,11 +24,13 @@ import {
   CantonPrivyPartyRefusedError,
   createCantonPrivyCip103Backend,
   createCantonPrivyServer,
-  createNodeSdkPartyLedger,
-  type CantonPrivyNodeSdkLedgerClient,
   type CantonPrivyPartyAllocateInput,
   type CantonPrivyServerAllocateInput,
 } from "../src/server.js";
+import {
+  createNodeSdkPartyLedger,
+  type CantonPrivyNodeSdkLedgerClient,
+} from "../src/node-sdk.js";
 import {
   AUDIENCE,
   SECRET,

@@ -7,7 +7,7 @@ import {
   MAX_NEW_EXTERNAL_PARTY_HINT_LENGTH,
   validateExternalPartyHint,
   type ExternalPartyHintError,
-} from "@fairmint/canton-node-sdk/external-parties";
+} from "./external-parties.js";
 import type { CantonPrivyKnownParty } from "../index.js";
 
 /** The longest new party hint {@link validateCantonPrivyPartyHint} accepts (node-sdk's `MAX_NEW_EXTERNAL_PARTY_HINT_LENGTH`). */

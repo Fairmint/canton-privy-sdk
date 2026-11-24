@@ -16,12 +16,15 @@ import {
   CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
   allowCantonPrivyCip103Choices,
   createCantonPrivyServer,
-  type CantonPrivyNodeSdkLedgerClient,
   createInMemoryCantonPrivyRateLimiter,
   type CantonPrivyRateLimiter,
   type CantonPrivyServerCaller,
   type CantonPrivyServerErrorEvent,
 } from "../src/server.js";
+import {
+  createNodeSdkCantonPrivyServer,
+  type CantonPrivyNodeSdkLedgerClient,
+} from "../src/node-sdk.js";
 import {
   AUDIENCE,
   SECRET,
@@ -91,6 +94,9 @@ async function setup(
     Parameters<typeof createCantonPrivyServer<{ readonly tier: string }>>[0]
   > & {
     readonly keys?: TestKey[];
+    /** With a node-sdk client, the server is createNodeSdkCantonPrivyServer's, over the node-sdk ports. */
+    readonly ledgerClient?: CantonPrivyNodeSdkLedgerClient;
+    readonly userId?: string;
   } = {},
 ) {
   const key = options.keys?.[0] ?? (await createEd25519Key());
@@ -112,10 +118,8 @@ async function setup(
       };
     },
   );
-  const { keys: _keys, ...rest } = options;
-  const server = await createCantonPrivyServer<{ readonly tier: string }>({
-    // A ledgerClient brings the node-sdk ports instead of the test ledger.
-    ...(options.ledgerClient === undefined ? { ledger } : {}),
+  const { keys: _keys, ledgerClient, userId, ...rest } = options;
+  const common = {
     audience: AUDIENCE,
     network: "canton:devnet",
     secret: SECRET,
@@ -125,9 +129,20 @@ async function setup(
       CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
     ),
     onboarding: { ledger: partyLedger },
-    onError: (event) => events.push(event),
+    onError: (event: CantonPrivyServerErrorEvent) => events.push(event),
     ...rest,
-  });
+  };
+  const server =
+    ledgerClient === undefined
+      ? await createCantonPrivyServer<{ readonly tier: string }>({
+          ledger,
+          ...common,
+        })
+      : await createNodeSdkCantonPrivyServer<{ readonly tier: string }>({
+          ...common,
+          ledgerClient,
+          userId: userId ?? "",
+        });
   return { key, ledger, partyLedger, server, events, verifyRequest };
 }
 
@@ -916,23 +931,45 @@ describe("createCantonPrivyServer construction", () => {
     makePostRequest: async <T>() => ({}) as T,
   };
 
-  it("takes exactly one of ledger or ledgerClient, and userId with ledgerClient", async () => {
-    await expect(createCantonPrivyServer(base)).rejects.toThrowError(
-      /exactly one/u,
+  it("requires ledger, and refuses rc.13's ledgerClient and userId with where they moved", async () => {
+    await expect(createCantonPrivyServer(base as never)).rejects.toThrowError(
+      /ledger is required/u,
     );
+    for (const moved of [
+      { ledgerClient, userId: "u" },
+      { ledgerClient },
+      { userId: "u" },
+      { ledger: createTestLedger(), ledgerClient, userId: "u" },
+    ]) {
+      await expect(
+        createCantonPrivyServer({ ...base, ...moved } as never),
+      ).rejects.toThrowError(
+        /ledgerClient and userId moved to @fairmint\/canton-privy-sdk\/node-sdk: use createNodeSdkCantonPrivyServer/u,
+      );
+    }
+  });
+
+  it("createNodeSdkCantonPrivyServer takes ledgerClient and userId, not ledger", async () => {
     await expect(
-      createCantonPrivyServer({
+      createNodeSdkCantonPrivyServer({
         ...base,
         ledger: createTestLedger(),
         ledgerClient,
         userId: "u",
-      }),
-    ).rejects.toThrowError(/exactly one/u);
+      } as never),
+    ).rejects.toThrowError(/not ledger/u);
     await expect(
-      createCantonPrivyServer({ ...base, ledgerClient }),
+      createNodeSdkCantonPrivyServer({ ...base, ledgerClient } as never),
     ).rejects.toThrowError(/userId/u);
+    await expect(
+      createNodeSdkCantonPrivyServer({
+        ...base,
+        ledgerClient: {} as never,
+        userId: "u",
+      }),
+    ).rejects.toThrowError(/LedgerJsonApiClient/u);
     // With ledgerClient, the node-sdk ports serve the backend and onboarding.
-    const server = await createCantonPrivyServer({
+    const server = await createNodeSdkCantonPrivyServer({
       ...base,
       ledgerClient,
       userId: "app-user",
@@ -943,14 +980,14 @@ describe("createCantonPrivyServer construction", () => {
   it("needs a configured party on ledgerClient to look the synchronizer up", async () => {
     const { synchronizerId: _synchronizerId, ...noSynchronizer } = base;
     await expect(
-      createCantonPrivyServer({
+      createNodeSdkCantonPrivyServer({
         ...noSynchronizer,
         ledgerClient,
         userId: "app-user",
       }),
     ).rejects.toThrowError(/synchronizerId/u);
     await expect(
-      createCantonPrivyServer({
+      createNodeSdkCantonPrivyServer({
         ...noSynchronizer,
         ledgerClient: {
           ...ledgerClient,
@@ -961,12 +998,70 @@ describe("createCantonPrivyServer construction", () => {
         userId: "app-user",
       }),
     ).rejects.toThrowError(/synchronizerId/u);
-    const server = await createCantonPrivyServer({
+    const server = await createNodeSdkCantonPrivyServer({
       ...noSynchronizer,
       ledgerClient: { ...ledgerClient, getPartyId: () => "validator::1220ab" },
       userId: "app-user",
     });
     expect(typeof server.handle).toBe("function");
+  });
+
+  it("createNodeSdkCantonPrivyServer keeps onboarding off, or an onboarding.ledger the app passes", async () => {
+    const caller = { subject: "s", identity: {}, app: undefined };
+    const off = await createNodeSdkCantonPrivyServer({
+      ...base,
+      verifyRequest: async () => caller,
+      ledgerClient,
+      userId: "app-user",
+      onboarding: false,
+    });
+    const get = new Request(URL_, {
+      method: "GET",
+      headers: { authorization: "Bearer s" },
+    });
+    expect(await (await off.handle(get)).json()).toMatchObject({
+      onboarding: false,
+    });
+
+    // The app's own party port serves onboarding; the node-sdk client is never asked.
+    const key = await createEd25519Key();
+    const calls: string[] = [];
+    const untouched: CantonPrivyNodeSdkLedgerClient = {
+      getApiUrl: () => "https://participant.example",
+      makeGetRequest: async <T>(url: string): Promise<T> => {
+        calls.push(`GET ${url}`);
+        throw new Error("unexpected GET");
+      },
+      makePostRequest: async <T>(url: string): Promise<T> => {
+        calls.push(`POST ${url}`);
+        throw new Error("unexpected POST");
+      },
+    };
+    const { server, partyLedger } = await setup({
+      keys: [key],
+      writes: () => true,
+      ledgerClient: untouched,
+      userId: "app-user",
+    });
+    const backend = createCantonPrivyFetchClient({
+      url: URL_,
+      getHeaders: () => ({ authorization: "Bearer user-1" }),
+      fetch: async (url, init) => server.handle(new Request(url, init)),
+    });
+    await expect(
+      onboardCantonPrivyParty({
+        wallet: {
+          kind: "user-signed" as const,
+          privyWallet: privyCantonWallet(key),
+          signRawHash: signRawHashWith(key),
+          appConfirm: async () => true,
+        },
+        audience: AUDIENCE,
+        backend,
+      }),
+    ).resolves.toMatchObject({ outcome: "created" });
+    expect(partyLedger.allocate).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual([]);
   });
 
   it("refuses a bad network, verifyRequest, limits, and onboarding without a party ledger", async () => {

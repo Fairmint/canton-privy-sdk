@@ -15,25 +15,30 @@ digest, lowercase hex), so Privy shows the same fingerprint the party ID ends wi
 the prepared transaction hash or topology multi-hash directly with raw signing (`0x` and the hash: no rehash, no
 prefix), and the provider verifies every signature against the party's key before anything is submitted.
 
-The package has three entry points:
+The package has three core entry points and one optional one:
 
 - `@fairmint/canton-privy-sdk`: shared types and pure helpers (wire protocol, signing intents, keys, errors)
 - `@fairmint/canton-privy-sdk/browser`: the `user-signed` wallet kind (the provider, party onboarding and the fetch
   client)
 - `@fairmint/canton-privy-sdk/server`: the CIP-0103 backend, the `privy-managed` wallet kind (the provider and party
   onboarding) and linked-identity checks
+- `@fairmint/canton-privy-sdk/node-sdk` (optional, server only): the ledger and party ports over
+  `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, and `createNodeSdkCantonPrivyServer`. It needs the optional peer
+  dependency `@fairmint/canton-node-sdk` (>= 0.0.297); the three core entries never import it.
 
-The browser entry never imports server code; a managed provider is server-only. See [`package.json`](package.json)
+The browser entry never imports server code; a managed provider is server-only. The core entries depend only on
+`@noble/hashes`, `zod` and (the server entry) `@canton-network/core-tx-hashing`: no Canton client. See [`package.json`](package.json)
 and [`src/index.ts`](src/index.ts) for the exact public surface.
 
 ## Quick start (opinionated defaults)
 
-Server: one handler for one route, on your participant.
+Server: one handler for one route, on your participant. Over `@fairmint/canton-node-sdk`'s client (`npm install
+@fairmint/canton-node-sdk`, the optional peer the `/node-sdk` entry needs):
 
 ```ts
-import { createCantonPrivyServer } from "@fairmint/canton-privy-sdk/server";
+import { createNodeSdkCantonPrivyServer } from "@fairmint/canton-privy-sdk/node-sdk";
 
-const server = await createCantonPrivyServer({
+const server = await createNodeSdkCantonPrivyServer({
   ledgerClient, // canton-node-sdk's LedgerJsonApiClient
   userId, // the participant user that prepares and executes
   audience: "my-app",
@@ -57,6 +62,10 @@ const server = await createCantonPrivyServer({
 });
 app.all("/api/canton", (request) => server.handle(request));
 ```
+
+Without node-sdk, call `createCantonPrivyServer` from `@fairmint/canton-privy-sdk/server` with your own `ledger`
+(`CantonPrivyCip103Ledger`) and `onboarding.ledger` (`CantonPrivyPartyLedger`) ports instead of `ledgerClient` and
+`userId`; every other option is the same.
 
 Browser: create (or recover) the user's party, then a CIP-0103 provider and node-sdk's token wallet on top.
 
@@ -138,7 +147,7 @@ What the defaults guarantee:
 | `authorizeCommand` left out: `cantonPrivyTokenWalletPolicy()` | Only node-sdk's token-wallet actions are prepared (transfer, accept/reject/withdraw a transfer offer, accept/reject a mint offer, request/cancel a burn, create/remove a transfer preapproval, release the party's own expired Canton Coin lock), each only in node-sdk's exact shape and for the caller's own party (transfer sender, burn holder, preapproval receiver and withdraw actor = the party; a transfer and a burn name their inputs). A preapproval the party already holds is refused. `authorize` can only narrow it: deny wins, and a throw denies. |
 | Rate limits                                                   | 120 reads and 10 writes per caller (`subject`) per minute, in a sliding window; over it is 429 with `retry-after: 60`. They apply to authenticated POSTs only, and a refused write still spends the write budget; unauthenticated floods and GETs need rate limiting at your edge. The default limiter is per instance and forgets the least recently used callers beyond 10,000, so a shared `limits.limiter` is the real control. A limiter that throws refuses (fail closed). Bodies over 4 MiB are refused before parsing (413).                                |
 | Prepared-transaction hash recomputed                          | The backend never signs the participant's word for the hash: it recomputes it from the prepared transaction under its hashing scheme (V2 or V3) with `@canton-network/core-tx-hashing` and refuses a mismatch, or a transaction it cannot hash, with -32603 `submitted: false` before the app, Privy or the managed policy is asked. `execute` checks the token's transaction against the signed hash again.                                                                                                                                                        |
-| Ledger deduplication on every execute                         | The backend asks the participant to deduplicate each signed command for `ttlMs` + 5 minutes, which covers the token's whole life. A replay on another instance (or after a restart) is refused by the ledger (`DUPLICATE_COMMAND`, reported as -32002), whatever that instance's replay store remembers. `createNodeSdkCip103Ledger` forwards it; a custom port must.                                                                                                                                                                                               |
+| Ledger deduplication on every execute                         | The backend asks the participant to deduplicate each signed command for `ttlMs` + 5 minutes, which covers the token's whole life. A replay on another instance (or after a restart) is refused by the ledger (`DUPLICATE_COMMAND`, reported as -32002), whatever that instance's replay store remembers. `createNodeSdkCip103Ledger` (`/node-sdk`) forwards it; a custom port must.                                                                                                                                                                                 |
 | In-memory replay store                                        | A fast first line on **one instance only**: the same operation is accepted once per process. Across instances the ledger's deduplication (above) is the guard; a custom port that cannot forward it needs a shared `replayStore`.                                                                                                                                                                                                                                                                                                                                   |
 | `synchronizerId` left out                                     | The participant's one connected synchronizer (`/v2/state/connected-synchronizers` for node-sdk's configured party, or `synchronizerParty`), cached for 60 seconds. None or several is -32603, not submitted: pass `synchronizerId` then.                                                                                                                                                                                                                                                                                                                            |
 | Approval: the app's `appConfirm`                              | Privy shows no approval UI for a `canton` wallet's raw-hash signature, so `appConfirm` is required (never a silent default) and asked for every signature, after the backend prepared it, before Privy signs. False is 4001; a throw is a not-submitted failure. Only a Privy `canton` embedded wallet whose address is its key's fingerprint is accepted, and every signature is verified against the party's key before it is submitted.                                                                                                                          |
@@ -150,7 +159,7 @@ What the defaults guarantee:
 
 - **Several instances.** The server's rate limiter and replay store live in one process's memory. When you run
   several instances (serverless functions, several containers), pass a shared `limits.limiter` (for example over
-  Redis) and either rely on the ledger's deduplication (use `createNodeSdkCip103Ledger`, or forward
+  Redis) and either rely on the ledger's deduplication (use `createNodeSdkCip103Ledger` from `/node-sdk`, or forward
   `deduplicationPeriodMs` from your own port, and keep the participant's maximum deduplication duration, Canton's
   default 7 days, above `ttlMs` + 5 minutes) or pass a shared `replayStore` (a unique-key row, Redis `SET NX` without
   expiry). A shared store is required when your port cannot forward the period, or when one participant user is not
@@ -237,7 +246,9 @@ and execute checks.
 
 ### `createCantonPrivyServer`
 
-`createCantonPrivyServer({ ledgerClient, userId, audience, network, secret, verifyRequest, ... })` returns
+`createCantonPrivyServer({ ledger, audience, network, secret, verifyRequest, ... })` (from `/server`) and
+`createNodeSdkCantonPrivyServer({ ledgerClient, userId, audience, network, secret, verifyRequest, ... })` (from
+`/node-sdk`, the same options with node-sdk's client in place of `ledger`) return
 `{ handle(request: Request): Promise<Response> }` for one route:
 
 - `GET` answers `{ protocol, version, audience, networkId, onboarding }` to an authenticated caller (no secrets), so
@@ -251,10 +262,12 @@ and execute checks.
   `subject` is the rate-limit key and the `onError` subject; `app` reaches every hook as `caller.app`. A throw is a 401
   whose error reaches `onError` as `cause` unchanged, so it must not quote the token.
 - `network` is the `networkId` the browser provider takes (`canton:<name>`), and `GET` answers it as `networkId`.
-- Without `synchronizerId`, the node-sdk port looks the synchronizer up for `ledgerClient`'s configured party
-  (`getPartyId()`); construction refuses a client with none, so pass `synchronizerId` then.
-- Exactly one of `ledgerClient` (with `userId`; the node-sdk transaction and party ports are built for you) or a custom
-  `ledger` (onboarding then needs `onboarding.ledger`, or `onboarding: false`).
+- `createCantonPrivyServer` requires `ledger`, and onboarding then needs `onboarding.ledger` (or `onboarding: false`).
+  It refuses `ledgerClient` and `userId` (rc.13 and earlier took them) with a message naming `/node-sdk`.
+- `createNodeSdkCantonPrivyServer` builds `ledger` (`createNodeSdkCip103Ledger`) and, unless `onboarding` is false or
+  names its own `ledger`, `onboarding.ledger` (`createNodeSdkPartyLedger`) over `ledgerClient` as `userId`. Without
+  `synchronizerId`, the node-sdk port looks the synchronizer up for `ledgerClient`'s configured party (`getPartyId()`);
+  construction refuses a client with none, so pass `synchronizerId` then.
 - `onboarding` is on by default (`listParties`, `findParty`, `prepareParty`, `allocateParty`). `listParties` is a read
   with no `writes` gate: it answers the caller's own key's parties only. Creating a party (`prepareParty`,
   `allocateParty`) is a write and needs `writes` to return true; then any such caller may create its own key's party
@@ -302,9 +315,11 @@ import {
   assertPrivyIdentityLinkedCantonKey,
   cantonPrivyTokenWalletPolicy,
   createCantonPrivyCip103Backend,
+} from "@fairmint/canton-privy-sdk/server";
+import {
   createNodeSdkCip103Ledger,
   createNodeSdkPartyLedger,
-} from "@fairmint/canton-privy-sdk/server";
+} from "@fairmint/canton-privy-sdk/node-sdk";
 
 type Auth =
   | { readonly type: "session"; readonly identity: VerifiedPrivyIdentity }
@@ -397,15 +412,15 @@ const { status, body } = await backend.handle(await request.json(), {
 - `replayStore` and `synchronizerId` are optional (see the defaults table). `onError(event)` never receives `auth`
   (it often holds a token); pass `subjectOf: (auth) => auth.userId` to name the caller in `event.subject`.
 
-`createNodeSdkCip103Ledger({ ledgerClient, userId, synchronizerParty? })` is the transaction port, ready made, over
+`createNodeSdkCip103Ledger({ ledgerClient, userId, synchronizerParty? })` (from `/node-sdk`) is the transaction port, ready made, over
 `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient` (structurally: `getApiUrl`, `makeGetRequest`, `makePostRequest`
 and optionally `getPartyId`, so any copy of the client fits with no casts). It posts the interactive
 prepare and `executeAndWait` itself, and lists the connected synchronizers for `synchronizerParty` (default: node-sdk's
 configured party). `createNodeSdkPartyLedger({ ledgerClient, identityProviderId?, userId? })` is the party port: generate
 the topology, allocate (a 409 `ALREADY_EXISTS` is confirmed with the lookup and reported `already-existed`) and look the
 party up (`GET /v2/parties/{party}`). A non-empty `userId` goes with the allocation, so the participant grants that user
-`CanActAs` on the new party (Canton grants no one any rights by default); `createCantonPrivyServer` passes its own
-`userId`, the user that prepares and executes. A party that already existed keeps the rights it has: if that user
+`CanActAs` on the new party (Canton grants no one any rights by default); `createNodeSdkCantonPrivyServer` passes its
+own `userId`, the user that prepares and executes. A party that already existed keeps the rights it has: if that user
 cannot act or execute as it, a participant admin grants `CanActAs` (or `CanExecuteAs`). To write your own ports instead, map them onto the same client:
 
 - `prepareSubmission` → `prepareExternalTransaction` with one fixed participant `userId` (the same for execute, or
@@ -586,10 +601,12 @@ The hint is part of the party ID, which is **public and permanent** on the Canto
 explorers see it, and it can never be changed or removed. Use an app label (`"my-app"`) or a nickname the user picks
 for `hintBase` and `partyHint`, never a display name, an email (or its local part) or other personal data.
 
-Party discovery itself is node-sdk's (`@fairmint/canton-node-sdk/external-parties`, browser-safe): nothing in it is
+Party discovery itself is node-sdk's rule (`@fairmint/canton-node-sdk/external-parties`, browser-safe), built into the
+core as a port of node-sdk 0.0.297's code (the fingerprint, party IDs, hints, errors and `discoverExternalParties`;
+a differential test keeps it identical to node-sdk's), so the core needs no Canton client. Nothing in it is
 Privy-specific, so this package only turns the Privy wallet into its Ed25519 key and keeps the rc.6 `privy-` hint
-lookup. The backend's `listParties` runs node-sdk's `discoverExternalParties` over the port, and the node-sdk port
-(`createNodeSdkPartyLedger`) is an adapter over node-sdk's `createExternalPartyDirectory`: it pages `GET /v2/parties`
+lookup. The backend's `listParties` runs `discoverExternalParties` over the port, and the node-sdk port
+(`createNodeSdkPartyLedger`, `/node-sdk`) is an adapter over node-sdk's `createExternalPartyDirectory`: it pages `GET /v2/parties`
 and keeps the `::<fingerprint>` parties. The
 participant API has no namespace filter, so this reads the participant's whole party store: one scan answers every key
 for `listCacheMs` (30 s by default; concurrent calls share it, and parties the port allocates are added at once). A scan
@@ -1001,10 +1018,12 @@ before.
 
 The examples import `createWallet` from `@fairmint/canton-node-sdk/wallets`, node-sdk's browser-safe wallets entry,
 which needs `@fairmint/canton-node-sdk` >= 0.0.288 (earlier versions have no `./wallets` export). The token-wallet
-rules match the commands node-sdk builds from 0.0.286 on. `npm run check:node-sdk-compat` defaults to 0.0.286, the
-oldest version with the wallets module, and so reaches it by its build path (0.0.286 has no `./wallets` export); it
-checks that node-sdk's `LedgerJsonApiClient` fits `createNodeSdkCip103Ledger` and runs both wallet kinds through the
-real wallets (set `CANTON_NODE_SDK_VERSION` to check another version, for example 0.0.288).
+rules match the commands node-sdk builds from 0.0.286 on. The `/node-sdk` entry needs `@fairmint/canton-node-sdk`
+
+> = 0.0.297 (the first release with `./external-parties`, which `createNodeSdkPartyLedger` uses); the peer range is
+> `>=0.0.297 <0.1.0`. `npm run check:node-sdk-compat` defaults to the devDependency pin; it checks that node-sdk's
+> `LedgerJsonApiClient` fits `createNodeSdkCip103Ledger`, constructs `createNodeSdkCantonPrivyServer`, and runs both
+> wallet kinds through the real wallets (set `CANTON_NODE_SDK_VERSION` to check another version).
 
 ## Developer documentation
 
@@ -1064,18 +1083,21 @@ Fairmint publishes a static GitHub Pages build of the in-browser simulation on e
 npm install @fairmint/canton-privy-sdk
 ```
 
-It depends on `@fairmint/canton-node-sdk` (pinned) for the browser-safe external-party discovery
-(`@fairmint/canton-node-sdk/external-parties`: the Canton fingerprint, party IDs, hints and the party directory), and
-on `@noble/hashes` and `zod`. The server entry also loads `@canton-network/core-tx-hashing` (Apache-2.0, the hashing
-`@canton-network/wallet-sdk` ships) to recompute every prepared-transaction hash itself.
+Its runtime dependencies are `@noble/hashes`, `zod` and `@canton-network/core-tx-hashing` (Apache-2.0, the hashing
+`@canton-network/wallet-sdk` ships, which the server entry loads to recompute every prepared-transaction hash itself).
+It depends on no Canton client. For the optional `/node-sdk` entry, also install its peer:
+
+```bash
+npm install @fairmint/canton-node-sdk
+```
 
 ## Repository checks
 
 ```bash
 npm install --package-lock=false
 npm run validate
-npm run check:boundaries
-npm run check:node-sdk-compat # the pinned @fairmint/canton-node-sdk (or CANTON_NODE_SDK_VERSION)
+npm run check:boundaries      # entry boundaries, the dist import graph of each entry, the dependency policy
+npm run check:node-sdk-compat # the /node-sdk entry against the devDependency pin (or CANTON_NODE_SDK_VERSION)
 npm run smoke:package
 ```
 

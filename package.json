@@ -34,6 +34,10 @@
     "./server": {
       "types": "./dist/server.d.ts",
       "import": "./dist/server.js"
+    },
+    "./node-sdk": {
+      "types": "./dist/node-sdk.d.ts",
+      "import": "./dist/node-sdk.js"
     }
   },
   "files": [
@@ -42,7 +46,7 @@
   ],
   "scripts": {
     "build": "tsc",
-    "check:boundaries": "npm run build && node scripts/check-entry-boundaries.mjs",
+    "check:boundaries": "npm run clean && npm run build && node scripts/check-entry-boundaries.mjs",
     "check:node-sdk-compat": "node scripts/check-canton-node-sdk-compatibility.mjs",
     "clean": "rm -rf dist",
     "format": "prettier --check .",
@@ -57,12 +61,20 @@
   },
   "dependencies": {
     "@canton-network/core-tx-hashing": "1.2.0",
-    "@fairmint/canton-node-sdk": "0.0.297",
     "@noble/hashes": "2.4.0",
     "zod": "4.6.7"
   },
+  "peerDependencies": {
+    "@fairmint/canton-node-sdk": ">=0.0.297 <0.1.0"
+  },
+  "peerDependenciesMeta": {
+    "@fairmint/canton-node-sdk": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@canton-network/core-ledger-proto": "1.17.0",
+    "@fairmint/canton-node-sdk": "0.0.297",
     "@types/node": "26.6.6",
     "prettier": "3.10.0",
     "typescript": "7.0.2",

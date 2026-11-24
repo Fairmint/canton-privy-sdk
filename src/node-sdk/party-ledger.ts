@@ -1,6 +1,6 @@
 /**
  * A ready party-onboarding port over `@fairmint/canton-node-sdk`'s Ledger JSON API client. Server only; re-exported by
- * `@fairmint/canton-privy-sdk/server`.
+ * `@fairmint/canton-privy-sdk/node-sdk`, the one module that imports `@fairmint/canton-node-sdk` at runtime.
  */
 import {
   createExternalPartyDirectory,
@@ -10,11 +10,11 @@ import { CantonPrivyError, base64ToBytes } from "../index.js";
 import { isRecord } from "../internal/cip103.js";
 import { classifyLedgerFailure } from "../internal/ledger-errors.js";
 import { bytesToHex } from "../internal/provider.js";
+import type { CantonPrivyPartyLedger } from "../server.js";
 import type {
   CantonPrivyNodeSdkLedgerClient,
   CantonPrivyNodeSdkRequestConfig,
-  CantonPrivyPartyLedger,
-} from "../server.js";
+} from "./cip103-ledger.js";
 
 /** A POST that only reads (generate-topology): node-sdk may retry it. */
 const READ_REQUEST = Object.freeze({ requestSemantics: "read" as const });

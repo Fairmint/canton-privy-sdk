@@ -16,11 +16,13 @@ import {
   CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
   allowCantonPrivyCip103Choices,
   cantonPrivyTokenWalletPolicy,
-  createNodeSdkCip103Ledger,
   type CantonPrivyCip103ErrorEvent,
   type CantonPrivyCip103Read,
-  type CantonPrivyNodeSdkLedgerClient,
 } from "../src/server.js";
+import {
+  createNodeSdkCip103Ledger,
+  type CantonPrivyNodeSdkLedgerClient,
+} from "../src/node-sdk.js";
 import { classifyLedgerFailure } from "../src/internal/ledger-errors.js";
 import { MINT_OFFER_REJECT_REASON } from "../src/internal/token-wallet.js";
 import {

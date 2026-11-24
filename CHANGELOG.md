@@ -17,14 +17,73 @@
   bytes of hex. The browser trusts its own backend's operation and does not recompute (that would put protobuf decoding
   and the hashing library in `/browser`).
 
+### Breaking
+
+- **The core no longer depends on a Canton client.** `@fairmint/canton-node-sdk` is now an optional peer dependency
+  (`>=0.0.297 <0.1.0`), used only by the new `@fairmint/canton-privy-sdk/node-sdk` entry (server only). The root,
+  `/browser` and `/server` entries depend only on `@noble/hashes`, `zod` and `@canton-network/core-tx-hashing`, and
+  `npm ls --omit=dev` of an app that installs only this package shows nothing else.
+- Moved from `/server` to `/node-sdk`: `createNodeSdkCip103Ledger`, `createNodeSdkPartyLedger`,
+  `CantonPrivyNodeSdkLedgerClient` and `CantonPrivyNodeSdkRequestConfig`. Install `@fairmint/canton-node-sdk` to use
+  them; without it, importing `/node-sdk` fails with `ERR_MODULE_NOT_FOUND`.
+- `createCantonPrivyServer` no longer takes `ledgerClient` or `userId`: `ledger` is required (and `onboarding.ledger`,
+  unless `onboarding: false`). Passing either refuses construction with `INVALID_SIGNING_REQUEST` naming `/node-sdk`.
+  The new `createNodeSdkCantonPrivyServer` (`/node-sdk`) takes the same options as before, `ledgerClient` and `userId`
+  included, with the same checks (`userId` required; without `synchronizerId`, a client with a configured party).
+  `CantonPrivyServerOptions` (`/server`) and `CantonPrivyNodeSdkServerOptions` (`/node-sdk`) name the options.
+
+  ```ts
+  // Before (rc.13)
+  import {
+    createCantonPrivyServer,
+    createNodeSdkCip103Ledger,
+  } from "@fairmint/canton-privy-sdk/server";
+  const server = await createCantonPrivyServer({
+    ledgerClient,
+    userId,
+    ...options,
+  });
+  // After: npm install @fairmint/canton-node-sdk
+  import {
+    createNodeSdkCantonPrivyServer,
+    createNodeSdkCip103Ledger,
+  } from "@fairmint/canton-privy-sdk/node-sdk";
+  const server = await createNodeSdkCantonPrivyServer({
+    ledgerClient,
+    userId,
+    ...options,
+  });
+  // Or, with your own ports, from /server
+  const server = await createCantonPrivyServer({
+    ledger,
+    onboarding: { ledger: partyLedger },
+    ...options,
+  });
+  ```
+
+- External-party identity and discovery (the Canton fingerprint, party IDs, hints, `ExternalPartyError` and
+  `discoverExternalParties`) is built into the core as an internal port of node-sdk 0.0.297's
+  `src/external-parties` (MIT), with the same behavior, messages, codes and error brand, so an `ExternalPartyError` from
+  either copy is recognised by both. `test/external-parties.test.ts` checks it call for call against node-sdk's.
+  node-sdk's `createExternalPartyDirectory` (the party scan over the client) stays in node-sdk, behind
+  `createNodeSdkPartyLedger`. No public export of the root, `/browser` or `/server` changed other than the moves above.
+
 ### Changed
 
+- `npm run check:boundaries` now also walks the built import graph (`.js` and `.d.ts`) of each entry: `.`, `./browser`
+  and `./server` may import only `dependencies` and never reach `/node-sdk`; `./node-sdk` may add its peer. It checks
+  the dependency policy too (only the core dependencies; node-sdk an optional peer and a devDependency), and cleans
+  `dist` before building. `npm run smoke:package` installs the tarball alone, checks the production tree holds only the
+  core dependencies and no node-sdk, that `/node-sdk` fails to load without its peer, and then loads it with the peer
+  installed. `npm run check:node-sdk-compat` runs against the devDependency pin and imports from `/node-sdk`.
 - Custom `CantonPrivyCip103Ledger` ports and test doubles must return a real prepared transaction (the JSON API's base64
   protobuf, unchanged) and Canton's own 32-byte hash of it; a placeholder transaction or hash is now refused.
   `createNodeSdkCip103Ledger` already does.
 
 ### Dependencies
 
+- `@fairmint/canton-node-sdk` moved from `dependencies` to an optional peer dependency (`>=0.0.297 <0.1.0`) and a
+  devDependency (0.0.297, for the tests and the differential test).
 - Added `@canton-network/core-tx-hashing` 1.2.0 (Apache-2.0; it brings `@canton-network/core-ledger-proto` and
   `@protobuf-ts/runtime`). Only `./server` loads it: `src/server/prepared-hash.ts`, never the root or `/browser` entry.
 
