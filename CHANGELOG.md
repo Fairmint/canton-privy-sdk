@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.1.0-rc.10
+
+Fixes to rc.9's setup session and identity-token reader in `@fairmint/canton-privy-sdk/browser`.
+
+### Changed
+
+- **`createWallet()` never makes a second key for a user who has one.** It is now also refused `wallet-exists`
+  whenever Privy lists an embedded wallet, whatever is selected (an external wallet, or nothing) and whatever
+  `linkedAccounts` says, and once Privy has listed one for the user's `id`, even when a later list leaves it out
+  (empty, or with only external wallets) and across logouts. That record is kept per `id` and taken only by an
+  update with the same `id` as the update before it, both with ready wallet lists, so a list that lags a login or a
+  user switch never records the previous user's wallet for the new one; an app that passes no `id` gets the other
+  refusals only. The refusals are checked again when the write latch runs the step.
+- **New refusal `not-ready`.** `createWallet()` while Privy's wallet list is not ready (`walletStep` `loading`) is
+  refused `not-ready` (it called Privy): the list may still bring the user's embedded wallet. Add it to an exhaustive
+  switch over `CantonPrivySessionRefusal`.
+- **The identity-token reader follows the app's pushes.** Once `userChanged()` has been called, the reader takes the
+  user from its calls only and never samples `userId` again (a ref that lags the push no longer drops the new user's
+  fetch). A call naming another user than the last call (null after a logout counts, so a logout then a login of the
+  same user are two changes; the first call and a call with no id always count) drops every pending fetch and clears
+  the "no token" mark; a repeated call for the same user keeps them. In rc.9 a push naming a user a read had already
+  sampled kept that read's fetch, which could have run before Privy's session caught up. Before the first call,
+  sampling works as in rc.9. A fetch's end never samples `userId`.
+
+### Fixed
+
+- A session step no longer writes state after a wallet change or logout that lands between a helper's last check and
+  its caller resuming (`load`, `refreshParties`, `choose`, `create`).
+
 ## 0.1.0-rc.9
 
 Framework-free browser controllers, so an app's Privy wallet page is display and wiring only. Nothing from rc.8 is
@@ -25,23 +54,19 @@ removed or changed; everything below is new in `@fairmint/canton-privy-sdk/brows
 - **The reader must hear of user changes.** `createPrivyIdentityTokenReader` now returns a
   `PrivyIdentityTokenReader`: still callable as before, plus `userChanged(userId)`. Sampling `userId` at reads cannot
   see an A -> B -> A change with no read in between, so a fetch that ran under B's Privy session was answered to A
-  (or its none marked A as having no token). Every `userChanged(userId)` call discards every pending fetch (callers
-  get null, nobody is marked) and clears the mark, even for the user a read already sampled: that read (a child's
-  mount effect runs before the parent's user-change effect) may have fetched before Privy's session caught up, so its
-  caller gets null and reads again.
+  (or its none marked A as having no token). `userChanged(userId)` with a user the reader has not seen yet discards
+  every pending fetch (callers get null, nobody is marked) and clears the mark; with the user a read already sampled
+  it does nothing, so a read that ran before the push (a child's mount effect runs before the parent's user-change
+  effect, so the first backend call after a login is such a read) keeps its token, and a repeated push is harmless.
+  Called without an id it always discards (it cannot tell whether a read already saw the change), so pass the id.
   Migration: pass the reader to `createCantonPrivySession` as `identityTokenReader` (the session calls it with the
   new `id`, or null after a logout, at every login, logout and user `id` change; pass `user` with its `id`), or call
   `reader.userChanged(user?.id ?? null)` from the app's Privy user-change effect. The sampling stays as a second
   guard.
 - **No second create while a created wallet is unlisted.** After `createWallet()` succeeds and until Privy lists the
   new wallet, `walletStep` is `unlisted` (it was `create`) and `createWallet()` is refused `wallet-exists` without
-  calling Privy (it called Privy again). `createWallet()` is also refused `wallet-exists` once Privy has listed an
-  embedded wallet for the user (until logout or another user; a wallet listed or created for another user earlier in
-  the session, from a list that lags a user change, never counts, even across a render with no user `id`, and on the
-  first render after another login a wallet never seen before counts only when `linkedAccounts` links it), and refused
-  `not-ready` (a new refusal reason) while Privy's wallet list is not ready. Both are checked again when the write
-  latch runs the step. The hold ends when the wallet is listed, on logout, or on another user; a wallet change
-  (`setWallet`, to another wallet or none) moves only the selection and keeps the hold. The hold starts
+  calling Privy (it called Privy again). The hold ends when the wallet is listed, on logout, or on another user; a
+  wallet change (`setWallet`, to another wallet or none) moves only the selection and keeps the hold. The hold starts
   when `createWallet()` calls Privy's create, not when Privy answers: a create a wallet change superseded (it answers
   `superseded`) holds while Privy still runs it and, once Privy finishes, until the wallet is listed; a create Privy
   rejects releases it, and one that a logout or another user superseded holds nothing for the next user.
@@ -113,11 +138,12 @@ removed or changed; everything below is new in `@fairmint/canton-privy-sdk/brows
   `timeoutMs` (default 15 s; 1 to 2147483647 ms) answers null, is dropped, and marks no one missing; a rejected fetch
   (a 429, a network blip) answers null and marks no one missing either, so one transient failure never leaves the
   user without a token: only a fetch that resolved with no token marks the user. `reader.userChanged(userId)` (called
-  by the session given `identityTokenReader`, or by the app's user-change effect) drops every pending fetch at every
-  call, whatever id it names (an A -> B -> A change that no read sampled, and a fetch a read started before Privy's
-  session caught up, included), and clears the missing mark. A fetch's end never samples `userId`: it can lag the
-  push (the app's ref and the session update on different ticks), and a lagging sample would count the old user as a
-  new change and drop the new user's fetch.
+  by the session given `identityTokenReader`, or by the app's user-change effect) drops every pending fetch when the
+  reader has not seen that user yet, which also covers an A -> B -> A change that no read sampled, and keeps a fetch a
+  read already started for it. Every push clears the missing mark, and a fetch pending at a push marks no one: a
+  read's `userId` sample can lag the push (the app's ref and the session update on different ticks), so after a
+  logout a read could sample the old user, fetch while logged out and mark that user missing; the user's next login
+  push clears it.
 - `StorageLike` (`getItem`, `setItem`, `removeItem`).
 
 ## 0.1.0-rc.8
