@@ -3353,7 +3353,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           auth,
         );
       } catch (error) {
-        // A decision submits nothing.
+        // A decision submits nothing (an expired token stays -32002: the operation may have executed earlier).
         throw notSubmitted(error);
       }
     }
@@ -3832,17 +3832,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         },
       );
     } catch (error) {
-      if (
-        error instanceof CantonPrivyError &&
-        error.code === "SIGNING_REQUEST_EXPIRED"
-      ) {
-        throw fail(
-          CODES.invalidInput,
-          "The prepared operation expired.",
-          undefined,
-          error,
-        );
-      }
+      // An expired token is -32002 (outcome unknown), as for execute: the operation may have executed before it
+      // expired (a final approval whose answer was lost), so it must never read as safe to propose again.
       throw verificationFailure(error);
     }
     if (!isRecord(inspected.state) || inspected.state.organization !== true) {

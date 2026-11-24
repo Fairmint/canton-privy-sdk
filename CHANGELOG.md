@@ -28,7 +28,9 @@ userJwts }` (Privy's `authorization_context`). Too few approvals is refused befo
   that operation, and the intent is read and checked (`RAW_SIGN`, this wallet, exactly that operation's hash), so a
   ticket whose payload and intent were swapped for another proposal's is `SIGNER_PARTY_MISMATCH` before Privy is asked.
   The execute is marked an organization's: a ticket built from a plain `prepare` is -32602 (`submitted: false`) and
-  never skips `authorizeActor`.
+  never skips `authorizeActor`. An approval or a rejection once the prepared operation expired is -32002 (outcome
+  unknown, never `submitted: false`): a final approval may have executed it before its answer was lost, so resume to
+  read Privy's intent.
 - **Backend `organization: { authorizeActor, maxTtlMs? }`.** Deny by default: `authorizeActor({ auth, account,
 action, operationId? })` must return exactly true for `propose` (at `prepare`), `approve` and `reject` (the new
   `organizationAction` op, which checks the binding token and signs nothing) and `execute` (before the replay claim).

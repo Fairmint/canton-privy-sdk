@@ -169,9 +169,12 @@ What the defaults guarantee:
 - **CSP.** The page runs Privy and your wallet code: a strict `Content-Security-Policy` (`script-src` your origin and
   Privy's, no inline scripts) and `frame-ancestors` matter most: the app's dialog is the only consent, and any script in
   the page could call your `appConfirm` or Privy's `signRawHash`.
-- **Organizations.** Organization operations live up to `organization.maxTtlMs` (24 hours by default), so the ledger
-  deduplicates their executes that long plus 5 minutes; keep the participant's maximum deduplication duration above
-  it, or pass a shared `replayStore`. Store each proposal's ticket in your database.
+- **Organizations.** Organization operations live up to `organization.maxTtlMs` (24 hours by default), and every
+  execute asks the ledger to deduplicate for the operation's whole lifetime plus 5 minutes. `createNodeSdkCip103Ledger`
+  always forwards that period, so keep the participant's maximum deduplication duration (Canton's default 7 days)
+  above it, even with a shared `replayStore`: a participant whose limit is lower rejects those executes. A shared store
+  adds a guard but does not replace the ledger's deduplication; replacing it takes a custom ledger port.
+  Store each proposal's ticket in your database.
 - **Logs.** Log `onError` events server-side; they carry the ledger's real error, which `data` deliberately does not.
   What `verifyRequest` throws reaches `onError` unchanged as `cause`, so make sure your auth check never throws an
   error that quotes the token.
@@ -1103,7 +1106,9 @@ await rejectCantonPrivyOrganizationTransaction({
   `completionOffset`). A rejected intent is `USER_REJECTED`, an expired one (or an unsigned one past the prepared
   operation's expiry) `SIGNING_REQUEST_EXPIRED`, a failed or dismissed one `PRIVY_SIGNING_FAILED`: none submitted
   anything. A resume after the execute is the backend's -32002 (already submitted): look the command up by
-  `ticket.prepared.requestId` (the command ID).
+  `ticket.prepared.requestId` (the command ID). An approval or a rejection once the prepared operation expired is
+  -32002 too (outcome unknown: a final approval may have executed it before its answer was lost); resume to read
+  Privy's intent, which tells an unsigned one (`SIGNING_REQUEST_EXPIRED`, nothing submitted) from a signed one.
 - **Not supported.** Nested key quorums; party onboarding through an intent (onboarding signs synchronously, so its
   topology needs approvals in the call); intents for messages.
 

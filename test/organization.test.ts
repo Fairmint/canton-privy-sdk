@@ -822,20 +822,63 @@ describe("approval over time (Privy intents)", () => {
     await expect(
       resumeCantonPrivyOrganizationTransaction({ ...env.base("job"), ticket }),
     ).rejects.toMatchObject({ code: "SIGNING_REQUEST_EXPIRED" });
-    // The backend refuses a late approval of the expired operation before Privy is asked.
+    // The backend refuses a late approval of the expired operation before Privy is asked. An expired token cannot show
+    // that the operation never executed, so it is outcome unknown, never "not submitted".
+    const late = (await approveCantonPrivyOrganizationTransaction({
+      ...env.base(BOB),
+      ticket,
+      approval: { userId: BOB, jwt: JWTS[BOB] as string },
+    }).catch((caught: unknown) => caught)) as CantonPrivyCip103Error;
+    expect(late).toBeInstanceOf(CantonPrivyCip103Error);
+    expect(late.code).toBe(-32002);
+    expect(late.data?.["submitted"]).not.toBe(false);
+    expect(env.privy.adapter.authorizeIntent).toHaveBeenCalledTimes(1);
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("reports a repeated approval, rejection or resume after an executed operation expired as outcome unknown (-32002)", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await propose(env, HOUR);
+    await approveCantonPrivyOrganizationTransaction({
+      ...env.base(ALICE),
+      ticket,
+      approval: { userId: ALICE, jwt: JWTS[ALICE] as string },
+    });
+    // The final approval executes, but its answer is lost; the caller retries after the operation expired.
     await expect(
       approveCantonPrivyOrganizationTransaction({
         ...env.base(BOB),
         ticket,
         approval: { userId: BOB, jwt: JWTS[BOB] as string },
       }),
-    ).rejects.toMatchObject({
-      code: -32000,
-      message: "The prepared operation expired.",
-      data: { submitted: false },
-    });
-    expect(env.privy.adapter.authorizeIntent).toHaveBeenCalledTimes(1);
-    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    ).resolves.toMatchObject({ status: "executed" });
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    env.advance(HOUR);
+    const retries: (() => Promise<unknown>)[] = [
+      () =>
+        approveCantonPrivyOrganizationTransaction({
+          ...env.base(BOB),
+          ticket,
+          approval: { userId: BOB, jwt: JWTS[BOB] as string },
+        }),
+      () =>
+        rejectCantonPrivyOrganizationTransaction({ ...env.base(BOB), ticket }),
+      () =>
+        resumeCantonPrivyOrganizationTransaction({
+          ...env.base("job"),
+          ticket,
+        }),
+    ];
+    for (const retry of retries) {
+      const error = (await retry().catch(
+        (caught: unknown) => caught,
+      )) as CantonPrivyCip103Error;
+      expect(error).toBeInstanceOf(CantonPrivyCip103Error);
+      expect(error.code).toBe(-32002);
+      expect(error.data?.["submitted"]).not.toBe(false);
+    }
+    expect(env.privy.adapter.rejectIntent).not.toHaveBeenCalled();
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
   });
 
   it("refuses a caller who is not a member to propose, approve or execute", async () => {
