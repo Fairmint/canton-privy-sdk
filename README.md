@@ -83,11 +83,13 @@ const { createWallet: createPrivyWallet } = useCreateWallet();
 const { signRawHash } = useSignRawHash();
 
 // New users: create the Privy canton wallet once (another wallet is another key, so another party).
-if (!hasLinkedCantonEmbeddedWallet(user)) {
-  await createPrivyWallet({ chainType: "canton" }); // Privy refreshes usePrivy().user
+// `user` from this render predates the create: use the refreshed user that createWallet returns.
+let currentUser = user;
+if (!hasLinkedCantonEmbeddedWallet(currentUser)) {
+  ({ user: currentUser } = await createPrivyWallet({ chainType: "canton" }));
 }
 // Privy has no wallet-list hook for extended chains: the user's linked accounts list it, with its public key.
-const [privyWallet] = privyCantonEmbeddedWallets(user);
+const [privyWallet] = privyCantonEmbeddedWallets(currentUser);
 
 const wallet: CantonPrivyUserSignedWallet = {
   kind: "user-signed",
