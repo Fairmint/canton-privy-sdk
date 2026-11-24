@@ -1101,18 +1101,19 @@ await rejectCantonPrivyOrganizationTransaction({
 - **Resumable anywhere.** Nothing lives in memory. The ticket holds the backend's binding token, which carries the
   prepared transaction and is checked with the shared `secret`; the intent's state lives at Privy; and the ledger's
   deduplication and the shared `replayStore` make the execute happen once. Store the ticket with your proposal.
-- **Checked on every call.** The ticket's wallet, party, key and audience. Before an approval or a rejection the
-  backend authenticates the binding token and returns its operation; the ticket must hold exactly that operation, and
+- **Checked on every call.** The ticket's wallet, party, key and audience. Before an approval, a rejection or a
+  resume the backend authenticates the binding token and returns its operation (a resume accepts an expired one); the ticket must hold exactly that operation, and
   the intent is read and must be a `RAW_SIGN` intent on this wallet over exactly its hash (`SIGNER_PARTY_MISMATCH`
   otherwise, so a tampered ticket, even one whose payload and intent were swapped for another proposal's, can never make
-  a member approve or reject another intent). Privy's signature is verified against the party's key before execute, and
+  a member approve or reject another intent, and its `expiresAt` or any other field decides nothing). Privy's signature is verified against the party's key before execute, and
   again by the backend against the authenticated payload; the execute is marked an organization's, so a ticket built
   from a plain `prepare` is refused (-32602) instead of skipping `authorizeActor`.
 - **Outcomes.** `pending` (with Privy's per-quorum `approvals`) or `executed` (`commandId`, `updateId`,
   `completionOffset`). One intent's unsigned end does not prove the operation was never submitted (another intent
   over the same hash may have executed it, and a pending answer may be stale), so each unsigned end first **closes**
   the operation at the backend: it claims the operation in the replay store as an execute would, which only succeeds
-  when no execute was ever accepted, and stops any later one. Only then is a rejected intent `USER_REJECTED`, an
+  when no execute was ever accepted, and stops any later one. A still `pending` or `processing` intent closes it only
+  once the authenticated operation expired by the backend's own clock, so a live operation is never closed. Only then is a rejected intent `USER_REJECTED`, an
   expired one (or an unsigned one past the prepared operation's expiry) `SIGNING_REQUEST_EXPIRED`, a failed or
   dismissed one `PRIVY_SIGNING_FAILED`: nothing was submitted and nothing can be, so the organization may propose
   again. When the operation was already claimed, the answer is -32002 (outcome unknown): the store cannot tell an
@@ -1123,7 +1124,10 @@ await rejectCantonPrivyOrganizationTransaction({
   `ticket.prepared.requestId` (the command ID). This rests on the replay store, so a backend with `organization` needs
   an explicit `replayStore`: one durable store shared by every instance (a database row with a unique key, Redis
   `SET NX` without expiry); the in-memory store fits only a single instance that never restarts while proposals are
-  open.
+  open. When the store also offers the optional read-only `isClaimed` (the in-memory store does), a resume or an
+  approval of an operation already closed or submitted is -32002 at once, never `pending` (a duplicate intent of a
+  closed operation, for example) and no approval is recorded; without it, such an answer stays `pending` until the
+  operation's own close or execute, which decide either way.
 - **Not supported.** Nested key quorums; party onboarding through an intent (onboarding signs synchronously, so its
   topology needs approvals in the call); intents for messages.
 

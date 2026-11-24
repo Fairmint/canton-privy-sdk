@@ -120,6 +120,8 @@ export interface CantonPrivyOperationIssuer {
       readonly requestId: string;
     },
     expected: CantonPrivyExpectedOperation,
+    /** `allowExpired`: every check but expiry (a read of an operation that may have expired; nothing is decided). */
+    options?: { readonly allowExpired?: boolean },
   ) => Promise<{
     readonly operation: CantonPrivyPreparedOperation;
     readonly state: TState;
@@ -326,12 +328,16 @@ export async function createCantonPrivyOperationIssuer(options: {
         readonly requestId: string;
       },
       expected: CantonPrivyExpectedOperation,
+      inspectOptions?: { readonly allowExpired?: boolean },
     ) {
       const { operation, decoded } = await decodeToken(input);
       validateCantonSigningRequest(signingRequestOf(operation), {
         publicKeyBase64: operation.publicKeyBase64,
         maxTtlMs,
-        now,
+        // Judged at its own issuance when expiry does not matter, so every other check still applies.
+        now: inspectOptions?.allowExpired
+          ? () => Date.parse(operation.issuedAt)
+          : now,
       });
       assertExpected(operation, expected);
       return { operation, state: decoded.state as TState };

@@ -789,7 +789,14 @@ export async function resumeCantonPrivyOrganizationTransaction<TAuth>(
   },
 ): Promise<CantonPrivyOrganizationStatus> {
   const org = await openOrganization(options, ["getIntent"]);
-  const ticket = parseOrganizationTicket(options.ticket, org);
+  // The operation as the binding token authenticates it (expired or not): every later decision reads it, never the
+  // ticket's own fields.
+  const ticket = await authenticateOrganizationTicket(
+    org,
+    parseOrganizationTicket(options.ticket, org),
+    "inspect",
+    options.signal,
+  );
   const record = await readIntent(org, ticket, options.signal);
   return organizationStatus(org, ticket, record, options.signal);
 }
@@ -1039,8 +1046,9 @@ function parseOrganizationTicket(
 }
 
 /**
- * Asks the backend (`organizationAction`) whether the caller may `action` the ticket's operation, and returns the ticket
- * with the operation the binding token authenticates. Every field of the stored ticket's operation must be that
+ * Asks the backend (`organizationAction`) whether the caller may `action` the ticket's operation (`inspect`, for a
+ * resume, asks no one and accepts an expired operation), and returns the ticket with the operation the binding token
+ * authenticates. Every field of the stored ticket's operation must be that
  * operation's: a ticket that kept a valid binding token but swapped its payload (and its intent) for another proposal's
  * is `SIGNER_PARTY_MISMATCH`, before Privy is asked anything, so an approval or a rejection only ever reaches the intent
  * over the authenticated hash.
@@ -1048,7 +1056,7 @@ function parseOrganizationTicket(
 async function authenticateOrganizationTicket(
   org: OrganizationContext,
   ticket: CantonPrivyOrganizationTicket,
-  action: "approve" | "reject",
+  action: "approve" | "reject" | "inspect",
   signal: AbortSignal | undefined,
 ): Promise<CantonPrivyOrganizationTicket> {
   const result = await org.client.call(
@@ -1083,6 +1091,15 @@ async function authenticateOrganizationTicket(
       "raw-sign",
       "The organization ticket is not the operation its binding token authenticates.",
       { safeContext: { operationId: authenticated.operationId } },
+    );
+  }
+  // Already closed (another intent's unsigned end) or submitted, as the store's read-only check reports: never
+  // `pending`, and no further approval is recorded. A rejection still goes ahead (it ends a dangling intent).
+  if (action !== "reject" && isRecord(result) && result["claimed"] === true) {
+    throw new CantonPrivyCip103Error(
+      CODES.resourceUnavailable,
+      "This operation was already closed or submitted; its outcome is unknown.",
+      { operationId: authenticated.operationId },
     );
   }
   return Object.freeze({ ...ticket, prepared: authenticated });
@@ -1283,6 +1300,8 @@ async function closeOrganizationOperation(
       requestId: ticket.prepared.requestId,
       bindingToken: ticket.prepared.bindingToken,
       payloadHex: record.hashHex.toLowerCase().replace(/^0x/u, ""),
+      // Only an unsigned intent is closed (organizationStatus never calls this for an executed one).
+      intentStatus: record.status as Exclude<PrivyIntentStatus, "executed">,
     },
     signal ? { signal } : {},
   );
@@ -1962,6 +1981,8 @@ function createManagedSeam(
               }
             : {}),
         });
+        // Started before the race: if the abort wins (even one raised inside rawSign), its later failure is handled.
+        Promise.resolve(pending).catch(() => undefined);
         response = parseRawSignResponse(
           await raceAbortSignal(() => pending, signal, "raw-sign"),
         );
@@ -2071,7 +2092,9 @@ function createInProcessCip103Client<TAuth>(
       // Until handle() is entered nothing reached the backend, so an abort here is not submitted.
       throwIfAbortedBeforeDispatch(signal);
       const handled = backend.handle(body, auth, signal ? { signal } : {});
-      // If the abort wins the race, the backend's later failure is handled; the abort listener never outlives the call.
+      // Started before the race: if the abort wins (even one raised inside handle), the backend's later failure is
+      // handled; the abort listener never outlives the call.
+      Promise.resolve(handled).catch(() => undefined);
       const response = await raceAbortSignal(
         () => handled,
         signal,
@@ -2535,15 +2558,17 @@ async function raceAbort<T>(
 ): Promise<T> {
   if (!signal) return start();
   if (signal.aborted) throw aborted();
-  const promise = start();
+  // The listener is installed before `start()` runs, so an abort raised inside it (synchronously) is still seen.
   let onAbort: () => void = () => undefined;
   const abortedWait = new Promise<never>((_, reject) => {
     onAbort = () => reject(aborted());
     signal.addEventListener("abort", onAbort, { once: true });
   });
   abortedWait.catch(() => undefined);
-  promise.catch(() => undefined);
   try {
+    if (signal.aborted) throw aborted();
+    const promise = start();
+    promise.catch(() => undefined);
     return await Promise.race([promise, abortedWait]);
   } finally {
     signal.removeEventListener("abort", onAbort);
@@ -2574,6 +2599,16 @@ function readString(
  */
 export interface CantonPrivyReplayStore {
   readonly claim: (input: { readonly operationId: string }) => Promise<boolean>;
+  /**
+   * Optional, read-only: whether the operation was already claimed, without claiming it. When present, the
+   * organization functions ask it before reporting a proposal `pending` and before recording an approval, so an
+   * operation another intent's close or an execute already claimed is -32002 at once instead of `pending`. It must
+   * never claim. Without it, those answers can stay `pending` until the operation's own close or execute, which stay
+   * authoritative either way.
+   */
+  readonly isClaimed?: (input: {
+    readonly operationId: string;
+  }) => Promise<boolean>;
 }
 
 /**
@@ -2588,6 +2623,9 @@ export function createInMemoryCantonPrivyReplayStore(): CantonPrivyReplayStore {
       if (claimed.has(operationId)) return false;
       claimed.add(operationId);
       return true;
+    },
+    async isClaimed({ operationId }) {
+      return claimed.has(operationId);
     },
   };
 }
@@ -3112,7 +3150,12 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
   const replayStore =
     options.replayStore ?? createInMemoryCantonPrivyReplayStore();
-  if (!isRecord(replayStore) || typeof replayStore.claim !== "function") {
+  if (
+    !isRecord(replayStore) ||
+    typeof replayStore.claim !== "function" ||
+    (replayStore.isClaimed !== undefined &&
+      typeof replayStore.isClaimed !== "function")
+  ) {
     throw invalidOption("replayStore must be a CantonPrivyReplayStore.");
   }
   if (
@@ -3884,12 +3927,15 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       "operationId",
       "requestId",
       "bindingToken",
-      ...(action === "close" ? ["payloadHex"] : []),
+      ...(action === "close" ? ["payloadHex", "intentStatus"] : []),
     ];
     if (
       !isRecord(params) ||
       !hasOnlyKeys(params, fields) ||
-      (action !== "approve" && action !== "reject" && action !== "close") ||
+      (action !== "approve" &&
+        action !== "reject" &&
+        action !== "inspect" &&
+        action !== "close") ||
       !fields.every(
         (field) =>
           typeof params[field] === "string" &&
@@ -3899,7 +3945,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       )
     ) {
       throw badParams(
-        "organizationAction takes { action: approve | reject, operationId, requestId, bindingToken }, or { action: close, operationId, requestId, bindingToken, payloadHex }.",
+        "organizationAction takes { action: approve | reject | inspect, operationId, requestId, bindingToken }, or { action: close, operationId, requestId, bindingToken, payloadHex, intentStatus }.",
       );
     }
     if (action === "close") {
@@ -3908,6 +3954,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         requestId: params["requestId"] as string,
         bindingToken: params["bindingToken"] as string,
         payloadHex: params["payloadHex"] as string,
+        intentStatus: params["intentStatus"] as string,
       });
     }
     let inspected: {
@@ -3926,6 +3973,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           partyId: account.partyId,
           publicKeyBase64: account.publicKeyBase64,
         },
+        // `inspect` reads the operation (a resume), expired or not, and decides nothing.
+        { allowExpired: action === "inspect" },
       );
     } catch (error) {
       // An expired token is -32002 (outcome unknown), as for execute: the operation may have executed before it
@@ -3935,23 +3984,43 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     if (!isRecord(inspected.state) || inspected.state.organization !== true) {
       throw badParams("The prepared operation is not an organization's.");
     }
-    await assertActor(org, {
-      auth,
-      account,
-      action,
-      operationId: inspected.operation.operationId,
-    });
+    if (action !== "inspect") {
+      await assertActor(org, {
+        auth,
+        account,
+        action,
+        operationId: inspected.operation.operationId,
+      });
+    }
     return {
       operationId: inspected.operation.operationId,
       action,
       operation: inspected.operation,
+      ...((await alreadyClaimed(inspected.operation.operationId))
+        ? { claimed: true as const }
+        : {}),
     };
+  }
+
+  /**
+   * Whether the replay store already holds a claim for the operation, through its optional read-only `isClaimed`
+   * (never a claim). False when the store has none, or did not answer: then only the operation's own close or execute
+   * decides, as it always does.
+   */
+  async function alreadyClaimed(operationId: string): Promise<boolean> {
+    if (typeof replayStore.isClaimed !== "function") return false;
+    try {
+      return (await replayStore.isClaimed({ operationId })) === true;
+    } catch {
+      return false;
+    }
   }
 
   /**
    * Closes an organization operation whose Privy intent ended unsigned (`organizationAction` `close`): the binding
    * token must be this backend's, this account's and an organization operation's (expired or not), and `payloadHex`,
-   * the hash the intent was over, must be its payload. Then the operation is claimed in the replay store, as an execute
+   * the hash the intent was over, must be its payload. For an intent still `pending` or `processing` (it may yet be
+   * signed), the authenticated operation must have expired by this backend's clock. Then the operation is claimed in the replay store, as an execute
    * would claim it. Only a first claim proves no execute was ever accepted for it (and none can be any more): that is
    * the only answer that says nothing was submitted. Already claimed (an execute through another signature, or an
    * earlier close: the store cannot tell which), or a claim the store failed to answer, is -32002. `authorizeActor` is
@@ -3964,9 +4033,21 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       readonly requestId: string;
       readonly bindingToken: string;
       readonly payloadHex: string;
+      readonly intentStatus: string;
     },
   ): Promise<CantonPrivyCip103Wire["organizationAction"]["result"]> {
     const payloadHex = params.payloadHex.toLowerCase().replace(/^0x/u, "");
+    const { intentStatus } = params;
+    if (
+      intentStatus !== "pending" &&
+      intentStatus !== "processing" &&
+      intentStatus !== "rejected" &&
+      intentStatus !== "expired" &&
+      intentStatus !== "failed" &&
+      intentStatus !== "dismissed"
+    ) {
+      throw badParams("close takes the unsigned intent's status.");
+    }
     let refusal: CantonPrivyCip103Error | undefined;
     let result: {
       readonly operation: CantonPrivyPreparedOperation;
@@ -3988,6 +4069,15 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           } else if (operation.payloadHex.toLowerCase() !== payloadHex) {
             refusal = badParams(
               "The intent is not over the prepared operation's payload.",
+            );
+          } else if (
+            (intentStatus === "pending" || intentStatus === "processing") &&
+            now() < Date.parse(operation.expiresAt)
+          ) {
+            // A pending intent may still be signed: only the authenticated operation's own expiry, by this backend's
+            // clock, ends it. Never the caller's word, so a live operation is never closed.
+            refusal = badParams(
+              "The prepared operation has not expired, so a pending intent cannot close it.",
             );
           }
           if (refusal !== undefined) throw refusal;

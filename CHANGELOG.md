@@ -38,7 +38,13 @@ userJwts }` (Privy's `authorization_context`). Too few approvals is refused befo
   `PRIVY_SIGNING_FAILED` (nothing submitted, and no execute is accepted any more); an operation already claimed is
   -32002, a later call after a close included, since the store cannot tell the two apart.
   `rejectCantonPrivyOrganizationTransaction` closes the operation too. A backend with `organization` therefore needs an
-  explicit `replayStore`, one durable store shared by every instance.
+  explicit `replayStore`, one durable store shared by every instance. A still `pending` or `processing` intent closes
+  the operation only once the authenticated operation expired by the backend's clock (the close carries the intent's
+  `intentStatus`), and a resume authenticates the ticket first (`organizationAction` `inspect`, which accepts an
+  expired operation and asks no one), so no field of a ticket, its `expiresAt` included, can close a live operation.
+- **`CantonPrivyReplayStore.isClaimed`** (optional, read-only; the in-memory store implements it). When present, a
+  resume or an approval of an operation already closed or submitted is -32002 at once, instead of `pending`, and no
+  approval is recorded. It never claims; without it, behavior is unchanged.
 - **Backend `organization: { authorizeActor, maxTtlMs? }`.** Deny by default: `authorizeActor({ auth, account,
 action, operationId? })` must return exactly true for `propose` (at `prepare`), `approve` and `reject` (the new
   `organizationAction` op, which checks the binding token and signs nothing) and `execute` (before the replay claim).
@@ -59,9 +65,13 @@ action, operationId? })` must return exactly true for `propose` (at `prepare`), 
   so a single-key wallet with `additionalSignerIds` is refused by `allowCreate` before Privy is asked
   (`MANAGED_WALLET_REQUIRES_RECOVERY`).
 - The managed and organization calls race their adapter, policy and in-process backend calls against `signal` with a
-  listener removed once either side settles, so a long-lived signal reused for polling keeps none.
+  listener removed once either side settles, so a long-lived signal reused for polling keeps none. The listener is
+  installed before the call starts, so an abort raised inside it is `SIGNING_ABORTED` instead of a hang, and work
+  started before the race (Privy's `rawSign`, the in-process backend) keeps a rejection handler, so its late failure
+  after an abort is never unhandled.
 - The wire `prepare` takes `organization?: { ttlMs? }`, and `CantonPrivyCip103Wire` has `organizationAction`
-  (`approve`, `reject`, or `close` with `payloadHex`; its result carries the authenticated `operation`). A backend without `organization` refuses both, so user-signed and
+  (`approve`, `reject`, `inspect`, or `close` with `payloadHex` and `intentStatus`; its result carries the
+  authenticated `operation`, and `claimed` when the store's `isClaimed` reports it). A backend without `organization` refuses both, so user-signed and
   single-key managed flows are unchanged. The wire `execute` takes `organization?: true`: the binding token must then be
   an organization operation's (-32602 otherwise, before the replay claim).
 

@@ -666,6 +666,72 @@ describe("synchronous quorum signing", () => {
   });
 });
 
+describe("late rejections after an abort", () => {
+  /** Unhandled rejections seen while `run` and the late failures it starts settle. */
+  async function unhandledDuring(run: () => Promise<unknown>) {
+    const seen: unknown[] = [];
+    const record = (reason: unknown) => seen.push(reason);
+    process.on("unhandledRejection", record);
+    try {
+      await run().catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } finally {
+      process.off("unhandledRejection", record);
+    }
+    return seen;
+  }
+
+  it("handles rawSign's late failure when the abort is raised inside rawSign", async () => {
+    const env = await setup({ users: [], threshold: 1 });
+    const controller = new AbortController();
+    let aborted = false;
+    // A plain function, not a mock: a mock tracks the promise it returns and so would handle its rejection itself.
+    const rawSign: PrivyManagedWalletAdapter["rawSign"] = (request) => {
+      controller.abort();
+      aborted = request.signal?.aborted === true;
+      return new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("late rawSign failure")), 0),
+      );
+    };
+    const provider = await createCantonPrivyCip103Provider({
+      ...env.base("job"),
+      wallet: { ...env.wallet, privy: { ...env.privy.adapter, rawSign } },
+      networkId: "canton:devnet",
+      signal: controller.signal,
+    });
+    const seen = await unhandledDuring(() =>
+      provider.request({
+        method: "prepareExecuteAndWait",
+        params: { commands: [mintOfferCommand()], commandId: "late-1" },
+      }),
+    );
+    expect(aborted).toBe(true);
+    expect(seen).toEqual([]);
+  });
+
+  it("handles the backend's late failure when the abort is raised inside handle", async () => {
+    const env = await setup({ appKeyMember: false });
+    const controller = new AbortController();
+    const backend = {
+      handle: () => {
+        controller.abort();
+        return new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("late backend failure")), 0),
+        );
+      },
+    } as unknown as typeof env.backend;
+    const seen = await unhandledDuring(() =>
+      proposeCantonPrivyOrganizationTransaction({
+        ...env.base(ALICE, backend),
+        ttlMs: HOUR,
+        command: mintOfferCommand(),
+        signal: controller.signal,
+      }),
+    );
+    expect(seen).toEqual([]);
+  });
+});
+
 describe("approval over time (Privy intents)", () => {
   async function propose(
     env: Awaited<ReturnType<typeof setup>>,
@@ -1243,17 +1309,13 @@ describe("approval over time (Privy intents)", () => {
         userJwt: JWTS[userId] as string,
       });
     }
-    // Privy's signature covers the second hash, and the backend verifies it against the authenticated payload.
+    // A resume authenticates the ticket first, so the swap is refused before Privy's signature is even used.
     await expect(
       resumeCantonPrivyOrganizationTransaction({
         ...env.base("job"),
         ticket: swapped,
       }),
-    ).rejects.toMatchObject({
-      code: -32602,
-      message: "The signature does not cover the prepared operation.",
-      data: { submitted: false },
-    });
+    ).rejects.toMatchObject({ code: "SIGNER_PARTY_MISMATCH" });
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
 
     // A swapped ticket whose borrowed intent ended unsigned cannot close the first operation either.
@@ -1277,11 +1339,173 @@ describe("approval over time (Privy intents)", () => {
           },
         },
       }),
-    ).rejects.toMatchObject({
-      code: -32602,
-      message: "The intent is not over the prepared operation's payload.",
-    });
+    ).rejects.toMatchObject({ code: "SIGNER_PARTY_MISMATCH" });
     // The first operation is still open: its own approvals execute it.
+    for (const userId of [ALICE, BOB]) {
+      await approveCantonPrivyOrganizationTransaction({
+        ...env.base(userId),
+        ticket,
+        approval: { userId, jwt: JWTS[userId] as string },
+      });
+    }
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a duplicate intent of a closed operation as outcome unknown, not pending, when the store can tell", async () => {
+    for (const readable of [true, false]) {
+      const inner = createInMemoryCantonPrivyReplayStore();
+      const env = await setup({
+        appKeyMember: false,
+        // Without isClaimed, the store can only claim: the duplicate stays pending until its own execute.
+        replayStore: readable ? inner : { claim: inner.claim },
+      });
+      const ticket = await propose(env);
+      const duplicate = await env.privy.adapter.createRawSignIntent!({
+        walletId: "org-wallet",
+        payloadHex: ticket.prepared.payloadHex,
+        expiresAt: ticket.prepared.expiresAt,
+        idempotencyKey: "duplicate",
+      });
+      // The ticket's own intent is rejected, which closes the operation.
+      await rejectCantonPrivyOrganizationTransaction({
+        ...env.base(BOB),
+        ticket,
+      });
+      const other = { ...ticket, intentId: duplicate.intentId };
+      const resumed = resumeCantonPrivyOrganizationTransaction({
+        ...env.base("job"),
+        ticket: other,
+      });
+      const approved = approveCantonPrivyOrganizationTransaction({
+        ...env.base(ALICE),
+        ticket: other,
+        approval: { userId: ALICE, jwt: JWTS[ALICE] as string },
+      });
+      if (readable) {
+        await expect(resumed).rejects.toMatchObject({
+          code: -32002,
+          message:
+            "This operation was already closed or submitted; its outcome is unknown.",
+        });
+        await expect(approved).rejects.toMatchObject({ code: -32002 });
+        expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+      } else {
+        await expect(resumed).resolves.toMatchObject({ status: "pending" });
+        await expect(approved).resolves.toMatchObject({ status: "pending" });
+      }
+      expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    }
+  });
+
+  it("sees an abort raised inside the intent adapter's call instead of hanging", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await propose(env);
+    const controller = new AbortController();
+    env.privy.adapter.getIntent.mockImplementationOnce(() => {
+      controller.abort();
+      return new Promise<never>(() => undefined);
+    });
+    const outcome = await Promise.race([
+      resumeCantonPrivyOrganizationTransaction({
+        ...env.base("job"),
+        ticket,
+        signal: controller.signal,
+      }).catch((caught: unknown) => caught),
+      new Promise((resolve) => setTimeout(() => resolve("hung"), 500)),
+    ]);
+    expect(outcome).toMatchObject({ code: "SIGNING_ABORTED" });
+
+    // The same for the wallet's policy.
+    const policyController = new AbortController();
+    vi.mocked(env.policy.authorize).mockImplementationOnce(() => {
+      policyController.abort();
+      return new Promise<never>(() => undefined);
+    });
+    const proposed = await Promise.race([
+      proposeCantonPrivyOrganizationTransaction({
+        ...env.base(ALICE),
+        ttlMs: HOUR,
+        command: mintOfferCommand("00d9"),
+        signal: policyController.signal,
+      }).catch((caught: unknown) => caught),
+      new Promise((resolve) => setTimeout(() => resolve("hung"), 500)),
+    ]);
+    expect(proposed).toMatchObject({ code: "SIGNING_ABORTED" });
+  });
+
+  it("never closes a live operation because of a ticket's tampered expiresAt", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await propose(env, HOUR);
+    env.advance(10 * 60_000);
+    // Still pending at Privy and live for 50 minutes; the ticket claims it expired 5 minutes after issuance.
+    const tampered: CantonPrivyOrganizationTicket = {
+      ...ticket,
+      prepared: {
+        ...ticket.prepared,
+        expiresAt: new Date(NOW + 5 * 60_000).toISOString(),
+      },
+    };
+    await expect(
+      resumeCantonPrivyOrganizationTransaction({
+        ...env.base("job"),
+        ticket: tampered,
+      }),
+    ).rejects.toMatchObject({ code: "SIGNER_PARTY_MISMATCH" });
+    // The backend decides expiry from the authenticated token by its own clock, whatever the caller says.
+    const account = {
+      partyId: env.partyId,
+      publicKeyBase64: env.key.publicKeyBase64,
+    };
+    const close = await env.backend.handle(
+      {
+        protocol: "canton-privy-cip103",
+        version: 1,
+        op: "organizationAction",
+        account,
+        params: {
+          action: "close",
+          operationId: ticket.prepared.operationId,
+          requestId: ticket.prepared.requestId,
+          bindingToken: ticket.prepared.bindingToken,
+          payloadHex: ticket.prepared.payloadHex,
+          intentStatus: "pending",
+        },
+      },
+      { userId: "job" },
+    );
+    expect(close.body).toMatchObject({
+      error: {
+        code: -32602,
+        message:
+          "The prepared operation has not expired, so a pending intent cannot close it.",
+        data: { submitted: false },
+      },
+    });
+    // Nor does a close name another hash than the authenticated payload, whatever the intent's status.
+    const wrongHash = await env.backend.handle(
+      {
+        protocol: "canton-privy-cip103",
+        version: 1,
+        op: "organizationAction",
+        account,
+        params: {
+          action: "close",
+          operationId: ticket.prepared.operationId,
+          requestId: ticket.prepared.requestId,
+          bindingToken: ticket.prepared.bindingToken,
+          payloadHex: "00".repeat(32),
+          intentStatus: "rejected",
+        },
+      },
+      { userId: "job" },
+    );
+    expect(wrongHash.body).toMatchObject({
+      error: {
+        code: -32602,
+        message: "The intent is not over the prepared operation's payload.",
+      },
+    });
+    // The operation is still open: the members' approvals execute it.
     for (const userId of [ALICE, BOB]) {
       await approveCantonPrivyOrganizationTransaction({
         ...env.base(userId),

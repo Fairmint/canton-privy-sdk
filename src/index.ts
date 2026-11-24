@@ -723,19 +723,36 @@ export interface CantonPrivyCip103Wire {
       /**
        * `close`: the operation's Privy intent ended unsigned, so the backend claims the operation in its replay store
        * (no hook asked). Answered only when that claim was the first; -32002 when the operation was already claimed.
+       * `inspect`: returns the authenticated operation, expired or not (no hook asked, nothing decided), for a resume.
        */
-      readonly action: "approve" | "reject" | "close";
+      readonly action: "approve" | "reject" | "inspect" | "close";
       readonly operationId: string;
       readonly requestId: string;
       readonly bindingToken: string;
       /** For `close` only: the hash Privy's intent was over, which must be the operation's payload. */
       readonly payloadHex?: string;
+      /**
+       * For `close` only: the unsigned intent's status. A `pending` or `processing` one closes the operation only once
+       * the authenticated operation expired by the backend's clock.
+       */
+      readonly intentStatus?:
+        | "pending"
+        | "processing"
+        | "rejected"
+        | "expired"
+        | "failed"
+        | "dismissed";
     };
     readonly result: {
       readonly operationId: string;
-      readonly action: "approve" | "reject" | "close";
+      readonly action: "approve" | "reject" | "inspect" | "close";
       /** The prepared operation the binding token authenticates (its payload is what Privy's intent must sign). */
       readonly operation: CantonPrivyPreparedOperation;
+      /**
+       * For `approve`, `reject` and `inspect`: true when the replay store's read-only `isClaimed` reports the operation already
+       * claimed (closed or submitted). Absent otherwise, including when the store cannot tell.
+       */
+      readonly claimed?: true;
     };
   };
   readonly listParties: {
