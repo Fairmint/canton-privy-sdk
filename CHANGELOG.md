@@ -18,6 +18,15 @@
   - `createNodeSdkPartyLedger` is an adapter over node-sdk's `createExternalPartyDirectory`, with the same options,
     bounds (`listPageSize` 1000, `listMaxPages` 10, `listTimeoutMs` 10 s, `listCacheMs` 30 s), cache shared by every
     key, and allocation reconciliation. Its `listParties` now answers the key's parties sorted by hint.
+
+### Fixed
+
+- **Every small-order Ed25519 key is refused.** The small-order table (now node-sdk's) missed the order-8 point
+  `c7176a…037a` and its sign twin, and held two encodings that are not small-order points: a typo since rc.1. Keys
+  are now compared with their sign bit cleared against the five encodings of the eight torsion points.
+
+### Changed (continued)
+
 - **Hints follow the Daml-LF Party rule.** A party ID is at most 255 characters (it was 256, one more than Canton
   accepts), and a hint holds only ASCII letters, digits, spaces, `:`, `-` and `_`, with no `::` and no trailing `:`
   (`wallet:` would give the unparseable `wallet:::<fingerprint>`). `deriveCantonPrivyPartyId` and onboarding refuse
