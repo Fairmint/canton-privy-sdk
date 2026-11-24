@@ -2,10 +2,7 @@ import { generateKeyPairSync, sign } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
 
-import {
-  ed25519PublicKeyBase64ToSolanaAddress,
-  describeCantonPrivySigningIntent,
-} from "@fairmint/canton-privy-sdk";
+import { deriveCantonEd25519PublicKeyFingerprint } from "@fairmint/canton-privy-sdk";
 import {
   createCantonPrivyCip103Provider,
   createCantonPrivyFetchClient,
@@ -23,7 +20,7 @@ import {
   noteCommand,
 } from "./simulationService.js";
 
-/** A user-signed wallet over a node:crypto key, approving every prompt, reaching the runtime's HTTP route. */
+/** A user-signed Privy canton wallet over a node:crypto key, approving every request, reaching the runtime's HTTP route. */
 function userSigned(runtime: SimulationRuntime) {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const publicKeyBase64 = publicKey
@@ -32,15 +29,14 @@ function userSigned(runtime: SimulationRuntime) {
   const wallet = {
     kind: "user-signed" as const,
     privyWallet: {
-      address: ed25519PublicKeyBase64ToSolanaAddress(publicKeyBase64),
-      standardWallet: { name: "Privy" },
+      address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+      publicKey: `00${Buffer.from(publicKeyBase64, "base64").subarray(-32).toString("hex")}`,
+      chainType: "canton",
+      walletClientType: "privy",
     },
-    approval: {
-      mode: "privy-prompt" as const,
-      prompt: describeCantonPrivySigningIntent,
-    },
-    signMessage: async ({ message }: { message: Uint8Array }) => ({
-      signature: new Uint8Array(sign(null, message, privateKey)),
+    appConfirm: async () => true,
+    signRawHash: async ({ hash }: { hash: `0x${string}` }) => ({
+      signature: `0x${sign(null, Buffer.from(hash.slice(2), "hex"), privateKey).toString("hex")}`,
     }),
   };
   const backend = createCantonPrivyFetchClient({
@@ -127,9 +123,9 @@ describe("user-signed wallet through the simulated backend", () => {
     let signatures = 0;
     const counted = {
       ...wallet,
-      signMessage: async (input: { message: Uint8Array }) => {
+      signRawHash: async (input: { hash: `0x${string}` }) => {
         signatures += 1;
-        return wallet.signMessage(input);
+        return wallet.signRawHash(input);
       },
     };
     const created = await onboardCantonPrivyParty({
@@ -229,7 +225,7 @@ describe("InMemoryPrivyAdapter", () => {
     const authorizationKey = authorizationKeys.get();
     const input = {
       externalId: "managed-wallet-1",
-      chainType: "solana" as const,
+      chainType: "canton" as const,
       displayName: "Managed wallet",
       ownerAuthorizationPublicKeyDerBase64: authorizationKey.publicKeyDerBase64,
       policyIds: ["policy-1"] as const,
@@ -240,7 +236,7 @@ describe("InMemoryPrivyAdapter", () => {
     await expect(
       adapter.createWallet({
         ...input,
-        chainType: "stellar",
+        policyIds: ["policy-2"] as const,
         idempotencyKey: "create-wallet-2",
       }),
     ).rejects.toThrow("metadata conflict");

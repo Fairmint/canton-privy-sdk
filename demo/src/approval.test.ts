@@ -4,12 +4,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   deriveCantonEd25519PublicKeyFingerprint,
-  ed25519PublicKeyBase64ToSolanaAddress,
   type CantonPrivySigningIntent,
 } from "@fairmint/canton-privy-sdk";
 import { createCantonPrivyCip103Provider } from "@fairmint/canton-privy-sdk/browser";
 
-import { intentSummary, sdkApprovalMode } from "./approval";
+import { intentSummary } from "./approval";
 
 const prepared = {
   payloadHex: "ab".repeat(32),
@@ -137,13 +136,8 @@ describe("intentSummary", () => {
   });
 });
 
-describe("sdkApprovalMode", () => {
-  it("maps privy-prompt to the SDK's prompt and app-confirm to auto", () => {
-    expect(sdkApprovalMode("privy-prompt")).toBe("prompt");
-    expect(sdkApprovalMode("app-confirm")).toBe("auto");
-  });
-
-  it("app-confirm answering false is the user declining (4001), and nothing is signed", async () => {
+describe("the app's confirmation", () => {
+  it("answering false is the user declining (4001), and Privy signs nothing", async () => {
     const { privateKey, publicKey } = generateKeyPairSync("ed25519");
     const publicKeyBase64 = publicKey
       .export({ type: "spki", format: "der" })
@@ -153,14 +147,21 @@ describe("sdkApprovalMode", () => {
       wallet: {
         kind: "user-signed",
         privyWallet: {
-          address: ed25519PublicKeyBase64ToSolanaAddress(publicKeyBase64),
-          standardWallet: { name: "Privy", isPrivyWallet: true },
+          address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+          // Privy's canton public key: 00, then the raw 32-byte key (the last 32 bytes of the SPKI DER), in hex.
+          publicKey: `00${Buffer.from(publicKeyBase64, "base64").subarray(-32).toString("hex")}`,
+          chainType: "canton",
+          walletClientType: "privy",
         },
-        approval: sdkApprovalMode("app-confirm"),
         appConfirm: async () => false,
-        signMessage: async ({ message }) => {
+        signRawHash: async ({ hash }) => {
           signed += 1;
-          return { signature: new Uint8Array(sign(null, message, privateKey)) };
+          const signature = sign(
+            null,
+            Buffer.from(hash.slice(2), "hex"),
+            privateKey,
+          );
+          return { signature: `0x${signature.toString("hex")}` };
         },
       },
       audience: "approval-test",

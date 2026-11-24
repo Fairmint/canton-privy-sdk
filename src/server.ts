@@ -15,8 +15,6 @@ import {
   deriveCantonEd25519PublicKeyFingerprint,
   deriveCantonPrivyPartyHint,
   deriveCantonPrivyStableId,
-  ed25519PublicKeyBase64ToSolanaAddress,
-  ed25519PublicKeyBase64ToStellarAddress,
   isCantonPrivyCip103ErrorCode,
   normalizeEd25519PublicKeyForCanton,
   type CantonPrivyCip103Account,
@@ -85,17 +83,25 @@ import {
 
 export type { CantonPrivyCip103Provider };
 
-export interface PrivyLinkedSolanaWallet {
+/** A Privy `canton` embedded wallet linked to a verified Privy identity. */
+export interface PrivyLinkedCantonWallet {
+  /** The wallet's Canton fingerprint (Privy's `canton` address). */
   readonly address: string;
-  readonly chainType: "solana";
+  readonly chainType: "canton";
   readonly raw: unknown;
 }
 
-export function findPrivyIdentityLinkedSolanaKey(input: {
+/**
+ * The verified identity's linked Privy `canton` embedded wallet whose address is the key's Canton fingerprint, or null:
+ * a linked account of type `wallet`, chain type `canton` and wallet client `privy` (snake or camel case, as
+ * `@privy-io/node` and `@privy-io/server-auth` return them) whose address is exactly
+ * `deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)`.
+ */
+export function findPrivyIdentityLinkedCantonKey(input: {
   readonly verifiedIdentity: unknown;
   readonly publicKeyBase64: string;
-}): PrivyLinkedSolanaWallet | null {
-  const expectedAddress = ed25519PublicKeyBase64ToSolanaAddress(
+}): PrivyLinkedCantonWallet | null {
+  const expectedAddress = deriveCantonEd25519PublicKeyFingerprint(
     input.publicKeyBase64,
   );
   for (const account of readLinkedAccounts(input.verifiedIdentity)) {
@@ -104,22 +110,31 @@ export function findPrivyIdentityLinkedSolanaKey(input: {
     const chainType = (
       readString(account, "chain_type") ?? readString(account, "chainType")
     )?.toLowerCase();
+    const walletClientType = (
+      readString(account, "wallet_client_type") ??
+      readString(account, "walletClientType")
+    )?.toLowerCase();
     const address = readString(account, "address");
     if (
       type === "wallet" &&
-      chainType === "solana" &&
+      chainType === "canton" &&
+      walletClientType === "privy" &&
       address === expectedAddress
     ) {
-      return { address, chainType: "solana", raw: account };
+      return { address, chainType: "canton", raw: account };
     }
   }
   return null;
 }
 
-export function assertPrivyIdentityLinkedSolanaKey(input: {
+/**
+ * {@link findPrivyIdentityLinkedCantonKey}, or throws: `PRIVY_IDENTITY_REQUIRED` without an identity,
+ * `PRIVY_LINKED_WALLET_REQUIRED` when no linked `canton` embedded wallet has the key's fingerprint.
+ */
+export function assertPrivyIdentityLinkedCantonKey(input: {
   readonly verifiedIdentity: unknown | null | undefined;
   readonly publicKeyBase64: string;
-}): PrivyLinkedSolanaWallet {
+}): PrivyLinkedCantonWallet {
   if (input.verifiedIdentity == null) {
     throw new CantonPrivyError(
       "PRIVY_IDENTITY_REQUIRED",
@@ -127,7 +142,7 @@ export function assertPrivyIdentityLinkedSolanaKey(input: {
       "A verified Privy identity is required.",
     );
   }
-  const linked = findPrivyIdentityLinkedSolanaKey({
+  const linked = findPrivyIdentityLinkedCantonKey({
     verifiedIdentity: input.verifiedIdentity,
     publicKeyBase64: input.publicKeyBase64,
   });
@@ -135,14 +150,15 @@ export function assertPrivyIdentityLinkedSolanaKey(input: {
     throw new CantonPrivyError(
       "PRIVY_LINKED_WALLET_REQUIRED",
       "identity",
-      "The submitted Ed25519 key is not linked to the verified Privy identity.",
+      "The submitted Ed25519 key is not a Privy canton wallet linked to the verified Privy identity.",
     );
   }
   return linked;
 }
 
 export type NonEmptyStrings = readonly [string, ...string[]];
-export type PrivyManagedEd25519Chain = "solana" | "stellar";
+/** The chain type of a Privy-managed wallet: Privy's `canton` (Ed25519; its address is the key's Canton fingerprint). */
+export type PrivyManagedChain = "canton";
 
 export interface PrivyManagedAuthorizationKeyRef {
   readonly keyRef: string;
@@ -156,8 +172,13 @@ export interface PrivyManagedAuthorizationKeyRef {
 export interface PrivyManagedWalletRecord {
   readonly walletId: string;
   readonly externalId: string;
-  readonly chainType: PrivyManagedEd25519Chain;
+  readonly chainType: PrivyManagedChain;
+  /** Privy's `address`: for `canton`, the key's Canton fingerprint (checked exactly). */
   readonly address: string;
+  /**
+   * The wallet's Ed25519 key, raw or DER base64. Privy's `public_key` is hex (`00` and the 32-byte key):
+   * `privyCantonPublicKeyToBase64(wallet.public_key)` (root entry) converts it.
+   */
   readonly publicKeyBase64: string;
   readonly ownerAuthorizationPublicKeyDerBase64: string;
   readonly policyIds: NonEmptyStrings;
@@ -166,12 +187,12 @@ export interface PrivyManagedWalletRecord {
 export interface PrivyManagedWalletAdapter {
   readonly findWalletByExternalIds: (input: {
     readonly externalIds: NonEmptyStrings;
-    readonly chainType: PrivyManagedEd25519Chain;
+    readonly chainType: PrivyManagedChain;
     readonly signal?: AbortSignal;
   }) => Promise<PrivyManagedWalletRecord | null>;
   readonly createWallet: (input: {
     readonly externalId: string;
-    readonly chainType: PrivyManagedEd25519Chain;
+    readonly chainType: PrivyManagedChain;
     readonly displayName: string;
     readonly ownerAuthorizationPublicKeyDerBase64: string;
     readonly policyIds: NonEmptyStrings;
@@ -214,13 +235,17 @@ export interface CantonPrivyManagedWallet {
   readonly kind: "privy-managed";
   /** The app's stable key for this wallet's owner (one wallet per resource key and chain). */
   readonly resourceKey: string;
-  readonly chainType: PrivyManagedEd25519Chain;
+  /** `canton`: Privy's Canton wallet, whose address is the key's Canton fingerprint. Required, and checked. */
+  readonly chainType: PrivyManagedChain;
   readonly displayName: string;
   /** A pre-resolved application authorization key, normally shared by one deployment stage. */
   readonly authorizationKey: PrivyManagedAuthorizationKeyRef;
   readonly privy: PrivyManagedWalletAdapter;
   readonly policy: PrivyManagedCantonPolicy;
-  /** External IDs an earlier lifecycle used; such a wallet is recovered, never replaced. */
+  /**
+   * External IDs an earlier lifecycle used; such a wallet is recovered, never replaced. It must still be a `canton`
+   * wallet that passes every check.
+   */
   readonly legacyExternalIds?: readonly string[];
 }
 
@@ -380,7 +405,7 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
 
 interface ManagedSpec {
   readonly resourceKey: string;
-  readonly chainType: PrivyManagedEd25519Chain;
+  readonly chainType: PrivyManagedChain;
   readonly displayName: string;
   readonly authorizationKey: PrivyManagedAuthorizationKeyRef;
   readonly privy: PrivyManagedWalletAdapter;
@@ -411,8 +436,8 @@ function validateManagedSpec(wallet: CantonPrivyManagedWallet): ManagedSpec {
       "wallet.policy.authorize must be a function.",
     );
   }
-  if (wallet.chainType !== "solana" && wallet.chainType !== "stellar") {
-    throw invalid("wallet.chainType must be solana or stellar.");
+  if (wallet.chainType !== "canton") {
+    throw invalid("wallet.chainType must be canton.");
   }
   if (
     wallet.legacyExternalIds !== undefined &&
@@ -710,7 +735,7 @@ function createInProcessCip103Client<TAuth>(
 function assertManagedWallet(
   wallet: PrivyManagedWalletRecord,
   expected: {
-    readonly chainType: PrivyManagedEd25519Chain;
+    readonly chainType: PrivyManagedChain;
     readonly externalIds: NonEmptyStrings;
     readonly authorizationKey: PrivyManagedAuthorizationKeyRef;
     readonly policyIds: NonEmptyStrings;
@@ -738,15 +763,14 @@ function assertManagedWallet(
       "The managed Privy wallet has the wrong chain type.",
     );
   }
-  const expectedAddress =
-    wallet.chainType === "solana"
-      ? ed25519PublicKeyBase64ToSolanaAddress(wallet.publicKeyBase64)
-      : ed25519PublicKeyBase64ToStellarAddress(wallet.publicKeyBase64);
-  if (address !== expectedAddress) {
+  // Privy's canton address is the key's Canton fingerprint: exactly, so the wallet's key is the party's.
+  if (
+    address !== deriveCantonEd25519PublicKeyFingerprint(wallet.publicKeyBase64)
+  ) {
     throw new CantonPrivyError(
       "WALLET_PUBLIC_KEY_MISMATCH",
       "wallet",
-      "The managed Privy wallet address does not match its Ed25519 public key.",
+      "The managed Privy wallet address is not its Ed25519 public key's Canton fingerprint.",
     );
   }
   if (!expected.externalIds.includes(wallet.externalId)) {
@@ -926,7 +950,7 @@ function parseManagedWallet(value: unknown): PrivyManagedWalletRecord {
     "ownerAuthorizationPublicKeyDerBase64",
   );
   const chainType = value.chainType;
-  if (chainType !== "solana" && chainType !== "stellar") {
+  if (chainType !== "canton") {
     throw invalidManagedWalletResponse();
   }
   const policyIds = normalizeNonEmptyStrings(
@@ -1428,7 +1452,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   readonly ledger: CantonPrivyCip103Ledger;
   /**
    * Authenticate the caller and confirm it owns the claimed account. For a user-signed caller, typically
-   * `assertPrivyIdentityLinkedSolanaKey({ verifiedIdentity, publicKeyBase64: claimed.publicKeyBase64 })` plus, except
+   * `assertPrivyIdentityLinkedCantonKey({ verifiedIdentity, publicKeyBase64: claimed.publicKeyBase64 })` plus, except
    * for `listParties`, `findParty`, `prepareParty` and `allocateParty` (the party may not exist or be recorded yet), the
    * app's own record mapping that key to `claimed.partyId`. For a managed caller, the key the SDK resolved. Return the
    * account, or null (or throw) to refuse with 4100.

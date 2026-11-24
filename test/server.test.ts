@@ -31,6 +31,8 @@ import {
   createTestPartyLedger,
   fromHex,
   type TestKey,
+  privyCantonWallet,
+  signRawHashWith,
 } from "./support.js";
 
 const URL_ = "https://app.example/api/canton";
@@ -41,7 +43,8 @@ function identityFor(...keys: TestKey[]) {
   return {
     linked_accounts: keys.map((key) => ({
       type: "wallet",
-      chain_type: "solana",
+      chain_type: "canton",
+      wallet_client_type: "privy",
       address: key.address,
     })),
   };
@@ -589,11 +592,8 @@ describe("createCantonPrivyServer end to end", () => {
     });
     const wallet = {
       kind: "user-signed" as const,
-      privyWallet: { address: key.address, standardWallet: { name: "Privy" } },
-      signMessage: async (input: { readonly message: Uint8Array }) => ({
-        signature: await key.sign(input.message),
-      }),
-      approval: "auto" as const,
+      privyWallet: privyCantonWallet(key),
+      signRawHash: signRawHashWith(key),
       appConfirm: async () => true,
     };
     const created = await onboardCantonPrivyParty({
@@ -691,14 +691,8 @@ describe("createCantonPrivyServer end to end", () => {
       onboardCantonPrivyParty({
         wallet: {
           kind: "user-signed" as const,
-          privyWallet: {
-            address: key.address,
-            standardWallet: { name: "Privy" },
-          },
-          signMessage: async (input: { readonly message: Uint8Array }) => ({
-            signature: await key.sign(input.message),
-          }),
-          approval: "auto" as const,
+          privyWallet: privyCantonWallet(key),
+          signRawHash: signRawHashWith(key),
           appConfirm: async () => true,
         },
         audience: AUDIENCE,
@@ -719,6 +713,30 @@ describe("createCantonPrivyServer end to end", () => {
     expect(response.status).toBe(401);
     expect(await bodyOf(response)).toMatchObject({ error: { code: 4100 } });
     expect((await server.handle(post(ledgerEndBody(linked)))).status).toBe(200);
+  });
+
+  it("refuses a key Privy links only as a Solana or Stellar wallet, or not as Privy's embedded wallet, with 4100", async () => {
+    const key = await createEd25519Key();
+    for (const account of [
+      { chain_type: "solana", wallet_client_type: "privy" },
+      { chain_type: "stellar", wallet_client_type: "privy" },
+      { chain_type: "canton", wallet_client_type: "metamask" },
+    ]) {
+      const { server } = await setup({
+        keys: [key],
+        verifyRequest: async () => ({
+          subject: "user-1",
+          identity: {
+            linked_accounts: [
+              { type: "wallet", address: key.address, ...account },
+            ],
+          },
+        }),
+      });
+      const response = await server.handle(post(ledgerEndBody(key)));
+      expect(response.status, JSON.stringify(account)).toBe(401);
+      expect(await bodyOf(response)).toMatchObject({ error: { code: 4100 } });
+    }
   });
 
   it("turns onboarding off with onboarding: false", async () => {

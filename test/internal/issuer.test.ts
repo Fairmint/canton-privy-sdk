@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   bytesToBase64,
   deriveCantonEd25519PublicKeyFingerprint,
-  ed25519PublicKeyBase64ToSolanaAddress,
   type CantonPrivyPreparedOperation,
 } from "../../src/index.js";
 import { createInMemoryCantonPrivyReplayStore } from "../../src/server.js";
@@ -33,7 +32,7 @@ async function createKey() {
     );
   return {
     publicKeyBase64,
-    address: ed25519PublicKeyBase64ToSolanaAddress(publicKeyBase64),
+    address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
     partyId: `alice::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`,
     sign,
     signHex: async (hex: string) =>

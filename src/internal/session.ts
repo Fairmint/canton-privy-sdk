@@ -1,5 +1,5 @@
 /**
- * The Privy wallet's whole setup in the browser as one framework-free controller: Privy login and Solana wallet, the
+ * The Privy wallet's whole setup in the browser as one framework-free controller: Privy login and `canton` wallet, the
  * app's backend context, the key's parties (list, recover, choose, create) and the user-signed CIP-0103 provider. The
  * page pushes Privy's hook outputs in with `update()` and renders `getSnapshot()`; every result and snapshot field is a
  * code, never English. Browser-safe; re-exported from `@fairmint/canton-privy-sdk/browser`.
@@ -9,9 +9,9 @@ import {
   cantonPrivyPartyChoices,
   deriveCantonEd25519PublicKeyFingerprint,
   preferredCantonPrivyParty,
-  solanaAddressToEd25519PublicKeyBase64,
+  privyCantonWalletPublicKeyBase64,
   type CantonPrivyCip103Client,
-  type CantonPrivyKnownContracts,
+  type CantonPrivyCip103Provider,
   type CantonPrivyPartyChoice,
   type CantonPrivyPartyDiscovery,
   type CantonPrivyPartyHintError,
@@ -19,20 +19,18 @@ import {
   type CantonPrivyPartyResult,
 } from "../index.js";
 import {
-  cantonPrivyApprovalState,
   createCantonPrivyCip103Provider,
   createCantonPrivyUserSignedWallet,
-  hasLinkedSolanaEmbeddedWallet,
-  isPrivyEmbeddedWallet,
+  hasLinkedCantonEmbeddedWallet,
+  isPrivyCantonEmbeddedWallet,
   listCantonPrivyParties,
   onboardCantonPrivyParty,
-  pickPrivySolanaWallet,
+  pickPrivyCantonWallet,
+  privyCantonEmbeddedWallets,
   type CantonPrivyAppConfirm,
-  type CantonPrivyApprovalMode,
-  type CantonPrivyUserSignedProvider,
   type CantonPrivyUserSignedWallet,
-  type PrivySolanaBrowserWallet,
-  type PrivySolanaSignMessage,
+  type PrivyCantonBrowserWallet,
+  type PrivyCantonSignRawHashInput,
   type PrivyUserLike,
 } from "../browser.js";
 import type { PrivyIdentityTokenReader } from "./identity-token.js";
@@ -48,7 +46,7 @@ import {
 
 /** What the page reads from Privy's hooks each render. Pass it to `session.update()` whenever it changes. */
 export interface CantonPrivyHookState<
-  TWallet extends PrivySolanaBrowserWallet,
+  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
 > {
   /** `usePrivy().ready`. */
   readonly ready: boolean;
@@ -59,15 +57,31 @@ export interface CantonPrivyHookState<
    * followed by a login).
    */
   readonly user: PrivyUserLike | null;
-  /** `useWallets().ready` from `@privy-io/react-auth/solana`. */
-  readonly walletsReady: boolean;
-  /** `useWallets().wallets` from `@privy-io/react-auth/solana`. */
-  readonly wallets: readonly TWallet[];
-  /** `useSignMessage().signMessage`. A new function identity does not rebuild the provider: it is read at each call. */
-  readonly signMessage: PrivySolanaSignMessage<TWallet>;
-  /** `useCreateWallet().createWallet`, for `createWallet()`. Leave it out to disable that step. */
-  readonly createWallet?: () => Promise<unknown>;
+  /** Whether `wallets` is Privy's settled list. Defaults to `ready`. */
+  readonly walletsReady?: boolean;
+  /**
+   * The user's Privy `canton` wallets. Defaults to `privyCantonEmbeddedWallets(user)` (Privy has no wallet-list hook
+   * for extended chains, so its linked accounts are the list). Each must carry its `publicKey`.
+   */
+  readonly wallets?: readonly TWallet[];
+  /**
+   * `useSignRawHash().signRawHash` from `@privy-io/react-auth/extended-chains`. A new function identity does not
+   * rebuild the provider: it is read at each call.
+   */
+  signRawHash(input: PrivyCantonSignRawHashInput): Promise<unknown>;
+  /**
+   * `useCreateWallet().createWallet` from `@privy-io/react-auth/extended-chains`, for `createWallet()`; the session calls
+   * it with `{ chainType: "canton" }`. Leave it out to disable that step.
+   */
+  createWallet?(input: { readonly chainType: string }): Promise<unknown>;
 }
+
+/** The hook state with its wallet list resolved. */
+type ResolvedHookState<TWallet extends PrivyCantonBrowserWallet> =
+  CantonPrivyHookState<TWallet> & {
+    readonly wallets: readonly TWallet[];
+    readonly walletsReady: boolean;
+  };
 
 /** The app's backend facts for this session, as the app's server answered them: never derived by the SDK. */
 export interface CantonPrivySessionContext {
@@ -131,12 +145,11 @@ export interface CantonPrivySessionInput {
   readonly refreshPolicy?: (
     signal: AbortSignal,
   ) => Promise<CantonPrivyPartyPolicy | undefined>;
-  /** The app's dialog for `auto` (`createCantonPrivyConfirmQueue().confirm`). */
+  /**
+   * The app's approval dialog (`createCantonPrivyConfirmQueue().confirm`): the only consent to every signature, since
+   * Privy shows no approval UI for a `canton` wallet's raw-hash signature.
+   */
   readonly confirm: CantonPrivyAppConfirm;
-  /** The initially requested approval mode. Defaults to `"prompt"`. */
-  readonly approval?: CantonPrivyApprovalMode;
-  /** Read at each signature for the default Privy prompt (node-sdk's `WalletState`, structurally). */
-  readonly knownContracts?: () => CantonPrivyKnownContracts | null | undefined;
   /** The base of `listParties`' suggested hint. Defaults to `wallet`. Public and permanent: never personal data. */
   readonly hintBase?: string;
   /**
@@ -179,7 +192,7 @@ export interface CantonPrivySessionPartyChoice extends CantonPrivyPartyChoice {
 export type CantonPrivySessionPhase =
   /** Privy is not ready, or the user is not logged in. */
   | "login"
-  /** Logged in, no Solana wallet selected (`walletStep` says why). */
+  /** Logged in, no `canton` wallet selected (`walletStep` says why). */
   | "wallet"
   /** Wallet selected; the context or the key's parties are not loaded. */
   | "load"
@@ -196,14 +209,14 @@ export type CantonPrivySessionStep =
 
 /** Where a failure happened. */
 export type CantonPrivySessionErrorPhase =
-  CantonPrivySessionStep | "build-provider" | "set-approval";
+  CantonPrivySessionStep | "build-provider";
 
 /**
  * The wallet step: `loading` until Privy's wallet list is ready (`createWallet()` refuses `not-ready` meanwhile: the
  * list may still bring the user's embedded wallet); `select` when it lists a wallet; `create` when it lists none and
  * nothing holds the create; `unlisted` otherwise (the session waits for Privy; `createWallet()` refuses
  * `wallet-exists` meanwhile). The create is held, whatever is selected, while: Privy lists an embedded wallet (the step
- * is then `select`); `linkedAccounts` links a Solana embedded wallet; an embedded wallet is selected or held over a
+ * is then `select`); `linkedAccounts` links a `canton` embedded wallet; an embedded wallet is selected or held over a
  * momentary empty or loading list; or a create hold is on (below). Each is read from the current state: nothing is
  * remembered across renders for this, because Privy itself refuses a second embedded wallet (its `createWallet()`
  * without `createAdditional`, which the session never passes, throws "User already has an embedded wallet."), and
@@ -236,13 +249,6 @@ export type CantonPrivySessionErrorPhase =
 export type CantonPrivyWalletStep =
   "loading" | "create" | "select" | "unlisted";
 
-/** The approval switch's state (`cantonPrivyApprovalState`). */
-export interface CantonPrivySessionApproval {
-  readonly requested: CantonPrivyApprovalMode;
-  readonly effective: CantonPrivyApprovalMode;
-  readonly lockedReason: "external-wallet" | null;
-}
-
 /** The last party chosen or created through the session. */
 export interface CantonPrivySessionChoice {
   readonly partyId: string;
@@ -257,7 +263,7 @@ export interface CantonPrivySessionChoice {
 
 /** What the session shows. Frozen, and the same object until something it holds changes. */
 export interface CantonPrivySessionSnapshot<
-  TWallet extends PrivySolanaBrowserWallet,
+  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
 > {
   readonly phase: CantonPrivySessionPhase;
   /** The step in flight, or null. */
@@ -280,9 +286,8 @@ export interface CantonPrivySessionSnapshot<
   readonly suggestedHint: string;
   /** The party in use, or null. Always the selected key's (it ends in `::keyFingerprint`). */
   readonly partyId: string | null;
-  readonly approval: CantonPrivySessionApproval;
   /** The built provider (phase `ready`), else null. */
-  readonly provider: CantonPrivyUserSignedProvider | null;
+  readonly provider: CantonPrivyCip103Provider | null;
   /** The last choice or creation, for the app's notice. */
   readonly lastChoice: CantonPrivySessionChoice | null;
   /**
@@ -291,7 +296,7 @@ export interface CantonPrivySessionSnapshot<
    */
   readonly buildFailed: boolean;
   /**
-   * The last failure. A step's or `set-approval` failure is cleared when a step starts, when a party is recovered or
+   * The last failure. A step's failure is cleared when a step starts, when a party is recovered or
    * chosen, and by `clearError()`. With none, a failed provider build shows here (`build-provider`) until `retry()` or
    * until the build is torn down: `clearError()` does not hide it.
    */
@@ -328,7 +333,7 @@ export type CantonPrivySessionRefusal =
   | "lookup-unavailable"
   /**
    * `createWallet()` while Privy lists an embedded wallet (whatever is selected), an embedded wallet is selected or
-   * held, Privy already has a linked Solana embedded wallet, one this login created is still held (see
+   * held, Privy already has a linked `canton` embedded wallet, one this login created is still held (see
    * {@link CantonPrivyWalletStep}), or a create is still running in Privy; and when Privy's create itself refuses
    * because the user already has an embedded wallet (it is selected once Privy lists it).
    */
@@ -377,7 +382,7 @@ export interface CantonPrivyWalletOption {
   readonly live: {
     subscribe(listener: () => void): () => void;
     /** `snapshot.provider` (phase `ready`), else null. */
-    getProvider(): CantonPrivyUserSignedProvider | null;
+    getProvider(): CantonPrivyCip103Provider | null;
     /** `snapshot.partyId`: a rebuilt provider for the same party keeps the page's connection. */
     getRetainKey(): string | null;
     /**
@@ -390,7 +395,9 @@ export interface CantonPrivyWalletOption {
 }
 
 /** The Privy setup controller. Observable with `subscribe` and `getSnapshot` (`useSyncExternalStore`). */
-export interface CantonPrivySession<TWallet extends PrivySolanaBrowserWallet> {
+export interface CantonPrivySession<
+  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
+> {
   subscribe(listener: () => void): () => void;
   getSnapshot(): CantonPrivySessionSnapshot<TWallet>;
   /** Pushes Privy's hook outputs. Cheap and idempotent: it publishes only when something it uses changed. */
@@ -402,7 +409,7 @@ export interface CantonPrivySession<TWallet extends PrivySolanaBrowserWallet> {
    */
   setWallet(address: string | null): void;
   /**
-   * Creates the user's first Solana embedded wallet (never an additional one: that is another key, so another party)
+   * Creates the user's first `canton` embedded wallet (never an additional one: that is another key, so another party)
    * and selects it, holding the selection while Privy does not list it yet. Refused `not-ready` while Privy's wallet
    * list is not ready. Refused `wallet-exists` while anything holds the create (see {@link CantonPrivyWalletStep}):
    * Privy lists an embedded wallet (whatever is selected, or with nothing selected), an embedded wallet is selected or
@@ -442,11 +449,6 @@ export interface CantonPrivySession<TWallet extends PrivySolanaBrowserWallet> {
    * effort) and re-reads the policy.
    */
   create(hint: string): Promise<CantonPrivySessionResult>;
-  /**
-   * Sets the requested approval mode; with a provider, applied in place from its next signature (no rebuild). If the
-   * provider refuses it, `requested` rolls back to the provider's own and `error.phase` is `set-approval`.
-   */
-  setApproval(mode: CantonPrivyApprovalMode): void;
   /** Builds the provider again after a `build-provider` failure; otherwise refused `nothing-to-retry`. */
   retry(): CantonPrivySessionResult;
   clearError(): void;
@@ -529,14 +531,14 @@ function refused(reason: CantonPrivySessionRefusal): CantonPrivySessionResult {
  * wallet's calls and a party change aborts the old provider's.
  */
 export function createCantonPrivySession<
-  TWallet extends PrivySolanaBrowserWallet,
+  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
 >(input: CantonPrivySessionInput): CantonPrivySession<TWallet> {
   return createCantonPrivySessionCore<TWallet>(input, DEFAULT_DEPS);
 }
 
 /** {@link createCantonPrivySession} with its provider and onboarding calls injected (tests). */
 export function createCantonPrivySessionCore<
-  TWallet extends PrivySolanaBrowserWallet,
+  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
 >(
   input: CantonPrivySessionInput,
   deps: CantonPrivySessionDeps,
@@ -549,7 +551,7 @@ export function createCantonPrivySessionCore<
   const latch: CantonPrivyWriteLatch = input.latch ?? createOwnLatch();
 
   let disposed = false;
-  let hook: CantonPrivyHookState<TWallet> | null = null;
+  let hook: ResolvedHookState<TWallet> | null = null;
   let selectedAddress: string | null = null;
   // The selected wallet as Privy last listed it, held while the list is not definitive (loading or empty).
   let heldWallet: TWallet | null = null;
@@ -557,7 +559,7 @@ export function createCantonPrivySessionCore<
   let pendingCreatedAddress: string | null = null;
   // A wallet Privy created for this login: while set, no second create is offered or run. Kept apart from the
   // selection hold above: a wallet change never clears it, and neither does any list that leaves it out (an empty one,
-  // or one where Privy's Solana list keeps external wallets but momentarily drops the embedded one while
+  // or one that momentarily drops the embedded wallet while
   // `linkedAccounts` is stale). Set when Privy's create resolves, even when a wallet change superseded the step;
   // cleared only on logout or another user.
   let createdWallet: string | null = null;
@@ -588,13 +590,12 @@ export function createCantonPrivySessionCore<
   let context: CantonPrivySessionContext | null = null;
   let discovery: CantonPrivyPartyDiscovery | null = null;
   let partyId: string | null = null;
-  let requested: CantonPrivyApprovalMode = input.approval ?? "prompt";
   let operation: CantonPrivySessionStep | null = null;
   let lastChoice: CantonPrivySessionChoice | null = null;
   // The parties of the current list a lookup found missing (replaced, never mutated, so the rows memo sees a change).
   let missingPartyIds: ReadonlySet<string> = EMPTY_SET;
   let error: CantonPrivySessionSnapshot<TWallet>["error"] = null;
-  let provider: CantonPrivyUserSignedProvider | null = null;
+  let provider: CantonPrivyCip103Provider | null = null;
   let buildIdentity: string | null = null;
   let buildScope: AbortController | null = null;
   let buildAttempt = 0;
@@ -609,10 +610,13 @@ export function createCantonPrivySessionCore<
   let snapshot: CantonPrivySessionSnapshot<TWallet> | null = null;
 
   // Memoized derivations, so an unchanged input keeps the same object in the snapshot.
-  let fingerprintMemo: { address: string | null; value: string | null } = {
-    address: null,
-    value: null,
-  };
+  // The last list derived from `user.linkedAccounts`, reused while its wallets are the same objects.
+  let derivedWallets: readonly TWallet[] = EMPTY_WALLETS;
+  let keyMemo: {
+    address: string | null;
+    publicKey: unknown;
+    value: WalletKey | null;
+  } = { address: null, publicKey: undefined, value: null };
   let choicesMemo: {
     discovery: CantonPrivyPartyDiscovery | null;
     fingerprint: string | null;
@@ -621,7 +625,6 @@ export function createCantonPrivySessionCore<
     missing: ReadonlySet<string>;
     value: readonly CantonPrivySessionPartyChoice[] | null;
   } | null = null;
-  let approvalMemo: CantonPrivySessionApproval | null = null;
 
   const unsubscribeLatch = latch.subscribe?.(() => {
     restoreBusyRetries = 0;
@@ -677,7 +680,7 @@ export function createCantonPrivySessionCore<
   function excludedWallet(address: string): boolean {
     const owner = walletOwners.get(address);
     if (owner === undefined || owner === currentOwner()) return false;
-    return !linksSolanaEmbeddedAddress(hook?.user, address);
+    return !linksCantonEmbeddedAddress(hook?.user, address);
   }
 
   /**
@@ -692,31 +695,74 @@ export function createCantonPrivySessionCore<
     if (recorded === owner) return;
     if (
       recorded === undefined ||
-      linksSolanaEmbeddedAddress(hook?.user, address)
+      linksCantonEmbeddedAddress(hook?.user, address)
     ) {
       walletOwners.set(address, owner);
     }
   }
 
-  function fingerprintOf(address: string | null): string | null {
-    if (fingerprintMemo.address === address) return fingerprintMemo.value;
-    let value: string | null = null;
-    if (address !== null) {
+  /**
+   * The hook state with its list resolved: `wallets` defaults to the user's linked `canton` embedded wallets (the same
+   * array while its wallets are the same objects, so an unchanged list never republishes), `walletsReady` to `ready`.
+   */
+  function resolveHookState(
+    state: CantonPrivyHookState<TWallet>,
+  ): ResolvedHookState<TWallet> {
+    let wallets = state.wallets;
+    if (wallets === undefined) {
+      const derived = privyCantonEmbeddedWallets(
+        state.user,
+      ) as readonly TWallet[];
+      wallets =
+        derivedWallets.length === derived.length &&
+        derived.every((wallet, index) => wallet === derivedWallets[index])
+          ? derivedWallets
+          : Object.freeze([...derived]);
+      derivedWallets = wallets;
+    }
+    return {
+      ...state,
+      // Methods are read from the app's own object at each call, so a bound hook keeps its receiver.
+      signRawHash: (signInput) => state.signRawHash(signInput),
+      ...(state.createWallet
+        ? {
+            createWallet: (createInput: { readonly chainType: string }) =>
+              state.createWallet!(createInput),
+          }
+        : {}),
+      wallets,
+      walletsReady: state.walletsReady ?? state.ready,
+    };
+  }
+
+  /**
+   * The wallet's key and fingerprint, or null when it cannot sign: not a Privy `canton` embedded wallet, no public key,
+   * or an address that is not exactly the key's fingerprint.
+   */
+  function keyOf(wallet: TWallet | null): WalletKey | null {
+    const address = wallet?.address ?? null;
+    const publicKey: unknown = wallet?.publicKey;
+    if (keyMemo.address === address && keyMemo.publicKey === publicKey) {
+      return keyMemo.value;
+    }
+    let value: WalletKey | null = null;
+    if (wallet && isPrivyCantonEmbeddedWallet(wallet)) {
       try {
-        value = deriveCantonEd25519PublicKeyFingerprint(
-          solanaAddressToEd25519PublicKeyBase64(address),
-        );
+        const publicKeyBase64 = privyCantonWalletPublicKeyBase64(wallet);
+        value = {
+          publicKeyBase64,
+          fingerprint: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+        };
       } catch {
         value = null;
       }
     }
-    fingerprintMemo = { address, value };
+    keyMemo = { address, publicKey, value };
     return value;
   }
 
   function currentFingerprint(): string | null {
-    const wallet = selectedWallet();
-    return wallet ? fingerprintOf(wallet.address) : null;
+    return keyOf(selectedWallet())?.fingerprint ?? null;
   }
 
   function choices(): readonly CantonPrivySessionPartyChoice[] | null {
@@ -760,20 +806,6 @@ export function createCantonPrivySessionCore<
     return value;
   }
 
-  function approval(): CantonPrivySessionApproval {
-    const next = cantonPrivyApprovalState(selectedWallet(), requested);
-    if (
-      approvalMemo &&
-      approvalMemo.requested === next.requested &&
-      approvalMemo.effective === next.effective &&
-      approvalMemo.lockedReason === next.lockedReason
-    ) {
-      return approvalMemo;
-    }
-    approvalMemo = next;
-    return next;
-  }
-
   function latchHeld(): boolean {
     try {
       return latch.getSnapshot?.().holder != null;
@@ -805,7 +837,7 @@ export function createCantonPrivySessionCore<
       embeddedSelected() ||
       createdWallet !== null ||
       createInFlight ||
-      hasLinkedSolanaEmbeddedWallet(hook?.user)
+      hasLinkedCantonEmbeddedWallet(hook?.user)
     );
   }
 
@@ -819,7 +851,8 @@ export function createCantonPrivySessionCore<
     return (
       hook?.wallets.some(
         (wallet) =>
-          isPrivyEmbeddedWallet(wallet) && !excludedWallet(wallet.address),
+          isPrivyCantonEmbeddedWallet(wallet) &&
+          !excludedWallet(wallet.address),
       ) ?? false
     );
   }
@@ -832,7 +865,7 @@ export function createCantonPrivySessionCore<
       selectedAddress === pendingCreatedAddress
     )
       return true;
-    return isPrivyEmbeddedWallet(selectedWallet());
+    return isPrivyCantonEmbeddedWallet(selectedWallet());
   }
 
   function phase(): CantonPrivySessionPhase {
@@ -860,7 +893,6 @@ export function createCantonPrivySessionCore<
       partiesComplete: discovery?.complete ?? false,
       suggestedHint: discovery?.suggestedHint ?? "",
       partyId,
-      approval: approval(),
       provider,
       lastChoice,
       buildFailed,
@@ -964,16 +996,17 @@ export function createCantonPrivySessionCore<
     if (laterLogin()) {
       candidates = wallets.filter(
         (wallet) =>
-          !isPrivyEmbeddedWallet(wallet) || !excludedWallet(wallet.address),
+          !isPrivyCantonEmbeddedWallet(wallet) ||
+          !excludedWallet(wallet.address),
       );
       const linked = candidates.filter(
         (wallet) =>
-          isPrivyEmbeddedWallet(wallet) &&
-          linksSolanaEmbeddedAddress(hook?.user, wallet.address),
+          isPrivyCantonEmbeddedWallet(wallet) &&
+          linksCantonEmbeddedAddress(hook?.user, wallet.address),
       );
       if (linked.length > 0) candidates = linked;
     }
-    const next = pickPrivySolanaWallet(candidates)?.address ?? null;
+    const next = pickPrivyCantonWallet(candidates)?.address ?? null;
     if (next !== selectedAddress) selectWallet(next);
   }
 
@@ -1035,7 +1068,7 @@ export function createCantonPrivySessionCore<
     buildError = null;
     const scope = new AbortController();
     buildScope = scope;
-    let started: Promise<CantonPrivyUserSignedProvider>;
+    let started: Promise<CantonPrivyCip103Provider>;
     try {
       started = deps.buildProvider({
         wallet: userSignedWallet(wallet),
@@ -1054,7 +1087,6 @@ export function createCantonPrivySessionCore<
           return;
         }
         provider = created;
-        applyApproval(created);
         publish();
       },
       (caught: unknown) => {
@@ -1112,49 +1144,21 @@ export function createCantonPrivySessionCore<
   }
 
   // -------------------------------------------------------------------------
-  // Wallet, approval, storage.
+  // Wallet, storage.
 
   function userSignedWallet(
     privyWallet: TWallet,
   ): CantonPrivyUserSignedWallet<TWallet> {
     return createCantonPrivyUserSignedWallet<TWallet>({
       privyWallet,
-      signMessage: (signInput) => {
+      signRawHash: (signInput) => {
         if (!hook) {
           return Promise.reject(new Error("Privy is not available."));
         }
-        return hook.signMessage(signInput);
+        return hook.signRawHash(signInput);
       },
-      approval: requested,
       appConfirm: input.confirm,
-      ...(input.knownContracts ? { knownContracts: input.knownContracts } : {}),
     });
-  }
-
-  function clearApprovalError(): void {
-    if (error?.phase === "set-approval") error = null;
-  }
-
-  function applyApproval(target: CantonPrivyUserSignedProvider): void {
-    try {
-      if (target.getApproval().requested === requested) {
-        clearApprovalError();
-        return;
-      }
-    } catch {
-      // Fall through to set it.
-    }
-    try {
-      target.setApproval(requested);
-      clearApprovalError();
-    } catch (caught) {
-      error = Object.freeze({ phase: "set-approval", error: caught });
-      try {
-        requested = target.getApproval().requested;
-      } catch {
-        requested = "prompt";
-      }
-    }
   }
 
   function rememberedHint(address: string): string | null {
@@ -1385,7 +1389,7 @@ export function createCantonPrivySessionCore<
   ): Promise<CantonPrivyPartyLookup> {
     const found = await scope.guard(
       deps.findParty({
-        publicKeyBase64: solanaAddressToEd25519PublicKeyBase64(wallet.address),
+        publicKeyBase64: privyCantonWalletPublicKeyBase64(wallet),
         backend: input.backend({ purpose, signal: scope.signal }),
         partyHint: hint,
         signal: scope.signal,
@@ -1704,7 +1708,7 @@ export function createCantonPrivySessionCore<
       createInFlight = true;
       let creation: Promise<unknown>;
       try {
-        creation = Promise.resolve(createPrivyWallet());
+        creation = Promise.resolve(createPrivyWallet({ chainType: "canton" }));
       } catch (cause) {
         createInFlight = false;
         throw cause;
@@ -1785,7 +1789,7 @@ export function createCantonPrivySessionCore<
     },
     update(state) {
       if (disposed) return;
-      hook = state;
+      hook = resolveHookState(state);
       const authenticatedNow = state.authenticated;
       const userId = readUserId(state.user);
       // Another known user without a logout in between: forget the old user's state as a logout would.
@@ -1813,9 +1817,10 @@ export function createCantonPrivySessionCore<
       if (!authenticatedNow) seenUserId = null;
       else if (userId !== null) seenUserId = userId;
       if (!authenticatedNow || switched) logOut();
-      if (authenticatedNow && state.walletsReady) {
-        for (const wallet of state.wallets) {
-          if (isPrivyEmbeddedWallet(wallet)) recordOwnWallet(wallet.address);
+      if (authenticatedNow && hook.walletsReady) {
+        for (const wallet of hook.wallets) {
+          if (isPrivyCantonEmbeddedWallet(wallet))
+            recordOwnWallet(wallet.address);
         }
       }
       if (authenticatedNow) autoSelect();
@@ -1839,13 +1844,6 @@ export function createCantonPrivySessionCore<
     refreshParties,
     choose,
     create,
-    setApproval(mode) {
-      if (disposed || (mode !== "auto" && mode !== "prompt")) return;
-      requested = mode;
-      if (provider) applyApproval(provider);
-      else clearApprovalError();
-      publish();
-    },
     retry() {
       if (disposed) return refused("disposed");
       if (!buildFailed || buildIdentity === null) {
@@ -1901,6 +1899,12 @@ export function createCantonPrivySessionCore<
 const EMPTY_WALLETS: readonly never[] = Object.freeze([]);
 const EMPTY_SET: ReadonlySet<string> = new Set<string>();
 
+/** A selected wallet's checked Ed25519 key (canonical DER base64) and its Canton fingerprint. */
+interface WalletKey {
+  readonly publicKeyBase64: string;
+  readonly fingerprint: string;
+}
+
 /** An embedded wallet's owner: a Privy user `id`, or the sentinel of a login that had none. */
 type WalletOwner = string | symbol;
 
@@ -1923,14 +1927,18 @@ function shallowEqual<T extends object>(left: T, right: T): boolean {
   return keys.every((key) => Object.is(left[key], right[key]));
 }
 
-function readWalletAddress(wallet: unknown): string | null {
-  if (typeof wallet !== "object" || wallet === null) return null;
+/** The created wallet's address: Privy's extended-chains `createWallet` answers `{ user, wallet }`. */
+function readWalletAddress(created: unknown): string | null {
+  if (typeof created !== "object" || created === null) return null;
+  const nested: unknown = Reflect.get(created, "wallet");
+  const wallet =
+    typeof nested === "object" && nested !== null ? nested : created;
   const address: unknown = Reflect.get(wallet, "address");
   return typeof address === "string" && address !== "" ? address : null;
 }
 
 async function disconnectProvider(
-  provider: CantonPrivyUserSignedProvider,
+  provider: CantonPrivyCip103Provider,
 ): Promise<void> {
   try {
     await provider.request({ method: "disconnect" });
@@ -1983,8 +1991,8 @@ function isEmbeddedWalletExistsError(cause: unknown): boolean {
   }
 }
 
-/** Whether `linkedAccounts` links this address as a Solana embedded wallet of the user. */
-function linksSolanaEmbeddedAddress(
+/** Whether `linkedAccounts` links this address as a `canton` embedded wallet of the user. */
+function linksCantonEmbeddedAddress(
   user: PrivyUserLike | null | undefined,
   address: string,
 ): boolean {
@@ -1997,7 +2005,7 @@ function linksSolanaEmbeddedAddress(
         account !== null &&
         Reflect.get(account, "type") === "wallet" &&
         Reflect.get(account, "walletClientType") === "privy" &&
-        Reflect.get(account, "chainType") === "solana" &&
+        Reflect.get(account, "chainType") === "canton" &&
         Reflect.get(account, "address") === address,
     );
   } catch {

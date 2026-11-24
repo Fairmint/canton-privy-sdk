@@ -6,9 +6,8 @@ import {
 } from "node:crypto";
 
 import {
+  deriveCantonEd25519PublicKeyFingerprint,
   deriveCantonPrivyStableId,
-  ed25519PublicKeyBase64ToSolanaAddress,
-  ed25519PublicKeyBase64ToStellarAddress,
   normalizeEd25519PublicKeyForCanton,
 } from "@fairmint/canton-privy-sdk";
 import type {
@@ -65,7 +64,7 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
 
   async findWalletByExternalIds(input: {
     readonly externalIds: NonEmptyStrings;
-    readonly chainType: "solana" | "stellar";
+    readonly chainType: "canton";
   }): Promise<PrivyManagedWalletRecord | null> {
     for (const externalId of input.externalIds) {
       const stored = this.#walletsByExternalId.get(externalId);
@@ -76,7 +75,7 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
 
   async createWallet(input: {
     readonly externalId: string;
-    readonly chainType: "solana" | "stellar";
+    readonly chainType: "canton";
     readonly displayName: string;
     readonly ownerAuthorizationPublicKeyDerBase64: string;
     readonly policyIds: NonEmptyStrings;
@@ -126,10 +125,8 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
       ]),
       externalId: input.externalId,
       chainType: input.chainType,
-      address:
-        input.chainType === "solana"
-          ? ed25519PublicKeyBase64ToSolanaAddress(publicKeyBase64)
-          : ed25519PublicKeyBase64ToStellarAddress(publicKeyBase64),
+      // Privy's canton address: the key's Canton fingerprint.
+      address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
       publicKeyBase64,
       ownerAuthorizationPublicKeyDerBase64:
         input.ownerAuthorizationPublicKeyDerBase64,

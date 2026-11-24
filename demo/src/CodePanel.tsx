@@ -3,18 +3,23 @@ import {
   createCantonPrivyCip103Provider,
   createCantonPrivyFetchClient,
   onboardCantonPrivyParty,
+  privyCantonEmbeddedWallets,
   type CantonPrivyUserSignedWallet,
 } from "@fairmint/canton-privy-sdk/browser";
+import { describeCantonPrivySigningIntent } from "@fairmint/canton-privy-sdk";
 
-// useSignMessage() from @privy-io/react-auth/solana; privyWallet is the user's embedded Solana wallet.
+import { useCreateWallet, useSignRawHash } from "@privy-io/react-auth/extended-chains";
+
+// The user's Privy canton embedded wallet (create it once with createWallet({ chainType: "canton" })): its address is
+// the key's Canton fingerprint, and the party ID is <hint>::<address>.
+const [privyWallet] = privyCantonEmbeddedWallets(user); // usePrivy().user.linkedAccounts
+const { signRawHash } = useSignRawHash();
 // The annotation keeps the literal kind, and types the confirm callback's intent.
 const wallet: CantonPrivyUserSignedWallet<typeof privyWallet> = {
   kind: "user-signed",
   privyWallet,
-  signMessage,
-  approval: autoSign ? "auto" : "prompt", // "prompt": Privy's modal with a plain-language description
-  appConfirm: (intent) => myConfirmDialog(intent), // "auto": your UI is the only consent, then Privy signs silently
-  knownContracts: () => walletState, // the last tokenWallet.loadState(), so prompts name amounts
+  signRawHash, // Privy shows no UI for a raw-hash signature...
+  appConfirm: (intent) => myConfirmDialog(describeCantonPrivySigningIntent(intent)), // ...so your dialog is the consent
 };
 const backend = createCantonPrivyFetchClient({
   url: "/api/canton",
@@ -28,8 +33,6 @@ const { partyId } = await onboardCantonPrivyParty({ wallet, audience, backend, r
 const provider = await createCantonPrivyCip103Provider({
   wallet, audience, partyId, networkId: "canton:devnet", backend,
 });
-// A settings toggle switches the same provider from its next signature on (no rebuild):
-provider.setApproval(autoSign ? "auto" : "prompt");
 
 // 3. A token wallet over it: CIP-56 and DA Utility Registry actions.
 const tokenWallet = createWallet({ provider, partyId, network: "devnet" }); // DA's registry API for DevNet
@@ -68,7 +71,7 @@ const backend = await createCantonPrivyCip103Backend({
   secret, // 32+ bytes, shared by every instance
   replayStore: createInMemoryCantonPrivyReplayStore(), // first line; the ledger refuses replays across instances
   ledger,
-  // The verified Privy identity's linked key (assertPrivyIdentityLinkedSolanaKey) and your key-to-party record.
+  // The verified Privy identity's linked key (assertPrivyIdentityLinkedCantonKey) and your key-to-party record.
   resolveAccount: async (auth, claimed) => accountOf(auth, claimed),
   // Omit it for the token wallet alone; here the app adds its note.
   authorizeCommand: cantonPrivyTokenWalletPolicy({ ledger, rules: [noteRule] }),

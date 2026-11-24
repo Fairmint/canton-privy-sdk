@@ -5,8 +5,6 @@ import {
   base64ToBytes,
   bytesToBase64,
   deriveCantonEd25519PublicKeyFingerprint,
-  describeCantonPrivySigningIntent,
-  ed25519PublicKeyBase64ToSolanaAddress,
   isCantonPrivyProvider,
   normalizeEd25519PublicKeyForCanton,
   type CantonPrivyCip103Account,
@@ -17,9 +15,9 @@ import {
 import {
   createCantonPrivyFetchClient,
   createCantonPrivyCip103Provider,
-  isPrivyEmbeddedWallet,
-  type CantonPrivyApproval,
-  type PrivySolanaSignMessageInput,
+  isPrivyCantonEmbeddedWallet,
+  type CantonPrivyAppConfirm,
+  type PrivyCantonSignRawHashInput,
 } from "../src/browser.js";
 import {
   CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
@@ -92,7 +90,10 @@ async function createKey(hint = "alice") {
   return {
     pair,
     publicKeyBase64,
-    address: ed25519PublicKeyBase64ToSolanaAddress(publicKeyBase64),
+    /** Privy's `canton` address: the key's Canton fingerprint. */
+    address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+    /** Privy's `canton` public key: `00` and the 32-byte key, hex. */
+    privyPublicKey: `00${Buffer.from(raw).toString("hex")}`,
     partyId: `${hint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`,
     sign: async (message: Uint8Array) =>
       new Uint8Array(
@@ -217,51 +218,53 @@ function backendFetch(
   };
 }
 
-function privyWallet(key: Key, name = "Privy") {
-  const calls: PrivySolanaSignMessageInput<{
-    address: string;
-    standardWallet: { name: string };
-  }>[] = [];
-  const signMessage = vi.fn(
-    async (
-      input: PrivySolanaSignMessageInput<{
-        address: string;
-        standardWallet: { name: string };
-      }>,
-    ) => {
-      calls.push(input);
-      return { signature: await key.sign(input.message) };
+/** The key as a Privy `canton` embedded wallet, and Privy's `signRawHash` over it (each call kept, with its bytes). */
+function privyWallet(key: Key, overrides: Record<string, unknown> = {}) {
+  const calls: (PrivyCantonSignRawHashInput & {
+    readonly message: Uint8Array;
+  })[] = [];
+  const signRawHash = vi.fn(
+    async (input: PrivyCantonSignRawHashInput): Promise<unknown> => {
+      const message = Uint8Array.from(Buffer.from(input.hash.slice(2), "hex"));
+      calls.push({ ...input, message });
+      return {
+        signature: `0x${Buffer.from(await key.sign(message)).toString("hex")}`,
+      };
     },
   );
   return {
-    wallet: { address: key.address, standardWallet: { name } },
-    signMessage,
+    wallet: {
+      type: "wallet",
+      chainType: "canton",
+      walletClientType: "privy",
+      address: key.address,
+      publicKey: key.privyPublicKey,
+      ...overrides,
+    } as { readonly address: string; readonly publicKey: string },
+    signRawHash,
     calls,
   };
 }
 
-const PROMPT_APPROVAL: CantonPrivyApproval = {
-  mode: "privy-prompt",
-  prompt: describeCantonPrivySigningIntent,
-};
+const APPROVE: CantonPrivyAppConfirm = async () => true;
 
 function userSignedWallet(
   privy: ReturnType<typeof privyWallet>,
-  approval: CantonPrivyApproval = PROMPT_APPROVAL,
+  confirm: CantonPrivyAppConfirm = APPROVE,
   signingTimeoutMs?: number,
 ) {
   return {
     kind: "user-signed" as const,
     privyWallet: privy.wallet,
-    signMessage: privy.signMessage,
-    approval,
+    signRawHash: privy.signRawHash,
+    appConfirm: confirm,
     ...(signingTimeoutMs !== undefined ? { signingTimeoutMs } : {}),
   };
 }
 
 async function setup(
   options: {
-    readonly approval?: CantonPrivyApproval;
+    readonly confirm?: CantonPrivyAppConfirm;
     readonly hook?: Parameters<typeof backendFetch>[1];
     readonly getHeaders?: () => Promise<Record<string, string>>;
     readonly ledger?: ReturnType<typeof createLedger>;
@@ -291,7 +294,7 @@ async function setup(
   });
   const provider = await createCantonPrivyCip103Provider({
     audience: AUDIENCE,
-    wallet: userSignedWallet(privy, options.approval, options.signingTimeoutMs),
+    wallet: userSignedWallet(privy, options.confirm, options.signingTimeoutMs),
     partyId: key.partyId,
     networkId: "canton:devnet",
     backend: options.client ? options.client(inner) : inner,
@@ -374,7 +377,7 @@ describe("CIP-0103 provider", () => {
     expect(ledger.mocks.read).not.toHaveBeenCalled();
   });
 
-  it("refuses a party, network or approval mode the wallet cannot serve", async () => {
+  it("refuses a party, network or wallet the provider cannot serve", async () => {
     const key = await createKey();
     const other = await createKey("bob");
     const privy = privyWallet(key);
@@ -391,16 +394,39 @@ describe("CIP-0103 provider", () => {
     await expect(
       createCantonPrivyCip103Provider({ ...base, networkId: "devnet" }),
     ).rejects.toThrow(/networkId/u);
-    const external = privyWallet(key, "Phantom");
+    for (const overrides of [
+      { chainType: "solana" },
+      { chainType: "stellar" },
+      { walletClientType: "phantom" },
+      { publicKey: undefined },
+    ]) {
+      await expect(
+        createCantonPrivyCip103Provider({
+          ...base,
+          wallet: userSignedWallet(privyWallet(key, overrides)),
+        }),
+        JSON.stringify(overrides),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    }
+    // The address is the key's fingerprint, exactly: another key's is refused before anything is signed.
+    for (const overrides of [
+      { publicKey: other.privyPublicKey },
+      { address: other.address },
+    ]) {
+      await expect(
+        createCantonPrivyCip103Provider({
+          ...base,
+          wallet: userSignedWallet(privyWallet(key, overrides)),
+        }),
+      ).rejects.toMatchObject({ code: "WALLET_PUBLIC_KEY_MISMATCH" });
+    }
     await expect(
       createCantonPrivyCip103Provider({
         ...base,
-        wallet: userSignedWallet(external, {
-          mode: "app-confirm",
-          confirm: async () => true,
-        }),
+        wallet: { ...userSignedWallet(privy), appConfirm: undefined as never },
       }),
-    ).rejects.toThrow(/Privy embedded wallet/u);
+    ).rejects.toThrow(/appConfirm is required/u);
+    expect(privy.signRawHash).not.toHaveBeenCalled();
   });
 
   it("prepares, signs in Privy and executes one command as the party", async () => {
@@ -443,7 +469,13 @@ describe("CIP-0103 provider", () => {
         ),
       }),
     );
+    // The prepared transaction hash itself, as 0x hex, for the canton wallet: no rehash, no prefix.
     expect(privy.calls[0]?.message).toHaveLength(32);
+    expect(privy.signRawHash).toHaveBeenCalledWith({
+      address: key.address,
+      chainType: "canton",
+      hash: `0x${"0".repeat(63)}1`,
+    });
 
     // A reused command ID is the safe retry; the ledger deduplicates it.
     await expect(
@@ -451,25 +483,13 @@ describe("CIP-0103 provider", () => {
     ).resolves.toMatchObject({ tx: { status: "executed" } });
   });
 
-  it("privy-prompt shows Privy's modal; app-confirm asks the app and hides Privy", async () => {
-    const prompted = await setup();
-    await prompted.provider.request(prepareExecute());
-    expect(prompted.privy.calls[0]?.options.uiOptions).toEqual({
-      title: "Accept mint offer",
-      description: expect.stringContaining("Mint offer: 00d1") as string,
-      buttonText: "Accept",
-      isCancellable: true,
-      showWalletUIs: true,
-    });
-
+  it("asks the app with the prepared transaction before Privy signs", async () => {
     const confirm = vi.fn(async () => true);
-    const confirmed = await setup({
-      approval: { mode: "app-confirm", confirm },
-    });
+    const confirmed = await setup({ confirm });
     await confirmed.provider.request(prepareExecute({ commandId: "c-2" }));
-    expect(confirmed.privy.calls[0]?.options.uiOptions).toEqual({
-      showWalletUIs: false,
-    });
+    expect(confirm.mock.invocationCallOrder[0]).toBeLessThan(
+      confirmed.privy.signRawHash.mock.invocationCallOrder[0] ?? 0,
+    );
     expect(confirm).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: "transaction",
@@ -480,9 +500,9 @@ describe("CIP-0103 provider", () => {
     );
   });
 
-  it("app-confirm decline: 4001, prepared but nothing signed", async () => {
+  it("an app decline: 4001, prepared but nothing signed", async () => {
     const declined = await setup({
-      approval: { mode: "app-confirm", confirm: async () => false },
+      confirm: async () => false,
     });
     const events: unknown[] = [];
     declined.provider.on("txChanged", (event) => events.push(event));
@@ -494,7 +514,7 @@ describe("CIP-0103 provider", () => {
     });
     // Approval follows prepare, so the user approves the exact prepared operation.
     expect(declined.ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
-    expect(declined.privy.signMessage).not.toHaveBeenCalled();
+    expect(declined.privy.signRawHash).not.toHaveBeenCalled();
     expect(
       declined.ledger.mocks.executeSubmissionAndWait,
     ).not.toHaveBeenCalled();
@@ -508,7 +528,7 @@ describe("CIP-0103 provider", () => {
     const rejected = await setup();
     const events: unknown[] = [];
     rejected.provider.on("txChanged", (event) => events.push(event));
-    rejected.privy.signMessage.mockRejectedValueOnce(
+    rejected.privy.signRawHash.mockRejectedValueOnce(
       new Error("User rejected the request"),
     );
     await expect(
@@ -526,11 +546,8 @@ describe("CIP-0103 provider", () => {
 
   it("reports a confirm that throws as a failure, not as the user declining", async () => {
     const { provider, ledger, privy } = await setup({
-      approval: {
-        mode: "app-confirm",
-        confirm: async () => {
-          throw new Error("modal failed to render");
-        },
+      confirm: async () => {
+        throw new Error("modal failed to render");
       },
     });
     await expect(provider.request(prepareExecute())).rejects.toMatchObject({
@@ -538,27 +555,24 @@ describe("CIP-0103 provider", () => {
       data: { submitted: false },
     });
     expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
-    expect(privy.signMessage).not.toHaveBeenCalled();
+    expect(privy.signRawHash).not.toHaveBeenCalled();
     await expect(
       provider.request({
         method: "signMessage",
         params: { message: "x".repeat(80) },
       }),
     ).rejects.toMatchObject({ code: -32603 });
-    expect(privy.signMessage).not.toHaveBeenCalled();
+    expect(privy.signRawHash).not.toHaveBeenCalled();
   });
 
   it("validates params: one command, its own party, one request at a time", async () => {
     const other = await createKey("bob");
     let release: ((value: boolean) => void) | undefined;
     const { provider } = await setup({
-      approval: {
-        mode: "app-confirm",
-        confirm: () =>
-          new Promise<boolean>((resolve) => {
-            release = resolve;
-          }),
-      },
+      confirm: () =>
+        new Promise<boolean>((resolve) => {
+          release = resolve;
+        }),
     });
     await expect(
       provider.request({
@@ -629,13 +643,13 @@ describe("CIP-0103 provider", () => {
         code: -32000,
         data: { commandId: "cmd-x", submitted: false },
       });
-      expect(privy.signMessage).not.toHaveBeenCalled();
+      expect(privy.signRawHash).not.toHaveBeenCalled();
     }
   });
 
   it("reports any failure before submission with a not-submitted code", async () => {
     const { provider, privy } = await setup({ signingTimeoutMs: 20 });
-    privy.signMessage.mockImplementationOnce(
+    privy.signRawHash.mockImplementationOnce(
       () => new Promise(() => undefined),
     );
     await expect(
@@ -755,19 +769,16 @@ describe("CIP-0103 provider", () => {
     const authorizeCommand = vi.fn(acceptPreference(["pkg-a"]));
     const { provider, ledger } = await setup({
       authorizeCommand,
-      approval: {
-        mode: "app-confirm",
-        confirm: async (request) => {
-          body["choice"] = "Transfer";
-          (body["choiceArgument"] as Record<string, unknown>)["amount"] = "1e9";
-          preference[0] = "pkg-b";
-          expect(Object.isFrozen(request)).toBe(true);
-          if (request.kind === "transaction") {
-            expect(Object.isFrozen(request.command.ExerciseCommand)).toBe(true);
-          }
-          approved = request;
-          return true;
-        },
+      confirm: async (request) => {
+        body["choice"] = "Transfer";
+        (body["choiceArgument"] as Record<string, unknown>)["amount"] = "1e9";
+        preference[0] = "pkg-b";
+        expect(Object.isFrozen(request)).toBe(true);
+        if (request.kind === "transaction") {
+          expect(Object.isFrozen(request.command.ExerciseCommand)).toBe(true);
+        }
+        approved = request;
+        return true;
       },
     });
     await provider.request({
@@ -855,16 +866,13 @@ describe("CIP-0103 provider", () => {
     const { provider, ledger } = await setup({
       // The token-wallet rules refuse the extra key; this checks the provider's copy, so allow it.
       authorizeCommand: () => true,
-      approval: {
-        mode: "app-confirm",
-        confirm: async (request) => {
-          if (request.kind === "transaction") {
-            seen = (request.command.ExerciseCommand as Record<string, unknown>)[
-              "choiceArgument"
-            ] as Record<string, unknown>;
-          }
-          return true;
-        },
+      confirm: async (request) => {
+        if (request.kind === "transaction") {
+          seen = (request.command.ExerciseCommand as Record<string, unknown>)[
+            "choiceArgument"
+          ] as Record<string, unknown>;
+        }
+        return true;
       },
     });
     await provider.request({
@@ -888,16 +896,13 @@ describe("CIP-0103 provider", () => {
     try {
       let asked = false;
       const { provider } = await setup({
-        approval: {
-          mode: "app-confirm",
-          confirm: (_request, { signal }) =>
-            new Promise<boolean>((_resolve, reject) => {
-              asked = true;
-              signal.addEventListener("abort", () => {
-                setTimeout(() => reject(new Error("modal torn down")), 0);
-              });
-            }),
-        },
+        confirm: (_request, { signal }) =>
+          new Promise<boolean>((_resolve, reject) => {
+            asked = true;
+            signal.addEventListener("abort", () => {
+              setTimeout(() => reject(new Error("modal torn down")), 0);
+            });
+          }),
       });
       const pending = provider.request(prepareExecute());
       await vi.waitFor(() => expect(asked).toBe(true));
@@ -919,7 +924,7 @@ describe("CIP-0103 provider", () => {
     try {
       const { provider, privy } = await setup();
       let rejectSigning: ((error: Error) => void) | undefined;
-      privy.signMessage.mockImplementationOnce(
+      privy.signRawHash.mockImplementationOnce(
         () =>
           new Promise<never>((_resolve, reject) => {
             rejectSigning = reject;
@@ -1178,12 +1183,9 @@ describe("CIP-0103 provider", () => {
   it("aborts a pending approval on disconnect and answers 4900 afterwards", async () => {
     let confirmSignal: AbortSignal | undefined;
     const { provider, ledger } = await setup({
-      approval: {
-        mode: "app-confirm",
-        confirm: (_request, { signal }) => {
-          confirmSignal = signal;
-          return new Promise<boolean>(() => undefined);
-        },
+      confirm: (_request, { signal }) => {
+        confirmSignal = signal;
+        return new Promise<boolean>(() => undefined);
       },
     });
     const accounts: unknown[] = [];
@@ -1233,10 +1235,8 @@ describe("CIP-0103 provider", () => {
     await expect(
       key.verify(new TextEncoder().encode(message), result.signature),
     ).resolves.toBe(true);
-    expect(privy.calls[0]?.options.uiOptions).toMatchObject({
-      title: "Sign a message",
-      showWalletUIs: true,
-    });
+    // The message's UTF-8 bytes go to Privy's raw signing unchanged.
+    expect(privy.calls[0]?.message).toEqual(new TextEncoder().encode(message));
 
     for (const refused of [
       "",
@@ -1259,10 +1259,10 @@ describe("CIP-0103 provider", () => {
     ).rejects.toMatchObject({ code: -32602 });
   });
 
-  it("asks the app, then signs without Privy's UI, for a message in app-confirm mode", async () => {
+  it("asks the app, then Privy signs the message, and a decline signs nothing", async () => {
     const confirm = vi.fn(async () => true);
     const { key, provider, privy } = await setup({
-      approval: { mode: "app-confirm", confirm },
+      confirm,
     });
     const events: unknown[] = [];
     provider.on("messageSignature", (event) =>
@@ -1280,16 +1280,13 @@ describe("CIP-0103 provider", () => {
       }),
       expect.objectContaining({ signal: expect.any(AbortSignal) as unknown }),
     );
-    expect(privy.calls[0]?.options.uiOptions).toEqual({
-      showWalletUIs: false,
-    });
     expect(events).toEqual(["pending", "signed"]);
 
     confirm.mockResolvedValueOnce(false);
     await expect(
       provider.request({ method: "signMessage", params: { message } }),
     ).rejects.toMatchObject({ code: 4001 });
-    expect(privy.signMessage).toHaveBeenCalledTimes(1);
+    expect(privy.signRawHash).toHaveBeenCalledTimes(1);
     expect(events.slice(2)).toEqual(["pending", "failed"]);
   });
 
@@ -1299,7 +1296,7 @@ describe("CIP-0103 provider", () => {
     provider.on("messageSignature", (event) =>
       events.push((event as { status: string }).status),
     );
-    privy.signMessage.mockRejectedValueOnce(
+    privy.signRawHash.mockRejectedValueOnce(
       new Error("User rejected the request"),
     );
     await expect(
@@ -2676,7 +2673,7 @@ describe("privy-managed provider", () => {
       ).rejects.toMatchObject({ code: -32602 });
     }
     expect(managed.adapter.rawSign).not.toHaveBeenCalled();
-    expect(user.privy.signMessage).not.toHaveBeenCalled();
+    expect(user.privy.signRawHash).not.toHaveBeenCalled();
   });
 
   it("answers 4900 for an abort before submission and -32002 for one during execute", async () => {
@@ -3177,27 +3174,17 @@ async function verifyEd25519(
   );
 }
 
-describe("approval mode", () => {
-  const ADMIN = "registrar::1220" + "1".repeat(64);
-
-  /** A user-signed provider over the in-process backend, built from wallet options (approval, appConfirm, ...). */
+describe("app approval and Privy raw-hash signing", () => {
+  /** A user-signed provider over the in-process backend, built from wallet options (appConfirm, signRawHash, ...). */
   async function approvalSetup(
     walletOptions: Record<string, unknown> = {},
-    standardWallet: Record<string, unknown> = { name: "Privy" },
+    privyOverrides: Record<string, unknown> = {},
   ) {
     const key = await createKey();
     const { backend, ledger } = await createBackend();
-    const calls: PrivySolanaSignMessageInput<{ address: string }>[] = [];
-    const signMessage = vi.fn(
-      async (input: PrivySolanaSignMessageInput<{ address: string }>) => {
-        calls.push(input);
-        return { signature: await key.sign(input.message) };
-      },
-    );
+    const privy = privyWallet(key, privyOverrides);
     const wallet = {
-      kind: "user-signed" as const,
-      privyWallet: { address: key.address, standardWallet },
-      signMessage,
+      ...userSignedWallet(privy),
       ...walletOptions,
     } as Parameters<typeof createCantonPrivyCip103Provider>[0]["wallet"];
     const create = () =>
@@ -3211,335 +3198,104 @@ describe("approval mode", () => {
           fetch: backendFetch(backend),
         }),
       });
-    return { key, ledger, signMessage, calls, create };
+    return {
+      key,
+      ledger,
+      signRawHash: privy.signRawHash,
+      calls: privy.calls,
+      create,
+    };
   }
 
-  const uiOf = (calls: { options: { uiOptions: unknown } }[], index: number) =>
-    calls[index]?.options.uiOptions as Record<string, unknown> | undefined;
+  it("asks the app for every signature, then Privy signs the prepared hash, verified against the party's key", async () => {
+    const appConfirm = vi.fn(async () => true);
+    const { key, ledger, create, calls } = await approvalSetup({ appConfirm });
+    const provider = await create();
+    await provider.request(prepareExecute({ commandId: "c-1" }));
+    await provider.request(prepareExecute({ commandId: "c-2" }));
+    expect(appConfirm).toHaveBeenCalledTimes(2);
+    expect(calls.map((call) => call.chainType)).toEqual(["canton", "canton"]);
+    expect(calls.map((call) => call.address)).toEqual([
+      key.address,
+      key.address,
+    ]);
+    const hashes = ledger.mocks.prepareSubmission.mock.results.map(
+      async (result) =>
+        `0x${(await (result.value as Promise<{ preparedTransactionHashHex: string }>)).preparedTransactionHashHex}`,
+    );
+    expect(calls.map((call) => call.hash)).toEqual(await Promise.all(hashes));
+    expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledTimes(2);
+  });
 
-  it("prompt (and omitted) shows Privy's modal with the default prompt, reading knownContracts at signing time", async () => {
-    for (const approval of [undefined, "prompt"] as const) {
-      let known: Record<string, unknown> | undefined;
-      const knownContracts = vi.fn(() => known);
-      const { create, calls } = await approvalSetup({
-        ...(approval ? { approval } : {}),
-        knownContracts,
-      });
+  it("refuses a signature that does not verify against the party's key, and executes nothing", async () => {
+    const other = await createKey("mallory");
+    for (const answer of [
+      async () => ({
+        signature: `0x${Buffer.from(await other.sign(new Uint8Array(32))).toString("hex")}`,
+      }),
+      async () => ({ signature: `0x${"00".repeat(64)}` }),
+    ]) {
+      const { ledger, create, signRawHash } = await approvalSetup();
+      signRawHash.mockImplementationOnce(answer);
       const provider = await create();
-      expect(provider.getApproval()).toEqual({
-        requested: "prompt",
-        effective: "prompt",
+      await expect(
+        provider.request(prepareExecute({ commandId: "bad-sig" })),
+      ).rejects.toMatchObject({
+        code: -32000,
+        data: { commandId: "bad-sig", submitted: false },
       });
-      expect(knownContracts).not.toHaveBeenCalled();
-      // Set after construction: the prompt reads the getter when the signature is approved.
-      known = {
-        mintOffers: [
-          {
-            contractId: "00d1",
-            amount: "12.5",
-            instrumentId: { admin: ADMIN, id: "TOKEN" },
-          },
-        ],
-      };
-      await provider.request(prepareExecute());
-      expect(uiOf(calls, 0)).toMatchObject({
-        title: "Accept mint offer",
-        description: expect.stringContaining("12.5") as string,
-        isCancellable: true,
-        showWalletUIs: true,
-      });
-      expect(knownContracts).toHaveBeenCalledTimes(1);
+      expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
     }
   });
 
-  it("ignores a knownContracts getter that throws", async () => {
-    const { create, calls } = await approvalSetup({
-      knownContracts: () => {
-        throw new Error("no state yet");
-      },
-    });
-    await (await create()).request(prepareExecute());
-    expect(uiOf(calls, 0)).toMatchObject({
-      title: "Accept mint offer",
-      showWalletUIs: true,
-    });
+  it("refuses Privy's answer when it is not a 64-byte 0x hex signature", async () => {
+    for (const answer of [
+      { signature: "AAAA" },
+      { signature: `0x${"ab".repeat(63)}` },
+      { signature: new Uint8Array(64) },
+      null,
+    ]) {
+      const { ledger, create, signRawHash } = await approvalSetup();
+      signRawHash.mockResolvedValueOnce(answer);
+      const provider = await create();
+      await expect(
+        provider.request(prepareExecute()),
+        JSON.stringify(answer),
+      ).rejects.toMatchObject({ code: -32000, data: { submitted: false } });
+      expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+    }
   });
 
-  it("auto asks the app for the embedded wallet, and falls back to Privy's prompt for an external wallet", async () => {
-    const appConfirm = vi.fn(async () => true);
-    const embedded = await approvalSetup({ approval: "auto", appConfirm });
-    const provider = await embedded.create();
-    expect(provider.getApproval()).toEqual({
-      requested: "auto",
-      effective: "auto",
-    });
-    await provider.request(prepareExecute({ commandId: "c-auto" }));
-    expect(appConfirm).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "transaction", commandId: "c-auto" }),
-      expect.objectContaining({ signal: expect.any(AbortSignal) as unknown }),
-    );
-    expect(uiOf(embedded.calls, 0)).toEqual({ showWalletUIs: false });
-
-    const externalConfirm = vi.fn(async () => true);
-    const external = await approvalSetup(
-      { approval: "auto", appConfirm: externalConfirm },
-      { name: "Privy", isPrivyWallet: false },
-    );
-    const externalProvider = await external.create();
-    expect(externalProvider.getApproval()).toEqual({
-      requested: "auto",
-      effective: "prompt",
-    });
-    await externalProvider.request(prepareExecute());
-    expect(externalConfirm).not.toHaveBeenCalled();
-    expect(uiOf(external.calls, 0)).toMatchObject({
-      title: "Accept mint offer",
-      isCancellable: true,
-      showWalletUIs: true,
-    });
-  });
-
-  it("setApproval switches the mode between signatures on the same provider, without rebuilding or disconnecting", async () => {
-    const appConfirm = vi.fn(async () => true);
-    const { create, calls } = await approvalSetup({ appConfirm });
-    const provider = await create();
-    const events: unknown[] = [];
-    const statuses: unknown[] = [];
-    provider.on("txChanged", (event) => events.push(event));
-    provider.on("statusChanged", (event) => statuses.push(event));
-
-    await provider.request(prepareExecute({ commandId: "c-1" }));
-    provider.setApproval("auto");
-    expect(provider.getApproval()).toEqual({
-      requested: "auto",
-      effective: "auto",
-    });
-    await provider.request(prepareExecute({ commandId: "c-2" }));
-    provider.setApproval("prompt");
-    await provider.request(prepareExecute({ commandId: "c-3" }));
-
-    expect(calls.map((call) => call.options.uiOptions.showWalletUIs)).toEqual([
-      true,
-      false,
-      true,
-    ]);
-    expect(appConfirm).toHaveBeenCalledTimes(1);
-    // The listeners added before the switches saw every request; nothing disconnected or emitted a status change.
-    expect(
-      events.filter(
-        (event) => (event as { status: string }).status === "executed",
-      ),
-    ).toHaveLength(3);
-    expect(statuses).toEqual([]);
+  it("requires appConfirm and Privy's signRawHash: Privy shows no approval UI of its own", async () => {
     await expect(
-      provider.request({ method: "isConnected" }),
-    ).resolves.toMatchObject({ isConnected: true });
-  });
-
-  it("keeps the mode a signature started with: auto in flight stays auto after setApproval('prompt')", async () => {
-    let release: (value: boolean) => void = () => undefined;
-    const appConfirm = vi.fn(
-      () =>
-        new Promise<boolean>((resolve) => {
-          release = resolve;
-        }),
-    );
-    const { create, calls } = await approvalSetup({
-      approval: "auto",
-      appConfirm,
-    });
-    const provider = await create();
-    const pending = provider.request(prepareExecute({ commandId: "c-1" }));
-    await vi.waitFor(() => expect(appConfirm).toHaveBeenCalledTimes(1));
-    provider.setApproval("prompt");
-    release(true);
-    await expect(pending).resolves.toMatchObject({
-      tx: { status: "executed" },
-    });
-    expect(uiOf(calls, 0)).toEqual({ showWalletUIs: false });
-
-    await provider.request(prepareExecute({ commandId: "c-2" }));
-    expect(uiOf(calls, 1)).toMatchObject({ showWalletUIs: true });
-    expect(appConfirm).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps the mode a signature started with: prompt in flight stays prompt after setApproval('auto')", async () => {
-    const appConfirm = vi.fn(async () => true);
-    const { key, create, signMessage, calls } = await approvalSetup({
-      approval: "prompt",
-      appConfirm,
-    });
-    let release: () => void = () => undefined;
-    signMessage.mockImplementationOnce(async (input) => {
-      calls.push(input);
-      await new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      return { signature: await key.sign(input.message) };
-    });
-    const provider = await create();
-    const pending = provider.request(prepareExecute({ commandId: "c-1" }));
-    await vi.waitFor(() => expect(signMessage).toHaveBeenCalledTimes(1));
-    provider.setApproval("auto");
-    release();
-    await expect(pending).resolves.toMatchObject({
-      tx: { status: "executed" },
-    });
-    expect(uiOf(calls, 0)).toMatchObject({ showWalletUIs: true });
-    expect(appConfirm).not.toHaveBeenCalled();
-
-    await provider.request(prepareExecute({ commandId: "c-2" }));
-    expect(uiOf(calls, 1)).toEqual({ showWalletUIs: false });
-    expect(appConfirm).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps the mode a signature started with: setApproval('auto') after approval resolved and before sign keeps prompt", async () => {
-    const appConfirm = vi.fn(async () => true);
-    let provider: Awaited<ReturnType<typeof createCantonPrivyCip103Provider>>;
-    // The prompt is built inside approval, after this signature's mode is fixed and before `sign` is called.
-    const prompt = vi.fn(() => {
-      provider.setApproval("auto");
-      return { title: "Approve", description: "Accept it", buttonText: "Sign" };
-    });
-    const { create, calls } = await approvalSetup({
-      approval: "prompt",
-      appConfirm,
-      prompt,
-    });
-    provider = await create();
-    await expect(
-      provider.request(prepareExecute({ commandId: "c-1" })),
-    ).resolves.toMatchObject({ tx: { status: "executed" } });
-    expect(prompt).toHaveBeenCalledTimes(1);
-    expect(uiOf(calls, 0)).toMatchObject({
-      title: "Approve",
-      showWalletUIs: true,
-    });
-    expect(appConfirm).not.toHaveBeenCalled();
-    expect(provider.getApproval()).toEqual({
-      requested: "auto",
-      effective: "auto",
-    });
-  });
-
-  it("refuses auto without appConfirm, an unknown mode, and an ambiguous legacy object", async () => {
-    await expect(
-      (await approvalSetup({ approval: "auto" })).create(),
-    ).rejects.toMatchObject({
-      code: "INVALID_SIGNING_REQUEST",
-      message: expect.stringContaining("appConfirm") as string,
-    });
-    await expect(
-      (await approvalSetup({ approval: "silent" })).create(),
-    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
-    await expect(
-      (
-        await approvalSetup({
-          approval: { mode: "app-confirm", confirm: async () => true },
-          appConfirm: async () => true,
-        })
-      ).create(),
-    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
-    await expect(
-      (
-        await approvalSetup({
-          approval: PROMPT_APPROVAL,
-          prompt: describeCantonPrivySigningIntent,
-        })
-      ).create(),
-    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+      (await approvalSetup({ appConfirm: undefined })).create(),
+    ).rejects.toThrow(/appConfirm is required/u);
     await expect(
       (await approvalSetup({ appConfirm: "yes" })).create(),
-    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
-
-    // setApproval refuses the same, and the mode stays as it was.
-    const provider = await (await approvalSetup()).create();
-    expect(() => provider.setApproval("auto")).toThrowError(/appConfirm/u);
-    expect(() =>
-      provider.setApproval("bogus" as unknown as "auto"),
-    ).toThrowError(/'auto' or 'prompt'/u);
-    expect(provider.getApproval()).toEqual({
-      requested: "prompt",
-      effective: "prompt",
-    });
-    // A provider built from the legacy privy-prompt object has no appConfirm either.
-    const legacy = await (
-      await approvalSetup({ approval: PROMPT_APPROVAL })
-    ).create();
-    expect(() => legacy.setApproval("auto")).toThrowError(/appConfirm/u);
+    ).rejects.toThrow(/appConfirm is required/u);
+    await expect(
+      (await approvalSetup({ signRawHash: undefined })).create(),
+    ).rejects.toThrow(/signRawHash/u);
   });
 
-  it("auto: a declined confirm is 4001 and a throwing one a not-submitted failure", async () => {
-    const declined = await approvalSetup({
-      approval: "auto",
-      appConfirm: async () => false,
-    });
+  it("a decline is 4001 and a failing confirmation a failure; neither signs", async () => {
+    const declined = await approvalSetup({ appConfirm: async () => false });
     await expect(
-      (await declined.create()).request(prepareExecute({ commandId: "c-d" })),
-    ).rejects.toMatchObject({
-      code: 4001,
-      data: { commandId: "c-d", submitted: false },
-    });
-    expect(declined.signMessage).not.toHaveBeenCalled();
+      (await declined.create()).request(prepareExecute()),
+    ).rejects.toMatchObject({ code: 4001 });
+    expect(declined.signRawHash).not.toHaveBeenCalled();
     const failing = await approvalSetup({
-      approval: "auto",
       appConfirm: async () => {
-        throw new Error("modal failed to render");
+        throw new Error("dialog crashed");
       },
     });
     await expect(
       (await failing.create()).request(prepareExecute()),
     ).rejects.toMatchObject({ code: -32000, data: { submitted: false } });
-    expect(failing.signMessage).not.toHaveBeenCalled();
+    expect(failing.signRawHash).not.toHaveBeenCalled();
   });
 
-  it("keeps the rc.5 object forms working as before", async () => {
-    const confirm = vi.fn(async () => true);
-    const legacyAuto = await approvalSetup({
-      approval: { mode: "app-confirm", confirm },
-    });
-    const autoProvider = await legacyAuto.create();
-    expect(autoProvider.getApproval()).toEqual({
-      requested: "auto",
-      effective: "auto",
-    });
-    await autoProvider.request(prepareExecute());
-    expect(confirm).toHaveBeenCalledTimes(1);
-    expect(uiOf(legacyAuto.calls, 0)).toEqual({ showWalletUIs: false });
-    // The legacy confirm serves setApproval("auto") after a switch to prompt.
-    autoProvider.setApproval("prompt");
-    await autoProvider.request(prepareExecute({ commandId: "c-2" }));
-    expect(uiOf(legacyAuto.calls, 1)).toMatchObject({ showWalletUIs: true });
-
-    const prompt = vi.fn(() => ({
-      title: "Custom",
-      description: "Custom description",
-      buttonText: "Go",
-    }));
-    const legacyPrompt = await approvalSetup({
-      approval: { mode: "privy-prompt", prompt },
-    });
-    await (await legacyPrompt.create()).request(prepareExecute());
-    expect(uiOf(legacyPrompt.calls, 0)).toEqual({
-      title: "Custom",
-      description: "Custom description",
-      buttonText: "Go",
-      isCancellable: true,
-      showWalletUIs: true,
-    });
-
-    // rc.5 refused app-confirm for a wallet that is not Privy's embedded one; the object form still does.
-    await expect(
-      (
-        await approvalSetup(
-          { approval: { mode: "app-confirm", confirm } },
-          { name: "Phantom" },
-        )
-      ).create(),
-    ).rejects.toThrowError(/Privy embedded wallet/u);
-  });
-
-  it("isCantonPrivyProvider knows the SDK's providers only; isPrivyEmbeddedWallet reads the wallet standard", async () => {
+  it("isCantonPrivyProvider knows the SDK's providers only; isPrivyCantonEmbeddedWallet reads chain and client", async () => {
     const browserProvider = await (await approvalSetup()).create();
     expect(isCantonPrivyProvider(browserProvider)).toBe(true);
     const key = await createEd25519Key("treasury");
@@ -3568,31 +3324,23 @@ describe("approval mode", () => {
     }
 
     expect(
-      isPrivyEmbeddedWallet({
+      isPrivyCantonEmbeddedWallet({
         address: "a",
-        standardWallet: { isPrivyWallet: true },
+        chainType: "canton",
+        walletClientType: "privy",
       }),
     ).toBe(true);
+    expect(isPrivyCantonEmbeddedWallet({ address: "a" })).toBe(true);
     expect(
-      isPrivyEmbeddedWallet({
-        address: "a",
-        standardWallet: { name: "Privy", isPrivyWallet: false },
-      }),
+      isPrivyCantonEmbeddedWallet({ address: "a", chainType: "solana" }),
     ).toBe(false);
     expect(
-      isPrivyEmbeddedWallet({
+      isPrivyCantonEmbeddedWallet({
         address: "a",
-        standardWallet: { name: "Privy" },
-      }),
-    ).toBe(true);
-    expect(
-      isPrivyEmbeddedWallet({
-        address: "a",
-        standardWallet: { name: "Phantom" },
+        walletClientType: "phantom",
       }),
     ).toBe(false);
-    expect(isPrivyEmbeddedWallet({ address: "a" })).toBe(false);
-    expect(isPrivyEmbeddedWallet(null)).toBe(false);
-    expect(isPrivyEmbeddedWallet(undefined)).toBe(false);
+    expect(isPrivyCantonEmbeddedWallet(null)).toBe(false);
+    expect(isPrivyCantonEmbeddedWallet(undefined)).toBe(false);
   });
 });

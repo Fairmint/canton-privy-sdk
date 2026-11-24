@@ -38,6 +38,8 @@ import {
   fromHex,
   managedWallet,
   type TestKey,
+  privyCantonWallet,
+  signRawHashWith,
 } from "./support.js";
 
 function envelope(
@@ -339,24 +341,13 @@ describe("onboarding with recovery", () => {
         });
       },
     });
-    const signMessage = vi.fn(
-      async (input: { readonly message: Uint8Array }) => ({
-        signature: await key.sign(input.message),
-      }),
-    );
+    const signRawHash = signRawHashWith(key);
     const appConfirm = vi.fn(async () => true);
-    const prompt = vi.fn(() => ({
-      title: "Create",
-      description: "Create the party",
-      buttonText: "Create",
-    }));
     const wallet = {
       kind: "user-signed" as const,
-      privyWallet: { address: key.address, standardWallet: { name: "Privy" } },
-      signMessage,
-      approval: "auto" as const,
+      privyWallet: privyCantonWallet(key),
+      signRawHash,
       appConfirm,
-      prompt,
     };
     const backendClient = options.client ? options.client(inner) : inner;
     const onboard = (
@@ -377,9 +368,8 @@ describe("onboarding with recovery", () => {
       partyLedger,
       ops,
       sent,
-      signMessage,
+      signRawHash,
       appConfirm,
-      prompt,
       onboard,
     };
   }
@@ -397,9 +387,8 @@ describe("onboarding with recovery", () => {
       recovered: true,
     });
     expect(setup.ops).toEqual(["findParty"]);
-    expect(setup.signMessage).not.toHaveBeenCalled();
+    expect(setup.signRawHash).not.toHaveBeenCalled();
     expect(setup.appConfirm).not.toHaveBeenCalled();
-    expect(setup.prompt).not.toHaveBeenCalled();
   });
 
   it("user-signed: creates an absent party, then recovers it on the next run", async () => {
@@ -416,7 +405,7 @@ describe("onboarding with recovery", () => {
       outcome: "recovered",
       recovered: true,
     });
-    expect(setup.signMessage).toHaveBeenCalledTimes(1);
+    expect(setup.signRawHash).toHaveBeenCalledTimes(1);
   });
 
   it("falls back to creation against a backend without findParty (rc.5), and never after another lookup failure", async () => {
@@ -461,7 +450,7 @@ describe("onboarding with recovery", () => {
       data: { transport: "network", submitted: false },
     });
     expect(unreachable.ops).toEqual([]);
-    expect(unreachable.signMessage).not.toHaveBeenCalled();
+    expect(unreachable.signRawHash).not.toHaveBeenCalled();
   });
 
   it("creates a short default hint with a stable request ID when they are omitted", async () => {
@@ -527,7 +516,7 @@ describe("onboarding with recovery", () => {
     answer?.({ partyId: setup.key.partyId, exists: true });
     await expect(pending).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
     expect(setup.ops).toEqual([]);
-    expect(setup.signMessage).not.toHaveBeenCalled();
+    expect(setup.signRawHash).not.toHaveBeenCalled();
     expect(setup.appConfirm).not.toHaveBeenCalled();
   });
 

@@ -1,5 +1,5 @@
 import {
-  ed25519PublicKeyBase64ToSolanaAddress,
+  deriveCantonEd25519PublicKeyFingerprint,
   normalizeEd25519PublicKeyForCanton,
   type CantonPrivyCip103Account,
   type CantonPrivyPartyResult,
@@ -255,7 +255,7 @@ export class SimulationRuntime {
     return {
       kind: "privy-managed",
       resourceKey: "local-demo-managed-party",
-      chainType: "solana",
+      chainType: "canton",
       displayName: "Local demo managed wallet",
       authorizationKey: this.#authorizationKeys.get(),
       privy: this.#privy,
@@ -266,7 +266,7 @@ export class SimulationRuntime {
   #signer(publicKeyBase64: string): ManagedSigner {
     return {
       controlMode: "server",
-      address: ed25519PublicKeyBase64ToSolanaAddress(publicKeyBase64),
+      address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
       publicKeyBase64,
       policyId: managedPolicy.id,
     };

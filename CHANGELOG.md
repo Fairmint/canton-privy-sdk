@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.1.0-rc.13
+
+Privy's native `canton` wallet, and only it. A Privy `canton` wallet is Ed25519 and its `address` is the key's Canton
+fingerprint (`1220` and the SHA-256 digest), so Privy now shows the fingerprint the party ID ends with, where a Solana or
+Stellar wallet showed an address of another chain. Privy signs the prepared hash directly with raw signing, as its
+[Canton guide](https://docs.privy.io/wallets/using-wallets/other-chains/canton) describes.
+
+### Breaking
+
+- **Solana and Stellar wallets are no longer supported; a canton wallet is a new key and therefore a new party.** A
+  party ID's namespace is its key's fingerprint, so parties made from Solana or Stellar keys stay bound to those keys:
+  they cannot move to a canton wallet, and this release no longer signs for them. Privy cannot import an existing key as
+  a `canton` wallet either (`@privy-io/node` 0.42 imports `ethereum`, `solana`, `stellar`, `tron`, `sui`, `aptos` and
+  `xrpl` keys only). Apps with such parties stay on rc.12 until they onboard new ones; nothing migrates or replaces an
+  existing wallet.
+- **Browser `user-signed`: a Privy `canton` embedded wallet signing raw hashes.** The wallet is
+  `{ kind: "user-signed", privyWallet, signRawHash, appConfirm, signingTimeoutMs? }`:
+  - `privyWallet` is the user's linked `canton` embedded wallet (`privyCantonEmbeddedWallets(user)`), with its
+    `publicKey` (Privy's `00` and the 32-byte key, hex). Its address must equal the key's fingerprint exactly
+    (`WALLET_PUBLIC_KEY_MISMATCH`); another chain type or wallet client is refused (`INVALID_SIGNING_REQUEST`).
+  - `signRawHash` is `useSignRawHash().signRawHash` from `@privy-io/react-auth/extended-chains`, called with
+    `{ address, chainType: "canton", hash: "0x<hex>" }` (the prepared hash, the topology multi-hash or a message's
+    bytes, unchanged). Its `0x` signature must be 64 bytes (`PRIVY_INVALID_RESPONSE` otherwise) and is verified against
+    the party's key before anything is submitted, as before.
+  - `appConfirm` is required. Privy's raw-hash signing takes no UI options and shows no approval window, so the app's
+    dialog is the consent to every signature. `approval: "auto" | "prompt"` (and the rc.5 object form), `prompt`,
+    `knownContracts`, `provider.setApproval`, `provider.getApproval`, `CantonPrivyUserSignedProvider`,
+    `cantonPrivyApprovalState` and `CantonPrivyApprovalMode` are removed: there is no Privy modal to switch to. The
+    browser provider is a plain `CantonPrivyCip103Provider`.
+  - Removed: `signMessage` and the `PrivySolana*` types, `isPrivyEmbeddedWallet`, `pickPrivySolanaWallet`,
+    `hasLinkedSolanaEmbeddedWallet`. Added: `PrivyCantonBrowserWallet`, `PrivyCantonSignRawHashInput`,
+    `isPrivyCantonEmbeddedWallet`, `privyCantonEmbeddedWallets`, `pickPrivyCantonWallet`, `hasLinkedCantonEmbeddedWallet`.
+- **`createCantonPrivySession`** takes `signRawHash` and Privy's extended-chains `createWallet` (called with
+  `{ chainType: "canton" }`) in `update()`. `wallets` and `walletsReady` are optional: they default to the user's linked
+  `canton` embedded wallets and `ready`. A wallet selects only when it can sign (its key checks against its address),
+  and a wallet of another client is never auto-selected. The `approval` and `knownContracts` inputs, the snapshot's
+  `approval`, `setApproval()` and the `set-approval` error phase are removed; `confirm` is the only consent.
+- **Server `privy-managed`: `chainType: "canton"` only** (`PrivyManagedChain`, was `PrivyManagedEd25519Chain`). A
+  Solana or Stellar config is refused, and so is a wallet Privy reports with another chain type. The wallet's address
+  must equal `deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)` exactly. The owner authorization key, exact
+  policy IDs and external IDs are checked as before; the external ID includes the chain type, so a `canton` wallet for a
+  resource key is a new wallet, never the old one. `legacyExternalIds` stays (it is chain-agnostic), and must name a
+  `canton` wallet.
+- **Linked identity: `assertPrivyIdentityLinkedCantonKey` / `findPrivyIdentityLinkedCantonKey`** replace the Solana
+  pair (`PrivyLinkedCantonWallet` replaces `PrivyLinkedSolanaWallet`), and are the server's default key check. They
+  match a linked account of type `wallet`, chain type `canton` and wallet client `privy` (snake or camel case) whose
+  address is exactly the key's fingerprint.
+- **Root entry:** `solanaAddressToEd25519PublicKeyBase64`, `ed25519PublicKeyBase64ToSolanaAddress` and
+  `ed25519PublicKeyBase64ToStellarAddress` are removed. Added: `privyCantonPublicKeyToBase64(publicKey)` (Privy's hex key,
+  `00`-prefixed or raw, with or without `0x`, as canonical DER base64) and `privyCantonWalletPublicKeyBase64(wallet)`
+  (that key, checked against the wallet's address).
+
+### Unchanged
+
+- The rc.6 `privy-<16 hex>` hint stays: it is derived from the key, not the chain, and remains the managed default and
+  the fallback when a participant's party list is unavailable or cut short.
+- Every security invariant: deny by default, the backend's checks, the exact owner key and policy set of a managed
+  wallet, and signature verification against the party's key before submission.
+
 ## 0.1.0-rc.12
 
 ### Changed

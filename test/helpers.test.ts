@@ -1,6 +1,5 @@
 /**
- * The app-facing helpers of rc.8: party hints and party choices (root), wallet selection and the approval switch
- * (browser), decline detection, approval lines, refusal reasons and the fetch client's deadline. Several cases are
+ * The app-facing helpers of rc.8: party hints and party choices (root), canton wallet selection (browser), decline detection, approval lines, refusal reasons and the fetch client's deadline. Several cases are
  * ported from apiv2's Canton Wallet playground model tests, which these helpers replace.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -19,14 +18,19 @@ import {
   type CantonPrivyCip103Account,
 } from "../src/index.js";
 import {
-  cantonPrivyApprovalState,
   createCantonPrivyCip103Provider,
   createCantonPrivyFetchClient,
   createCantonPrivyUserSignedWallet,
-  hasLinkedSolanaEmbeddedWallet,
-  pickPrivySolanaWallet,
+  hasLinkedCantonEmbeddedWallet,
+  isPrivyCantonEmbeddedWallet,
+  pickPrivyCantonWallet,
+  privyCantonEmbeddedWallets,
 } from "../src/browser.js";
-import { createEd25519Key } from "./support.js";
+import {
+  createEd25519Key,
+  privyCantonWallet,
+  signRawHashWith,
+} from "./support.js";
 
 const FP = `1220${"ab".repeat(32)}`;
 const OTHER_FP = `1220${"cd".repeat(32)}`;
@@ -297,128 +301,116 @@ describe("describeCantonPrivySigningIntent lines", () => {
 });
 
 describe("browser wallet helpers", () => {
-  const embedded = { address: "embedded", standardWallet: { name: "Privy" } };
-  const flagged = {
-    address: "flagged",
-    standardWallet: { isPrivyWallet: true },
+  const embedded = {
+    type: "wallet",
+    address: `1220${"01".repeat(32)}`,
+    walletClientType: "privy",
+    chainType: "canton",
+    publicKey: `00${"02".repeat(32)}`,
   };
-  const external = { address: "external", standardWallet: { name: "Phantom" } };
+  const bare = { address: `1220${"03".repeat(32)}` };
+  const solana = { ...embedded, address: "solana", chainType: "solana" };
+  const external = { ...embedded, address: "ext", walletClientType: "phantom" };
 
-  it("pickPrivySolanaWallet prefers the first embedded wallet, else the first listed", () => {
-    expect(pickPrivySolanaWallet([external, embedded])).toBe(embedded);
-    expect(pickPrivySolanaWallet([external, flagged, embedded])).toBe(flagged);
-    expect(pickPrivySolanaWallet([external])).toBe(external);
-    expect(pickPrivySolanaWallet([])).toBeNull();
+  it("isPrivyCantonEmbeddedWallet accepts a canton wallet of Privy's, refusing another chain or client", () => {
+    expect(isPrivyCantonEmbeddedWallet(embedded)).toBe(true);
+    expect(isPrivyCantonEmbeddedWallet(bare)).toBe(true);
+    expect(isPrivyCantonEmbeddedWallet(solana)).toBe(false);
+    expect(isPrivyCantonEmbeddedWallet(external)).toBe(false);
+    expect(isPrivyCantonEmbeddedWallet(null)).toBe(false);
+    expect(isPrivyCantonEmbeddedWallet(undefined)).toBe(false);
   });
 
-  it("hasLinkedSolanaEmbeddedWallet matches only a Privy embedded Solana wallet", () => {
+  it("pickPrivyCantonWallet picks the first Privy canton wallet, never another chain or client", () => {
+    expect(pickPrivyCantonWallet([solana, external, embedded])).toBe(embedded);
+    expect(pickPrivyCantonWallet([solana, external])).toBeNull();
+    expect(pickPrivyCantonWallet([])).toBeNull();
+  });
+
+  it("privyCantonEmbeddedWallets and hasLinkedCantonEmbeddedWallet match only a Privy embedded canton wallet", () => {
+    const user = {
+      linkedAccounts: [
+        {
+          type: "wallet",
+          walletClientType: "privy",
+          chainType: "solana",
+          address: "s",
+        },
+        {
+          type: "wallet",
+          walletClientType: "privy",
+          chainType: "ethereum",
+          address: "e",
+        },
+        {
+          type: "wallet",
+          walletClientType: "phantom",
+          chainType: "canton",
+          address: "p",
+        },
+        { type: "email" },
+        embedded,
+      ],
+    };
+    expect(privyCantonEmbeddedWallets(user)).toEqual([embedded]);
+    expect(hasLinkedCantonEmbeddedWallet(user)).toBe(true);
     expect(
-      hasLinkedSolanaEmbeddedWallet({
+      hasLinkedCantonEmbeddedWallet({
         linkedAccounts: [
-          { type: "wallet", walletClientType: "privy", chainType: "solana" },
-        ],
-      }),
-    ).toBe(true);
-    expect(
-      hasLinkedSolanaEmbeddedWallet({
-        linkedAccounts: [
-          { type: "wallet", walletClientType: "privy", chainType: "ethereum" },
-          { type: "wallet", walletClientType: "phantom", chainType: "solana" },
-          { type: "email" },
+          {
+            type: "wallet",
+            walletClientType: "privy",
+            chainType: "solana",
+            address: "s",
+          },
         ],
       }),
     ).toBe(false);
-    expect(hasLinkedSolanaEmbeddedWallet({ linkedAccounts: null })).toBe(false);
-    expect(hasLinkedSolanaEmbeddedWallet({})).toBe(false);
-    expect(hasLinkedSolanaEmbeddedWallet(null)).toBe(false);
-    expect(hasLinkedSolanaEmbeddedWallet(undefined)).toBe(false);
+    expect(hasLinkedCantonEmbeddedWallet({ linkedAccounts: null })).toBe(false);
+    expect(hasLinkedCantonEmbeddedWallet({})).toBe(false);
+    expect(hasLinkedCantonEmbeddedWallet(null)).toBe(false);
+    expect(hasLinkedCantonEmbeddedWallet(undefined)).toBe(false);
   });
 
-  it("cantonPrivyApprovalState applies the provider's effective rule and keeps the requested mode apart", () => {
-    // Ported from apiv2's effectiveSigningMode: only Privy's embedded wallet signs in auto; no wallet means prompt.
-    expect(cantonPrivyApprovalState(embedded, "auto")).toEqual({
-      requested: "auto",
-      effective: "auto",
-      lockedReason: null,
-    });
-    expect(
-      cantonPrivyApprovalState(
-        { address: "c", standardWallet: { name: "Privy" } },
-        "auto",
-      ).effective,
-    ).toBe("auto");
-    expect(cantonPrivyApprovalState(external, "auto")).toEqual({
-      requested: "auto",
-      effective: "prompt",
-      lockedReason: "external-wallet",
-    });
-    expect(cantonPrivyApprovalState(embedded, "prompt")).toEqual({
-      requested: "prompt",
-      effective: "prompt",
-      lockedReason: null,
-    });
-    expect(cantonPrivyApprovalState(external, "prompt")).toEqual({
-      requested: "prompt",
-      effective: "prompt",
-      lockedReason: "external-wallet",
-    });
-    // Before a wallet is selected nothing signs in auto, and nothing is locked: a switch reads `requested`.
-    expect(cantonPrivyApprovalState(null, "auto")).toEqual({
-      requested: "auto",
-      effective: "prompt",
-      lockedReason: null,
-    });
-    expect(cantonPrivyApprovalState(undefined, "prompt")).toEqual({
-      requested: "prompt",
-      effective: "prompt",
-      lockedReason: null,
-    });
-  });
-
-  it("cantonPrivyApprovalState agrees with the provider's getApproval()", async () => {
+  it("builds a provider only for a canton wallet whose address is its key's fingerprint", async () => {
     const key = await createEd25519Key();
-    const signMessage = vi.fn(async () => ({
-      signature: new Uint8Array(64),
-    }));
-    for (const name of ["Privy", "Phantom"]) {
-      const privyWallet = { address: key.address, standardWallet: { name } };
-      for (const approval of ["auto", "prompt"] as const) {
-        const provider = await createCantonPrivyCip103Provider({
-          audience: "app.example",
-          partyId: key.partyId,
-          networkId: "canton:devnet",
-          backend: { call: vi.fn() } as never,
-          wallet: createCantonPrivyUserSignedWallet({
-            privyWallet,
-            signMessage,
-            approval,
-            appConfirm: async () => true,
-          }),
-        });
-        const { lockedReason, ...state } = cantonPrivyApprovalState(
-          privyWallet,
-          approval,
-        );
-        expect(state).toEqual(provider.getApproval());
-        expect(lockedReason).toBe(name === "Privy" ? null : "external-wallet");
-      }
-    }
+    const other = await createEd25519Key();
+    const build = (privyWallet: Record<string, unknown>) =>
+      createCantonPrivyCip103Provider({
+        audience: "app.example",
+        partyId: key.partyId,
+        networkId: "canton:devnet",
+        backend: { call: vi.fn() } as never,
+        wallet: createCantonPrivyUserSignedWallet({
+          privyWallet: { ...privyCantonWallet(key), ...privyWallet } as never,
+          signRawHash: signRawHashWith(key),
+          appConfirm: async () => true,
+        }),
+      });
+    await expect(build({})).resolves.toBeDefined();
+    await expect(build({ chainType: "solana" })).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+    });
+    await expect(
+      build({ publicKey: other.privyPublicKey }),
+    ).rejects.toMatchObject({ code: "WALLET_PUBLIC_KEY_MISMATCH" });
+    await expect(build({ address: other.address })).rejects.toMatchObject({
+      code: "WALLET_PUBLIC_KEY_MISMATCH",
+    });
   });
 
   it("createCantonPrivyUserSignedWallet sets the kind", () => {
-    const signMessage = vi.fn(async () => new Uint8Array(64));
+    const signRawHash = vi.fn(async () => ({ signature: "0x" as const }));
     const appConfirm = vi.fn(async () => true);
     const built = createCantonPrivyUserSignedWallet({
       privyWallet: embedded,
-      signMessage,
-      approval: "auto",
+      signRawHash,
       appConfirm,
     });
     expect(built).toEqual({
       kind: "user-signed",
       privyWallet: embedded,
-      signMessage,
-      approval: "auto",
+      signRawHash,
       appConfirm,
     });
     expect(Object.isFrozen(built)).toBe(true);
