@@ -333,8 +333,9 @@ describe("backend listParties", () => {
       { hints: ["a::b"] },
       { hints: ["wallet:"] },
       { hints: ["my/app"] },
-      // Within the identifier bound, but a party ID over 255 characters.
+      // Within the identifier bound, but a party ID over 255 characters (a 68-character fingerprint and `::`).
       { hints: ["a".repeat(300)] },
+      { hints: ["a".repeat(186)] },
       { hints: Array.from({ length: 17 }, (_, index) => `h${index}`) },
       { other: true },
     ]) {
@@ -347,6 +348,17 @@ describe("backend listParties", () => {
         ).body,
       ).toMatchObject({ error: { code: -32602, data: { submitted: false } } });
     }
+    // The longest hint that still gives a 255-character party ID is listed.
+    expect(
+      (
+        await backend.handle(
+          envelope("listParties", accountOf(key), {
+            hints: ["a".repeat(185)],
+          }),
+          "s",
+        )
+      ).body,
+    ).toMatchObject({ result: { parties: [] } });
     // A key that is not the account's namespace is refused before the ledger.
     const other = await createEd25519Key();
     expect(

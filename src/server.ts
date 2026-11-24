@@ -69,6 +69,7 @@ import {
   discoverExternalParties,
   isExternalPartyError,
   isExternalPartyHint,
+  MAX_EXTERNAL_PARTY_ID_LENGTH,
   type ExternalPartyDiscovery,
   type ExternalPartyListAnswer,
   type ExternalPartyLookupAnswer,
@@ -2562,6 +2563,18 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     const publicKeyFingerprint =
       deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64);
     const requestedHints = (hintsParam as string[] | undefined) ?? [];
+    // A hint whose party ID would pass Canton's 255 characters names no party: refused, never skipped as if free.
+    if (
+      requestedHints.some(
+        (hint) =>
+          `${hint}::${publicKeyFingerprint}`.length >
+          MAX_EXTERNAL_PARTY_ID_LENGTH,
+      )
+    ) {
+      throw badParams(
+        `listParties takes { hints? } with at most ${MAX_LISTED_HINTS} party hints, each giving a party ID of at most ${MAX_EXTERNAL_PARTY_ID_LENGTH} characters.`,
+      );
+    }
     const { listParties: portList, findParty: portFind } = party.ledger;
     // node-sdk's discovery: the port's list, filtered to the key's namespace, plus exact lookups of the rc.6 default and
     // the requested hints the list did not show, even when it says complete (a cached scan can predate a party another
