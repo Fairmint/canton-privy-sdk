@@ -32,9 +32,12 @@ function readPackage(path: string): PackageJson {
 }
 
 describe("classifyPrivySignRejection", () => {
-  it.each(PRIVY_DECLINES)("%s is the user declining", (_name, make) => {
-    expect(classifyPrivySignRejection(make())).toBe("user-declined");
-  });
+  it.each(PRIVY_DECLINES)(
+    "%s is the user declining, in %s",
+    (_name, make, declinedIn) => {
+      expect(classifyPrivySignRejection(make())).toEqual({ declinedIn });
+    },
+  );
 
   it.each(PRIVY_FAILURES)("%s is a failure", (_name, make) => {
     expect(classifyPrivySignRejection(make())).toBe("failure");

@@ -652,12 +652,15 @@ async function signWithPrivy(input: {
     ]).catch((error: unknown) => {
       if (error instanceof CantonPrivyError) throw error;
       // Decided by Privy's error codes, never by the message: see classifyPrivySignRejection.
-      if (classifyPrivySignRejection(error) === "user-declined") {
+      const rejection = classifyPrivySignRejection(error);
+      if (rejection !== "failure") {
         throw new CantonPrivyError(
           "USER_REJECTED",
           "browser-sign",
-          "The user cancelled Privy's verification; nothing was signed.",
-          { cause: error, safeContext: { declinedIn: "privy-mfa" } },
+          rejection.declinedIn === "privy-mfa"
+            ? "The user cancelled Privy's verification; nothing was signed."
+            : "The user declined the app's signing prompt; nothing was signed.",
+          { cause: error, safeContext: { declinedIn: rejection.declinedIn } },
         );
       }
       throw new CantonPrivyError(

@@ -125,6 +125,10 @@ export async function buildPreparedTransaction(input: {
   readonly note?: string;
   readonly synchronizerId?: string;
   readonly scheme?: TestHashingScheme;
+  /** The metadata's `actAs` (defaults to `[partyId]`). */
+  readonly actAs?: readonly string[];
+  /** The metadata's `maxRecordTime` (ISO-8601), as a participant sets it from the prepare request. */
+  readonly maxRecordTime?: string;
 }): Promise<{
   preparedTransaction: string;
   preparedTransactionHashHex: string;
@@ -193,11 +197,18 @@ export async function buildPreparedTransaction(input: {
         nodeSeeds: [{ nodeId: 0, seed: new Uint8Array(32).fill(1) }],
       },
       metadata: {
-        submitterInfo: { actAs: [input.partyId], commandId: input.commandId },
+        submitterInfo: {
+          actAs: [...(input.actAs ?? [input.partyId])],
+          commandId: input.commandId,
+        },
         synchronizerId: input.synchronizerId ?? SYNCHRONIZER,
         transactionUuid: "53a00b41-b390-4313-80eb-f3ae2f7112e1",
         preparationTime: 1792889563555048n,
         inputContracts: [],
+        // Canton's timestamps are microseconds since the epoch.
+        ...(input.maxRecordTime !== undefined
+          ? { maxRecordTime: BigInt(Date.parse(input.maxRecordTime)) * 1_000n }
+          : {}),
       },
     }),
   );
@@ -210,7 +221,14 @@ export async function buildPreparedTransaction(input: {
   };
 }
 
-export function createTestLedger() {
+/**
+ * A participant in memory. Like `createNodeSdkCip103Ledger`, it prepares under `scheme` (V2 by default) and forwards
+ * the backend's `maxRecordTime` only under V3, where the participant writes it into the transaction's metadata.
+ */
+export function createTestLedger(
+  options: { readonly scheme?: TestHashingScheme } = {},
+) {
+  const scheme = options.scheme ?? "HASHING_SCHEME_VERSION_V2";
   let hashes = 0;
   const prepareSubmission = vi.fn<CantonPrivyCip103Ledger["prepareSubmission"]>(
     async (input) => {
@@ -221,6 +239,11 @@ export function createTestLedger() {
         commandId: input.commandId,
         synchronizerId: input.synchronizerId,
         note: String(hashes),
+        scheme,
+        ...(scheme === "HASHING_SCHEME_VERSION_V3" &&
+        input.maxRecordTime !== undefined
+          ? { maxRecordTime: input.maxRecordTime }
+          : {}),
       });
     },
   );

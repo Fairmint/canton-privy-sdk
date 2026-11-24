@@ -16,12 +16,32 @@ const forbiddenPatterns = [
   /resolveManagedWallet/u,
 ];
 
-/** The packages the core (root, `/browser`, `/server`) may depend on at runtime: a hashing library and zod. */
+/**
+ * The packages the core (root, `/browser`, `/server`) may depend on at runtime: hashing libraries, the prepared
+ * transaction's protobuf schema and zod.
+ */
 export const ALLOWED_CORE_DEPENDENCIES = Object.freeze([
+  "@canton-network/core-ledger-proto",
   "@canton-network/core-tx-hashing",
   "@noble/hashes",
   "zod",
 ]);
+
+/**
+ * Core dependencies only `./server` (and an optional entry built on it) may load: the prepared-transaction hashing and
+ * its protobuf runtime. The root and `/browser` never do.
+ */
+export const SERVER_ONLY_DEPENDENCIES = Object.freeze([
+  "@canton-network/core-ledger-proto",
+  "@canton-network/core-tx-hashing",
+]);
+
+/** The packages a core entry's import graph may reach: `index` and `browser` never a server-only dependency. */
+export function allowedPackagesFor(entry, core) {
+  return entry === "server"
+    ? [...core]
+    : core.filter((name) => !SERVER_ONLY_DEPENDENCIES.includes(name));
+}
 
 /**
  * Optional entries, each with the optional peer dependency it alone may import. Add a row (and its peer) for another
@@ -300,7 +320,7 @@ export function checkBuiltEntryBoundaries() {
     results[entry] = checkEntryImportGraph({
       distDir,
       entry,
-      allowedPackages: core,
+      allowedPackages: allowedPackagesFor(entry, core),
     });
   }
   for (const [entry, peers] of Object.entries(OPTIONAL_ENTRY_PEERS)) {
@@ -312,7 +332,11 @@ export function checkBuiltEntryBoundaries() {
   }
   // A type-only entry's JavaScript imports only the core dependencies: it loads without its peer.
   for (const entry of TYPE_ONLY_PEER_ENTRIES) {
-    checkTypeOnlyEntry({ distDir, entry, allowedPackages: core });
+    checkTypeOnlyEntry({
+      distDir,
+      entry,
+      allowedPackages: allowedPackagesFor(entry, core),
+    });
   }
   return results;
 }

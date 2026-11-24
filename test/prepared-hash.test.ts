@@ -20,7 +20,10 @@ import {
   type CantonPrivyCip103Ledger,
 } from "../src/server.js";
 import { createCantonPrivyOperationIssuer } from "../src/internal/issuer.js";
-import { checkPreparedTransactionHash } from "../src/server/prepared-hash.js";
+import {
+  checkPreparedTransactionHash,
+  isSameSynchronizer,
+} from "../src/server/prepared-hash.js";
 import { CAPTURED_PREPARED_TRANSACTIONS } from "./fixtures/prepared-transactions.js";
 import {
   AUDIENCE,
@@ -39,6 +42,14 @@ import {
   signRawHashWith,
   type TestKey,
 } from "./support.js";
+
+type PrepareInput = Parameters<CantonPrivyCip103Ledger["prepareSubmission"]>[0];
+
+/** The party and (logical) synchronizer the captured vectors were prepared for. */
+const VECTORS_PARTY =
+  "hash-vectors-owner::1220ed3b217454bb6df71539d8119d679210ef528ca8d36711779eb09d5d7337b095";
+const VECTORS_SYNCHRONIZER =
+  "wallet::1220e7b23ea52eb5c672fb0b1cdbc916922ffed3dd7676c223a605664315e2d43edd";
 
 type Prepared = Awaited<
   ReturnType<CantonPrivyCip103Ledger["prepareSubmission"]>
@@ -80,10 +91,14 @@ function flipLast(hex: string): string {
 }
 
 /** A user-signed provider over a backend whose participant answers `answer` to every prepare. */
-async function userSigned(answer: () => Prepared | Promise<Prepared>) {
+async function userSigned(
+  answer: (
+    input: Parameters<CantonPrivyCip103Ledger["prepareSubmission"]>[0],
+  ) => Prepared | Promise<Prepared>,
+) {
   const key = await createEd25519Key();
   const ledger = createTestLedger();
-  ledger.prepareSubmission.mockImplementation(async () => answer());
+  ledger.prepareSubmission.mockImplementation(async (input) => answer(input));
   const errors: CantonPrivyCip103ErrorEvent[] = [];
   const { backend } = await createTestBackend({
     ledger,
@@ -136,30 +151,152 @@ async function expectRefusedBeforeSigning(
 }
 
 describe("prepared hash recomputation", () => {
+  // The captured transactions act as the vectors' own party (whose key the tests do not hold), so they are checked
+  // here directly, and end to end below as another party's transaction; the end-to-end signing and execute of a real
+  // hash run on transactions built with the same library (`buildPreparedTransaction`).
   it.each(CAPTURED_PREPARED_TRANSACTIONS)(
-    "signs and executes a real participant's $scheme prepared transaction, whose hash it recomputed",
+    "recomputes a real participant's $scheme hash and reads the transaction's metadata",
+    async (fixture) => {
+      const checked = await checkPreparedTransactionHash(
+        fixture.preparedTransaction,
+        fixture.scheme,
+        fixture.expected.hash,
+      );
+      expect(checked).toEqual({
+        ok: true,
+        hashHex: fixture.expected.hash,
+        metadata: {
+          actAs: [VECTORS_PARTY],
+          commandId: expect.any(String),
+          synchronizerId: `${VECTORS_SYNCHRONIZER}::35-0`,
+        },
+      });
+      if (checked.ok) {
+        expect(
+          isSameSynchronizer(
+            VECTORS_SYNCHRONIZER,
+            checked.metadata.synchronizerId,
+          ),
+        ).toBe(true);
+      }
+    },
+  );
+
+  it.each(CAPTURED_PREPARED_TRANSACTIONS)(
+    "refuses a real participant's $scheme transaction prepared for another party, after its hash matched",
     async (fixture) => {
       const setup = await userSigned(() => ({
         preparedTransaction: fixture.preparedTransaction,
         preparedTransactionHashHex: fixture.expected.hash,
         hashingSchemeVersion: fixture.scheme,
       }));
+      const cause = await expectRefusedBeforeSigning(setup);
+      expect((cause as Error).message).toBe(
+        "The prepared transaction's actAs differs from the request's.",
+      );
+    },
+  );
+
+  it("signs and executes a transaction whose recomputed hash and metadata match, on the physical synchronizer", async () => {
+    for (const scheme of [
+      "HASHING_SCHEME_VERSION_V2",
+      "HASHING_SCHEME_VERSION_V3",
+    ] as const) {
+      let built: Prepared | undefined;
+      const setup = await userSigned(async (input) => {
+        built = await buildPreparedTransaction({
+          partyId: input.partyId,
+          commandId: input.commandId,
+          // The participant names the physical synchronizer.
+          synchronizerId: `${input.synchronizerId}::35-0`,
+          scheme,
+        });
+        return built;
+      });
       await expect(
         setup.provider.request(prepareExecute("cmd-1")),
       ).resolves.toMatchObject({ tx: { status: "executed" } });
-      expect(setup.appConfirm).toHaveBeenCalledTimes(1);
       expect(setup.signRawHash).toHaveBeenCalledWith(
-        expect.objectContaining({ hash: `0x${fixture.expected.hash}` }),
+        expect.objectContaining({
+          hash: `0x${built!.preparedTransactionHashHex}`,
+        }),
       );
       expect(setup.ledger.executeSubmissionAndWait).toHaveBeenCalledWith(
         expect.objectContaining({
-          preparedTransaction: fixture.preparedTransaction,
-          hashingSchemeVersion: fixture.scheme,
+          preparedTransaction: built!.preparedTransaction,
+          hashingSchemeVersion: scheme,
         }),
       );
       expect(setup.errors).toEqual([]);
-    },
-  );
+    }
+  });
+
+  // A hostile participant (or a buggy port) answers with another transaction, hashed correctly: the hash check passes,
+  // the metadata check refuses it before the app, Privy or the ledger's execute is reached.
+  for (const [name, field, change] of [
+    [
+      "acting as another party",
+      "actAs",
+      (input: PrepareInput) => ({
+        actAs: [`attacker::1220${"ef".repeat(32)}`],
+      }),
+    ],
+    [
+      "acting as the party and another",
+      "actAs",
+      (input: PrepareInput) => ({
+        actAs: [input.partyId, `attacker::1220${"ef".repeat(32)}`],
+      }),
+    ],
+    ["acting as no one", "actAs", () => ({ actAs: [] })],
+    [
+      "under another command ID",
+      "commandId",
+      () => ({ commandId: "cmd-other" }),
+    ],
+    [
+      "on another synchronizer",
+      "synchronizerId",
+      () => ({ synchronizerId: "other-domain::1220abcd" }),
+    ],
+    [
+      "on a synchronizer whose id only starts with the requested one",
+      "synchronizerId",
+      (input: PrepareInput) => ({
+        synchronizerId: `${input.synchronizerId}::evil`,
+      }),
+    ],
+  ] as const) {
+    it(`refuses a correctly hashed transaction ${name}`, async () => {
+      const setup = await userSigned((input) =>
+        buildPreparedTransaction({
+          partyId: input.partyId,
+          commandId: input.commandId,
+          synchronizerId: input.synchronizerId,
+          ...change(input),
+        }),
+      );
+      const cause = await expectRefusedBeforeSigning(setup);
+      expect((cause as Error).message).toBe(
+        `The prepared transaction's ${field} differs from the request's.`,
+      );
+    });
+  }
+
+  it("names the same synchronizer only for the id itself or its physical form", () => {
+    expect(isSameSynchronizer("a::1220", "a::1220")).toBe(true);
+    expect(isSameSynchronizer("a::1220", "a::1220::35-0")).toBe(true);
+    for (const other of [
+      "a::12201",
+      "a::1220::35",
+      "a::1220::35-0::1-1",
+      "a::1220::x-0",
+      "b::1220::35-0",
+      "",
+    ]) {
+      expect(isSameSynchronizer("a::1220", other)).toBe(false);
+    }
+  });
 
   it.each(CAPTURED_PREPARED_TRANSACTIONS)(
     "refuses a real $scheme prepared transaction with a hash one digit off, before the app or Privy is asked",

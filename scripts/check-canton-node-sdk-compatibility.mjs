@@ -31,9 +31,6 @@ const pinnedNodeSdkVersion =
   packageJson.devDependencies["@fairmint/canton-node-sdk"];
 const requestedNodeSdkVersion =
   process.env.CANTON_NODE_SDK_VERSION?.trim() || pinnedNodeSdkVersion;
-/** The proto types the smoke's fake participant builds prepared transactions with (a devDependency here). */
-const ledgerProtoVersion =
-  packageJson.devDependencies["@canton-network/core-ledger-proto"];
 let tarballPath;
 
 /**
@@ -631,8 +628,8 @@ try {
       "--package-lock=false",
       tarballPath,
       `@fairmint/canton-node-sdk@${requestedNodeSdkVersion}`,
-      // The smoke's fake participant builds real prepared transactions (core-tx-hashing comes with the tarball).
-      `@canton-network/core-ledger-proto@${ledgerProtoVersion}`,
+      // The smoke's fake participant builds real prepared transactions with core-ledger-proto, which (with
+      // core-tx-hashing) comes with the tarball as a dependency.
     ],
     { cwd: compatibilityDir, stdio: "inherit" },
   );

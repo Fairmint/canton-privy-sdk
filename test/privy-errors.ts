@@ -23,13 +23,22 @@ export function mfaEnrollmentCanceled(): PrivyClientError {
   });
 }
 
-/** Every shape that is the user declining in Privy, by name. */
-export const PRIVY_DECLINES: readonly (readonly [string, () => unknown])[] = [
-  ["react-auth MFA verification cancel", reactAuthMfaCanceled],
-  ["js-sdk-core MFA enrollment cancel (mfa_canceled)", mfaEnrollmentCanceled],
+/** Every shape that is the user declining around `signRawHash`, by name, with where the user declined. */
+export const PRIVY_DECLINES: readonly (readonly [
+  string,
+  () => unknown,
+  "privy-mfa" | "app-sign-wrapper",
+])[] = [
+  ["react-auth MFA verification cancel", reactAuthMfaCanceled, "privy-mfa"],
+  [
+    "js-sdk-core MFA enrollment cancel (mfa_canceled)",
+    mfaEnrollmentCanceled,
+    "privy-mfa",
+  ],
   [
     "an app's own EIP-1193 4001 around signRawHash",
     () => Object.assign(new Error("denied"), { code: 4001 }),
+    "app-sign-wrapper",
   ],
 ];
 

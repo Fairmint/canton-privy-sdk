@@ -6,6 +6,9 @@
  * `@fairmint/canton-privy-sdk/node-sdk` entry), kept identical by test/external-parties.test.ts, so the core needs no
  * Canton client. Every message, code and the error brand are node-sdk's, so an {@link ExternalPartyError} from either
  * copy is recognised by both. Internal: not part of the public API.
+ *
+ * The ported code is Copyright (c) 2024 Fairmint, under the MIT License; its copyright and permission notice ship in
+ * this package's LICENSE ("Third-party notice").
  */
 import { sha256 } from "@noble/hashes/sha2.js";
 

@@ -124,8 +124,14 @@ function createFakePrivyApi(key: TestKey) {
 
     if (request.method === "GET" && request.path === "/v1/wallets") {
       const externalId = request.search.get("external_id");
+      // Privy's default: archived wallets are hidden unless include_archived=true.
+      const includeArchived = request.search.get("include_archived") === "true";
       return json(200, {
-        data: wallets.filter((wallet) => wallet.external_id === externalId),
+        data: wallets.filter(
+          (wallet) =>
+            wallet.external_id === externalId &&
+            (includeArchived || wallet.archived_at == null),
+        ),
         next_cursor: null,
       });
     }
@@ -494,6 +500,38 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
     );
   });
 
+  it("finds an archived wallet and refuses it, never creating a replacement", async () => {
+    for (const legacy of [false, true]) {
+      const s = await setup(
+        legacy ? { wallet: { legacyExternalIds: ["legacy-a"] } } : {},
+      );
+      seedWallet(s.api, s.key, s.authorizationKey.publicKeyDerBase64, {
+        external_id: legacy ? "legacy-a" : s.externalId,
+        archived_at: 1_700_000_000_002,
+      });
+      for (const allowCreate of [true, false]) {
+        const error = await s
+          .onboard(allowCreate)
+          .catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(CantonPrivyError);
+        expect(error).toMatchObject({
+          code: "WALLET_OWNERSHIP_MISMATCH",
+          phase: "wallet",
+        });
+      }
+      await expect(s.provider()).rejects.toMatchObject({
+        code: "WALLET_OWNERSHIP_MISMATCH",
+      });
+      // Every lookup asked for archived wallets too; nothing was created or signed.
+      const lookups = s.api.calls("GET", /^\/v1\/wallets$/u);
+      expect(lookups.length).toBeGreaterThan(0);
+      for (const lookup of lookups) {
+        expect(lookup.search.get("include_archived")).toBe("true");
+      }
+      expect(s.api.calls("POST", /.*/u)).toHaveLength(0);
+    }
+  });
+
   it("refuses a missing wallet without allowCreate (no create request)", async () => {
     const s = await setup();
     await expect(s.onboard(false)).rejects.toMatchObject({
@@ -623,6 +661,71 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
       expect((error as CantonPrivyError).message).not.toContain("stage");
       expectNoSecrets(error, ["secret-handle-0123456789"]);
       expect(s.api.calls("POST", /\/raw_sign$/u)).toHaveLength(0);
+    }
+  });
+
+  it("reports a failing sign_fns (KMS) signer as AUTHORIZATION_KEY_UNAVAILABLE, retryable, before any raw-sign request", async () => {
+    for (const fail of [
+      async () => {
+        throw new Error("kms throttled: secret-handle-0123456789");
+      },
+      () => {
+        throw new Error("kms down: secret-handle-0123456789");
+      },
+    ]) {
+      const s = await setup({
+        authorizationContext: () => ({ sign_fns: [fail as never] }),
+      });
+      const error = await s.onboard().catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(CantonPrivyError);
+      expect(error).toMatchObject({
+        code: "AUTHORIZATION_KEY_UNAVAILABLE",
+        phase: "authorization-key",
+        retryable: true,
+      });
+      expect((error as CantonPrivyError).cause).toBeUndefined();
+      expectNoSecrets(error, ["secret-handle-0123456789", APP_SECRET]);
+      expect(s.api.calls("POST", /\/raw_sign$/u)).toHaveLength(0);
+    }
+  });
+
+  it("raw-signs under the key reference it validated, even if the app's config object changes afterwards", async () => {
+    for (const changed of [undefined, "other-key\nref"]) {
+      const s = await setup();
+      const seen: string[] = [];
+      const config = { ...s.authorizationKey } as { keyRef: unknown };
+      const privy: PrivyManagedWalletAdapter = {
+        ...s.privy,
+        async findWalletByExternalIds(input) {
+          const found = await s.privy.findWalletByExternalIds(input);
+          config.keyRef = changed; // the app's object changes while the lookup is awaited
+          return found;
+        },
+        async createWallet(input) {
+          const created = await s.privy.createWallet(input);
+          config.keyRef = changed;
+          return created;
+        },
+        async rawSign(input) {
+          seen.push(input.authorizationKeyRef);
+          return s.privy.rawSign(input);
+        },
+      };
+      config.keyRef = " stage ";
+      await expect(
+        onboardCantonPrivyParty({
+          wallet: managedWallet(config as never, privy, {
+            resourceKey: "devnet/treasury",
+            displayName: "Treasury",
+          }),
+          allowCreate: true,
+          audience: AUDIENCE,
+          backend: s.backend,
+          auth: managedAuth,
+          partyHint: "treasury",
+        }),
+      ).resolves.toMatchObject({ partyId: s.key.partyId });
+      expect(seen).toEqual(["stage"]);
     }
   });
 
@@ -864,6 +967,16 @@ describe("privyNodeAuthorizationKey", () => {
     const wrapped = `wallet-auth:${pair.privateKey.replace(/(.{20})/gu, "$1\n")}\n`;
     await expect(
       privyNodeAuthorizationKey({ keyRef: " k ", privateKey: wrapped }),
+    ).resolves.toEqual({ keyRef: "k", publicKeyDerBase64: pair.publicKey });
+  });
+
+  it("accepts the legacy wallet-api: prefix @privy-io/node still accepts", async () => {
+    const pair = await generateP256KeyPair();
+    await expect(
+      privyNodeAuthorizationKey({
+        keyRef: "k",
+        privateKey: `wallet-api:${pair.privateKey}`,
+      }),
     ).resolves.toEqual({ keyRef: "k", publicKeyDerBase64: pair.publicKey });
   });
 

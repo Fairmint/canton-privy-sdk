@@ -74,7 +74,10 @@ import {
 } from "./internal/external-parties.js";
 import { classifyLedgerFailure } from "./internal/ledger-errors.js";
 import { CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS } from "./internal/lifetime.js";
-import { checkPreparedTransactionHash } from "./server/prepared-hash.js";
+import {
+  checkPreparedTransactionHash,
+  isSameSynchronizer,
+} from "./server/prepared-hash.js";
 import {
   HASHING_SCHEMES,
   UNSERVED_HTTP_STATUSES,
@@ -301,7 +304,7 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
   const spec = validateManagedSpec(options.wallet);
   const backend = validateBackend(options.backend);
   const now = options.now ?? Date.now;
-  const wallet = await resolveManagedWallet(spec, {
+  const { wallet, authorizationKeyRef } = await resolveManagedWallet(spec, {
     allowCreate: false,
     ...(options.signal ? { signal: options.signal } : {}),
   });
@@ -324,7 +327,7 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
     publicKeyBase64,
   });
   const provider = createCip103ProviderCore({
-    seam: createManagedSeam(spec, wallet, now),
+    seam: createManagedSeam(spec, wallet, authorizationKeyRef, now),
     audience: options.audience,
     partyId: options.partyId,
     networkId: options.networkId,
@@ -391,7 +394,7 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
   if (options.partyHint !== undefined) {
     validateIdentifier(options.partyHint, "partyHint");
   }
-  const wallet = await resolveManagedWallet(spec, {
+  const { wallet, authorizationKeyRef } = await resolveManagedWallet(spec, {
     allowCreate: options.allowCreate,
     ...(options.signal ? { signal: options.signal } : {}),
   });
@@ -407,7 +410,7 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
     publicKeyBase64,
   });
   return runOnboardingCore({
-    seam: createManagedSeam(spec, wallet, now),
+    seam: createManagedSeam(spec, wallet, authorizationKeyRef, now),
     audience: options.audience,
     client: createInProcessCip103Client(backend, auth),
     ...(options.requestId !== undefined
@@ -512,7 +515,11 @@ function resolveManagedAuth<TAuth>(
 async function resolveManagedWallet(
   spec: ManagedSpec,
   options: { readonly allowCreate: boolean; readonly signal?: AbortSignal },
-): Promise<PrivyManagedWalletRecord> {
+): Promise<{
+  readonly wallet: PrivyManagedWalletRecord;
+  /** The validated (trimmed) key reference, read once: the seam raw-signs under it, never re-reading the config. */
+  readonly authorizationKeyRef: string;
+}> {
   const { signal } = options;
   throwIfAborted(signal, "wallet");
   const authorizationKey = await validateAuthorizationKey(
@@ -591,20 +598,20 @@ async function resolveManagedWallet(
     authorizationKey,
     policyIds: spec.policyIds,
   });
-  return wallet;
+  return { wallet, authorizationKeyRef: authorizationKey.keyRef };
 }
 
 /** The managed seam: the app's policy approves, Privy raw-signs with the application authorization key. */
 function createManagedSeam(
   spec: ManagedSpec,
   wallet: PrivyManagedWalletRecord,
+  /** The reference resolveManagedWallet validated (trimmed), fixed for the seam's lifetime. */
+  authorizationKeyRef: string,
   now: () => number,
 ): Cip103SigningSeam<PrivyManagedPolicyDecision> {
   const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
     wallet.publicKeyBase64,
   );
-  // The reference resolveManagedWallet validated (trimmed), fixed for the seam's lifetime.
-  const authorizationKeyRef = spec.authorizationKey.keyRef.trim();
   return {
     kind: "privy-managed",
     publicKeyBase64,
@@ -1142,16 +1149,16 @@ export interface CantonPrivyCip103Ledger {
     readonly packageIdSelectionPreference?: readonly string[];
     /**
      * The latest record time the participant may accept the transaction at (ISO-8601 UTC); the backend always sends
-     * the operation's expiry. Forward it as the prepare request's `maxRecordTime` so the synchronizer, not only the
-     * binding token, refuses the transaction after the operation expires. Optional for older ports.
+     * the operation's expiry. Under `HASHING_SCHEME_VERSION_V3`, forward it as the prepare request's `maxRecordTime`:
+     * the signed hash then covers it and the synchronizer, not only the binding token, refuses the transaction after
+     * the operation expires. Under V2 do not forward it: V2's hash does not cover `maxRecordTime`, so the backend
+     * cannot verify a V2 transaction that carries one and refuses it before anything is signed.
      */
     readonly maxRecordTime?: string;
   }): Promise<{
     readonly preparedTransaction: string;
     readonly preparedTransactionHashHex: string;
     readonly hashingSchemeVersion: CantonPrivyCip103HashingScheme;
-    /** An earlier bound the port or participant set, when known (ISO-8601); the backend clamps the expiry to it. */
-    readonly maxRecordTime?: string;
   }>;
   /**
    * Execute the signed submission and wait for its completion. Use the same participant user as `prepareSubmission`,
@@ -1481,7 +1488,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
    * How long a prepared operation stays signable (approval included). Defaults to 5 minutes
    * (`CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS`); at least 1 second and at most 24 hours (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`,
    * CIP-0107's window for end-user CC transactions), else construction throws `INVALID_SIGNING_REQUEST`. A transaction's
-   * expiry is clamped to the ledger's `maxRecordTime` and a transfer's or burn request's `executeBefore`. Raise the
+   * expiry is clamped to a transfer's or burn request's `executeBefore` and to the `maxRecordTime` the prepared
+   * transaction carries (hashing scheme V3; a later one than requested is refused). Raise the
    * providers' `maxPreparedTtlMs` with it. Every execute asks the ledger to deduplicate the command for the longer of
    * `ttlMs` and the operation's own lifetime (another instance may have prepared it, up to 24 hours), plus
    * {@link CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS}.
@@ -2146,9 +2154,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       requested,
       disclosedContracts,
     );
-    // Lifetime: min(ttlMs, the ledger's maxRecordTime, the command's executeBefore), never more than
-    // CANTON_PRIVY_MAX_PREPARED_TTL_MS. The expiry goes to the participant as maxRecordTime, so the synchronizer
-    // refuses the transaction after it too. The wire spec documents this (later PR).
+    // Lifetime: min(ttlMs, the command's executeBefore, the maxRecordTime the prepared transaction carries), never
+    // more than CANTON_PRIVY_MAX_PREPARED_TTL_MS. The expiry goes to the participant as maxRecordTime; under hashing
+    // scheme V3 the transaction carries it, so the synchronizer refuses the transaction after it too.
     const preparedAtMs = now();
     let notAfterMs = preparedAtMs + ttlMs;
     if (action?.action === "transfer" || action?.action === "requestBurn") {
@@ -2191,18 +2199,12 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       prepared.preparedTransaction.length === 0 ||
       typeof prepared.preparedTransactionHashHex !== "string" ||
       !PREPARED_HASH_HEX.test(prepared.preparedTransactionHashHex) ||
-      !HASHING_SCHEMES.includes(prepared.hashingSchemeVersion) ||
-      (prepared.maxRecordTime !== undefined &&
-        (typeof prepared.maxRecordTime !== "string" ||
-          !Number.isFinite(Date.parse(prepared.maxRecordTime))))
+      !HASHING_SCHEMES.includes(prepared.hashingSchemeVersion)
     ) {
       throw fail(
         CODES.internalError,
         "The ledger returned an invalid prepared transaction.",
       );
-    }
-    if (prepared.maxRecordTime !== undefined) {
-      notAfterMs = Math.min(notAfterMs, Date.parse(prepared.maxRecordTime));
     }
     // Never the participant's word for what the party signs: the backend recomputes the hash from the transaction
     // bytes, refuses a mismatch before any signature (user-signed or managed), and issues its own hash.
@@ -2218,6 +2220,50 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         { submitted: false },
         checked.cause,
       );
+    }
+    // The hash only proves the participant hashed the bytes it returned. The bytes must also be this request's: acting
+    // as this party only, under this command id, on this synchronizer. The transaction's nodes are not compared with
+    // the approved command; the participant is trusted for its ledger effects (see the README).
+    const { metadata } = checked;
+    const mismatch =
+      metadata.actAs.length !== 1 || metadata.actAs[0] !== account.partyId
+        ? "actAs"
+        : metadata.commandId !== commandId
+          ? "commandId"
+          : !isSameSynchronizer(synchronizerId, metadata.synchronizerId)
+            ? "synchronizerId"
+            : undefined;
+    if (mismatch !== undefined) {
+      throw fail(
+        CODES.internalError,
+        "The prepared transaction is not the requested command's; nothing was signed.",
+        { submitted: false },
+        new Error(
+          `The prepared transaction's ${mismatch} differs from the request's.`,
+        ),
+      );
+    }
+    // The ledger's bound is the one the signed bytes carry (hashing scheme V3 covers maxRecordTime; V2 refuses it
+    // above). A participant may set an earlier bound than requested, never a later one.
+    if (metadata.maxRecordTimeMicros !== undefined) {
+      if (metadata.maxRecordTimeMicros > BigInt(notAfterMs) * 1_000n) {
+        throw fail(
+          CODES.internalError,
+          "The prepared transaction's maxRecordTime is later than requested; nothing was signed.",
+          { submitted: false },
+        );
+      }
+      notAfterMs = Math.min(
+        notAfterMs,
+        Number(metadata.maxRecordTimeMicros / 1_000n),
+      );
+      if (notAfterMs < preparedAtMs + 1_000) {
+        throw fail(
+          CODES.internalError,
+          "The prepared transaction's maxRecordTime leaves no time to sign; nothing was signed.",
+          { submitted: false },
+        );
+      }
     }
     try {
       return await issuer.issue<Cip103SubmissionState>({

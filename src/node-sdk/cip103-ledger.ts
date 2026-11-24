@@ -54,7 +54,8 @@ export interface CantonPrivyNodeSdkLedgerClient {
  *
  * - `prepareSubmission` posts `/v2/interactive-submission/prepare` as `userId`, acting as the party only (`actAs:
  *   [partyId]`, `readAs: []`), and returns the prepared hash as hex (which the backend recomputes from the transaction
- *   and refuses on a mismatch, before anything is signed), with the backend's `maxRecordTime` (the operation's expiry).
+ *   and refuses on a mismatch, before anything is signed). Under `HASHING_SCHEME_VERSION_V3` it sends the backend's
+ *   `maxRecordTime` (the operation's expiry), which V3's hash covers; under V2, whose hash does not, it leaves it out.
  * - `executeSubmissionAndWait` posts `/v2/interactive-submission/executeAndWait` as the same `userId` with the party's
  *   Ed25519 signature and the backend's deduplication period, so the participant refuses a replay of a signed operation
  *   on any instance. The client's errors pass through for the backend to classify.
@@ -126,8 +127,10 @@ export function createNodeSdkCip103Ledger(options: {
             input.packageIdSelectionPreference ?? [],
           verboseHashing: false,
           hashingSchemeVersion,
-          // The operation's expiry: the synchronizer refuses the transaction recorded after it.
-          ...(input.maxRecordTime !== undefined
+          // The operation's expiry: the synchronizer refuses the transaction recorded after it. Only V3's hash covers
+          // maxRecordTime; a V2 transaction carrying one cannot be verified, so V2 does not send it.
+          ...(input.maxRecordTime !== undefined &&
+          hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
             ? { maxRecordTime: input.maxRecordTime }
             : {}),
         },

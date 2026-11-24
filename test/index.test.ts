@@ -563,15 +563,19 @@ describe("user-signed onboarding", () => {
   });
 
   it.each(PRIVY_DECLINES)(
-    "%s in Privy is USER_REJECTED and allocates nothing",
-    async (_name, make) => {
+    "%s in Privy is USER_REJECTED (declined in %s) and allocates nothing",
+    async (_name, make, declinedIn) => {
       const { signRawHash, partyLedger, onboard } = await userSignedSetup();
       signRawHash.mockRejectedValueOnce(make() as never);
       const error: unknown = await onboard().catch((caught: unknown) => caught);
       expect(error).toBeInstanceOf(CantonPrivyError);
       expect(error).toMatchObject({
         code: "USER_REJECTED",
-        safeContext: { declinedIn: "privy-mfa" },
+        safeContext: { declinedIn },
+        message:
+          declinedIn === "privy-mfa"
+            ? "The user cancelled Privy's verification; nothing was signed."
+            : "The user declined the app's signing prompt; nothing was signed.",
       });
       expect(isCantonPrivyUserRejection(error)).toBe(true);
       expect(partyLedger.allocate).not.toHaveBeenCalled();

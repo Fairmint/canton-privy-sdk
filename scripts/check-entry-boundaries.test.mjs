@@ -14,6 +14,8 @@ import { fileURLToPath } from "node:url";
 
 import {
   ALLOWED_CORE_DEPENDENCIES,
+  SERVER_ONLY_DEPENDENCIES,
+  allowedPackagesFor,
   assertDependencyPolicy,
   assertNoOptionalEntryImport,
   assertSafeEntrySource,
@@ -242,6 +244,57 @@ test("the import graph walker rejects a core entry that reaches the node-sdk ent
   }
 });
 
+for (const entry of ["index", "browser"]) {
+  for (const name of SERVER_ONLY_DEPENDENCIES) {
+    test(`the import graph walker rejects ${name} reached from the ${entry} entry`, () => {
+      const dir = writeFixture({
+        [`${entry}.js`]: 'export { p } from "./internal/provider.js";',
+        [`${entry}.d.ts`]: "export {};",
+        "internal/provider.js": `import { x } from "${name}";\nexport const p = x;`,
+      });
+      try {
+        assert.throws(
+          () =>
+            checkEntryImportGraph({
+              distDir: dir,
+              entry,
+              allowedPackages: allowedPackagesFor(
+                entry,
+                ALLOWED_CORE_DEPENDENCIES,
+              ),
+            }),
+          new RegExp(`${entry} entry imports ${name.replace("/", "\\/")}`, "u"),
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+}
+
+test("the server entry may load the server-only dependencies", () => {
+  const dir = writeFixture({
+    "server.js":
+      'import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";\nimport { PreparedTransaction } from "@canton-network/core-ledger-proto";',
+    "server.d.ts": "export {};",
+  });
+  try {
+    assert.deepEqual(
+      checkEntryImportGraph({
+        distDir: dir,
+        entry: "server",
+        allowedPackages: allowedPackagesFor(
+          "server",
+          ALLOWED_CORE_DEPENDENCIES,
+        ),
+      }).packages,
+      ["@canton-network/core-ledger-proto", "@canton-network/core-tx-hashing"],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the import graph walker accepts the optional entry with its peer", () => {
   const dir = writeFixture({
     "node-sdk.js":
@@ -271,6 +324,7 @@ test("the import graph walker accepts the optional entry with its peer", () => {
 
 const goodPackage = () => ({
   dependencies: {
+    "@canton-network/core-ledger-proto": "1.17.0",
     "@canton-network/core-tx-hashing": "1.2.0",
     "@noble/hashes": "2.4.0",
     zod: "4.6.7",
@@ -419,6 +473,13 @@ test("the built entries pass the graph and dependency checks", (context) => {
     );
   }
   assert.ok(results["node-sdk"].packages.includes("@fairmint/canton-node-sdk"));
+  // Only the server entry loads the prepared-transaction hashing and its protobuf runtime.
+  for (const name of SERVER_ONLY_DEPENDENCIES) {
+    assert.ok(results.server.packages.includes(name), name);
+    for (const entry of ["index", "browser"]) {
+      assert.ok(!results[entry].packages.includes(name), `${entry}: ${name}`);
+    }
+  }
   for (const entry of ["index", "browser", "server", "node-sdk"]) {
     assert.ok(!results[entry].packages.includes("@privy-io/node"), entry);
   }

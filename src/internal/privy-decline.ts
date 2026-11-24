@@ -1,8 +1,10 @@
 /**
- * Why Privy's `signRawHash` rejected: the user declining (cancelling Privy's MFA step), reported as 4001, or anything
- * else (a failure, reported as not submitted).
+ * Why Privy's `signRawHash` rejected: the user declining, reported as 4001, where they declined (`privy-mfa`: Privy's
+ * MFA step; `app-sign-wrapper`: the app's own prompt around `signRawHash`), or anything else (a failure, reported as not
+ * submitted).
  */
-export type PrivySignRejection = "user-declined" | "failure";
+export type PrivySignRejection =
+  { readonly declinedIn: "privy-mfa" | "app-sign-wrapper" } | "failure";
 
 /**
  * Classifies a rejection of Privy's `useSignRawHash().signRawHash` (`@privy-io/react-auth` >=3.51.4 <4) by its code,
@@ -18,7 +20,8 @@ export type PrivySignRejection = "user-declined" | "failure";
  *   `@privy-io/react-auth`'s own client error, a class it does not export; Privy recognizes it with this same test.
  *
  * A numeric `code === 4001` (EIP-1193 and CIP-0103 "user rejected") is a decline too, for an app that wraps
- * `signRawHash` behind a prompt of its own. Privy itself never throws 4001 here, and a string `"4001"` does not count.
+ * `signRawHash` behind a prompt of its own; it is reported as declined in `app-sign-wrapper`, not in Privy's MFA step.
+ * Privy itself never throws 4001 here, and a string `"4001"` does not count.
  *
  * Everything else is a failure: Privy's API errors (`PrivyApiError`, such as `mfa_required`, `policy_violation` or
  * `allowlist_rejected`), MFA timeouts and failed verifications, "Wallet not found", and anything unknown. The SDK used
@@ -37,11 +40,12 @@ export function classifyPrivySignRejection(error: unknown): PrivySignRejection {
   }
   try {
     const code: unknown = Reflect.get(error, "code");
-    if (code === "mfa_canceled" || code === 4001) return "user-declined";
+    if (code === "mfa_canceled") return { declinedIn: "privy-mfa" };
+    if (code === 4001) return { declinedIn: "app-sign-wrapper" };
     const type: unknown = Reflect.get(error, "type");
     if (type !== "client_error") return "failure";
     const message: unknown = Reflect.get(error, "message");
-    return message === "MFA canceled" ? "user-declined" : "failure";
+    return message === "MFA canceled" ? { declinedIn: "privy-mfa" } : "failure";
   } catch {
     return "failure";
   }

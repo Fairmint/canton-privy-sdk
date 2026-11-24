@@ -36,7 +36,7 @@ import type {
 export interface PrivyNodeClient {
   wallets(): {
     list(
-      query: { readonly external_id: string },
+      query: { readonly external_id: string; readonly include_archived: true },
       options?: { signal?: AbortSignal },
     ): PromiseLike<{ readonly data: readonly Wallet[] }>;
     create(input: PrivyWalletsService.CreateInput): PromiseLike<Wallet>;
@@ -124,6 +124,15 @@ export function createPrivyNodeManagedWalletAdapter(
     ) {
       throw ownershipMismatch();
     }
+    // An archived wallet is still the resource's wallet: refuse it rather than let the core create a replacement (a
+    // new key, so a new party).
+    if (wallet.archived_at != null) {
+      throw new CantonPrivyError(
+        "WALLET_OWNERSHIP_MISMATCH",
+        "wallet",
+        "The managed Privy wallet is archived; restore it in Privy (it is never replaced).",
+      );
+    }
     let quorum: KeyQuorum;
     try {
       quorum = await client
@@ -173,9 +182,13 @@ export function createPrivyNodeManagedWalletAdapter(
       for (const externalId of externalIds) {
         let wallets: readonly Wallet[];
         try {
+          // Archived wallets included: Privy hides them by default, and a hidden wallet would be replaced.
           const page = await client
             .wallets()
-            .list({ external_id: externalId }, signal ? { signal } : undefined);
+            .list(
+              { external_id: externalId, include_archived: true },
+              signal ? { signal } : undefined,
+            );
           wallets = page.data;
         } catch (error) {
           throw privyFailure(error, "wallet", "wallet lookup");
@@ -220,6 +233,22 @@ export function createPrivyNodeManagedWalletAdapter(
         throw authorizationKeyUnavailable();
       }
       if (!hasAuthorization(context)) throw authorizationKeyUnavailable();
+      let signFnFailed = false;
+      if (Array.isArray(context.sign_fns) && context.sign_fns.length > 0) {
+        context = {
+          ...context,
+          sign_fns: context.sign_fns.map(
+            (signFn) => async (payload: Uint8Array) => {
+              try {
+                return await signFn(payload);
+              } catch (error) {
+                signFnFailed = true;
+                throw error;
+              }
+            },
+          ),
+        };
+      }
       let response: { readonly encoding: string; readonly signature: string };
       try {
         // Privy's rawSign takes no abort signal; the core races the abort itself.
@@ -230,6 +259,16 @@ export function createPrivyNodeManagedWalletAdapter(
           authorization_context: context,
         });
       } catch (error) {
+        // @privy-io/node calls the context's `sign_fns` (a KMS key) before any HTTP request; their failure is the
+        // app's signing key, not Privy, and may be transient. No cause: a KMS error may name its key handle.
+        if (signFnFailed) {
+          throw new CantonPrivyError(
+            "AUTHORIZATION_KEY_UNAVAILABLE",
+            "authorization-key",
+            "The Privy authorization key could not sign the request.",
+            { retryable: true },
+          );
+        }
         throw privyFailure(error, "raw-sign", "raw signing");
       }
       if (
@@ -250,7 +289,8 @@ export function createPrivyNodeManagedWalletAdapter(
 
 /**
  * The {@link PrivyManagedAuthorizationKeyRef} of a Privy authorization private key (base64 PKCS#8 P-256, as Privy's
- * dashboard and `generateP256KeyPair` give it; whitespace and a `wallet-auth:` prefix are ignored): its public key, as
+ * dashboard and `generateP256KeyPair` give it; whitespace and a `wallet-auth:` prefix, or the legacy `wallet-api:` one
+ * `@privy-io/node` still accepts, are ignored): its public key, as
  * the base64 DER SPKI Privy names the wallet's owner with. The private key is neither returned nor kept.
  */
 export async function privyNodeAuthorizationKey(input: {
@@ -281,7 +321,9 @@ export async function privyNodeAuthorizationKey(input: {
   if (typeof input.privateKey !== "string") throw unavailable();
   try {
     const der = base64ToBytes(
-      input.privateKey.replace(/\s/gu, "").replace(/^wallet-auth:/u, ""),
+      input.privateKey
+        .replace(/\s/gu, "")
+        .replace(/^(?:wallet-auth|wallet-api):/u, ""),
     );
     const algorithm = { name: "ECDSA", namedCurve: "P-256" } as const;
     const privateKey = await globalThis.crypto.subtle.importKey(

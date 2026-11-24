@@ -16,13 +16,19 @@
   hash again before handing it to the ledger (defense in depth against a forged token). A prepared hash must now be 32
   bytes of hex. The browser trusts its own backend's operation and does not recompute (that would put protobuf decoding
   and the hashing library in `/browser`).
+- **The prepared transaction must be the requested one.** A matching hash only proves the participant hashed the bytes
+  it returned, so `prepare` also reads the transaction's metadata and refuses (-32603 `submitted: false`, before
+  anything is signed) one whose `actAs` is not exactly `[partyId]`, whose command ID differs, or whose synchronizer is
+  neither the requested one nor its physical form (`<id>::<protocol version>-<serial>`). The cause names the field, to
+  `onError` only. The transaction's nodes are not compared with the command the policy approved: the participant (and
+  a custom ledger port) is trusted for the transaction's ledger effects.
 
 ### Breaking
 
 - **The core no longer depends on a Canton client.** `@fairmint/canton-node-sdk` is now an optional peer dependency
   (`>=0.0.297 <0.1.0`), used only by the new `@fairmint/canton-privy-sdk/node-sdk` entry (server only). The root,
-  `/browser` and `/server` entries depend only on `@noble/hashes`, `zod` and `@canton-network/core-tx-hashing`, and
-  `npm ls --omit=dev` of an app that installs only this package shows nothing else.
+  `/browser` and `/server` entries depend only on `@noble/hashes`, `zod`, `@canton-network/core-tx-hashing` and
+  `@canton-network/core-ledger-proto` (the last two loaded by `/server` only), and `npm ls --omit=dev` of an app that installs only this package shows nothing else.
 - Moved from `/server` to `/node-sdk`: `createNodeSdkCip103Ledger`, `createNodeSdkPartyLedger`,
   `CantonPrivyNodeSdkLedgerClient` and `CantonPrivyNodeSdkRequestConfig`. Install `@fairmint/canton-node-sdk` to use
   them; without it, importing `/node-sdk` fails with `ERR_MODULE_NOT_FOUND`.
@@ -75,12 +81,15 @@
 authorizationContext })` takes the app's `PrivyClient` (typed as `PrivyNodeClient`, the part it calls) and a function
   from the wallet's `authorizationKey.keyRef` to Privy's authorization context (`authorization_private_keys`, or
   `sign_fns` for a KMS); `privyNodeAuthorizationKey({ keyRef, privateKey })` derives the `{ keyRef,
-publicKeyDerBase64 }` the wallet config takes from Privy's base64 PKCS#8 P-256 key. The adapter looks wallets up by
-  `external_id` in order, reads the owner from the wallet's key quorum and refuses (`WALLET_OWNERSHIP_MISMATCH`, before
+publicKeyDerBase64 }` the wallet config takes from Privy's base64 PKCS#8 P-256 key (a `wallet-auth:` prefix, or the
+  legacy `wallet-api:` one `@privy-io/node` still accepts, is ignored). The adapter looks wallets up by `external_id`
+  in order, archived ones included, refuses an archived wallet (`WALLET_OWNERSHIP_MISMATCH`: restored in Privy, never
+  replaced by a new wallet and so a new party), reads the owner from the wallet's key quorum and refuses (`WALLET_OWNERSHIP_MISMATCH`, before
   any signing) an owner that is not exactly one key at threshold 1 without users or nested quorums, a wallet with
   additional signers, and an exported or imported wallet; it creates `canton` wallets owned by the authorization key
   with the policy IDs and idempotency key, and raw-signs `0x` + the hash with the request expiry. No authorization
-  context for the key is `AUTHORIZATION_KEY_UNAVAILABLE` with no request to Privy. Privy failures are
+  context for the key is `AUTHORIZATION_KEY_UNAVAILABLE` with no request to Privy, and so is a `sign_fns` signer that
+  throws (retryable, no cause: no request reached Privy). Privy failures are
   `PRIVY_UNAVAILABLE` with `safeContext.privyStatus` only and no `cause`, since Privy's errors echo the response body;
   the app secret, the authorization key and signatures never reach a message, `safeContext` or `cause`. Every exact
   check (key, chain, address, external ID, owner key, policy set, signature) stays in the core. Tested against a fake
@@ -118,14 +127,18 @@ publicKeyDerBase64 }` the wallet config takes from Privy's base64 PKCS#8 P-256 k
   its providers, explicitly. The verifier accepts an operation of up to 24 hours from any instance holding the secret.
 - New root exports: `CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS` (5 minutes) and `CANTON_PRIVY_MAX_PREPARED_TTL_MS` (24 hours).
 - **The operation never outlives the ledger's bound.** The backend sends the operation's expiry as the prepare
-  request's `maxRecordTime`, so the synchronizer, not only the binding token, refuses the transaction afterwards. The
-  expiry is `min(issuedAt + ttlMs, a maxRecordTime the ledger port returns, a transfer's or burn request's
-executeBefore)`. A command whose `executeBefore` is less than a second away is refused before the ledger is called
-  (-32602, `submitted: false`), even under a custom `authorizeCommand`; the default token-wallet policy already refused
-  a past one. A port's `maxRecordTime` that is not a time is -32603 and nothing is issued.
-- `CantonPrivyCip103Ledger.prepareSubmission` gains an optional `input.maxRecordTime` (ISO-8601; custom ports should
-  forward it as the prepare request's `maxRecordTime`) and an optional `result.maxRecordTime` (an earlier bound, when
-  the port knows one). Both are optional, so existing ports keep working. `createNodeSdkCip103Ledger` forwards it.
+  request's `maxRecordTime`. The expiry is `min(issuedAt + ttlMs, a transfer's or burn request's executeBefore, the
+maxRecordTime the prepared transaction carries)`, read from the transaction's own metadata, never from the port. Only
+  hashing scheme V3 covers `maxRecordTime` (`@canton-network/core-tx-hashing` refuses a V2 transaction that carries one,
+  `FIELD_NOT_COVERED_BY_SCHEME`), so under V3 the synchronizer refuses the transaction after the expiry too; under V2
+  the binding token alone bounds it. A command whose `executeBefore` is less than a second away is refused before the
+  ledger is called (-32602, `submitted: false`), even under a custom `authorizeCommand`; the default token-wallet policy
+  already refused a past one. A transaction whose `maxRecordTime` is later than requested, or leaves less than a second
+  to sign, is -32603 `submitted: false` and nothing is issued.
+- `CantonPrivyCip103Ledger.prepareSubmission` gains an optional `input.maxRecordTime` (ISO-8601). Custom ports forward
+  it as the prepare request's `maxRecordTime` only under `HASHING_SCHEME_VERSION_V3`; under V2 they leave it out, since
+  the backend cannot verify a V2 transaction that carries one. It is optional, so existing ports keep working.
+  `createNodeSdkCip103Ledger` forwards it under V3 only (its default is V2).
 - The internal issuer takes an optional `notAfterMs` and issues `expiresAt = min(issuedAt + ttlMs, notAfterMs)`.
 - With a longer lifetime, execute's ledger deduplication period grows with it (up to 24 hours + 5 minutes, still under
   Canton's 7-day default maximum), and so do the replay-claim window and the window an approval may take.
@@ -144,8 +157,9 @@ executeBefore)`. A command whose `executeBefore` is less than a second away is r
 - **`appConfirm` must resolve a boolean.** `false` is the user declining (4001, `USER_REJECTED`), as before; any other
   value (`undefined`, `"true"`, 1, an object) is now a failure (-32000 not submitted, `PRIVY_SIGNING_FAILED` not
   retryable), not a decline. Nothing is signed either way.
-- Onboarding's `USER_REJECTED` carries `safeContext.declinedIn`: `app-confirm` or `privy-mfa`. Not on the provider's
-  wire.
+- Onboarding's `USER_REJECTED` carries `safeContext.declinedIn`: `app-confirm`, `privy-mfa` (Privy's MFA cancel), or
+  `app-sign-wrapper` (a numeric 4001 from the app's own prompt around `signRawHash`, with its own message). Not on the
+  provider's wire.
 - `@privy-io/react-auth` `>=3.51.4 <4` is declared as an optional peer dependency (the SDK still never imports it; 3.51.4
   is the first release whose `signRawHash` runs Privy's MFA step). README "Supported Privy versions".
 - `npm run check:boundaries` requires `@privy-io/react-auth` to be an optional peer and a devDependency, never a
@@ -164,10 +178,28 @@ executeBefore)`. A command whose `executeBefore` is less than a second away is r
   shapes; the old message-only fixture is a failure test.
 - Prepared-operation lifetime: the default, a 24-hour `ttlMs` signable until its expiry and verified on an instance
   whose own `ttlMs` is 1 minute, the ceiling and non-positive or fractional values refused at construction (issuer,
-  backend, `createCantonPrivyServer`, both providers), clamping to the ledger's `maxRecordTime` (execute then -32002,
-  ledger untouched) and to a transfer's or burn request's `executeBefore`, an invalid ledger `maxRecordTime`, a past
+  backend, `createCantonPrivyServer`, both providers), clamping to an earlier `maxRecordTime` in a V3 prepared
+  transaction's metadata (execute then -32002, ledger untouched) and to a transfer's or burn request's
+  `executeBefore`, a V3 transaction carrying the requested `maxRecordTime` signed and executed, a port's echoed
+  `maxRecordTime` ignored, a later or under-a-second `maxRecordTime` in the transaction refused, a V2 transaction
+  carrying `maxRecordTime` refused through the real hash check (`FIELD_NOT_COVERED_BY_SCHEME`), a past
   `executeBefore` under a permissive policy, the default provider refusing a 6-minute operation, and
-  `createNodeSdkCip103Ledger` posting `maxRecordTime` only when given. The cross-instance deduplication test now runs
+  `createNodeSdkCip103Ledger` posting `maxRecordTime` only when given and only under V3. The test ledger, like
+  `createNodeSdkCip103Ledger`, forwards `maxRecordTime` under V3 only.
+- Prepared-transaction binding: a correctly hashed transaction acting as another party, as the party and another, as
+  no one, under another command ID, on another synchronizer, or on a synchronizer whose id only starts with the
+  requested one is refused before the app, Privy or execute; the physical synchronizer form is accepted under V2 and
+  V3. The captured participant vectors (which act as the vectors' own party, whose key the tests do not hold) are now
+  checked directly (hash and metadata) and, end to end, refused as another party's transaction after their hash
+  matched; end-to-end signing and execute run on transactions built with the same hashing library.
+- `/privy-node`: an archived wallet (current or legacy external ID) is found (`include_archived`) and refused, never
+  replaced, with or without `allowCreate`; a throwing `sign_fns` signer is `AUTHORIZATION_KEY_UNAVAILABLE`, retryable,
+  with no cause and no raw-sign request; `privyNodeAuthorizationKey` accepts the legacy `wallet-api:` prefix; the
+  managed seam raw-signs under the validated key reference even when the app's config object changes during the
+  wallet lookup. The fake Privy API hides archived wallets unless `include_archived=true`, as Privy does.
+- `npm run check:boundaries`: the root and `/browser` graphs refuse `@canton-network/core-tx-hashing` and
+  `@canton-network/core-ledger-proto`; `/server` may load them. Declines: each decline shape's `declinedIn`
+  (`privy-mfa` or `app-sign-wrapper`) and message. The cross-instance deduplication test now runs
   on a fixed clock (the lifetime is measured from before the ledger's prepare).
 - Negative tests from the grant, end to end through the CIP-0103 backend and the browser provider: an execute whose
   binding token carries other prepared-transaction bytes under the original MAC, a token for the same operation issued
@@ -183,7 +215,12 @@ executeBefore)`. A command whose `executeBefore` is less than a second away is r
 - `@fairmint/canton-node-sdk` moved from `dependencies` to an optional peer dependency (`>=0.0.297 <0.1.0`) and a
   devDependency (0.0.297, for the tests and the differential test).
 - Added `@canton-network/core-tx-hashing` 1.2.0 (Apache-2.0; it brings `@canton-network/core-ledger-proto` and
-  `@protobuf-ts/runtime`). Only `./server` loads it: `src/server/prepared-hash.ts`, never the root or `/browser` entry.
+  `@protobuf-ts/runtime`) and `@canton-network/core-ledger-proto` 1.17.0 (the version core-tx-hashing pins exactly; it
+  decodes the prepared transaction's metadata). Only `./server` loads them: `src/server/prepared-hash.ts`, never the
+  root or `/browser` entry. `npm run check:boundaries` now enforces that: the root and `/browser` import graphs may
+  reach only `@noble/hashes` and `zod`.
+- `LICENSE` carries `@fairmint/canton-node-sdk`'s MIT copyright and permission notice for the external-party code
+  ported from it (`src/internal/external-parties.ts`), so the published package includes it.
 - `@privy-io/node` is an optional peer dependency (`>=0.42.0 <0.43.0`, the first release with the `canton` chain type)
   and a devDependency (0.42.0), used for types by `/privy-node` only. The core installs without it.
 - `@privy-io/react-auth` is an optional peer dependency (`>=3.51.4 <4`) and a devDependency (3.52.1), with
