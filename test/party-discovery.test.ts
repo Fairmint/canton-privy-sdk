@@ -332,6 +332,7 @@ describe("backend listParties", () => {
       { hints: "wallet" },
       { hints: ["a::b"] },
       { hints: ["wallet:"] },
+      { hints: ["my/app"] },
       { hints: Array.from({ length: 17 }, (_, index) => `h${index}`) },
       { other: true },
     ]) {

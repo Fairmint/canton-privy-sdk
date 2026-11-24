@@ -68,6 +68,7 @@ import {
 import {
   discoverExternalParties,
   isExternalPartyError,
+  isExternalPartyHint,
   type ExternalPartyDiscovery,
   type ExternalPartyListAnswer,
   type ExternalPartyLookupAnswer,
@@ -2549,11 +2550,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         (!Array.isArray(hintsParam) ||
           hintsParam.length > MAX_LISTED_HINTS ||
           !hintsParam.every(
-            (hint) =>
-              isBoundedIdentifier(hint) &&
-              !hint.includes("::") &&
-              // A trailing ':' runs into the separator: node-sdk refuses such a hint.
-              !hint.endsWith(":"),
+            // Daml-LF Party characters, no `::` and no trailing `:` (node-sdk's rule for a hint).
+            (hint) => isBoundedIdentifier(hint) && isExternalPartyHint(hint),
           )))
     ) {
       throw badParams(
