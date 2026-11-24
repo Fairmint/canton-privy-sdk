@@ -41,6 +41,7 @@ import {
 import { onboardCantonPrivyParty as onboardUserSignedParty } from "../src/browser.js";
 import {
   allowAllPolicy,
+  buildPreparedTransaction,
   createAuthorizationKey,
   createEd25519Key,
   createManagedAdapter,
@@ -118,14 +119,15 @@ type Key = Awaited<ReturnType<typeof createKey>>;
 function createLedger(overrides: Partial<CantonPrivyCip103Ledger> = {}) {
   let hashes = 0;
   const prepareSubmission = vi.fn<CantonPrivyCip103Ledger["prepareSubmission"]>(
-    async () => {
+    async (input) => {
       hashes += 1;
-      return {
-        preparedTransaction: bytesToBase64(new TextEncoder().encode("tx")),
-        // A fresh hash per prepare, as Canton's prepared transactions differ.
-        preparedTransactionHashHex: hashes.toString(16).padStart(64, "0"),
-        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
-      };
+      // A fresh transaction (and hash) per prepare, as Canton's prepared transactions differ.
+      return buildPreparedTransaction({
+        partyId: input.partyId,
+        commandId: input.commandId,
+        synchronizerId: input.synchronizerId,
+        note: String(hashes),
+      });
     },
   );
   const executeSubmissionAndWait = vi.fn<
@@ -474,7 +476,7 @@ describe("CIP-0103 provider", () => {
     expect(privy.signRawHash).toHaveBeenCalledWith({
       address: key.address,
       chainType: "canton",
-      hash: `0x${"0".repeat(63)}1`,
+      hash: `0x${(await (ledger.mocks.prepareSubmission.mock.results[0]?.value as Promise<{ preparedTransactionHashHex: string }>)).preparedTransactionHashHex}`,
     });
 
     // A reused command ID is the safe retry; the ledger deduplicates it.
@@ -2751,13 +2753,13 @@ describe("privy-managed provider", () => {
   it("changes the raw-sign idempotency key when the expiry changes", async () => {
     let clock = Date.now();
     const ledger = createTestLedger();
-    // The same prepared hash every time: only the expiry differs between the two signatures.
-    ledger.prepareSubmission.mockImplementation(async () => ({
-      preparedTransaction: "dHg=",
-      preparedTransactionHashHex: "ab".repeat(32),
-      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
-    }));
     const setup = await managedSetup({ ledger, now: () => clock });
+    // The same prepared transaction (and hash) every time: only the expiry differs between the two signatures.
+    const same = await buildPreparedTransaction({
+      partyId: setup.key.partyId,
+      commandId: "cmd-1",
+    });
+    ledger.prepareSubmission.mockImplementation(async () => same);
     const provider = await setup.create();
     await provider.request(prepareExecute({ commandId: "cmd-1" }));
     clock += 1_000;

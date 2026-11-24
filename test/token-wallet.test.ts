@@ -25,6 +25,7 @@ import { classifyLedgerFailure } from "../src/internal/ledger-errors.js";
 import { MINT_OFFER_REJECT_REASON } from "../src/internal/token-wallet.js";
 import {
   createEd25519Key,
+  buildPreparedTransaction,
   createTestBackend,
   createTestLedger,
   createTestPartyLedger,
@@ -1780,12 +1781,18 @@ describe("createNodeSdkCip103Ledger", () => {
 
   it("drives the backend end to end, and a replay the participant refuses is -32002", async () => {
     const key = await createEd25519Key();
+    const built = await buildPreparedTransaction({
+      partyId: key.partyId,
+      commandId: "cmd-1",
+    });
     let executes = 0;
     const { client, posts } = fakeClient((url) => {
       if (url.endsWith("/prepare")) {
         return {
-          preparedTransaction: "dHg=",
-          preparedTransactionHash: bytesToBase64(new Uint8Array(32).fill(7)),
+          preparedTransaction: built.preparedTransaction,
+          preparedTransactionHash: bytesToBase64(
+            fromHex(built.preparedTransactionHashHex),
+          ),
           hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
         };
       }
@@ -1837,6 +1844,49 @@ describe("createNodeSdkCip103Ledger", () => {
         DeduplicationDuration: { value: { seconds: 600, nanos: 0 } },
       });
     }
+  });
+
+  it("drives the backend, which refuses a participant hash of another transaction before anything is signed", async () => {
+    const key = await createEd25519Key();
+    const executed = await buildPreparedTransaction({
+      partyId: key.partyId,
+      commandId: "cmd-1",
+      note: "what the participant would execute",
+    });
+    const shown = await buildPreparedTransaction({
+      partyId: key.partyId,
+      commandId: "cmd-1",
+      note: "what the participant claims the party signs",
+    });
+    const { client, posts } = fakeClient((url) => {
+      if (url.endsWith("/prepare")) {
+        return {
+          preparedTransaction: executed.preparedTransaction,
+          preparedTransactionHash: bytesToBase64(
+            fromHex(shown.preparedTransactionHashHex),
+          ),
+          hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+        };
+      }
+      return { updateId: "u-1", completionOffset: 3 };
+    });
+    const ledger = createNodeSdkCip103Ledger({
+      ledgerClient: client,
+      userId: "app-user",
+    });
+    const { backend } = await createTestBackend({ ledger: ledger as never });
+    await expect(
+      backend.handle(
+        envelope("prepare", key, { commandId: "cmd-1", command: mintAccept() }),
+        { type: "session" },
+      ),
+    ).resolves.toMatchObject({
+      status: 500,
+      body: { error: { code: -32603, data: { submitted: false } } },
+    });
+    expect(posts.map(({ url }) => url)).toEqual([
+      "https://participant.example/v2/interactive-submission/prepare",
+    ]);
   });
 
   it("refuses a client that is not a ledger client and an empty user", () => {

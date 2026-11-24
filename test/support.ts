@@ -1,6 +1,8 @@
 /** Test fixtures shared by the provider, onboarding and managed-wallet suites. */
 import { createHash } from "node:crypto";
 
+import { PreparedTransaction } from "@canton-network/core-ledger-proto";
+import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
 import { vi } from "vitest";
 
 import {
@@ -109,16 +111,117 @@ export async function createAuthorizationKey() {
   };
 }
 
+export type TestHashingScheme =
+  "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3";
+
+/**
+ * A real prepared transaction (one create node acting as `partyId`), as the JSON API returns it, with its Canton hash
+ * computed by `@canton-network/core-tx-hashing`. A different `note` or `commandId` gives a different hash, as Canton's
+ * prepared transactions differ per prepare.
+ */
+export async function buildPreparedTransaction(input: {
+  readonly partyId: string;
+  readonly commandId: string;
+  readonly note?: string;
+  readonly synchronizerId?: string;
+  readonly scheme?: TestHashingScheme;
+}): Promise<{
+  preparedTransaction: string;
+  preparedTransactionHashHex: string;
+  hashingSchemeVersion: TestHashingScheme;
+}> {
+  const scheme = input.scheme ?? "HASHING_SCHEME_VERSION_V2";
+  const templateId = {
+    packageId: "ab".repeat(32),
+    moduleName: "Test",
+    entityName: "Note",
+  };
+  const bytes = PreparedTransaction.toBinary(
+    PreparedTransaction.create({
+      transaction: {
+        version: "2.1",
+        roots: ["0"],
+        nodes: [
+          {
+            nodeId: "0",
+            versionedNode: {
+              oneofKind: "v1",
+              v1: {
+                nodeType: {
+                  oneofKind: "create",
+                  create: {
+                    lfVersion: "2.1",
+                    contractId: `00${"cd".repeat(33)}`,
+                    packageName: "test",
+                    templateId,
+                    argument: {
+                      sum: {
+                        oneofKind: "record",
+                        record: {
+                          recordId: templateId,
+                          fields: [
+                            {
+                              label: "owner",
+                              value: {
+                                sum: {
+                                  oneofKind: "party",
+                                  party: input.partyId,
+                                },
+                              },
+                            },
+                            {
+                              label: "note",
+                              value: {
+                                sum: {
+                                  oneofKind: "text",
+                                  text: input.note ?? "",
+                                },
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    },
+                    signatories: [input.partyId],
+                    stakeholders: [input.partyId],
+                  },
+                },
+              },
+            },
+          },
+        ],
+        nodeSeeds: [{ nodeId: 0, seed: new Uint8Array(32).fill(1) }],
+      },
+      metadata: {
+        submitterInfo: { actAs: [input.partyId], commandId: input.commandId },
+        synchronizerId: input.synchronizerId ?? SYNCHRONIZER,
+        transactionUuid: "53a00b41-b390-4313-80eb-f3ae2f7112e1",
+        preparationTime: 1792889563555048n,
+        inputContracts: [],
+      },
+    }),
+  );
+  return {
+    preparedTransaction: bytesToBase64(bytes),
+    preparedTransactionHashHex: toHex(
+      await computePreparedTransactionHash(bytes, scheme),
+    ),
+    hashingSchemeVersion: scheme,
+  };
+}
+
 export function createTestLedger() {
   let hashes = 0;
   const prepareSubmission = vi.fn<CantonPrivyCip103Ledger["prepareSubmission"]>(
-    async () => {
+    async (input) => {
       hashes += 1;
-      return {
-        preparedTransaction: bytesToBase64(new TextEncoder().encode("tx")),
-        preparedTransactionHashHex: hashes.toString(16).padStart(64, "0"),
-        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
-      };
+      // A fresh transaction (and hash) per prepare, as Canton's prepared transactions differ.
+      return buildPreparedTransaction({
+        partyId: input.partyId,
+        commandId: input.commandId,
+        synchronizerId: input.synchronizerId,
+        note: String(hashes),
+      });
     },
   );
   const executeSubmissionAndWait = vi.fn<

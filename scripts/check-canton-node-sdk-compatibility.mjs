@@ -20,6 +20,10 @@ const pinnedNodeSdkVersion = JSON.parse(
 ).dependencies["@fairmint/canton-node-sdk"];
 const requestedNodeSdkVersion =
   process.env.CANTON_NODE_SDK_VERSION?.trim() || pinnedNodeSdkVersion;
+/** The proto types the smoke's fake participant builds prepared transactions with (a devDependency here). */
+const ledgerProtoVersion = JSON.parse(
+  readFileSync(join(packageRoot, "package.json"), "utf8"),
+).devDependencies["@canton-network/core-ledger-proto"];
 let tarballPath;
 
 /**
@@ -53,6 +57,8 @@ import {
   onboardCantonPrivyParty as onboardManagedParty,
 } from "@fairmint/canton-privy-sdk/server";
 import { onboardCantonPrivyParty as onboardUserSignedParty } from "@fairmint/canton-privy-sdk/browser";
+import { PreparedTransaction } from "@canton-network/core-ledger-proto";
+import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
 
 const require = createRequire(import.meta.url);
 const Wallets = require("@fairmint/canton-node-sdk/build/src/wallets/index.js");
@@ -81,6 +87,54 @@ const signRawHashWith = (privateKey, address) => async (input) => {
 const privyWallet = privyCantonWallet(publicKeyBase64);
 const signRawHash = signRawHashWith(pair.privateKey, privyWallet.address);
 
+async function preparedTransactionFor(input, note) {
+  const templateId = { packageId: "ab".repeat(32), moduleName: "Test", entityName: "Note" };
+  const field = (label, sum) => ({ label, value: { sum } });
+  const create = {
+    lfVersion: "2.1",
+    contractId: "00" + "cd".repeat(33),
+    packageName: "test",
+    templateId,
+    argument: {
+      sum: {
+        oneofKind: "record",
+        record: {
+          recordId: templateId,
+          fields: [
+            field("owner", { oneofKind: "party", party: input.partyId }),
+            field("note", { oneofKind: "text", text: note }),
+          ],
+        },
+      },
+    },
+    signatories: [input.partyId],
+    stakeholders: [input.partyId],
+  };
+  const bytes = PreparedTransaction.toBinary(
+    PreparedTransaction.create({
+      transaction: {
+        version: "2.1",
+        roots: ["0"],
+        nodes: [{ nodeId: "0", versionedNode: { oneofKind: "v1", v1: { nodeType: { oneofKind: "create", create } } } }],
+        nodeSeeds: [{ nodeId: 0, seed: new Uint8Array(32).fill(1) }],
+      },
+      metadata: {
+        submitterInfo: { actAs: [input.partyId], commandId: input.commandId },
+        synchronizerId: input.synchronizerId,
+        transactionUuid: "53a00b41-b390-4313-80eb-f3ae2f7112e1",
+        preparationTime: 1792889563555048n,
+        inputContracts: [],
+      },
+    }),
+  );
+  const hash = await computePreparedTransactionHash(bytes, "HASHING_SCHEME_VERSION_V2");
+  return {
+    preparedTransaction: bytesToBase64(bytes),
+    preparedTransactionHashHex: toHex(hash),
+    hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+  };
+}
+
 let hashes = 0;
 let failNextPrepare = false;
 const submitted = [];
@@ -93,11 +147,8 @@ const ledger = {
     }
     submitted.push(input.command);
     hashes += 1;
-    return {
-      preparedTransaction: "dHg=",
-      preparedTransactionHashHex: hashes.toString(16).padStart(64, "0"),
-      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
-    };
+    // A real prepared transaction (one create node, fresh per prepare) with its Canton hash: the backend recomputes it.
+    return preparedTransactionFor(input, String(hashes));
   },
   async executeSubmissionAndWait(input) {
     // The backend's ledger-side replay guard: the default 5-minute token lifetime plus the 5-minute skew margin.
@@ -527,6 +578,8 @@ try {
       "--package-lock=false",
       tarballPath,
       `@fairmint/canton-node-sdk@${requestedNodeSdkVersion}`,
+      // The smoke's fake participant builds real prepared transactions (core-tx-hashing comes with the tarball).
+      `@canton-network/core-ledger-proto@${ledgerProtoVersion}`,
     ],
     { cwd: compatibilityDir, stdio: "inherit" },
   );

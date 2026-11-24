@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.0-rc.14 (unreleased)
+
+### Security
+
+- **The CIP-0103 backend recomputes the prepared-transaction hash and never signs the participant's word for it.**
+  `prepare` hashes the participant's `preparedTransaction` itself under its `hashingSchemeVersion` (V2 or V3) with
+  `@canton-network/core-tx-hashing`, the hashing `@canton-network/wallet-sdk` ships, and refuses with -32603
+  `submitted: false` when the participant's `preparedTransactionHashHex` differs, or when the transaction cannot be
+  decoded or hashed (an unsupported node or Daml-LF version for the scheme, over the library's traversal limits, longer
+  than a binding token). The refusal comes before the operation is issued, so before the app's `appConfirm`, Privy's
+  `signRawHash`, the managed policy or Privy raw signing; the browser provider reports it as -32000 with
+  `backendCode: -32603`, and the cause (both hashes, or the library's `TxHashingError` and its `code`) goes to `onError`
+  only. The operation names the backend's own hash. `execute` checks the binding token's transaction against the signed
+  hash again before handing it to the ledger (defense in depth against a forged token). A prepared hash must now be 32
+  bytes of hex. The browser trusts its own backend's operation and does not recompute (that would put protobuf decoding
+  and the hashing library in `/browser`).
+
+### Changed
+
+- Custom `CantonPrivyCip103Ledger` ports and test doubles must return a real prepared transaction (the JSON API's base64
+  protobuf, unchanged) and Canton's own 32-byte hash of it; a placeholder transaction or hash is now refused.
+  `createNodeSdkCip103Ledger` already does.
+
+### Dependencies
+
+- Added `@canton-network/core-tx-hashing` 1.2.0 (Apache-2.0; it brings `@canton-network/core-ledger-proto` and
+  `@protobuf-ts/runtime`). Only `./server` loads it: `src/server/prepared-hash.ts`, never the root or `/browser` entry.
+
 ## 0.1.0-rc.13
 
 Privy's native `canton` wallet, and only it. A Privy `canton` wallet is Ed25519 and its `address` is the key's Canton

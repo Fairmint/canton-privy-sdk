@@ -38,6 +38,10 @@ import {
   packageNameOf,
   reportedId,
 } from "./simulatedRegistry.js";
+import {
+  decodePreparedTransactionNote,
+  encodePreparedTransaction,
+} from "./preparedTransaction.js";
 
 export const SIMULATION_AUDIENCE = "canton-privy-local-demo";
 export const SIMULATION_SYNCHRONIZER_ID = SIM_SYNCHRONIZER_ID;
@@ -226,21 +230,18 @@ export class SimulationLedger {
           contract.contractId ? [contract.contractId] : [],
         ),
       };
-      const transaction = JSON.stringify(payload);
-      return {
-        preparedTransaction: bytesToBase64(
-          new TextEncoder().encode(transaction),
-        ),
-        // Canton's prepared hashes differ per prepare; so do these.
-        preparedTransactionHashHex: await sha256Hex(
-          `${transaction}#${String(this.#prepared)}`,
-        ),
-        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
-      };
+      // A real prepared transaction (the backend recomputes its hash), fresh per prepare as Canton's are: its
+      // transaction UUID and preparation time differ.
+      return encodePreparedTransaction({
+        partyId: input.partyId,
+        commandId: input.commandId,
+        synchronizerId: input.synchronizerId,
+        note: JSON.stringify(payload),
+      });
     },
     executeSubmissionAndWait: async (input) => {
       const payload = JSON.parse(
-        new TextDecoder().decode(base64ToBytes(input.preparedTransaction)),
+        decodePreparedTransactionNote(input.preparedTransaction),
       ) as PreparedPayload;
       // Canton deduplicates per submitting party, so two parties may reuse a command ID.
       const dedupKey = JSON.stringify([payload.partyId, payload.commandId]);

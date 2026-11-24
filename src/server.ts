@@ -73,6 +73,7 @@ import {
   type ExternalPartyLookupAnswer,
 } from "@fairmint/canton-node-sdk/external-parties";
 import { classifyLedgerFailure } from "./internal/ledger-errors.js";
+import { checkPreparedTransactionHash } from "./server/prepared-hash.js";
 import { readCip103Reason } from "./internal/reason.js";
 import {
   cantonPrivyPolicyRefusalCause,
@@ -1099,7 +1100,12 @@ export type CantonPrivyCip103HashingScheme =
  * `@fairmint/canton-node-sdk`'s Ledger JSON API client; see the README).
  */
 export interface CantonPrivyCip103Ledger {
-  /** Prepare an interactive submission acting as `partyId` only (actAs = [partyId], readAs = []). */
+  /**
+   * Prepare an interactive submission acting as `partyId` only (actAs = [partyId], readAs = []). Return the
+   * participant's `preparedTransaction` unchanged and Canton's own 32-byte hash of it as hex: the backend recomputes the
+   * hash from the transaction under `hashingSchemeVersion` (with `@canton-network/core-tx-hashing`) and refuses a
+   * mismatch, or a transaction it cannot hash, with -32603 `submitted: false` before anything is signed.
+   */
   prepareSubmission(input: {
     readonly partyId: string;
     readonly commandId: string;
@@ -1227,6 +1233,8 @@ const HASHING_SCHEMES: readonly string[] = [
   "HASHING_SCHEME_VERSION_V2",
   "HASHING_SCHEME_VERSION_V3",
 ];
+/** A Canton prepared-transaction hash: SHA-256, 32 bytes, as hex. */
+const PREPARED_HASH_HEX = /^[0-9a-fA-F]{64}$/u;
 const DEFAULT_MAX_PAGE_SIZE = 1_000;
 /** Not found, method not allowed, not implemented: the participant does not serve the read. */
 /** A POST that only reads or prepares: node-sdk may retry it and keeps a 5xx's status. */
@@ -2130,11 +2138,27 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       typeof prepared.preparedTransaction !== "string" ||
       prepared.preparedTransaction.length === 0 ||
       typeof prepared.preparedTransactionHashHex !== "string" ||
+      !PREPARED_HASH_HEX.test(prepared.preparedTransactionHashHex) ||
       !HASHING_SCHEMES.includes(prepared.hashingSchemeVersion)
     ) {
       throw fail(
         CODES.internalError,
         "The ledger returned an invalid prepared transaction.",
+      );
+    }
+    // Never the participant's word for what the party signs: the backend recomputes the hash from the transaction
+    // bytes, refuses a mismatch before any signature (user-signed or managed), and issues its own hash.
+    const checked = await checkPreparedTransactionHash(
+      prepared.preparedTransaction,
+      prepared.hashingSchemeVersion,
+      prepared.preparedTransactionHashHex,
+    );
+    if (!checked.ok) {
+      throw fail(
+        CODES.internalError,
+        "The prepared transaction hash could not be verified against the transaction; nothing was signed.",
+        { submitted: false },
+        checked.cause,
       );
     }
     try {
@@ -2144,7 +2168,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         partyId: account.partyId,
         publicKeyBase64: account.publicKeyBase64,
         synchronizerId,
-        payloadHex: prepared.preparedTransactionHashHex,
+        payloadHex: checked.hashHex,
         context: {
           commandId,
           hashingSchemeVersion: prepared.hashingSchemeVersion,
@@ -2269,6 +2293,22 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       );
     }
     const commandId = state.commandId;
+    // Defense in depth: the transaction executed is the one whose hash the party signed. `prepare` already checked it,
+    // so this fails only on a forged binding token (a leaked secret) or a bug; the operation is already claimed in the
+    // replay store by then, and the participant would refuse the pair anyway.
+    const checked = await checkPreparedTransactionHash(
+      state.preparedTransaction,
+      state.hashingSchemeVersion,
+      operation.payloadHex,
+    );
+    if (!checked.ok) {
+      throw fail(
+        CODES.internalError,
+        "The prepared operation does not match its transaction.",
+        { commandId, submitted: false },
+        checked.cause,
+      );
+    }
     let result: unknown;
     progress.handedToLedger = true;
     try {
@@ -3213,7 +3253,8 @@ export interface CantonPrivyNodeSdkLedgerClient {
  * The backend's {@link CantonPrivyCip103Ledger} over `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, ready to use:
  *
  * - `prepareSubmission` posts `/v2/interactive-submission/prepare` as `userId`, acting as the party only (`actAs:
- *   [partyId]`, `readAs: []`), and returns the prepared hash as hex.
+ *   [partyId]`, `readAs: []`), and returns the prepared hash as hex (which the backend recomputes from the transaction
+ *   and refuses on a mismatch, before anything is signed).
  * - `executeSubmissionAndWait` posts `/v2/interactive-submission/executeAndWait` as the same `userId` with the party's
  *   Ed25519 signature and the backend's deduplication period, so the participant refuses a replay of a signed operation
  *   on any instance. The client's errors pass through for the backend to classify.
