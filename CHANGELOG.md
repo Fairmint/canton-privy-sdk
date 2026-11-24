@@ -13,11 +13,13 @@ Fixes to rc.9's setup session and identity-token reader in `@fairmint/canton-pri
   passes it) throws "User already has an embedded wallet.", and the session now answers that refusal `wallet-exists`
   (it was `failed`), releases the hold and selects the wallet once Privy lists it. The refusals are checked again when
   the write latch runs the step.
-- **A later login's first ready render selects only a linked embedded wallet.** After a logout or another user `id`,
-  Privy's list can lag and still show the previous user's wallet, so on that login's first ready update an embedded
-  wallet is selected only when `linkedAccounts` links its address; otherwise the session waits for the next ready
-  update that still lists it. Pass `user` with `linkedAccounts` for an immediate selection. A page's first login is
-  unchanged.
+- **A later login selects only a linked embedded wallet until Privy's list or `linkedAccounts` changes.** After a
+  logout or another user `id`, Privy's list can lag and still show the previous user's wallet for any number of
+  renders, so an embedded wallet is selected only when `linkedAccounts` links its address (ahead of any it does not
+  link), or once the embedded wallets Privy lists differ from those of that login's first ready update. Repeating the
+  lagging state never selects the previous user's wallet. Pass `user` with `linkedAccounts` for an immediate
+  selection. A page's first login is unchanged. An in-place switch whose first states carry no `id` is taken for the
+  same user until an `id` arrives (a known gap).
 - **New refusal `not-ready`.** `createWallet()` while Privy's wallet list is not ready (`walletStep` `loading`) is
   refused `not-ready` (it called Privy): the list may still bring the user's embedded wallet. Add it to an exhaustive
   switch over `CantonPrivySessionRefusal`.

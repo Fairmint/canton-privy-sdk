@@ -355,9 +355,13 @@ describe("wallet selection", () => {
     t.session.update(t.hook({ authenticated: false }));
     expect(t.session.getSnapshot().error).toBeNull();
 
-    // A later login: with no `linkedAccounts`, Privy's embedded wallet is selected from the login's second ready update.
-    t.session.update(t.hook({ wallets: [embedded(a!), embedded(b!)] }));
-    t.session.update(t.hook({ wallets: [embedded(a!), embedded(b!)] }));
+    // A later login: Privy's embedded wallet is selected at once when `linkedAccounts` links it.
+    t.session.update(
+      t.hook({
+        wallets: [embedded(a!), embedded(b!)],
+        user: linkedUser("alice", a!, b!),
+      }),
+    );
     await expect(t.session.load()).resolves.toEqual({ status: "failed" });
     // Selecting the same wallet again is no change: the failure stays.
     t.session.setWallet(t.session.getSnapshot().wallet!.address);
@@ -1342,9 +1346,8 @@ describe("load and the returning visit", () => {
     });
     // Logout and a new login while the first restore is still pending.
     t.session.update(t.hook({ authenticated: false }));
-    // A later login: with no `linkedAccounts`, Privy's embedded wallet is selected from the login's second ready update.
-    t.session.update(t.hook());
-    t.session.update(t.hook());
+    // A later login: Privy's embedded wallet is selected at once when `linkedAccounts` links it.
+    t.session.update(t.hook({ user: linkedUser("alice", key) }));
     gate.resolve({ audience: AUDIENCE, networkId: NETWORK_ID });
     await waitForPhase(t.session, "ready");
     expect(option.live.getRetainKey()).toBe(`alice::${key.fingerprint}`);
@@ -1368,9 +1371,8 @@ describe("load and the returning visit", () => {
     t.session.update(t.hook({ authenticated: false }));
     expect(t.session.getSnapshot().partyId).toBeNull();
     // The next login recovers the party again, with no further restore() call.
-    // A later login: with no `linkedAccounts`, Privy's embedded wallet is selected from the login's second ready update.
-    t.session.update(t.hook());
-    t.session.update(t.hook());
+    // A later login: Privy's embedded wallet is selected at once when `linkedAccounts` links it.
+    t.session.update(t.hook({ user: linkedUser("alice", key) }));
     await waitForPhase(t.session, "ready");
     expect(t.loadContext).toHaveBeenCalledTimes(2);
     expect(option.live.getRetainKey()).toBe(`alice::${key.fingerprint}`);
@@ -2882,9 +2884,8 @@ const INTERRUPTS: Record<string, (t: RaceSetup) => void> = {
   // A logout and a login again with the same wallet: the old step's state must not reach the new login.
   "a logout": (t) => {
     t.session.update(t.hook({ authenticated: false }));
-    // With no `linkedAccounts`, the login's second ready update selects the wallet.
-    t.session.update(t.hook());
-    t.session.update(t.hook());
+    // `linkedAccounts` links the wallets, so the login's first ready update selects the wallet.
+    t.session.update(t.hook({ user: linkedUser("alice", ...t.keys) }));
   },
 };
 
@@ -3231,7 +3232,7 @@ describe("embedded wallets across logins", () => {
     ["a switch", false],
     ["a logout", true],
   ])(
-    "selects B's wallet on B's first ready update after %s when linkedAccounts links it, else on the next",
+    "selects B's wallet on B's first ready update after %s when linkedAccounts links it, else once linkedAccounts links it",
     async (_name, viaLogout) => {
       const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
       for (const linked of [true, false]) {
@@ -3261,12 +3262,24 @@ describe("embedded wallets across logins", () => {
           status: "refused",
           reason: "wallet-exists",
         });
+        // The same list again, any number of times, changes nothing until linkedAccounts links the wallet.
+        for (let i = 0; i < 3; i += 1) {
+          t.session.update(
+            t.hook({ wallets: [embedded(b!)], createWallet, user: userB }),
+          );
+          expect(t.session.getSnapshot().wallet?.address ?? null).toBe(
+            linked ? b!.address : null,
+          );
+        }
+        const userBLinked = linkedUser("B", b!);
         t.session.update(
-          t.hook({ wallets: [embedded(b!)], createWallet, user: userB }),
+          t.hook({ wallets: [embedded(b!)], createWallet, user: userBLinked }),
         );
         expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
         // Held over a momentary empty list: no second create.
-        t.session.update(t.hook({ wallets: [], createWallet, user: userB }));
+        t.session.update(
+          t.hook({ wallets: [], createWallet, user: userBLinked }),
+        );
         expect(t.session.getSnapshot().walletStep).toBe("unlisted");
         await expect(t.session.createWallet()).resolves.toEqual({
           status: "refused",
@@ -3296,7 +3309,7 @@ describe("embedded wallets across logins", () => {
     });
   });
 
-  it("selects B's wallet from B's second ready update when a list led the switch", async () => {
+  it("selects B's wallet once linkedAccounts links it when a list led the switch", async () => {
     const [b] = [await createEd25519Key("b")];
     const t = await setup({ keys: [b!] });
     const createWallet = vi.fn(async () => ({ address: b!.address }));
@@ -3312,6 +3325,14 @@ describe("embedded wallets across logins", () => {
     t.session.update(
       t.hook({ wallets: [embedded(b!)], createWallet, user: { id: "B" } }),
     );
+    expect(t.session.getSnapshot().wallet).toBeNull();
+    t.session.update(
+      t.hook({
+        wallets: [embedded(b!)],
+        createWallet,
+        user: linkedUser("B", b!),
+      }),
+    );
     expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
     // A logging in again with nothing listed is offered create: nothing was remembered for A.
     t.session.update(
@@ -3319,6 +3340,125 @@ describe("embedded wallets across logins", () => {
     );
     t.session.update(t.hook({ wallets: [], createWallet, user: { id: "A" } }));
     expect(t.session.getSnapshot().walletStep).toBe("create");
+  });
+
+  it.each([
+    ["a logout", true],
+    ["an in-place switch", false],
+  ])(
+    "a lagging list repeated on every render after %s never selects or holds A's wallet for B",
+    async (_name, viaLogout) => {
+      const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+      const t = await setup({ keys: [a!, b!] });
+      const createWallet = vi.fn(async () => ({ address: b!.address }));
+      t.session.update(
+        t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
+      );
+      expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
+      if (viaLogout) {
+        t.session.update(
+          t.hook({
+            authenticated: false,
+            wallets: [],
+            createWallet,
+            user: null,
+          }),
+        );
+      }
+      // The app calls update() on every render with the same lagging state object.
+      const lagging = t.hook({
+        wallets: [embedded(a!)],
+        createWallet,
+        user: { id: "B" },
+      });
+      for (let i = 0; i < 5; i += 1) {
+        t.session.update(lagging);
+        expect(t.session.getSnapshot().wallet).toBeNull();
+      }
+      // Privy catches up: B has no wallet, nothing is held over the empty list, and B gets exactly one create.
+      t.session.update(
+        t.hook({ wallets: [], createWallet, user: { id: "B" } }),
+      );
+      expect(t.session.getSnapshot()).toMatchObject({
+        wallet: null,
+        walletStep: "create",
+      });
+      await expect(t.session.createWallet()).resolves.toEqual({
+        status: "done",
+      });
+      expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+      await expect(t.session.createWallet()).resolves.toEqual({
+        status: "refused",
+        reason: "wallet-exists",
+      });
+      expect(createWallet).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ["a logout", true],
+    ["an in-place switch", false],
+  ])(
+    "after %s and a lagging list, selects B's wallet once Privy's list changes to include it",
+    async (_name, viaLogout) => {
+      const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+      const t = await setup({ keys: [a!, b!] });
+      const createWallet = vi.fn(async () => ({ address: b!.address }));
+      t.session.update(
+        t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
+      );
+      if (viaLogout) {
+        t.session.update(
+          t.hook({
+            authenticated: false,
+            wallets: [],
+            createWallet,
+            user: null,
+          }),
+        );
+      }
+      const lagging = t.hook({
+        wallets: [embedded(a!)],
+        createWallet,
+        user: { id: "B" },
+      });
+      t.session.update(lagging);
+      t.session.update(lagging);
+      expect(t.session.getSnapshot().wallet).toBeNull();
+      // Privy's list changes to B's own wallet (linkedAccounts not given): it is selected.
+      const caughtUp = t.hook({
+        wallets: [embedded(b!)],
+        createWallet,
+        user: { id: "B" },
+      });
+      t.session.update(caughtUp);
+      expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
+      t.session.update(caughtUp);
+      expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
+      await expect(t.session.createWallet()).resolves.toEqual({
+        status: "refused",
+        reason: "wallet-exists",
+      });
+      expect(createWallet).not.toHaveBeenCalled();
+    },
+  );
+
+  it("after a lagging list, selects B's wallet as soon as linkedAccounts links it", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const t = await setup({ keys: [a!, b!] });
+    t.session.update(t.hook({ wallets: [embedded(a!)], user: { id: "A" } }));
+    t.session.update(t.hook({ authenticated: false, wallets: [], user: null }));
+    const lagging = t.hook({ wallets: [embedded(a!)], user: { id: "B" } });
+    t.session.update(lagging);
+    t.session.update(lagging);
+    // Privy's list shows A's wallet and B's own, and linkedAccounts links B's: B's is selected, never A's.
+    t.session.update(
+      t.hook({
+        wallets: [embedded(a!), embedded(b!)],
+        user: linkedUser("B", b!),
+      }),
+    );
+    expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
   });
 });
 

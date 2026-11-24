@@ -759,10 +759,12 @@ from the current state only: the session remembers no wallet across renders to b
 enforces one embedded wallet per user. Its `createWallet()` without `createAdditional` (the session calls it with no
 options, so pass `useCreateWallet().createWallet` unwrapped) throws "User already has an embedded wallet." for a user
 who has one, and `createWallet()` answers that refusal `wallet-exists` (not `failed`), releases its hold and selects the
-wallet once Privy lists it. On the first ready render after a later login in the page (after a logout, or another
-user `id`), Privy's list may still be the previous user's, so an embedded wallet is selected then only when
-`linkedAccounts` links its address; otherwise the session waits for the next ready render that still lists it. A
-create that settles after a logout or another user selects nothing for the next user. While Privy's wallet list is not
+wallet once Privy lists it. After a later login in the page (after a logout, or another user `id`), Privy's list may
+still be the previous user's for any number of renders, so an embedded wallet is selected only when `linkedAccounts`
+links its address (ahead of any it does not link), or, with none linked, once the embedded wallets Privy lists differ
+from those of that login's first ready render: the session waits until Privy's list or `linkedAccounts` changes, not
+for the next render. An in-place switch whose first states carry no `id` is taken for the same user until an `id`
+arrives (a known gap). A create that settles after a logout or another user selects nothing for the next user. While Privy's wallet list is not
 ready (`walletStep` `loading`), which may still bring the user's embedded wallet, `createWallet()` is refused
 `not-ready`. Both refusals are checked again when the write latch runs the step. A selected external wallet does not
 block it by itself: with no embedded wallet listed, the embedded wallet is created beside it and then selected. While
