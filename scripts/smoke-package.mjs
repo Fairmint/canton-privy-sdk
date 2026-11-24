@@ -93,6 +93,8 @@ try {
       "const expected = {",
       "  root: [",
       '    "CANTON_PRIVY_SDK_VERSION",',
+      '    "CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS",',
+      '    "CANTON_PRIVY_MAX_PREPARED_TTL_MS",',
       '    "CantonPrivyCip103Error",',
       '    "CantonPrivyError",',
       '    "deriveCantonEd25519PublicKeyFingerprint",',

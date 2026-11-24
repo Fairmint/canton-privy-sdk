@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  CANTON_PRIVY_MAX_PREPARED_TTL_MS,
   CANTON_PRIVY_SDK_VERSION,
   CantonPrivyCip103Error,
   base64ToBytes,
@@ -166,6 +167,7 @@ async function createBackend(
     readonly replayStore?: CantonPrivyReplayStore;
     readonly partyLedger?: ReturnType<typeof createPartyLedger> | null;
     readonly authorizeParty?: () => boolean | Promise<boolean>;
+    readonly ttlMs?: number;
   } = {},
 ) {
   const ledger = options.ledger ?? createLedger();
@@ -178,6 +180,7 @@ async function createBackend(
     secret: SECRET,
     replayStore: options.replayStore ?? createInMemoryCantonPrivyReplayStore(),
     ...(options.now ? { now: options.now } : {}),
+    ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
     ledger,
     resolveAccount:
       options.resolveAccount ??
@@ -276,6 +279,8 @@ async function setup(
     ) => CantonPrivyCip103Client;
     readonly signingTimeoutMs?: number;
     readonly backendNow?: () => number;
+    readonly backendTtlMs?: number;
+    readonly maxPreparedTtlMs?: number;
     readonly authorizeCommand?: NonNullable<
       Parameters<typeof createBackend>[0]
     >["authorizeCommand"];
@@ -288,6 +293,9 @@ async function setup(
       : {}),
     ...(options.ledger ? { ledger: options.ledger } : {}),
     ...(options.backendNow ? { now: options.backendNow } : {}),
+    ...(options.backendTtlMs !== undefined
+      ? { ttlMs: options.backendTtlMs }
+      : {}),
   });
   const privy = privyWallet(key);
   const inner = createCantonPrivyFetchClient({
@@ -301,6 +309,9 @@ async function setup(
     partyId: key.partyId,
     networkId: "canton:devnet",
     backend: options.client ? options.client(inner) : inner,
+    ...(options.maxPreparedTtlMs !== undefined
+      ? { maxPreparedTtlMs: options.maxPreparedTtlMs }
+      : {}),
   });
   return { key, backend, ledger, privy, provider };
 }
@@ -483,6 +494,8 @@ describe("CIP-0103 provider", () => {
       command: mintOfferCommand(),
       disclosedContracts: [],
       synchronizerId: SYNCHRONIZER,
+      // The operation's expiry (this setup runs on the real clock).
+      maxRecordTime: expect.any(String),
     });
     expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2428,6 +2441,8 @@ describe("privy-managed provider", () => {
       readonly now?: () => number;
       readonly signal?: AbortSignal;
       readonly existing?: boolean;
+      readonly ttlMs?: number;
+      readonly maxPreparedTtlMs?: number;
       readonly policyIds?: readonly [string, ...string[]];
       readonly auth?:
         TestAuth | ((account: CantonPrivyCip103Account) => TestAuth);
@@ -2467,6 +2482,7 @@ describe("privy-managed provider", () => {
     const { backend, ledger } = await createTestBackend({
       ...(options.ledger ? { ledger: options.ledger } : {}),
       ...(options.now ? { now: options.now } : {}),
+      ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
       resolveAccount,
       authorizeCommand,
     });
@@ -2485,6 +2501,9 @@ describe("privy-managed provider", () => {
         ...(options.allowMessage ? { allowMessage: options.allowMessage } : {}),
         ...(options.now ? { now: options.now } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.maxPreparedTtlMs !== undefined
+          ? { maxPreparedTtlMs: options.maxPreparedTtlMs }
+          : {}),
       });
     return {
       key,
@@ -3018,6 +3037,33 @@ describe("privy-managed provider", () => {
     expect(calls[0]?.payloadHex).toBe(calls[1]?.payloadHex);
     expect(calls[0]?.expiresAt).not.toBe(calls[1]?.expiresAt);
     expect(calls[0]?.idempotencyKey).not.toBe(calls[1]?.idempotencyKey);
+  });
+
+  it("accepts a 24-hour operation with maxPreparedTtlMs at the ceiling, and refuses one out of range at construction", async () => {
+    const long = await managedSetup({
+      ttlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+      maxPreparedTtlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+    });
+    await expect(
+      (await long.create()).request(prepareExecute({ commandId: "cmd-24h" })),
+    ).resolves.toMatchObject({ tx: { status: "executed" } });
+    // The default provider refuses the same lifetime: deny by default.
+    const strict = await managedSetup({
+      ttlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+    });
+    await expect(
+      (await strict.create()).request(prepareExecute({ commandId: "cmd-24h" })),
+    ).rejects.toMatchObject({
+      code: -32000,
+      data: { commandId: "cmd-24h", submitted: false },
+    });
+    expect(strict.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    for (const maxPreparedTtlMs of [CANTON_PRIVY_MAX_PREPARED_TTL_MS + 1, 0]) {
+      const bad = await managedSetup({ maxPreparedTtlMs });
+      await expect(bad.create()).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+      });
+    }
   });
 });
 
@@ -3590,5 +3636,43 @@ describe("app approval and Privy raw-hash signing", () => {
     ).toBe(false);
     expect(isPrivyCantonEmbeddedWallet(null)).toBe(false);
     expect(isPrivyCantonEmbeddedWallet(undefined)).toBe(false);
+  });
+});
+
+describe("prepared-operation lifetime (user-signed provider)", () => {
+  it("accepts a 24-hour operation when maxPreparedTtlMs is raised to the ceiling", async () => {
+    const { provider, ledger, privy } = await setup({
+      backendTtlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+      maxPreparedTtlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+    });
+    await expect(
+      provider.request(prepareExecute({ commandId: "cmd-24h" })),
+    ).resolves.toMatchObject({ tx: { status: "executed" } });
+    expect(privy.calls).toHaveLength(1);
+    expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a 6-minute operation by default, before Privy signs", async () => {
+    const { provider, ledger, privy } = await setup({
+      backendTtlMs: 6 * 60_000,
+    });
+    await expect(
+      provider.request(prepareExecute({ commandId: "cmd-6m" })),
+    ).rejects.toMatchObject({
+      code: -32000,
+      data: { commandId: "cmd-6m", submitted: false },
+    });
+    expect(privy.calls).toHaveLength(0);
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("refuses maxPreparedTtlMs above 24 hours or zero at construction", async () => {
+    for (const maxPreparedTtlMs of [CANTON_PRIVY_MAX_PREPARED_TTL_MS + 1, 0]) {
+      await expect(setup({ maxPreparedTtlMs })).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message:
+          "maxPreparedTtlMs must be a whole number of milliseconds from 1 ms to 24 hours.",
+      });
+    }
   });
 });

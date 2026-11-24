@@ -107,8 +107,38 @@ publicKeyDerBase64 }` the wallet config takes from Privy's base64 PKCS#8 P-256 k
   (phase `input`). Either way it is refused before any Privy call, and no message names the key reference or the key.
   Raw signing passes Privy the trimmed `keyRef` that was validated, not the value as written.
 
+### Prepared-operation lifetime
+
+- **The default stays 5 minutes; an explicit lifetime may now go up to 24 hours (was 15 minutes).** The ceiling is
+  CIP-0107's window for end-user CC transactions, for asynchronous approval. `ttlMs` on `createCantonPrivyCip103Backend`
+  and `createCantonPrivyServer` (`/server`, `/node-sdk`) takes 1 second to 24 hours, and `maxPreparedTtlMs` on both
+  providers and both `onboardCantonPrivyParty` 1 ms to 24 hours; anything else (above the ceiling, zero, negative, not
+  a whole number) is refused at construction with `INVALID_SIGNING_REQUEST`. A provider still accepts at most 5 minutes
+  by default (deny by default): an app that wants long approval raises `ttlMs` on the backend and `maxPreparedTtlMs` on
+  its providers, explicitly. The verifier accepts an operation of up to 24 hours from any instance holding the secret.
+- New root exports: `CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS` (5 minutes) and `CANTON_PRIVY_MAX_PREPARED_TTL_MS` (24 hours).
+- **The operation never outlives the ledger's bound.** The backend sends the operation's expiry as the prepare
+  request's `maxRecordTime`, so the synchronizer, not only the binding token, refuses the transaction afterwards. The
+  expiry is `min(issuedAt + ttlMs, a maxRecordTime the ledger port returns, a transfer's or burn request's
+executeBefore)`. A command whose `executeBefore` is less than a second away is refused before the ledger is called
+  (-32602, `submitted: false`), even under a custom `authorizeCommand`; the default token-wallet policy already refused
+  a past one. A port's `maxRecordTime` that is not a time is -32603 and nothing is issued.
+- `CantonPrivyCip103Ledger.prepareSubmission` gains an optional `input.maxRecordTime` (ISO-8601; custom ports should
+  forward it as the prepare request's `maxRecordTime`) and an optional `result.maxRecordTime` (an earlier bound, when
+  the port knows one). Both are optional, so existing ports keep working. `createNodeSdkCip103Ledger` forwards it.
+- The internal issuer takes an optional `notAfterMs` and issues `expiresAt = min(issuedAt + ttlMs, notAfterMs)`.
+- With a longer lifetime, execute's ledger deduplication period grows with it (up to 24 hours + 5 minutes, still under
+  Canton's 7-day default maximum), and so do the replay-claim window and the window an approval may take.
+
 ### Tests
 
+- Prepared-operation lifetime: the default, a 24-hour `ttlMs` signable until its expiry and verified on an instance
+  whose own `ttlMs` is 1 minute, the ceiling and non-positive or fractional values refused at construction (issuer,
+  backend, `createCantonPrivyServer`, both providers), clamping to the ledger's `maxRecordTime` (execute then -32002,
+  ledger untouched) and to a transfer's or burn request's `executeBefore`, an invalid ledger `maxRecordTime`, a past
+  `executeBefore` under a permissive policy, the default provider refusing a 6-minute operation, and
+  `createNodeSdkCip103Ledger` posting `maxRecordTime` only when given. The cross-instance deduplication test now runs
+  on a fixed clock (the lifetime is measured from before the ledger's prepare).
 - Negative tests from the grant, end to end through the CIP-0103 backend and the browser provider: an execute whose
   binding token carries other prepared-transaction bytes under the original MAC, a token for the same operation issued
   under another secret with a genuine signature over the prepared hash, an extra `preparedTransaction` param, another

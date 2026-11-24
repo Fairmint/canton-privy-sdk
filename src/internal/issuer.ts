@@ -19,6 +19,10 @@ import {
 import { parseCantonPrivyPreparedOperation } from "./operation.js";
 import { isRecord } from "./cip103.js";
 import {
+  CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+  CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+} from "./lifetime.js";
+import {
   validateCantonSigningRequest,
   type CantonSigningContextValue,
 } from "./signing.js";
@@ -58,6 +62,11 @@ export interface IssueCantonPrivyOperationInput<
    * topology transactions). It is signed but not encrypted: the browser can read it, so never put secrets in it.
    */
   readonly state?: TState;
+  /**
+   * A time (ms since the epoch) the operation must not outlive, such as the ledger's `maxRecordTime` or the command's
+   * `executeBefore`. The expiry is `min(issuedAt + ttlMs, notAfterMs)`; one at or before the issue time is refused.
+   */
+  readonly notAfterMs?: number;
 }
 
 export interface VerifiedCantonPrivySubmission<
@@ -113,7 +122,10 @@ export async function createCantonPrivyOperationIssuer(options: {
   /** At least 32 bytes of secret key material, shared by every instance that verifies submissions. */
   readonly secret: string | Uint8Array;
   readonly replayStore: ReplayStore;
-  /** How long a prepared operation stays signable. Defaults to 5 minutes; at most 15 minutes. */
+  /**
+   * How long a prepared operation stays signable. Defaults to {@link CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS} (5 minutes); at
+   * least 1 second and at most {@link CANTON_PRIVY_MAX_PREPARED_TTL_MS} (24 hours).
+   */
   readonly ttlMs?: number;
   readonly now?: () => number;
 }): Promise<CantonPrivyOperationIssuer> {
@@ -129,12 +141,16 @@ export async function createCantonPrivyOperationIssuer(options: {
       `The binding secret must hold at least ${String(MIN_SECRET_BYTES)} bytes.`,
     );
   }
-  const ttlMs = options.ttlMs ?? 5 * 60_000;
-  if (!Number.isSafeInteger(ttlMs) || ttlMs < 1_000 || ttlMs > 15 * 60_000) {
+  const ttlMs = options.ttlMs ?? CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS;
+  if (
+    !Number.isSafeInteger(ttlMs) ||
+    ttlMs < 1_000 ||
+    ttlMs > CANTON_PRIVY_MAX_PREPARED_TTL_MS
+  ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "The prepared operation lifetime must be between 1 second and 15 minutes.",
+      "ttlMs must be a whole number of milliseconds from 1 second to 24 hours.",
     );
   }
   const now = options.now ?? Date.now;
@@ -157,6 +173,21 @@ export async function createCantonPrivyOperationIssuer(options: {
       const partyId = validateRequiredString(input.partyId, "partyId");
       const payloadHex = input.payloadHex.trim().toLowerCase();
       const issuedAtMs = now();
+      if (
+        input.notAfterMs !== undefined &&
+        !Number.isFinite(input.notAfterMs)
+      ) {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "notAfterMs must be a finite time.",
+        );
+      }
+      // Never outlive a bound the ledger or the command enforces; validation below refuses one already past.
+      const expiresAtMs = Math.min(
+        issuedAtMs + ttlMs,
+        input.notAfterMs ?? Number.POSITIVE_INFINITY,
+      );
       // Independent of the request ID: the signature covers only the payload, so one payload must be one operation
       // (one replay claim) however many requests name it. The request ID stays bound in the token.
       const operationId = deriveCantonPrivyStableId("op", [
@@ -177,7 +208,7 @@ export async function createCantonPrivyOperationIssuer(options: {
           payloadHex,
           payloadBase64: bytesToBase64(hexToBytes(payloadHex)),
           issuedAt: new Date(issuedAtMs).toISOString(),
-          expiresAt: new Date(issuedAtMs + ttlMs).toISOString(),
+          expiresAt: new Date(expiresAtMs).toISOString(),
           ...(input.context ? { context: input.context } : {}),
         },
         { publicKeyBase64, maxTtlMs: ttlMs, now: () => issuedAtMs },
@@ -293,7 +324,8 @@ export async function createCantonPrivyOperationIssuer(options: {
       const assertCurrent = () =>
         validateCantonSigningRequest(signingRequest, {
           publicKeyBase64: submittedKey,
-          maxTtlMs: 15 * 60_000,
+          // Another instance with a longer ttlMs may have issued it; the HMAC still binds the lifetime.
+          maxTtlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS,
           now,
         });
       assertCurrent();

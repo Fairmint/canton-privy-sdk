@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+  CANTON_PRIVY_MAX_PREPARED_TTL_MS,
   CantonPrivyCip103Error,
   CantonPrivyError,
   base64ToBytes,
@@ -122,6 +124,11 @@ function preparedFor(
 }
 
 describe("root protocol", () => {
+  it("exports the prepared-operation lifetime: 5 minutes by default, 24 hours at most", () => {
+    expect(CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS).toBe(5 * 60_000);
+    expect(CANTON_PRIVY_MAX_PREPARED_TTL_MS).toBe(24 * 60 * 60_000);
+  });
+
   it("derives stable fingerprints and collision-resistant IDs", async () => {
     const key = await createKey();
     expect(

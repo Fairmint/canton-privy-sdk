@@ -1064,7 +1064,7 @@ describe("createCantonPrivyServer construction", () => {
     expect(calls).toEqual([]);
   });
 
-  it("refuses a bad network, verifyRequest, limits, and onboarding without a party ledger", async () => {
+  it("refuses a bad network, verifyRequest, limits, ttlMs, and onboarding without a party ledger", async () => {
     const ledger = createTestLedger();
     const withLedger = { ...base, ledger, onboarding: false as const };
     for (const options of [
@@ -1074,11 +1074,26 @@ describe("createCantonPrivyServer construction", () => {
       { ...withLedger, limits: { writesPerMinute: 1.5 } },
       { ...withLedger, limits: { maxBodyBytes: 17 * 1024 * 1024 } },
       { ...withLedger, limits: { limiter: {} as never } },
+      // The prepared-operation lifetime: at most 24 hours, and positive.
+      { ...withLedger, ttlMs: 25 * 60 * 60_000 },
+      { ...withLedger, ttlMs: 24 * 60 * 60_000 + 1 },
+      { ...withLedger, ttlMs: 0 },
       { ...base, ledger },
     ]) {
       await expect(createCantonPrivyServer(options)).rejects.toMatchObject({
         code: "INVALID_SIGNING_REQUEST",
       });
     }
+    await expect(
+      createCantonPrivyServer({ ...withLedger, ttlMs: 25 * 60 * 60_000 }),
+    ).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      message:
+        "ttlMs must be a whole number of milliseconds from 1 second to 24 hours.",
+    });
+    // At the ceiling it builds.
+    await expect(
+      createCantonPrivyServer({ ...withLedger, ttlMs: 24 * 60 * 60_000 }),
+    ).resolves.toBeDefined();
   });
 });

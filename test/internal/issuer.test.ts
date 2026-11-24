@@ -4,6 +4,10 @@ import {
   deriveCantonEd25519PublicKeyFingerprint,
   type CantonPrivyPreparedOperation,
 } from "../../src/index.js";
+import {
+  CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+  CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+} from "../../src/index.js";
 import { createInMemoryCantonPrivyReplayStore } from "../../src/server.js";
 import {
   createCantonPrivyOperationIssuer,
@@ -367,8 +371,119 @@ describe("operation issuer", () => {
         audience: "explorer",
         secret: SECRET,
         replayStore,
-        ttlMs: 16 * 60_000,
+        ttlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS + 1,
       }),
-    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    ).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      message:
+        "ttlMs must be a whole number of milliseconds from 1 second to 24 hours.",
+    });
+    for (const ttlMs of [0, -1, 999, 1.5, Number.NaN, Infinity]) {
+      await expect(
+        createCantonPrivyOperationIssuer({
+          audience: "explorer",
+          secret: SECRET,
+          replayStore,
+          ttlMs,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    }
+  });
+});
+
+describe("prepared-operation lifetime", () => {
+  async function issuerWith(clock: { now: number }, ttlMs?: number) {
+    return createCantonPrivyOperationIssuer({
+      audience: "explorer",
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+      now: () => clock.now,
+      ...(ttlMs !== undefined ? { ttlMs } : {}),
+    });
+  }
+
+  function issueUntil(
+    issuer: CantonPrivyOperationIssuer,
+    key: Key,
+    notAfterMs: number,
+  ) {
+    return issuer.issue({
+      requestId: "request-1",
+      purpose: "interactive-submission",
+      partyId: key.partyId,
+      publicKeyBase64: key.publicKeyBase64,
+      synchronizerId: "global-domain::1220abcd",
+      payloadHex: HASH_HEX,
+      notAfterMs,
+    });
+  }
+
+  it("defaults to 5 minutes and caps at 24 hours", () => {
+    expect(CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS).toBe(5 * 60_000);
+    expect(CANTON_PRIVY_MAX_PREPARED_TTL_MS).toBe(24 * 60 * 60_000);
+  });
+
+  it("issues for the default lifetime when ttlMs is not given", async () => {
+    const issuer = await issuerWith({ now: START });
+    const prepared = await issueFor(issuer, await createKey());
+    expect(prepared.issuedAt).toBe(new Date(START).toISOString());
+    expect(Date.parse(prepared.expiresAt) - Date.parse(prepared.issuedAt)).toBe(
+      CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+    );
+  });
+
+  it("accepts a 24-hour lifetime, signable until it expires", async () => {
+    const clock = { now: START };
+    const issuer = await issuerWith(clock, CANTON_PRIVY_MAX_PREPARED_TTL_MS);
+    const key = await createKey();
+    const prepared = await issueFor(issuer, key);
+    expect(prepared.expiresAt).toBe(
+      new Date(START + CANTON_PRIVY_MAX_PREPARED_TTL_MS).toISOString(),
+    );
+    const submission = await submissionFor(key, prepared);
+    clock.now = Date.parse(prepared.expiresAt);
+    await expect(issuer.verifySubmission(submission)).rejects.toMatchObject({
+      code: "SIGNING_REQUEST_EXPIRED",
+    });
+    clock.now = START + CANTON_PRIVY_MAX_PREPARED_TTL_MS - 60_000;
+    await expect(issuer.verifySubmission(submission)).resolves.toMatchObject({
+      operation: { operationId: prepared.operationId },
+    });
+  });
+
+  it("verifies a 24-hour operation on an instance whose own ttlMs is 1 minute", async () => {
+    const clock = { now: START };
+    const long = await issuerWith(clock, CANTON_PRIVY_MAX_PREPARED_TTL_MS);
+    const short = await issuerWith(clock, 60_000);
+    const key = await createKey();
+    const prepared = await issueFor(long, key);
+    clock.now = START + 23 * 60 * 60_000;
+    await expect(
+      short.verifySubmission(await submissionFor(key, prepared)),
+    ).resolves.toMatchObject({
+      operation: { operationId: prepared.operationId },
+    });
+  });
+
+  it("clamps the expiry to notAfterMs", async () => {
+    const issuer = await issuerWith({ now: START }, 60 * 60_000);
+    const key = await createKey();
+    const clamped = await issueUntil(issuer, key, START + 2 * 60_000);
+    expect(clamped.expiresAt).toBe(new Date(START + 2 * 60_000).toISOString());
+    // A later bound leaves ttlMs in charge.
+    const unclamped = await issueUntil(issuer, key, START + 2 * 60 * 60_000);
+    expect(unclamped.expiresAt).toBe(
+      new Date(START + 60 * 60_000).toISOString(),
+    );
+  });
+
+  it("refuses a notAfterMs at or before the issue time, or not finite", async () => {
+    const issuer = await issuerWith({ now: START });
+    const key = await createKey();
+    for (const notAfterMs of [START, START - 1, Number.NaN, Infinity]) {
+      await expect(issueUntil(issuer, key, notAfterMs)).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+      });
+    }
   });
 });

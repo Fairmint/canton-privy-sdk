@@ -230,7 +230,10 @@ export async function createCantonPrivyCip103Provider<
   readonly backend: CantonPrivyCip103Client;
   /** An extra `signMessage` policy; every message the built-in checks accept is allowed by default. */
   readonly allowMessage?: (message: string) => boolean;
-  /** The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 15 minutes. */
+  /**
+   * The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours
+   * (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`). Must be at least the backend's `ttlMs`.
+   */
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
 }): Promise<CantonPrivyCip103Provider> {
@@ -316,6 +319,7 @@ export async function onboardCantonPrivyParty<
    * the ledger: an app label or a user-picked nickname, never personal data.
    */
   readonly hintBase?: string;
+  /** The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours. */
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
   readonly signal?: AbortSignal;

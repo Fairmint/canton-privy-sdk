@@ -54,7 +54,7 @@ export interface CantonPrivyNodeSdkLedgerClient {
  *
  * - `prepareSubmission` posts `/v2/interactive-submission/prepare` as `userId`, acting as the party only (`actAs:
  *   [partyId]`, `readAs: []`), and returns the prepared hash as hex (which the backend recomputes from the transaction
- *   and refuses on a mismatch, before anything is signed).
+ *   and refuses on a mismatch, before anything is signed), with the backend's `maxRecordTime` (the operation's expiry).
  * - `executeSubmissionAndWait` posts `/v2/interactive-submission/executeAndWait` as the same `userId` with the party's
  *   Ed25519 signature and the backend's deduplication period, so the participant refuses a replay of a signed operation
  *   on any instance. The client's errors pass through for the backend to classify.
@@ -126,6 +126,10 @@ export function createNodeSdkCip103Ledger(options: {
             input.packageIdSelectionPreference ?? [],
           verboseHashing: false,
           hashingSchemeVersion,
+          // The operation's expiry: the synchronizer refuses the transaction recorded after it.
+          ...(input.maxRecordTime !== undefined
+            ? { maxRecordTime: input.maxRecordTime }
+            : {}),
         },
         config,
         READ_REQUEST,

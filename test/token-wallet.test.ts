@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CANTON_PRIVY_CIP103_PROTOCOL,
   CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+  CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+  CANTON_PRIVY_MAX_PREPARED_TTL_MS,
   bytesToBase64,
   describeCantonPrivySigningIntent,
   parseCantonPrivyTokenWalletCommand,
@@ -1533,8 +1535,13 @@ describe("error causes", () => {
 
   it("deduplicates for the verified operation's lifetime, not just this instance's TTL", async () => {
     const key = await createEd25519Key();
-    const long = await createTestBackend({ ttlMs: 15 * 60_000 });
-    const short = await createTestBackend({ ttlMs: 60_000 });
+    // A fixed clock: the lifetime runs from the clock reading before the ledger's prepare, so a moving clock would trim
+    // the issued lifetime by the prepare's duration.
+    const long = await createTestBackend({
+      ttlMs: 15 * 60_000,
+      now: () => NOW,
+    });
+    const short = await createTestBackend({ ttlMs: 60_000, now: () => NOW });
     const prepared = await long.backend.handle(
       envelope("prepare", key, {
         commandId: "cmd-mixed",
@@ -1634,6 +1641,8 @@ describe("createNodeSdkCip103Ledger", () => {
         hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
       },
     });
+    // Without a maxRecordTime the body has no such key.
+    expect("maxRecordTime" in (posts[0]!.body as object)).toBe(false);
     await expect(
       ledger.executeSubmissionAndWait({
         partyId: ALICE,
@@ -1676,6 +1685,42 @@ describe("createNodeSdkCip103Ledger", () => {
       ledger.read({ requestMethod: "get", resource: "/v2/state/ledger-end" }),
     ).resolves.toEqual({ offset: 7 });
     expect(gets).toEqual(["https://participant.example/v2/state/ledger-end"]);
+  });
+
+  it("forwards the backend's maxRecordTime in the prepare body", async () => {
+    const { client, posts } = fakeClient(() => ({
+      preparedTransaction: "dHg=",
+      preparedTransactionHash: bytesToBase64(new Uint8Array([1, 2, 255])),
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    }));
+    const ledger = createNodeSdkCip103Ledger({
+      ledgerClient: client,
+      userId: "app-user",
+    });
+    await ledger.prepareSubmission({
+      partyId: ALICE,
+      commandId: "cmd-2",
+      command: mintAccept(),
+      disclosedContracts: [],
+      synchronizerId: "sync::1220",
+      maxRecordTime: "2026-11-20T12:05:00.000Z",
+    });
+    expect(posts[0]).toEqual({
+      url: "https://participant.example/v2/interactive-submission/prepare",
+      body: {
+        userId: "app-user",
+        commandId: "cmd-2",
+        commands: [mintAccept()],
+        actAs: [ALICE],
+        readAs: [],
+        synchronizerId: "sync::1220",
+        disclosedContracts: [],
+        packageIdSelectionPreference: [],
+        verboseHashing: false,
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+        maxRecordTime: "2026-11-20T12:05:00.000Z",
+      },
+    });
   });
 
   it("marks prepare and both active-contracts reads as reads, and the execute as a mutation", async () => {
@@ -3197,5 +3242,216 @@ describe("describeCantonPrivySigningIntent", () => {
       expect(detail(prompt, "Warning")).toBe("Contains hidden characters");
       expect(detail(prompt, "Command")).not.toContain(filler);
     }
+  });
+});
+
+describe("prepared-operation lifetime", () => {
+  type Prepared = {
+    operationId: string;
+    requestId: string;
+    bindingToken: string;
+    payloadHex: string;
+    issuedAt: string;
+    expiresAt: string;
+  };
+  const HOUR = 60 * 60_000;
+
+  async function prepareWith(
+    backend: Backend,
+    key: TestKey,
+    command: CantonPrivyCip103Command = mintAccept(),
+    commandId = "cmd-life",
+  ) {
+    return backend.handle(envelope("prepare", key, { commandId, command }), {
+      type: "session",
+    });
+  }
+
+  async function executeOp(backend: Backend, key: TestKey, op: Prepared) {
+    return backend.handle(
+      envelope("execute", key, {
+        operationId: op.operationId,
+        requestId: op.requestId,
+        bindingToken: op.bindingToken,
+        publicKeyBase64: key.publicKeyBase64,
+        signatureBase64: bytesToBase64(await key.sign(fromHex(op.payloadHex))),
+      }),
+      { type: "session" },
+    );
+  }
+
+  const resultOf = (response: { body: unknown }) =>
+    (response.body as { result: Prepared }).result;
+
+  it("defaults to 5 minutes and sends the expiry as the prepare's maxRecordTime", async () => {
+    const key = await createEd25519Key();
+    const { backend, ledger } = await createTestBackend({ now: () => NOW });
+    const op = resultOf(await prepareWith(backend, key));
+    expect(op.issuedAt).toBe(iso(0));
+    expect(op.expiresAt).toBe(iso(CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS));
+    expect(ledger.prepareSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({
+        maxRecordTime: iso(CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS),
+      }),
+    );
+  });
+
+  it("accepts an explicit 24-hour ttlMs, deduplicating for 24 hours plus the margin", async () => {
+    const key = await createEd25519Key();
+    let time = NOW;
+    const { backend, ledger } = await createTestBackend({
+      ttlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+      now: () => time,
+    });
+    const op = resultOf(await prepareWith(backend, key));
+    expect(op.expiresAt).toBe(iso(CANTON_PRIVY_MAX_PREPARED_TTL_MS));
+    expect(ledger.prepareSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({
+        maxRecordTime: iso(CANTON_PRIVY_MAX_PREPARED_TTL_MS),
+      }),
+    );
+    time = NOW + 23 * HOUR;
+    expect((await executeOp(backend, key, op)).status).toBe(200);
+    expect(ledger.executeSubmissionAndWait).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deduplicationPeriodMs:
+          CANTON_PRIVY_MAX_PREPARED_TTL_MS +
+          CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS,
+      }),
+    );
+  });
+
+  it("refuses at construction a ttlMs above 24 hours, zero or negative", async () => {
+    for (const ttlMs of [CANTON_PRIVY_MAX_PREPARED_TTL_MS + 1, 0, -1]) {
+      await expect(createTestBackend({ ttlMs })).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+      });
+    }
+  });
+
+  it("clamps the expiry to a maxRecordTime the ledger returns", async () => {
+    const key = await createEd25519Key();
+    const ledger = createTestLedger();
+    const prepare = ledger.prepareSubmission.getMockImplementation()!;
+    ledger.prepareSubmission.mockImplementation(async (input) => ({
+      ...(await prepare(input)),
+      maxRecordTime: iso(2 * 60_000),
+    }));
+    let time = NOW;
+    const { backend } = await createTestBackend({
+      ledger,
+      ttlMs: HOUR,
+      now: () => time,
+    });
+    const op = resultOf(await prepareWith(backend, key));
+    expect(op.expiresAt).toBe(iso(2 * 60_000));
+    // We still asked for the whole hour; the participant's earlier bound wins.
+    expect(ledger.prepareSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({ maxRecordTime: iso(HOUR) }),
+    );
+    time = NOW + 2 * 60_000;
+    await expect(executeOp(backend, key, op)).resolves.toMatchObject({
+      body: { error: { code: -32002 } },
+    });
+    expect(ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("issues nothing when the ledger returns an invalid maxRecordTime", async () => {
+    const key = await createEd25519Key();
+    const ledger = createTestLedger();
+    const prepare = ledger.prepareSubmission.getMockImplementation()!;
+    for (const maxRecordTime of ["nope", 42]) {
+      ledger.prepareSubmission.mockImplementation(
+        async (input) =>
+          ({
+            ...(await prepare(input)),
+            maxRecordTime,
+          }) as never,
+      );
+      const { backend } = await createTestBackend({ ledger, now: () => NOW });
+      await expect(prepareWith(backend, key)).resolves.toMatchObject({
+        body: {
+          error: {
+            code: -32603,
+            message: "The ledger returned an invalid prepared transaction.",
+          },
+        },
+      });
+    }
+  });
+
+  it("clamps the expiry to a transfer's or burn request's executeBefore", async () => {
+    const key = await createEd25519Key();
+    const { backend, ledger } = await createTestBackend({
+      ttlMs: HOUR,
+      now: () => NOW,
+      authorizeCommand: async () => true,
+    });
+    const transfer = resultOf(
+      await prepareWith(
+        backend,
+        key,
+        nodeSdk.transfer({
+          transfer: { sender: key.partyId, executeBefore: iso(3 * 60_000) },
+        }),
+        "transfer-1",
+      ),
+    );
+    expect(transfer.expiresAt).toBe(iso(3 * 60_000));
+    expect(ledger.prepareSubmission).toHaveBeenLastCalledWith(
+      expect.objectContaining({ maxRecordTime: iso(3 * 60_000) }),
+    );
+    const burn = resultOf(
+      await prepareWith(
+        backend,
+        key,
+        nodeSdk.requestBurn({
+          burn: { holder: key.partyId, executeBefore: iso(4 * 60_000) },
+        }),
+        "burn-1",
+      ),
+    );
+    expect(burn.expiresAt).toBe(iso(4 * 60_000));
+    // A later executeBefore leaves ttlMs in charge.
+    const later = resultOf(
+      await prepareWith(
+        backend,
+        key,
+        nodeSdk.transfer({
+          transfer: { sender: key.partyId, executeBefore: iso(DAY) },
+        }),
+        "transfer-2",
+      ),
+    );
+    expect(later.expiresAt).toBe(iso(HOUR));
+  });
+
+  it("refuses a past executeBefore before preparing, even under a permissive policy", async () => {
+    const key = await createEd25519Key();
+    const { backend, ledger } = await createTestBackend({
+      now: () => NOW,
+      authorizeCommand: async () => true,
+    });
+    for (const executeBefore of [iso(-1), iso(0), iso(999)]) {
+      await expect(
+        prepareWith(
+          backend,
+          key,
+          nodeSdk.transfer({
+            transfer: { sender: key.partyId, executeBefore },
+          }),
+        ),
+      ).resolves.toMatchObject({
+        status: 400,
+        body: {
+          error: {
+            code: -32602,
+            message: "The command's executeBefore has passed.",
+            data: { submitted: false },
+          },
+        },
+      });
+    }
+    expect(ledger.prepareSubmission).not.toHaveBeenCalled();
   });
 });

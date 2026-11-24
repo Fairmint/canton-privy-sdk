@@ -73,6 +73,7 @@ import {
   type ExternalPartyLookupAnswer,
 } from "./internal/external-parties.js";
 import { classifyLedgerFailure } from "./internal/ledger-errors.js";
+import { CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS } from "./internal/lifetime.js";
 import { checkPreparedTransactionHash } from "./server/prepared-hash.js";
 import {
   HASHING_SCHEMES,
@@ -287,6 +288,10 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
   readonly auth: CantonPrivyManagedAuth<TAuth>;
   /** Required to sign any message: a managed wallet signs none by default. */
   readonly allowMessage?: (message: string) => boolean;
+  /**
+   * The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours
+   * (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`). Must be at least the backend's `ttlMs`.
+   */
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
   /** Aborting it disconnects the provider. */
@@ -364,6 +369,10 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
   readonly requestId?: string;
   /** Defaults to `deriveCantonPrivyPartyHint(key)`, `privy-<16 hex>`. */
   readonly partyHint?: string;
+  /**
+   * The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours
+   * (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`). Must be at least the backend's `ttlMs`.
+   */
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
   readonly signal?: AbortSignal;
@@ -1131,10 +1140,18 @@ export interface CantonPrivyCip103Ledger {
     readonly disclosedContracts: readonly CantonPrivyCip103DisclosedContract[];
     readonly synchronizerId: string;
     readonly packageIdSelectionPreference?: readonly string[];
+    /**
+     * The latest record time the participant may accept the transaction at (ISO-8601 UTC); the backend always sends
+     * the operation's expiry. Forward it as the prepare request's `maxRecordTime` so the synchronizer, not only the
+     * binding token, refuses the transaction after the operation expires. Optional for older ports.
+     */
+    readonly maxRecordTime?: string;
   }): Promise<{
     readonly preparedTransaction: string;
     readonly preparedTransactionHashHex: string;
     readonly hashingSchemeVersion: CantonPrivyCip103HashingScheme;
+    /** An earlier bound the port or participant set, when known (ISO-8601); the backend clamps the expiry to it. */
+    readonly maxRecordTime?: string;
   }>;
   /**
    * Execute the signed submission and wait for its completion. Use the same participant user as `prepareSubmission`,
@@ -1432,7 +1449,6 @@ export interface CantonPrivyCip103ErrorEvent {
  * duration (Canton's default is 7 days) must stay above `ttlMs` plus this.
  */
 export const CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS = 5 * 60_000;
-const DEFAULT_PREPARED_TTL_MS = 5 * 60_000;
 /** How long a backend keeps the ledger's connected synchronizer. */
 const SYNCHRONIZER_CACHE_MS = 60_000;
 
@@ -1462,8 +1478,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
    */
   readonly replayStore?: CantonPrivyReplayStore;
   /**
-   * How long a prepared operation stays signable (approval included). Defaults to 5 minutes; at most 15 minutes. Every
-   * execute asks the ledger to deduplicate the command for the longer of `ttlMs` and the operation's own lifetime (another instance may have prepared it, up to 15 minutes), plus {@link CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS}.
+   * How long a prepared operation stays signable (approval included). Defaults to 5 minutes
+   * (`CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS`); at least 1 second and at most 24 hours (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`,
+   * CIP-0107's window for end-user CC transactions), else construction throws `INVALID_SIGNING_REQUEST`. A transaction's
+   * expiry is clamped to the ledger's `maxRecordTime` and a transfer's or burn request's `executeBefore`. Raise the
+   * providers' `maxPreparedTtlMs` with it. Every execute asks the ledger to deduplicate the command for the longer of
+   * `ttlMs` and the operation's own lifetime (another instance may have prepared it, up to 24 hours), plus
+   * {@link CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS}.
    */
   readonly ttlMs?: number;
   readonly now?: () => number;
@@ -1686,10 +1707,10 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     });
   const { ledger } = options;
   const now = options.now ?? Date.now;
-  const ttlMs = options.ttlMs ?? DEFAULT_PREPARED_TTL_MS;
+  const ttlMs = options.ttlMs ?? CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS;
   /**
    * The deduplication period of one execute: the longer of this instance's `ttlMs` and the verified operation's own
-   * lifetime (`expiresAt - issuedAt`, at most 15 minutes, since another instance with a longer TTL may have prepared
+   * lifetime (`expiresAt - issuedAt`, at most 24 hours, since another instance with a longer TTL may have prepared
    * it), plus the skew margin. A replay anywhere inside the operation's life is therefore always inside the window.
    */
   const deduplicationPeriodFor = (operation: {
@@ -2056,13 +2077,14 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           }
         : {}),
     };
+    // Read once: the app's `authorize` sees it, and a transfer's or burn request's `executeBefore` bounds the lifetime.
+    let action: CantonPrivyTokenWalletCommand | null;
+    try {
+      action = parseCantonPrivyTokenWalletCommand(command);
+    } catch {
+      action = null;
+    }
     if (options.authorize) {
-      let action: CantonPrivyTokenWalletCommand | null;
-      try {
-        action = parseCantonPrivyTokenWalletCommand(command);
-      } catch {
-        action = null;
-      }
       try {
         allowed = await options.authorize(
           Object.freeze({
@@ -2124,6 +2146,25 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       requested,
       disclosedContracts,
     );
+    // Lifetime: min(ttlMs, the ledger's maxRecordTime, the command's executeBefore), never more than
+    // CANTON_PRIVY_MAX_PREPARED_TTL_MS. The expiry goes to the participant as maxRecordTime, so the synchronizer
+    // refuses the transaction after it too. The wire spec documents this (later PR).
+    const preparedAtMs = now();
+    let notAfterMs = preparedAtMs + ttlMs;
+    if (action?.action === "transfer" || action?.action === "requestBurn") {
+      const deadline = Date.parse(action.executeBefore);
+      if (Number.isFinite(deadline))
+        notAfterMs = Math.min(notAfterMs, deadline);
+    }
+    // The issuer's own floor: an operation must stay signable for at least a second. The default token-wallet policy
+    // already refuses a past executeBefore; this guards a custom `authorizeCommand`.
+    if (notAfterMs < preparedAtMs + 1_000) {
+      throw fail(
+        CODES.invalidParams,
+        "The command's executeBefore has passed.",
+        { submitted: false },
+      );
+    }
     let prepared: Awaited<
       ReturnType<CantonPrivyCip103Ledger["prepareSubmission"]>
     >;
@@ -2134,6 +2175,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         command,
         disclosedContracts,
         synchronizerId,
+        maxRecordTime: new Date(notAfterMs).toISOString(),
         ...(preference !== undefined
           ? { packageIdSelectionPreference: preference as string[] }
           : {}),
@@ -2149,12 +2191,18 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       prepared.preparedTransaction.length === 0 ||
       typeof prepared.preparedTransactionHashHex !== "string" ||
       !PREPARED_HASH_HEX.test(prepared.preparedTransactionHashHex) ||
-      !HASHING_SCHEMES.includes(prepared.hashingSchemeVersion)
+      !HASHING_SCHEMES.includes(prepared.hashingSchemeVersion) ||
+      (prepared.maxRecordTime !== undefined &&
+        (typeof prepared.maxRecordTime !== "string" ||
+          !Number.isFinite(Date.parse(prepared.maxRecordTime))))
     ) {
       throw fail(
         CODES.internalError,
         "The ledger returned an invalid prepared transaction.",
       );
+    }
+    if (prepared.maxRecordTime !== undefined) {
+      notAfterMs = Math.min(notAfterMs, Date.parse(prepared.maxRecordTime));
     }
     // Never the participant's word for what the party signs: the backend recomputes the hash from the transaction
     // bytes, refuses a mismatch before any signature (user-signed or managed), and issues its own hash.
@@ -2188,6 +2236,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           hashingSchemeVersion: prepared.hashingSchemeVersion,
           commandId,
         },
+        notAfterMs,
       });
     } catch {
       throw fail(

@@ -34,6 +34,10 @@ import {
   type CantonPrivyWalletKind,
 } from "../index.js";
 import { normalizeIdentifier } from "./identifier.js";
+import {
+  CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+  CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+} from "./lifetime.js";
 import { parseCantonPrivyOperationReceipt } from "./operation.js";
 import { registerCantonPrivyProvider } from "./registry.js";
 import {
@@ -112,7 +116,6 @@ const MESSAGE_CONTROL_PATTERN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/u;
 const LONE_SURROGATE_PATTERN = /\p{Cs}/u;
 const MIN_MESSAGE_BYTES = 64;
 const MAX_MESSAGE_BYTES = 8_192;
-const DEFAULT_PREPARED_TTL_MS = 5 * 60_000;
 const PREPARE_EXECUTE_KEYS = [
   "commands",
   "commandId",
@@ -178,7 +181,7 @@ export function createCip103ProviderCore<TContext>(options: {
   }
   const allowMessage = options.allowMessage;
   const maxPreparedTtlMs = validateRequestTtl(
-    options.maxPreparedTtlMs ?? DEFAULT_PREPARED_TTL_MS,
+    options.maxPreparedTtlMs ?? CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
   );
   const now = options.now ?? Date.now;
   const abortPhase: CantonPrivyErrorPhase =
@@ -1264,7 +1267,7 @@ export async function runOnboardingCore<TContext>(options: {
     validateIdentifier(options.requestId, "requestId");
   }
   const maxPreparedTtlMs = validateRequestTtl(
-    options.maxPreparedTtlMs ?? DEFAULT_PREPARED_TTL_MS,
+    options.maxPreparedTtlMs ?? CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
   );
   const now = options.now ?? Date.now;
   const controller = new AbortController();
@@ -1582,11 +1585,15 @@ function validateClient(value: unknown): CantonPrivyCip103Client {
 // Helpers the wallet seams share.
 
 export function validateRequestTtl(value: number): number {
-  if (!Number.isSafeInteger(value) || value < 1 || value > 15 * 60_000) {
+  if (
+    !Number.isSafeInteger(value) ||
+    value < 1 ||
+    value > CANTON_PRIVY_MAX_PREPARED_TTL_MS
+  ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "The Canton signing request lifetime must be between 1 ms and 15 minutes.",
+      "maxPreparedTtlMs must be a whole number of milliseconds from 1 ms to 24 hours.",
     );
   }
   return value;

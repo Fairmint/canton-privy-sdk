@@ -165,7 +165,7 @@ What the defaults guarantee:
   several instances (serverless functions, several containers), pass a shared `limits.limiter` (for example over
   Redis) and either rely on the ledger's deduplication (use `createNodeSdkCip103Ledger` from `/node-sdk`, or forward
   `deduplicationPeriodMs` from your own port, and keep the participant's maximum deduplication duration, Canton's
-  default 7 days, above `ttlMs` + 5 minutes) or pass a shared `replayStore` (a unique-key row, Redis `SET NX` without
+  default 7 days, above `ttlMs` + 5 minutes, at most 24 hours + 5 minutes) or pass a shared `replayStore` (a unique-key row, Redis `SET NX` without
   expiry). A shared store is required when your port cannot forward the period, or when one participant user is not
   used for both prepare and execute.
 - **Rate limits.** Every write costs your participant traffic. The defaults limit per caller `subject` (per user, not
@@ -238,7 +238,12 @@ is no Privy modal to switch to.
   sign, verify and submit steps.
 - `isCantonPrivyProvider(value)` (root entry) is true only for a provider this SDK built, of either kind.
 - Every approval comes after the backend prepared the operation, so the approver sees exactly what will be signed, and
-  approval spends the prepared operation's lifetime (5 minutes by default, `ttlMs` on the backend).
+  approval spends the prepared operation's lifetime: 5 minutes by default (`CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS`), or
+  `ttlMs` on the backend up to 24 hours (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`, CIP-0107's window for end-user CC
+  transactions); raise the providers' `maxPreparedTtlMs` with it, since a provider refuses a longer-lived operation. The
+  backend sends the expiry as the prepare request's `maxRecordTime`, so the synchronizer refuses the transaction after
+  it too, and clamps it to an earlier bound (a `maxRecordTime` the ledger port returns, a transfer's or burn request's
+  `executeBefore`).
 
 ## The app server is the Canton node
 
@@ -429,7 +434,7 @@ cannot act or execute as it, a participant admin grants `CanActAs` (or `CanExecu
 
 - `prepareSubmission` → `prepareExternalTransaction` with one fixed participant `userId` (the same for execute, or
   command deduplication breaks), `actAs: [partyId]`, `readAs: []`, `hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2"`;
-  return the transaction unchanged and the base64 `preparedTransactionHash` as hex. The backend recomputes the hash from
+  forward `maxRecordTime` when given; return the transaction unchanged and the base64 `preparedTransactionHash` as hex. The backend recomputes the hash from
   the transaction (`@canton-network/core-tx-hashing`) and refuses a mismatch with -32603 before anything is signed.
 - `executeSubmissionAndWait` → `executeExternalTransactionAndWait` with `partySignatures` `{ party, signatures: [{
 signature, signedBy: publicKeyFingerprint, format: "SIGNATURE_FORMAT_RAW", signingAlgorithmSpec:

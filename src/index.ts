@@ -188,6 +188,12 @@ export function toSafeCantonPrivyError(error: unknown): {
  */
 export { CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH } from "./internal/schemas.js";
 
+/** Prepared-operation lifetime: the 5-minute default and the 24-hour ceiling (CIP-0107's end-user CC window). */
+export {
+  CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+  CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+} from "./internal/lifetime.js";
+
 /** The Canton fingerprint of an Ed25519 key: node-sdk's `deriveCantonEd25519PublicKeyFingerprint` (`ExternalParties`). */
 export function deriveCantonEd25519PublicKeyFingerprint(
   publicKeyBase64: string,
