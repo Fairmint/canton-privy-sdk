@@ -8,13 +8,16 @@ Fixes to rc.9's setup session and identity-token reader in `@fairmint/canton-pri
 
 - **`createWallet()` never makes a second key for a user who has one.** It is now also refused `wallet-exists`
   whenever Privy lists an embedded wallet, whatever is selected (an external wallet, or nothing) and whatever
-  `linkedAccounts` says, and once Privy has listed one under the user's `id` and no other `id`, even when a later
-  list leaves it out (empty, or with only external wallets) and across logouts. A wallet listed under two `id`s (a
-  list that lagged or led a user change) refuses no one by that record, and a wallet listed under another `id` is not
-  selected or held for the current user until Privy lists it for them after their first ready render, so a list that
-  lags a login or a user switch by one render never blocks the new user. A longer lag can still hold the previous
-  user's wallet for the new one until logout, another user or `setWallet()`. An app that passes no `id` gets the
-  other refusals only. The refusals are checked again when the write latch runs the step.
+  `linkedAccounts` says. Every refusal is read from the current state (plus the create holds of this login): Privy
+  enforces one embedded wallet per user, since its `createWallet()` without `createAdditional` (the session never
+  passes it) throws "User already has an embedded wallet.", and the session now answers that refusal `wallet-exists`
+  (it was `failed`), releases the hold and selects the wallet once Privy lists it. The refusals are checked again when
+  the write latch runs the step.
+- **A later login's first ready render selects only a linked embedded wallet.** After a logout or another user `id`,
+  Privy's list can lag and still show the previous user's wallet, so on that login's first ready update an embedded
+  wallet is selected only when `linkedAccounts` links its address; otherwise the session waits for the next ready
+  update that still lists it. Pass `user` with `linkedAccounts` for an immediate selection. A page's first login is
+  unchanged.
 - **New refusal `not-ready`.** `createWallet()` while Privy's wallet list is not ready (`walletStep` `loading`) is
   refused `not-ready` (it called Privy): the list may still bring the user's embedded wallet. Add it to an exhaustive
   switch over `CantonPrivySessionRefusal`.

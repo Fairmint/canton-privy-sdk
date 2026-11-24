@@ -355,6 +355,8 @@ describe("wallet selection", () => {
     t.session.update(t.hook({ authenticated: false }));
     expect(t.session.getSnapshot().error).toBeNull();
 
+    // A later login: with no `linkedAccounts`, Privy's embedded wallet is selected from the login's second ready update.
+    t.session.update(t.hook({ wallets: [embedded(a!), embedded(b!)] }));
     t.session.update(t.hook({ wallets: [embedded(a!), embedded(b!)] }));
     await expect(t.session.load()).resolves.toEqual({ status: "failed" });
     // Selecting the same wallet again is no change: the failure stays.
@@ -1340,6 +1342,8 @@ describe("load and the returning visit", () => {
     });
     // Logout and a new login while the first restore is still pending.
     t.session.update(t.hook({ authenticated: false }));
+    // A later login: with no `linkedAccounts`, Privy's embedded wallet is selected from the login's second ready update.
+    t.session.update(t.hook());
     t.session.update(t.hook());
     gate.resolve({ audience: AUDIENCE, networkId: NETWORK_ID });
     await waitForPhase(t.session, "ready");
@@ -1364,6 +1368,8 @@ describe("load and the returning visit", () => {
     t.session.update(t.hook({ authenticated: false }));
     expect(t.session.getSnapshot().partyId).toBeNull();
     // The next login recovers the party again, with no further restore() call.
+    // A later login: with no `linkedAccounts`, Privy's embedded wallet is selected from the login's second ready update.
+    t.session.update(t.hook());
     t.session.update(t.hook());
     await waitForPhase(t.session, "ready");
     expect(t.loadContext).toHaveBeenCalledTimes(2);
@@ -2876,6 +2882,8 @@ const INTERRUPTS: Record<string, (t: RaceSetup) => void> = {
   // A logout and a login again with the same wallet: the old step's state must not reach the new login.
   "a logout": (t) => {
     t.session.update(t.hook({ authenticated: false }));
+    // With no `linkedAccounts`, the login's second ready update selects the wallet.
+    t.session.update(t.hook());
     t.session.update(t.hook());
   },
 };
@@ -3008,108 +3016,81 @@ describe("createWallet with an embedded wallet listed", () => {
     expect(createWallet).not.toHaveBeenCalled();
   });
 
-  it("keeps refusing for a user once Privy listed their embedded wallet twice in a row, across logouts", async () => {
-    const [other, mine] = [
-      await createEd25519Key("o"),
-      await createEd25519Key("m"),
-    ];
-    const t = await setup({ keys: [other!, mine!] });
-    const createWallet = vi.fn(async () => ({ address: mine!.address }));
-    const user = { id: "A" };
-    for (let i = 0; i < 2; i++) {
-      t.session.update(
-        t.hook({
-          wallets: [external(other!), embedded(mine!)],
-          createWallet,
-          user,
-        }),
-      );
-    }
-    t.session.setWallet(other!.address);
-    // Privy's Solana list keeps the external wallet and briefly drops the embedded one; linkedAccounts is absent.
-    t.session.update(
-      t.hook({ wallets: [external(other!)], createWallet, user }),
-    );
-    await expect(t.session.createWallet()).resolves.toEqual({
-      status: "refused",
-      reason: "wallet-exists",
-    });
-    // An empty list: waiting for Privy, never create.
-    t.session.update(t.hook({ wallets: [], createWallet, user }));
-    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
-    await expect(t.session.createWallet()).resolves.toEqual({
-      status: "refused",
-      reason: "wallet-exists",
-    });
-    // The record is per user and outlives a logout: A logging in again with nothing listed is still refused.
-    t.session.update(
-      t.hook({ authenticated: false, wallets: [], createWallet, user: null }),
-    );
-    t.session.update(t.hook({ wallets: [], createWallet, user }));
-    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
-    await expect(t.session.createWallet()).resolves.toEqual({
-      status: "refused",
-      reason: "wallet-exists",
-    });
-    expect(createWallet).not.toHaveBeenCalled();
-    // Another user with nothing listed is offered create.
-    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "C" } }));
-    expect(t.session.getSnapshot().walletStep).toBe("create");
-  });
-
-  it("records nothing from updates with no id", async () => {
+  it("offers create from the current list only: a list that drops the embedded wallet is not remembered", async () => {
     const [a, x] = [await createEd25519Key("a"), await createEd25519Key("x")];
     const t = await setup({ keys: [a!, x!] });
     const createWallet = vi.fn(async () => ({ address: a!.address }));
     const listed = [external(x!), embedded(a!)];
-    t.session.update(t.hook({ wallets: listed, createWallet, user: {} }));
-    t.session.update(t.hook({ wallets: listed, createWallet, user: {} }));
+    const user = { id: "A" };
+    t.session.update(t.hook({ wallets: listed, createWallet, user }));
+    t.session.update(t.hook({ wallets: listed, createWallet, user }));
     t.session.setWallet(x!.address);
-    t.session.update(
-      t.hook({ wallets: [external(x!)], createWallet, user: {} }),
-    );
+    t.session.update(t.hook({ wallets: [external(x!)], createWallet, user }));
+    // Privy itself refuses a second embedded wallet; here its create answers, and the session holds it.
     expect(t.session.getSnapshot().walletStep).toBe("select");
     await expect(t.session.createWallet()).resolves.toEqual({ status: "done" });
     expect(createWallet).toHaveBeenCalledTimes(1);
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
   });
 
-  it.each([
-    ["after a loading update", true],
-    ["on the login's first update", false],
-  ])(
-    "records a user's embedded wallet from their first ready list %s, so a list that drops it lets no second create through",
-    async (_name, loadingFirst) => {
-      const [emb, ext] = [
-        await createEd25519Key("e"),
-        await createEd25519Key("x"),
-      ];
-      const t = await setup({ keys: [emb!, ext!] });
-      const createWallet = vi.fn(async () => ({ address: emb!.address }));
-      const user = { id: "A" };
-      if (loadingFirst) {
-        t.session.update(
-          t.hook({ walletsReady: false, wallets: [], createWallet, user }),
-        );
-      }
-      t.session.update(
-        t.hook({
-          wallets: [external(ext!), embedded(emb!)],
-          createWallet,
-          user,
-        }),
-      );
-      expect(t.session.getSnapshot().wallet?.address).toBe(emb!.address);
-      // Privy's Solana list keeps the external wallet and drops the embedded one; linkedAccounts is absent.
-      t.session.update(
-        t.hook({ wallets: [external(ext!)], createWallet, user }),
-      );
-      await expect(t.session.createWallet()).resolves.toEqual({
-        status: "refused",
-        reason: "wallet-exists",
+  it("answers Privy's already-exists refusal wallet-exists, releases the hold and selects the wallet once listed", async () => {
+    const [a] = [await createEd25519Key("a")];
+    const t = await setup({ keys: [a!] });
+    // Privy's createWallet() without createAdditional, for a user who has an embedded wallet it has not listed yet.
+    const createWallet = vi.fn(async (...args: unknown[]) => {
+      expect(args).toEqual([]);
+      throw new Error("User already has an embedded wallet.");
+    });
+    const user = { id: "A" };
+    t.session.update(t.hook({ wallets: [], createWallet, user }));
+    expect(t.session.getSnapshot().walletStep).toBe("create");
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    expect(t.session.getSnapshot().error).toBeNull();
+    // The in-flight hold is released: nothing is remembered, Privy answers again.
+    expect(t.session.getSnapshot().walletStep).toBe("create");
+    await expect(t.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    expect(createWallet).toHaveBeenCalledTimes(2);
+    // Once Privy lists the wallet, it is selected.
+    t.session.update(t.hook({ wallets: [embedded(a!)], createWallet, user }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
+    // An error carrying Privy's code is the same refusal.
+    const coded = await setup({ keys: [a!] });
+    const codedCreate = vi.fn(async () => {
+      throw Object.assign(new Error("refused"), {
+        code: "embedded_wallet_already_exists",
       });
-      expect(createWallet).not.toHaveBeenCalled();
-    },
-  );
+    });
+    coded.session.update(
+      coded.hook({ wallets: [], createWallet: codedCreate, user }),
+    );
+    await expect(coded.session.createWallet()).resolves.toEqual({
+      status: "refused",
+      reason: "wallet-exists",
+    });
+    // Any other rejection is a failure.
+    const failing = await setup({ keys: [a!] });
+    failing.session.update(
+      failing.hook({
+        wallets: [],
+        createWallet: async () => {
+          throw new Error("network");
+        },
+        user,
+      }),
+    );
+    await expect(failing.session.createWallet()).resolves.toEqual({
+      status: "failed",
+    });
+  });
 
   it("refuses not-ready while Privy's list is not ready", async () => {
     const [other, mine] = [
@@ -3189,155 +3170,24 @@ describe("createWallet with an embedded wallet listed", () => {
   });
 });
 
-describe("embedded wallets across logins (review regressions)", () => {
-  it("1: after a logout, B's own wallet on B's first update is selected and held; an empty list never lets a second create through", async () => {
-    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
-    const t = await setup({ keys: [a!, b!] });
-    const createWallet = vi.fn(async () => ({ address: b!.address }));
-    for (let i = 0; i < 2; i++) {
-      t.session.update(
-        t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
-      );
-    }
-    t.session.update(
-      t.hook({ authenticated: false, wallets: [], createWallet, user: null }),
-    );
-    // B's first update lists B's own wallet; linkedAccounts is stale (empty).
-    const stale = { id: "B", linkedAccounts: [] };
-    t.session.update(
-      t.hook({ wallets: [embedded(b!)], createWallet, user: stale }),
-    );
-    expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
-    // Privy momentarily lists nothing.
-    t.session.update(t.hook({ wallets: [], createWallet, user: stale }));
-    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
-    await expect(t.session.createWallet()).resolves.toEqual({
-      status: "refused",
-      reason: "wallet-exists",
-    });
-    expect(createWallet).not.toHaveBeenCalled();
-  });
-
-  it("2: an id-less render during an in-place switch never records the wallet it lists for either user", async () => {
-    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
-    const t = await setup({ keys: [a!, b!] });
-    const createWallet = vi.fn(async () => ({ address: a!.address }));
-    // A has no wallet.
-    for (let i = 0; i < 2; i++) {
-      t.session.update(
-        t.hook({ wallets: [], createWallet, user: { id: "A" } }),
-      );
-    }
-    // In place, Privy switches to B: one render with no id that already lists B's wallet, then B's id.
-    t.session.update(
-      t.hook({ wallets: [embedded(b!)], createWallet, user: {} }),
-    );
-    for (let i = 0; i < 2; i++) {
-      t.session.update(
-        t.hook({ wallets: [embedded(b!)], createWallet, user: { id: "B" } }),
-      );
-    }
-    // B's wallet is B's: selected, and recorded for B once listed twice under B's id.
-    expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
-    t.session.setWallet(null);
-    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "B" } }));
-    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
-    // A comes back: B's wallet was never recorded as A's, so A is offered create, once.
-    t.session.update(
-      t.hook({ authenticated: false, wallets: [], createWallet, user: null }),
-    );
-    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "A" } }));
-    expect(t.session.getSnapshot().walletStep).toBe("create");
-    await expect(t.session.createWallet()).resolves.toEqual({ status: "done" });
-    await expect(t.session.createWallet()).resolves.toEqual({
-      status: "refused",
-      reason: "wallet-exists",
-    });
-    expect(createWallet).toHaveBeenCalledTimes(1);
-  });
-
+describe("embedded wallets across logins", () => {
   it.each([
-    ["a switch", false],
-    ["a logout", true],
-  ])(
-    "3: B's own wallet is selected on B's first ready update after %s",
-    async (_name, viaLogout) => {
-      const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
-      const t = await setup({ keys: [a!, b!] });
-      const createWallet = vi.fn(async () => ({ address: b!.address }));
-      t.session.update(
-        t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
-      );
-      expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
-      if (viaLogout) {
-        t.session.update(
-          t.hook({
-            authenticated: false,
-            wallets: [],
-            createWallet,
-            user: null,
-          }),
-        );
-      }
-      t.session.update(
-        t.hook({ wallets: [embedded(b!)], createWallet, user: { id: "B" } }),
-      );
-      expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
-      await expect(t.session.createWallet()).resolves.toEqual({
-        status: "refused",
-        reason: "wallet-exists",
-      });
-      expect(createWallet).not.toHaveBeenCalled();
-    },
-  );
-
-  it("4: with no ids, A's lagging wallet is held for B over an empty list until the app clears the selection, never recorded", async () => {
-    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
-    const t = await setup({ keys: [a!, b!] });
-    const createWallet = vi.fn(async () => ({ address: b!.address }));
-    for (let i = 0; i < 2; i++) {
-      t.session.update(
-        t.hook({ wallets: [embedded(a!)], createWallet, user: {} }),
-      );
-    }
-    t.session.update(
-      t.hook({ authenticated: false, wallets: [], createWallet, user: null }),
-    );
-    // With no id, the session cannot tell A's lagging wallet from B's own: it is selected and held over an empty list.
-    t.session.update(
-      t.hook({ wallets: [embedded(a!)], createWallet, user: {} }),
-    );
-    t.session.update(t.hook({ wallets: [], createWallet, user: {} }));
-    await expect(t.session.createWallet()).resolves.toEqual({
-      status: "refused",
-      reason: "wallet-exists",
-    });
-    // Nothing was recorded: once the held selection is cleared, B is offered create, and gets one.
-    t.session.setWallet(null);
-    expect(t.session.getSnapshot().walletStep).toBe("create");
-    await expect(t.session.createWallet()).resolves.toEqual({ status: "done" });
-    await expect(t.session.createWallet()).resolves.toEqual({
-      status: "refused",
-      reason: "wallet-exists",
-    });
-    expect(createWallet).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([
-    ["a logout and a loading first update", "logout-loading"],
     ["a logout", "logout"],
+    ["a logout and a loading first update", "logout-loading"],
     ["an in-place switch", "switch"],
+    ["a logout, with no ids", "no-ids"],
   ])(
-    "4: a list that lags %s by one render never selects, holds or records A's wallet for B",
+    "a list that lags %s does not select A's wallet on B's first ready update, and B with no wallet is offered create",
     async (_name, how) => {
       const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
       const t = await setup({ keys: [a!, b!] });
       const createWallet = vi.fn(async () => ({ address: b!.address }));
-      for (let i = 0; i < 2; i++) {
-        t.session.update(
-          t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
-        );
-      }
+      const userA = how === "no-ids" ? {} : { id: "A" };
+      const userB = how === "no-ids" ? {} : { id: "B" };
+      t.session.update(
+        t.hook({ wallets: [embedded(a!)], createWallet, user: userA }),
+      );
+      expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
       if (how !== "switch") {
         t.session.update(
           t.hook({
@@ -3354,23 +3204,21 @@ describe("embedded wallets across logins (review regressions)", () => {
             walletsReady: false,
             wallets: [],
             createWallet,
-            user: { id: "B" },
+            user: userB,
           }),
         );
       }
       t.session.update(
-        t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "B" } }),
+        t.hook({ wallets: [embedded(a!)], createWallet, user: userB }),
       );
       expect(t.session.getSnapshot().wallet).toBeNull();
-      for (let i = 0; i < 5; i++) {
-        t.session.update(
-          t.hook({ wallets: [], createWallet, user: { id: "B" } }),
-        );
-      }
+      // Privy catches up: B has no wallet. Nothing remembered blocks B's create.
+      t.session.update(t.hook({ wallets: [], createWallet, user: userB }));
       expect(t.session.getSnapshot().walletStep).toBe("create");
       await expect(t.session.createWallet()).resolves.toEqual({
         status: "done",
       });
+      expect(t.session.getSnapshot().walletStep).toBe("unlisted");
       await expect(t.session.createWallet()).resolves.toEqual({
         status: "refused",
         reason: "wallet-exists",
@@ -3379,126 +3227,98 @@ describe("embedded wallets across logins (review regressions)", () => {
     },
   );
 
-  it("a list that lags a logout for two renders never blocks B past a logout (round 2, 1 and 6)", async () => {
+  it.each([
+    ["a switch", false],
+    ["a logout", true],
+  ])(
+    "selects B's wallet on B's first ready update after %s when linkedAccounts links it, else on the next",
+    async (_name, viaLogout) => {
+      const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+      for (const linked of [true, false]) {
+        const t = await setup({ keys: [a!, b!] });
+        const createWallet = vi.fn(async () => ({ address: b!.address }));
+        t.session.update(
+          t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
+        );
+        if (viaLogout) {
+          t.session.update(
+            t.hook({
+              authenticated: false,
+              wallets: [],
+              createWallet,
+              user: null,
+            }),
+          );
+        }
+        const userB = linked ? linkedUser("B", b!) : { id: "B" };
+        t.session.update(
+          t.hook({ wallets: [embedded(b!)], createWallet, user: userB }),
+        );
+        expect(t.session.getSnapshot().wallet?.address ?? null).toBe(
+          linked ? b!.address : null,
+        );
+        await expect(t.session.createWallet()).resolves.toEqual({
+          status: "refused",
+          reason: "wallet-exists",
+        });
+        t.session.update(
+          t.hook({ wallets: [embedded(b!)], createWallet, user: userB }),
+        );
+        expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
+        // Held over a momentary empty list: no second create.
+        t.session.update(t.hook({ wallets: [], createWallet, user: userB }));
+        expect(t.session.getSnapshot().walletStep).toBe("unlisted");
+        await expect(t.session.createWallet()).resolves.toEqual({
+          status: "refused",
+          reason: "wallet-exists",
+        });
+        expect(createWallet).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("never selects or holds a create that settles after a user switch for the new user", async () => {
     const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
     const t = await setup({ keys: [a!, b!] });
-    const createWallet = vi.fn(async () => ({ address: b!.address }));
-    const loggedOut = () =>
-      t.session.update(
-        t.hook({ authenticated: false, wallets: [], createWallet, user: null }),
-      );
-    for (let i = 0; i < 2; i++) {
-      t.session.update(
-        t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
-      );
-    }
-    loggedOut();
-    for (let i = 0; i < 2; i++) {
-      t.session.update(
-        t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "B" } }),
-      );
-    }
-    // Two renders under B's id: the session takes A's wallet for B's and holds it over an empty list.
+    const pending = deferred<{ address: string }>();
+    const createWallet = vi.fn(() => pending.promise);
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "A" } }));
+    const creating = t.session.createWallet();
+    await vi.waitFor(() => expect(createWallet).toHaveBeenCalledTimes(1));
     t.session.update(t.hook({ wallets: [], createWallet, user: { id: "B" } }));
-    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
-    // But it is listed under two ids, so it is recorded for neither: clearing the selection offers create.
-    t.session.setWallet(null);
-    expect(t.session.getSnapshot().walletStep).toBe("create");
-    // And so does B's next login, with no setWallet(null).
-    loggedOut();
+    pending.resolve({ address: a!.address });
+    await expect(creating).resolves.toEqual({ status: "superseded" });
+    await flush();
     t.session.update(t.hook({ wallets: [], createWallet, user: { id: "B" } }));
-    expect(t.session.getSnapshot().walletStep).toBe("create");
-    await expect(t.session.createWallet()).resolves.toEqual({ status: "done" });
-    await expect(t.session.createWallet()).resolves.toEqual({
-      status: "refused",
-      reason: "wallet-exists",
+    expect(t.session.getSnapshot()).toMatchObject({
+      wallet: null,
+      walletStep: "create",
     });
-    expect(createWallet).toHaveBeenCalledTimes(1);
   });
 
-  it("a list that leads an in-place switch never records B's wallet for A (round 2, 2)", async () => {
-    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
-    const t = await setup({ keys: [a!, b!] });
-    const createWallet = vi.fn(async () => ({ address: a!.address }));
-    for (let i = 0; i < 2; i++) {
-      t.session.update(
-        t.hook({ wallets: [], createWallet, user: { id: "A" } }),
-      );
-    }
-    // Privy's list updates before user.id: a ready render for A already lists B's wallet.
+  it("selects B's wallet from B's second ready update when a list led the switch", async () => {
+    const [b] = [await createEd25519Key("b")];
+    const t = await setup({ keys: [b!] });
+    const createWallet = vi.fn(async () => ({ address: b!.address }));
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "A" } }));
+    // Privy's list updates before user.id: a ready update for A already lists B's wallet.
     t.session.update(
       t.hook({ wallets: [embedded(b!)], createWallet, user: { id: "A" } }),
     );
     t.session.update(
       t.hook({ wallets: [embedded(b!)], createWallet, user: { id: "B" } }),
     );
-    t.session.update(
-      t.hook({ authenticated: false, wallets: [], createWallet, user: null }),
-    );
-    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "A" } }));
-    expect(t.session.getSnapshot().walletStep).toBe("create");
-    await expect(t.session.createWallet()).resolves.toEqual({ status: "done" });
-    await expect(t.session.createWallet()).resolves.toEqual({
-      status: "refused",
-      reason: "wallet-exists",
-    });
-    expect(createWallet).toHaveBeenCalledTimes(1);
-  });
-
-  it("selects B's wallet from B's second ready render when a list led the switch", async () => {
-    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
-    const t = await setup({ keys: [a!, b!] });
-    const createWallet = vi.fn(async () => ({ address: b!.address }));
-    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "A" } }));
-    t.session.update(
-      t.hook({ wallets: [embedded(b!)], createWallet, user: { id: "A" } }),
-    );
-    t.session.update(
-      t.hook({ wallets: [embedded(b!)], createWallet, user: { id: "B" } }),
-    );
-    // Listed under A first: not taken for B on B's first ready render, but B's next ready render settles it.
     expect(t.session.getSnapshot().wallet).toBeNull();
     t.session.update(
       t.hook({ wallets: [embedded(b!)], createWallet, user: { id: "B" } }),
     );
     expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
-    // Held over an empty list, so no second create.
-    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "B" } }));
-    expect(t.session.getSnapshot().walletStep).toBe("unlisted");
-    await expect(t.session.createWallet()).resolves.toEqual({
-      status: "refused",
-      reason: "wallet-exists",
-    });
-    expect(createWallet).not.toHaveBeenCalled();
-  });
-
-  it("a list that lags a user switch for one render never records the previous user's wallet", async () => {
-    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
-    const t = await setup({ keys: [a!, b!] });
-    const createWallet = vi.fn(async () => ({ address: b!.address }));
-    for (let i = 0; i < 2; i++) {
-      t.session.update(
-        t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
-      );
-    }
+    // A logging in again with nothing listed is offered create: nothing was remembered for A.
     t.session.update(
-      t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "B" } }),
+      t.hook({ authenticated: false, wallets: [], createWallet, user: null }),
     );
-    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "B" } }));
-    t.session.setWallet(null);
+    t.session.update(t.hook({ wallets: [], createWallet, user: { id: "A" } }));
     expect(t.session.getSnapshot().walletStep).toBe("create");
-    await expect(t.session.createWallet()).resolves.toEqual({ status: "done" });
-    expect(createWallet).toHaveBeenCalledTimes(1);
-    // A's wallet, also listed under B's id, is recorded for neither (a list that led a switch looks the same), but
-    // A's own list still holds A's create.
-    t.session.update(
-      t.hook({ wallets: [embedded(a!)], createWallet, user: { id: "A" } }),
-    );
-    await expect(t.session.createWallet()).resolves.toEqual({
-      status: "refused",
-      reason: "wallet-exists",
-    });
-    expect(createWallet).toHaveBeenCalledTimes(1);
   });
 });
 

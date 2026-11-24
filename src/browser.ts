@@ -182,6 +182,8 @@ export function pickPrivySolanaWallet<TWallet extends PrivySolanaBrowserWallet>(
 /** The fields of a Privy linked account that say whether it is an embedded Solana wallet. */
 export interface PrivyLinkedAccountLike {
   readonly type?: string;
+  /** The wallet's address (Privy's `WalletWithMetadata.address`). */
+  readonly address?: string;
   readonly walletClientType?: string;
   readonly chainType?: string;
 }
