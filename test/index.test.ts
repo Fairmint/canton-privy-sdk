@@ -169,6 +169,58 @@ describe("root protocol", () => {
     ).toThrowError(/encodings do not match/u);
   });
 
+  it.each([
+    // The eight small-order points (multiples 0..7 of an order-8 point): the order-8 c7176a…037a and both sign
+    // encodings were missed or mistyped before rc.12.
+    "0100000000000000000000000000000000000000000000000000000000000000",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+    "0000000000000000000000000000000000000000000000000000000000000080",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+  ])(
+    "refuses the small-order key %s, raw and DER, as INVALID_SIGNING_REQUEST",
+    async (hex) => {
+      const raw = Uint8Array.from(hex.match(/../gu) ?? [], (byte) =>
+        Number.parseInt(byte, 16),
+      );
+      const der = new Uint8Array([
+        0x30,
+        0x2a,
+        0x30,
+        0x05,
+        0x06,
+        0x03,
+        0x2b,
+        0x65,
+        0x70,
+        0x03,
+        0x21,
+        0x00,
+        ...raw,
+      ]);
+      for (const publicKeyBase64 of [bytesToBase64(raw), bytesToBase64(der)]) {
+        expect(() =>
+          deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+        ).toThrowError(
+          expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }),
+        );
+        expect(() =>
+          deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+        ).toThrowError(CantonPrivyError);
+        await expect(
+          verifyCantonEd25519Signature({
+            publicKeyBase64,
+            payloadHex: "01",
+            signatureBase64: bytesToBase64(new Uint8Array(64)),
+          }),
+        ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+      }
+    },
+  );
+
   it("rejects small-order Ed25519 keys before fingerprinting or verification", async () => {
     const identityKey = new Uint8Array(32);
     identityKey[0] = 1;
