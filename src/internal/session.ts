@@ -204,11 +204,13 @@ export type CantonPrivySessionErrorPhase =
  * nothing holds the create; `unlisted` otherwise (the session waits for Privy; `createWallet()` refuses
  * `wallet-exists` meanwhile). The create is held, whatever is selected, while: Privy lists an embedded wallet (the step
  * is then `select`); `linkedAccounts` links a Solana embedded wallet; an embedded wallet is selected or held over a
- * momentary empty or loading list; a create hold is on (below); or Privy listed an embedded wallet for this user's
- * `id` earlier in the page's life. That last one is recorded only by an update that carries the same `id` as the
- * update before it, both with ready lists: the update that brings another user (or a login), the first ready list of
- * a user and an update with no `id` never record, so a list that lags a user change never records the previous
- * user's wallet for the next user. An app that gives no `id` gets only the other holds. A selected or held external
+ * momentary empty or loading list; a create hold is on (below); or Privy listed an embedded wallet under this user's
+ * `id`, and under no other `id`, earlier in the page's life (from ready lists only, never without an `id`). A wallet
+ * listed under two `id`s, as a list that lags or leads a user change shows it, blocks no one by that record. A wallet
+ * listed under another `id` is neither selected nor held for the current user until Privy lists it for them on a
+ * ready update after their first ready one. A list that lags a user change for longer can still get the previous
+ * user's wallet selected and held over an empty list (so `unlisted`) until logout, another user or `setWallet()`,
+ * never past a logout. An app that gives no `id` gets only the other holds. A selected or held external
  * wallet never makes it `unlisted`.
  *
  * A create hold starts when `createWallet()` calls Privy's create, not when it answers, so a create a wallet change
@@ -216,7 +218,7 @@ export type CantonPrivySessionErrorPhase =
  * rejects (or that throws) releases it. Once Privy answers with a wallet, the hold stays until logout or another user,
  * whatever Privy lists meanwhile, so a list that has not caught up (empty, or with only external wallets) and stale
  * `linkedAccounts` never offer a second create. Logout and another user end every create hold, never a wallet change
- * (`setWallet`); a user's recorded embedded wallet stays recorded across logouts.
+ * (`setWallet`); the record of listed embedded wallets is kept across logouts.
  */
 export type CantonPrivyWalletStep =
   "loading" | "create" | "select" | "unlisted";
@@ -545,16 +547,17 @@ export function createCantonPrivySessionCore<
   // `linkedAccounts` is stale). Set when Privy's create resolves, even when a wallet change superseded the step;
   // cleared only on logout or another user.
   let createdWallet: string | null = null;
-  // The users (by `id`) Privy listed an embedded wallet for in this page: such a user has one, so no create is
-  // offered or run for them, even once a list leaves it out (Privy's Solana list can keep external wallets while it
-  // briefly drops the embedded one, with `linkedAccounts` stale). Recorded only by an update whose `id` is the previous
-  // update's `id` and whose list, and the previous update's, are ready (see `recordEmbedded`): the render that switches
-  // users, or the first ready one of a login, can still list the previous user's wallets. Never recorded without an
-  // `id`. Kept for the page's lifetime, per user.
-  const embeddedSeenFor = new Set<string>();
-  // The previous update's user `id` (null when logged out or none was given) and whether its list was ready.
-  let previousUpdateUserId: string | null = null;
-  let previousUpdateReady = false;
+  // Each embedded wallet Privy listed in this page (by address), with the user `id`s it was listed under, each marked
+  // settled once listed under that `id` on a ready update other than the user's first (see `recordEmbedded`). A user
+  // whose `id` alone a wallet was listed under has one, so no create is offered or run for them, even once a list
+  // leaves it out (Privy's Solana list can keep external wallets while it briefly drops the embedded one, with
+  // `linkedAccounts` stale). A wallet listed under two `id`s (a list that lagged, or led, a user change) proves
+  // nothing for either and blocks no one by this record. A wallet listed under another `id`, and not settled under the
+  // current one, is never selected or held for the current user: a list that lags a user change shows it. Never
+  // recorded without an `id`. Kept for the page's lifetime.
+  const embeddedListedUnder = new Map<string, Map<string, boolean>>();
+  // The `id` of the last ready update while logged in (null after a logout or a ready update with no `id`).
+  let lastReadyUserId: string | null = null;
   // Privy's create is running for this user (from the moment createWallet() calls it until it settles): while set,
   // no second create is offered or run either. Cleared when the call settles for the same user, on logout or another
   // user, or {@link SUPERSEDED_CREATE_HOLD_MS} after the step was superseded with the call still pending.
@@ -569,6 +572,8 @@ export function createCantonPrivySessionCore<
   // The Privy user as `update()` last saw it: logged in or not, and the last known `id` (null when none was given).
   let wasAuthenticated = false;
   let seenUserId: string | null = null;
+  // The last login pushed to the identity-token reader carried no `id`.
+  let pushedWithoutId = false;
   let walletScope = new AbortController();
   let context: CantonPrivySessionContext | null = null;
   let discovery: CantonPrivyPartyDiscovery | null = null;
@@ -632,7 +637,8 @@ export function createCantonPrivySessionCore<
 
   /**
    * Privy's list is not definitive (still loading, or momentarily empty) and the selected wallet was listed before:
-   * the selection, and so its party and provider, holds until a list that really leaves the wallet out.
+   * the selection, and so its party and provider, holds until a list that really leaves the wallet out. Never for
+   * another user's wallet (see `anotherUsersWallet`).
    */
   function holdingSelection(): boolean {
     return (
@@ -640,7 +646,8 @@ export function createCantonPrivySessionCore<
       selectedAddress !== null &&
       heldWallet !== null &&
       heldWallet.address === selectedAddress &&
-      (!hook.walletsReady || hook.wallets.length === 0)
+      (!hook.walletsReady || hook.wallets.length === 0) &&
+      !anotherUsersWallet(selectedAddress)
     );
   }
 
@@ -737,8 +744,8 @@ export function createCantonPrivySessionCore<
 
   /**
    * Why no create is offered or run: Privy's list is not ready yet (it may still list the user's embedded wallet),
-   * Privy lists an embedded wallet (whatever is selected) or listed one for this user's `id` earlier (see
-   * `embeddedSeenFor`), an embedded (or this session's created) wallet is selected or held (a momentary empty list
+   * Privy lists an embedded wallet (whatever is selected) or listed one under this user's `id` alone earlier (see
+   * `embeddedListedUnder`), an embedded (or this session's created) wallet is selected or held (a momentary empty list
    * keeps it), this session created one (until logout or another user), a create is still running in Privy, or Privy
    * links one to the user. A selected external wallet never blocks a create by itself: with no embedded wallet listed,
    * the embedded wallet is created beside it, and an external wallet held over an empty list leaves the user a way on.
@@ -746,7 +753,7 @@ export function createCantonPrivySessionCore<
   function createHeld(): boolean {
     return (
       !hook?.walletsReady ||
-      (seenUserId !== null && embeddedSeenFor.has(seenUserId)) ||
+      embeddedRecordedFor(seenUserId) ||
       embeddedListed() ||
       embeddedSelected() ||
       createdWallet !== null ||
@@ -766,21 +773,45 @@ export function createCantonPrivySessionCore<
   }
 
   /**
-   * Records that Privy lists an embedded wallet for the current user (see `embeddedSeenFor`). Only when this update and
-   * the previous one carry the same `id` with ready lists: an id-less update, the update that brings another user (or
-   * a login) and the first ready list of a user never record, since Privy's list can still carry the previous user's
-   * wallets there.
+   * Records the embedded wallets of a ready list under the update's `id` (see `embeddedListedUnder`). The first ready
+   * update of a user (after a login, another user or a ready update with no `id`) can still list the previous user's
+   * wallets, so it does not settle the `id`.
    */
   function recordEmbedded(userId: string | null): void {
-    if (
-      userId !== null &&
-      userId === previousUpdateUserId &&
-      previousUpdateReady &&
-      hook?.walletsReady === true &&
-      embeddedListed()
-    ) {
-      embeddedSeenFor.add(userId);
+    if (!hook?.walletsReady) return;
+    const firstReady = userId !== lastReadyUserId;
+    lastReadyUserId = userId;
+    if (userId === null) return;
+    for (const wallet of hook.wallets) {
+      if (!isPrivyEmbeddedWallet(wallet)) continue;
+      let ids = embeddedListedUnder.get(wallet.address);
+      if (ids === undefined) {
+        ids = new Map();
+        embeddedListedUnder.set(wallet.address, ids);
+      }
+      ids.set(userId, ids.get(userId) === true || !firstReady);
     }
+  }
+
+  /** Whether Privy listed an embedded wallet under this `id` alone (see `embeddedListedUnder`). */
+  function embeddedRecordedFor(userId: string | null): boolean {
+    if (userId === null) return false;
+    for (const ids of embeddedListedUnder.values()) {
+      if (ids.size === 1 && ids.has(userId)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Whether this embedded wallet was listed under another `id` and is not settled under the current user's (known)
+   * one: a list that lags a user change shows it, so it is never selected or held for the current user.
+   */
+  function anotherUsersWallet(address: string): boolean {
+    if (seenUserId === null) return false;
+    const ids = embeddedListedUnder.get(address);
+    if (ids === undefined || ids.get(seenUserId) === true) return false;
+    for (const id of ids.keys()) if (id !== seenUserId) return true;
+    return false;
   }
 
   /** Whether the selected wallet, listed or held, is Privy's embedded wallet or one this session created. */
@@ -916,7 +947,11 @@ export function createCantonPrivySessionCore<
     ) {
       return;
     }
-    const next = pickPrivySolanaWallet(wallets)?.address ?? null;
+    // Never another user's wallet from a list that lags a user change.
+    const next =
+      pickPrivySolanaWallet(
+        wallets.filter((wallet) => !anotherUsersWallet(wallet.address)),
+      )?.address ?? null;
     if (next !== selectedAddress) selectWallet(next);
   }
 
@@ -1719,13 +1754,16 @@ export function createCantonPrivySessionCore<
       if (!authenticatedNow) seenUserId = null;
       else if (userId !== null) seenUserId = userId;
       if (!authenticatedNow || switched) logOut();
-      const updateUserId = authenticatedNow ? userId : null;
-      recordEmbedded(updateUserId);
-      previousUpdateUserId = updateUserId;
-      previousUpdateReady = authenticatedNow && state.walletsReady;
+      if (authenticatedNow) recordEmbedded(userId);
+      else lastReadyUserId = null;
       if (authenticatedNow) autoSelect();
       if (userChanged) {
         notifyUserChanged(authenticatedNow ? (userId ?? undefined) : null);
+        pushedWithoutId = authenticatedNow && userId === null;
+      } else if (pushedWithoutId && userId !== null) {
+        // A login pushed with no `id`: push the `id` once it arrives, so the reader keys this user's session by it.
+        pushedWithoutId = false;
+        notifyUserChanged(userId);
       }
       sync();
     },

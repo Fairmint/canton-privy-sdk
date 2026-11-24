@@ -649,6 +649,46 @@ describe("createPrivyIdentityTokenReader", () => {
       ]);
     });
 
+    it("after a push with no id, reads sample userId, so an id that arrives later starts its own session", async () => {
+      let user: string | null = null;
+      const fetch = vi
+        .fn<() => Promise<string | null>>()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValue("tok-b");
+      const read = createPrivyIdentityTokenReader({
+        current: () => null,
+        fetch,
+        userId: () => user,
+      });
+      read.userChanged(null);
+      read.userChanged(undefined);
+      await expect(read()).resolves.toBeNull();
+      await expect(read()).resolves.toBeNull();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      user = "b";
+      await expect(read()).resolves.toBe("tok-b");
+      expect(fetch).toHaveBeenCalledTimes(2);
+      // The session's later push of the same id keeps the user's state.
+      read.userChanged("b");
+      await expect(read()).resolves.toBe("tok-b");
+    });
+
+    it("a push with an id stops the sampling a push with no id started", async () => {
+      let user: string | null = "user-b";
+      const { read, fetch, answers } = pendingReader(() => user);
+      read.userChanged();
+      read.userChanged("user-b");
+      const b1 = read();
+      user = "user-a";
+      const b2 = read();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      answers[0]!("token-b");
+      await expect(Promise.all([b1, b2])).resolves.toEqual([
+        "token-b",
+        "token-b",
+      ]);
+    });
+
     it("before any push, a read's sample of another user still drops the pending fetch", async () => {
       let user: string | null = "user-a";
       const { read, fetch, answers } = pendingReader(() => user);

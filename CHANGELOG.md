@@ -8,21 +8,24 @@ Fixes to rc.9's setup session and identity-token reader in `@fairmint/canton-pri
 
 - **`createWallet()` never makes a second key for a user who has one.** It is now also refused `wallet-exists`
   whenever Privy lists an embedded wallet, whatever is selected (an external wallet, or nothing) and whatever
-  `linkedAccounts` says, and once Privy has listed one for the user's `id`, even when a later list leaves it out
-  (empty, or with only external wallets) and across logouts. That record is kept per `id` and taken only by an
-  update with the same `id` as the update before it, both with ready wallet lists, so a list that lags a login or a
-  user switch never records the previous user's wallet for the new one; an app that passes no `id` gets the other
-  refusals only. The refusals are checked again when the write latch runs the step.
+  `linkedAccounts` says, and once Privy has listed one under the user's `id` and no other `id`, even when a later
+  list leaves it out (empty, or with only external wallets) and across logouts. A wallet listed under two `id`s (a
+  list that lagged or led a user change) refuses no one by that record, and a wallet listed under another `id` is not
+  selected or held for the current user until Privy lists it for them after their first ready render, so a list that
+  lags a login or a user switch by one render never blocks the new user. A longer lag can still hold the previous
+  user's wallet for the new one until logout, another user or `setWallet()`. An app that passes no `id` gets the
+  other refusals only. The refusals are checked again when the write latch runs the step.
 - **New refusal `not-ready`.** `createWallet()` while Privy's wallet list is not ready (`walletStep` `loading`) is
   refused `not-ready` (it called Privy): the list may still bring the user's embedded wallet. Add it to an exhaustive
   switch over `CantonPrivySessionRefusal`.
 - **The identity-token reader follows the app's pushes.** Once `userChanged()` has been called, the reader takes the
-  user from its calls only and never samples `userId` again (a ref that lags the push no longer drops the new user's
-  fetch). A call naming another user than the last call (null after a logout counts, so a logout then a login of the
-  same user are two changes; the first call and a call with no id always count) drops every pending fetch and clears
-  the "no token" mark; a repeated call for the same user keeps them. In rc.9 a push naming a user a read had already
-  sampled kept that read's fetch, which could have run before Privy's session caught up. Before the first call,
-  sampling works as in rc.9. A fetch's end never samples `userId`.
+  user from its calls only and does not sample `userId` (a ref that lags the push no longer drops the new user's
+  fetch), except while the last call gave no id: reads then sample `userId`, and the session pushes the id once it
+  arrives, so an id-less login's "no token" mark never outlives it. A call naming another user than the last call (null
+  after a logout counts, so a logout then a login of the same user are two changes; the first call and a call with no
+  id always count) drops every pending fetch and clears the "no token" mark; a repeated call for the same user keeps
+  them. In rc.9 a push naming a user a read had already sampled kept that read's fetch, which could have run before
+  Privy's session caught up. Before the first call, sampling works as in rc.9. A fetch's end never records a change.
 
 ### Fixed
 
