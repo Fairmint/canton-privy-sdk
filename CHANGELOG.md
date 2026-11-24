@@ -5,7 +5,8 @@
 ### Changed
 
 - **Party discovery is node-sdk's.** Nothing in "find every party this key controls" is Privy-specific, so it now lives
-  in `@fairmint/canton-node-sdk/external-parties` (browser-safe), which this package pins as a runtime dependency. Only
+  in `@fairmint/canton-node-sdk/external-parties` (browser-safe), which this package pins as a runtime dependency
+  (`@fairmint/canton-node-sdk` 0.0.297). Only
   the Privy steps stay here: the Privy wallet's Ed25519 key, Privy signing and approval, the CIP-0103 server's
   per-caller binding, and the rc.6 `privy-<16 hex>` hint lookup for old parties.
   - `deriveCantonEd25519PublicKeyFingerprint` and the key checks (raw or DER, no small-order or non-canonical keys),
