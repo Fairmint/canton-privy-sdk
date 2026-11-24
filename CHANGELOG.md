@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.0-rc.11
+
+### Changed
+
+- **A plain multi-line message is shown as typed, with no warning.** `describeCantonPrivySigningIntent` for a `message`
+  intent keeps a single blank line between two lines of text (a paragraph break) as real line breaks. Until rc.10 any
+  line break next to an empty line was written `\u{A}` and the prompt carried `Warning: Contains marked whitespace`, so
+  every canton-node-sdk wallet ownership proof (a title and intro sentence, one blank line, then the fields) showed
+  `\u{A}\u{A}` and the warning. A message of printable text, `\n` line breaks, at most one blank line in a row and no
+  leading, trailing or doubled spaces is now shown exactly as signed, with no `Warning` line. The description stays
+  lossless: every line break shown is one `\n` of the signed text, and everything else is unchanged. A line break that
+  leads or ends the message or borders a run of two or more blank lines is still written `\u{A}`; tabs, `\r`, other
+  control characters, zero-width and bidi characters, unusual Unicode spaces and leading, trailing or doubled spaces
+  are still escaped, and each still adds the warning. An app that worked around the old escapes (apiv2's approval
+  summary) can drop the workaround.
+
 ## 0.1.0-rc.10
 
 Fixes to rc.9's setup session and identity-token reader in `@fairmint/canton-privy-sdk/browser`.
