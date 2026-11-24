@@ -65,6 +65,13 @@ import {
   type Cip103SigningSeam,
 } from "./internal/provider.js";
 
+import {
+  discoverExternalParties,
+  isExternalPartyError,
+  type ExternalPartyDiscovery,
+  type ExternalPartyListAnswer,
+  type ExternalPartyLookupAnswer,
+} from "@fairmint/canton-node-sdk/external-parties";
 import { classifyLedgerFailure } from "./internal/ledger-errors.js";
 import { readCip103Reason } from "./internal/reason.js";
 import {
@@ -2552,141 +2559,89 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     const publicKeyBase64 = account.publicKeyBase64;
     const publicKeyFingerprint =
       deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64);
-    const found = new Map<string, boolean>();
-    let complete = false;
-    if (typeof party.ledger.listParties === "function") {
-      let listed: unknown;
-      try {
-        // The signal goes to the port, and the call is raced against it too: a port that ignores it does not hold
-        // the request open, and an already-aborted request never starts the scan.
-        const listParties = party.ledger.listParties.bind(party.ledger);
-        listed = await raceAbort(
-          () =>
-            listParties({
-              publicKeyBase64,
-              publicKeyFingerprint,
-              ...(signal ? { signal } : {}),
-            }),
-          signal,
-          () =>
+    const requestedHints = (hintsParam as string[] | undefined) ?? [];
+    const { listParties: portList, findParty: portFind } = party.ledger;
+    // node-sdk's discovery: the port's list, filtered to the key's namespace, plus exact lookups of the rc.6 default and
+    // the requested hints the list did not show, even when it says complete (a cached scan can predate a party another
+    // server instance allocated since). Each port call gets the request's signal and is raced against it.
+    let discovered: ExternalPartyDiscovery;
+    try {
+      discovered = await discoverExternalParties({
+        publicKeyFingerprint,
+        hints: [deriveCantonPrivyPartyHint(publicKeyBase64), ...requestedHints],
+        ...(signal ? { signal } : {}),
+        ...(typeof portList === "function"
+          ? {
+              listParties: async (request) =>
+                (await portList.call(party.ledger, {
+                  publicKeyBase64,
+                  publicKeyFingerprint,
+                  ...(request.signal ? { signal: request.signal } : {}),
+                })) as ExternalPartyListAnswer,
+            }
+          : {}),
+        ...(typeof portFind === "function"
+          ? {
+              // A port's lookup takes no signal; discovery still checks it before each lookup and races it.
+              findParty: async (request) =>
+                (await portFind.call(party.ledger, {
+                  partyId: request.partyId,
+                  publicKeyBase64,
+                  publicKeyFingerprint,
+                })) as ExternalPartyLookupAnswer,
+            }
+          : {}),
+      });
+    } catch (error) {
+      if (!isExternalPartyError(error)) throw error;
+      switch (error.code) {
+        case "INVALID_RESPONSE":
+          throw fail(
+            CODES.internalError,
+            error.partyId === undefined
+              ? "The ledger returned an invalid party list."
+              : "The ledger returned an invalid party lookup.",
+          );
+        case "ABORTED":
+          throw ledgerFailure(
             new CantonPrivyError(
               "TRANSPORT_FAILED",
               "transport",
-              "The party listing was aborted.",
+              error.message,
             ),
-        );
-      } catch (error) {
-        throw ledgerFailure(
-          error,
-          "The ledger could not list the parties.",
-          undefined,
-          true,
-        );
-      }
-      if (
-        !isRecord(listed) ||
-        !Array.isArray(listed["parties"]) ||
-        typeof listed["complete"] !== "boolean" ||
-        !(listed["parties"] as unknown[]).every(
-          (entry) =>
-            isRecord(entry) &&
-            isBoundedIdentifier(entry["partyId"]) &&
-            typeof entry["hostedHere"] === "boolean",
-        )
-      ) {
-        throw fail(
-          CODES.internalError,
-          "The ledger returned an invalid party list.",
-        );
-      }
-      for (const entry of listed["parties"] as {
-        partyId: string;
-        hostedHere: boolean;
-      }[]) {
-        // Only the key's own parties, whatever the port answered.
-        if (readPartyNamespace(entry.partyId) === publicKeyFingerprint) {
-          found.set(entry.partyId, entry.hostedHere);
-        }
-      }
-      complete = listed["complete"];
-    }
-    const requestedHints = (hintsParam as string[] | undefined) ?? [];
-    // An incomplete list and no exact lookup: the requested hints go unchecked. The parties the scan found are still
-    // answered (a hosted one can be recovered), marked so the caller never takes a hint outside them as free.
-    const hintsUnchecked =
-      !complete &&
-      typeof party.ledger.findParty !== "function" &&
-      requestedHints.length > 0;
-    // Exact lookups for the rc.6 default and the requested hints the list did not show, even when the list says
-    // complete: a cached scan can predate a party another server instance allocated since.
-    if (typeof party.ledger.findParty === "function") {
-      const lookupAborted = () =>
-        new CantonPrivyError(
-          "TRANSPORT_FAILED",
-          "transport",
-          "The party lookup was aborted.",
-        );
-      const hints = new Set<string>([
-        deriveCantonPrivyPartyHint(publicKeyBase64),
-        ...requestedHints,
-      ]);
-      for (const hint of hints) {
-        const partyId = `${hint}::${publicKeyFingerprint}`;
-        if (found.has(partyId) || partyId.length > 256) continue;
-        let lookup: unknown;
-        try {
-          // Checked before each lookup and raced against it: a port's lookup takes no signal.
-          const findParty = party.ledger.findParty.bind(party.ledger);
-          lookup = await raceAbort(
-            () =>
-              findParty({
-                partyId,
-                publicKeyBase64,
-                publicKeyFingerprint,
-              }),
-            signal,
-            lookupAborted,
+            error.partyId === undefined
+              ? "The ledger could not list the parties."
+              : "The ledger could not look up the party.",
+            undefined,
+            true,
           );
-        } catch (error) {
-          // With a complete list the lookups only add to it: a failed one is skipped, unless the request was aborted.
-          if (complete && !signal?.aborted) continue;
+        case "LIST_FAILED":
           throw ledgerFailure(
-            error,
+            error.cause,
+            "The ledger could not list the parties.",
+            undefined,
+            true,
+          );
+        case "LOOKUP_FAILED":
+          throw ledgerFailure(
+            error.cause,
             "The ledger could not look up the party.",
             undefined,
             true,
           );
-        }
-        if (
-          !isRecord(lookup) ||
-          typeof lookup["exists"] !== "boolean" ||
-          (lookup["hostedHere"] !== undefined &&
-            typeof lookup["hostedHere"] !== "boolean")
-        ) {
-          throw fail(
-            CODES.internalError,
-            "The ledger returned an invalid party lookup.",
-          );
-        }
-        if (lookup["exists"]) {
-          found.set(partyId, lookup["hostedHere"] !== false);
-        }
+        default:
+          throw error;
       }
     }
-    const parties = [...found]
-      .map(([partyId, hostedHere]) =>
-        Object.freeze({
-          partyId,
-          partyHint: partyId.slice(0, partyId.indexOf("::")),
-          hostedHere,
-        }),
-      )
-      .sort((a, b) =>
-        a.partyHint < b.partyHint ? -1 : a.partyHint > b.partyHint ? 1 : 0,
-      );
+    // An incomplete list and no exact lookup: the requested hints go unchecked. The parties the scan found are still
+    // answered (a hosted one can be recovered), marked so the caller never takes a hint outside them as free.
+    const hintsUnchecked =
+      !discovered.complete &&
+      typeof portFind !== "function" &&
+      requestedHints.length > 0;
     return Object.freeze({
-      parties: Object.freeze(parties),
-      complete,
+      parties: discovered.parties,
+      complete: discovered.complete,
       ...(hintsUnchecked ? { hintsChecked: false as const } : {}),
     });
   }

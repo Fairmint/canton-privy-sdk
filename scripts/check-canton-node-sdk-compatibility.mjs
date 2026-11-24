@@ -14,8 +14,12 @@ const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const compatibilityDir = mkdtempSync(
   join(tmpdir(), "canton-privy-node-sdk-compatibility-"),
 );
+/** The node-sdk this package pins (its external-party discovery is a runtime dependency), unless one is requested. */
+const pinnedNodeSdkVersion = JSON.parse(
+  readFileSync(join(packageRoot, "package.json"), "utf8"),
+).dependencies["@fairmint/canton-node-sdk"];
 const requestedNodeSdkVersion =
-  process.env.CANTON_NODE_SDK_VERSION?.trim() || "0.0.286";
+  process.env.CANTON_NODE_SDK_VERSION?.trim() || pinnedNodeSdkVersion;
 let tarballPath;
 
 /**

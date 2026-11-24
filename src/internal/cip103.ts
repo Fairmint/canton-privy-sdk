@@ -213,11 +213,8 @@ export function parseCip103DisclosedContracts(
   return Object.freeze(contracts);
 }
 
-/** The namespace of a `hint::namespace` party ID, or null. */
-export function readPartyNamespace(partyId: string): string | null {
-  const parts = partyId.split("::");
-  return parts.length === 2 && parts[0] && parts[1] ? parts[1] : null;
-}
+/** The namespace of a `hint::namespace` party ID, or null: node-sdk's `readPartyNamespace`. */
+export { readPartyNamespace } from "@fairmint/canton-node-sdk/external-parties";
 
 /**
  * Checks a prepared operation the backend returned before anything is signed: its audience, the signer's key, the

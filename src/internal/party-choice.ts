@@ -3,27 +3,31 @@
  * answer plus the app's own party policy into rows and a returning visit's pick. No I/O, no UI copy: codes only.
  * Browser-safe; re-exported from the root entry.
  */
+import {
+  MAX_NEW_EXTERNAL_PARTY_HINT_LENGTH,
+  validateExternalPartyHint,
+  type ExternalPartyHintError,
+} from "@fairmint/canton-node-sdk/external-parties";
 import type { CantonPrivyKnownParty } from "../index.js";
 
-/** The longest new party hint {@link validateCantonPrivyPartyHint} accepts. */
-export const CANTON_PRIVY_MAX_NEW_PARTY_HINT_LENGTH = 40;
-
-const NEW_PARTY_HINT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/u;
+/** The longest new party hint {@link validateCantonPrivyPartyHint} accepts (node-sdk's `MAX_NEW_EXTERNAL_PARTY_HINT_LENGTH`). */
+export const CANTON_PRIVY_MAX_NEW_PARTY_HINT_LENGTH: number =
+  MAX_NEW_EXTERNAL_PARTY_HINT_LENGTH;
 
 /**
- * Why a new party hint is refused:
+ * Why a new party hint is refused (node-sdk's `ExternalPartyHintError`):
  *
  * - `empty`: nothing but whitespace.
  * - `too-long`: more than {@link CANTON_PRIVY_MAX_NEW_PARTY_HINT_LENGTH} characters.
  * - `charset`: not a letter or digit followed by letters, digits, `-` and `_`.
  * - `taken`: one of the key's parties already has it (use that party instead).
  */
-export type CantonPrivyPartyHintError =
-  "empty" | "too-long" | "charset" | "taken";
+export type CantonPrivyPartyHintError = ExternalPartyHintError;
 
 /**
  * Checks a hint the user typed for a **new** party, after trimming it: null when it is fine, else why not. `taken` is
  * the hints the key's parties already have (`listParties`' `partyHint`s, or {@link cantonPrivyPartyChoices}' rows).
+ * node-sdk's `validateExternalPartyHint`.
  *
  * Only for new names: an existing party keeps its hint, which may be an older, longer one (rc.6's
  * `privy-<16 hex>` passes, but parties made by other tools may not), so check `taken` first and recover an existing
@@ -34,13 +38,7 @@ export function validateCantonPrivyPartyHint(
   hint: string,
   taken: readonly string[] = [],
 ): CantonPrivyPartyHintError | null {
-  const trimmed = typeof hint === "string" ? hint.trim() : "";
-  if (trimmed === "") return "empty";
-  if (trimmed.length > CANTON_PRIVY_MAX_NEW_PARTY_HINT_LENGTH)
-    return "too-long";
-  if (!NEW_PARTY_HINT_PATTERN.test(trimmed)) return "charset";
-  if (taken.includes(trimmed)) return "taken";
-  return null;
+  return validateExternalPartyHint(hint, taken);
 }
 
 /**

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.0-rc.12
+
+### Changed
+
+- **Party discovery is node-sdk's.** Nothing in "find every party this key controls" is Privy-specific, so it now lives
+  in `@fairmint/canton-node-sdk/external-parties` (browser-safe), which this package pins as a runtime dependency. Only
+  the Privy steps stay here: the Privy wallet's Ed25519 key, Privy signing and approval, the CIP-0103 server's
+  per-caller binding, and the rc.6 `privy-<16 hex>` hint lookup for old parties.
+  - `deriveCantonEd25519PublicKeyFingerprint` and the key checks (raw or DER, no small-order or non-canonical keys),
+    `deriveCantonPrivyPartyId`, `suggestCantonPrivyPartyHint` and `validateCantonPrivyPartyHint` call node-sdk's
+    `deriveCantonEd25519PublicKeyFingerprint`, `buildExternalPartyId`, `suggestExternalPartyHint` and
+    `validateExternalPartyHint`. A refusal is still `INVALID_SIGNING_REQUEST`; a few messages now carry node-sdk's
+    wording (a key of the wrong length, a party ID over 256 characters).
+  - The backend's `listParties` runs node-sdk's `discoverExternalParties` over the port: the same namespace filter,
+    exact lookups of the rc.6 default and the requested hints (at most 8), `hintsChecked: false`, and errors.
+  - `createNodeSdkPartyLedger` is an adapter over node-sdk's `createExternalPartyDirectory`, with the same options,
+    bounds (`listPageSize` 1000, `listMaxPages` 10, `listTimeoutMs` 10 s, `listCacheMs` 30 s), cache shared by every
+    key, and allocation reconciliation. Its `listParties` now answers the key's parties sorted by hint.
+- `npm run check:node-sdk-compat` checks the pinned node-sdk unless `CANTON_NODE_SDK_VERSION` names another.
+
 ## 0.1.0-rc.11
 
 ### Changed

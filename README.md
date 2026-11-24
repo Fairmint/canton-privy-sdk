@@ -361,7 +361,7 @@ const { status, body } = await backend.handle(await request.json(), {
 
 `createNodeSdkCip103Ledger({ ledgerClient, userId, synchronizerParty? })` is the transaction port, ready made, over
 `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient` (structurally: `getApiUrl`, `makeGetRequest`, `makePostRequest`
-and optionally `getPartyId`, so this package does not depend on node-sdk and needs no casts). It posts the interactive
+and optionally `getPartyId`, so any copy of the client fits with no casts). It posts the interactive
 prepare and `executeAndWait` itself, and lists the connected synchronizers for `synchronizerParty` (default: node-sdk's
 configured party). `createNodeSdkPartyLedger({ ledgerClient, identityProviderId?, userId? })` is the party port: generate
 the topology, allocate (a 409 `ALREADY_EXISTS` is confirmed with the lookup and reported `already-existed`) and look the
@@ -521,11 +521,12 @@ calls `findParty`, which records the party on a server with `onAllocated`. Show 
 ones can be used here), and offer "create another" with `suggestedHint`: short and readable (`hintBase` reduced to
 `a-z0-9-`, at most 24 characters, else `wallet`), with `-2`, `-3`, ... appended to avoid the hints found. A party ID
 already carries the key's fingerprint, so the hint only has to be unique among that key's parties.
-`suggestCantonPrivyPartyHint({ base, taken })` (root) is the same rule.
+`suggestCantonPrivyPartyHint({ base, taken })` (root) is the same rule: node-sdk's `suggestExternalPartyHint`.
 
 For an app's own party picker, the root entry has pure helpers that return codes, never UI text:
 
-- `validateCantonPrivyPartyHint(hint, taken?)` checks a hint the user typed for a **new** party: `null`, or `"empty"`,
+- `validateCantonPrivyPartyHint(hint, taken?)` (node-sdk's `validateExternalPartyHint`) checks a hint the user typed
+  for a **new** party: `null`, or `"empty"`,
   `"too-long"` (over 40), `"charset"` (a letter or digit, then letters, digits, `-` and `_`) or `"taken"`. Existing
   parties may have longer hints (rc.6's `privy-<16 hex>`, or other tools'): recover those by their own hint, unchecked.
 - `cantonPrivyPartyChoices({ parties, publicKeyFingerprint, currentPartyId?, partyPolicy? })` turns the list into rows
@@ -545,7 +546,11 @@ The hint is part of the party ID, which is **public and permanent** on the Canto
 explorers see it, and it can never be changed or removed. Use an app label (`"my-app"`) or a nickname the user picks
 for `hintBase` and `partyHint`, never a display name, an email (or its local part) or other personal data.
 
-The node-sdk port (`createNodeSdkPartyLedger`) pages `GET /v2/parties` and keeps the `::<fingerprint>` parties. The
+Party discovery itself is node-sdk's (`@fairmint/canton-node-sdk/external-parties`, browser-safe): nothing in it is
+Privy-specific, so this package only turns the Privy wallet into its Ed25519 key and keeps the rc.6 `privy-` hint
+lookup. The backend's `listParties` runs node-sdk's `discoverExternalParties` over the port, and the node-sdk port
+(`createNodeSdkPartyLedger`) is an adapter over node-sdk's `createExternalPartyDirectory`: it pages `GET /v2/parties`
+and keeps the `::<fingerprint>` parties. The
 participant API has no namespace filter, so this reads the participant's whole party store: one scan answers every key
 for `listCacheMs` (30 s by default; concurrent calls share it, and parties the port allocates are added at once). A scan
 is bounded: `listPageSize` 1000, `listMaxPages` 10, `listTimeoutMs` 10 s by default, a stalled page included (it is
@@ -972,13 +977,17 @@ Fairmint publishes a static GitHub Pages build of the in-browser simulation on e
 npm install @fairmint/canton-privy-sdk
 ```
 
+It depends on `@fairmint/canton-node-sdk` (pinned) for the browser-safe external-party discovery
+(`@fairmint/canton-node-sdk/external-parties`: the Canton fingerprint, party IDs, hints and the party directory), and
+on `@noble/hashes` and `zod`.
+
 ## Repository checks
 
 ```bash
 npm install --package-lock=false
 npm run validate
 npm run check:boundaries
-npm run check:node-sdk-compat # @fairmint/canton-node-sdk 0.0.286 (CANTON_NODE_SDK_VERSION)
+npm run check:node-sdk-compat # the pinned @fairmint/canton-node-sdk (or CANTON_NODE_SDK_VERSION)
 npm run smoke:package
 ```
 
