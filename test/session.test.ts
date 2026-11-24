@@ -3542,6 +3542,44 @@ describe("embedded wallets across logins", () => {
     expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
   });
 
+  it("A, then B with A's lagging wallet before B's own, then A again: A's wallet is auto-selected for A", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const t = await setup({ keys: [a!, b!] });
+    t.session.update(t.hook({ wallets: [embedded(a!)], user: { id: "A" } }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
+    t.session.update(t.hook({ authenticated: false, wallets: [], user: null }));
+    // B's first ready list still shows A's wallet, then Privy lists B's own.
+    t.session.update(t.hook({ wallets: [embedded(a!)], user: { id: "B" } }));
+    expect(t.session.getSnapshot().wallet).toBeNull();
+    t.session.update(t.hook({ wallets: [embedded(b!)], user: { id: "B" } }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(b!.address);
+    t.session.update(t.hook({ authenticated: false, wallets: [], user: null }));
+    // A returns with no linkedAccounts: A's own wallet is A's, not B's.
+    t.session.update(t.hook({ wallets: [embedded(a!)], user: { id: "A" } }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
+  });
+
+  it("A, then B whose list is never ready, then C with A's lagging wallet: never selected or held for C, and C is offered create", async () => {
+    const [a] = [await createEd25519Key("a")];
+    const t = await setup({ keys: [a!] });
+    t.session.update(t.hook({ wallets: [embedded(a!)], user: { id: "A" } }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(a!.address);
+    t.session.update(t.hook({ authenticated: false, wallets: [], user: null }));
+    t.session.update(
+      t.hook({ walletsReady: false, wallets: [], user: { id: "B" } }),
+    );
+    t.session.update(t.hook({ authenticated: false, wallets: [], user: null }));
+    for (let i = 0; i < 3; i += 1) {
+      t.session.update(t.hook({ wallets: [embedded(a!)], user: { id: "C" } }));
+      expect(t.session.getSnapshot().wallet).toBeNull();
+    }
+    t.session.update(t.hook({ wallets: [], user: { id: "C" } }));
+    expect(t.session.getSnapshot()).toMatchObject({
+      wallet: null,
+      walletStep: "create",
+    });
+  });
+
   it("an in-place switch with a lagging list that empties and lags again never selects or holds A's wallet", async () => {
     const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
     const t = await setup({ keys: [a!, b!] });
