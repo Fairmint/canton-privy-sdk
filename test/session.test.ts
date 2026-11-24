@@ -314,6 +314,37 @@ describe("wallet selection", () => {
     expect(snapshot.walletStep).toBe("select");
   });
 
+  it("skips a listed wallet that cannot sign when it selects the default", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const t = await setup({ keys: [a!, b!] });
+    // Listed first: a's address with b's key (mismatched), and a's address with no key.
+    const mismatched: FakeWallet = {
+      ...embedded(a!),
+      publicKey: b!.privyPublicKey,
+    };
+    const keyless = {
+      ...embedded(a!),
+      publicKey: undefined,
+    } as unknown as FakeWallet;
+    for (const unusable of [mismatched, keyless]) {
+      t.session.update(t.hook({ wallets: [unusable, embedded(b!)] }));
+      const snapshot = t.session.getSnapshot();
+      expect(snapshot.wallet?.address).toBe(b!.address);
+      expect(snapshot.keyFingerprint).toBe(b!.fingerprint);
+    }
+  });
+
+  it("drops the key when the selected wallet's metadata alone changes to an ineligible wallet", async () => {
+    const [a] = [await createEd25519Key("a")];
+    const t = await setup({ keys: [a!] });
+    t.session.update(t.hook({ wallets: [embedded(a!)] }));
+    expect(t.session.getSnapshot().keyFingerprint).toBe(a!.fingerprint);
+    // Same address and key, another wallet client: the cached key must not keep it usable.
+    t.session.update(t.hook({ wallets: [external(a!)] }));
+    t.session.setWallet(a!.address);
+    expect(t.session.getSnapshot().keyFingerprint).toBeNull();
+  });
+
   it("reports the wallet step as codes (walletStep)", async () => {
     const t = await setup();
     t.session.update(t.hook({ walletsReady: false, wallets: [] }));

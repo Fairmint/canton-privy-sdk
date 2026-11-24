@@ -740,25 +740,31 @@ export function createCantonPrivySessionCore<
    * or an address that is not exactly the key's fingerprint.
    */
   function keyOf(wallet: TWallet | null): WalletKey | null {
-    const address = wallet?.address ?? null;
-    const publicKey: unknown = wallet?.publicKey;
+    // Eligibility is checked on every call, before the memo: the memo is keyed by address and key only, so a wallet
+    // whose chain type or client changed must not get its earlier key back.
+    if (!wallet || !isPrivyCantonEmbeddedWallet(wallet)) return null;
+    const address = wallet.address;
+    const publicKey: unknown = wallet.publicKey;
     if (keyMemo.address === address && keyMemo.publicKey === publicKey) {
       return keyMemo.value;
     }
-    let value: WalletKey | null = null;
-    if (wallet && isPrivyCantonEmbeddedWallet(wallet)) {
-      try {
-        const publicKeyBase64 = privyCantonWalletPublicKeyBase64(wallet);
-        value = {
-          publicKeyBase64,
-          fingerprint: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
-        };
-      } catch {
-        value = null;
-      }
-    }
+    const value = walletKey(wallet);
     keyMemo = { address, publicKey, value };
     return value;
+  }
+
+  /** {@link keyOf} without the memo, for checking several wallets at once. */
+  function walletKey(wallet: TWallet): WalletKey | null {
+    if (!isPrivyCantonEmbeddedWallet(wallet)) return null;
+    try {
+      const publicKeyBase64 = privyCantonWalletPublicKeyBase64(wallet);
+      return {
+        publicKeyBase64,
+        fingerprint: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+      };
+    } catch {
+      return null;
+    }
   }
 
   function currentFingerprint(): string | null {
@@ -1006,7 +1012,11 @@ export function createCantonPrivySessionCore<
       );
       if (linked.length > 0) candidates = linked;
     }
-    const next = pickPrivyCantonWallet(candidates)?.address ?? null;
+    // Only a wallet that can sign is taken by default: a keyless or mismatched one listed first must not hide a usable one.
+    const next =
+      pickPrivyCantonWallet(
+        candidates.filter((wallet) => walletKey(wallet) !== null),
+      )?.address ?? null;
     if (next !== selectedAddress) selectWallet(next);
   }
 
