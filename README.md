@@ -21,7 +21,7 @@ The package has three entry points:
 - `@fairmint/canton-privy-sdk/browser`: the `user-signed` wallet kind (the provider, party onboarding and the fetch
   client)
 - `@fairmint/canton-privy-sdk/server`: the CIP-0103 backend, the `privy-managed` wallet kind (the provider and party
-  onboarding) and linked-identity checks
+  onboarding), [organization wallets](#organization-wallets-key-quorums) and linked-identity checks
 
 The browser entry never imports server code; a managed provider is server-only. See [`package.json`](package.json)
 and [`src/index.ts`](src/index.ts) for the exact public surface.
@@ -167,6 +167,9 @@ What the defaults guarantee:
 - **CSP.** The page runs Privy and your wallet code: a strict `Content-Security-Policy` (`script-src` your origin and
   Privy's, no inline scripts) and `frame-ancestors` matter most: the app's dialog is the only consent, and any script in
   the page could call your `appConfirm` or Privy's `signRawHash`.
+- **Organizations.** Organization operations live up to `organization.maxTtlMs` (24 hours by default), so the ledger
+  deduplicates their executes that long plus 5 minutes; keep the participant's maximum deduplication duration above
+  it, or pass a shared `replayStore`. Store each proposal's ticket in your database.
 - **Logs.** Log `onError` events server-side; they carry the ledger's real error, which `data` deliberately does not.
   What `verifyRequest` throws reaches `onError` unchanged as `cause`, so make sure your auth check never throws an
   error that quotes the token.
@@ -224,7 +227,8 @@ is no Privy modal to switch to.
   sign, verify and submit steps.
 - `isCantonPrivyProvider(value)` (root entry) is true only for a provider this SDK built, of either kind.
 - Every approval comes after the backend prepared the operation, so the approver sees exactly what will be signed, and
-  approval spends the prepared operation's lifetime (5 minutes by default, `ttlMs` on the backend).
+  approval spends the prepared operation's lifetime (5 minutes by default, `ttlMs` on the backend; an
+  [organization](#organization-wallets-key-quorums) proposal may wait up to 24 hours).
 
 ## The app server is the Canton node
 
@@ -953,6 +957,238 @@ const privy: PrivyManagedWalletAdapter = {
   },
 };
 ```
+
+## Organization wallets (key quorums)
+
+An organization wallet is a `privy-managed` `canton` wallet owned by a Privy
+[key quorum](https://docs.privy.io/controls/key-quorum/overview) instead of the app's single authorization key: an
+m-of-n set of Privy users and P-256 authorization keys (the app's own key may be one of them). Several people, or a
+delegate, approve each signature. Privy enforces **who** approves; for `canton` (a Tier 1 chain) its transaction
+policies cannot judge **what** is signed, so the backend's command policy and the wallet's `policy` stay the content
+check, as for any managed wallet.
+
+Declare the quorum on the wallet. It is checked against Privy's wallet record exactly, before anything is signed: the
+owner quorum's ID, its threshold, every user and key member, no nested quorum, and the wallet's additional signers
+(none unless `additionalSignerIds` lists them, since a signer can sign without the owner). Any difference is
+`WALLET_OWNERSHIP_MISMATCH`.
+
+```ts
+const wallet = {
+  kind: "privy-managed",
+  resourceKey: "devnet/org/acme",
+  chainType: "canton",
+  displayName: "Acme treasury",
+  authorizationKey, // the app's key; it approves as a member only when it is one
+  privy, // the adapter, with the intent methods below
+  policy, // the content check, as for any managed wallet
+  keyQuorum: {
+    keyQuorumId: "<privy key quorum id>", // the wallet's owner_id
+    threshold: 2,
+    userIds: ["did:privy:alice", "did:privy:bob", "did:privy:carol"],
+    authorizationPublicKeysDerBase64: [], // or [authorizationKey.publicKeyDerBase64]
+  },
+  // additionalSignerIds: ["<delegate key quorum id>"],
+} as const;
+```
+
+The backend must offer organizations, and decides who may act (deny by default):
+
+```ts
+const backend = await createCantonPrivyCip103Backend({
+  // ...as above
+  organization: {
+    // Your own record of the organization's members and delegates. Exactly true allows; anything else is 4100.
+    authorizeActor: async ({ auth, account, action, operationId }) =>
+      isOrgMember(auth.userId, account.partyId, action),
+    // maxTtlMs: 24 * 60 * 60_000, // the default and the maximum
+  },
+});
+```
+
+`authorizeActor` is asked for `propose` (at `prepare`), `approve` and `reject` (the `organizationAction` op, which
+checks the binding token and signs nothing), and `execute` (before the replay claim, so a refused caller leaves the
+operation for an allowed one). Without `organization`, a backend refuses an organization `prepare` (-32602) and
+`organizationAction` (-32601). `createCantonPrivyServer` never serves `organizationAction` over HTTP: organization
+calls run on the server, in-process, with the `auth` the app passes for the person acting.
+
+**Approvals in the call (synchronous).** When enough approvals are at hand, the managed provider and onboarding sign
+at once: the app's key (when it is a member) and each member's Privy access token go to the adapter's `rawSign` as
+`quorum: { authorizationKeyRefs, userJwts }`, which it passes as Privy's `authorization_context`.
+
+```ts
+const provider = await createCantonPrivyCip103Provider({
+  wallet,
+  audience,
+  partyId,
+  networkId: "canton:devnet",
+  backend,
+  auth: { userId: "did:privy:alice" },
+  approvals: { users: [{ userId: "did:privy:alice", jwt: aliceAccessToken }] },
+});
+```
+
+Each user must be a distinct member. Too few approvals for the threshold is refused before the policy or Privy is
+asked (-32000 with `data.backendCode: "QUORUM_APPROVALS_INSUFFICIENT"`, or that `CantonPrivyError` from onboarding).
+Onboarding's recovery (`findParty`) signs nothing and needs no approvals. Tokens are never put in an error or event.
+
+**Approval over time (Privy intents).** When the members approve at different times:
+
+```ts
+// 1. Propose: prepare (approved by the command policy and the wallet's policy) and a Privy raw-sign intent.
+const { ticket } = await proposeCantonPrivyOrganizationTransaction({
+  wallet,
+  audience,
+  partyId,
+  backend,
+  auth: { userId: "did:privy:alice" },
+  command, // exactly one Ledger API command
+  ttlMs: 4 * 60 * 60_000, // required: from 1 minute to the backend's organization.maxTtlMs (24 hours at most)
+});
+await db.saveProposal(ticket); // plain JSON, no secret
+
+// 2. Each member approves, here or in Privy's dashboard. The approval that meets the threshold also executes.
+await approveCantonPrivyOrganizationTransaction({
+  wallet,
+  audience,
+  partyId,
+  backend,
+  auth: { userId: "did:privy:bob" },
+  ticket,
+  approval: { userId: "did:privy:bob", jwt: bobAccessToken }, // or { authorizationKey: true }
+});
+
+// 3. Any instance, any time (a job, a webhook on Privy's intent.executed): pending, or executed.
+const status = await resumeCantonPrivyOrganizationTransaction({
+  wallet,
+  audience,
+  partyId,
+  backend,
+  auth: { userId: "job" },
+  ticket,
+});
+
+// Or reject it, so it can never be signed.
+await rejectCantonPrivyOrganizationTransaction({
+  wallet,
+  audience,
+  partyId,
+  backend,
+  auth,
+  ticket,
+});
+```
+
+- **Lifetime.** `ttlMs` is the prepared operation's lifetime and the intent's custom expiry. The backend caps it at
+  `organization.maxTtlMs` (default and maximum 24 hours: Canton's default `preparationTimeRecordTimeTolerance`, past
+  which the synchronizer refuses a prepared transaction however it was signed), and at a token-wallet transfer's or
+  burn's own `executeBefore`. Lower `maxTtlMs` if your synchronizer's tolerance is lower. Each execute deduplicates for
+  the operation's whole lifetime plus 5 minutes, so keep the participant's maximum deduplication duration (7 days by
+  default) above that. The ledger may still refuse a transaction that waited (a contract archived meanwhile, a ledger
+  time bound passed): that is -32003, nothing happened, and the organization may propose again.
+- **Resumable anywhere.** Nothing lives in memory. The ticket holds the backend's binding token, which carries the
+  prepared transaction and is checked with the shared `secret`; the intent's state lives at Privy; and the ledger's
+  deduplication (or a shared `replayStore`) makes the execute happen once. Store the ticket with your proposal.
+- **Checked on every call.** The ticket's wallet, party, key and audience; the intent is read before an approval or a
+  rejection and must be a `RAW_SIGN` intent on this wallet over exactly the prepared hash (`SIGNER_PARTY_MISMATCH`
+  otherwise, so a tampered ticket can never make a member approve another intent); Privy's signature is verified
+  against the party's key before execute, and again by the backend.
+- **Outcomes.** `pending` (with Privy's per-quorum `approvals`) or `executed` (`commandId`, `updateId`,
+  `completionOffset`). A rejected intent is `USER_REJECTED`, an expired one (or an unsigned one past the prepared
+  operation's expiry) `SIGNING_REQUEST_EXPIRED`, a failed or dismissed one `PRIVY_SIGNING_FAILED`: none submitted
+  anything. A resume after the execute is the backend's -32002 (already submitted): look the command up by
+  `ticket.prepared.requestId` (the command ID).
+- **Not supported.** Nested key quorums; party onboarding through an intent (onboarding signs synchronously, so its
+  topology needs approvals in the call); intents for messages.
+
+The adapter's organization methods over `@privy-io/node` (0.42). Privy's types do not declare the raw-sign result, which
+its API returns as `action_result.response_body.data.signature`:
+
+```ts
+const intentRecord = (
+  intent: RawSignIntentResponse,
+): PrivyRawSignIntentRecord => ({
+  intentId: intent.intent_id,
+  intentType: intent.intent_type,
+  walletId: intent.resource_id,
+  hashHex: (intent.request_details.body.params as { hash?: string }).hash ?? "",
+  status: intent.status,
+  expiresAtMs: intent.expires_at,
+  signatureHex: (
+    intent.action_result as
+      { response_body?: { data?: { signature?: string } } } | undefined
+  )?.response_body?.data?.signature,
+  approvals: intent.authorization_details.map((quorum) => ({
+    threshold: quorum.threshold,
+    approved: quorum.members.filter((member) =>
+      member.type === "key_quorum"
+        ? member.threshold_met
+        : member.signed_at !== null,
+    ).length,
+  })),
+});
+const privy: PrivyManagedWalletAdapter = {
+  // ...findWalletByExternalIds, createWallet as above; the record of a quorum-owned wallet carries
+  // ownerKeyQuorum (from keyQuorums().get(wallet.owner_id): id, authorization_threshold, user_ids,
+  // authorization_keys[].public_key, key_quorum_ids) and additionalSignerIds (additional_signers[].signer_id)
+  // instead of ownerAuthorizationPublicKeyDerBase64.
+  rawSign: async (input) => {
+    const { signature } = await client.wallets().rawSign(input.walletId, {
+      params: { hash: `0x${input.payloadHex}` },
+      idempotency_key: input.idempotencyKey,
+      request_expiry: Date.parse(input.expiresAt),
+      authorization_context: input.quorum
+        ? {
+            authorization_private_keys:
+              input.quorum.authorizationKeyRefs.map(privateKeyFor),
+            user_jwts: [...input.quorum.userJwts],
+          }
+        : authorizationContextFor(input.authorizationKeyRef),
+    });
+    return { signatureHex: signature };
+  },
+  createKeyQuorumWallet: async (input) =>
+    record(
+      await client.wallets().create({
+        chain_type: input.chainType,
+        external_id: input.externalId,
+        display_name: input.displayName,
+        owner_id: input.ownerKeyQuorumId,
+        additional_signers: input.additionalSignerIds.map((signer_id) => ({
+          signer_id,
+        })),
+        policy_ids: [...input.policyIds],
+        idempotency_key: input.idempotencyKey,
+      }),
+    ),
+  createRawSignIntent: async (input) =>
+    intentRecord(
+      await client.intents().rawSign(input.walletId, {
+        params: { hash: `0x${input.payloadHex}` },
+        request_expiry: Date.parse(input.expiresAt),
+      }),
+    ),
+  getIntent: async ({ intentId }) =>
+    intentRecord(
+      (await client.intents().get(intentId)) as RawSignIntentResponse,
+    ),
+  authorizeIntent: async ({ intentId, authorizationKeyRef, userJwt }) =>
+    intentRecord(
+      (await client.intents().authorize(intentId, {
+        authorization_context: userJwt
+          ? { user_jwts: [userJwt] }
+          : {
+              authorization_private_keys: [privateKeyFor(authorizationKeyRef!)],
+            },
+      })) as RawSignIntentResponse,
+    ),
+  rejectIntent: async ({ intentId }) =>
+    intentRecord(
+      (await client.intents().reject(intentId)) as RawSignIntentResponse,
+    ),
+};
+```
+
+This path is tested against a fake Privy only; it has not yet run against Privy's live API.
 
 ## Errors
 

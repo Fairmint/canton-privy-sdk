@@ -111,7 +111,8 @@ export type CantonPrivyErrorCode =
   | "PRIVY_INVALID_RESPONSE"
   | "TRANSPORT_FAILED"
   | "TRANSPORT_INVALID_RESPONSE"
-  | "WALLET_KIND_UNSUPPORTED";
+  | "WALLET_KIND_UNSUPPORTED"
+  | "QUORUM_APPROVALS_INSUFFICIENT";
 
 export type CantonPrivySafeContext = Readonly<
   Record<string, string | number | boolean>
@@ -480,7 +481,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 // CIP-0103 (Canton dApp API): types and codes the browser provider and the server backend share.
 
 /** This package's version, reported by the CIP-0103 provider's `status`. */
-export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.13";
+export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.14";
 
 /** CIP-0103 error codes (EIP-1193 and EIP-1474), as `ProviderRpcError.code`. */
 export const CANTON_PRIVY_CIP103_ERROR_CODES = {
@@ -645,6 +646,12 @@ export interface CantonPrivyCip103Wire {
       readonly disclosedContracts?: readonly CantonPrivyCip103DisclosedContract[];
       readonly synchronizerId?: string;
       readonly packageIdSelectionPreference?: readonly string[];
+      /**
+       * An organization (key-quorum) wallet's operation: the backend asks its `organization.authorizeActor` hook
+       * (`propose`, and `execute` later), and `ttlMs` (for approval that waits on several people) may be longer than the
+       * backend's own `ttlMs`, up to its `organization.maxTtlMs`. Refused by a backend without `organization`.
+       */
+      readonly organization?: { readonly ttlMs?: number };
     };
     /** Purpose `interactive-submission`, `requestId` = `commandId`, context `{ commandId, hashingSchemeVersion }`. */
     readonly result: CantonPrivyPreparedOperation;
@@ -697,6 +704,24 @@ export interface CantonPrivyCip103Wire {
    * `hintsChecked: false`: the parties the scan found still count, but no hint outside them is known to be free.
    * A read: it creates and records nothing.
    */
+  /**
+   * Asks the backend whether the caller may approve or reject an organization operation it prepared: it checks the
+   * binding token (this backend's, this account's, unexpired, an organization operation) and then its
+   * `organization.authorizeActor` hook. Nothing is signed or submitted. Server only: the organization functions call it
+   * in-process, and `createCantonPrivyServer` does not serve it.
+   */
+  readonly organizationAction: {
+    readonly params: {
+      readonly action: "approve" | "reject";
+      readonly operationId: string;
+      readonly requestId: string;
+      readonly bindingToken: string;
+    };
+    readonly result: {
+      readonly operationId: string;
+      readonly action: "approve" | "reject";
+    };
+  };
   readonly listParties: {
     readonly params: { readonly hints?: readonly string[] };
     readonly result: CantonPrivyPartyList & {
