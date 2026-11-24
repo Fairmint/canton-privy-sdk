@@ -444,6 +444,42 @@ describe("organization wallet checks", () => {
     }
     expect(env.privy.adapter.findWalletByExternalIds).not.toHaveBeenCalled();
   });
+
+  it("refuses a missing authorization key on a quorum wallet as AUTHORIZATION_KEY_UNAVAILABLE, never a TypeError", async () => {
+    const env = await setup();
+    for (const authorizationKey of [undefined, "not-a-key"]) {
+      await expect(
+        createCantonPrivyCip103Provider({
+          ...env.base(ALICE),
+          wallet: {
+            ...env.wallet,
+            authorizationKey: authorizationKey as never,
+          },
+          networkId: "canton:devnet",
+          approvals: {
+            users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }],
+          },
+        }),
+      ).rejects.toMatchObject({ code: "AUTHORIZATION_KEY_UNAVAILABLE" });
+    }
+    expect(env.privy.adapter.findWalletByExternalIds).not.toHaveBeenCalled();
+  });
+
+  it("refuses to create a single-key wallet with additionalSignerIds before Privy creates anything", async () => {
+    const env = await setup();
+    const { keyQuorum: _keyQuorum, ...singleKey } = env.wallet;
+    env.privy.adapter.findWalletByExternalIds.mockResolvedValueOnce(null);
+    await expect(
+      onboardCantonPrivyParty({
+        ...env.base(ALICE),
+        wallet: { ...singleKey, additionalSignerIds: ["kq-delegate"] },
+        allowCreate: true,
+        partyHint: "acme",
+        requestId: "onboard-single",
+      }),
+    ).rejects.toMatchObject({ code: "MANAGED_WALLET_REQUIRES_RECOVERY" });
+    expect(env.privy.adapter.createWallet).not.toHaveBeenCalled();
+  });
 });
 
 describe("synchronous quorum signing", () => {
@@ -789,25 +825,141 @@ describe("approval over time (Privy intents)", () => {
     expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
   });
 
-  it("refuses a rejected intent: nothing is signed or submitted", async () => {
+  it("refuses a rejected intent once the backend closed the operation: nothing is signed or submitted", async () => {
     const env = await setup({ appKeyMember: false });
+    // Rejected in Privy's dashboard: the first resume that sees it closes the operation and reports the rejection.
     const ticket = await propose(env);
-    await rejectCantonPrivyOrganizationTransaction({
-      ...env.base(BOB),
-      ticket,
-    });
+    await env.privy.adapter.rejectIntent({ intentId: ticket.intentId });
     await expect(
       resumeCantonPrivyOrganizationTransaction({ ...env.base("job"), ticket }),
     ).rejects.toMatchObject({ code: "USER_REJECTED" });
+    // The replay store cannot tell that close from an execute, so a later call is outcome unknown.
+    await expect(
+      resumeCantonPrivyOrganizationTransaction({ ...env.base("job"), ticket }),
+    ).rejects.toMatchObject({
+      code: -32002,
+      message:
+        "This operation was already closed or submitted; its outcome is unknown.",
+    });
+
+    // Rejected through the app: the rejection closes it at once.
+    const second = await propose(env);
+    await rejectCantonPrivyOrganizationTransaction({
+      ...env.base(BOB),
+      ticket: second,
+    });
     await expect(
       approveCantonPrivyOrganizationTransaction({
         ...env.base(ALICE),
-        ticket,
+        ticket: second,
         approval: { userId: ALICE, jwt: JWTS[ALICE] as string },
       }),
-    ).rejects.toMatchObject({ code: "USER_REJECTED" });
+    ).rejects.toMatchObject({ code: -32002 });
     expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("reports a stale pending read after expiry as outcome unknown when the final approval executed meanwhile", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await propose(env, HOUR);
+    await approveCantonPrivyOrganizationTransaction({
+      ...env.base(ALICE),
+      ticket,
+      approval: { userId: ALICE, jwt: JWTS[ALICE] as string },
+    });
+    // A job's read starts while the intent is still pending...
+    const stale = await env.privy.adapter.getIntent({
+      intentId: ticket.intentId,
+    });
+    expect(stale.status).toBe("pending");
+    // ...BOB's final approval executes it before expiry...
+    await expect(
+      approveCantonPrivyOrganizationTransaction({
+        ...env.base(BOB),
+        ticket,
+        approval: { userId: BOB, jwt: JWTS[BOB] as string },
+      }),
+    ).resolves.toMatchObject({ status: "executed" });
+    // ...and the job's pending answer arrives after expiry.
+    env.advance(HOUR);
+    env.privy.adapter.getIntent.mockResolvedValueOnce(stale);
+    const error = (await resumeCantonPrivyOrganizationTransaction({
+      ...env.base("job"),
+      ticket,
+    }).catch((caught: unknown) => caught)) as CantonPrivyCip103Error;
+    expect(error).toBeInstanceOf(CantonPrivyCip103Error);
+    expect(error.code).toBe(-32002);
+    expect(error.data?.["submitted"]).not.toBe(false);
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("judges an unsigned end by the operation, not one intent: a duplicate intent that executed makes it outcome unknown", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await propose(env);
+    // A second intent over the same prepared hash (a retried creation, or one made outside the app).
+    const duplicate = await env.privy.adapter.createRawSignIntent!({
+      walletId: "org-wallet",
+      payloadHex: ticket.prepared.payloadHex,
+      expiresAt: ticket.prepared.expiresAt,
+      idempotencyKey: "duplicate",
+    });
+    for (const userId of [ALICE, BOB]) {
+      await env.privy.adapter.authorizeIntent!({
+        intentId: duplicate.intentId,
+        userJwt: JWTS[userId] as string,
+      });
+    }
+    await expect(
+      resumeCantonPrivyOrganizationTransaction({
+        ...env.base("job"),
+        ticket: { ...ticket, intentId: duplicate.intentId },
+      }),
+    ).resolves.toMatchObject({ status: "executed" });
+    // The ticket's own intent then ends unsigned: that does not mean nothing was submitted.
+    await env.privy.adapter.rejectIntent!({ intentId: ticket.intentId });
+    for (const call of [
+      () =>
+        resumeCantonPrivyOrganizationTransaction({
+          ...env.base("job"),
+          ticket,
+        }),
+      () =>
+        rejectCantonPrivyOrganizationTransaction({ ...env.base(BOB), ticket }),
+    ]) {
+      const error = (await call().catch(
+        (caught: unknown) => caught,
+      )) as CantonPrivyCip103Error;
+      expect(error).toBeInstanceOf(CantonPrivyCip103Error);
+      expect(error.code).toBe(-32002);
+      expect(error.data?.["submitted"]).not.toBe(false);
+    }
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+
+    // The other order: once a rejection closed the operation, a duplicate intent's signature executes nothing.
+    const closed = await propose(env);
+    await rejectCantonPrivyOrganizationTransaction({
+      ...env.base(BOB),
+      ticket: closed,
+    });
+    const late = await env.privy.adapter.createRawSignIntent!({
+      walletId: "org-wallet",
+      payloadHex: closed.prepared.payloadHex,
+      expiresAt: closed.prepared.expiresAt,
+      idempotencyKey: "late",
+    });
+    for (const userId of [ALICE, BOB]) {
+      await env.privy.adapter.authorizeIntent!({
+        intentId: late.intentId,
+        userJwt: JWTS[userId] as string,
+      });
+    }
+    await expect(
+      resumeCantonPrivyOrganizationTransaction({
+        ...env.base("job"),
+        ticket: { ...closed, intentId: late.intentId },
+      }),
+    ).rejects.toMatchObject({ code: -32002 });
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
   });
 
   it("refuses an expired intent and an expired prepared operation", async () => {
@@ -879,6 +1031,39 @@ describe("approval over time (Privy intents)", () => {
     }
     expect(env.privy.adapter.rejectIntent).not.toHaveBeenCalled();
     expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves no abort listener behind when a long-lived signal polls a proposal", async () => {
+    const env = await setup({ appKeyMember: false });
+    const controller = new AbortController();
+    const { signal } = controller;
+    let listeners = 0;
+    const add = signal.addEventListener.bind(signal);
+    const remove = signal.removeEventListener.bind(signal);
+    signal.addEventListener = ((type: string, ...rest: [never, never]) => {
+      if (type === "abort") listeners += 1;
+      add(type, ...rest);
+    }) as typeof signal.addEventListener;
+    signal.removeEventListener = ((type: string, ...rest: [never, never]) => {
+      if (type === "abort") listeners -= 1;
+      remove(type, ...rest);
+    }) as typeof signal.removeEventListener;
+    const status = await proposeCantonPrivyOrganizationTransaction({
+      ...env.base(ALICE),
+      ttlMs: HOUR,
+      command: mintOfferCommand(),
+      signal,
+    });
+    for (let poll = 0; poll < 5; poll += 1) {
+      await expect(
+        resumeCantonPrivyOrganizationTransaction({
+          ...env.base("job"),
+          ticket: status.ticket,
+          signal,
+        }),
+      ).resolves.toMatchObject({ status: "pending" });
+    }
+    expect(listeners).toBe(0);
   });
 
   it("refuses a caller who is not a member to propose, approve or execute", async () => {
@@ -1070,6 +1255,41 @@ describe("approval over time (Privy intents)", () => {
       data: { submitted: false },
     });
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+
+    // A swapped ticket whose borrowed intent ended unsigned cannot close the first operation either.
+    const third = await proposeCantonPrivyOrganizationTransaction({
+      ...env.base(ALICE),
+      ttlMs: HOUR,
+      command: mintOfferCommand("00d3"),
+      commandId: "org-accept-3",
+    });
+    await env.privy.adapter.rejectIntent({ intentId: third.ticket.intentId });
+    await expect(
+      resumeCantonPrivyOrganizationTransaction({
+        ...env.base("job"),
+        ticket: {
+          ...ticket,
+          intentId: third.ticket.intentId,
+          prepared: {
+            ...ticket.prepared,
+            payloadHex: third.ticket.prepared.payloadHex,
+            payloadBase64: third.ticket.prepared.payloadBase64,
+          },
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: -32602,
+      message: "The intent is not over the prepared operation's payload.",
+    });
+    // The first operation is still open: its own approvals execute it.
+    for (const userId of [ALICE, BOB]) {
+      await approveCantonPrivyOrganizationTransaction({
+        ...env.base(userId),
+        ticket,
+        approval: { userId, jwt: JWTS[userId] as string },
+      });
+    }
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
   });
 
   it("refuses a ticket built from a plain (non-organization) preparation, so the execute hook cannot be skipped", async () => {
@@ -1368,6 +1588,20 @@ describe("organization backend", () => {
         )
       ).body,
     ).toMatchObject({ error: { code: -32601 } });
+  });
+
+  it("needs an explicit replay store with organization: unsigned outcomes rest on its claim", async () => {
+    const env = await setup();
+    await expect(
+      createCantonPrivyCip103Backend<Auth>({
+        audience: AUDIENCE,
+        secret: SECRET,
+        ledger: env.ledger,
+        resolveAccount: async (_auth, claimed) => claimed,
+        synchronizerId: SYNCHRONIZER,
+        organization: { authorizeActor: () => true },
+      }),
+    ).rejects.toThrowError(/organization needs replayStore/u);
   });
 
   it("refuses an invalid organization option at construction", async () => {

@@ -124,6 +124,29 @@ export interface CantonPrivyOperationIssuer {
     readonly operation: CantonPrivyPreparedOperation;
     readonly state: TState;
   }>;
+  /**
+   * Closes an operation that was never signed: checks the binding token as `inspect` does, except its expiry (an
+   * expired operation can be closed too), runs `check`, then claims the operation in the replay store, exactly as an
+   * accepted submission would. `closed` is true when this claim was the first, so no submission was ever accepted for
+   * it through this store and none can be any more; false when it was already claimed (it may have been submitted). A
+   * claim the store failed to answer is `STATE_CONFLICT`.
+   */
+  readonly close: <TState extends CantonPrivyJsonValue | undefined = undefined>(
+    input: {
+      readonly bindingToken: string;
+      readonly operationId: string;
+      readonly requestId: string;
+    },
+    expected: CantonPrivyExpectedOperation,
+    check: (verified: {
+      readonly operation: CantonPrivyPreparedOperation;
+      readonly state: TState;
+    }) => void,
+  ) => Promise<{
+    readonly operation: CantonPrivyPreparedOperation;
+    readonly state: TState;
+    readonly closed: boolean;
+  }>;
 }
 
 /**
@@ -312,6 +335,44 @@ export async function createCantonPrivyOperationIssuer(options: {
       });
       assertExpected(operation, expected);
       return { operation, state: decoded.state as TState };
+    },
+
+    async close<TState extends CantonPrivyJsonValue | undefined>(
+      input: {
+        readonly bindingToken: string;
+        readonly operationId: string;
+        readonly requestId: string;
+      },
+      expected: CantonPrivyExpectedOperation,
+      check: (verified: {
+        readonly operation: CantonPrivyPreparedOperation;
+        readonly state: TState;
+      }) => void,
+    ) {
+      const { operation, decoded } = await decodeToken(input);
+      // Every check but expiry: judged at its own issuance, so an expired operation can still be closed.
+      validateCantonSigningRequest(signingRequestOf(operation), {
+        publicKeyBase64: operation.publicKeyBase64,
+        maxTtlMs,
+        now: () => Date.parse(operation.issuedAt),
+      });
+      assertExpected(operation, expected);
+      const state = decoded.state as TState;
+      check({ operation, state });
+      let closed: boolean;
+      try {
+        closed = await options.replayStore.claim({
+          operationId: operation.operationId,
+        });
+      } catch (error) {
+        throw new CantonPrivyError(
+          "STATE_CONFLICT",
+          "state",
+          "The replay store could not claim the prepared operation; it may already have been submitted.",
+          { cause: error, safeContext: { operationId: operation.operationId } },
+        );
+      }
+      return { operation, state, closed };
     },
 
     async verifySubmission<TState extends CantonPrivyJsonValue | undefined>(

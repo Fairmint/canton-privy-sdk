@@ -29,8 +29,16 @@ userJwts }` (Privy's `authorization_context`). Too few approvals is refused befo
   ticket whose payload and intent were swapped for another proposal's is `SIGNER_PARTY_MISMATCH` before Privy is asked.
   The execute is marked an organization's: a ticket built from a plain `prepare` is -32602 (`submitted: false`) and
   never skips `authorizeActor`. An approval or a rejection once the prepared operation expired is -32002 (outcome
-  unknown, never `submitted: false`): a final approval may have executed it before its answer was lost, so resume to
-  read Privy's intent.
+  unknown, never `submitted: false`): a final approval may have executed it before its answer was lost.
+- **Unsigned outcomes are judged by the operation, not one intent.** Another intent over the same hash may have
+  executed it, and a pending answer may be stale, so every unsigned end (rejected, expired, failed, dismissed, or
+  pending past the operation's expiry) first closes the operation at the backend (`organizationAction` `close`, with
+  the hash the intent was over, which must be the authenticated payload): it claims the operation in the replay store
+  as an execute would. Only a first claim reports `USER_REJECTED`, `SIGNING_REQUEST_EXPIRED` or
+  `PRIVY_SIGNING_FAILED` (nothing submitted, and no execute is accepted any more); an operation already claimed is
+  -32002, a later call after a close included, since the store cannot tell the two apart.
+  `rejectCantonPrivyOrganizationTransaction` closes the operation too. A backend with `organization` therefore needs an
+  explicit `replayStore`, one durable store shared by every instance.
 - **Backend `organization: { authorizeActor, maxTtlMs? }`.** Deny by default: `authorizeActor({ auth, account,
 action, operationId? })` must return exactly true for `propose` (at `prepare`), `approve` and `reject` (the new
   `organizationAction` op, which checks the binding token and signs nothing) and `execute` (before the replay claim).
@@ -47,9 +55,13 @@ action, operationId? })` must return exactly true for `propose` (at `prepare`), 
 
 - `PrivyManagedWalletRecord.ownerAuthorizationPublicKeyDerBase64` is optional: a record carries it or
   `ownerKeyQuorum`, exactly one. A single-key wallet is checked as before; when its record reports
-  `additionalSignerIds`, they must now match the configured ones (none by default).
-- The wire `prepare` takes `organization?: { ttlMs? }`, and `CantonPrivyCip103Wire` has `organizationAction` (its
-  result carries the authenticated `operation`). A backend without `organization` refuses both, so user-signed and
+  `additionalSignerIds`, they must now match the configured ones (none by default). `createWallet` takes no signers,
+  so a single-key wallet with `additionalSignerIds` is refused by `allowCreate` before Privy is asked
+  (`MANAGED_WALLET_REQUIRES_RECOVERY`).
+- The managed and organization calls race their adapter, policy and in-process backend calls against `signal` with a
+  listener removed once either side settles, so a long-lived signal reused for polling keeps none.
+- The wire `prepare` takes `organization?: { ttlMs? }`, and `CantonPrivyCip103Wire` has `organizationAction`
+  (`approve`, `reject`, or `close` with `payloadHex`; its result carries the authenticated `operation`). A backend without `organization` refuses both, so user-signed and
   single-key managed flows are unchanged. The wire `execute` takes `organization?: true`: the binding token must then be
   an organization operation's (-32602 otherwise, before the replay claim).
 

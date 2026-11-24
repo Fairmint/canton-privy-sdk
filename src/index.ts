@@ -720,14 +720,20 @@ export interface CantonPrivyCip103Wire {
    */
   readonly organizationAction: {
     readonly params: {
-      readonly action: "approve" | "reject";
+      /**
+       * `close`: the operation's Privy intent ended unsigned, so the backend claims the operation in its replay store
+       * (no hook asked). Answered only when that claim was the first; -32002 when the operation was already claimed.
+       */
+      readonly action: "approve" | "reject" | "close";
       readonly operationId: string;
       readonly requestId: string;
       readonly bindingToken: string;
+      /** For `close` only: the hash Privy's intent was over, which must be the operation's payload. */
+      readonly payloadHex?: string;
     };
     readonly result: {
       readonly operationId: string;
-      readonly action: "approve" | "reject";
+      readonly action: "approve" | "reject" | "close";
       /** The prepared operation the binding token authenticates (its payload is what Privy's intent must sign). */
       readonly operation: CantonPrivyPreparedOperation;
     };

@@ -55,7 +55,6 @@ import {
   type VerifiedCantonPrivySubmission,
 } from "./internal/issuer.js";
 import {
-  abortPromise,
   bytesToHex,
   createCip103ProviderCore,
   requireWalletKind,
@@ -861,7 +860,8 @@ export async function approveCantonPrivyOrganizationTransaction<TAuth>(
 }
 
 /**
- * Rejects a proposed transaction at Privy, so it can never be signed. The backend's `organization.authorizeActor` must
+ * Rejects a proposed transaction at Privy, so it can never be signed, and closes the operation at the backend, so it can
+ * never be executed either (-32002 when it was already closed or submitted). The backend's `organization.authorizeActor` must
  * allow `reject` for `auth` first, the ticket must hold exactly the operation its binding token authenticates, and the
  * intent must be that operation's (wallet and exact hash). Server only.
  */
@@ -878,7 +878,10 @@ export async function rejectCantonPrivyOrganizationTransaction<TAuth>(
     options.signal,
   );
   const current = await readIntent(org, ticket, options.signal);
-  if (current.status === "rejected") return;
+  if (current.status === "rejected") {
+    await closeOrganizationOperation(org, ticket, current, options.signal);
+    return;
+  }
   if (current.status !== "pending") {
     throw new CantonPrivyError(
       "STATE_CONFLICT",
@@ -903,6 +906,8 @@ export async function rejectCantonPrivyOrganizationTransaction<TAuth>(
       `The Privy intent is ${record.status} and was not rejected.`,
     );
   }
+  // Closed too, so no other signature of the same payload (a duplicate intent) can execute it.
+  await closeOrganizationOperation(org, ticket, record, options.signal);
 }
 
 type IntentAdapterMethod =
@@ -1133,11 +1138,7 @@ async function callIntentAdapter(
   throwIfAborted(signal, "raw-sign");
   let raw: unknown;
   try {
-    const pending = call();
-    Promise.resolve(pending).catch(() => undefined);
-    raw = await (signal
-      ? Promise.race([pending, abortPromise(signal, "raw-sign")])
-      : pending);
+    raw = await raceAbortSignal(call, signal, "raw-sign");
   } catch (cause) {
     throwIfAborted(signal, "raw-sign");
     throw wrapManagedError(
@@ -1261,6 +1262,32 @@ function assertIntentMatches(
   }
 }
 
+/**
+ * Asks the backend to close the ticket's operation after its intent ended unsigned (`organizationAction` `close`, with
+ * the hash the intent was over). Returns once the backend's replay claim was the first; any other answer (-32002 when
+ * the operation was already claimed, -32602 when the intent is not over its payload) is thrown as it is.
+ */
+async function closeOrganizationOperation(
+  org: OrganizationContext,
+  ticket: CantonPrivyOrganizationTicket,
+  record: PrivyRawSignIntentRecord,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  throwIfAborted(signal, "raw-sign");
+  await org.client.call(
+    "organizationAction",
+    org.account,
+    {
+      action: "close",
+      operationId: ticket.prepared.operationId,
+      requestId: ticket.prepared.requestId,
+      bindingToken: ticket.prepared.bindingToken,
+      payloadHex: record.hashHex.toLowerCase().replace(/^0x/u, ""),
+    },
+    signal ? { signal } : {},
+  );
+}
+
 /** The status the intent stands at: pending, or executed (submitting it now), or the refusal for any other end. */
 async function organizationStatus(
   org: OrganizationContext,
@@ -1270,15 +1297,19 @@ async function organizationStatus(
 ): Promise<CantonPrivyOrganizationStatus> {
   assertIntentMatches(record, org, ticket);
   const { prepared } = ticket;
+  // One intent's unsigned end does not prove the operation was never submitted: another signature of the same
+  // payload (a duplicate intent) may have executed it, and a pending answer may be stale. Each such end is reported
+  // only once the backend closed the operation (its replay claim was the first, so no execute was ever accepted and
+  // none can be); otherwise the close is -32002 (outcome unknown).
   switch (record.status) {
     case "pending":
     case "processing":
-      // Unsigned, so never submitted: once the prepared operation expired it can only be proposed again.
       if (org.now() >= Date.parse(prepared.expiresAt)) {
+        await closeOrganizationOperation(org, ticket, record, signal);
         throw new CantonPrivyError(
           "SIGNING_REQUEST_EXPIRED",
           "raw-sign",
-          "The organization did not approve the transaction in time; nothing was submitted.",
+          "The organization did not approve the transaction in time; nothing was submitted, and it can no longer be.",
         );
       }
       return Object.freeze({
@@ -1289,23 +1320,26 @@ async function organizationStatus(
         approvals: Object.freeze([...(record.approvals ?? [])]),
       });
     case "rejected":
+      await closeOrganizationOperation(org, ticket, record, signal);
       throw new CantonPrivyError(
         "USER_REJECTED",
         "raw-sign",
-        "The organization rejected the transaction; nothing was submitted.",
+        "The organization rejected the transaction; nothing was submitted, and it can no longer be.",
       );
     case "expired":
+      await closeOrganizationOperation(org, ticket, record, signal);
       throw new CantonPrivyError(
         "SIGNING_REQUEST_EXPIRED",
         "raw-sign",
-        "The organization did not approve the transaction in time; nothing was submitted.",
+        "The organization did not approve the transaction in time; nothing was submitted, and it can no longer be.",
       );
     case "failed":
     case "dismissed":
+      await closeOrganizationOperation(org, ticket, record, signal);
       throw new CantonPrivyError(
         "PRIVY_SIGNING_FAILED",
         "raw-sign",
-        `Privy ${record.status === "failed" ? "failed to sign" : "dismissed"} the transaction; nothing was submitted.`,
+        `Privy ${record.status === "failed" ? "failed to sign" : "dismissed"} the transaction; nothing was submitted, and it can no longer be.`,
       );
     case "executed":
       break;
@@ -1591,10 +1625,13 @@ function canonicalP256Spki(value: unknown): string | null {
 
 /** Whether the app's authorization key is one of the quorum's members. */
 function appKeyIsQuorumMember(spec: ManagedSpec): boolean {
+  // The key is validated later (AUTHORIZATION_KEY_UNAVAILABLE); a missing or malformed one is simply not a member here.
+  const key: unknown = spec.authorizationKey;
   return (
     spec.keyQuorum !== undefined &&
+    isRecord(key) &&
     spec.keyQuorum.authorizationPublicKeysDerBase64.includes(
-      canonicalP256Spki(spec.authorizationKey.publicKeyDerBase64) ?? "",
+      canonicalP256Spki(key["publicKeyDerBase64"]) ?? "",
     )
   );
 }
@@ -1685,6 +1722,14 @@ async function resolveManagedWallet(
         "MANAGED_WALLET_REQUIRES_RECOVERY",
         "wallet",
         "The organization wallet does not exist, and wallet.privy cannot create key-quorum wallets.",
+      );
+    }
+    if (keyQuorum === undefined && spec.additionalSignerIds.length > 0) {
+      // createWallet takes no signers, so the wallet it made would fail the check below with its external ID taken.
+      throw new CantonPrivyError(
+        "MANAGED_WALLET_REQUIRES_RECOVERY",
+        "wallet",
+        "The managed wallet does not exist, and createWallet cannot add wallet.additionalSignerIds: create it with its signers at Privy first.",
       );
     }
     try {
@@ -1917,9 +1962,8 @@ function createManagedSeam(
               }
             : {}),
         });
-        Promise.resolve(pending).catch(() => undefined);
         response = parseRawSignResponse(
-          await Promise.race([pending, abortPromise(signal, "raw-sign")]),
+          await raceAbortSignal(() => pending, signal, "raw-sign"),
         );
       } catch (cause) {
         throwIfAborted(signal, "raw-sign");
@@ -1946,10 +1990,12 @@ async function authorizeManagedIntent(
   throwIfAborted(signal, "policy");
   let decision: unknown;
   try {
-    const pending = spec.policy.authorize(intent, { signal });
-    // If the abort wins the race, the policy's later failure must not go unhandled.
-    Promise.resolve(pending).catch(() => undefined);
-    decision = await Promise.race([pending, abortPromise(signal, "policy")]);
+    // If the abort wins the race, the policy's later failure is handled and the abort listener is removed.
+    decision = await raceAbortSignal(
+      () => spec.policy.authorize(intent, { signal }),
+      signal,
+      "policy",
+    );
   } catch (cause) {
     throwIfAborted(signal, "policy");
     throw new CantonPrivyError(
@@ -2025,11 +2071,12 @@ function createInProcessCip103Client<TAuth>(
       // Until handle() is entered nothing reached the backend, so an abort here is not submitted.
       throwIfAbortedBeforeDispatch(signal);
       const handled = backend.handle(body, auth, signal ? { signal } : {});
-      // If the abort wins the race, the backend's later failure must not go unhandled.
-      handled.catch(() => undefined);
-      const response = await (signal
-        ? Promise.race([handled, abortPromise(signal, "transport")])
-        : handled);
+      // If the abort wins the race, the backend's later failure is handled; the abort listener never outlives the call.
+      const response = await raceAbortSignal(
+        () => handled,
+        signal,
+        "transport",
+      );
       return decodeCip103Response({
         ok: response.status >= 200 && response.status < 300,
         status: response.status,
@@ -2454,6 +2501,33 @@ function wrapManagedError(
  * Starts `start()` unless `signal` already aborted, then answers it or `aborted()` once `signal` aborts first. The
  * port's request may still finish in the background; its answer is then ignored.
  */
+/**
+ * `start()`, raced against `signal` (`SIGNING_ABORTED` in `phase`). Through {@link raceAbort}, so the abort listener is
+ * removed once either side settles: a long-lived signal reused for many calls (polling a proposal) keeps none.
+ */
+function raceAbortSignal<T>(
+  start: () => T | Promise<T>,
+  signal: AbortSignal | undefined,
+  phase: CantonPrivyErrorPhase,
+): Promise<T> {
+  return raceAbort(
+    () => {
+      try {
+        return Promise.resolve(start());
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    },
+    signal,
+    () =>
+      new CantonPrivyError(
+        "SIGNING_ABORTED",
+        phase,
+        "Privy signing was cancelled.",
+      ),
+  );
+}
+
 async function raceAbort<T>(
   start: () => Promise<T>,
   signal: AbortSignal | undefined,
@@ -2895,7 +2969,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   /**
    * Defaults to {@link createInMemoryCantonPrivyReplayStore}, which covers this process only. Across instances the
    * replay guard is the ledger's command deduplication (`deduplicationPeriodMs`), which {@link createNodeSdkCip103Ledger}
-   * forwards; a custom ledger port that cannot forward it needs a shared store here.
+   * forwards; a custom ledger port that cannot forward it needs a shared store here. Required with `organization`: one
+   * durable store shared by every instance, since an organization operation whose Privy intent ended unsigned is
+   * reported as not submitted only when its claim here is the first.
    */
   readonly replayStore?: CantonPrivyReplayStore;
   /**
@@ -3127,6 +3203,12 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       typeof organization.authorizeActor !== "function")
   ) {
     throw invalidOption("organization must be { authorizeActor, maxTtlMs? }.");
+  }
+  if (organization !== undefined && options.replayStore === undefined) {
+    // An organization's unsigned outcomes rest on the replay claim, so the store must be the one every instance uses.
+    throw invalidOption(
+      "organization needs replayStore: one durable store shared by every instance (createInMemoryCantonPrivyReplayStore() for a single long-lived instance only).",
+    );
   }
   const organizationMaxTtlMs =
     organization?.maxTtlMs ?? CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS;
@@ -3796,11 +3878,18 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     params: unknown,
     auth: TAuth,
   ): Promise<CantonPrivyCip103Wire["organizationAction"]["result"]> {
-    const fields = ["action", "operationId", "requestId", "bindingToken"];
+    const action = isRecord(params) ? params["action"] : undefined;
+    const fields = [
+      "action",
+      "operationId",
+      "requestId",
+      "bindingToken",
+      ...(action === "close" ? ["payloadHex"] : []),
+    ];
     if (
       !isRecord(params) ||
       !hasOnlyKeys(params, fields) ||
-      (params["action"] !== "approve" && params["action"] !== "reject") ||
+      (action !== "approve" && action !== "reject" && action !== "close") ||
       !fields.every(
         (field) =>
           typeof params[field] === "string" &&
@@ -3810,10 +3899,17 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       )
     ) {
       throw badParams(
-        "organizationAction takes { action: approve | reject, operationId, requestId, bindingToken }.",
+        "organizationAction takes { action: approve | reject, operationId, requestId, bindingToken }, or { action: close, operationId, requestId, bindingToken, payloadHex }.",
       );
     }
-    const action = params["action"];
+    if (action === "close") {
+      return closeOrganizationOperation(account, {
+        operationId: params["operationId"] as string,
+        requestId: params["requestId"] as string,
+        bindingToken: params["bindingToken"] as string,
+        payloadHex: params["payloadHex"] as string,
+      });
+    }
     let inspected: {
       readonly operation: CantonPrivyPreparedOperation;
       readonly state: Cip103SubmissionState;
@@ -3849,6 +3945,69 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       operationId: inspected.operation.operationId,
       action,
       operation: inspected.operation,
+    };
+  }
+
+  /**
+   * Closes an organization operation whose Privy intent ended unsigned (`organizationAction` `close`): the binding
+   * token must be this backend's, this account's and an organization operation's (expired or not), and `payloadHex`,
+   * the hash the intent was over, must be its payload. Then the operation is claimed in the replay store, as an execute
+   * would claim it. Only a first claim proves no execute was ever accepted for it (and none can be any more): that is
+   * the only answer that says nothing was submitted. Already claimed (an execute through another signature, or an
+   * earlier close: the store cannot tell which), or a claim the store failed to answer, is -32002. `authorizeActor` is
+   * not asked: a close decides nothing, it records an end Privy already reached.
+   */
+  async function closeOrganizationOperation(
+    account: CantonPrivyCip103Account,
+    params: {
+      readonly operationId: string;
+      readonly requestId: string;
+      readonly bindingToken: string;
+      readonly payloadHex: string;
+    },
+  ): Promise<CantonPrivyCip103Wire["organizationAction"]["result"]> {
+    const payloadHex = params.payloadHex.toLowerCase().replace(/^0x/u, "");
+    let refusal: CantonPrivyCip103Error | undefined;
+    let result: {
+      readonly operation: CantonPrivyPreparedOperation;
+      readonly closed: boolean;
+    };
+    try {
+      result = await issuer.close<Cip103SubmissionState>(
+        params,
+        {
+          purpose: "interactive-submission",
+          partyId: account.partyId,
+          publicKeyBase64: account.publicKeyBase64,
+        },
+        ({ operation, state }) => {
+          if (!isRecord(state) || state.organization !== true) {
+            refusal = badParams(
+              "The prepared operation is not an organization's.",
+            );
+          } else if (operation.payloadHex.toLowerCase() !== payloadHex) {
+            refusal = badParams(
+              "The intent is not over the prepared operation's payload.",
+            );
+          }
+          if (refusal !== undefined) throw refusal;
+        },
+      );
+    } catch (error) {
+      if (refusal !== undefined && error === refusal) throw error;
+      throw verificationFailure(error);
+    }
+    if (!result.closed) {
+      throw outcomeUnknown(
+        undefined,
+        "This operation was already closed or submitted; its outcome is unknown.",
+        { operationId: result.operation.operationId },
+      );
+    }
+    return {
+      operationId: result.operation.operationId,
+      action: "close",
+      operation: result.operation,
     };
   }
 

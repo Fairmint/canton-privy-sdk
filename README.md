@@ -169,7 +169,9 @@ What the defaults guarantee:
 - **CSP.** The page runs Privy and your wallet code: a strict `Content-Security-Policy` (`script-src` your origin and
   Privy's, no inline scripts) and `frame-ancestors` matter most: the app's dialog is the only consent, and any script in
   the page could call your `appConfirm` or Privy's `signRawHash`.
-- **Organizations.** Organization operations live up to `organization.maxTtlMs` (24 hours by default), and every
+- **Organizations.** `organization` needs an explicit `replayStore`, one durable store shared by every instance: an
+  unsigned intent's outcome is decided by its claim (see Organization wallets, Outcomes). Organization operations live
+  up to `organization.maxTtlMs` (24 hours by default), and every
   execute asks the ledger to deduplicate for the operation's whole lifetime plus 5 minutes. `createNodeSdkCip103Ledger`
   always forwards that period, so keep the participant's maximum deduplication duration (Canton's default 7 days)
   above it, even with a shared `replayStore`: a participant whose limit is lower rejects those executes. A shared store
@@ -975,7 +977,9 @@ check, as for any managed wallet.
 Declare the quorum on the wallet. It is checked against Privy's wallet record exactly, before anything is signed: the
 owner quorum's ID, its threshold, every user and key member, no nested quorum, and the wallet's additional signers
 (none unless `additionalSignerIds` lists them, since a signer can sign without the owner). Any difference is
-`WALLET_OWNERSHIP_MISMATCH`.
+`WALLET_OWNERSHIP_MISMATCH`. The adapter's single-key `createWallet` takes no signers, so a single-key wallet with
+`additionalSignerIds` is never created by `allowCreate` (`MANAGED_WALLET_REQUIRES_RECOVERY`, before Privy is asked):
+create it with its signers at Privy first.
 
 ```ts
 const wallet = {
@@ -1001,6 +1005,8 @@ The backend must offer organizations, and decides who may act (deny by default):
 ```ts
 const backend = await createCantonPrivyCip103Backend({
   // ...as above
+  // Required with organization: one durable store shared by every instance (see Outcomes below).
+  replayStore,
   organization: {
     // Your own record of the organization's members and delegates. Exactly true allows; anything else is 4100.
     authorizeActor: async ({ auth, account, action, operationId }) =>
@@ -1011,7 +1017,7 @@ const backend = await createCantonPrivyCip103Backend({
 ```
 
 `authorizeActor` is asked for `propose` (at `prepare`), `approve` and `reject` (the `organizationAction` op, which
-checks the binding token and signs nothing), and `execute` (before the replay claim, so a refused caller leaves the
+checks the binding token and signs nothing; its `close` records an unsigned end and asks no one), and `execute` (before the replay claim, so a refused caller leaves the
 operation for an allowed one). Without `organization`, a backend refuses an organization `prepare` (-32602) and
 `organizationAction` (-32601). `createCantonPrivyServer` never serves `organizationAction` over HTTP: organization
 calls run on the server, in-process, with the `auth` the app passes for the person acting.
@@ -1094,7 +1100,7 @@ await rejectCantonPrivyOrganizationTransaction({
   time bound passed): that is -32003, nothing happened, and the organization may propose again.
 - **Resumable anywhere.** Nothing lives in memory. The ticket holds the backend's binding token, which carries the
   prepared transaction and is checked with the shared `secret`; the intent's state lives at Privy; and the ledger's
-  deduplication (or a shared `replayStore`) makes the execute happen once. Store the ticket with your proposal.
+  deduplication and the shared `replayStore` make the execute happen once. Store the ticket with your proposal.
 - **Checked on every call.** The ticket's wallet, party, key and audience. Before an approval or a rejection the
   backend authenticates the binding token and returns its operation; the ticket must hold exactly that operation, and
   the intent is read and must be a `RAW_SIGN` intent on this wallet over exactly its hash (`SIGNER_PARTY_MISMATCH`
@@ -1103,12 +1109,21 @@ await rejectCantonPrivyOrganizationTransaction({
   again by the backend against the authenticated payload; the execute is marked an organization's, so a ticket built
   from a plain `prepare` is refused (-32602) instead of skipping `authorizeActor`.
 - **Outcomes.** `pending` (with Privy's per-quorum `approvals`) or `executed` (`commandId`, `updateId`,
-  `completionOffset`). A rejected intent is `USER_REJECTED`, an expired one (or an unsigned one past the prepared
-  operation's expiry) `SIGNING_REQUEST_EXPIRED`, a failed or dismissed one `PRIVY_SIGNING_FAILED`: none submitted
-  anything. A resume after the execute is the backend's -32002 (already submitted): look the command up by
-  `ticket.prepared.requestId` (the command ID). An approval or a rejection once the prepared operation expired is
-  -32002 too (outcome unknown: a final approval may have executed it before its answer was lost); resume to read
-  Privy's intent, which tells an unsigned one (`SIGNING_REQUEST_EXPIRED`, nothing submitted) from a signed one.
+  `completionOffset`). One intent's unsigned end does not prove the operation was never submitted (another intent
+  over the same hash may have executed it, and a pending answer may be stale), so each unsigned end first **closes**
+  the operation at the backend: it claims the operation in the replay store as an execute would, which only succeeds
+  when no execute was ever accepted, and stops any later one. Only then is a rejected intent `USER_REJECTED`, an
+  expired one (or an unsigned one past the prepared operation's expiry) `SIGNING_REQUEST_EXPIRED`, a failed or
+  dismissed one `PRIVY_SIGNING_FAILED`: nothing was submitted and nothing can be, so the organization may propose
+  again. When the operation was already claimed, the answer is -32002 (outcome unknown): the store cannot tell an
+  execute from an earlier close, so **keep the first answer**; a later resume, approval or rejection of a closed
+  operation is -32002 as well. `rejectCantonPrivyOrganizationTransaction` closes the operation too (-32002 when it was
+  already closed or submitted). A resume after the execute is the backend's -32002 (already submitted), and so is an
+  approval or a rejection once the prepared operation expired. For -32002, look the command up by
+  `ticket.prepared.requestId` (the command ID). This rests on the replay store, so a backend with `organization` needs
+  an explicit `replayStore`: one durable store shared by every instance (a database row with a unique key, Redis
+  `SET NX` without expiry); the in-memory store fits only a single instance that never restarts while proposals are
+  open.
 - **Not supported.** Nested key quorums; party onboarding through an intent (onboarding signs synchronously, so its
   topology needs approvals in the call); intents for messages.
 
