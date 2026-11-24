@@ -2549,7 +2549,11 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         (!Array.isArray(hintsParam) ||
           hintsParam.length > MAX_LISTED_HINTS ||
           !hintsParam.every(
-            (hint) => isBoundedIdentifier(hint) && !hint.includes("::"),
+            (hint) =>
+              isBoundedIdentifier(hint) &&
+              !hint.includes("::") &&
+              // A trailing ':' runs into the separator: node-sdk refuses such a hint.
+              !hint.endsWith(":"),
           )))
     ) {
       throw badParams(

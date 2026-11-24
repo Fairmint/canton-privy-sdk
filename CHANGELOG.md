@@ -18,6 +18,8 @@
   - `createNodeSdkPartyLedger` is an adapter over node-sdk's `createExternalPartyDirectory`, with the same options,
     bounds (`listPageSize` 1000, `listMaxPages` 10, `listTimeoutMs` 10 s, `listCacheMs` 30 s), cache shared by every
     key, and allocation reconciliation. Its `listParties` now answers the key's parties sorted by hint.
+- `listParties` refuses a requested hint ending in `:` (-32602), as it does one holding `::`: `wallet:` would give the
+  unparseable `wallet:::<fingerprint>`.
 - `npm run check:node-sdk-compat` checks the pinned node-sdk unless `CANTON_NODE_SDK_VERSION` names another.
 
 ## 0.1.0-rc.11

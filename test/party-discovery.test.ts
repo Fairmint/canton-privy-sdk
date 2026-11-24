@@ -331,6 +331,7 @@ describe("backend listParties", () => {
     for (const params of [
       { hints: "wallet" },
       { hints: ["a::b"] },
+      { hints: ["wallet:"] },
       { hints: Array.from({ length: 17 }, (_, index) => `h${index}`) },
       { other: true },
     ]) {
