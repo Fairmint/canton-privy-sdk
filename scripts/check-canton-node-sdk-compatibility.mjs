@@ -1,11 +1,5 @@
 import { execFileSync } from "node:child_process";
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -58,7 +52,7 @@ import {
 import { onboardCantonPrivyParty as onboardUserSignedParty } from "@fairmint/canton-privy-sdk/browser";
 
 const require = createRequire(import.meta.url);
-const Wallets = require("@fairmint/canton-node-sdk/build/src/wallets/index.js");
+const Wallets = require("@fairmint/canton-node-sdk/wallets");
 const { verifyWalletOwnership } = require("@fairmint/canton-node-sdk");
 
 const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
@@ -525,13 +519,20 @@ try {
     compatibilityDir,
     "node_modules/@fairmint/canton-node-sdk",
   );
-  // The CIP-0103 wallets module with one createWallet ships from @fairmint/canton-node-sdk 0.0.286 (createWallet({ provider, partyId, network })).
+  // The CIP-0103 wallets module with one createWallet (createWallet({ provider, partyId, network })) is public as the
+  // "./wallets" entry point from @fairmint/canton-node-sdk 0.0.288; this check imports it only through that entry.
   // Without it the drop-in claim is untested, so fail rather than skip; an older version is checked only on request.
-  const hasWallets = existsSync(join(nodeSdkDir, "build/src/wallets"));
+  const nodeSdkExports = JSON.parse(
+    readFileSync(join(nodeSdkDir, "package.json"), "utf8"),
+  ).exports;
+  const hasWallets =
+    typeof nodeSdkExports === "object" &&
+    nodeSdkExports !== null &&
+    Object.hasOwn(nodeSdkExports, "./wallets");
   if (!hasWallets) {
     if (process.env.CANTON_NODE_SDK_ALLOW_NO_WALLETS !== "1") {
       throw new Error(
-        `@fairmint/canton-node-sdk ${requestedNodeSdkVersion} has no build/src/wallets module (needs >= 0.0.286), so the CIP-0103 provider cannot be checked. Set CANTON_NODE_SDK_ALLOW_NO_WALLETS=1 to check only the package install.`,
+        `@fairmint/canton-node-sdk ${requestedNodeSdkVersion} does not export "./wallets" (needs >= 0.0.288), so the CIP-0103 provider cannot be checked. Set CANTON_NODE_SDK_ALLOW_NO_WALLETS=1 to check only the package install.`,
       );
     }
     console.log(
@@ -546,7 +547,7 @@ type IsAssignable<From, To> = [From] extends [To] ? true : false;
 ${
   hasWallets
     ? `
-import type { Cip103Provider } from "@fairmint/canton-node-sdk/build/src/wallets/index.js";
+import type { Cip103Provider } from "@fairmint/canton-node-sdk/wallets";
 import type { createCantonPrivyCip103Provider as createUserSignedProvider } from "@fairmint/canton-privy-sdk/browser";
 import type {
   CantonPrivyNodeSdkLedgerClient,

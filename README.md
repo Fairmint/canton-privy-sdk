@@ -913,10 +913,10 @@ before.
 
 The examples import `createWallet` from `@fairmint/canton-node-sdk/wallets`, node-sdk's browser-safe wallets entry,
 which needs `@fairmint/canton-node-sdk` >= 0.0.288 (earlier versions have no `./wallets` export). The token-wallet
-rules match the commands node-sdk builds from 0.0.286 on. `npm run check:node-sdk-compat` defaults to 0.0.286, the
-oldest version with the wallets module, and so reaches it by its build path (0.0.286 has no `./wallets` export); it
-checks that node-sdk's `LedgerJsonApiClient` fits `createNodeSdkCip103Ledger` and runs both wallet kinds through the
-real wallets (set `CANTON_NODE_SDK_VERSION` to check another version, for example 0.0.288).
+rules match the commands node-sdk builds from 0.0.286 on. `npm run check:node-sdk-compat` defaults to the pinned
+node-sdk and imports it only through its public entry points (`.` and `./wallets`, never its `build/` files); it checks
+that node-sdk's `LedgerJsonApiClient` fits `createNodeSdkCip103Ledger` and runs both wallet kinds through the real
+wallets (set `CANTON_NODE_SDK_VERSION` to check another version, 0.0.288 or later).
 
 ## Developer documentation
 
