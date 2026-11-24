@@ -791,7 +791,7 @@ export async function resumeCantonPrivyOrganizationTransaction<TAuth>(
   const org = await openOrganization(options, ["getIntent"]);
   // The operation as the binding token authenticates it (expired or not): every later decision reads it, never the
   // ticket's own fields.
-  const ticket = await authenticateOrganizationTicket(
+  const { ticket } = await authenticateOrganizationTicket(
     org,
     parseOrganizationTicket(options.ticket, org),
     "inspect",
@@ -841,7 +841,7 @@ export async function approveCantonPrivyOrganizationTransaction<TAuth>(
     const users = validateQuorumApprovalUsers(org.spec, [approval]);
     approver = { userJwt: users.userJwts[0] as string };
   }
-  const ticket = await authenticateOrganizationTicket(
+  const { ticket } = await authenticateOrganizationTicket(
     org,
     stored,
     "approve",
@@ -868,7 +868,8 @@ export async function approveCantonPrivyOrganizationTransaction<TAuth>(
 
 /**
  * Rejects a proposed transaction at Privy, so it can never be signed, and closes the operation at the backend, so it can
- * never be executed either (-32002 when it was already closed or submitted). The backend's `organization.authorizeActor` must
+ * never be executed either. -32002 (outcome unknown) when the intent was already signed, or the operation was already
+ * closed or submitted; a dangling `pending` intent of such an operation is still rejected at Privy first. The backend's `organization.authorizeActor` must
  * allow `reject` for `auth` first, the ticket must hold exactly the operation its binding token authenticates, and the
  * intent must be that operation's (wallet and exact hash). Server only.
  */
@@ -878,18 +879,23 @@ export async function rejectCantonPrivyOrganizationTransaction<TAuth>(
   },
 ): Promise<void> {
   const org = await openOrganization(options, ["getIntent", "rejectIntent"]);
-  const ticket = await authenticateOrganizationTicket(
+  const { ticket, claimed } = await authenticateOrganizationTicket(
     org,
     parseOrganizationTicket(options.ticket, org),
     "reject",
     options.signal,
   );
+  const { operationId } = ticket.prepared;
   const current = await readIntent(org, ticket, options.signal);
+  // Signed: the transaction may have been submitted, whatever the store can tell. Never a plain conflict.
+  if (current.status === "executed") throw signedAlready(operationId);
   if (current.status === "rejected") {
+    if (claimed) throw closedOrSubmitted(operationId);
     await closeOrganizationOperation(org, ticket, current, options.signal);
     return;
   }
   if (current.status !== "pending") {
+    if (claimed) throw closedOrSubmitted(operationId);
     throw new CantonPrivyError(
       "STATE_CONFLICT",
       "state",
@@ -906,6 +912,7 @@ export async function rejectCantonPrivyOrganizationTransaction<TAuth>(
     "Privy could not reject the intent.",
   );
   assertIntentMatches(record, org, ticket);
+  if (record.status === "executed") throw signedAlready(operationId);
   if (record.status !== "rejected") {
     throw new CantonPrivyError(
       "STATE_CONFLICT",
@@ -913,8 +920,19 @@ export async function rejectCantonPrivyOrganizationTransaction<TAuth>(
       `The Privy intent is ${record.status} and was not rejected.`,
     );
   }
+  // A dangling intent of an operation already closed or submitted is rejected all the same, and the answer is -32002.
+  if (claimed) throw closedOrSubmitted(operationId);
   // Closed too, so no other signature of the same payload (a duplicate intent) can execute it.
   await closeOrganizationOperation(org, ticket, record, options.signal);
+}
+
+/** -32002 for a rejection that found the intent already signed: the transaction may have been submitted. */
+function signedAlready(operationId: string): CantonPrivyCip103Error {
+  return new CantonPrivyCip103Error(
+    CODES.resourceUnavailable,
+    "The Privy intent was already signed, so the transaction may have been submitted; its outcome is unknown.",
+    { operationId },
+  );
 }
 
 type IntentAdapterMethod =
@@ -1058,7 +1076,11 @@ async function authenticateOrganizationTicket(
   ticket: CantonPrivyOrganizationTicket,
   action: "approve" | "reject" | "inspect",
   signal: AbortSignal | undefined,
-): Promise<CantonPrivyOrganizationTicket> {
+): Promise<{
+  readonly ticket: CantonPrivyOrganizationTicket;
+  /** The store's read-only check reported the operation already claimed (only a rejection gets this far with it). */
+  readonly claimed: boolean;
+}> {
   const result = await org.client.call(
     "organizationAction",
     org.account,
@@ -1095,14 +1117,23 @@ async function authenticateOrganizationTicket(
   }
   // Already closed (another intent's unsigned end) or submitted, as the store's read-only check reports: never
   // `pending`, and no further approval is recorded. A rejection still goes ahead (it ends a dangling intent).
-  if (action !== "reject" && isRecord(result) && result["claimed"] === true) {
-    throw new CantonPrivyCip103Error(
-      CODES.resourceUnavailable,
-      "This operation was already closed or submitted; its outcome is unknown.",
-      { operationId: authenticated.operationId },
-    );
+  const claimed = isRecord(result) && result["claimed"] === true;
+  if (claimed && action !== "reject") {
+    throw closedOrSubmitted(authenticated.operationId);
   }
-  return Object.freeze({ ...ticket, prepared: authenticated });
+  return {
+    ticket: Object.freeze({ ...ticket, prepared: authenticated }),
+    claimed,
+  };
+}
+
+/** -32002 for an operation already closed or submitted: the replay store cannot tell which. */
+function closedOrSubmitted(operationId: string): CantonPrivyCip103Error {
+  return new CantonPrivyCip103Error(
+    CODES.resourceUnavailable,
+    "This operation was already closed or submitted; its outcome is unknown.",
+    { operationId },
+  );
 }
 
 /** Deep equality of two JSON values, whatever their object key order (a stored ticket may come back reordered). */

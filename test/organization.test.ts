@@ -163,6 +163,19 @@ function createFakePrivyOrganization(input: {
     createWallet: vi.fn<PrivyManagedWalletAdapter["createWallet"]>(async () => {
       throw new Error("not a single-key wallet");
     }),
+    /** Creates the wallet as Privy would: owned by the named quorum, with exactly the signers and policies asked for. */
+    createKeyQuorumWallet: vi.fn<
+      NonNullable<PrivyManagedWalletAdapter["createKeyQuorumWallet"]>
+    >(async (input) => ({
+      walletId: "org-wallet",
+      externalId: input.externalId,
+      chainType: "canton",
+      address: key.address,
+      publicKeyBase64: key.publicKeyBase64,
+      ownerKeyQuorum: { ...quorum, keyQuorumId: input.ownerKeyQuorumId },
+      additionalSignerIds: [...input.additionalSignerIds],
+      policyIds: [...input.policyIds],
+    })),
     rawSign: vi.fn<PrivyManagedWalletAdapter["rawSign"]>(async (request) => {
       if (
         !request.quorum ||
@@ -479,6 +492,136 @@ describe("organization wallet checks", () => {
       }),
     ).rejects.toMatchObject({ code: "MANAGED_WALLET_REQUIRES_RECOVERY" });
     expect(env.privy.adapter.createWallet).not.toHaveBeenCalled();
+  });
+});
+
+describe("organization wallet creation", () => {
+  const onboard = (
+    env: Awaited<ReturnType<typeof setup>>,
+    wallet: CantonPrivyManagedWallet = env.wallet,
+  ) =>
+    onboardCantonPrivyParty({
+      ...env.base(ALICE),
+      wallet,
+      allowCreate: true,
+      partyHint: "acme",
+      requestId: "onboard-acme",
+      approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
+    });
+
+  it("creates a missing organization wallet owned by the quorum, with its signers and policies, then onboards", async () => {
+    const env = await setup();
+    env.privy.adapter.findWalletByExternalIds.mockResolvedValueOnce(null);
+    env.privy.setAdditionalSigners(["kq-delegate"]);
+    const wallet = { ...env.wallet, additionalSignerIds: ["kq-delegate"] };
+    await expect(onboard(env, wallet)).resolves.toMatchObject({
+      partyId: env.partyId,
+      outcome: "created",
+    });
+    expect(env.privy.adapter.createKeyQuorumWallet).toHaveBeenCalledTimes(1);
+    expect(env.privy.adapter.createKeyQuorumWallet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        externalId: expect.any(String),
+        chainType: "canton",
+        displayName: "Acme treasury",
+        ownerKeyQuorumId: "kq-acme",
+        additionalSignerIds: ["kq-delegate"],
+        policyIds: ["policy-1"],
+        idempotencyKey: expect.any(String),
+      }),
+    );
+    expect(env.privy.adapter.createWallet).not.toHaveBeenCalled();
+    expect(env.policy.authorize).toHaveBeenCalledTimes(1);
+    expect(env.privy.adapter.rawSign).toHaveBeenCalledTimes(1);
+    expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a created organization wallet whose metadata differs, before the policy, any signature or the allocation", async () => {
+    type Change = (
+      quorum: PrivyKeyQuorumOwner,
+      appKeyDer: string,
+    ) => Readonly<Record<string, unknown>>;
+    const variants: readonly [string, Change, string][] = [
+      [
+        "another quorum",
+        (quorum) => ({
+          ownerKeyQuorum: { ...quorum, keyQuorumId: "kq-other" },
+        }),
+        "WALLET_OWNERSHIP_MISMATCH",
+      ],
+      [
+        "another threshold",
+        (quorum) => ({ ownerKeyQuorum: { ...quorum, threshold: 3 } }),
+        "WALLET_OWNERSHIP_MISMATCH",
+      ],
+      [
+        "other members",
+        (quorum) => ({ ownerKeyQuorum: { ...quorum, userIds: [ALICE, BOB] } }),
+        "WALLET_OWNERSHIP_MISMATCH",
+      ],
+      [
+        "an extra signer",
+        () => ({ additionalSignerIds: ["kq-unexpected"] }),
+        "WALLET_OWNERSHIP_MISMATCH",
+      ],
+      [
+        "a single-key owner",
+        (_quorum, appKeyDer) => ({
+          ownerKeyQuorum: undefined,
+          ownerAuthorizationPublicKeyDerBase64: appKeyDer,
+        }),
+        "WALLET_OWNERSHIP_MISMATCH",
+      ],
+      [
+        "other policies",
+        () => ({ policyIds: ["policy-2"] }),
+        "WALLET_POLICY_MISMATCH",
+      ],
+    ];
+    for (const [label, change, code] of variants) {
+      const env = await setup();
+      env.privy.adapter.findWalletByExternalIds.mockResolvedValueOnce(null);
+      env.privy.adapter.createKeyQuorumWallet.mockImplementationOnce(
+        async (input) => {
+          const quorum = { ...env.quorum, keyQuorumId: input.ownerKeyQuorumId };
+          const base = {
+            walletId: "org-wallet",
+            externalId: input.externalId,
+            chainType: "canton",
+            address: env.key.address,
+            publicKeyBase64: env.key.publicKeyBase64,
+            ownerKeyQuorum: quorum,
+            additionalSignerIds: [...input.additionalSignerIds],
+            policyIds: [...input.policyIds],
+            ...change(quorum, env.appKey.publicKeyDerBase64),
+          };
+          // A field the variant sets to undefined is absent from Privy's answer.
+          return Object.fromEntries(
+            Object.entries(base).filter(([, value]) => value !== undefined),
+          ) as unknown as PrivyManagedWalletRecord;
+        },
+      );
+      await expect(onboard(env), label).rejects.toMatchObject({ code });
+      expect(
+        env.privy.adapter.createKeyQuorumWallet,
+        label,
+      ).toHaveBeenCalledTimes(1);
+      expect(env.policy.authorize, label).not.toHaveBeenCalled();
+      expect(env.privy.adapter.rawSign, label).not.toHaveBeenCalled();
+      expect(env.partyLedger.generateTopology, label).not.toHaveBeenCalled();
+      expect(env.partyLedger.allocate, label).not.toHaveBeenCalled();
+    }
+  });
+
+  it("cannot create an organization wallet without the adapter's createKeyQuorumWallet", async () => {
+    const env = await setup();
+    env.privy.adapter.findWalletByExternalIds.mockResolvedValueOnce(null);
+    const { createKeyQuorumWallet: _create, ...adapter } = env.privy.adapter;
+    await expect(
+      onboard(env, { ...env.wallet, privy: adapter }),
+    ).rejects.toMatchObject({ code: "MANAGED_WALLET_REQUIRES_RECOVERY" });
+    expect(env.privy.adapter.createWallet).not.toHaveBeenCalled();
+    expect(env.policy.authorize).not.toHaveBeenCalled();
   });
 });
 
@@ -1431,6 +1574,52 @@ describe("approval over time (Privy intents)", () => {
       new Promise((resolve) => setTimeout(() => resolve("hung"), 500)),
     ]);
     expect(proposed).toMatchObject({ code: "SIGNING_ABORTED" });
+  });
+
+  it("answers a rejection after the final approval executed as outcome unknown (-32002), with or without isClaimed", async () => {
+    for (const readable of [true, false]) {
+      const inner = createInMemoryCantonPrivyReplayStore();
+      const env = await setup({
+        appKeyMember: false,
+        replayStore: readable ? inner : { claim: inner.claim },
+      });
+      const ticket = await propose(env);
+      // A duplicate intent over the same hash, still pending.
+      const duplicate = await env.privy.adapter.createRawSignIntent!({
+        walletId: "org-wallet",
+        payloadHex: ticket.prepared.payloadHex,
+        expiresAt: ticket.prepared.expiresAt,
+        idempotencyKey: "duplicate",
+      });
+      for (const userId of [ALICE, BOB]) {
+        await approveCantonPrivyOrganizationTransaction({
+          ...env.base(userId),
+          ticket,
+          approval: { userId, jwt: JWTS[userId] as string },
+        });
+      }
+      expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+      // Before expiry, a member rejects the executed ticket: never a plain conflict.
+      const error = (await rejectCantonPrivyOrganizationTransaction({
+        ...env.base(CAROL),
+        ticket,
+      }).catch((caught: unknown) => caught)) as CantonPrivyCip103Error;
+      expect(error).toBeInstanceOf(CantonPrivyCip103Error);
+      expect(error.code).toBe(-32002);
+      expect(error.data?.["submitted"]).not.toBe(false);
+      expect(env.privy.adapter.rejectIntent).not.toHaveBeenCalled();
+      // The dangling duplicate is still rejected at Privy, and the answer is -32002 too.
+      await expect(
+        rejectCantonPrivyOrganizationTransaction({
+          ...env.base(CAROL),
+          ticket: { ...ticket, intentId: duplicate.intentId },
+        }),
+      ).rejects.toMatchObject({ code: -32002 });
+      expect(env.privy.intents.get(duplicate.intentId)?.status).toBe(
+        "rejected",
+      );
+      expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    }
   });
 
   it("never closes a live operation because of a ticket's tampered expiresAt", async () => {

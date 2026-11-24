@@ -1118,8 +1118,9 @@ await rejectCantonPrivyOrganizationTransaction({
   dismissed one `PRIVY_SIGNING_FAILED`: nothing was submitted and nothing can be, so the organization may propose
   again. When the operation was already claimed, the answer is -32002 (outcome unknown): the store cannot tell an
   execute from an earlier close, so **keep the first answer**; a later resume, approval or rejection of a closed
-  operation is -32002 as well. `rejectCantonPrivyOrganizationTransaction` closes the operation too (-32002 when it was
-  already closed or submitted). A resume after the execute is the backend's -32002 (already submitted), and so is an
+  operation is -32002 as well. `rejectCantonPrivyOrganizationTransaction` closes the operation too. It is -32002 when the
+  intent was already signed (whatever the store can tell) or the operation was already closed or submitted; a dangling
+  `pending` intent of such an operation is still rejected at Privy first. A resume after the execute is the backend's -32002 (already submitted), and so is an
   approval or a rejection once the prepared operation expired. For -32002, look the command up by
   `ticket.prepared.requestId` (the command ID). This rests on the replay store, so a backend with `organization` needs
   an explicit `replayStore`: one durable store shared by every instance (a database row with a unique key, Redis

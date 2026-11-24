@@ -37,7 +37,9 @@ userJwts }` (Privy's `authorization_context`). Too few approvals is refused befo
   as an execute would. Only a first claim reports `USER_REJECTED`, `SIGNING_REQUEST_EXPIRED` or
   `PRIVY_SIGNING_FAILED` (nothing submitted, and no execute is accepted any more); an operation already claimed is
   -32002, a later call after a close included, since the store cannot tell the two apart.
-  `rejectCantonPrivyOrganizationTransaction` closes the operation too. A backend with `organization` therefore needs an
+  `rejectCantonPrivyOrganizationTransaction` closes the operation too, and is -32002 (never `STATE_CONFLICT`) when the
+  intent was already signed or the operation already closed or submitted, after rejecting a dangling `pending` intent
+  at Privy all the same. A backend with `organization` therefore needs an
   explicit `replayStore`, one durable store shared by every instance. A still `pending` or `processing` intent closes
   the operation only once the authenticated operation expired by the backend's clock (the close carries the intent's
   `intentStatus`), and a resume authenticates the ticket first (`organizationAction` `inspect`, which accepts an
