@@ -735,14 +735,16 @@ useEffect(
 );
 ```
 
-Every `userChanged(id)` call discards every pending fetch (its callers get null and nobody is marked as having no
-token) and the next read fetches afresh, even when it names the user a read already sampled: React runs a child's
-mount effect before the parent's, so a read on login can start a fetch before Privy's session caught up, and that
-fetch must not answer the new user (its caller gets null and reads again). Every call also clears the "no token"
-mark. A fetch's end never samples `userId`: it can lag the push, and a lagging sample would count the old user as a
-new change and drop the new user's fetch. Only a fetch that resolves with no token marks the user; a rejected fetch
-(a 429, a network blip) answers null and is retried on the next read. An extra `userChanged` call is safe but costs
-a refetch. `timeoutMs` must be a whole number of milliseconds from 1 to 2147483647; anything else throws
+Once the app has called `userChanged`, the reader takes the user from those calls only and never samples `userId`
+again: the app's ref can lag the call, and a lagging sample would count the old user as a new change and drop the new
+user's fetch. A call naming another user than the last call discards every pending fetch (its callers get null and
+nobody is marked as having no token) and clears the "no token" mark, and the next read fetches afresh. Null (after a
+logout) counts as a user, so a logout then a login of the same user are two changes; the first call and a call with
+no id always count. A repeated call naming the same user changes nothing, so a read's fetch started after the first
+call keeps answering. A read that started just before a change gets null; a later read fetches in the new session.
+Before the first call, the reader samples `userId` at each read. A fetch's end never samples `userId`. Only a fetch
+that resolves with no token marks the user; a rejected fetch (a 429, a network blip) answers null and is retried on
+the next read. `timeoutMs` must be a whole number of milliseconds from 1 to 2147483647; anything else throws
 `INVALID_SIGNING_REQUEST`.
 
 The create hold starts when `createWallet()` calls Privy's create, not when it answers. While it is on, `walletStep`
@@ -752,14 +754,12 @@ logout or another user: no list that leaves the wallet out ends it, whether empt
 so a list Privy has not caught up with (and `linkedAccounts` not updated yet) never offers a second create.
 `createWallet()` is also refused while an embedded wallet is selected or held, and whenever Privy lists an embedded
 wallet, whatever is selected (an external wallet, or nothing) and whatever `linkedAccounts` says. Once Privy has
-listed an embedded wallet for the user, the refusal stays until logout or another user, even when a later list leaves
-it out (empty, or with only external wallets). An embedded wallet counts for the user only when `linkedAccounts` links
-it to them or it was not listed (or created by the session) for another user earlier in the session: a list that lags
-a user change and still carries the previous user's wallet is neither selected nor remembered for the new user, even
-across a render where Privy has no user `id` yet. On the first render of a login that follows another login in the
-session (a switch, or a login after a logout), and on the render that brings that login's first `id`, an embedded
-wallet the session has not seen before counts (and is selected) only when `linkedAccounts` links it: the previous
-user's list may never have been ready. A later render that still lists it counts it. While Privy's wallet list is
+listed an embedded wallet for a user `id`, the refusal stays for that `id` for the page's lifetime, even when a later
+list leaves it out (empty, or with only external wallets) and across logouts. It is recorded only by a render that
+carries the same `id` as the render before it, both with ready wallet lists: the render that brings another user (or
+a login), a user's first ready list and a render with no `id` never record, so a list that lags a user change never
+records the previous user's wallet for the new user. An app that passes no `id` gets only the other refusals. Privy's
+embedded wallet in the current list is selected on any ready render, as before. While Privy's wallet list is
 not ready (`walletStep` `loading`), which may still bring the user's embedded wallet, `createWallet()` is refused
 `not-ready`. Both refusals are checked again when the write latch runs the step. A selected external wallet does not
 block it by itself: with no embedded wallet listed, the embedded wallet is created beside it and then selected. While
