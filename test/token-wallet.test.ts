@@ -2814,14 +2814,88 @@ describe("describeCantonPrivySigningIntent", () => {
       new Set(shown.map((p) => visible(detail(p, "Message") ?? ""))).size,
     ).toBe(variants.length);
     expect(detail(show(`${base}\n`), "Message")).toBe(`${base}\\u{A}`);
-    for (const marked of variants.slice(1, 5)) {
+    for (const marked of variants.slice(1, 4)) {
       expect(detail(show(marked), "Warning")).toBeDefined();
     }
     expect(detail(show(base), "Warning")).toBeUndefined();
     expect(detail(show(`a\nb${base}`), "Warning")).toBeUndefined();
+    // One blank line between two lines of text is a paragraph break a reader sees: shown as is, with no warning.
+    expect(detail(show(`a\n\nb${base}`), "Warning")).toBeUndefined();
+    expect(detail(show(`a\n\nb${base}`), "Message")).toBe(`a\n\nb${base}`);
     // A continuation line cannot pose as another labelled line of the description.
     const forged = show(`${base}\nAction: Create party`);
     expect(forged.description).not.toMatch(/^Action: Create party$/mu);
+  });
+
+  it("shows a plain multi-line message, such as a wallet ownership proof, as typed with no warning", () => {
+    const show = (message: string) =>
+      describeCantonPrivySigningIntent({
+        kind: "message",
+        partyId: ALICE,
+        message,
+      } as unknown as CantonPrivySigningIntent);
+    // The format of canton-node-sdk's `buildWalletOwnershipMessage` (src/wallets/ownership.ts): a title, an intro
+    // sentence, one blank line, then the fields.
+    const ownership = [
+      "Canton wallet ownership proof",
+      "Sign this message only to prove to app.example.com that you control the Canton party below. It is not a transaction: it moves no assets and authorizes nothing on the ledger.",
+      "",
+      "Version: 1",
+      "Domain: app.example.com",
+      `Party: ${ALICE}`,
+      "Network: canton:devnet",
+      "Nonce: n0nce-abcdefghijklmnop",
+      "Issued At: 2026-11-24T10:00:00.000Z",
+      "Expiration Time: 2026-11-24T10:10:00.000Z",
+    ].join("\n");
+    const prompt = show(ownership);
+    expect(detail(prompt, "Message")).toBe(ownership);
+    expect(detail(prompt, "Warning")).toBeUndefined();
+    expect(prompt.description).not.toContain("\\u{");
+    // Each line of the message is one indented continuation line of the description; the blank line stays blank.
+    expect(prompt.description).toContain(ownership.replace(/\n/gu, "\n  "));
+    const paragraphs =
+      "First paragraph.\nStill the first.\n\nSecond.\n\nThird.";
+    expect(detail(show(paragraphs), "Message")).toBe(paragraphs);
+    expect(detail(show(paragraphs), "Warning")).toBeUndefined();
+  });
+
+  it("still escapes and warns about whitespace or characters that could hide content in a message", () => {
+    const show = (message: string) =>
+      describeCantonPrivySigningIntent({
+        kind: "message",
+        partyId: ALICE,
+        message,
+      } as unknown as CantonPrivySigningIntent);
+    const cases: readonly [string, string][] = [
+      ["a\n\n\nb", "a\\u{A}\\u{A}\\u{A}b"],
+      ["a\n\n\n\nb", "a\\u{A}\\u{A}\\u{A}\\u{A}b"],
+      ["\n\na\n\nb", "\\u{A}\\u{A}a\n\nb"],
+      ["a\n\nb\n\n", "a\n\nb\\u{A}\\u{A}"],
+      ["a\n\n", "a\\u{A}\\u{A}"],
+      ["\n", "\\u{A}"],
+      ["\n\n", "\\u{A}\\u{A}"],
+      [" a\n\nb", "\\u{20}a\n\nb"],
+      ["a\n\nb ", "a\n\nb\\u{20}"],
+      ["a \n\nb", "a\\u{20}\n\nb"],
+      ["a\n \nb", "a\n\\u{20}\nb"],
+      ["a\n\t\nb", "a\n\\u{9}\nb"],
+      ["a\r\n\r\nb", "a\\u{D}\n\\u{D}\nb"],
+      ["a\n\u200B\nb", "a\n\\u{200B}\nb"],
+      ["a\n\n\u202Eb", "a\n\n\\u{202E}b"],
+      ["a\n\n\u00A0b", "a\n\n\\u{A0}b"],
+      ["a\u2028b", "a\\u{2028}b"],
+      ["a\n\n\u0007", "a\n\n\\u{7}"],
+    ];
+    for (const [message, expected] of cases) {
+      const prompt = show(message);
+      expect(detail(prompt, "Message"), JSON.stringify(message)).toBe(expected);
+      expect(detail(prompt, "Warning"), JSON.stringify(message)).toBeDefined();
+    }
+    // A run of blank lines never reads like a single paragraph break.
+    expect(detail(show("a\n\n\nb"), "Message")).not.toBe(
+      detail(show("a\n\nb"), "Message"),
+    );
   });
 
   it("escapes right-to-left characters, which reorder neighbouring digits", () => {

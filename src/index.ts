@@ -598,7 +598,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 // CIP-0103 (Canton dApp API): types and codes the browser provider and the server backend share.
 
 /** This package's version, reported by the CIP-0103 provider's `status`. */
-export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.10";
+export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.11";
 
 /** CIP-0103 error codes (EIP-1193 and EIP-1474), as `ProviderRpcError.code`. */
 export const CANTON_PRIVY_CIP103_ERROR_CODES = {
@@ -1756,9 +1756,12 @@ interface LosslessOptions {
 /**
  * `value` shown losslessly, the one path for every value in an approval. Every hidden character, every right-to-left
  * character, every whitespace character other than a plain space (and, in a multi-line value, a line break between two
- * non-empty lines) is written as `\u{XXXX}`; a space is marked (`\u{20}`) when it leads or trails a line or sits in a run
- * of two or more, so " a", "a ", "a  b" and "a b" never read the same; a line break that leads or ends the value or
- * borders an empty line is written `\u{A}`, so "a" and "a\n" never read the same; a literal `\u{` is written `\u{5C}u{`
+ * non-empty lines, or of a single empty line between two non-empty lines) is written as `\u{XXXX}`; a space is marked
+ * (`\u{20}`) when it leads or trails a line or sits in a run of two or more, so " a", "a ", "a  b" and "a b" never read
+ * the same; a line break that leads or ends the value or borders a run of two or more empty lines is written `\u{A}`, so
+ * "a" and "a\n", or "a\n\nb" and "a\n\n\nb", never read the same. A plain multi-line message (printable lines, single
+ * line breaks and at most one blank line in a row, no leading, trailing or doubled spaces) is shown exactly as typed,
+ * with no mark; every line break shown is one `\n` of the message. A literal `\u{` is written `\u{5C}u{`
  * so typed text cannot imitate an escape. Every non-ASCII character is written as an escape when the value mixes
  * writing systems or changes under NFKC ({@link isLookAlike}), and always in an `ascii` identifier. Nothing is trimmed, collapsed or cut: a value longer than `max` is refused.
  * `marks` records what was marked, for the `Warning` line.
@@ -1807,11 +1810,19 @@ function lossless(
     .map((line) =>
       line.replace(/^ +| +$| {2,}/gu, (run) => run.replace(/ /gu, "\\u{20}")),
     );
-  // A line break stays a line break only between two non-empty lines; one that leads or ends the value, or borders an
-  // empty line, would not show, so it is written as an escape.
+  // A line break stays a line break between two non-empty lines, and so does each break of a single empty line between
+  // two non-empty lines (a paragraph break, which a reader sees as one blank line). Any other break (one that leads or
+  // ends the value, or borders a run of two or more empty lines) would not show or could not be counted, so it is
+  // written as an escape. Every break shown as a line break is one `\n` in the message, so the text maps back to the
+  // signed bytes exactly.
+  const filled = (index: number) =>
+    index >= 0 && index < lines.length && lines[index] !== "";
   const shown = lines.reduce((text, line, index) => {
     if (index === 0) return line;
-    const visibleBreak = line !== "" && lines[index - 1] !== "";
+    const visibleBreak =
+      (line !== "" && lines[index - 1] !== "") ||
+      (line === "" && filled(index - 1) && filled(index + 1)) ||
+      (lines[index - 1] === "" && filled(index - 2) && line !== "");
     return `${text}${visibleBreak ? "\n" : "\\u{A}"}${line}`;
   }, "");
   if (shown !== value) marks.marked = true;
