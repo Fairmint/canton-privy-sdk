@@ -106,7 +106,7 @@ signal? })`, and the core requires the wallet's external ID to be exactly the de
     `allowCreate: true` a new wallet is created, which is a new key and so a new party (accepted).
   - Organization wallets the same way: the adapter's `createKeyQuorumWallet` input loses `chainType` (create a
     `canton` wallet), a quorum-owned wallet is looked up with `findWalletByExternalId` under the same derived external
-    ID (an organization wallet created by 0.1.0-rc.14 is not found under it), and its `PrivyManagedWalletRecord` has
+    ID (an organization wallet created by 0.1.0-rc.14 or 0.1.0-rc.15 is not found under it), and its `PrivyManagedWalletRecord` has
     no `chainType`.
   - `PrivyManagedWalletRecord.additionalSignerIds` (Privy's `additional_signers[].signer_id`, `[]` when there are
     none) is required for every wallet, a single-key one included. A record without it, found or created, is
