@@ -914,6 +914,8 @@ export async function rejectCantonPrivyOrganizationTransaction<TAuth>(
   assertIntentMatches(record, org, ticket);
   if (record.status === "executed") throw signedAlready(operationId);
   if (record.status !== "rejected") {
+    // Closed or submitted already: -32002 whatever Privy now reports, never a plain conflict.
+    if (claimed) throw closedOrSubmitted(operationId);
     throw new CantonPrivyError(
       "STATE_CONFLICT",
       "state",

@@ -1622,6 +1622,47 @@ describe("approval over time (Privy intents)", () => {
     }
   });
 
+  it("answers -32002, not a conflict, when Privy leaves a claimed operation's duplicate intent unrejected", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await propose(env);
+    const duplicate = await env.privy.adapter.createRawSignIntent!({
+      walletId: "org-wallet",
+      payloadHex: ticket.prepared.payloadHex,
+      expiresAt: ticket.prepared.expiresAt,
+      idempotencyKey: "duplicate",
+    });
+    for (const userId of [ALICE, BOB]) {
+      await approveCantonPrivyOrganizationTransaction({
+        ...env.base(userId),
+        ticket,
+        approval: { userId, jwt: JWTS[userId] as string },
+      });
+    }
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    // Privy answers the reject with a status other than rejected (here processing) for the dangling duplicate.
+    for (const status of [
+      "processing",
+      "expired",
+      "failed",
+      "dismissed",
+    ] as const) {
+      const view = await env.privy.adapter.getIntent!({
+        intentId: duplicate.intentId,
+      });
+      env.privy.adapter.rejectIntent!.mockImplementationOnce(async () => ({
+        ...view,
+        status,
+      }));
+      const error = (await rejectCantonPrivyOrganizationTransaction({
+        ...env.base(CAROL),
+        ticket: { ...ticket, intentId: duplicate.intentId },
+      }).catch((caught: unknown) => caught)) as CantonPrivyCip103Error;
+      expect(error).toBeInstanceOf(CantonPrivyCip103Error);
+      expect(error.code).toBe(-32002);
+    }
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
   it("never closes a live operation because of a ticket's tampered expiresAt", async () => {
     const env = await setup({ appKeyMember: false });
     const ticket = await propose(env, HOUR);
