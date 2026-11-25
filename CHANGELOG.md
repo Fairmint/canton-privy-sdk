@@ -121,7 +121,8 @@ signal? })`, and the core requires the wallet's external ID to be exactly the de
   The port must prepare under it and answer with the scheme it hashed under; an answer under another scheme is refused
   (-32603 `submitted: false`). A port that hard-codes V2 is refused by a V3 backend.
 - **`createNodeSdkCip103Ledger` no longer takes `hashingSchemeVersion`**: it prepares under the scheme each call names.
-  Passing the option refuses construction with `INVALID_SIGNING_REQUEST`, naming the backend option that replaces it.
+  It refuses any option other than `ledgerClient`, `userId` and `synchronizerParty` with `INVALID_SIGNING_REQUEST`, so
+  a scheme passed to it is refused, not silently ignored.
 - **Ports must return a transaction prepared during the call**: its `preparationTime` within the prepare call ±5
   minutes (`CANTON_PRIVY_CIP103_CLOCK_SKEW_MS`). Test doubles that hard-code a `preparationTime` are refused.
 - **Under V3, `maxRecordTime` is required.** `prepareSubmission`'s input is a union on the scheme: under
@@ -166,7 +167,7 @@ signal? })`, and the core requires the wallet's external ID to be exactly the de
   `src/external-parties` (MIT), with the same behavior, messages, codes and error brand, so an `ExternalPartyError` from
   either copy is recognised by both. `test/external-parties.test.ts` checks it call for call against node-sdk's.
   node-sdk's `createExternalPartyDirectory` (the party scan over the client) stays in node-sdk, behind
-  `createNodeSdkPartyLedger`. No public export of the root, `/browser` or `/server` changed other than the moves above.
+  `createNodeSdkPartyLedger`.
 
 ### Added
 
@@ -350,7 +351,7 @@ executeBefore, the maxRecordTime the prepared transaction carries)`, read from t
   its own `core-ledger-proto` 1.18.0 and `core-tx-hashing` 1.3.0 install under it, so the runtime pins stay 1.17.0 and
   1.2.0). No runtime dependency was added: the topology check uses `@noble/hashes`.
 - `@fairmint/canton-node-sdk` moved from `dependencies` to an optional peer dependency (`>=0.0.297 <0.1.0`) and a
-  devDependency (0.0.297, for the tests and the differential test).
+  devDependency (0.0.298, for the tests and the differential test).
 - Added `@canton-network/core-tx-hashing` 1.2.0 (Apache-2.0; it brings `@canton-network/core-ledger-proto` and
   `@protobuf-ts/runtime`) and `@canton-network/core-ledger-proto` 1.17.0 (the version core-tx-hashing pins exactly; it
   decodes the prepared transaction's metadata). Only `./server` loads them: `src/server/prepared-hash.ts`, never the

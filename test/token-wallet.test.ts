@@ -1772,7 +1772,7 @@ describe("createNodeSdkCip103Ledger", () => {
         expect.objectContaining({
           code: "INVALID_SIGNING_REQUEST",
           message:
-            "hashingSchemeVersion is the backend's option, not the port's: pass it to createCantonPrivyServer, createNodeSdkCantonPrivyServer or createCantonPrivyCip103Backend.",
+            "createNodeSdkCip103Ledger takes only ledgerClient, userId and synchronizerParty.",
         }),
       );
     }
@@ -2006,6 +2006,22 @@ describe("createNodeSdkCip103Ledger", () => {
         userId: " ",
       }),
     ).toThrow(/userId/u);
+  });
+
+  it("refuses an unknown option", () => {
+    expect(() =>
+      createNodeSdkCip103Ledger({
+        ledgerClient: fakeClient().client,
+        userId: "u",
+        deduplicationPeriod: 60,
+      } as never),
+    ).toThrowError(
+      expect.objectContaining({
+        code: "INVALID_SIGNING_REQUEST",
+        message:
+          "createNodeSdkCip103Ledger takes only ledgerClient, userId and synchronizerParty.",
+      }),
+    );
   });
 });
 

@@ -3,7 +3,7 @@
  * `@fairmint/canton-privy-sdk/node-sdk`. Structural: it imports nothing from node-sdk.
  */
 import { CantonPrivyError, base64ToBytes } from "../index.js";
-import { isRecord } from "../internal/cip103.js";
+import { hasOnlyKeys, isRecord } from "../internal/cip103.js";
 import { bytesToHex } from "../internal/provider.js";
 import type {
   CantonPrivyCip103HashingScheme,
@@ -75,12 +75,15 @@ export function createNodeSdkCip103Ledger(options: {
    */
   readonly synchronizerParty?: string;
 }): Required<CantonPrivyCip103Ledger> {
-  // The port prepares under the scheme each call names; refuse the option rather than silently ignore a scheme the caller meant.
-  if (isRecord(options) && "hashingSchemeVersion" in options) {
+  // Unknown options are refused, not ignored: a caller who meant one (a hashing scheme, say) must not get a default.
+  if (
+    !isRecord(options) ||
+    !hasOnlyKeys(options, ["ledgerClient", "userId", "synchronizerParty"])
+  ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "hashingSchemeVersion is the backend's option, not the port's: pass it to createCantonPrivyServer, createNodeSdkCantonPrivyServer or createCantonPrivyCip103Backend.",
+      "createNodeSdkCip103Ledger takes only ledgerClient, userId and synchronizerParty.",
     );
   }
   const { ledgerClient } = options;

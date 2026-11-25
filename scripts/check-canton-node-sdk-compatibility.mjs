@@ -642,10 +642,10 @@ await assert.rejects(
   }),
   /ledger is required/,
 );
-// The scheme belongs to the backend: a JavaScript caller passing it to the port is refused, not silently ignored.
+// Unknown port options (such as a hashing scheme, which is the backend's) are refused, not silently ignored.
 assert.throws(
   () => createNodeSdkCip103Ledger({ ledgerClient: nodeSdkClient, userId: "app-user", hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3" }),
-  /hashingSchemeVersion is the backend's option, not the port's/,
+  /createNodeSdkCip103Ledger takes only ledgerClient, userId and synchronizerParty/,
 );
 await assert.rejects(
   createNodeSdkCantonPrivyServer({

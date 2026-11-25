@@ -720,8 +720,8 @@ export interface CantonPrivyKnownParty {
 export interface CantonPrivyPartyList {
   readonly parties: readonly CantonPrivyKnownParty[];
   /**
-   * True when the participant's whole party list was read. False when its pages or time ran out (or the port can only
-   * look parties up exactly): `parties` then holds what was read plus the exact lookups of the requested hints.
+   * True when the participant's whole party list was read. False when its pages or time ran out: `parties` then holds
+   * what was read plus the exact lookups of the requested hints.
    */
   readonly complete: boolean;
 }
