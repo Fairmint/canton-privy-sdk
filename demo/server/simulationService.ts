@@ -236,6 +236,7 @@ export class SimulationLedger {
         commandId: input.commandId,
         synchronizerId: input.synchronizerId,
         note: JSON.stringify(payload),
+        preparationTimeMs: this.#now(),
       });
     },
     executeSubmissionAndWait: async (input) => {

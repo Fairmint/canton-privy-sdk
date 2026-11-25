@@ -126,16 +126,20 @@ async function preparedTransactionFor(input, note) {
         submitterInfo: { actAs: [input.partyId], commandId: input.commandId },
         synchronizerId: input.synchronizerId,
         transactionUuid: "53a00b41-b390-4313-80eb-f3ae2f7112e1",
-        preparationTime: 1792889563555048n,
+        // Prepared now (the backend refuses a transaction prepared outside its prepare call), with the expiry the
+        // backend asks for under V3.
+        preparationTime: BigInt(Date.now()) * 1000n,
         inputContracts: [],
+        ...(input.maxRecordTime !== undefined ? { maxRecordTime: BigInt(Date.parse(input.maxRecordTime)) * 1000n } : {}),
       },
     }),
   );
-  const hash = await computePreparedTransactionHash(bytes, "HASHING_SCHEME_VERSION_V2");
+  // The backend names the scheme (V2 by default); the participant prepares under it.
+  const hash = await computePreparedTransactionHash(bytes, input.hashingSchemeVersion);
   return {
     preparedTransaction: bytesToBase64(bytes),
     preparedTransactionHashHex: toHex(hash),
-    hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    hashingSchemeVersion: input.hashingSchemeVersion,
   };
 }
 

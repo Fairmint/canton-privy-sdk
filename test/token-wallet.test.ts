@@ -1622,6 +1622,7 @@ describe("createNodeSdkCip103Ledger", () => {
         command: mintAccept(),
         disclosedContracts: [],
         synchronizerId: "sync::1220",
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
       }),
     ).resolves.toEqual({
       preparedTransaction: "dHg=",
@@ -1689,24 +1690,33 @@ describe("createNodeSdkCip103Ledger", () => {
     expect(gets).toEqual(["https://participant.example/v2/state/ledger-end"]);
   });
 
-  it("forwards the backend's maxRecordTime in the prepare body under V3 only", async () => {
+  it("prepares under the backend's scheme and forwards its maxRecordTime exactly when given", async () => {
+    // The backend owns the scheme: the port has no scheme of its own and sends what each call names.
     const v2 = fakeClient(() => ({
       preparedTransaction: "dHg=",
       preparedTransactionHash: bytesToBase64(new Uint8Array([1, 2, 255])),
-      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
     }));
-    await createNodeSdkCip103Ledger({
-      ledgerClient: v2.client,
-      userId: "app-user",
-    }).prepareSubmission({
-      partyId: ALICE,
-      commandId: "cmd-2",
-      command: mintAccept(),
-      disclosedContracts: [],
-      synchronizerId: "sync::1220",
-      maxRecordTime: "2026-11-20T12:05:00.000Z",
+    await expect(
+      createNodeSdkCip103Ledger({
+        ledgerClient: v2.client,
+        userId: "app-user",
+      }).prepareSubmission({
+        partyId: ALICE,
+        commandId: "cmd-2",
+        command: mintAccept(),
+        disclosedContracts: [],
+        synchronizerId: "sync::1220",
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+      }),
+      // A participant that names no scheme answered under the requested one.
+    ).resolves.toMatchObject({
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
     });
-    // V2's hash does not cover maxRecordTime, so the V2 default leaves it out.
+    expect(v2.posts[0]!.body).toMatchObject({
+      actAs: [ALICE],
+      readAs: [],
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    });
     expect("maxRecordTime" in (v2.posts[0]!.body as object)).toBe(false);
 
     const { client, posts } = fakeClient(() => ({
@@ -1717,7 +1727,6 @@ describe("createNodeSdkCip103Ledger", () => {
     const ledger = createNodeSdkCip103Ledger({
       ledgerClient: client,
       userId: "app-user",
-      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
     });
     await ledger.prepareSubmission({
       partyId: ALICE,
@@ -1725,6 +1734,7 @@ describe("createNodeSdkCip103Ledger", () => {
       command: mintAccept(),
       disclosedContracts: [],
       synchronizerId: "sync::1220",
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
       maxRecordTime: "2026-11-20T12:05:00.000Z",
     });
     expect(posts[0]).toEqual({
@@ -1767,6 +1777,7 @@ describe("createNodeSdkCip103Ledger", () => {
       command: mintAccept(),
       disclosedContracts: [],
       synchronizerId: "sync::1220",
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
     });
     await ledger.read({
       requestMethod: "post",
@@ -1825,6 +1836,7 @@ describe("createNodeSdkCip103Ledger", () => {
         command: mintAccept(),
         disclosedContracts: [],
         synchronizerId: "sync::1220",
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
       }),
     ).rejects.toEqual({ status: 503 });
   });
@@ -3305,14 +3317,29 @@ describe("prepared-operation lifetime", () => {
   const resultOf = (response: { body: unknown }) =>
     (response.body as { result: Prepared }).result;
 
-  it("defaults to 5 minutes and sends the expiry as the prepare's maxRecordTime", async () => {
+  it("defaults to 5 minutes and, under V3, sends the expiry as the prepare's maxRecordTime", async () => {
     const key = await createEd25519Key();
     const { backend, ledger } = await createTestBackend({ now: () => NOW });
     const op = resultOf(await prepareWith(backend, key));
     expect(op.issuedAt).toBe(iso(0));
     expect(op.expiresAt).toBe(iso(CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS));
-    expect(ledger.prepareSubmission).toHaveBeenCalledWith(
+    // The V2 default asks for V2 and sends no maxRecordTime, which V2's hash does not cover.
+    expect(ledger.prepareSubmission.mock.calls[0]![0]).toMatchObject({
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    });
+    expect("maxRecordTime" in ledger.prepareSubmission.mock.calls[0]![0]).toBe(
+      false,
+    );
+    const v3 = await createTestBackend({
+      now: () => NOW,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+    });
+    expect(resultOf(await prepareWith(v3.backend, key)).expiresAt).toBe(
+      iso(CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS),
+    );
+    expect(v3.ledger.prepareSubmission).toHaveBeenCalledWith(
       expect.objectContaining({
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
         maxRecordTime: iso(CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS),
       }),
     );
@@ -3323,6 +3350,7 @@ describe("prepared-operation lifetime", () => {
     let time = NOW;
     const { backend, ledger } = await createTestBackend({
       ttlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
       now: () => time,
     });
     const op = resultOf(await prepareWith(backend, key));
@@ -3353,13 +3381,14 @@ describe("prepared-operation lifetime", () => {
 
   /** A V3 participant whose prepared transaction carries `maxRecordTime` (ISO-8601) instead of the requested one. */
   function v3LedgerCarrying(maxRecordTime: string | undefined) {
-    const ledger = createTestLedger({ scheme: "HASHING_SCHEME_VERSION_V3" });
+    const ledger = createTestLedger({ now: () => NOW });
     ledger.prepareSubmission.mockImplementation(async (input) =>
       buildPreparedTransaction({
         partyId: input.partyId,
         commandId: input.commandId,
         synchronizerId: input.synchronizerId,
         scheme: "HASHING_SCHEME_VERSION_V3",
+        preparationTimeMs: NOW,
         ...(maxRecordTime !== undefined ? { maxRecordTime } : {}),
       }),
     );
@@ -3368,8 +3397,12 @@ describe("prepared-operation lifetime", () => {
 
   it("under V3, signs the requested maxRecordTime into the transaction and executes", async () => {
     const key = await createEd25519Key();
-    const ledger = createTestLedger({ scheme: "HASHING_SCHEME_VERSION_V3" });
-    const { backend } = await createTestBackend({ ledger, now: () => NOW });
+    const ledger = createTestLedger({ now: () => NOW });
+    const { backend } = await createTestBackend({
+      ledger,
+      now: () => NOW,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+    });
     const op = resultOf(await prepareWith(backend, key));
     expect(op.expiresAt).toBe(iso(CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS));
     const prepared = (await ledger.prepareSubmission.mock.results[0]!
@@ -3390,6 +3423,7 @@ describe("prepared-operation lifetime", () => {
     const { backend } = await createTestBackend({
       ledger,
       ttlMs: HOUR,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
       now: () => time,
     });
     const op = resultOf(await prepareWith(backend, key));
@@ -3407,7 +3441,7 @@ describe("prepared-operation lifetime", () => {
 
   it("ignores a maxRecordTime the port returns beside the transaction: only the signed bytes count", async () => {
     const key = await createEd25519Key();
-    const ledger = createTestLedger({ scheme: "HASHING_SCHEME_VERSION_V3" });
+    const ledger = createTestLedger({ now: () => NOW });
     const prepare = ledger.prepareSubmission.getMockImplementation()!;
     ledger.prepareSubmission.mockImplementation(
       async (input) =>
@@ -3419,6 +3453,7 @@ describe("prepared-operation lifetime", () => {
     const { backend } = await createTestBackend({
       ledger,
       ttlMs: HOUR,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
       now: () => NOW,
     });
     expect(resultOf(await prepareWith(backend, key)).expiresAt).toBe(iso(HOUR));
@@ -3431,6 +3466,7 @@ describe("prepared-operation lifetime", () => {
       const { backend } = await createTestBackend({
         ledger,
         ttlMs: HOUR,
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
         now: () => NOW,
       });
       await expect(prepareWith(backend, key)).resolves.toMatchObject({
@@ -3450,7 +3486,11 @@ describe("prepared-operation lifetime", () => {
     const key = await createEd25519Key();
     for (const bound of [iso(-60_000), iso(0), iso(999)]) {
       const ledger = v3LedgerCarrying(bound);
-      const { backend } = await createTestBackend({ ledger, now: () => NOW });
+      const { backend } = await createTestBackend({
+        ledger,
+        now: () => NOW,
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+      });
       await expect(prepareWith(backend, key)).resolves.toMatchObject({
         body: {
           error: {
@@ -3467,13 +3507,13 @@ describe("prepared-operation lifetime", () => {
   it("under V2 (the default), sends no maxRecordTime into the transaction, and refuses a V2 transaction that carries one", async () => {
     const key = await createEd25519Key();
     const errors: CantonPrivyCip103ErrorEvent[] = [];
-    const ledger = createTestLedger();
+    const ledger = createTestLedger({ now: () => NOW });
     const { backend } = await createTestBackend({
       ledger,
       now: () => NOW,
       onError: (event) => errors.push(event),
     });
-    // The default port leaves maxRecordTime out under V2, so the real hash check passes.
+    // The backend sends no maxRecordTime under V2, so the real hash check passes.
     const op = resultOf(await prepareWith(backend, key));
     expect(op.expiresAt).toBe(iso(CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS));
     expect((await executeOp(backend, key, op)).status).toBe(200);
@@ -3484,7 +3524,8 @@ describe("prepared-operation lifetime", () => {
         commandId: input.commandId,
         synchronizerId: input.synchronizerId,
         scheme: "HASHING_SCHEME_VERSION_V3",
-        maxRecordTime: input.maxRecordTime!,
+        preparationTimeMs: NOW,
+        maxRecordTime: iso(CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS),
       })),
       hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
     }));
@@ -3501,6 +3542,7 @@ describe("prepared-operation lifetime", () => {
     const key = await createEd25519Key();
     const { backend, ledger } = await createTestBackend({
       ttlMs: HOUR,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
       now: () => NOW,
       authorizeCommand: async () => true,
     });

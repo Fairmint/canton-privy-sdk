@@ -19,6 +19,8 @@ export async function encodePreparedTransaction(input: {
   readonly commandId: string;
   readonly synchronizerId: string;
   readonly note: string;
+  /** When the participant prepared it (milliseconds); the backend refuses a transaction prepared outside its call. */
+  readonly preparationTimeMs: number;
 }): Promise<{
   readonly preparedTransaction: string;
   readonly preparedTransactionHashHex: string;
@@ -81,7 +83,7 @@ export async function encodePreparedTransaction(input: {
         submitterInfo: { actAs: [input.partyId], commandId: input.commandId },
         synchronizerId: input.synchronizerId,
         transactionUuid: crypto.randomUUID(),
-        preparationTime: BigInt(Date.now()) * 1_000n,
+        preparationTime: BigInt(input.preparationTimeMs) * 1_000n,
         inputContracts: [],
       },
     }),

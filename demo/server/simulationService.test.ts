@@ -263,6 +263,25 @@ describe("SimulationRuntime", () => {
     );
   });
 
+  it("prepares on the injected clock, so the backend accepts the transaction's preparation time", async () => {
+    // Years from the real clock: a participant preparing on Date.now() would be refused outside the prepare call.
+    const now = Date.parse("2031-04-05T06:07:08.000Z");
+    const runtime = new SimulationRuntime({ now: () => now });
+    const created = await runtime.createManagedParty({
+      requestId: "managed-fixed-clock-party",
+      partyHint: "managed-party",
+    });
+    const noted = await runtime.recordManagedNote({
+      requestId: "managed-fixed-clock-note",
+      partyId: created.operation.partyId,
+      note: "Prepared on the runtime's clock.",
+    });
+    expect(noted.operation).toMatchObject({
+      kind: "transaction",
+      outcome: "executed",
+    });
+  });
+
   it("runs the managed party and note through the policy, raw signing and the backend", async () => {
     const runtime = new SimulationRuntime();
     const created = await runtime.createManagedParty({

@@ -76,7 +76,8 @@ import { classifyLedgerFailure } from "./internal/ledger-errors.js";
 import { CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS } from "./internal/lifetime.js";
 import {
   checkPreparedTransactionHash,
-  isSameSynchronizer,
+  checkPreparedTransactionTimes,
+  preparedSubjectMismatch,
 } from "./server/prepared-hash.js";
 import { checkPartyTopology } from "./server/party-topology.js";
 import {
@@ -1136,10 +1137,14 @@ export type CantonPrivyCip103HashingScheme =
  */
 export interface CantonPrivyCip103Ledger {
   /**
-   * Prepare an interactive submission acting as `partyId` only (actAs = [partyId], readAs = []). Return the
-   * participant's `preparedTransaction` unchanged and Canton's own 32-byte hash of it as hex: the backend recomputes the
-   * hash from the transaction under `hashingSchemeVersion` (with `@canton-network/core-tx-hashing`) and refuses a
-   * mismatch, or a transaction it cannot hash, with -32603 `submitted: false` before anything is signed.
+   * Prepare an interactive submission acting as `partyId` only: send `actAs: [partyId]` and `readAs: []` (the backend
+   * owns both; nothing else may widen them), the backend's `disclosedContracts`, `synchronizerId`, `commandId` and
+   * `hashingSchemeVersion` as given. Return the participant's `preparedTransaction` unchanged, Canton's own 32-byte hash
+   * of it as hex, and the scheme it was hashed under. Before anything is signed, the backend refuses with -32603
+   * `submitted: false`: another scheme than requested; a hash it cannot recompute from the transaction (with
+   * `@canton-network/core-tx-hashing`) or that differs; a transaction whose metadata acts as anyone but the party, names
+   * another command ID or synchronizer, was not prepared during this call (its `preparationTime`, within 5 minutes of
+   * clock skew), or, under V3, carries no `maxRecordTime` or a later one than requested.
    */
   prepareSubmission(input: {
     readonly partyId: string;
@@ -1148,12 +1153,13 @@ export interface CantonPrivyCip103Ledger {
     readonly disclosedContracts: readonly CantonPrivyCip103DisclosedContract[];
     readonly synchronizerId: string;
     readonly packageIdSelectionPreference?: readonly string[];
+    /** The hashing scheme to prepare under (the backend's `hashingSchemeVersion`); the answer must name the same. */
+    readonly hashingSchemeVersion: CantonPrivyCip103HashingScheme;
     /**
-     * The latest record time the participant may accept the transaction at (ISO-8601 UTC); the backend always sends
-     * the operation's expiry. Under `HASHING_SCHEME_VERSION_V3`, forward it as the prepare request's `maxRecordTime`:
-     * the signed hash then covers it and the synchronizer, not only the binding token, refuses the transaction after
-     * the operation expires. Under V2 do not forward it: V2's hash does not cover `maxRecordTime`, so the backend
-     * cannot verify a V2 transaction that carries one and refuses it before anything is signed.
+     * The latest record time the participant may accept the transaction at (ISO-8601 UTC): the operation's expiry.
+     * Forward it as the prepare request's `maxRecordTime` whenever it is given. The backend gives it under
+     * `HASHING_SCHEME_VERSION_V3` only, whose hash covers it, so the synchronizer, not only the binding token, refuses
+     * the transaction after the operation expires; it requires it in the V3 transaction.
      */
     readonly maxRecordTime?: string;
   }): Promise<{
@@ -1505,6 +1511,14 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
    * {@link CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS}.
    */
   readonly ttlMs?: number;
+  /**
+   * The hashing scheme every transaction is prepared and signed under; the backend asks the ledger for it and refuses
+   * an answer under another. Defaults to `HASHING_SCHEME_VERSION_V2`. Under `HASHING_SCHEME_VERSION_V3` the backend
+   * also sends the operation's expiry as `maxRecordTime` and requires the transaction to carry it, so the signed bytes
+   * themselves expire with the operation; V2's hash does not cover `maxRecordTime`. Anything else throws
+   * `INVALID_SIGNING_REQUEST` at construction.
+   */
+  readonly hashingSchemeVersion?: CantonPrivyCip103HashingScheme;
   readonly now?: () => number;
   readonly ledger: CantonPrivyCip103Ledger;
   /**
@@ -1624,6 +1638,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   }
   if (typeof options.resolveAccount !== "function") {
     throw invalidOption("resolveAccount is required.");
+  }
+  const hashingSchemeVersion: CantonPrivyCip103HashingScheme =
+    options.hashingSchemeVersion ?? "HASHING_SCHEME_VERSION_V2";
+  if (!HASHING_SCHEMES.includes(hashingSchemeVersion)) {
+    throw invalidOption(
+      "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2 or HASHING_SCHEME_VERSION_V3.",
+    );
   }
   if (
     options.authorizeCommand !== undefined &&
@@ -2166,8 +2187,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       disclosedContracts,
     );
     // Lifetime: min(ttlMs, the command's executeBefore, the maxRecordTime the prepared transaction carries), never
-    // more than CANTON_PRIVY_MAX_PREPARED_TTL_MS. The expiry goes to the participant as maxRecordTime; under hashing
-    // scheme V3 the transaction carries it, so the synchronizer refuses the transaction after it too.
+    // more than CANTON_PRIVY_MAX_PREPARED_TTL_MS. Under hashing scheme V3 the expiry goes to the participant as
+    // maxRecordTime and the transaction must carry it, so the synchronizer refuses the transaction after it too.
     const preparedAtMs = now();
     let notAfterMs = preparedAtMs + ttlMs;
     if (action?.action === "transfer" || action?.action === "requestBurn") {
@@ -2194,7 +2215,10 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         command,
         disclosedContracts,
         synchronizerId,
-        maxRecordTime: new Date(notAfterMs).toISOString(),
+        hashingSchemeVersion,
+        ...(hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
+          ? { maxRecordTime: new Date(notAfterMs).toISOString() }
+          : {}),
         ...(preference !== undefined
           ? { packageIdSelectionPreference: preference as string[] }
           : {}),
@@ -2217,11 +2241,22 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         "The ledger returned an invalid prepared transaction.",
       );
     }
+    // The backend chose the scheme; the participant does not get to pick a weaker one (V2 carries no maxRecordTime).
+    if (prepared.hashingSchemeVersion !== hashingSchemeVersion) {
+      throw fail(
+        CODES.internalError,
+        "The prepared transaction is not the requested command's; nothing was signed.",
+        { submitted: false },
+        new Error(
+          "The prepared transaction's hashingSchemeVersion differs from the request's.",
+        ),
+      );
+    }
     // Never the participant's word for what the party signs: the backend recomputes the hash from the transaction
     // bytes, refuses a mismatch before any signature (user-signed or managed), and issues its own hash.
     const checked = await checkPreparedTransactionHash(
       prepared.preparedTransaction,
-      prepared.hashingSchemeVersion,
+      hashingSchemeVersion,
       prepared.preparedTransactionHashHex,
     );
     if (!checked.ok) {
@@ -2233,17 +2268,15 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       );
     }
     // The hash only proves the participant hashed the bytes it returned. The bytes must also be this request's: acting
-    // as this party only, under this command id, on this synchronizer. The transaction's nodes are not compared with
-    // the approved command; the participant is trusted for its ledger effects (see the README).
+    // as this party only, under this command id, on this synchronizer, prepared during this call, and (under V3)
+    // expiring no later than the operation. The transaction's nodes are not compared with the approved command; the
+    // participant is trusted for its ledger effects (see the README). The subject is checked before the times.
     const { metadata } = checked;
-    const mismatch =
-      metadata.actAs.length !== 1 || metadata.actAs[0] !== account.partyId
-        ? "actAs"
-        : metadata.commandId !== commandId
-          ? "commandId"
-          : !isSameSynchronizer(synchronizerId, metadata.synchronizerId)
-            ? "synchronizerId"
-            : undefined;
+    const mismatch = preparedSubjectMismatch(metadata, {
+      partyId: account.partyId,
+      commandId,
+      synchronizerId,
+    });
     if (mismatch !== undefined) {
       throw fail(
         CODES.internalError,
@@ -2254,28 +2287,44 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         ),
       );
     }
-    // The ledger's bound is the one the signed bytes carry (hashing scheme V3 covers maxRecordTime; V2 refuses it
-    // above). A participant may set an earlier bound than requested, never a later one.
-    if (metadata.maxRecordTimeMicros !== undefined) {
-      if (metadata.maxRecordTimeMicros > BigInt(notAfterMs) * 1_000n) {
+    const times = checkPreparedTransactionTimes(metadata, {
+      scheme: hashingSchemeVersion,
+      requestedNotAfterMs: notAfterMs,
+      preparedAtMs,
+      checkedAtMs: now(),
+      clockSkewMs: CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS,
+    });
+    if (!times.ok) {
+      if (times.reason === "later") {
         throw fail(
           CODES.internalError,
           "The prepared transaction's maxRecordTime is later than requested; nothing was signed.",
           { submitted: false },
         );
       }
-      notAfterMs = Math.min(
-        notAfterMs,
-        Number(metadata.maxRecordTimeMicros / 1_000n),
-      );
-      if (notAfterMs < preparedAtMs + 1_000) {
+      if (times.reason === "no-time") {
         throw fail(
           CODES.internalError,
           "The prepared transaction's maxRecordTime leaves no time to sign; nothing was signed.",
           { submitted: false },
         );
       }
+      const detail =
+        times.reason === "missing"
+          ? ` It carries none under ${hashingSchemeVersion}.`
+          : times.reason === "not-after-preparation"
+            ? " It is not after the transaction's preparationTime."
+            : ` It is ${metadata.preparationTimeMicros.toString()}µs, outside the prepare call.`;
+      throw fail(
+        CODES.internalError,
+        "The prepared transaction is not the requested command's; nothing was signed.",
+        { submitted: false },
+        new Error(
+          `The prepared transaction's ${times.field} differs from the request's.${detail}`,
+        ),
+      );
     }
+    notAfterMs = times.notAfterMs;
     try {
       return await issuer.issue<Cip103SubmissionState>({
         requestId: commandId,
@@ -2286,11 +2335,11 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         payloadHex: checked.hashHex,
         context: {
           commandId,
-          hashingSchemeVersion: prepared.hashingSchemeVersion,
+          hashingSchemeVersion,
         },
         state: {
           preparedTransaction: prepared.preparedTransaction,
-          hashingSchemeVersion: prepared.hashingSchemeVersion,
+          hashingSchemeVersion,
           commandId,
         },
         notAfterMs,
@@ -2423,6 +2472,31 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         "The prepared operation does not match its transaction.",
         { commandId, submitted: false },
         checked.cause,
+      );
+    }
+    // The same defense for what the transaction says: this party only, this command, the operation's synchronizer, and
+    // a ledger bound no later than the operation's expiry (required under V3, as at prepare).
+    const mismatch = preparedSubjectMismatch(checked.metadata, {
+      partyId: operation.partyId,
+      commandId,
+      synchronizerId: operation.synchronizerId,
+    });
+    const maxRecordTime = checked.metadata.maxRecordTimeMicros;
+    const expiresAtMs = Date.parse(operation.expiresAt);
+    const unbound =
+      mismatch === undefined &&
+      (maxRecordTime === undefined
+        ? state.hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
+        : !Number.isFinite(expiresAtMs) ||
+          maxRecordTime > BigInt(expiresAtMs) * 1_000n + 999n);
+    if (mismatch !== undefined || unbound) {
+      throw fail(
+        CODES.internalError,
+        "The prepared operation does not match its transaction.",
+        { commandId, submitted: false },
+        new Error(
+          `The prepared transaction's ${mismatch ?? "maxRecordTime"} differs from the operation's.`,
+        ),
       );
     }
     let result: unknown;

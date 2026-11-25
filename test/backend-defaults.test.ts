@@ -94,7 +94,7 @@ describe("backend synchronizer default", () => {
   it("uses the ledger's one connected synchronizer for prepare and prepareParty, cached for 60 seconds", async () => {
     let time = 1_000_000;
     const key = await createEd25519Key();
-    const ledger = createTestLedger();
+    const ledger = createTestLedger({ now: () => time });
     const connectedSynchronizers = vi.fn(async () => ["s1", "s1"]);
     const { backend, partyLedger } = await backendWith({
       ledger: { ...ledger, connectedSynchronizers },

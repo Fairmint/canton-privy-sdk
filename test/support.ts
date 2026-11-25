@@ -131,6 +131,8 @@ export async function buildPreparedTransaction(input: {
   readonly actAs?: readonly string[];
   /** The metadata's `maxRecordTime` (ISO-8601), as a participant sets it from the prepare request. */
   readonly maxRecordTime?: string;
+  /** The metadata's `preparationTime` in milliseconds (defaults to `Date.now()`, as a participant prepares now). */
+  readonly preparationTimeMs?: number;
 }): Promise<{
   preparedTransaction: string;
   preparedTransactionHashHex: string;
@@ -205,7 +207,8 @@ export async function buildPreparedTransaction(input: {
         },
         synchronizerId: input.synchronizerId ?? SYNCHRONIZER,
         transactionUuid: "53a00b41-b390-4313-80eb-f3ae2f7112e1",
-        preparationTime: 1792889563555048n,
+        preparationTime:
+          BigInt(input.preparationTimeMs ?? Date.now()) * 1_000n + 48n,
         inputContracts: [],
         // Canton's timestamps are microseconds since the epoch.
         ...(input.maxRecordTime !== undefined
@@ -224,13 +227,17 @@ export async function buildPreparedTransaction(input: {
 }
 
 /**
- * A participant in memory. Like `createNodeSdkCip103Ledger`, it prepares under `scheme` (V2 by default) and forwards
- * the backend's `maxRecordTime` only under V3, where the participant writes it into the transaction's metadata.
+ * A participant in memory. Like `createNodeSdkCip103Ledger`, it prepares under the requested scheme (or `scheme`, a
+ * participant answering another) and writes the backend's `maxRecordTime`, when given, into the transaction's
+ * metadata. It prepares at `now()` (the backend's clock in tests with a fixed one).
  */
 export function createTestLedger(
-  options: { readonly scheme?: TestHashingScheme } = {},
+  options: {
+    readonly scheme?: TestHashingScheme;
+    readonly now?: () => number;
+  } = {},
 ) {
-  const scheme = options.scheme ?? "HASHING_SCHEME_VERSION_V2";
+  const now = options.now ?? Date.now;
   let hashes = 0;
   const prepareSubmission = vi.fn<CantonPrivyCip103Ledger["prepareSubmission"]>(
     async (input) => {
@@ -241,9 +248,9 @@ export function createTestLedger(
         commandId: input.commandId,
         synchronizerId: input.synchronizerId,
         note: String(hashes),
-        scheme,
-        ...(scheme === "HASHING_SCHEME_VERSION_V3" &&
-        input.maxRecordTime !== undefined
+        scheme: options.scheme ?? input.hashingSchemeVersion,
+        preparationTimeMs: now(),
+        ...(input.maxRecordTime !== undefined
           ? { maxRecordTime: input.maxRecordTime }
           : {}),
       });
@@ -358,6 +365,7 @@ export async function createTestBackend(
       typeof createCantonPrivyCip103Backend<TestAuth>
     >[0]["onError"];
     readonly ttlMs?: number;
+    readonly hashingSchemeVersion?: TestHashingScheme;
     /** Use the backend's default command policy instead of the token-wallet rules alone. */
     readonly defaultPolicy?: boolean;
     readonly tokenWallet?: Parameters<
@@ -365,7 +373,9 @@ export async function createTestBackend(
     >[0]["tokenWallet"];
   } = {},
 ) {
-  const ledger = options.ledger ?? createTestLedger();
+  const ledger =
+    options.ledger ??
+    createTestLedger(options.now !== undefined ? { now: options.now } : {});
   const partyLedger = options.partyLedger ?? createTestPartyLedger();
   const backend = await createCantonPrivyCip103Backend<TestAuth>({
     audience: AUDIENCE,
@@ -389,6 +399,9 @@ export async function createTestBackend(
       ? { tokenWallet: options.tokenWallet }
       : {}),
     ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
+    ...(options.hashingSchemeVersion !== undefined
+      ? { hashingSchemeVersion: options.hashingSchemeVersion }
+      : {}),
     synchronizerId: SYNCHRONIZER,
     onboarding: { ledger: partyLedger, authorizeParty: () => true },
   });

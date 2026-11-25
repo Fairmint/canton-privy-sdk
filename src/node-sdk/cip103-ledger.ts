@@ -53,9 +53,9 @@ export interface CantonPrivyNodeSdkLedgerClient {
  * The backend's {@link CantonPrivyCip103Ledger} over `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, ready to use:
  *
  * - `prepareSubmission` posts `/v2/interactive-submission/prepare` as `userId`, acting as the party only (`actAs:
- *   [partyId]`, `readAs: []`), and returns the prepared hash as hex (which the backend recomputes from the transaction
- *   and refuses on a mismatch, before anything is signed). Under `HASHING_SCHEME_VERSION_V3` it sends the backend's
- *   `maxRecordTime` (the operation's expiry), which V3's hash covers; under V2, whose hash does not, it leaves it out.
+ *   [partyId]`, `readAs: []`) under the backend's `hashingSchemeVersion`, forwards the backend's `maxRecordTime` (the
+ *   operation's expiry, given under V3 only) when given, and returns the prepared hash as hex (which the backend
+ *   recomputes from the transaction and binds to the request, before anything is signed).
  * - `executeSubmissionAndWait` posts `/v2/interactive-submission/executeAndWait` as the same `userId` with the party's
  *   Ed25519 signature and the backend's deduplication period, so the participant refuses a replay of a signed operation
  *   on any instance. The client's errors pass through for the backend to classify.
@@ -69,8 +69,6 @@ export interface CantonPrivyNodeSdkLedgerClient {
 export function createNodeSdkCip103Ledger(options: {
   readonly ledgerClient: CantonPrivyNodeSdkLedgerClient;
   readonly userId: string;
-  /** Defaults to `HASHING_SCHEME_VERSION_V2`. */
-  readonly hashingSchemeVersion?: CantonPrivyCip103HashingScheme;
   /**
    * The party `/v2/state/connected-synchronizers` is asked about (the Ledger JSON API requires one), for a backend
    * given no `synchronizerId`. Defaults to `ledgerClient.getPartyId()`, node-sdk's configured party.
@@ -95,15 +93,6 @@ export function createNodeSdkCip103Ledger(options: {
     options.synchronizerParty === undefined
       ? undefined
       : validateRequiredString(options.synchronizerParty, "synchronizerParty");
-  const hashingSchemeVersion =
-    options.hashingSchemeVersion ?? "HASHING_SCHEME_VERSION_V2";
-  if (!HASHING_SCHEMES.includes(hashingSchemeVersion)) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2 or V3.",
-    );
-  }
   const config: CantonPrivyNodeSdkRequestConfig = {
     contentType: "application/json",
     includeBearerToken: true,
@@ -126,11 +115,10 @@ export function createNodeSdkCip103Ledger(options: {
           packageIdSelectionPreference:
             input.packageIdSelectionPreference ?? [],
           verboseHashing: false,
-          hashingSchemeVersion,
-          // The operation's expiry: the synchronizer refuses the transaction recorded after it. Only V3's hash covers
-          // maxRecordTime; a V2 transaction carrying one cannot be verified, so V2 does not send it.
-          ...(input.maxRecordTime !== undefined &&
-          hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
+          hashingSchemeVersion: input.hashingSchemeVersion,
+          // The operation's expiry (the backend gives it under V3, whose hash covers it): the synchronizer refuses the
+          // transaction recorded after it.
+          ...(input.maxRecordTime !== undefined
             ? { maxRecordTime: input.maxRecordTime }
             : {}),
         },
@@ -140,7 +128,8 @@ export function createNodeSdkCip103Ledger(options: {
       const prepared = isRecord(response) ? response : {};
       const transaction = prepared["preparedTransaction"];
       const hash = prepared["preparedTransactionHash"];
-      const scheme = prepared["hashingSchemeVersion"] ?? hashingSchemeVersion;
+      const scheme =
+        prepared["hashingSchemeVersion"] ?? input.hashingSchemeVersion;
       if (
         typeof transaction !== "string" ||
         transaction.length === 0 ||

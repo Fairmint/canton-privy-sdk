@@ -101,7 +101,9 @@ async function setup(
   } = {},
 ) {
   const key = options.keys?.[0] ?? (await createEd25519Key());
-  const ledger = createTestLedger();
+  const ledger = createTestLedger(
+    options.now !== undefined ? { now: options.now } : {},
+  );
   const partyLedger = createTestPartyLedger({ lookup: true });
   const events: CantonPrivyServerErrorEvent[] = [];
   const verifyRequest = vi.fn(

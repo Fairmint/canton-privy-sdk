@@ -8,9 +8,22 @@
  * its own hash. A participant whose hash does not match its transaction is refused before anything is signed.
  *
  * A matching hash only proves the hash is the participant's hash of the bytes it returned. The backend also reads the
- * transaction's metadata, so that the caller can refuse a transaction prepared for another party, command or
- * synchronizer ({@link PreparedTransactionMetadata}). The transaction's nodes (its ledger effects) are not compared
- * with the command: the participant is trusted for them.
+ * transaction's metadata ({@link PreparedTransactionMetadata}) and binds it to the request before anything is signed:
+ *
+ * - {@link preparedSubjectMismatch}: acting as the party only, under the requested command ID, on the requested
+ *   synchronizer.
+ * - {@link checkPreparedTransactionTimes}: prepared during the prepare call (within the clock-skew allowance), and,
+ *   under hashing scheme V3, carrying a `maxRecordTime` no later than the operation's expiry. The operation's expiry is
+ *   clamped to that `maxRecordTime`.
+ *
+ * Two parts of the request are not compared from the bytes, by design. `readAs` is not in the prepared transaction at
+ * all (only the prepare request carries it, and the backend always sends `readAs: []`); it only widens what
+ * interpretation may read and is never part of what is confirmed or signed. Disclosed contracts appear as the
+ * transaction's `inputContracts`, which both hashing schemes cover (each contract's `createdAt` and the hash of its
+ * create node), and a contract ID authenticates its contents on the synchronizer, so a participant cannot alter one
+ * undetected; their `eventBlob` is not hashed and its re-serialization is not guaranteed byte for byte, so it is not
+ * compared. The transaction's nodes (its ledger effects), `mediatorGroup` and `transactionUuid` are not compared with
+ * the command: the participant is trusted for them.
  */
 import { PreparedTransaction } from "@canton-network/core-ledger-proto";
 import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
@@ -26,6 +39,8 @@ export interface PreparedTransactionMetadata {
   readonly commandId: string;
   /** The participant names the physical synchronizer (`<logical id>::<protocol version>-<serial>`). */
   readonly synchronizerId: string;
+  /** When the participant prepared the transaction, in microseconds since the epoch (0 when absent). */
+  readonly preparationTimeMicros: bigint;
   /** Microseconds since the epoch, when the participant set one (only hashing scheme V3 covers it). */
   readonly maxRecordTimeMicros?: bigint;
 }
@@ -102,6 +117,7 @@ export async function checkPreparedTransactionHash(
       actAs: [...(decoded?.submitterInfo?.actAs ?? [])],
       commandId: decoded?.submitterInfo?.commandId ?? "",
       synchronizerId: decoded?.synchronizerId ?? "",
+      preparationTimeMicros: decoded?.preparationTime ?? 0n,
       ...(decoded?.maxRecordTime !== undefined
         ? { maxRecordTimeMicros: decoded.maxRecordTime }
         : {}),
@@ -130,4 +146,111 @@ export function isSameSynchronizer(
   if (prepared === requested) return true;
   if (!prepared.startsWith(`${requested}::`)) return false;
   return /^\d+-\d+$/.test(prepared.slice(requested.length + 2));
+}
+
+/** What the backend asked the participant to prepare. */
+export interface PreparedTransactionSubject {
+  readonly partyId: string;
+  readonly commandId: string;
+  readonly synchronizerId: string;
+}
+
+/**
+ * The first field of the transaction's metadata that is not the request's, or undefined when all match: `actAs` must
+ * be exactly `[partyId]`, `commandId` the requested one, and the synchronizer the requested one
+ * ({@link isSameSynchronizer}). Checked in that order.
+ */
+export function preparedSubjectMismatch(
+  metadata: PreparedTransactionMetadata,
+  expected: PreparedTransactionSubject,
+): "actAs" | "commandId" | "synchronizerId" | undefined {
+  if (metadata.actAs.length !== 1 || metadata.actAs[0] !== expected.partyId) {
+    return "actAs";
+  }
+  if (metadata.commandId !== expected.commandId) return "commandId";
+  if (!isSameSynchronizer(expected.synchronizerId, metadata.synchronizerId)) {
+    return "synchronizerId";
+  }
+  return undefined;
+}
+
+/** The prepare call's times, as the backend saw them (milliseconds since the epoch). */
+export interface PreparedTransactionTimes {
+  /** The scheme the transaction was hashed under (and the backend asked for). */
+  readonly scheme: CantonPrivyCip103HashingScheme;
+  /** The expiry the backend asked for: the prepare request's `maxRecordTime`. */
+  readonly requestedNotAfterMs: number;
+  /** The backend's clock just before it asked the participant to prepare. */
+  readonly preparedAtMs: number;
+  /** The backend's clock once the participant answered. */
+  readonly checkedAtMs: number;
+  /** The allowance for clock skew between the backend and the participant. */
+  readonly clockSkewMs: number;
+}
+
+export type PreparedTimesCheck =
+  | {
+      readonly ok: true;
+      /** The operation's expiry: the requested one, clamped to the transaction's `maxRecordTime`. */
+      readonly notAfterMs: number;
+    }
+  | {
+      readonly ok: false;
+      readonly field: "preparationTime" | "maxRecordTime";
+      readonly reason:
+        | "out-of-window"
+        | "missing"
+        | "later"
+        | "not-after-preparation"
+        | "no-time";
+    };
+
+/**
+ * Binds the transaction's times to the prepare call. Pure (no clock read), and checked in this order:
+ *
+ * 1. `preparationTime` lies in `[preparedAtMs - clockSkewMs, checkedAtMs + clockSkewMs]` (an absent or zero one is
+ *    refused): the transaction was prepared for this call, not earlier or for later.
+ * 2. Under hashing scheme V3, `maxRecordTime` is present: the backend always asks for one under V3, and without it the
+ *    signed transaction would carry no ledger-enforced bound.
+ * 3. A `maxRecordTime` is no later than requested.
+ * 4. The expiry, the requested one clamped to `maxRecordTime`, leaves at least a second to sign.
+ * 5. A `maxRecordTime` is after `preparationTime`.
+ */
+export function checkPreparedTransactionTimes(
+  metadata: PreparedTransactionMetadata,
+  times: PreparedTransactionTimes,
+): PreparedTimesCheck {
+  const preparation = metadata.preparationTimeMicros;
+  const earliest = BigInt(times.preparedAtMs - times.clockSkewMs) * 1_000n;
+  const latest = BigInt(times.checkedAtMs + times.clockSkewMs) * 1_000n;
+  if (preparation <= 0n || preparation < earliest || preparation > latest) {
+    return { ok: false, field: "preparationTime", reason: "out-of-window" };
+  }
+  const maxRecordTime = metadata.maxRecordTimeMicros;
+  if (maxRecordTime === undefined) {
+    if (times.scheme === "HASHING_SCHEME_VERSION_V3") {
+      return { ok: false, field: "maxRecordTime", reason: "missing" };
+    }
+    return { ok: true, notAfterMs: times.requestedNotAfterMs };
+  }
+  if (maxRecordTime > BigInt(times.requestedNotAfterMs) * 1_000n) {
+    return { ok: false, field: "maxRecordTime", reason: "later" };
+  }
+  const notAfterMs = Math.min(
+    times.requestedNotAfterMs,
+    Number(maxRecordTime / 1_000n),
+  );
+  if (notAfterMs < times.preparedAtMs + 1_000) {
+    return { ok: false, field: "maxRecordTime", reason: "no-time" };
+  }
+  // Within the skew allowance the participant's preparationTime may be ahead of the backend's clock: a bound that
+  // leaves the backend time to sign can still be at or before the transaction's own preparation.
+  if (maxRecordTime <= preparation) {
+    return {
+      ok: false,
+      field: "maxRecordTime",
+      reason: "not-after-preparation",
+    };
+  }
+  return { ok: true, notAfterMs };
 }

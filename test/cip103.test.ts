@@ -125,7 +125,11 @@ async function createKey(hint = "alice") {
 
 type Key = Awaited<ReturnType<typeof createKey>>;
 
-function createLedger(overrides: Partial<CantonPrivyCip103Ledger> = {}) {
+function createLedger(
+  overrides: Partial<CantonPrivyCip103Ledger> = {},
+  /** The participant's clock (the backend's, in a test with a fixed one). */
+  now: () => number = Date.now,
+) {
   let hashes = 0;
   const prepareSubmission = vi.fn<CantonPrivyCip103Ledger["prepareSubmission"]>(
     async (input) => {
@@ -136,6 +140,7 @@ function createLedger(overrides: Partial<CantonPrivyCip103Ledger> = {}) {
         commandId: input.commandId,
         synchronizerId: input.synchronizerId,
         note: String(hashes),
+        preparationTimeMs: now(),
       });
     },
   );
@@ -501,8 +506,8 @@ describe("CIP-0103 provider", () => {
       command: mintOfferCommand(),
       disclosedContracts: [],
       synchronizerId: SYNCHRONIZER,
-      // The operation's expiry (this setup runs on the real clock).
-      maxRecordTime: expect.any(String),
+      // The backend's scheme (V2 by default), with no maxRecordTime, which V2's hash does not cover.
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
     });
     expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2055,7 +2060,7 @@ describe("CIP-0103 backend", () => {
     const { key, account: alice } = await account();
     const other = await createKey("alice");
     let clock = Date.parse("2026-11-16T12:00:00.000Z");
-    const ledger = createLedger();
+    const ledger = createLedger({}, () => clock);
     const { backend } = await createBackend({ ledger, now: () => clock });
     const op = await prepareOp(backend, alice);
     const good = await signedSubmission(key, op);

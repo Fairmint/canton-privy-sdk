@@ -22,7 +22,10 @@ import {
 import { createCantonPrivyOperationIssuer } from "../src/internal/issuer.js";
 import {
   checkPreparedTransactionHash,
+  checkPreparedTransactionTimes,
   isSameSynchronizer,
+  preparedSubjectMismatch,
+  type PreparedTransactionMetadata,
 } from "../src/server/prepared-hash.js";
 import { CAPTURED_PREPARED_TRANSACTIONS } from "./fixtures/prepared-transactions.js";
 import {
@@ -40,6 +43,7 @@ import {
   managedWallet,
   privyCantonWallet,
   signRawHashWith,
+  type TestHashingScheme,
   type TestKey,
 } from "./support.js";
 
@@ -90,11 +94,15 @@ function flipLast(hex: string): string {
   return `${hex.slice(0, -1)}${last}`;
 }
 
-/** A user-signed provider over a backend whose participant answers `answer` to every prepare. */
+/**
+ * A user-signed provider over a backend (preparing under `hashingSchemeVersion`, V2 by default) whose participant
+ * answers `answer` to every prepare.
+ */
 async function userSigned(
   answer: (
     input: Parameters<CantonPrivyCip103Ledger["prepareSubmission"]>[0],
   ) => Prepared | Promise<Prepared>,
+  hashingSchemeVersion: TestHashingScheme = "HASHING_SCHEME_VERSION_V2",
 ) {
   const key = await createEd25519Key();
   const ledger = createTestLedger();
@@ -102,6 +110,7 @@ async function userSigned(
   const errors: CantonPrivyCip103ErrorEvent[] = [];
   const { backend } = await createTestBackend({
     ledger,
+    hashingSchemeVersion,
     onError: (event) => errors.push(event),
   });
   const appConfirm = vi.fn(async () => true);
@@ -169,9 +178,12 @@ describe("prepared hash recomputation", () => {
           actAs: [VECTORS_PARTY],
           commandId: expect.any(String),
           synchronizerId: `${VECTORS_SYNCHRONIZER}::35-0`,
+          preparationTimeMicros: expect.any(BigInt),
+          // The captured transactions were prepared without a maxRecordTime.
         },
       });
       if (checked.ok) {
+        expect(checked.metadata.preparationTimeMicros > 0n).toBe(true);
         expect(
           isSameSynchronizer(
             VECTORS_SYNCHRONIZER,
@@ -185,12 +197,16 @@ describe("prepared hash recomputation", () => {
   it.each(CAPTURED_PREPARED_TRANSACTIONS)(
     "refuses a real participant's $scheme transaction prepared for another party, after its hash matched",
     async (fixture) => {
-      const setup = await userSigned(() => ({
-        preparedTransaction: fixture.preparedTransaction,
-        preparedTransactionHashHex: fixture.expected.hash,
-        hashingSchemeVersion: fixture.scheme,
-      }));
+      const setup = await userSigned(
+        () => ({
+          preparedTransaction: fixture.preparedTransaction,
+          preparedTransactionHashHex: fixture.expected.hash,
+          hashingSchemeVersion: fixture.scheme,
+        }),
+        fixture.scheme,
+      );
       const cause = await expectRefusedBeforeSigning(setup);
+      // The subject is checked before the times (the captured transactions' preparationTime is long past).
       expect((cause as Error).message).toBe(
         "The prepared transaction's actAs differs from the request's.",
       );
@@ -209,13 +225,22 @@ describe("prepared hash recomputation", () => {
           commandId: input.commandId,
           // The participant names the physical synchronizer.
           synchronizerId: `${input.synchronizerId}::35-0`,
-          scheme,
+          scheme: input.hashingSchemeVersion,
+          ...(input.maxRecordTime !== undefined
+            ? { maxRecordTime: input.maxRecordTime }
+            : {}),
         });
         return built;
-      });
+      }, scheme);
       await expect(
         setup.provider.request(prepareExecute("cmd-1")),
       ).resolves.toMatchObject({ tx: { status: "executed" } });
+      // The backend named its scheme, and the expiry as maxRecordTime only under V3 (whose hash covers it).
+      const asked = setup.ledger.prepareSubmission.mock.calls[0]![0];
+      expect(asked.hashingSchemeVersion).toBe(scheme);
+      expect(asked.maxRecordTime !== undefined).toBe(
+        scheme === "HASHING_SCHEME_VERSION_V3",
+      );
       expect(setup.signRawHash).toHaveBeenCalledWith(
         expect.objectContaining({
           hash: `0x${built!.preparedTransactionHashHex}`,
@@ -301,11 +326,14 @@ describe("prepared hash recomputation", () => {
   it.each(CAPTURED_PREPARED_TRANSACTIONS)(
     "refuses a real $scheme prepared transaction with a hash one digit off, before the app or Privy is asked",
     async (fixture) => {
-      const setup = await userSigned(() => ({
-        preparedTransaction: fixture.preparedTransaction,
-        preparedTransactionHashHex: flipLast(fixture.expected.hash),
-        hashingSchemeVersion: fixture.scheme,
-      }));
+      const setup = await userSigned(
+        () => ({
+          preparedTransaction: fixture.preparedTransaction,
+          preparedTransactionHashHex: flipLast(fixture.expected.hash),
+          hashingSchemeVersion: fixture.scheme,
+        }),
+        fixture.scheme,
+      );
       const cause = await expectRefusedBeforeSigning(setup);
       expect(cause).toBeInstanceOf(Error);
       expect((cause as Error).message).toMatch(
@@ -320,11 +348,15 @@ describe("prepared hash recomputation", () => {
       (fixture) => fixture.scheme === "HASHING_SCHEME_VERSION_V2",
     );
     if (v2 === undefined) throw new Error("no V2 fixture");
-    const setup = await userSigned(() => ({
-      preparedTransaction: v2.preparedTransaction,
-      preparedTransactionHashHex: v2.expected.hash,
-      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
-    }));
+    // A V3 backend, and a participant that labels its V2 transaction (and V2 hash) as the V3 asked for.
+    const setup = await userSigned(
+      () => ({
+        preparedTransaction: v2.preparedTransaction,
+        preparedTransactionHashHex: v2.expected.hash,
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+      }),
+      "HASHING_SCHEME_VERSION_V3",
+    );
     const cause = await expectRefusedBeforeSigning(setup);
     expect((cause as Error).message).toMatch(/does not match the recomputed/u);
   });
@@ -541,5 +573,406 @@ describe("prepared hash recomputation", () => {
     expect((errors[0]?.cause as Error).message).toMatch(
       /does not match the recomputed/u,
     );
+  });
+});
+
+describe("binding the prepared transaction's subject and times", () => {
+  const PARTY = `alice::1220${"ab".repeat(32)}`;
+  const T = Date.parse("2026-11-20T12:00:00.000Z");
+  const SKEW = 5 * 60_000;
+  const metadata = (
+    fields: Partial<PreparedTransactionMetadata> = {},
+  ): PreparedTransactionMetadata => ({
+    actAs: [PARTY],
+    commandId: "cmd-1",
+    synchronizerId: `${SYNCHRONIZER}::35-0`,
+    preparationTimeMicros: BigInt(T) * 1_000n,
+    ...fields,
+  });
+  const times = (
+    scheme: TestHashingScheme = "HASHING_SCHEME_VERSION_V3",
+    requestedNotAfterMs = T + 5 * 60_000,
+  ) => ({
+    scheme,
+    requestedNotAfterMs,
+    preparedAtMs: T,
+    checkedAtMs: T + 200,
+    clockSkewMs: SKEW,
+  });
+  const micros = (ms: number) => BigInt(ms) * 1_000n;
+
+  it("names the first field of the subject that is not the request's", () => {
+    const subject = {
+      partyId: PARTY,
+      commandId: "cmd-1",
+      synchronizerId: SYNCHRONIZER,
+    };
+    expect(preparedSubjectMismatch(metadata(), subject)).toBeUndefined();
+    expect(
+      preparedSubjectMismatch(metadata({ actAs: [PARTY, PARTY] }), subject),
+    ).toBe("actAs");
+    expect(
+      preparedSubjectMismatch(
+        metadata({ actAs: ["bob::1220"], commandId: "other" }),
+        subject,
+      ),
+    ).toBe("actAs");
+    expect(
+      preparedSubjectMismatch(
+        metadata({ commandId: "other", synchronizerId: "x" }),
+        subject,
+      ),
+    ).toBe("commandId");
+    expect(
+      preparedSubjectMismatch(metadata({ synchronizerId: "x" }), subject),
+    ).toBe("synchronizerId");
+  });
+
+  it("accepts a preparationTime anywhere in the prepare call widened by the skew allowance, and nothing outside", () => {
+    for (const at of [micros(T - SKEW), micros(T + 200 + SKEW)]) {
+      expect(
+        checkPreparedTransactionTimes(
+          metadata({ preparationTimeMicros: at }),
+          times("HASHING_SCHEME_VERSION_V2"),
+        ),
+      ).toEqual({ ok: true, notAfterMs: T + 5 * 60_000 });
+    }
+    for (const at of [
+      micros(T - SKEW) - 1n,
+      micros(T + 200 + SKEW) + 1n,
+      0n,
+      -1n,
+    ]) {
+      expect(
+        checkPreparedTransactionTimes(
+          metadata({ preparationTimeMicros: at }),
+          times("HASHING_SCHEME_VERSION_V2"),
+        ),
+      ).toEqual({
+        ok: false,
+        field: "preparationTime",
+        reason: "out-of-window",
+      });
+    }
+  });
+
+  it("requires maxRecordTime under V3 only", () => {
+    expect(checkPreparedTransactionTimes(metadata(), times())).toEqual({
+      ok: false,
+      field: "maxRecordTime",
+      reason: "missing",
+    });
+    expect(
+      checkPreparedTransactionTimes(
+        metadata(),
+        times("HASHING_SCHEME_VERSION_V2"),
+      ),
+    ).toEqual({ ok: true, notAfterMs: T + 5 * 60_000 });
+  });
+
+  it("refuses a later maxRecordTime, clamps to an earlier one, and refuses one leaving under a second or not after preparation", () => {
+    const bound = (
+      ms: number,
+      fields: Partial<PreparedTransactionMetadata> = {},
+    ) =>
+      checkPreparedTransactionTimes(
+        metadata({ maxRecordTimeMicros: micros(ms), ...fields }),
+        times(),
+      );
+    expect(bound(T + 5 * 60_000)).toEqual({
+      ok: true,
+      notAfterMs: T + 5 * 60_000,
+    });
+    expect(
+      checkPreparedTransactionTimes(
+        metadata({ maxRecordTimeMicros: micros(T + 5 * 60_000) + 1n }),
+        times(),
+      ),
+    ).toEqual({ ok: false, field: "maxRecordTime", reason: "later" });
+    expect(bound(T + 60_000)).toEqual({ ok: true, notAfterMs: T + 60_000 });
+    expect(bound(T + 999)).toEqual({
+      ok: false,
+      field: "maxRecordTime",
+      reason: "no-time",
+    });
+    // A participant clock ahead of the backend's (inside the allowance): the bound leaves the backend time to sign but
+    // is at or before the transaction's own preparation.
+    for (const ahead of [0, 30_000]) {
+      expect(
+        bound(T + 60_000, {
+          preparationTimeMicros: micros(T + 60_000 + ahead),
+        }),
+      ).toEqual({
+        ok: false,
+        field: "maxRecordTime",
+        reason: "not-after-preparation",
+      });
+    }
+  });
+
+  // End to end, on the real clock: correctly hashed transactions of the right party and command, with the wrong times
+  // or scheme, are refused before the app, Privy or the ledger's execute is reached.
+  const MINUTE = 60_000;
+  for (const [name, field, scheme, build] of [
+    [
+      "prepared ten minutes ago",
+      "preparationTime",
+      "HASHING_SCHEME_VERSION_V2",
+      () => ({ preparationTimeMs: Date.now() - 10 * MINUTE }),
+    ],
+    [
+      "prepared ten minutes from now",
+      "preparationTime",
+      "HASHING_SCHEME_VERSION_V2",
+      () => ({ preparationTimeMs: Date.now() + 10 * MINUTE }),
+    ],
+    [
+      "prepared at the epoch",
+      "preparationTime",
+      "HASHING_SCHEME_VERSION_V3",
+      (input: PrepareInput) => ({
+        preparationTimeMs: 0,
+        maxRecordTime: input.maxRecordTime!,
+      }),
+    ],
+    [
+      "under V3 without the requested maxRecordTime",
+      "maxRecordTime",
+      "HASHING_SCHEME_VERSION_V3",
+      () => ({}),
+    ],
+    [
+      "whose maxRecordTime is at or before its preparationTime",
+      "maxRecordTime",
+      "HASHING_SCHEME_VERSION_V3",
+      () => ({
+        preparationTimeMs: Date.now() + 2 * MINUTE,
+        maxRecordTime: new Date(Date.now() + 90_000).toISOString(),
+      }),
+    ],
+  ] as const) {
+    it(`refuses a correctly hashed transaction ${name}`, async () => {
+      const setup = await userSigned(
+        (input) =>
+          buildPreparedTransaction({
+            partyId: input.partyId,
+            commandId: input.commandId,
+            synchronizerId: input.synchronizerId,
+            scheme: input.hashingSchemeVersion,
+            ...build(input),
+          }),
+        scheme,
+      );
+      const cause = await expectRefusedBeforeSigning(setup);
+      expect((cause as Error).message).toMatch(
+        new RegExp(
+          `^The prepared transaction's ${field} differs from the request's\\.`,
+          "u",
+        ),
+      );
+      expect(setup.errors[0]?.message).toBe(
+        "The prepared transaction is not the requested command's; nothing was signed.",
+      );
+    });
+  }
+
+  it("refuses a transaction answered under another hashing scheme, before hashing it", async () => {
+    // A V3 backend; the participant answers a correct V2 transaction and hash (V2 carries no maxRecordTime).
+    const setup = await userSigned(
+      (input) =>
+        buildPreparedTransaction({
+          partyId: input.partyId,
+          commandId: input.commandId,
+          synchronizerId: input.synchronizerId,
+          scheme: "HASHING_SCHEME_VERSION_V2",
+        }),
+      "HASHING_SCHEME_VERSION_V3",
+    );
+    const cause = await expectRefusedBeforeSigning(setup);
+    expect((cause as Error).message).toBe(
+      "The prepared transaction's hashingSchemeVersion differs from the request's.",
+    );
+    // Before hashing: bytes the library could not even decode get the same refusal.
+    const garbage = await userSigned(
+      () => ({
+        preparedTransaction: "dHg=",
+        preparedTransactionHashHex: "ab".repeat(32),
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+      }),
+      "HASHING_SCHEME_VERSION_V3",
+    );
+    expect(((await expectRefusedBeforeSigning(garbage)) as Error).message).toBe(
+      "The prepared transaction's hashingSchemeVersion differs from the request's.",
+    );
+  });
+
+  it("refuses a stale transaction before the managed wallet's policy or Privy raw signing runs", async () => {
+    const key = await createEd25519Key("treasury");
+    const authorizationKey = await createAuthorizationKey();
+    const adapter = createManagedAdapter(key, authorizationKey, {
+      existing: true,
+    });
+    const policy = allowAllPolicy();
+    const ledger = createTestLedger();
+    ledger.prepareSubmission.mockImplementation(async (input) =>
+      buildPreparedTransaction({
+        partyId: input.partyId,
+        commandId: input.commandId,
+        synchronizerId: input.synchronizerId,
+        preparationTimeMs: Date.now() - 10 * MINUTE,
+      }),
+    );
+    const { backend } = await createTestBackend({ ledger });
+    const provider = await createManagedProvider({
+      wallet: managedWallet(authorizationKey, adapter, { policy }),
+      audience: AUDIENCE,
+      partyId: key.partyId,
+      networkId: "canton:devnet",
+      backend,
+      auth: { type: "managed", publicKeyBase64: key.publicKeyBase64 },
+    });
+    await expect(
+      provider.request(prepareExecute("cmd-1")),
+    ).rejects.toMatchObject({
+      code: -32000,
+      data: { commandId: "cmd-1", submitted: false, backendCode: -32603 },
+    });
+    expect(policy.authorize).not.toHaveBeenCalled();
+    expect(adapter.rawSign).not.toHaveBeenCalled();
+    expect(ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  // Defense in depth at execute: a binding token minted with the backend's own secret (a leaked secret, or a bug) whose
+  // transaction is correctly hashed, but not the operation's.
+  for (const [name, field, scheme, build] of [
+    [
+      "for another party",
+      "actAs",
+      "HASHING_SCHEME_VERSION_V2",
+      () => ({ actAs: [`attacker::1220${"ef".repeat(32)}`] }),
+    ],
+    [
+      "under another command ID",
+      "commandId",
+      "HASHING_SCHEME_VERSION_V2",
+      () => ({ commandId: "cmd-other" }),
+    ],
+    [
+      "on another synchronizer",
+      "synchronizerId",
+      "HASHING_SCHEME_VERSION_V2",
+      () => ({ synchronizerId: "other-domain::1220abcd" }),
+    ],
+    [
+      "whose maxRecordTime is later than the operation's expiry",
+      "maxRecordTime",
+      "HASHING_SCHEME_VERSION_V3",
+      () => ({
+        maxRecordTime: new Date(Date.now() + 60 * MINUTE).toISOString(),
+      }),
+    ],
+    [
+      "under V3 without a maxRecordTime",
+      "maxRecordTime",
+      "HASHING_SCHEME_VERSION_V3",
+      () => ({}),
+    ],
+  ] as const) {
+    it(`refuses to execute an operation whose binding token carries a transaction ${name}`, async () => {
+      const key = await createEd25519Key();
+      const built = await buildPreparedTransaction({
+        partyId: key.partyId,
+        commandId: "cmd-1",
+        scheme,
+        ...build(),
+      });
+      const errors: CantonPrivyCip103ErrorEvent[] = [];
+      const { backend, ledger } = await createTestBackend({
+        hashingSchemeVersion: scheme,
+        onError: (event) => errors.push(event),
+      });
+      const forger = await createCantonPrivyOperationIssuer({
+        audience: AUDIENCE,
+        secret: SECRET,
+        replayStore: createInMemoryCantonPrivyReplayStore(),
+      });
+      const forged = await forger.issue({
+        requestId: "cmd-1",
+        purpose: "interactive-submission",
+        partyId: key.partyId,
+        publicKeyBase64: key.publicKeyBase64,
+        synchronizerId: SYNCHRONIZER,
+        payloadHex: built.preparedTransactionHashHex,
+        context: { commandId: "cmd-1", hashingSchemeVersion: scheme },
+        state: {
+          preparedTransaction: built.preparedTransaction,
+          hashingSchemeVersion: scheme,
+          commandId: "cmd-1",
+        },
+      });
+      const response = await backend.handle(
+        envelope("execute", key, {
+          operationId: forged.operationId,
+          requestId: forged.requestId,
+          bindingToken: forged.bindingToken,
+          publicKeyBase64: key.publicKeyBase64,
+          signatureBase64: bytesToBase64(
+            await key.sign(fromHex(built.preparedTransactionHashHex)),
+          ),
+        }),
+        { type: "session" },
+      );
+      expect(response).toMatchObject({
+        status: 500,
+        body: {
+          error: {
+            code: -32603,
+            message: "The prepared operation does not match its transaction.",
+            data: { commandId: "cmd-1", submitted: false },
+          },
+        },
+      });
+      expect(ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+      expect((errors[0]?.cause as Error).message).toBe(
+        `The prepared transaction's ${field} differs from the operation's.`,
+      );
+    });
+  }
+
+  it("executes a V3 operation whose transaction carries its expiry as maxRecordTime", async () => {
+    // The control for the rows above: the same token path, with the operation's own transaction.
+    const key = await createEd25519Key();
+    const { backend, ledger } = await createTestBackend({
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+    });
+    const prepared = await backend.handle(
+      envelope("prepare", key, {
+        commandId: "cmd-1",
+        command: MINT_OFFER_ACCEPT,
+      }),
+      { type: "session" },
+    );
+    const op = (
+      prepared.body as {
+        result: {
+          operationId: string;
+          requestId: string;
+          bindingToken: string;
+          payloadHex: string;
+        };
+      }
+    ).result;
+    const executed = await backend.handle(
+      envelope("execute", key, {
+        operationId: op.operationId,
+        requestId: op.requestId,
+        bindingToken: op.bindingToken,
+        publicKeyBase64: key.publicKeyBase64,
+        signatureBase64: bytesToBase64(await key.sign(fromHex(op.payloadHex))),
+      }),
+      { type: "session" },
+    );
+    expect(executed.status).toBe(200);
+    expect(ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
   });
 });

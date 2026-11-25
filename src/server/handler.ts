@@ -16,6 +16,7 @@ import {
   cantonPrivyCip103HttpStatus,
   createCantonPrivyCip103Backend,
   type CantonPrivyCip103ErrorEvent,
+  type CantonPrivyCip103HashingScheme,
   type CantonPrivyCip103Ledger,
   type CantonPrivyCip103Op,
   type CantonPrivyPartyAllocateInput,
@@ -185,6 +186,12 @@ export interface CantonPrivyServerOptions<TApp = unknown> {
   readonly replayStore?: CantonPrivyReplayStore;
   /** The backend's prepared-operation lifetime: defaults to 5 minutes, at most 24 hours (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`). */
   readonly ttlMs?: number;
+  /**
+   * The hashing scheme every transaction is prepared and signed under (the backend's `hashingSchemeVersion`): defaults
+   * to `HASHING_SCHEME_VERSION_V2`; under `HASHING_SCHEME_VERSION_V3` the signed transaction carries the operation's
+   * expiry as its `maxRecordTime`.
+   */
+  readonly hashingSchemeVersion?: CantonPrivyCip103HashingScheme;
   readonly maxPageSize?: number;
   readonly now?: () => number;
 }
@@ -365,6 +372,9 @@ export async function createCantonPrivyServer<TApp = unknown>(
       ? { replayStore: options.replayStore }
       : {}),
     ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
+    ...(options.hashingSchemeVersion !== undefined
+      ? { hashingSchemeVersion: options.hashingSchemeVersion }
+      : {}),
     ...(options.maxPageSize !== undefined
       ? { maxPageSize: options.maxPageSize }
       : {}),
