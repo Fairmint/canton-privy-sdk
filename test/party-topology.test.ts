@@ -736,6 +736,63 @@ describe("checkPartyTopology", () => {
     }
   });
 
+  it("reads strings byte for byte: a leading byte order mark is part of the party or participant", async () => {
+    const [party, threshold, participant, keys] = P2P_FIELDS as [
+      ProtoField,
+      ProtoField,
+      ProtoField,
+      ProtoField,
+    ];
+    const bom = "\uFEFF";
+    expect(utf8(bom)).toEqual(Uint8Array.of(0xef, 0xbb, 0xbf));
+    const bomParty = v31WithPartyToParticipant([
+      [1, 2, utf8(`${bom}${EXPECTED.partyId}`)],
+      threshold,
+      participant,
+      keys,
+    ]);
+    const bomParticipant = v31WithPartyToParticipant([
+      party,
+      threshold,
+      [
+        3,
+        2,
+        message([
+          [1, 2, utf8(`${bom}${EXPECTED.participantUid}`)],
+          [2, 0, 2],
+          [3, 0, 4],
+        ]),
+      ],
+      keys,
+    ]);
+    expect(
+      decodePartyToParticipantTransaction(base64ToBytes(bomParty)).party,
+    ).toBe(`${bom}${EXPECTED.partyId}`);
+    expect(
+      decodePartyToParticipantTransaction(base64ToBytes(bomParticipant))
+        .participants[0]?.participantUid,
+    ).toBe(`${bom}${EXPECTED.participantUid}`);
+    // The visualizer oracle reads the same strings, mark included.
+    expect(decodeTopologyTransaction(bomParty)).toMatchObject({
+      transaction: {
+        mapping: {
+          mapping: {
+            oneofKind: "partyToParticipant",
+            partyToParticipant: { party: `${bom}${EXPECTED.partyId}` },
+          },
+        },
+      },
+    });
+    for (const [transaction, why] of [
+      [bomParty, /party differs/u],
+      [bomParticipant, /participant_uid differs/u],
+    ] as const) {
+      const result = await check([transaction]);
+      expect(result).toMatchObject({ ok: false, reason: "unexpected" });
+      expect(!result.ok && result.cause.message).toMatch(why);
+    }
+  });
+
   it("refuses a transaction longer than 4096 characters before reading it", async () => {
     const long = encodePartyTopology({
       ...BASE,
@@ -851,6 +908,7 @@ describe("the backend's party onboarding", () => {
     key: TestKey,
     payloadHex: string,
     topologyTransactions: readonly string[],
+    partyHint: string = "alice",
   ) {
     const forger = await createCantonPrivyOperationIssuer({
       audience: AUDIENCE,
@@ -864,10 +922,10 @@ describe("the backend's party onboarding", () => {
       publicKeyBase64: key.publicKeyBase64,
       synchronizerId: SYNCHRONIZER,
       payloadHex,
-      context: { partyHint: "alice" },
+      context: { partyHint },
       state: {
         topologyTransactions: [...topologyTransactions],
-        partyHint: "alice",
+        partyHint,
       },
     });
     return {
@@ -1030,6 +1088,71 @@ describe("the backend's party onboarding", () => {
         "session",
       ),
     ).resolves.toMatchObject({ status: 200 });
+  });
+
+  it("refuses to allocate a binding token whose party hint is not the hint of its party", async () => {
+    const { key, backend, partyLedger, allocateHook, errors } = await setup();
+    expect(key.partyId.startsWith("alice::")).toBe(true);
+    const signed = await generatedTopology({
+      partyId: key.partyId,
+      publicKeyBase64: key.publicKeyBase64,
+    });
+    const fingerprint = key.partyId.split("::")[1]!;
+    for (const partyHint of [
+      "bob",
+      "alic",
+      `alice::${fingerprint}`,
+      `alice::x`,
+      "",
+    ]) {
+      errors.length = 0;
+      const response = await backend.handle(
+        envelope(
+          "allocateParty",
+          key,
+          await forge(
+            key,
+            signed.multiHashHex,
+            signed.topologyTransactions,
+            partyHint,
+          ),
+        ),
+        "session",
+      );
+      expect(response, partyHint).toMatchObject({
+        status: 500,
+        body: {
+          error: {
+            code: -32603,
+            message:
+              "The prepared party operation does not match its topology.",
+            data: { submitted: false },
+          },
+        },
+      });
+      expect((errors[0]?.cause as Error).message, partyHint).toMatch(
+        /party hint/u,
+      );
+    }
+    expect(allocateHook).not.toHaveBeenCalled();
+    expect(partyLedger.allocate).not.toHaveBeenCalled();
+    // The genuine hint goes to the hook and the ledger.
+    await expect(
+      backend.handle(
+        envelope(
+          "allocateParty",
+          key,
+          await forge(key, signed.multiHashHex, signed.topologyTransactions),
+        ),
+        "session",
+      ),
+    ).resolves.toMatchObject({ status: 200 });
+    expect(allocateHook).toHaveBeenCalledWith(
+      expect.objectContaining({ partyHint: "alice" }),
+    );
+    expect(partyLedger.allocate).toHaveBeenCalledWith(
+      expect.objectContaining({ partyHint: "alice" }),
+    );
   });
 
   it("refuses a party port without participantId at construction", async () => {

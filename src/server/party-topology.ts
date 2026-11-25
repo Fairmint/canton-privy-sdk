@@ -76,10 +76,14 @@ const HOSTING_STATE_ACTIVE = 4;
 const KEY_FORMAT_DER_SPKI = 4;
 /** `SigningKeySpec.EC_CURVE25519`. */
 const KEY_SPEC_EC_CURVE25519 = 1;
-/** `SigningKeyUsage` NAMESPACE (1), PROTOCOL (4) and IDENTITY_DELEGATION (5): what generate-topology gives the key. */
+/** `SigningKeyUsage` NAMESPACE (1), PROTOCOL (4) and PROOF_OF_OWNERSHIP (5): what generate-topology gives the key. */
 const EXPECTED_KEY_USAGE = Object.freeze([1, 4, 5]);
 
-const utf8 = new TextDecoder("utf-8", { fatal: true });
+/**
+ * Strict UTF-8 that reads every byte: `fatal` refuses invalid sequences instead of replacing them, and `ignoreBOM` keeps
+ * a leading U+FEFF that `TextDecoder` otherwise drops, which would read two byte strings as one party or participant.
+ */
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function int32BE(value: number): Uint8Array {
   const bytes = new Uint8Array(4);

@@ -70,7 +70,7 @@ export async function encodePartyTopology(input: {
               { participantUid: SIM_PARTICIPANT_UID, permission: 2 },
             ], // CONFIRMATION
             partySigningKeys: {
-              // DER SPKI, Ed25519, usages namespace, identity delegation and protocol, as Canton gives them.
+              // DER SPKI, Ed25519, usages namespace, protocol and proof of ownership, as Canton gives them.
               keys: [
                 {
                   format: 4,

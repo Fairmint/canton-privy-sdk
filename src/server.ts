@@ -2988,6 +2988,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     const { operation, state, signatureBase64 } = verified;
     if (
       !isRecord(state) ||
+      typeof state.partyHint !== "string" ||
       !Array.isArray(state.topologyTransactions) ||
       !state.topologyTransactions.every(
         (transaction) => typeof transaction === "string",
@@ -3016,6 +3017,20 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         "The prepared party operation does not match its topology.",
         { submitted: false },
         checked.cause,
+      );
+    }
+    // The hint the hook, `onAllocated` and the ledger port receive is the hint of the party allocated, not whatever
+    // a forged token carries next to a genuine topology.
+    if (
+      state.partyHint.includes("::") ||
+      operation.partyId !==
+        `${state.partyHint}::${deriveCantonEd25519PublicKeyFingerprint(operation.publicKeyBase64)}`
+    ) {
+      throw fail(
+        CODES.internalError,
+        "The prepared party operation does not match its topology.",
+        { submitted: false },
+        new Error("The party hint is not the hint of the party."),
       );
     }
     const ledgerAllocate = () =>

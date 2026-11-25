@@ -25,11 +25,12 @@
 - **Party onboarding recomputes the topology multi-hash and binds the topology to the request.** `prepareParty` no
   longer signs the participant's `multiHashHex`. It reads the generated topology transactions (a strict hand decoder in
   `src/server/party-topology.ts`, `@noble/hashes` only: fields ascending, known to the message's proto version (30 or
-  31), defaults omitted, minimal varints, packed key usage, no trailing bytes, at most 4096 base64 characters) and
+  31), defaults omitted, minimal varints, packed key usage, no trailing bytes, strings read byte for byte as UTF-8 (a
+  leading byte order mark is kept, never dropped), at most 4096 base64 characters) and
   refuses anything but exactly one `ADD_REPLACE` serial-1 `PartyToParticipant` for the caller's `hint::fingerprint`,
   party threshold 1, hosted only by the port's own participant (`participantId()`) with `CONFIRMATION` (and, in v31,
   `ACTIVE`), whose only signing key, threshold 1, is the caller's key as DER SPKI Ed25519 with Canton's usages
-  (namespace, identity delegation, protocol). A second transaction, Canton 3.3's three-transaction shape, another
+  (namespace, protocol, proof of ownership). A second transaction, Canton 3.3's three-transaction shape, another
   mapping, another party, key, participant or permission, an extra key or participant, an onboarding participant and
   another operation or serial are all refused. It then recomputes Canton's multi-hash of those bytes (SHA-256 under
   hash purpose 11 per transaction, then purpose 55 over the count and the deduplicated, sorted, length-prefixed hashes)
@@ -37,7 +38,9 @@
   issued, so before `appConfirm`, Privy's `signRawHash`, the managed policy and Privy raw signing; the cause names the
   field, to `onError` only. The operation names the backend's own hash. `allocateParty` runs the same check on the
   binding token's topology and signed hash before the app's `allocate` hook and the ledger (-32603 "The prepared party
-  operation does not match its topology.", `submitted: false`), against a forged token. The managed
+  operation does not match its topology.", `submitted: false`), against a forged token; it also refuses a token whose
+  party hint is not the hint of that party (`hint::fingerprint` of the key), so the hook, `onAllocated` and the ledger
+  port get the hint of the party allocated. The managed
   `onboardCantonPrivyParty` goes through the same backend calls.
 
 ### Breaking
