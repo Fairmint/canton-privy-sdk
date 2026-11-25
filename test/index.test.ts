@@ -1065,6 +1065,7 @@ describe("privy-managed wallet resolution and onboarding", () => {
         publicKeyBase64: key.publicKeyBase64,
         ownerAuthorizationPublicKeyDerBase64:
           input.ownerAuthorizationPublicKeyDerBase64,
+        additionalSignerIds: [],
         policyIds: input.policyIds,
       }));
       await expect(onboard(), address).rejects.toMatchObject({
@@ -1100,6 +1101,7 @@ describe("privy-managed wallet resolution and onboarding", () => {
           address,
           publicKeyBase64: key.publicKeyBase64,
           ownerAuthorizationPublicKeyDerBase64: "x",
+          additionalSignerIds: [],
           policyIds: ["policy-1"],
         });
         if (lookup === "find") {
@@ -1242,6 +1244,55 @@ describe("privy-managed wallet resolution and onboarding", () => {
       code: "PRIVY_INVALID_RESPONSE",
       phase: "wallet",
     });
+  });
+
+  it("refuses a single-key record without additionalSignerIds, found or created, before the policy or any signature", async () => {
+    // A record as an adapter written before organization wallets returns it: no additional_signers at all.
+    const withoutSigners = (
+      record: PrivyManagedWalletRecord | null,
+    ): PrivyManagedWalletRecord => {
+      const { additionalSignerIds: _signers, ...rest } = record!;
+      return rest as unknown as PrivyManagedWalletRecord;
+    };
+    for (const lookup of ["find", "create"] as const) {
+      const { adapter, policy, partyLedger, onboard } = await managedSetup({
+        existing: lookup === "find",
+      });
+      if (lookup === "find") {
+        const find = adapter.findWalletByExternalId.getMockImplementation()!;
+        adapter.findWalletByExternalId.mockImplementationOnce(async (input) =>
+          withoutSigners(await find(input)),
+        );
+      } else {
+        const create = adapter.createWallet.getMockImplementation()!;
+        adapter.createWallet.mockImplementationOnce(async (input) =>
+          withoutSigners(await create(input)),
+        );
+      }
+      await expect(onboard(), lookup).rejects.toMatchObject({
+        code: "PRIVY_INVALID_RESPONSE",
+        phase: "wallet",
+      });
+      expect(policy.authorize, lookup).not.toHaveBeenCalled();
+      expect(adapter.rawSign, lookup).not.toHaveBeenCalled();
+      expect(partyLedger.generateTopology, lookup).not.toHaveBeenCalled();
+      expect(partyLedger.allocate, lookup).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses a single-key wallet whose Privy record reports additional signers none were configured for", async () => {
+    const { adapter, policy, onboard } = await managedSetup({ existing: true });
+    const find = adapter.findWalletByExternalId.getMockImplementation()!;
+    adapter.findWalletByExternalId.mockImplementationOnce(async (input) => ({
+      ...(await find(input))!,
+      additionalSignerIds: ["kq-delegate"],
+    }));
+    await expect(onboard()).rejects.toMatchObject({
+      code: "WALLET_OWNERSHIP_MISMATCH",
+      phase: "wallet",
+    });
+    expect(policy.authorize).not.toHaveBeenCalled();
+    expect(adapter.rawSign).not.toHaveBeenCalled();
   });
 
   it("maps malformed raw-sign responses to a typed Privy response error", async () => {

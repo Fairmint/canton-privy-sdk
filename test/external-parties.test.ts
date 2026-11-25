@@ -295,6 +295,45 @@ describe("external parties: keys", () => {
       theirs.MAX_EXTERNAL_PARTY_ID_LENGTH,
     );
   });
+
+  it("checks a hint without the key exactly as node-sdk's buildExternalPartyId checks it with one", () => {
+    const fingerprint = theirs.fingerprintRawEd25519PublicKey(
+      randomEd25519().raw,
+    );
+    for (const hint of [
+      "wallet",
+      " wallet ",
+      "",
+      "   ",
+      "a::b",
+      "acme:",
+      "a:b",
+      "trésor",
+      "with space",
+      "x".repeat(184),
+      "x".repeat(185),
+      ` ${"x".repeat(185)} `,
+      "x".repeat(186),
+      "x".repeat(300),
+      undefined as unknown as string,
+    ]) {
+      const withoutKey = run(() => ours.checkPartyIdHint(hint));
+      const withKey = run(() => theirs.buildExternalPartyId(hint, fingerprint));
+      if (withKey.ok) {
+        expect(withoutKey, String(hint)).toEqual({
+          ok: true,
+          value: (withKey.value as string).split("::")[0],
+        });
+      } else {
+        expect(withoutKey, String(hint)).toEqual(withKey);
+      }
+    }
+    // buildExternalPartyId keeps node-sdk's order: a bad fingerprint is reported before a hint that is too long.
+    expectSame(
+      () => ours.buildExternalPartyId("x".repeat(300), "bad"),
+      () => theirs.buildExternalPartyId("x".repeat(300), "bad"),
+    );
+  });
 });
 
 describe("external parties: hints", () => {

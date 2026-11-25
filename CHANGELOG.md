@@ -94,6 +94,11 @@ signal? })`, and the core requires the wallet's external ID to be exactly the de
     `canton` wallet), a quorum-owned wallet is looked up with `findWalletByExternalId` under the same derived external
     ID (an organization wallet created by 0.1.0-rc.14 is not found under it), and its `PrivyManagedWalletRecord` has
     no `chainType`.
+  - `PrivyManagedWalletRecord.additionalSignerIds` (Privy's `additional_signers[].signer_id`, `[]` when there are
+    none) is required for every wallet, a single-key one included. A record without it, found or created, is
+    `PRIVY_INVALID_RESPONSE` before the policy or any signature, and the set is always compared with
+    `wallet.additionalSignerIds` (none by default; a difference is `WALLET_OWNERSHIP_MISMATCH`). A hand-written
+    single-key adapter that left it out must now report it; `/privy-node` already does.
   - `CantonPrivyPartyLedger.findParty` and `listParties` are required; a port without either is refused at
     construction ("onboarding must be …"). The backend no longer answers `findParty` or `listParties` with -32601 for
     a port without them, and `listParties` no longer looks up the `privy-<16 hex>` hint on its own: only the requested
@@ -112,9 +117,11 @@ signal? })`, and the core requires the wallet's external ID to be exactly the de
   list shows no hosted party, it reads the list once more; still incomplete with none hosted, it rejects with
   `STATE_CONFLICT` (retryable, "list the parties (listCantonPrivyParties) and pass partyHint", naming no key, hint or
   party) before anything is looked up, prepared, approved or signed. It no longer falls back to `privy-<16 hex>`.
-- **Managed onboarding requires `partyHint`.** The `/server` `onboardCantonPrivyParty` refuses a missing, blank or
-  `::`-containing `partyHint` with `INVALID_SIGNING_REQUEST` before any Privy, policy or ledger call, for a
-  single-key and an organization (`keyQuorum`) wallet alike.
+- **Managed onboarding requires `partyHint`.** The `/server` `onboardCantonPrivyParty` refuses a missing or blank
+  `partyHint`, and one the party ID would refuse (a character other than ASCII letters, digits, spaces, `:`, `-` and
+  `_`, a `::`, a trailing `:`, or more than 185 characters, which would take `hint::fingerprint` past 255), with
+  `INVALID_SIGNING_REQUEST` before any Privy, policy or ledger call, so before a wallet is looked up or created, for a
+  single-key and an organization (`keyQuorum`) wallet alike. None of these checks needs the key.
   `deriveCantonPrivyPartyHint` is removed (root), and `deriveCantonPrivyPartyId(publicKeyBase64, partyHint)` takes a
   required hint.
 
@@ -230,6 +237,15 @@ publicKeyDerBase64 }` the wallet config takes from Privy's base64 PKCS#8 P-256 k
   phase `raw-sign`), and offers neither `createKeyQuorumWallet` nor the intent methods, so the organization functions
   refuse it before Privy is asked. Its records report `additionalSignerIds: []` (a wallet with signers is refused), so
   the core also checks them against `wallet.additionalSignerIds`.
+
+### Fixed
+
+- `createNodeSdkPartyLedger` (`/node-sdk`) never caches an incomplete participant scan. node-sdk's directory cached
+  every scan for `listCacheMs`, a `complete: false` one included, so default onboarding's rescan after an incomplete
+  list (and every `listParties` for 30 s) was served the same truncated scan and never reached the participant. Now
+  the callers sharing a scan in flight still get it, and the next `listParties` scans again; so does the one after a
+  caller stopped waiting for a scan (its signal aborted), which may yet finish incomplete. A complete scan is cached as
+  before, and the parties the port allocated are still listed after a rescan.
 
 ### Prepared-operation lifetime
 
@@ -380,10 +396,18 @@ executeBefore, the maxRecordTime the prepared transaction carries)`, read from t
   no lookup, prepare, approval or signature (an explicit `partyHint` still creates); a rescan that completes the list
   creates the suggested hint; a rescan that shows a hosted party recovers it; with no free hint and no hosted party,
   listing and default onboarding both reject `STATE_CONFLICT`; the first hosted party by hint is recovered, with no
-  `privy-` preference. Managed onboarding without a valid `partyHint` (missing, blank, `::`) is
-  `INVALID_SIGNING_REQUEST` with no wallet lookup, creation, policy, raw signing or ledger call, with and without
-  `allowCreate`; `deriveCantonPrivyPartyId` requires its hint. `npm run smoke:package` checks that
-  `deriveCantonPrivyPartyHint` is no longer exported.
+  `privy-` preference. Managed onboarding without a valid `partyHint` (missing, blank, `::`, a non-ASCII character, a
+  trailing `:`, 186 characters) is `INVALID_SIGNING_REQUEST` with no wallet lookup, creation (single-key or key
+  quorum), policy, raw signing or ledger call, with and without `allowCreate`; the key-free hint check agrees with
+  node-sdk's `buildExternalPartyId` hint for hint; `deriveCantonPrivyPartyId` requires its hint.
+  `npm run smoke:package` checks that `deriveCantonPrivyPartyHint` is no longer exported.
+- `createNodeSdkPartyLedger`: after an incomplete scan, the next `listParties` (onboarding's rescan) reaches the
+  participant, within `listCacheMs`, and so does the one after it, while concurrent callers share one scan and a
+  party the port allocated is still listed; the call after an aborted wait scans again; a complete scan is still cached.
+- Managed-wallet records: a single-key record without `additionalSignerIds`, found or created, is
+  `PRIVY_INVALID_RESPONSE` with no policy call, raw signing, topology or allocation; a single-key record reporting a
+  signer none was configured for is `WALLET_OWNERSHIP_MISMATCH`. Every single-key test double (and the node-sdk
+  compatibility script and the demo's in-memory Privy) reports `additionalSignerIds: []`.
 
 ### Dependencies
 

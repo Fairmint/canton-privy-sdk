@@ -71,6 +71,7 @@ import {
   isExternalPartyError,
   isExternalPartyHint,
   MAX_EXTERNAL_PARTY_ID_LENGTH,
+  checkPartyIdHint,
   type ExternalPartyDiscovery,
   type ExternalPartyListAnswer,
   type ExternalPartyLookupAnswer,
@@ -204,10 +205,10 @@ export interface PrivyManagedWalletRecord {
   /** The owner when it is a Privy key quorum (an organization wallet): Privy's `owner_id` quorum, read with its members. */
   readonly ownerKeyQuorum?: PrivyKeyQuorumRecord;
   /**
-   * Privy's `additional_signers` (their `signer_id`s). Required for a key-quorum wallet; for a single-key wallet it is
-   * checked when reported. A signer can sign without the owner, so the set must be exactly the configured one.
+   * Privy's `additional_signers` (their `signer_id`s), `[]` when there are none. Required for every wallet: a signer can
+   * sign without the owner, so the set must be exactly the configured one.
    */
-  readonly additionalSignerIds?: readonly string[];
+  readonly additionalSignerIds: readonly string[];
   readonly policyIds: NonEmptyStrings;
 }
 
@@ -573,6 +574,21 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
       "INVALID_SIGNING_REQUEST",
       "input",
       "partyHint must not contain the Canton party separator (::).",
+    );
+  }
+  // Every rule the party ID will be held to (characters, no trailing ':', length), none of which needs the key: a hint
+  // the party ID would refuse must not first find or create a Privy wallet.
+  try {
+    checkPartyIdHint(partyHint);
+  } catch (error) {
+    if (!isExternalPartyError(error, "INVALID_INPUT")) throw error;
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      error.message,
+      {
+        cause: error,
+      },
     );
   }
   const resolved = await resolveManagedWallet(spec, {
@@ -2298,19 +2314,9 @@ function assertManagedWallet(
         "The organization wallet's key quorum nests other quorums, which are not supported.",
       );
     }
-    if (wallet.additionalSignerIds === undefined) {
-      throw new CantonPrivyError(
-        "PRIVY_INVALID_RESPONSE",
-        "wallet",
-        "Privy returned an organization wallet without its additional signers.",
-      );
-    }
   }
   // A signer can sign without the owner: the set must be exactly the configured one (none by default).
-  if (
-    wallet.additionalSignerIds !== undefined &&
-    !sameStrings(wallet.additionalSignerIds, expected.additionalSignerIds)
-  ) {
+  if (!sameStrings(wallet.additionalSignerIds, expected.additionalSignerIds)) {
     throw ownerMismatch(
       "The managed Privy wallet has unexpected additional signers.",
     );
@@ -2491,10 +2497,8 @@ function parseManagedWallet(value: unknown): PrivyManagedWalletRecord {
   ) {
     throw invalidManagedWalletResponse();
   }
-  const additionalSignerIds =
-    value.additionalSignerIds === undefined
-      ? undefined
-      : readIdList(value.additionalSignerIds);
+  // Required for every wallet: an absent list could hide signers that sign without the owner.
+  const additionalSignerIds = readIdList(value.additionalSignerIds);
   const policyIds = normalizeNonEmptyStrings(
     value.policyIds,
     "wallet.policyIds",
@@ -2509,7 +2513,7 @@ function parseManagedWallet(value: unknown): PrivyManagedWalletRecord {
       ? { ownerAuthorizationPublicKeyDerBase64 }
       : {}),
     ...(ownerKeyQuorum !== undefined ? { ownerKeyQuorum } : {}),
-    ...(additionalSignerIds !== undefined ? { additionalSignerIds } : {}),
+    additionalSignerIds,
     policyIds,
   };
 }

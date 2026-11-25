@@ -122,6 +122,8 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
       publicKeyBase64,
       ownerAuthorizationPublicKeyDerBase64:
         input.ownerAuthorizationPublicKeyDerBase64,
+      // Privy's additional_signers: a wallet this adapter creates has none.
+      additionalSignerIds: [],
       policyIds: [...input.policyIds] as NonEmptyStrings,
     };
     const stored = {

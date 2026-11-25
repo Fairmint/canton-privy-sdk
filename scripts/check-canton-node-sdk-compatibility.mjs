@@ -417,6 +417,7 @@ const privy = {
       address: deriveCantonEd25519PublicKeyFingerprint(managedPublicKeyBase64),
       publicKeyBase64: managedPublicKeyBase64,
       ownerAuthorizationPublicKeyDerBase64: input.ownerAuthorizationPublicKeyDerBase64,
+      additionalSignerIds: [],
       policyIds: [...input.policyIds],
     };
     wallets.set(input.externalId, wallet);

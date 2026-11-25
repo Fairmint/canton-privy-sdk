@@ -416,6 +416,7 @@ describe("organization wallet checks", () => {
         address: env.key.address,
         publicKeyBase64: env.key.publicKeyBase64,
         ownerAuthorizationPublicKeyDerBase64: env.appKey.publicKeyDerBase64,
+        additionalSignerIds: [],
         policyIds: ["policy-1"],
       }),
     );
@@ -2269,9 +2270,17 @@ describe("organization wallets under the backend's prepared-transaction and topo
     }
   });
 
-  it("requires partyHint to onboard a quorum wallet, before Privy is asked", async () => {
+  it("requires a valid partyHint to onboard a quorum wallet, before Privy is asked", async () => {
     const env = await setup();
-    for (const partyHint of [undefined, "", "  ", "a::b"]) {
+    for (const partyHint of [
+      undefined,
+      "",
+      "  ",
+      "a::b",
+      "trésor",
+      "acme:",
+      "x".repeat(186),
+    ]) {
       await expect(
         onboardCantonPrivyParty({
           ...env.base(ALICE),

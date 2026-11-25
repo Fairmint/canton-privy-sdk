@@ -651,8 +651,10 @@ a differential test keeps it identical to node-sdk's), so the core needs no Cant
 Privy-specific, so this package only turns the Privy wallet into its Ed25519 key. The backend's `listParties` runs `discoverExternalParties` over the port, and the node-sdk port
 (`createNodeSdkPartyLedger`, `/node-sdk`) is an adapter over node-sdk's `createExternalPartyDirectory`: it pages `GET /v2/parties`
 and keeps the `::<fingerprint>` parties. The
-participant API has no namespace filter, so this reads the participant's whole party store: one scan answers every key
-for `listCacheMs` (30 s by default; concurrent calls share it, and parties the port allocates are added at once). A scan
+participant API has no namespace filter, so this reads the participant's whole party store: one complete scan answers
+every key for `listCacheMs` (30 s by default; concurrent calls share it, and parties the port allocates are added at
+once). An incomplete scan is never cached: the callers sharing it get it, and the next call (onboarding's rescan
+included) scans again. A scan
 is bounded: `listPageSize` 1000, `listMaxPages` 10, `listTimeoutMs` 10 s by default, a stalled page included (it is
 aborted at the deadline). So at the defaults one scan costs at most 10 participant requests, plus at most 9 exact
 lookups per `listParties` when the list is incomplete; `listParties` is charged to the read budget (120 per caller per
@@ -691,8 +693,10 @@ choose call `listCantonPrivyParties` and pass `partyHint`.
 `wallet-2::<fp>`: store the `partyId` onboarding returns, or list it again.
 `deriveCantonPrivyPartyId(key, hint)` gives the ID for a known hint; the hint is required. The managed (`/server`)
 `onboardCantonPrivyParty` requires `partyHint` too: a managed wallet has no user to choose or list for, so the app names
-its party (an app label such as `"treasury"`). Without it, onboarding is `INVALID_SIGNING_REQUEST` before any Privy,
-policy or ledger call.
+its party (an app label such as `"treasury"`). Without it, or with a hint the party ID would refuse (other than ASCII
+letters, digits, spaces, `:`, `-` and `_`, a `::`, a trailing `:`, or longer than 185 characters, which would take the
+party ID past 255), onboarding is `INVALID_SIGNING_REQUEST` before any Privy, policy or ledger call, so before a
+wallet is looked up or created.
 
 `requestId` defaults to a stable ID of the audience and the party, so every retry targets the same party with the same
 request. A retry after a lost answer recovers the party, or gets `already-existed` from the allocation.
@@ -1017,9 +1021,11 @@ of key, address, external ID, owner key, policy set and signature stays in the c
 - `@privy-io/node`'s `wallets().create` and `rawSign` take no abort signal, so an abort leaves the request running; the
   SDK still stops waiting for it.
 
-A hand-written `PrivyManagedWalletAdapter` still works: return `PrivyManagedWalletRecord`s (Privy's `public_key`
-through `privyCantonPublicKeyToBase64`, root), send the hash unchanged as `0x` + `payloadHex`, and return the
-`signature` as `signatureHex`.
+A hand-written `PrivyManagedWalletAdapter` returns `PrivyManagedWalletRecord`s (Privy's `public_key` through
+`privyCantonPublicKeyToBase64`, root), sends the hash unchanged as `0x` + `payloadHex`, and returns the `signature` as
+`signatureHex`. Every record carries `additionalSignerIds`, Privy's `additional_signers[].signer_id` (`[]` when there
+are none), for a single-key wallet too: a record without it is `PRIVY_INVALID_RESPONSE`, before the policy or any
+signature.
 
 ## Organization wallets (key quorums)
 
@@ -1227,8 +1233,8 @@ const intentRecord = (
 const privy: PrivyManagedWalletAdapter = {
   // ...findWalletByExternalId and createWallet as for a single-key wallet; the record of a quorum-owned wallet carries
   // ownerKeyQuorum (from keyQuorums().get(wallet.owner_id): id, authorization_threshold, user_ids,
-  // authorization_keys[].public_key, key_quorum_ids) and additionalSignerIds (additional_signers[].signer_id)
-  // instead of ownerAuthorizationPublicKeyDerBase64.
+  // authorization_keys[].public_key, key_quorum_ids) instead of ownerAuthorizationPublicKeyDerBase64, and, like every
+  // record, additionalSignerIds (additional_signers[].signer_id).
   rawSign: async (input) => {
     const { signature } = await client.wallets().rawSign(input.walletId, {
       params: { hash: `0x${input.payloadHex}` },

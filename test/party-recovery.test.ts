@@ -658,6 +658,10 @@ describe("onboarding with recovery", () => {
         ["", /partyHint is invalid/u],
         ["   ", /partyHint is invalid/u],
         ["a::b", /separator/u],
+        // The party ID's other rules, checked without the key, so before any wallet is looked up or created.
+        ["trésor", /may hold only ASCII letters/u],
+        ["acme:", /end with ":"/u],
+        ["x".repeat(186), /partyHint is too long/u],
       ] as const) {
         for (const allowCreate of [true, false]) {
           await expect(

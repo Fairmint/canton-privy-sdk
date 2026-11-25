@@ -214,15 +214,11 @@ export function isCantonPublicKeyFingerprint(value: unknown): value is string {
   return typeof value === "string" && CANTON_FINGERPRINT_PATTERN.test(value);
 }
 
-/**
- * The party ID `hint::fingerprint`. The hint is trimmed; it must be non-empty, hold only Daml-LF Party characters, no
- * `::` and no trailing `:`, and leave the ID within {@link MAX_EXTERNAL_PARTY_ID_LENGTH} characters. The fingerprint
- * must be a lowercase SHA-256 multihash.
- */
-export function buildExternalPartyId(
-  partyHint: string,
-  publicKeyFingerprint: string,
-): string {
+/** A Canton fingerprint's length: `1220` and 64 hex characters. */
+const CANTON_FINGERPRINT_LENGTH = 68;
+
+/** The trimmed hint, if it is non-empty, holds only Daml-LF Party characters, no `::` and no trailing `:`. */
+function checkExternalPartyHint(partyHint: string): string {
   const hint = typeof partyHint === "string" ? partyHint.trim() : "";
   if (hint === "") throw invalidInput("partyHint is required");
   // A trailing ':' would run into the separator (`wallet:` gives `wallet:::…`, which no reader parses).
@@ -236,17 +232,49 @@ export function buildExternalPartyId(
       'partyHint may hold only ASCII letters, digits, spaces, ":", "-" and "_"',
     );
   }
+  return hint;
+}
+
+function partyIdTooLong(): ExternalPartyError {
+  return invalidInput(
+    `partyHint is too long: the party id would exceed ${MAX_EXTERNAL_PARTY_ID_LENGTH} characters`,
+  );
+}
+
+/**
+ * The trimmed hint, checked as {@link buildExternalPartyId} checks it but without the key (same `INVALID_INPUT`
+ * messages): non-empty, only Daml-LF Party characters, no `::` and no trailing `:`, and short enough that
+ * `hint::fingerprint` stays within {@link MAX_EXTERNAL_PARTY_ID_LENGTH} characters (a fingerprint always has 68).
+ * Not in node-sdk: it lets a caller refuse a hint before it has the key.
+ */
+export function checkPartyIdHint(partyHint: string): string {
+  const hint = checkExternalPartyHint(partyHint);
+  if (
+    hint.length + "::".length + CANTON_FINGERPRINT_LENGTH >
+    MAX_EXTERNAL_PARTY_ID_LENGTH
+  ) {
+    throw partyIdTooLong();
+  }
+  return hint;
+}
+
+/**
+ * The party ID `hint::fingerprint`. The hint is trimmed; it must be non-empty, hold only Daml-LF Party characters, no
+ * `::` and no trailing `:`, and leave the ID within {@link MAX_EXTERNAL_PARTY_ID_LENGTH} characters. The fingerprint
+ * must be a lowercase SHA-256 multihash. Checked in node-sdk's order (hint, fingerprint, length).
+ */
+export function buildExternalPartyId(
+  partyHint: string,
+  publicKeyFingerprint: string,
+): string {
+  const hint = checkExternalPartyHint(partyHint);
   if (!isCantonPublicKeyFingerprint(publicKeyFingerprint)) {
     throw invalidInput(
       "publicKeyFingerprint must be a Canton SHA-256 multihash (1220 and 64 lowercase hex characters)",
     );
   }
   const partyId = `${hint}::${publicKeyFingerprint}`;
-  if (partyId.length > MAX_EXTERNAL_PARTY_ID_LENGTH) {
-    throw invalidInput(
-      `partyHint is too long: the party id would exceed ${MAX_EXTERNAL_PARTY_ID_LENGTH} characters`,
-    );
-  }
+  if (partyId.length > MAX_EXTERNAL_PARTY_ID_LENGTH) throw partyIdTooLong();
   return partyId;
 }
 

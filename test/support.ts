@@ -423,6 +423,7 @@ export function createManagedAdapter(
     address: key.address,
     publicKeyBase64: key.publicKeyBase64,
     ownerAuthorizationPublicKeyDerBase64: authorizationKey.publicKeyDerBase64,
+    additionalSignerIds: [],
     policyIds: options.policyIds ?? ["policy-1"],
   });
   const findWalletByExternalId = vi.fn<

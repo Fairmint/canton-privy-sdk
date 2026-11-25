@@ -1522,6 +1522,132 @@ describe("createNodeSdkPartyLedger listParties", () => {
     expect(gets).toHaveLength(2);
   });
 
+  it("never caches an incomplete scan: callers sharing it get it, and the next listParties reaches the participant", async () => {
+    const key = await createEd25519Key();
+    const other = await createEd25519Key();
+    const gets: string[] = [];
+    let release: () => void = () => undefined;
+    let gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let token = 0;
+    // An endless party store: listMaxPages stops every scan, so each answer is complete: false.
+    const port = createNodeSdkPartyLedger({
+      ledgerClient: {
+        getApiUrl: () => "https://participant.example",
+        makeGetRequest: async <T>(url: string) => {
+          gets.push(url);
+          await gate;
+          token += 1;
+          return {
+            partyDetails: [
+              { party: `p${token}::${key.fingerprint}`, isLocal: true },
+            ],
+            nextPageToken: `t${token}`,
+          } as T;
+        },
+        makePostRequest: async <T>() =>
+          ({ partyId: `new::${key.fingerprint}` }) as T,
+      },
+      listMaxPages: 1,
+      now: () => 1_000,
+    });
+    const inputOf = (k: TestKey) => ({
+      publicKeyBase64: k.publicKeyBase64,
+      publicKeyFingerprint: k.fingerprint,
+    });
+    // Concurrent callers share the scan in flight.
+    const shared = Promise.all([
+      port.listParties(inputOf(key)),
+      port.listParties(inputOf(other)),
+    ]);
+    release();
+    const [mine, theirs] = await shared;
+    expect(mine).toEqual({
+      parties: [{ partyId: `p1::${key.fingerprint}`, hostedHere: true }],
+      complete: false,
+    });
+    expect(theirs).toEqual({ parties: [], complete: false });
+    expect(gets).toHaveLength(1);
+    // A party allocated here is still listed by the scans that follow.
+    await port.allocate({
+      partyId: `new::${key.fingerprint}`,
+      partyHint: "new",
+      synchronizerId: "sync",
+      publicKeyBase64: key.publicKeyBase64,
+      publicKeyFingerprint: key.fingerprint,
+      multiHashHex: "1220",
+      signatureBase64: "c2ln",
+      topologyTransactions: ["dA=="],
+      submissionId: "s",
+    });
+    // The clock has not moved, well within listCacheMs: the next call scans again, and so does the one after it.
+    await expect(port.listParties(inputOf(key))).resolves.toEqual({
+      parties: [
+        { partyId: `new::${key.fingerprint}`, hostedHere: true },
+        { partyId: `p2::${key.fingerprint}`, hostedHere: true },
+      ],
+      complete: false,
+    });
+    expect(gets).toHaveLength(2);
+    await port.listParties(inputOf(key));
+    expect(gets).toHaveLength(3);
+
+    // A scan a caller stopped waiting for is not reused either, even if it finishes incomplete.
+    gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const controller = new AbortController();
+    const waiting = port.listParties({
+      ...inputOf(key),
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => expect(gets).toHaveLength(4));
+    controller.abort();
+    await expect(waiting).rejects.toMatchObject({ code: "TRANSPORT_FAILED" });
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await port.listParties(inputOf(key));
+    expect(gets).toHaveLength(5);
+  });
+
+  it("answers the listParties after an incomplete scan (onboarding's rescan) from a new scan, and caches a complete one", async () => {
+    const key = await createEd25519Key();
+    const gets: string[] = [];
+    const port = createNodeSdkPartyLedger({
+      ledgerClient: {
+        getApiUrl: () => "https://participant.example",
+        makeGetRequest: async <T>(url: string) => {
+          gets.push(url);
+          // The first scan stops at listMaxPages; the rescan reads the whole (empty) store.
+          return (
+            gets.length === 1
+              ? { partyDetails: [], nextPageToken: "more" }
+              : { partyDetails: [], nextPageToken: "" }
+          ) as T;
+        },
+        makePostRequest: async <T>() => ({}) as T,
+      },
+      listMaxPages: 1,
+    });
+    const input = {
+      publicKeyBase64: key.publicKeyBase64,
+      publicKeyFingerprint: key.fingerprint,
+    };
+    await expect(port.listParties(input)).resolves.toEqual({
+      parties: [],
+      complete: false,
+    });
+    await expect(port.listParties(input)).resolves.toEqual({
+      parties: [],
+      complete: true,
+    });
+    expect(gets).toHaveLength(2);
+    // A complete scan is cached as before.
+    await port.listParties(input);
+    expect(gets).toHaveLength(2);
+  });
+
   it("lists a party it allocated even when a later scan's pages do not hold it yet", async () => {
     const key = await createEd25519Key();
     let clock = 0;
