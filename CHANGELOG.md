@@ -10,6 +10,17 @@ the organization adapter methods and calls too.
 
 ### Security
 
+- **An organization operation's `close` asks `organization.authorizeActor` while the operation is live.** In
+  0.1.0-rc.14 `organizationAction` `close` believed the intent status the caller sent: a `rejected`, `expired`,
+  `failed` or `dismissed` close claimed a live operation in the replay store without asking the hook, so a caller that
+  `resolveAccount` accepted but `authorizeActor` refused for every action could end any proposal it held the ticket
+  for, and the members' real approvals then failed with -32002 although nothing was submitted. The backend cannot see
+  Privy's end, so a close of an operation that has not expired by its clock now asks the hook for the new action
+  `close` before the claim (refused: 4100 `submitted: false`, nothing claimed, the operation stays open). An expired
+  operation still closes without asking: nobody can execute it any more. `CantonPrivyOrganizationAction` gains
+  `"close"` (**Breaking** for a hook that refuses unknown actions: allow `close` to everyone who may approve or reject,
+  since `rejectCantonPrivyOrganizationTransaction`, an approval and a resume close an operation whose intent ended
+  unsigned).
 - **The CIP-0103 backend recomputes the prepared-transaction hash and never signs the participant's word for it.**
   `prepare` hashes the participant's `preparedTransaction` itself under its `hashingSchemeVersion` (V2 or V3) with
   `@canton-network/core-tx-hashing`, the hashing `@canton-network/wallet-sdk` ships, and refuses with -32603
@@ -98,7 +109,8 @@ signal? })`, and the core requires the wallet's external ID to be exactly the de
     none) is required for every wallet, a single-key one included. A record without it, found or created, is
     `PRIVY_INVALID_RESPONSE` before the policy or any signature, and the set is always compared with
     `wallet.additionalSignerIds` (none by default; a difference is `WALLET_OWNERSHIP_MISMATCH`). A hand-written
-    single-key adapter that left it out must now report it; `/privy-node` already does.
+    single-key adapter that left it out must now report it; `/privy-node` already does, and refuses a Privy wallet
+    whose `additional_signers` is missing or not an array as `PRIVY_INVALID_RESPONSE` (never an affirmative "none").
   - `CantonPrivyPartyLedger.findParty` and `listParties` are required; a port without either is refused at
     construction ("onboarding must be …"). The backend no longer answers `findParty` or `listParties` with -32601 for
     a port without them, and `listParties` no longer looks up the `privy-<16 hex>` hint on its own: only the requested
@@ -264,9 +276,10 @@ executeBefore, the maxRecordTime the prepared transaction carries)`, read from t
   from the port. Only hashing scheme V3 covers `maxRecordTime` (`@canton-network/core-tx-hashing` refuses a V2
   transaction that carries one, `FIELD_NOT_COVERED_BY_SCHEME`), so under V3 the synchronizer refuses the transaction
   after the expiry too; under V2 the backend sends no `maxRecordTime` and the binding token alone bounds the operation.
-  A command whose `executeBefore` is less than a second away is refused before the ledger is called (-32602,
-  `submitted: false`), even under a custom `authorizeCommand`; the default token-wallet policy already refused a past
-  one. A transaction whose `maxRecordTime` is later than requested, or leaves less than a second to sign once the
+  A command whose `executeBefore` is less than a second away is refused before the ledger is called (-32602
+  "The command's executeBefore leaves no time to sign or approve it.", `submitted: false`), even under a custom
+  `authorizeCommand`; the default token-wallet policy already refused a past one. For an organization operation this
+  replaces 0.1.0-rc.14's "The command's executeBefore leaves no time to approve it." before the ledger is asked. A transaction whose `maxRecordTime` is later than requested, or leaves less than a second to sign once the
   ledger answered, is -32603 `submitted: false` and nothing is issued.
 - `CantonPrivyCip103Ledger.prepareSubmission` gains `input.maxRecordTime` (ISO-8601), required under
   `HASHING_SCHEME_VERSION_V3` and absent under V2. Ports forward it as the prepare request's `maxRecordTime`

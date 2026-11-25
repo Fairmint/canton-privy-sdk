@@ -3644,7 +3644,8 @@ describe("prepared-operation lifetime", () => {
         body: {
           error: {
             code: -32602,
-            message: "The command's executeBefore has passed.",
+            message:
+              "The command's executeBefore leaves no time to sign or approve it.",
             data: { submitted: false },
           },
         },

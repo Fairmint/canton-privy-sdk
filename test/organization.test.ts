@@ -1784,6 +1784,97 @@ describe("approval over time (Privy intents)", () => {
     expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
   });
 
+  it("asks authorizeActor for close before a terminal intent status closes a live operation; an expired one closes without asking", async () => {
+    // MALLORY passes resolveAccount, but authorizeActor refuses her every action.
+    const env = await setup({ appKeyMember: false });
+    const ticket = await propose(env, HOUR);
+    const account = {
+      partyId: env.partyId,
+      publicKeyBase64: env.key.publicKeyBase64,
+    };
+    await expect(
+      rejectCantonPrivyOrganizationTransaction({
+        ...env.base(MALLORY),
+        ticket,
+      }),
+    ).rejects.toMatchObject({ code: 4100 });
+    const close = (userId: string, intentStatus: string) =>
+      env.backend.handle(
+        {
+          protocol: "canton-privy-cip103",
+          version: 1,
+          op: "organizationAction",
+          account,
+          params: {
+            action: "close",
+            operationId: ticket.prepared.operationId,
+            requestId: ticket.prepared.requestId,
+            bindingToken: ticket.prepared.bindingToken,
+            // The operation's own hash: only the hook stands between this caller and the claim.
+            payloadHex: ticket.prepared.payloadHex,
+            intentStatus,
+          },
+        },
+        { userId },
+      );
+    for (const intentStatus of ["rejected", "expired", "failed", "dismissed"]) {
+      const before = env.authorizeActor.mock.calls.length;
+      const refused = await close(MALLORY, intentStatus);
+      expect(refused.body).toMatchObject({
+        error: {
+          code: 4100,
+          message: "The caller may not act for this organization.",
+          data: { submitted: false },
+        },
+      });
+      expect(
+        env.authorizeActor.mock.calls
+          .slice(before)
+          .map(([call]) => [call.action, call.auth.userId, call.operationId]),
+      ).toEqual([["close", MALLORY, ticket.prepared.operationId]]);
+    }
+    // Nothing was claimed: the members' approvals execute it.
+    for (const userId of [ALICE, BOB]) {
+      await approveCantonPrivyOrganizationTransaction({
+        ...env.base(userId),
+        ticket,
+        approval: { userId, jwt: JWTS[userId] as string },
+      });
+    }
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+
+    // A second operation: once it has expired by the backend's clock, nobody can execute it, so its close asks no one.
+    const { ticket: later } = await proposeCantonPrivyOrganizationTransaction({
+      ...env.base(ALICE),
+      ttlMs: HOUR,
+      command: mintOfferCommand("00d2"),
+      commandId: "org-accept-2",
+    });
+    env.advance(HOUR + 1);
+    const before = env.authorizeActor.mock.calls.length;
+    const expired = await env.backend.handle(
+      {
+        protocol: "canton-privy-cip103",
+        version: 1,
+        op: "organizationAction",
+        account,
+        params: {
+          action: "close",
+          operationId: later.prepared.operationId,
+          requestId: later.prepared.requestId,
+          bindingToken: later.prepared.bindingToken,
+          payloadHex: later.prepared.payloadHex,
+          intentStatus: "rejected",
+        },
+      },
+      { userId: MALLORY },
+    );
+    expect(expired.body).toMatchObject({
+      result: { action: "close", operationId: later.prepared.operationId },
+    });
+    expect(env.authorizeActor.mock.calls.length).toBe(before);
+  });
+
   it("refuses a ticket built from a plain (non-organization) preparation, so the execute hook cannot be skipped", async () => {
     const env = await setup({ appKeyMember: false });
     const account = {
@@ -1886,6 +1977,25 @@ describe("approval over time (Privy intents)", () => {
       );
     const expiresAt = (response: { readonly body: unknown }) =>
       (response.body as { result: { expiresAt: string } }).result.expiresAt;
+
+    // A deadline that has passed, or is less than a second away, is refused before the ledger is asked.
+    for (const [index, executeBefore] of [NOW - 1, NOW, NOW + 999].entries()) {
+      expect(
+        (
+          await prepare(`near-${index}`, transfer(executeBefore), {
+            ttlMs: HOUR,
+          })
+        ).body,
+      ).toMatchObject({
+        error: {
+          code: -32602,
+          message:
+            "The command's executeBefore leaves no time to sign or approve it.",
+          data: { submitted: false },
+        },
+      });
+    }
+    expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
 
     // A synchronous quorum provider sends `organization: {}`: the backend's own 5-minute lifetime, still capped.
     const soon = NOW + 60_000;

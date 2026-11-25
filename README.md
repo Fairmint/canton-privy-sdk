@@ -1086,7 +1086,10 @@ const backend = await createCantonPrivyCip103Backend({
 ```
 
 `authorizeActor` is asked for `propose` (at `prepare`), `approve` and `reject` (the `organizationAction` op, which
-checks the binding token and signs nothing; its `close` records an unsigned end and asks no one), and `execute` (before the replay claim, so a refused caller leaves the
+checks the binding token and signs nothing), `close` (the same op, when an intent ended unsigned: asked before an
+operation that has not expired by the backend's clock is claimed, since the backend has only the caller's word for
+Privy's end; an expired operation closes without asking, so allow `close` to everyone who may approve or reject), and
+`execute` (before the replay claim, so a refused caller leaves the
 operation for an allowed one). Without `organization`, a backend refuses an organization `prepare` (-32602) and
 `organizationAction` (-32601). `createCantonPrivyServer` never serves `organizationAction` over HTTP: organization
 calls run on the server, in-process, with the `auth` the app passes for the person acting.
@@ -1208,6 +1211,27 @@ The adapter's organization methods over `@privy-io/node` (0.42). Privy's types d
 its API returns as `action_result.response_body.data.signature`:
 
 ```ts
+import { privyCantonPublicKeyToBase64 } from "@fairmint/canton-privy-sdk";
+
+// The app's own key lookups (not shown): a key ref's Privy authorization context, and its P-256 private key.
+declare function authorizationContextFor(keyRef: string): AuthorizationContext;
+declare function privateKeyFor(keyRef: string): string;
+// The owner key quorum's record, from client.keyQuorums().get(wallet.owner_id) (not shown).
+declare function ownerKeyQuorumOf(
+  wallet: Wallet,
+): Promise<PrivyKeyQuorumRecord>;
+
+const record = async (wallet: Wallet): Promise<PrivyManagedWalletRecord> => ({
+  walletId: wallet.id,
+  externalId: wallet.external_id!,
+  address: wallet.address, // the Canton fingerprint, checked against the key
+  publicKeyBase64: privyCantonPublicKeyToBase64(wallet.public_key!),
+  ownerKeyQuorum: await ownerKeyQuorumOf(wallet),
+  additionalSignerIds: wallet.additional_signers.map(
+    ({ signer_id }) => signer_id,
+  ),
+  policyIds: wallet.policy_ids as [string, ...string[]],
+});
 const intentRecord = (
   intent: RawSignIntentResponse,
 ): PrivyRawSignIntentRecord => ({
@@ -1231,10 +1255,10 @@ const intentRecord = (
   })),
 });
 const privy: PrivyManagedWalletAdapter = {
-  // ...findWalletByExternalId and createWallet as for a single-key wallet; the record of a quorum-owned wallet carries
-  // ownerKeyQuorum (from keyQuorums().get(wallet.owner_id): id, authorization_threshold, user_ids,
-  // authorization_keys[].public_key, key_quorum_ids) instead of ownerAuthorizationPublicKeyDerBase64, and, like every
-  // record, additionalSignerIds (additional_signers[].signer_id).
+  // ...findWalletByExternalId (your lookup by external_id, as record(...), or null) and, when the app also creates
+  // single-key wallets, createWallet. A quorum-owned wallet's record carries ownerKeyQuorum (keyQuorums().get(
+  // wallet.owner_id): id, authorization_threshold, user_ids, authorization_keys[].public_key, key_quorum_ids) instead
+  // of ownerAuthorizationPublicKeyDerBase64.
   rawSign: async (input) => {
     const { signature } = await client.wallets().rawSign(input.walletId, {
       params: { hash: `0x${input.payloadHex}` },

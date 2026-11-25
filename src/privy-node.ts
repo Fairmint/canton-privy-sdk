@@ -126,11 +126,14 @@ export function createPrivyNodeManagedWalletAdapter(
         "The managed Privy wallet is not a canton wallet.",
       );
     }
+    // Privy always answers the wallet's signers (an array, empty when there are none). Anything else is an unexpected
+    // response, never an affirmative "no signers".
     const additionalSigners: unknown = wallet.additional_signers;
+    if (!Array.isArray(additionalSigners)) throw invalidWallet();
     if (
       typeof wallet.owner_id !== "string" ||
       !wallet.owner_id ||
-      (Array.isArray(additionalSigners) && additionalSigners.length > 0) ||
+      additionalSigners.length > 0 ||
       // The key left (or came from outside) Privy's custody, where its policies do not bind it.
       wallet.exported_at != null ||
       wallet.imported_at != null
@@ -182,7 +185,8 @@ export function createPrivyNodeManagedWalletAdapter(
       address: wallet.address,
       publicKeyBase64,
       ownerAuthorizationPublicKeyDerBase64: ownerKey,
-      // Refused above unless empty; reported so the core checks it against the configured signers too.
+      // An array Privy answered, refused above unless empty; reported so the core checks it against the configured
+      // signers too.
       additionalSignerIds: [],
       policyIds: (Array.isArray(wallet.policy_ids)
         ? wallet.policy_ids

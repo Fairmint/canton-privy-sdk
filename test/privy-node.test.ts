@@ -569,6 +569,27 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
     });
   }
 
+  for (const [name, additionalSigners] of [
+    ["without additional_signers", undefined],
+    ["whose additional_signers is not an array", {}],
+  ] as const) {
+    it(`refuses a wallet ${name} as PRIVY_INVALID_RESPONSE before any signing`, async () => {
+      const s = await setup();
+      seedWallet(s.api, s.key, s.authorizationKey.publicKeyDerBase64, {
+        external_id: s.externalId,
+        additional_signers: additionalSigners,
+      } as unknown as Partial<Wallet> & { external_id: string });
+      await expect(s.onboard()).rejects.toMatchObject({
+        code: "PRIVY_INVALID_RESPONSE",
+        message: "Privy returned invalid managed-wallet metadata.",
+      });
+      await expect(s.provider()).rejects.toMatchObject({
+        code: "PRIVY_INVALID_RESPONSE",
+      });
+      expect(s.api.calls("POST", /.*/u)).toHaveLength(0);
+    });
+  }
+
   it("leaves the owner key, policy set and address to the core's exact checks", async () => {
     const other = await generateP256KeyPair();
     const otherKey = await createEd25519Key("other");

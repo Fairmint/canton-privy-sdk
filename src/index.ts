@@ -716,7 +716,7 @@ export interface CantonPrivyCip103Wire {
    * missed. A read: it creates and records nothing.
    */
   /**
-   * Asks the backend whether the caller may approve or reject an organization operation it prepared: it checks the
+   * Asks the backend whether the caller may approve, reject or close an organization operation it prepared: it checks the
    * binding token (this backend's, this account's, unexpired, an organization operation) and then its
    * `organization.authorizeActor` hook. Nothing is signed or submitted. Server only: the organization functions call it
    * in-process, and `createCantonPrivyServer` does not serve it. The result carries the operation as the binding token
@@ -725,8 +725,10 @@ export interface CantonPrivyCip103Wire {
   readonly organizationAction: {
     readonly params: {
       /**
-       * `close`: the operation's Privy intent ended unsigned, so the backend claims the operation in its replay store
-       * (no hook asked). Answered only when that claim was the first; -32002 when the operation was already claimed.
+       * `close`: the operation's Privy intent ended unsigned, so the backend claims the operation in its replay store.
+       * Before it claims an operation that has not expired by its clock, it asks `organization.authorizeActor` for
+       * `close` (the backend cannot see Privy's end, only the caller's word); an expired operation closes without
+       * asking. Answered only when that claim was the first; -32002 when the operation was already claimed.
        * `inspect`: returns the authenticated operation, expired or not (no hook asked, nothing decided), for a resume.
        */
       readonly action: "approve" | "reject" | "inspect" | "close";

@@ -868,7 +868,8 @@ export async function resumeCantonPrivyOrganizationTransaction<TAuth>(
  * the approval that meets the threshold also executes it). The backend's `organization.authorizeActor` must allow
  * `approve` for `auth` first, and returns the operation the ticket's binding token authenticates: the ticket must hold
  * exactly that operation (`SIGNER_PARTY_MISMATCH` otherwise), and the intent is read and checked against it (wallet and
- * exact hash) before Privy is asked to count the approval. Server only.
+ * exact hash) before Privy is asked to count the approval. An intent that ended unsigned closes the operation, which
+ * asks the hook for `close` while the operation has not expired. Server only.
  *
  * `approval` is the app's own key (`{ authorizationKey: true }`, only when it is a quorum member) or a member's Privy
  * access token (`{ userId, jwt }`; Privy checks the token is that member's). The token goes to the adapter only.
@@ -933,7 +934,7 @@ export async function approveCantonPrivyOrganizationTransaction<TAuth>(
  * Rejects a proposed transaction at Privy, so it can never be signed, and closes the operation at the backend, so it can
  * never be executed either. -32002 (outcome unknown) when the intent was already signed, or the operation was already
  * closed or submitted; a dangling `pending` intent of such an operation is still rejected at Privy first. The backend's `organization.authorizeActor` must
- * allow `reject` for `auth` first, the ticket must hold exactly the operation its binding token authenticates, and the
+ * allow `reject` for `auth` first (and `close`, to close the operation once Privy rejected the intent), the ticket must hold exactly the operation its binding token authenticates, and the
  * intent must be that operation's (wallet and exact hash). Server only.
  */
 export async function rejectCantonPrivyOrganizationTransaction<TAuth>(
@@ -2919,7 +2920,7 @@ interface Cip103SubmissionState {
 
 /** What a caller does to an organization wallet's operation, as `organization.authorizeActor` is asked. */
 export type CantonPrivyOrganizationAction =
-  "propose" | "approve" | "reject" | "execute";
+  "propose" | "approve" | "reject" | "close" | "execute";
 
 /** What the backend's `organization.authorizeActor` hook judges. */
 export interface CantonPrivyOrganizationActorInput<TAuth> {
@@ -2928,7 +2929,7 @@ export interface CantonPrivyOrganizationActorInput<TAuth> {
   /** The organization's party, as `resolveAccount` confirmed it. */
   readonly account: CantonPrivyCip103Account;
   readonly action: CantonPrivyOrganizationAction;
-  /** The prepared operation, for `approve`, `reject` and `execute`. */
+  /** The prepared operation, for `approve`, `reject`, `close` and `execute`. */
   readonly operationId?: string;
 }
 
@@ -3975,7 +3976,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     if (notAfterMs < preparedAtMs + 1_000) {
       throw fail(
         CODES.invalidParams,
-        "The command's executeBefore has passed.",
+        "The command's executeBefore leaves no time to sign or approve it.",
         { submitted: false },
       );
     }
@@ -4214,7 +4215,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       );
     }
     if (action === "close") {
-      return closeOrganizationOperation(account, {
+      return closeOrganizationOperation(org, account, auth, {
         operationId: params["operationId"] as string,
         requestId: params["requestId"] as string,
         bindingToken: params["bindingToken"] as string,
@@ -4288,11 +4289,16 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
    * signed), the authenticated operation must have expired by this backend's clock. Then the operation is claimed in the replay store, as an execute
    * would claim it. Only a first claim proves no execute was ever accepted for it (and none can be any more): that is
    * the only answer that says nothing was submitted. Already claimed (an execute through another signature, or an
-   * earlier close: the store cannot tell which), or a claim the store failed to answer, is -32002. `authorizeActor` is
-   * not asked: a close decides nothing, it records an end Privy already reached.
+   * earlier close: the store cannot tell which), or a claim the store failed to answer, is -32002. The backend cannot
+   * see that Privy reached the end the caller reports, so a close of an operation that has not expired by this
+   * backend's clock (a `rejected`, `expired`, `failed` or `dismissed` intent) asks `authorizeActor` for `close` before
+   * the claim: a refused caller leaves the operation open for the members. An expired operation closes without asking:
+   * it can no longer be executed by anyone.
    */
   async function closeOrganizationOperation(
+    org: NonNullable<typeof organization>,
     account: CantonPrivyCip103Account,
+    auth: TAuth,
     params: {
       readonly operationId: string;
       readonly requestId: string;
@@ -4313,7 +4319,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     ) {
       throw badParams("close takes the unsigned intent's status.");
     }
-    let refusal: CantonPrivyCip103Error | undefined;
+    let refusal: unknown;
     let result: {
       readonly operation: CantonPrivyPreparedOperation;
       readonly closed: boolean;
@@ -4326,7 +4332,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           partyId: account.partyId,
           publicKeyBase64: account.publicKeyBase64,
         },
-        ({ operation, state }) => {
+        async ({ operation, state }) => {
           if (!isRecord(state) || state.organization !== true) {
             refusal = badParams(
               "The prepared operation is not an organization's.",
@@ -4346,6 +4352,21 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
             );
           }
           if (refusal !== undefined) throw refusal;
+          if (now() < Date.parse(operation.expiresAt)) {
+            // A live operation ended unsigned on the caller's word alone (the backend cannot ask Privy): the
+            // deny-by-default hook decides, before anything is claimed.
+            try {
+              await assertActor(org, {
+                auth,
+                account,
+                action: "close",
+                operationId: operation.operationId,
+              });
+            } catch (error) {
+              refusal = error;
+              throw error;
+            }
+          }
         },
       );
     } catch (error) {
