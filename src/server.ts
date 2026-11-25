@@ -3965,7 +3965,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
      * (lock, recheck its own rules, `await input.allocate()`, persist). Throw {@link CantonPrivyPartyRefusedError}
      * before calling `allocate()` to refuse the party (-32000, `submitted: false`); any other throw before it is
      * -32603, `submitted: false`. Once `allocate()` was called, a failure is -32002 (outcome unknown). Returning without
-     * calling `allocate()` is -32603, `submitted: false`. `onAllocated` still runs after it.
+     * calling `allocate()` is -32603, `submitted: false`. `onAllocated` still runs after it. An organization's party
+     * proposal is claimed in the replay store inside `allocate()`, just before the ledger is asked, so a refusal before
+     * it leaves the proposal allocatable; a proposal already allocated or closed makes `allocate()` reject (-32002).
      */
     readonly allocate?: (
       input: CantonPrivyPartyAllocateInput<TAuth>,
@@ -5107,7 +5109,20 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           // An organization operation's execute is an act for the organization too: asked before the claim, so a
           // refused caller leaves it unclaimed for an allowed one.
           beforeClaim: async ({ operation, state }) => {
-            if (!isRecord(state) || state.organization !== true) {
+            // Checked before the claim: nothing may refuse between the claim and the ledger with `submitted: false`.
+            if (
+              !isRecord(state) ||
+              typeof state.preparedTransaction !== "string" ||
+              !HASHING_SCHEMES.includes(state.hashingSchemeVersion) ||
+              typeof state.commandId !== "string"
+            ) {
+              actorRefusal = fail(
+                CODES.internalError,
+                "The prepared operation carries no transaction.",
+              );
+              throw actorRefusal;
+            }
+            if (state.organization !== true) {
               if (!requireOrganization) return;
               actorRefusal = badParams(
                 "The prepared operation is not an organization's.",
@@ -5642,6 +5657,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     }
     const submission = readSubmission(submitted);
     let verified: VerifiedCantonPrivySubmission<PartyState>;
+    /** An organization's proposal is claimed only just before the ledger is asked (see `ledgerAllocate`). */
+    let claimBeforeDispatch: (() => Promise<void>) | undefined;
     let refusal: CantonPrivyCip103Error | undefined;
     const expected = {
       purpose: "external-party-topology",
@@ -5649,10 +5666,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       publicKeyBase64: account.publicKeyBase64,
     } as const;
     try {
-      verified = isOrganization
-        ? // Every check and the replay claim (by proposal), after the actor hook: a refused caller leaves it unclaimed,
-          // and a proposal already allocated or closed (rejected, expired) is never allocated (again).
-          await organizationPartyIssuer.verifySubmission<PartyState>(
+      if (isOrganization) {
+        // Every check now, after the actor hook (a refused caller leaves it unclaimed). The replay claim (by proposal)
+        // waits until just before the ledger is asked, so the app's `allocate` hook can still refuse the party, or
+        // return without allocating, and leave the approved proposal allocatable. A proposal already allocated or
+        // closed (rejected, expired) fails that claim and never reaches the ledger (again).
+        const { claim, ...checked } =
+          await organizationPartyIssuer.verifyDeferringClaim<PartyState>(
             submission,
             expected,
             {
@@ -5680,24 +5700,35 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
                 }
               },
             },
-          )
-        : // The token, signature, expiry, purpose and account are checked as for `execute`; only the replay claim is
-          // skipped (see topologyIssuer), so a repeat reaches the ledger and reports `already-existed`. An
-          // organization's proposal is refused here: only its own path asks the actor hook and claims it.
-          await topologyIssuer.verifySubmission<PartyState>(
-            submission,
-            expected,
-            {
-              beforeClaim: async ({ state }) => {
-                if (isRecord(state) && state["organization"] === true) {
-                  refusal = badParams(
-                    "The prepared party is an organization's proposal: allocate it with organization: true.",
-                  );
-                  throw refusal;
-                }
-              },
-            },
           );
+        verified = checked;
+        claimBeforeDispatch = async () => {
+          try {
+            await claim();
+          } catch (error) {
+            // Already claimed (allocated, or closed), or the store did not answer: -32002, never "not submitted".
+            throw verificationFailure(error);
+          }
+        };
+      } else {
+        // The token, signature, expiry, purpose and account are checked as for `execute`; only the replay claim is
+        // skipped (see topologyIssuer), so a repeat reaches the ledger and reports `already-existed`. An
+        // organization's proposal is refused here: only its own path asks the actor hook and claims it.
+        verified = await topologyIssuer.verifySubmission<PartyState>(
+          submission,
+          expected,
+          {
+            beforeClaim: async ({ state }) => {
+              if (isRecord(state) && state["organization"] === true) {
+                refusal = badParams(
+                  "The prepared party is an organization's proposal: allocate it with organization: true.",
+                );
+                throw refusal;
+              }
+            },
+          },
+        );
+      }
     } catch (error) {
       if (refusal !== undefined && error === refusal) throw error;
       throw verificationFailure(error);
@@ -5715,8 +5746,10 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         "The prepared operation carries no party topology.",
       );
     }
-    const ledgerAllocate = () =>
-      party.ledger.allocate({
+    const ledgerAllocate = async () => {
+      // Once `progress.handedToLedger` is set: a failed claim is -32002 like any failure from here on.
+      await claimBeforeDispatch?.();
+      return party.ledger.allocate({
         partyId: operation.partyId,
         partyHint: state.partyHint,
         synchronizerId: operation.synchronizerId,
@@ -5727,6 +5760,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         topologyTransactions: [...state.topologyTransactions],
         submissionId: operation.operationId,
       });
+    };
     let result: unknown;
     try {
       result =
@@ -5746,6 +5780,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
             });
     } catch (error) {
       if (!progress.handedToLedger) throw error;
+      // The claim's own -32002 (already allocated or closed) keeps its message.
+      if (
+        error instanceof CantonPrivyCip103Error &&
+        error.code === CODES.resourceUnavailable
+      ) {
+        throw error;
+      }
       throw outcomeUnknown(
         undefined,
         "The party allocation outcome is unknown.",

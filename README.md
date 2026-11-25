@@ -1193,7 +1193,9 @@ await rejectCantonPrivyOrganizationParty({
   operation, and the call acts only on that. The intent must be a `RAW_SIGN` intent on this wallet over exactly that
   multi-hash. Privy's signature is checked against the wallet's key before the allocation, and again by the backend.
   The allocation is marked an organization's (`organization: true`), so it asks `authorizeActor` for `execute` (kind
-  `party`) and claims the proposal. A plain onboarding topology can never be allocated this way, and a proposal never
+  `party`) and claims the proposal just before the ledger is asked (inside `allocate()` when the backend has an
+  `onboarding.allocate` hook). A hook that refuses the party before `allocate()` leaves the approved proposal
+  allocatable, so its `submitted: false` holds and a later resume allocates it. A plain onboarding topology can never be allocated this way, and a proposal never
   through plain onboarding.
 - **Outcomes.** `pending` (with Privy's `approvals`), or `allocated` with outcome `created` or `already-existed`
   (this call allocated it). A rejected, expired, failed or dismissed proposal is closed in the replay store first, then

@@ -22,8 +22,10 @@ unchanged. Tested against a fake Privy only; not yet run against Privy's live AP
 - **The same guarantees as transactions.** Every approval, rejection and resume first authenticates the ticket's
   binding token at the backend, and acts only on the operation it returns. A ticket whose intent or payload was
   swapped is `SIGNER_PARTY_MISMATCH` before Privy is asked. A rejected, expired, failed or dismissed proposal is closed
-  in the replay store before it is reported, so it can never be allocated. An allocation claims the proposal first,
-  so it happens at most once.
+  in the replay store before it is reported, so it can never be allocated. An allocation claims the proposal just
+  before the ledger is asked, inside `allocate()` when the backend has an `onboarding.allocate` hook, so it happens at
+  most once. A hook that refuses the party, or returns without calling `allocate()`, leaves the approved proposal
+  allocatable: its `submitted: false` answer is true, and a later resume allocates it.
 - **A repeat after the allocation allocates nothing.** A second resume or approval finds the proposal already claimed.
   When the backend's `findParty` finds the party on the participant, the answer is `allocated` with outcome
   `recovered`. Otherwise it is -32002 (outcome unknown).
@@ -50,6 +52,9 @@ unchanged. Tested against a fake Privy only; not yet run against Privy's live AP
   allocation refuses a plain topology, so neither the actor hook nor the claim can be skipped.
 - The binding issuer accepts a lifetime of up to 7 days for a party topology only. A transaction stays at 24 hours at
   most.
+- An `execute` whose binding token carries no prepared transaction is refused before the replay claim (it was refused
+  after it, with `submitted: false`, which spent the claim). Only a token signed with the backend's secret but issued
+  without a transaction could reach that check.
 
 ## 0.1.0-rc.14
 

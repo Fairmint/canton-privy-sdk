@@ -6,8 +6,11 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  CANTON_PRIVY_CIP103_PROTOCOL,
+  CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
   CantonPrivyCip103Error,
   CantonPrivyError,
+  bytesToBase64,
   type CantonPrivyCip103Command,
 } from "../src/index.js";
 import {
@@ -27,6 +30,7 @@ import {
   type PrivyManagedWalletRecord,
 } from "../src/server.js";
 import { AUDIENCE, SECRET, SYNCHRONIZER, createEd25519Key } from "./support.js";
+import { createCantonPrivyOperationIssuer } from "../src/internal/issuer.js";
 import {
   ALICE,
   BOB,
@@ -1813,5 +1817,57 @@ describe("organization backend", () => {
         }),
       ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     }
+  });
+
+  it("refuses an operation that carries no transaction before claiming it, so a refusal never spends the claim", async () => {
+    const store = createInMemoryCantonPrivyReplayStore();
+    const env = await setup({ appKeyMember: false, replayStore: store });
+    // A token the backend's secret signed but with no prepared transaction in its state.
+    const issuer = await createCantonPrivyOperationIssuer({
+      audience: AUDIENCE,
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+      now: env.now,
+    });
+    const prepared = await issuer.issue({
+      requestId: "no-transaction",
+      purpose: "interactive-submission",
+      partyId: env.partyId,
+      publicKeyBase64: env.key.publicKeyBase64,
+      synchronizerId: SYNCHRONIZER,
+      payloadHex: "ab".repeat(32),
+      state: { organization: true },
+    });
+    const response = await env.backend.handle(
+      {
+        protocol: CANTON_PRIVY_CIP103_PROTOCOL,
+        version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+        op: "execute",
+        account: {
+          partyId: env.partyId,
+          publicKeyBase64: env.key.publicKeyBase64,
+        },
+        params: {
+          operationId: prepared.operationId,
+          requestId: prepared.requestId,
+          bindingToken: prepared.bindingToken,
+          publicKeyBase64: env.key.publicKeyBase64,
+          signatureBase64: bytesToBase64(
+            Uint8Array.from(
+              Buffer.from(await env.key.signHex(prepared.payloadHex), "hex"),
+            ),
+          ),
+          organization: true,
+        },
+      },
+      { userId: ALICE },
+    );
+    expect(response.body).toMatchObject({
+      error: { code: -32603, data: { submitted: false } },
+    });
+    await expect(
+      store.isClaimed!({ operationId: prepared.operationId }),
+    ).resolves.toBe(false);
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 });

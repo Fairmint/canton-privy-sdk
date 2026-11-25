@@ -14,6 +14,7 @@ import {
 } from "../src/index.js";
 import {
   CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS,
+  CantonPrivyPartyRefusedError,
   approveCantonPrivyOrganizationParty,
   createCantonPrivyCip103Backend,
   createInMemoryCantonPrivyReplayStore,
@@ -645,6 +646,85 @@ describe("organization party: refusals", () => {
         ticket,
       }),
     ).rejects.toMatchObject({ code: -32601 });
+  });
+});
+
+describe("organization party: the app's allocation hook", () => {
+  it("leaves the proposal allocatable when the hook refuses the party before allocate()", async () => {
+    let refuse = true;
+    const env = await setup({
+      appKeyMember: false,
+      onboardingAllocate: async ({ allocate }) => {
+        if (refuse) {
+          throw new CantonPrivyPartyRefusedError("not yet", {
+            reason: "org-not-ready",
+          });
+        }
+        await allocate();
+      },
+    });
+    const ticket = await proposeParty(env);
+    await approve(env, ticket, ALICE);
+    await expect(approve(env, ticket, BOB)).rejects.toMatchObject({
+      code: -32000,
+      data: { submitted: false, reason: "org-not-ready" },
+    });
+    expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+    // Nothing reached the ledger, so the approved proposal is still allocatable: the quorum's approval is not lost.
+    refuse = false;
+    await expect(
+      resumeCantonPrivyOrganizationParty({ ...env.partyBase("job"), ticket }),
+    ).resolves.toMatchObject({ status: "allocated", outcome: "created" });
+    expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
+    // And still only once.
+    await expect(
+      resumeCantonPrivyOrganizationParty({ ...env.partyBase("job"), ticket }),
+    ).resolves.toMatchObject({ status: "allocated", outcome: "recovered" });
+    expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the proposal allocatable when the hook returns without calling allocate()", async () => {
+    let skip = true;
+    const env = await setup({
+      appKeyMember: false,
+      onboardingAllocate: async ({ allocate }) => {
+        if (!skip) await allocate();
+      },
+    });
+    const ticket = await proposeParty(env);
+    await approve(env, ticket, ALICE);
+    await expect(approve(env, ticket, BOB)).rejects.toMatchObject({
+      code: -32603,
+      data: { submitted: false },
+    });
+    skip = false;
+    await expect(
+      resumeCantonPrivyOrganizationParty({ ...env.partyBase("job"), ticket }),
+    ).resolves.toMatchObject({ status: "allocated", outcome: "created" });
+    expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
+  });
+
+  it("claims inside allocate(): a proposal already allocated never reaches the ledger again through the hook", async () => {
+    const env = await setup({
+      appKeyMember: false,
+      partyLookup: false,
+      replayStore: claimOnlyStore(),
+      onboardingAllocate: async ({ allocate }) => {
+        await allocate();
+      },
+    });
+    const ticket = await proposeParty(env);
+    await approve(env, ticket, ALICE);
+    await expect(approve(env, ticket, BOB)).resolves.toMatchObject({
+      status: "allocated",
+      outcome: "created",
+    });
+    // The intent is executed, the store cannot tell a claim without claiming, and the backend cannot look the party
+    // up: the second allocate() is refused by the claim, before the ledger, as outcome unknown.
+    await expect(
+      resumeCantonPrivyOrganizationParty({ ...env.partyBase("job"), ticket }),
+    ).rejects.toMatchObject({ code: -32002 });
+    expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
   });
 });
 

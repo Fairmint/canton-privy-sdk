@@ -467,4 +467,30 @@ describe("long-lived topology operations", () => {
       `${first.operationId}/party-2`,
     ]);
   });
+
+  it("verifies without claiming until claim() is called, then claims once", async () => {
+    const clock = { now: START };
+    const key = await createKey();
+    const store = createInMemoryCantonPrivyReplayStore();
+    const issuer = await createCantonPrivyOperationIssuer({
+      audience: "explorer",
+      secret: SECRET,
+      replayStore: store,
+      now: () => clock.now,
+    });
+    const prepared = await issueFor(issuer, key);
+    const submission = await submissionFor(key, prepared);
+    const first = await issuer.verifyDeferringClaim(submission);
+    const second = await issuer.verifyDeferringClaim(submission);
+    await expect(
+      store.isClaimed!({ operationId: prepared.operationId }),
+    ).resolves.toBe(false);
+    await first.claim();
+    await expect(second.claim()).rejects.toMatchObject({
+      code: "STATE_CONFLICT",
+    });
+    await expect(issuer.verifySubmission(submission)).rejects.toMatchObject({
+      code: "STATE_CONFLICT",
+    });
+  });
 });

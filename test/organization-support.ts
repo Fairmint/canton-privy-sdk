@@ -249,6 +249,10 @@ export async function setup(
     readonly deterministicMultiHash?: boolean;
     /** The backend's `organization.maxPartyTtlMs`. */
     readonly maxPartyTtlMs?: number;
+    /** The backend's `onboarding.allocate` hook (the app's critical section around the allocation). */
+    readonly onboardingAllocate?: NonNullable<
+      Parameters<typeof createCantonPrivyCip103Backend<Auth>>[0]["onboarding"]
+    >["allocate"];
   } = {},
 ) {
   let clock = NOW;
@@ -292,7 +296,13 @@ export async function setup(
         options.authorizeCommand ??
         allowCantonPrivyCip103Choices(CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES),
       synchronizerId: SYNCHRONIZER,
-      onboarding: { ledger: partyLedger, authorizeParty },
+      onboarding: {
+        ledger: partyLedger,
+        authorizeParty,
+        ...(options.onboardingAllocate !== undefined
+          ? { allocate: options.onboardingAllocate }
+          : {}),
+      },
       organization: {
         authorizeActor,
         ...(options.maxPartyTtlMs !== undefined
