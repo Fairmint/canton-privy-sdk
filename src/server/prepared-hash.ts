@@ -213,16 +213,20 @@ export type PreparedTimesCheck =
  * 2. Under hashing scheme V3, `maxRecordTime` is present: the backend always asks for one under V3, and without it the
  *    signed transaction would carry no ledger-enforced bound.
  * 3. A `maxRecordTime` is no later than requested.
- * 4. The expiry, the requested one clamped to `maxRecordTime`, leaves at least a second to sign.
+ * 4. The expiry, the requested one clamped to `maxRecordTime`, leaves at least a second to sign from `checkedAtMs` (the
+ *    participant's answer, not the request: a slow participant spends the operation's time).
  * 5. A `maxRecordTime` is after `preparationTime`.
+ *
+ * Millisecond inputs are floored to whole milliseconds first, so an injected clock with a fractional reading still
+ * compares (in microseconds, as the proto carries them).
  */
 export function checkPreparedTransactionTimes(
   metadata: PreparedTransactionMetadata,
   times: PreparedTransactionTimes,
 ): PreparedTimesCheck {
   const preparation = metadata.preparationTimeMicros;
-  const earliest = BigInt(times.preparedAtMs - times.clockSkewMs) * 1_000n;
-  const latest = BigInt(times.checkedAtMs + times.clockSkewMs) * 1_000n;
+  const earliest = microsOf(times.preparedAtMs - times.clockSkewMs);
+  const latest = microsOf(times.checkedAtMs + times.clockSkewMs);
   if (preparation <= 0n || preparation < earliest || preparation > latest) {
     return { ok: false, field: "preparationTime", reason: "out-of-window" };
   }
@@ -233,14 +237,14 @@ export function checkPreparedTransactionTimes(
     }
     return { ok: true, notAfterMs: times.requestedNotAfterMs };
   }
-  if (maxRecordTime > BigInt(times.requestedNotAfterMs) * 1_000n) {
+  if (maxRecordTime > microsOf(times.requestedNotAfterMs)) {
     return { ok: false, field: "maxRecordTime", reason: "later" };
   }
   const notAfterMs = Math.min(
-    times.requestedNotAfterMs,
+    Math.floor(times.requestedNotAfterMs),
     Number(maxRecordTime / 1_000n),
   );
-  if (notAfterMs < times.preparedAtMs + 1_000) {
+  if (notAfterMs < times.checkedAtMs + 1_000) {
     return { ok: false, field: "maxRecordTime", reason: "no-time" };
   }
   // Within the skew allowance the participant's preparationTime may be ahead of the backend's clock: a bound that
@@ -253,4 +257,12 @@ export function checkPreparedTransactionTimes(
     };
   }
   return { ok: true, notAfterMs };
+}
+
+/** Whole microseconds of a millisecond reading, floored (a fractional or unsafe reading never throws a RangeError). */
+export function microsOf(ms: number): bigint {
+  if (!Number.isFinite(ms)) {
+    throw new RangeError("The clock reading is not a finite number.");
+  }
+  return BigInt(Math.floor(ms)) * 1_000n;
 }

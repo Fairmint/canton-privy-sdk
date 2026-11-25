@@ -6,6 +6,7 @@
 import { PreparedTransaction } from "@canton-network/core-ledger-proto";
 import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
 import { base64ToBytes, bytesToBase64 } from "@fairmint/canton-privy-sdk";
+import type { CantonPrivyCip103HashingScheme } from "@fairmint/canton-privy-sdk/server";
 
 const TEMPLATE_ID = {
   packageId: "ab".repeat(32),
@@ -13,7 +14,10 @@ const TEMPLATE_ID = {
   entityName: "Command",
 };
 
-/** The prepared transaction carrying `note` (and its hash under hashing scheme V2), as the JSON API returns them. */
+/**
+ * The prepared transaction carrying `note`, hashed under the scheme the backend asked for, as the JSON API returns
+ * them. Under V3 it carries the backend's `maxRecordTime` (the operation's expiry), as a participant does.
+ */
 export async function encodePreparedTransaction(input: {
   readonly partyId: string;
   readonly commandId: string;
@@ -21,10 +25,14 @@ export async function encodePreparedTransaction(input: {
   readonly note: string;
   /** When the participant prepared it (milliseconds); the backend refuses a transaction prepared outside its call. */
   readonly preparationTimeMs: number;
+  /** The scheme the backend asked for; the answer names the same. */
+  readonly hashingSchemeVersion: CantonPrivyCip103HashingScheme;
+  /** The backend's requested `maxRecordTime` (ISO-8601), given under V3 only. */
+  readonly maxRecordTime?: string;
 }): Promise<{
   readonly preparedTransaction: string;
   readonly preparedTransactionHashHex: string;
-  readonly hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2";
+  readonly hashingSchemeVersion: CantonPrivyCip103HashingScheme;
 }> {
   const bytes = PreparedTransaction.toBinary(
     PreparedTransaction.create({
@@ -85,19 +93,22 @@ export async function encodePreparedTransaction(input: {
         transactionUuid: crypto.randomUUID(),
         preparationTime: BigInt(input.preparationTimeMs) * 1_000n,
         inputContracts: [],
+        ...(input.maxRecordTime !== undefined
+          ? { maxRecordTime: BigInt(Date.parse(input.maxRecordTime)) * 1_000n }
+          : {}),
       },
     }),
   );
   const hash = await computePreparedTransactionHash(
     bytes,
-    "HASHING_SCHEME_VERSION_V2",
+    input.hashingSchemeVersion,
   );
   return {
     preparedTransaction: bytesToBase64(bytes),
     preparedTransactionHashHex: Array.from(hash, (byte) =>
       byte.toString(16).padStart(2, "0"),
     ).join(""),
-    hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    hashingSchemeVersion: input.hashingSchemeVersion,
   };
 }
 

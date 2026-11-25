@@ -1755,6 +1755,29 @@ describe("createNodeSdkCip103Ledger", () => {
     });
   });
 
+  it("refuses the hashingSchemeVersion it no longer takes, naming the backend option", () => {
+    const { client } = fakeClient(() => ({}));
+    for (const hashingSchemeVersion of [
+      "HASHING_SCHEME_VERSION_V3",
+      "HASHING_SCHEME_VERSION_V2",
+      undefined,
+    ]) {
+      expect(() =>
+        createNodeSdkCip103Ledger({
+          ledgerClient: client,
+          userId: "app-user",
+          hashingSchemeVersion,
+        } as never),
+      ).toThrowError(
+        expect.objectContaining({
+          code: "INVALID_SIGNING_REQUEST",
+          message:
+            "hashingSchemeVersion moved to the backend: pass it to createCantonPrivyServer, createNodeSdkCantonPrivyServer or createCantonPrivyCip103Backend.",
+        }),
+      );
+    }
+  });
+
   it("marks prepare and both active-contracts reads as reads, and the execute as a mutation", async () => {
     const { client, posts, options } = fakeClient((url) =>
       url.endsWith("/prepare")

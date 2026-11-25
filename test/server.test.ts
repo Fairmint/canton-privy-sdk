@@ -29,6 +29,7 @@ import {
   AUDIENCE,
   SECRET,
   SYNCHRONIZER,
+  buildPreparedTransaction,
   createEd25519Key,
   createTestLedger,
   createTestPartyLedger,
@@ -933,6 +934,84 @@ describe("createCantonPrivyServer secrets", () => {
   });
 });
 
+describe("createCantonPrivyServer hashingSchemeVersion", () => {
+  it("prepares under V3 with the operation's expiry as maxRecordTime when the server is configured for V3", async () => {
+    const { key, ledger, server } = await setup({
+      writes: () => true,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+    });
+    const response = await server.handle(post(prepareBody(key)));
+    expect(response.status).toBe(200);
+    const input = ledger.prepareSubmission.mock.calls[0]![0];
+    expect(input.hashingSchemeVersion).toBe("HASHING_SCHEME_VERSION_V3");
+    expect(input.maxRecordTime).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/u);
+    const { result } = (await bodyOf(response)) as {
+      result: { expiresAt: string };
+    };
+    expect(input.maxRecordTime).toBe(result.expiresAt);
+
+    // The default is V2, with no maxRecordTime.
+    const v2 = await setup({ writes: () => true, keys: [key] });
+    expect((await v2.server.handle(post(prepareBody(key)))).status).toBe(200);
+    const v2Input = v2.ledger.prepareSubmission.mock.calls[0]![0];
+    expect(v2Input.hashingSchemeVersion).toBe("HASHING_SCHEME_VERSION_V2");
+    expect("maxRecordTime" in v2Input).toBe(false);
+  });
+
+  it("createNodeSdkCantonPrivyServer passes V3 to the backend, which posts it and maxRecordTime to the participant", async () => {
+    const key = await createEd25519Key();
+    const posts: { url: string; body: Record<string, unknown> }[] = [];
+    const ledgerClient: CantonPrivyNodeSdkLedgerClient = {
+      getApiUrl: () => "https://participant.example",
+      makeGetRequest: async <T>() => ({}) as T,
+      makePostRequest: async <T>(url: string, data: unknown): Promise<T> => {
+        const body = data as Record<string, unknown>;
+        posts.push({ url, body });
+        // A participant: the transaction it prepares, under the requested scheme, carrying the requested bound.
+        const built = await buildPreparedTransaction({
+          partyId: (body["actAs"] as string[])[0]!,
+          commandId: body["commandId"] as string,
+          synchronizerId: body["synchronizerId"] as string,
+          scheme: body["hashingSchemeVersion"] as
+            "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3",
+          ...(typeof body["maxRecordTime"] === "string"
+            ? { maxRecordTime: body["maxRecordTime"] }
+            : {}),
+        });
+        return {
+          preparedTransaction: built.preparedTransaction,
+          preparedTransactionHash: bytesToBase64(
+            fromHex(built.preparedTransactionHashHex),
+          ),
+          hashingSchemeVersion: built.hashingSchemeVersion,
+        } as T;
+      },
+    };
+    const { server } = await setup({
+      keys: [key],
+      writes: () => true,
+      ledgerClient,
+      userId: "app-user",
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+    });
+    const response = await server.handle(post(prepareBody(key)));
+    expect(response.status).toBe(200);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.url).toBe(
+      "https://participant.example/v2/interactive-submission/prepare",
+    );
+    expect(posts[0]!.body).toMatchObject({
+      actAs: [key.partyId],
+      readAs: [],
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+    });
+    const { result } = (await bodyOf(response)) as {
+      result: { expiresAt: string };
+    };
+    expect(posts[0]!.body["maxRecordTime"]).toBe(result.expiresAt);
+  });
+});
+
 describe("createCantonPrivyServer construction", () => {
   const base = {
     audience: AUDIENCE,
@@ -962,6 +1041,36 @@ describe("createCantonPrivyServer construction", () => {
       ).rejects.toThrowError(
         /ledgerClient and userId moved to @fairmint\/canton-privy-sdk\/node-sdk: use createNodeSdkCantonPrivyServer/u,
       );
+    }
+  });
+
+  it("refuses a hashingSchemeVersion other than V2 or V3", async () => {
+    for (const hashingSchemeVersion of [
+      "HASHING_SCHEME_VERSION_V4",
+      "V3",
+      "",
+      null,
+    ]) {
+      await expect(
+        createCantonPrivyServer({
+          ...base,
+          ledger: createTestLedger(),
+          onboarding: false,
+          hashingSchemeVersion: hashingSchemeVersion as never,
+        }),
+      ).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message:
+          "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2 or HASHING_SCHEME_VERSION_V3.",
+      });
+      await expect(
+        createNodeSdkCantonPrivyServer({
+          ...base,
+          ledgerClient,
+          userId: "app-user",
+          hashingSchemeVersion: hashingSchemeVersion as never,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     }
   });
 

@@ -18,10 +18,33 @@
   and the hashing library in `/browser`).
 - **The prepared transaction must be the requested one.** A matching hash only proves the participant hashed the bytes
   it returned, so `prepare` also reads the transaction's metadata and refuses (-32603 `submitted: false`, before
-  anything is signed) one whose `actAs` is not exactly `[partyId]`, whose command ID differs, or whose synchronizer is
-  neither the requested one nor its physical form (`<id>::<protocol version>-<serial>`). The cause names the field, to
-  `onError` only. The transaction's nodes are not compared with the command the policy approved: the participant (and
-  a custom ledger port) is trusted for the transaction's ledger effects.
+  `appConfirm`, Privy's `signRawHash`, the managed policy or Privy raw signing) one:
+  - answered under another hashing scheme than the backend's `hashingSchemeVersion` (checked before hashing, so a
+    participant cannot downgrade V3 to V2 and drop the signed `maxRecordTime`);
+  - whose `actAs` is not exactly `[partyId]`, whose command ID differs, or whose synchronizer is neither the requested
+    one nor its physical form (`<id>::<protocol version>-<serial>`);
+  - whose `preparationTime` is absent, zero or outside the prepare call widened by the new
+    `CANTON_PRIVY_CIP103_CLOCK_SKEW_MS` (5 minutes, `/server`) on each side: from the backend's clock before it asked
+    the ledger to the clock once the ledger answered, so a transaction prepared earlier (a replayed or cached one) or
+    dated in the future is refused;
+  - under hashing scheme V3, with no `maxRecordTime`, with one later than the operation's requested expiry, with one at
+    or before its own `preparationTime`, or with one leaving less than a second to sign, counted from the ledger's
+    answer. The participant may set an earlier bound than requested, never a later one, and the operation's expiry is
+    clamped to it.
+
+  The cause names the field (and the scheme or `preparationTime`), to `onError` only; the client message carries no
+  data. `execute` runs the same checks on the binding token's transaction before the ledger (defense in depth against
+  a forged token, -32603 "The prepared operation does not match its transaction.", `submitted: false`): the subject,
+  a `maxRecordTime` no later than the operation's expiry and required under V3, a `preparationTime` between the
+  operation's `expiresAt` less 24 hours and 5 minutes and its `issuedAt` plus 5 minutes, and an operation prepared
+  under the backend's own `hashingSchemeVersion` (an operation from an instance configured for another scheme, or
+  in flight across a scheme change, fails closed). `readAs` is not in the prepared transaction (only the prepare
+  request carries it; `PreparedTransaction` metadata holds `actAs` and the command ID, and neither hashing scheme
+  covers `readAs`), so it cannot be checked from the signed bytes: the backend always sends `readAs: []` itself, and a
+  custom port must forward exactly that. Disclosed contracts are covered through the transaction's `inputContracts`.
+  The transaction's nodes are not compared with the command the policy approved: the participant (and a custom ledger
+  port) is trusted for the transaction's ledger effects.
+
 - **Party onboarding recomputes the topology multi-hash and binds the topology to the request.** `prepareParty` no
   longer signs the participant's `multiHashHex`. It reads the generated topology transactions (a strict hand decoder in
   `src/server/party-topology.ts`, `@noble/hashes` only: fields ascending, known to the message's proto version (30 or
@@ -51,6 +74,20 @@
   be …"). `createNodeSdkPartyLedger` implements it (read once; a failure is asked again on the next call; another
   shape is `TRANSPORT_INVALID_RESPONSE`). Custom ports and test doubles must also return the real topology Canton
   generates and its multi-hash: a placeholder transaction or hash is now refused.
+- **The backend owns the hashing scheme.** `createCantonPrivyCip103Backend` and `createCantonPrivyServer` (`/server`,
+  and `createNodeSdkCantonPrivyServer` in `/node-sdk`) take `hashingSchemeVersion`: `HASHING_SCHEME_VERSION_V2` (the
+  default when absent) or `HASHING_SCHEME_VERSION_V3`; anything else, `null` included, refuses construction with
+  `INVALID_SIGNING_REQUEST`. It is the only way to choose V3.
+- **`CantonPrivyCip103Ledger.prepareSubmission` input gains a required `hashingSchemeVersion`**, the backend's scheme.
+  The port must prepare under it and answer with the scheme it hashed under; an answer under another scheme is refused
+  (-32603 `submitted: false`). A port that hard-codes V2 is refused by a V3 backend.
+- **`createNodeSdkCip103Ledger` no longer takes `hashingSchemeVersion`**: it prepares under the scheme each call names.
+  Passing the option refuses construction with `INVALID_SIGNING_REQUEST`, naming the backend option that replaces it.
+- **Ports must return a transaction prepared during the call**: its `preparationTime` within the prepare call ±5
+  minutes (`CANTON_PRIVY_CIP103_CLOCK_SKEW_MS`). Test doubles that hard-code a `preparationTime` are refused.
+- **Under V3, `maxRecordTime` is required.** The backend sends `input.maxRecordTime` under V3 only; the port must
+  forward it whenever it is given, and the transaction must carry it. The participant may set it earlier than
+  requested, never later.
 
 - **The core no longer depends on a Canton client.** `@fairmint/canton-node-sdk` is now an optional peer dependency
   (`>=0.0.297 <0.1.0`), used only by the new `@fairmint/canton-privy-sdk/node-sdk` entry (server only). The root,
@@ -153,19 +190,19 @@ publicKeyDerBase64 }` the wallet config takes from Privy's base64 PKCS#8 P-256 k
   by default (deny by default): an app that wants long approval raises `ttlMs` on the backend and `maxPreparedTtlMs` on
   its providers, explicitly. The verifier accepts an operation of up to 24 hours from any instance holding the secret.
 - New root exports: `CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS` (5 minutes) and `CANTON_PRIVY_MAX_PREPARED_TTL_MS` (24 hours).
-- **The operation never outlives the ledger's bound.** The backend sends the operation's expiry as the prepare
-  request's `maxRecordTime`. The expiry is `min(issuedAt + ttlMs, a transfer's or burn request's executeBefore, the
-maxRecordTime the prepared transaction carries)`, read from the transaction's own metadata, never from the port. Only
-  hashing scheme V3 covers `maxRecordTime` (`@canton-network/core-tx-hashing` refuses a V2 transaction that carries one,
-  `FIELD_NOT_COVERED_BY_SCHEME`), so under V3 the synchronizer refuses the transaction after the expiry too; under V2
-  the binding token alone bounds it. A command whose `executeBefore` is less than a second away is refused before the
-  ledger is called (-32602, `submitted: false`), even under a custom `authorizeCommand`; the default token-wallet policy
-  already refused a past one. A transaction whose `maxRecordTime` is later than requested, or leaves less than a second
-  to sign, is -32603 `submitted: false` and nothing is issued.
-- `CantonPrivyCip103Ledger.prepareSubmission` gains an optional `input.maxRecordTime` (ISO-8601). Custom ports forward
-  it as the prepare request's `maxRecordTime` only under `HASHING_SCHEME_VERSION_V3`; under V2 they leave it out, since
-  the backend cannot verify a V2 transaction that carries one. It is optional, so existing ports keep working.
-  `createNodeSdkCip103Ledger` forwards it under V3 only (its default is V2).
+- **The operation never outlives the ledger's bound.** Under hashing scheme V3 the backend sends the operation's expiry
+  as the prepare request's `maxRecordTime`. The expiry is `min(issuedAt + ttlMs, a transfer's or burn request's
+executeBefore, the maxRecordTime the prepared transaction carries)`, read from the transaction's own metadata, never
+  from the port. Only hashing scheme V3 covers `maxRecordTime` (`@canton-network/core-tx-hashing` refuses a V2
+  transaction that carries one, `FIELD_NOT_COVERED_BY_SCHEME`), so under V3 the synchronizer refuses the transaction
+  after the expiry too; under V2 the backend sends no `maxRecordTime` and the binding token alone bounds the operation.
+  A command whose `executeBefore` is less than a second away is refused before the ledger is called (-32602,
+  `submitted: false`), even under a custom `authorizeCommand`; the default token-wallet policy already refused a past
+  one. A transaction whose `maxRecordTime` is later than requested, or leaves less than a second to sign once the
+  ledger answered, is -32603 `submitted: false` and nothing is issued.
+- `CantonPrivyCip103Ledger.prepareSubmission` gains `input.maxRecordTime` (ISO-8601), given under
+  `HASHING_SCHEME_VERSION_V3` only. Ports forward it as the prepare request's `maxRecordTime` whenever it is given
+  (**Breaking**, see above: a V3 transaction without it is refused). `createNodeSdkCip103Ledger` does.
 - The internal issuer takes an optional `notAfterMs` and issues `expiresAt = min(issuedAt + ttlMs, notAfterMs)`.
 - With a longer lifetime, execute's ledger deduplication period grows with it (up to 24 hours + 5 minutes, still under
   Canton's 7-day default maximum), and so do the replay-claim window and the window an approval may take.

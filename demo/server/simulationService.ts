@@ -237,6 +237,10 @@ export class SimulationLedger {
         synchronizerId: input.synchronizerId,
         note: JSON.stringify(payload),
         preparationTimeMs: this.#now(),
+        hashingSchemeVersion: input.hashingSchemeVersion,
+        ...(input.maxRecordTime !== undefined
+          ? { maxRecordTime: input.maxRecordTime }
+          : {}),
       });
     },
     executeSubmissionAndWait: async (input) => {

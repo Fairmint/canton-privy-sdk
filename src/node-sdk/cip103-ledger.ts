@@ -75,6 +75,14 @@ export function createNodeSdkCip103Ledger(options: {
    */
   readonly synchronizerParty?: string;
 }): Required<CantonPrivyCip103Ledger> {
+  // The port took a scheme before rc.14; refuse it by name rather than silently preparing under the backend's default.
+  if (isRecord(options) && "hashingSchemeVersion" in options) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "hashingSchemeVersion moved to the backend: pass it to createCantonPrivyServer, createNodeSdkCantonPrivyServer or createCantonPrivyCip103Backend.",
+    );
+  }
   const { ledgerClient } = options;
   if (
     !isRecord(ledgerClient) ||

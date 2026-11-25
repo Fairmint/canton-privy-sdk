@@ -133,6 +133,7 @@ try {
       "  ],",
       "  server: [",
       '    "CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS",',
+      '    "CANTON_PRIVY_CIP103_CLOCK_SKEW_MS",',
       '    "CANTON_PRIVY_CIP103_TOKEN_WALLET_ACTION_RULES",',
       '    "CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES",',
       '    "allowCantonPrivyCip103Choices",',

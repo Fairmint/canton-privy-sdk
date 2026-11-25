@@ -14,6 +14,7 @@ import {
   createCantonPrivyFetchClient,
 } from "../src/browser.js";
 import {
+  CANTON_PRIVY_CIP103_CLOCK_SKEW_MS,
   createCantonPrivyCip103Provider as createManagedProvider,
   createInMemoryCantonPrivyReplayStore,
   type CantonPrivyCip103ErrorEvent,
@@ -24,6 +25,7 @@ import {
   checkPreparedTransactionHash,
   checkPreparedTransactionTimes,
   isSameSynchronizer,
+  microsOf,
   preparedSubjectMismatch,
   type PreparedTransactionMetadata,
 } from "../src/server/prepared-hash.js";
@@ -629,6 +631,8 @@ describe("binding the prepared transaction's subject and times", () => {
   });
 
   it("accepts a preparationTime anywhere in the prepare call widened by the skew allowance, and nothing outside", () => {
+    // The backend passes its own allowance, a constant of its own (not the deduplication margin).
+    expect(CANTON_PRIVY_CIP103_CLOCK_SKEW_MS).toBe(SKEW);
     for (const at of [micros(T - SKEW), micros(T + 200 + SKEW)]) {
       expect(
         checkPreparedTransactionTimes(
@@ -706,6 +710,117 @@ describe("binding the prepared transaction's subject and times", () => {
         ok: false,
         field: "maxRecordTime",
         reason: "not-after-preparation",
+      });
+    }
+  });
+
+  it("measures the second left to sign from the participant's answer, not the request", async () => {
+    // checkedAtMs is T + 200: a bound at T + 1100 left a second from the request but not from the answer.
+    expect(
+      checkPreparedTransactionTimes(
+        metadata({ maxRecordTimeMicros: micros(T + 1_100) }),
+        times(),
+      ),
+    ).toEqual({ ok: false, field: "maxRecordTime", reason: "no-time" });
+    expect(
+      checkPreparedTransactionTimes(
+        metadata({ maxRecordTimeMicros: micros(T + 1_200) }),
+        times(),
+      ),
+    ).toEqual({ ok: true, notAfterMs: T + 1_200 });
+  });
+
+  it("compares a fractional clock reading without throwing", () => {
+    const fractional = {
+      scheme: "HASHING_SCHEME_VERSION_V3" as const,
+      requestedNotAfterMs: T + 5 * 60_000 + 0.5,
+      preparedAtMs: T + 0.5,
+      checkedAtMs: T + 200.25,
+      clockSkewMs: SKEW,
+    };
+    expect(
+      checkPreparedTransactionTimes(
+        metadata({ maxRecordTimeMicros: micros(T + 5 * 60_000) }),
+        fractional,
+      ),
+    ).toEqual({ ok: true, notAfterMs: T + 5 * 60_000 });
+    expect(
+      checkPreparedTransactionTimes(
+        metadata({ preparationTimeMicros: micros(T - SKEW) - 1n }),
+        fractional,
+      ),
+    ).toEqual({ ok: false, field: "preparationTime", reason: "out-of-window" });
+    expect(microsOf(1.9)).toBe(1_000n);
+    expect(() => microsOf(Number.NaN)).toThrowError(RangeError);
+  });
+
+  it("prepares and executes on an injected clock with a fractional reading, under V2 and V3", async () => {
+    for (const hashingSchemeVersion of [
+      "HASHING_SCHEME_VERSION_V2",
+      "HASHING_SCHEME_VERSION_V3",
+    ] as const) {
+      const key = await createEd25519Key();
+      const errors: CantonPrivyCip103ErrorEvent[] = [];
+      // The participant prepares on the whole-millisecond clock; the backend reads half a millisecond later.
+      const { backend, ledger } = await createTestBackend({
+        now: () => Date.now() + 0.5,
+        ledger: createTestLedger(),
+        hashingSchemeVersion,
+        onError: (event) => errors.push(event),
+      });
+      const prepared = await backend.handle(
+        envelope("prepare", key, {
+          commandId: "cmd-1",
+          command: MINT_OFFER_ACCEPT,
+        }),
+        { type: "session" },
+      );
+      expect(errors).toEqual([]);
+      expect(prepared.status).toBe(200);
+      const op = (
+        prepared.body as {
+          result: {
+            operationId: string;
+            requestId: string;
+            bindingToken: string;
+            payloadHex: string;
+          };
+        }
+      ).result;
+      const executed = await backend.handle(
+        envelope("execute", key, {
+          operationId: op.operationId,
+          requestId: op.requestId,
+          bindingToken: op.bindingToken,
+          publicKeyBase64: key.publicKeyBase64,
+          signatureBase64: bytesToBase64(
+            await key.sign(fromHex(op.payloadHex)),
+          ),
+        }),
+        { type: "session" },
+      );
+      expect(executed.status).toBe(200);
+      expect(ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("refuses a hashingSchemeVersion other than V2 or V3 when the backend is built", async () => {
+    for (const hashingSchemeVersion of [
+      "HASHING_SCHEME_VERSION_V4",
+      "V3",
+      "hashing_scheme_version_v3",
+      "",
+      null,
+      3,
+    ]) {
+      await expect(
+        createTestBackend({
+          hashingSchemeVersion: hashingSchemeVersion as never,
+        }),
+      ).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message:
+          "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2 or HASHING_SCHEME_VERSION_V3.",
       });
     }
   });
@@ -843,41 +958,90 @@ describe("binding the prepared transaction's subject and times", () => {
   });
 
   // Defense in depth at execute: a binding token minted with the backend's own secret (a leaked secret, or a bug) whose
-  // transaction is correctly hashed, but not the operation's.
-  for (const [name, field, scheme, build] of [
-    [
-      "for another party",
-      "actAs",
-      "HASHING_SCHEME_VERSION_V2",
-      () => ({ actAs: [`attacker::1220${"ef".repeat(32)}`] }),
-    ],
-    [
-      "under another command ID",
-      "commandId",
-      "HASHING_SCHEME_VERSION_V2",
-      () => ({ commandId: "cmd-other" }),
-    ],
-    [
-      "on another synchronizer",
-      "synchronizerId",
-      "HASHING_SCHEME_VERSION_V2",
-      () => ({ synchronizerId: "other-domain::1220abcd" }),
-    ],
-    [
-      "whose maxRecordTime is later than the operation's expiry",
-      "maxRecordTime",
-      "HASHING_SCHEME_VERSION_V3",
-      () => ({
+  // transaction is correctly hashed, but not the operation's, or not under the backend's scheme.
+  const differs = (field: string) =>
+    `The prepared transaction's ${field} differs from the operation's.`;
+  const forgedRows: readonly {
+    readonly name: string;
+    readonly cause: string;
+    readonly scheme: TestHashingScheme;
+    /** The backend's own scheme, when it is not the token's. */
+    readonly backendScheme?: TestHashingScheme;
+    readonly build: () => Partial<
+      Parameters<typeof buildPreparedTransaction>[0]
+    >;
+  }[] = [
+    {
+      name: "for another party",
+      cause: differs("actAs"),
+      scheme: "HASHING_SCHEME_VERSION_V2",
+      build: () => ({ actAs: [`attacker::1220${"ef".repeat(32)}`] }),
+    },
+    {
+      name: "under another command ID",
+      cause: differs("commandId"),
+      scheme: "HASHING_SCHEME_VERSION_V2",
+      build: () => ({ commandId: "cmd-other" }),
+    },
+    {
+      name: "on another synchronizer",
+      cause: differs("synchronizerId"),
+      scheme: "HASHING_SCHEME_VERSION_V2",
+      build: () => ({ synchronizerId: "other-domain::1220abcd" }),
+    },
+    {
+      name: "prepared two days before the operation was issued",
+      cause: differs("preparationTime"),
+      scheme: "HASHING_SCHEME_VERSION_V2",
+      build: () => ({ preparationTimeMs: Date.now() - 48 * 60 * MINUTE }),
+    },
+    {
+      name: "prepared ten minutes after the operation was issued",
+      cause: differs("preparationTime"),
+      scheme: "HASHING_SCHEME_VERSION_V2",
+      build: () => ({ preparationTimeMs: Date.now() + 10 * MINUTE }),
+    },
+    {
+      name: "prepared at the epoch",
+      cause: differs("preparationTime"),
+      scheme: "HASHING_SCHEME_VERSION_V2",
+      build: () => ({ preparationTimeMs: 0 }),
+    },
+    {
+      name: "whose maxRecordTime is later than the operation's expiry",
+      cause: differs("maxRecordTime"),
+      scheme: "HASHING_SCHEME_VERSION_V3",
+      build: () => ({
         maxRecordTime: new Date(Date.now() + 60 * MINUTE).toISOString(),
       }),
-    ],
-    [
-      "under V3 without a maxRecordTime",
-      "maxRecordTime",
-      "HASHING_SCHEME_VERSION_V3",
-      () => ({}),
-    ],
-  ] as const) {
+    },
+    {
+      name: "under V3 without a maxRecordTime",
+      cause: differs("maxRecordTime"),
+      scheme: "HASHING_SCHEME_VERSION_V3",
+      build: () => ({}),
+    },
+    {
+      // A sibling instance still configured for V2: its operation carries no signed maxRecordTime.
+      name: "under V2, to a V3 backend",
+      cause:
+        "The prepared operation's hashingSchemeVersion differs from the backend's.",
+      scheme: "HASHING_SCHEME_VERSION_V2",
+      backendScheme: "HASHING_SCHEME_VERSION_V3",
+      build: () => ({}),
+    },
+    {
+      name: "under V3, to a V2 backend",
+      cause:
+        "The prepared operation's hashingSchemeVersion differs from the backend's.",
+      scheme: "HASHING_SCHEME_VERSION_V3",
+      backendScheme: "HASHING_SCHEME_VERSION_V2",
+      build: () => ({
+        maxRecordTime: new Date(Date.now() + 4 * MINUTE).toISOString(),
+      }),
+    },
+  ];
+  for (const { name, cause, scheme, backendScheme, build } of forgedRows) {
     it(`refuses to execute an operation whose binding token carries a transaction ${name}`, async () => {
       const key = await createEd25519Key();
       const built = await buildPreparedTransaction({
@@ -888,7 +1052,7 @@ describe("binding the prepared transaction's subject and times", () => {
       });
       const errors: CantonPrivyCip103ErrorEvent[] = [];
       const { backend, ledger } = await createTestBackend({
-        hashingSchemeVersion: scheme,
+        hashingSchemeVersion: backendScheme ?? scheme,
         onError: (event) => errors.push(event),
       });
       const forger = await createCantonPrivyOperationIssuer({
@@ -933,9 +1097,7 @@ describe("binding the prepared transaction's subject and times", () => {
         },
       });
       expect(ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
-      expect((errors[0]?.cause as Error).message).toBe(
-        `The prepared transaction's ${field} differs from the operation's.`,
-      );
+      expect((errors[0]?.cause as Error).message).toBe(cause);
     });
   }
 

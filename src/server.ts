@@ -73,11 +73,16 @@ import {
   type ExternalPartyLookupAnswer,
 } from "./internal/external-parties.js";
 import { classifyLedgerFailure } from "./internal/ledger-errors.js";
-import { CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS } from "./internal/lifetime.js";
+import {
+  CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+  CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+} from "./internal/lifetime.js";
 import {
   checkPreparedTransactionHash,
   checkPreparedTransactionTimes,
+  microsOf,
   preparedSubjectMismatch,
+  type PreparedTransactionMetadata,
 } from "./server/prepared-hash.js";
 import { checkPartyTopology } from "./server/party-topology.js";
 import {
@@ -1143,8 +1148,9 @@ export interface CantonPrivyCip103Ledger {
    * of it as hex, and the scheme it was hashed under. Before anything is signed, the backend refuses with -32603
    * `submitted: false`: another scheme than requested; a hash it cannot recompute from the transaction (with
    * `@canton-network/core-tx-hashing`) or that differs; a transaction whose metadata acts as anyone but the party, names
-   * another command ID or synchronizer, was not prepared during this call (its `preparationTime`, within 5 minutes of
-   * clock skew), or, under V3, carries no `maxRecordTime` or a later one than requested.
+   * another command ID or synchronizer, was not prepared during this call (its `preparationTime`, within
+   * {@link CANTON_PRIVY_CIP103_CLOCK_SKEW_MS} of clock skew), or, under V3, carries no `maxRecordTime` or a later one
+   * than requested.
    */
   prepareSubmission(input: {
     readonly partyId: string;
@@ -1472,6 +1478,11 @@ export interface CantonPrivyCip103ErrorEvent {
  * duration (Canton's default is 7 days) must stay above `ttlMs` plus this.
  */
 export const CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS = 5 * 60_000;
+/**
+ * How far a prepared transaction's `preparationTime` may lie outside the backend's prepare call (before the request,
+ * after the answer): the allowance for clock skew between the backend and the participant.
+ */
+export const CANTON_PRIVY_CIP103_CLOCK_SKEW_MS = 5 * 60_000;
 /** How long a backend keeps the ledger's connected synchronizer. */
 const SYNCHRONIZER_CACHE_MS = 60_000;
 
@@ -1639,8 +1650,11 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   if (typeof options.resolveAccount !== "function") {
     throw invalidOption("resolveAccount is required.");
   }
+  // Only an absent option takes the default: null (or any other non-scheme) is refused, never read as V2.
   const hashingSchemeVersion: CantonPrivyCip103HashingScheme =
-    options.hashingSchemeVersion ?? "HASHING_SCHEME_VERSION_V2";
+    options.hashingSchemeVersion === undefined
+      ? "HASHING_SCHEME_VERSION_V2"
+      : options.hashingSchemeVersion;
   if (!HASHING_SCHEMES.includes(hashingSchemeVersion)) {
     throw invalidOption(
       "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2 or HASHING_SCHEME_VERSION_V3.",
@@ -2292,7 +2306,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       requestedNotAfterMs: notAfterMs,
       preparedAtMs,
       checkedAtMs: now(),
-      clockSkewMs: CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS,
+      clockSkewMs: CANTON_PRIVY_CIP103_CLOCK_SKEW_MS,
     });
     if (!times.ok) {
       if (times.reason === "later") {
@@ -2425,6 +2439,47 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     return unique[0];
   }
 
+  /**
+   * Execute's check of the transaction's times against the operation (a forged or buggy token), the first field that
+   * does not fit or undefined. Prepare issued the operation after the participant answered, and its expiry is at most
+   * the prepare request's time plus a lifetime of at most {@link CANTON_PRIVY_MAX_PREPARED_TTL_MS} (another instance may
+   * have prepared it), so a genuine `preparationTime` lies in `[expiresAt - CANTON_PRIVY_MAX_PREPARED_TTL_MS - skew,
+   * issuedAt + skew]`. Under this backend's V3 the transaction must carry a `maxRecordTime`, and any `maxRecordTime`
+   * must be no later than the operation's expiry (prepare clamped the expiry to it, to the millisecond).
+   */
+  function preparedOperationTimesMismatch(
+    metadata: PreparedTransactionMetadata,
+    operation: { readonly issuedAt: string; readonly expiresAt: string },
+  ): "preparationTime" | "maxRecordTime" | undefined {
+    const issuedAtMs = Date.parse(operation.issuedAt);
+    const expiresAtMs = Date.parse(operation.expiresAt);
+    if (!Number.isFinite(issuedAtMs) || !Number.isFinite(expiresAtMs)) {
+      return "preparationTime";
+    }
+    const preparation = metadata.preparationTimeMicros;
+    if (
+      preparation <= 0n ||
+      preparation <
+        microsOf(
+          expiresAtMs -
+            CANTON_PRIVY_MAX_PREPARED_TTL_MS -
+            CANTON_PRIVY_CIP103_CLOCK_SKEW_MS,
+        ) ||
+      preparation > microsOf(issuedAtMs + CANTON_PRIVY_CIP103_CLOCK_SKEW_MS)
+    ) {
+      return "preparationTime";
+    }
+    const maxRecordTime = metadata.maxRecordTimeMicros;
+    if (maxRecordTime === undefined) {
+      return hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
+        ? "maxRecordTime"
+        : undefined;
+    }
+    return maxRecordTime > microsOf(expiresAtMs) + 999n
+      ? "maxRecordTime"
+      : undefined;
+  }
+
   async function execute(
     account: CantonPrivyCip103Account,
     params: unknown,
@@ -2458,6 +2513,19 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       );
     }
     const commandId = state.commandId;
+    // Deny by default: only an operation prepared under this backend's scheme. A token from an instance configured for
+    // another scheme (a V2 one carries no signed maxRecordTime) fails closed, in-flight operations during a scheme
+    // change included.
+    if (state.hashingSchemeVersion !== hashingSchemeVersion) {
+      throw fail(
+        CODES.internalError,
+        "The prepared operation does not match its transaction.",
+        { commandId, submitted: false },
+        new Error(
+          "The prepared operation's hashingSchemeVersion differs from the backend's.",
+        ),
+      );
+    }
     // Defense in depth: the transaction executed is the one whose hash the party signed. `prepare` already checked it,
     // so this fails only on a forged binding token (a leaked secret) or a bug; the operation is already claimed in the
     // replay store by then, and the participant would refuse the pair anyway.
@@ -2474,28 +2542,22 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         checked.cause,
       );
     }
-    // The same defense for what the transaction says: this party only, this command, the operation's synchronizer, and
-    // a ledger bound no later than the operation's expiry (required under V3, as at prepare).
-    const mismatch = preparedSubjectMismatch(checked.metadata, {
-      partyId: operation.partyId,
-      commandId,
-      synchronizerId: operation.synchronizerId,
-    });
-    const maxRecordTime = checked.metadata.maxRecordTimeMicros;
-    const expiresAtMs = Date.parse(operation.expiresAt);
-    const unbound =
-      mismatch === undefined &&
-      (maxRecordTime === undefined
-        ? state.hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
-        : !Number.isFinite(expiresAtMs) ||
-          maxRecordTime > BigInt(expiresAtMs) * 1_000n + 999n);
-    if (mismatch !== undefined || unbound) {
+    // The same defense for what the transaction says: this party only, this command, the operation's synchronizer, a
+    // preparationTime the operation's own times allow, and a ledger bound no later than the operation's expiry
+    // (required under V3, as at prepare).
+    const mismatch =
+      preparedSubjectMismatch(checked.metadata, {
+        partyId: operation.partyId,
+        commandId,
+        synchronizerId: operation.synchronizerId,
+      }) ?? preparedOperationTimesMismatch(checked.metadata, operation);
+    if (mismatch !== undefined) {
       throw fail(
         CODES.internalError,
         "The prepared operation does not match its transaction.",
         { commandId, submitted: false },
         new Error(
-          `The prepared transaction's ${mismatch ?? "maxRecordTime"} differs from the operation's.`,
+          `The prepared transaction's ${mismatch} differs from the operation's.`,
         ),
       );
     }

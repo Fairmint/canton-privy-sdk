@@ -643,6 +643,24 @@ await assert.rejects(
   }),
   /moved to @fairmint.canton-privy-sdk.node-sdk/,
 );
+// The scheme belongs to the backend: a JavaScript caller still passing it to the port is refused, not run under V2.
+assert.throws(
+  () => createNodeSdkCip103Ledger({ ledgerClient: nodeSdkClient, userId: "app-user", hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3" }),
+  /hashingSchemeVersion moved to the backend/,
+);
+await assert.rejects(
+  createNodeSdkCantonPrivyServer({
+    ledgerClient: nodeSdkClient,
+    userId: "app-user",
+    audience: "compat-node-sdk",
+    network: "canton:devnet",
+    secret: "compatibility-server-secret-32-bytes!!",
+    synchronizerId: "global-domain::1220abcd",
+    verifyRequest: async () => null,
+    hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4",
+  }),
+  /hashingSchemeVersion must be/,
+);
 console.log("CIP-0103 provider runtime smoke passed for both wallet kinds, createCantonPrivyServer and createNodeSdkCantonPrivyServer.");
 `;
 
