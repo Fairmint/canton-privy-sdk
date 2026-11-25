@@ -708,14 +708,6 @@ export interface CantonPrivyCip103Wire {
     readonly result: { readonly partyId: string; readonly exists: boolean };
   };
   /**
-   * Every party of the account's key that this participant knows: the parties whose namespace is the key's
-   * fingerprint (parties of the key on other participants are not visible). The account is any party ID in that
-   * namespace (the browser sends its first requested hint's party ID, `hints[0]::fingerprint`); only its key counts,
-   * so `resolveAccount` must not require the app's own party record for it. `hints` (at most 8) are looked up exactly
-   * as well when the participant's list does not show them, so a hint the app is about to suggest or recover is never
-   * missed. A read: it creates and records nothing.
-   */
-  /**
    * Asks the backend whether the caller may approve, reject or close an organization operation it prepared: it checks the
    * binding token (this backend's, this account's, unexpired, an organization operation) and then its
    * `organization.authorizeActor` hook. Nothing is signed or submitted. Server only: the organization functions call it
@@ -761,6 +753,14 @@ export interface CantonPrivyCip103Wire {
       readonly claimed?: true;
     };
   };
+  /**
+   * Every party of the account's key that this participant knows: the parties whose namespace is the key's
+   * fingerprint (parties of the key on other participants are not visible). The account is any party ID in that
+   * namespace (the browser sends its first requested hint's party ID, `hints[0]::fingerprint`); only its key counts,
+   * so `resolveAccount` must not require the app's own party record for it. `hints` (at most 8) are looked up exactly
+   * as well when the participant's list does not show them, so a hint the app is about to suggest or recover is never
+   * missed. A read: it creates and records nothing.
+   */
   readonly listParties: {
     readonly params: { readonly hints?: readonly string[] };
     readonly result: CantonPrivyPartyList;

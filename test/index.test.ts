@@ -1414,6 +1414,26 @@ describe("privy-managed wallet resolution and onboarding", () => {
     expect(partyLedger.generateTopology).not.toHaveBeenCalled();
   });
 
+  it.each(["legacyExternalIds", "chainType", "resourcekey"])(
+    "refuses a managed wallet with the unknown field %s before any Privy call",
+    async (field) => {
+      const { adapter, policy, partyLedger, wallet, onboard } =
+        await managedSetup();
+      await expect(
+        onboard({
+          wallet: { ...wallet, [field]: "x" } as typeof wallet,
+        }),
+      ).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message: expect.stringMatching(/^wallet takes only kind, /u),
+      });
+      expect(adapter.findWalletByExternalId).not.toHaveBeenCalled();
+      expect(adapter.createWallet).not.toHaveBeenCalled();
+      expect(policy.authorize).not.toHaveBeenCalled();
+      expect(partyLedger.generateTopology).not.toHaveBeenCalled();
+    },
+  );
+
   it("rechecks expiry after policy evaluation before raw signing", async () => {
     let now = Date.now();
     const { adapter, onboard } = await managedSetup({

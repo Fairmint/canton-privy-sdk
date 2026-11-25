@@ -153,6 +153,8 @@ signal? })`, and the core requires the wallet's external ID to be exactly the de
 - **`createNodeSdkCip103Ledger` no longer takes `hashingSchemeVersion`**: it prepares under the scheme each call names.
   It refuses any option other than `ledgerClient`, `userId` and `synchronizerParty` with `INVALID_SIGNING_REQUEST`, so
   a scheme passed to it is refused, not silently ignored.
+- **A managed wallet config refuses unknown fields** (`INVALID_SIGNING_REQUEST`, before any Privy call): a leftover
+  `legacyExternalIds` or `chainType` fails loudly instead of quietly selecting a new wallet, and so a new party.
 - **Ports must return a transaction prepared during the call**: its `preparationTime` within the prepare call ±5
   minutes (`CANTON_PRIVY_CIP103_CLOCK_SKEW_MS`). Test doubles that hard-code a `preparationTime` are refused.
 - **Under V3, `maxRecordTime` is required.** `prepareSubmission`'s input is a union on the scheme: under
@@ -384,7 +386,6 @@ executeBefore, the maxRecordTime the prepared transaction carries)`, read from t
 - A managed wallet with no authorization key (missing, empty or blank fields, not base64) is refused on the provider,
   onboarding (with `allowCreate`) and `/privy-node` paths before any Privy request, wallet creation, policy call or
   ledger call, without its key reference or key in the error or `toSafeCantonPrivyError`.
-
 - Organization wallets on this release's checks: the organization tests run on real prepared transactions and real
   topologies (the test ledger on the fixed clock), with `findWalletByExternalId`, no SDK `chainType` and a required
   `partyHint`, and the executed transaction is exactly the bytes the ledger prepared, whose recomputed hash the quorum

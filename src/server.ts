@@ -1582,9 +1582,25 @@ interface ManagedSpec {
 const MAX_QUORUM_MEMBERS = 64;
 const P256_SPKI_PREFIX_BASE64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE";
 
+const MANAGED_WALLET_KEYS = [
+  "kind",
+  "resourceKey",
+  "displayName",
+  "authorizationKey",
+  "privy",
+  "policy",
+  "keyQuorum",
+  "additionalSignerIds",
+] as const;
+
 function validateManagedSpec(wallet: CantonPrivyManagedWallet): ManagedSpec {
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
+  // Unknown fields are refused, not ignored: a field that no longer exists (or a misspelt one) must not quietly
+  // select a new wallet and so a new party.
+  if (!isRecord(wallet) || !hasOnlyKeys(wallet, MANAGED_WALLET_KEYS)) {
+    throw invalid(`wallet takes only ${MANAGED_WALLET_KEYS.join(", ")}.`);
+  }
   const { privy, policy } = wallet;
   if (
     !isRecord(privy) ||
