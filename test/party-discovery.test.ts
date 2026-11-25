@@ -293,14 +293,18 @@ describe("backend listParties", () => {
   it("is -32601 without onboarding, and refuses bad params as not submitted", async () => {
     const key = await createEd25519Key();
     const noOnboarding = await backendWith(null);
-    expect(
-      (
-        await noOnboarding.handle(
-          envelope("listParties", accountOf(key), {}),
-          "s",
-        )
-      ).body,
-    ).toMatchObject({ error: { code: -32601 } });
+    // Every party operation, the listing included, is -32601 without onboarding.
+    for (const op of [
+      "listParties",
+      "findParty",
+      "prepareParty",
+      "allocateParty",
+    ] as const) {
+      expect(
+        (await noOnboarding.handle(envelope(op, accountOf(key), {}), "s")).body,
+        op,
+      ).toMatchObject({ error: { code: -32601 } });
+    }
 
     const backend = await backendWith(createTestPartyLedger());
     for (const params of [

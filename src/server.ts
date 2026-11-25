@@ -1577,7 +1577,10 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
    * token. A throw or a non-string leaves `subject` out.
    */
   readonly subjectOf?: (auth: TAuth) => string;
-  /** Party onboarding. Without it, `findParty`, `prepareParty` and `allocateParty` are -32601. */
+  /**
+   * Party onboarding. Without it, `listParties`, `findParty`, `prepareParty` and `allocateParty` are -32601. With it,
+   * `ledger` must implement `findParty` and `listParties` (construction refuses a port without either).
+   */
   readonly onboarding?: {
     readonly ledger: CantonPrivyPartyLedger;
     /**

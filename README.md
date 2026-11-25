@@ -415,9 +415,9 @@ const { status, body } = await backend.handle(await request.json(), {
 - `resolveAccount` receives `{ op }`. For `findParty`, `prepareParty` and `allocateParty` it checks key ownership only
   (the identity-linked key for user-signed callers, the SDK-resolved key for managed ones), since the party may not
   exist yet.
-- `onboarding` is optional; without it `findParty`, `prepareParty` and `allocateParty` answer -32601 (and
-  `findParty` does too when `onboarding.ledger` has no `findParty`). `authorizeParty` is deny by default (-32000) and
-  asked for `prepareParty` only.
+- `onboarding` is optional; without it `listParties`, `findParty`, `prepareParty` and `allocateParty` answer -32601.
+  With it, `onboarding.ledger` must implement both `findParty` and `listParties` (construction refuses a port without
+  either). `authorizeParty` is deny by default (-32000) and asked for `prepareParty` only.
 - `replayStore` and `synchronizerId` are optional (see the defaults table). `onError(event)` never receives `auth`
   (it often holds a token); pass `subjectOf: (auth) => auth.userId` to name the caller in `event.subject`.
 
@@ -461,7 +461,11 @@ Math.floor(ms / 1000), nanos: (ms % 1000) * 1_000_000 } } }`** (node-sdk's defau
   `allocateExternalParty` with the signed multi-hash (the backend's own); report a party that already existed as `already-existed`, including for a repeat of the same signed
   topology and `submissionId`. `allocate` also receives `partyHint`, the DER `publicKeyBase64` and the signed
   `multiHashHex`, so an existing allocation pipeline can re-check the party against the key and the multi-hash.
-  The optional `findParty({ partyId, ... })` answers `{ exists, hostedHere? }` for the exact party ID.
+- `CantonPrivyPartyLedger.findParty({ partyId, ... })` (required) answers `{ exists, hostedHere? }` for the exact
+  party ID (`GET /v2/parties/{party}`).
+- `CantonPrivyPartyLedger.listParties({ publicKeyFingerprint, ... })` (required) answers every party on this
+  participant whose namespace is the key's fingerprint, bounded in pages and time (`complete: false` when it stopped
+  early).
 - `connectedSynchronizers()` (optional) returns the participant's connected synchronizer IDs.
 
 What the backend enforces, and what the app must add:
