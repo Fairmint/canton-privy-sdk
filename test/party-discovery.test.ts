@@ -1590,7 +1590,13 @@ describe("createNodeSdkPartyLedger listParties", () => {
       complete: false,
     });
     expect(gets).toHaveLength(2);
-    await port.listParties(inputOf(key));
+    // That scan was incomplete too, so its directory was replaced again: the party allocated here is still listed.
+    await expect(port.listParties(inputOf(key))).resolves.toMatchObject({
+      parties: expect.arrayContaining([
+        { partyId: `new::${key.fingerprint}`, hostedHere: true },
+      ]),
+      complete: false,
+    });
     expect(gets).toHaveLength(3);
 
     // A scan a caller stopped waiting for is not reused either, even if it finishes incomplete.
