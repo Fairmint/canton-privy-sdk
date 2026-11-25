@@ -78,6 +78,7 @@ import {
   checkPreparedTransactionHash,
   isSameSynchronizer,
 } from "./server/prepared-hash.js";
+import { checkPartyTopology } from "./server/party-topology.js";
 import {
   HASHING_SCHEMES,
   UNSERVED_HTTP_STATUSES,
@@ -1300,7 +1301,16 @@ export type CantonPrivyCip103Op = keyof CantonPrivyCip103Wire;
  * API client: `generateExternalPartyTopology` and `allocateExternalParty`; see the README).
  */
 export interface CantonPrivyPartyLedger {
-  /** Generate the external party's topology for `publicKeyBase64` (DER) and its multi-hash, the bytes the key signs. */
+  /**
+   * This participant's unique identifier, `name::1220…` (the Ledger API's `GET /v2/parties/participant-id`, without a
+   * `PAR::` prefix). The backend refuses a topology that hosts the party anywhere else.
+   */
+  participantId(): Promise<string>;
+  /**
+   * Generate the external party's topology for `publicKeyBase64` (DER) and its multi-hash. The backend never signs the
+   * participant's word for either: it reads the transactions, refuses anything but this party on this participant with
+   * this key alone, recomputes the multi-hash from their bytes and refuses a mismatch, all before anything is signed.
+   */
   generateTopology(input: {
     readonly partyHint: string;
     readonly publicKeyBase64: string;
@@ -1324,7 +1334,7 @@ export interface CantonPrivyPartyLedger {
     /** The party's key, base64 DER, so an allocation pipeline can check the party against it again. */
     readonly publicKeyBase64: string;
     readonly publicKeyFingerprint: string;
-    /** The topology multi-hash the signature covers (what `generateTopology` returned), hex. */
+    /** The topology multi-hash the signature covers: the backend's own hash of `topologyTransactions`, hex. */
     readonly multiHashHex: string;
     readonly signatureBase64: string;
     readonly topologyTransactions: readonly string[];
@@ -1668,6 +1678,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     onboarding !== undefined &&
     (!isRecord(onboarding) ||
       !isRecord(onboarding.ledger) ||
+      typeof onboarding.ledger.participantId !== "function" ||
       typeof onboarding.ledger.generateTopology !== "function" ||
       typeof onboarding.ledger.allocate !== "function" ||
       (onboarding.ledger.findParty !== undefined &&
@@ -2517,6 +2528,31 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     };
   }
 
+  /** The port's participant, the only one a party may be hosted on. A failure creates nothing. */
+  async function participantUid(
+    party: NonNullable<typeof onboarding>,
+  ): Promise<string> {
+    let value: unknown;
+    try {
+      value = await party.ledger.participantId();
+    } catch (error) {
+      throw ledgerFailure(
+        error,
+        "The ledger could not name its participant.",
+        { submitted: false },
+        true,
+      );
+    }
+    if (typeof value !== "string") {
+      throw fail(
+        CODES.internalError,
+        "The ledger returned an invalid participant id.",
+        { submitted: false },
+      );
+    }
+    return value;
+  }
+
   async function prepareParty(
     party: NonNullable<typeof onboarding>,
     account: CantonPrivyCip103Account,
@@ -2596,6 +2632,25 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         "The ledger returned an invalid party topology.",
       );
     }
+    // Never the participant's word for what the key signs: the topology must be exactly this party, hosted here, with
+    // this key alone, and its multi-hash is recomputed from the bytes; refused before any signature or app hook.
+    const checked = checkPartyTopology(
+      topology.topologyTransactions,
+      topology.multiHashHex,
+      {
+        partyId: account.partyId,
+        publicKeyBase64: account.publicKeyBase64,
+        participantUid: await participantUid(party),
+      },
+    );
+    if (!checked.ok) {
+      throw fail(
+        CODES.internalError,
+        "The party topology could not be verified against the request; nothing was signed.",
+        { submitted: false },
+        checked.cause,
+      );
+    }
     try {
       return await issuer.issue<PartyState>({
         requestId,
@@ -2603,7 +2658,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         partyId: account.partyId,
         publicKeyBase64: account.publicKeyBase64,
         synchronizerId,
-        payloadHex: topology.multiHashHex,
+        payloadHex: checked.multiHashHex,
         context: { partyHint },
         state: {
           topologyTransactions: [...topology.topologyTransactions],
@@ -2867,6 +2922,26 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       throw fail(
         CODES.internalError,
         "The prepared operation carries no party topology.",
+      );
+    }
+    // Defense in depth: the topology allocated is the one whose hash the party signed, for this party and key, on this
+    // participant. `prepareParty` already checked it, so this fails only on a forged binding token (a leaked secret) or
+    // a bug; nothing reaches the ledger or the app's allocate hook.
+    const checked = checkPartyTopology(
+      state.topologyTransactions,
+      operation.payloadHex,
+      {
+        partyId: operation.partyId,
+        publicKeyBase64: operation.publicKeyBase64,
+        participantUid: await participantUid(party),
+      },
+    );
+    if (!checked.ok) {
+      throw fail(
+        CODES.internalError,
+        "The prepared party operation does not match its topology.",
+        { submitted: false },
+        checked.cause,
       );
     }
     const ledgerAllocate = () =>

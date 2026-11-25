@@ -37,6 +37,7 @@ import {
   privyCantonWallet,
   signRawHashWith,
 } from "./support.js";
+import { TEST_PARTICIPANT_UID, generatedTopology } from "./topology.js";
 
 const URL_ = "https://app.example/api/canton";
 const MINT_OFFER =
@@ -672,15 +673,28 @@ describe("createCantonPrivyServer end to end", () => {
     const ledgerClient: CantonPrivyNodeSdkLedgerClient = {
       getApiUrl: () => "https://participant.example",
       // The lookup finds nothing, so onboarding prepares and allocates.
-      makeGetRequest: async <T>() => ({ partyDetails: [] }) as T,
+      makeGetRequest: async <T>(url: string) =>
+        (url.endsWith("/v2/parties/participant-id")
+          ? { participantId: TEST_PARTICIPANT_UID }
+          : { partyDetails: [] }) as T,
       makePostRequest: async <T, Body = unknown>(url: string, body: Body) => {
         if (url.endsWith("/v2/parties/external/generate-topology")) {
-          partyId = `${(body as { partyHint: string }).partyHint}::${key.fingerprint}`;
+          const request = body as {
+            partyHint: string;
+            publicKey: { keyData: string };
+          };
+          partyId = `${request.partyHint}::${key.fingerprint}`;
+          const topology = await generatedTopology({
+            partyId,
+            publicKeyBase64: request.publicKey.keyData,
+          });
           return {
             partyId,
             publicKeyFingerprint: key.fingerprint,
-            topologyTransactions: ["dHg="],
-            multiHash: "EiCrzQ==",
+            topologyTransactions: topology.topologyTransactions,
+            multiHash: Buffer.from(topology.multiHashHex, "hex").toString(
+              "base64",
+            ),
           } as T;
         }
         if (url.endsWith("/v2/parties/external/allocate")) {

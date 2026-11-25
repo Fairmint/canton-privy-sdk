@@ -22,8 +22,32 @@
   neither the requested one nor its physical form (`<id>::<protocol version>-<serial>`). The cause names the field, to
   `onError` only. The transaction's nodes are not compared with the command the policy approved: the participant (and
   a custom ledger port) is trusted for the transaction's ledger effects.
+- **Party onboarding recomputes the topology multi-hash and binds the topology to the request.** `prepareParty` no
+  longer signs the participant's `multiHashHex`. It reads the generated topology transactions (a strict hand decoder in
+  `src/server/party-topology.ts`, `@noble/hashes` only: fields ascending, known to the message's proto version (30 or
+  31), defaults omitted, minimal varints, packed key usage, no trailing bytes, at most 4096 base64 characters) and
+  refuses anything but exactly one `ADD_REPLACE` serial-1 `PartyToParticipant` for the caller's `hint::fingerprint`,
+  party threshold 1, hosted only by the port's own participant (`participantId()`) with `CONFIRMATION` (and, in v31,
+  `ACTIVE`), whose only signing key, threshold 1, is the caller's key as DER SPKI Ed25519 with Canton's usages
+  (namespace, identity delegation, protocol). A second transaction, Canton 3.3's three-transaction shape, another
+  mapping, another party, key, participant or permission, an extra key or participant, an onboarding participant and
+  another operation or serial are all refused. It then recomputes Canton's multi-hash of those bytes (SHA-256 under
+  hash purpose 11 per transaction, then purpose 55 over the count and the deduplicated, sorted, length-prefixed hashes)
+  and refuses a participant hash that differs. Each refusal is -32603 `submitted: false`, before the operation is
+  issued, so before `appConfirm`, Privy's `signRawHash`, the managed policy and Privy raw signing; the cause names the
+  field, to `onError` only. The operation names the backend's own hash. `allocateParty` runs the same check on the
+  binding token's topology and signed hash before the app's `allocate` hook and the ledger (-32603 "The prepared party
+  operation does not match its topology.", `submitted: false`), against a forged token. The managed
+  `onboardCantonPrivyParty` goes through the same backend calls.
 
 ### Breaking
+
+- **`CantonPrivyPartyLedger` requires `participantId(): Promise<string>`**, the participant's unique identifier
+  (`name::1220…`, as the Ledger API's `GET /v2/parties/participant-id` names it, without a `PAR::` prefix): the only
+  participant a party's topology may host it on. A port without it is refused at construction ("onboarding must
+  be …"). `createNodeSdkPartyLedger` implements it (read once; a failure is asked again on the next call; another
+  shape is `TRANSPORT_INVALID_RESPONSE`). Custom ports and test doubles must also return the real topology Canton
+  generates and its multi-hash: a placeholder transaction or hash is now refused.
 
 - **The core no longer depends on a Canton client.** `@fairmint/canton-node-sdk` is now an optional peer dependency
   (`>=0.0.297 <0.1.0`), used only by the new `@fairmint/canton-privy-sdk/node-sdk` entry (server only). The root,
@@ -206,12 +230,33 @@ maxRecordTime the prepared transaction carries)`, read from the transaction's ow
   under another secret with a genuine signature over the prepared hash, an extra `preparedTransaction` param, another
   operation's signature and another operation's token are each refused as not submitted, the ledger is never called,
   neither operation is used up, and each then executes exactly the bytes its prepare returned.
+- Topology multi-hash (`test/party-topology.test.ts`): the multi-hash of a real Canton 3.7.2 generate-topology answer
+  (v31 and v30) and of the three-transaction vector (in any order) from `canton-network/wallet`; a repeat counted once;
+  agreement with `@canton-network/core-tx-visualizer` on the vectors and 200 random distinct sets; the decoder against
+  the visualizer's on the vectors and generated v30 and v31 variants; the test encoder reproducing the real vectors byte
+  for byte. Refused: another hash, zero or two transactions, a repeat, the three-transaction shape, another party,
+  namespace, key or participant, a raw key, an extra key or key threshold 2, party threshold 2, an extra or foreign
+  participant, observation or submission permission, a non-active v31 state or v30's onboarding flag, `REMOVE`, serial
+  2, another mapping, proto versions 29 and 32 or a mislabeled one, an unknown, duplicate, out-of-order or default
+  field, an unpacked usage, the deprecated scheme, invalid UTF-8, a non-minimal varint or length, truncated and
+  trailing bytes, non-standard base64, more than 4096 characters, a participant id with `PAR::`; 500 random inputs never
+  throw. End to end: v31 and v30 topologies issued under the backend's own hash and allocated; a tampered hash, a
+  foreign participant or a second transaction refused before `appConfirm`, `signRawHash`, the managed policy and raw
+  signing; a participant that cannot or does not name itself; forged binding tokens (hash A with topology B, a foreign
+  participant with its own hash, two transactions) refused before the allocate hook and the ledger; a port without
+  `participantId` refused at construction; `createNodeSdkPartyLedger`'s `participantId` (one read, retried after a
+  failure, other shapes refused). The test party ledger now generates the real topology (deterministic per party, as
+  Canton's is; the `deterministicMultiHash` option is gone), and so does the node-sdk compatibility check's participant.
 - A managed wallet with no authorization key (missing, empty or blank fields, not base64) is refused on the provider,
   onboarding (with `allowCreate`) and `/privy-node` paths before any Privy request, wallet creation, policy call or
   ledger call, without its key reference or key in the error or `toSafeCantonPrivyError`.
 
 ### Dependencies
 
+- Added `@canton-network/core-tx-visualizer` 1.18.0 (Apache-2.0) as an exact devDependency, the test oracle for the
+  topology multi-hash and decoder (1.18.0 is the first release that unwraps the `UntypedVersionedMessage` and reads v31;
+  its own `core-ledger-proto` 1.18.0 and `core-tx-hashing` 1.3.0 install under it, so the runtime pins stay 1.17.0 and
+  1.2.0). No runtime dependency was added: the topology check uses `@noble/hashes`.
 - `@fairmint/canton-node-sdk` moved from `dependencies` to an optional peer dependency (`>=0.0.297 <0.1.0`) and a
   devDependency (0.0.297, for the tests and the differential test).
 - Added `@canton-network/core-tx-hashing` 1.2.0 (Apache-2.0; it brings `@canton-network/core-ledger-proto` and

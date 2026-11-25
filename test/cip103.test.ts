@@ -3340,10 +3340,14 @@ describe("CIP-0103 backend onboarding", () => {
         },
       },
     });
+    // The participant's own topology, and the backend's own hash of it.
+    const generated = await (partyLedger.generateTopology.mock.results[0]
+      ?.value as ReturnType<CantonPrivyPartyLedger["generateTopology"]>);
     expect(partyLedger.allocate).toHaveBeenCalledWith(
       expect.objectContaining({
         partyId: alice.partyId,
-        topologyTransactions: ["dG9wb2xvZ3k="],
+        multiHashHex: generated.multiHashHex,
+        topologyTransactions: generated.topologyTransactions,
         submissionId: op.operationId,
       }),
     );
@@ -3367,7 +3371,7 @@ describe("CIP-0103 backend onboarding", () => {
 
   it("lets a repeated topology with the same multi-hash reach the ledger, and still refuses a transaction replay", async () => {
     const { key, account: alice } = await account();
-    const partyLedger = createPartyLedger({ deterministicMultiHash: true });
+    const partyLedger = createPartyLedger();
     const ledger = createLedger();
     const { backend } = await createBackend({ partyLedger, ledger });
     const allocate = async (requestId: string) => {

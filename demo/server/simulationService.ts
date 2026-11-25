@@ -7,11 +7,9 @@
  * runs the commands the demo's command rules allow: the note `CreateCommand`, and the exact token-wallet choices
  * node-sdk's `createWallet` sends (`MintOffer_Accept`, `TransferFactory_Transfer`, `TransferInstruction_Accept`,
  * `_Reject` and `_Withdraw`). It is not Canton: no locks, no authorization model beyond "the acting party is the
- * controller", no topology.
+ * controller", no topology beyond what onboarding generates (`partyTopology.ts`).
  */
 import {
-  bytesToBase64,
-  base64ToBytes,
   type CantonPrivyCip103Command,
   type CantonPrivyCip103DisclosedContract,
 } from "@fairmint/canton-privy-sdk";
@@ -38,6 +36,7 @@ import {
   packageNameOf,
   reportedId,
 } from "./simulatedRegistry.js";
+import { SIM_PARTICIPANT_UID, encodePartyTopology } from "./partyTopology.js";
 import {
   decodePreparedTransactionNote,
   encodePreparedTransaction,
@@ -275,36 +274,28 @@ export class SimulationLedger {
   };
 
   readonly parties: CantonPrivyPartyLedger = {
+    participantId: async () => SIM_PARTICIPANT_UID,
     generateTopology: async (input) => {
       this.#prepared += 1;
       this.#operations += 1;
-      const topology = JSON.stringify({
-        partyHint: input.partyHint,
-        publicKeyBase64: input.publicKeyBase64,
-      });
+      const partyId = `${input.partyHint}::${input.publicKeyFingerprint}`;
+      // The real topology, deterministic for a party as Canton's is: the backend binds it and recomputes its hash.
       return {
-        partyId: `${input.partyHint}::${input.publicKeyFingerprint}`,
-        // A Canton topology multi-hash starts with 0x12 0x20; a fresh one per prepare, as each prepare is a new
-        // operation.
-        multiHashHex: `1220${await sha256Hex(`${topology}#${String(this.#prepared)}`)}`,
-        topologyTransactions: [
-          bytesToBase64(new TextEncoder().encode(topology)),
-        ],
+        partyId,
+        ...(await encodePartyTopology({
+          partyId,
+          publicKeyBase64: input.publicKeyBase64,
+        })),
       };
     },
     allocate: async (input) => {
       if (this.#parties.has(input.partyId))
         return { outcome: "already-existed" };
-      const topology = JSON.parse(
-        new TextDecoder().decode(
-          base64ToBytes(input.topologyTransactions[0] ?? ""),
-        ),
-      ) as { partyHint: string; publicKeyBase64: string };
       this.#parties.set(input.partyId, {
         partyId: input.partyId,
-        partyHint: topology.partyHint,
-        publicKeyBase64: topology.publicKeyBase64,
-        controlMode: this.#isManagedKey(topology.publicKeyBase64)
+        partyHint: input.partyHint,
+        publicKeyBase64: input.publicKeyBase64,
+        controlMode: this.#isManagedKey(input.publicKeyBase64)
           ? "managed"
           : "browser",
         createdAt: new Date(this.#now()).toISOString(),
@@ -924,18 +915,6 @@ export function decodeSimulationPathname(
   } catch {
     throw new SimulationHttpError(400, "The request URL is malformed.");
   }
-}
-
-async function sha256Hex(value: string): Promise<string> {
-  const digest = new Uint8Array(
-    await globalThis.crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(value),
-    ),
-  );
-  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(
-    "",
-  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

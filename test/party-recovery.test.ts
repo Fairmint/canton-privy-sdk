@@ -460,7 +460,6 @@ describe("onboarding with recovery", () => {
       partyLedger: createTestPartyLedger({
         lookup: true,
         list: true,
-        deterministicMultiHash: true,
       }),
     });
     // The first run's allocation answer is lost: the second run must send the same request.
@@ -758,6 +757,39 @@ describe("createNodeSdkPartyLedger", () => {
         createNodeSdkPartyLedger({ ledgerClient: client }).generateTopology(
           input,
         ),
+      ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
+    }
+  });
+
+  it("reads the participant id once, asks again after a failure and refuses another shape", async () => {
+    const uid = `participant1::1220${"ab".repeat(32)}`;
+    let answer: () => unknown = () => {
+      throw new Error("participant unavailable");
+    };
+    const { client, gets } = fakeClient({ get: () => answer() });
+    const ledger = createNodeSdkPartyLedger({ ledgerClient: client });
+    await expect(ledger.participantId()).rejects.toThrow(
+      "participant unavailable",
+    );
+    answer = () => ({ participantId: uid });
+    await expect(ledger.participantId()).resolves.toBe(uid);
+    await expect(ledger.participantId()).resolves.toBe(uid);
+    expect(gets).toEqual([
+      "https://participant.example/v2/parties/participant-id",
+      "https://participant.example/v2/parties/participant-id",
+    ]);
+    for (const participantId of [
+      `PAR::${uid}`,
+      "participant1",
+      uid.toUpperCase(),
+      `${uid}0`,
+      42,
+      undefined,
+    ]) {
+      const bad = fakeClient({ get: () => ({ participantId }) });
+      await expect(
+        createNodeSdkPartyLedger({ ledgerClient: bad.client }).participantId(),
+        String(participantId),
       ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
     }
   });

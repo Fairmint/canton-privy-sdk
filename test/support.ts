@@ -1,5 +1,4 @@
 /** Test fixtures shared by the provider, onboarding and managed-wallet suites. */
-import { createHash } from "node:crypto";
 
 import { PreparedTransaction } from "@canton-network/core-ledger-proto";
 import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
@@ -24,6 +23,9 @@ import {
   type PrivyManagedWalletRecord,
   type PrivyManagedWalletAdapter,
 } from "../src/server.js";
+import { TEST_PARTICIPANT_UID, generatedTopology } from "./topology.js";
+
+export { TEST_PARTICIPANT_UID } from "./topology.js";
 
 export const SECRET = "test-binding-secret-with-32-bytes!!";
 export const AUDIENCE = "explorer";
@@ -257,14 +259,15 @@ export function createTestLedger(
 }
 
 /**
- * A participant's party onboarding in memory. `allocate` is idempotent. The multi-hash is fresh per call unless
- * `deterministicMultiHash`, when it is the same for the same party (as Canton may give for the same key, hint and
- * synchronizer), so a repeat onboarding is the same operation. With `lookup`, it also implements `findParty` (an rc.6
- * participant port); without it, the backend answers `findParty` with -32601, as an rc.5 port.
+ * A participant's party onboarding in memory. `allocate` is idempotent. `generateTopology` returns the real topology a
+ * Canton 3.7 participant generates for the key and hint (proto v31, or v30 with `protoVersion: 30`), hosted on
+ * {@link TEST_PARTICIPANT_UID}, with the visualizer oracle's multi-hash: deterministic for a party, as Canton's is, so
+ * a repeat onboarding signs the same hash. With `lookup`, it also implements `findParty` (an rc.6 participant port);
+ * without it, the backend answers `findParty` with -32601, as an rc.5 port.
  */
 export function createTestPartyLedger(
   options: {
-    readonly deterministicMultiHash?: boolean;
+    readonly protoVersion?: 30 | 31;
     readonly lookup?: boolean;
     /** Parties the participant already has. */
     readonly existing?: readonly string[];
@@ -277,19 +280,21 @@ export function createTestPartyLedger(
   } = {},
 ) {
   const parties = new Set<string>(options.existing ?? []);
-  let generated = 0;
+  const participantId = vi.fn<CantonPrivyPartyLedger["participantId"]>(
+    async () => TEST_PARTICIPANT_UID,
+  );
   const generateTopology = vi.fn<CantonPrivyPartyLedger["generateTopology"]>(
     async (input) => {
-      generated += 1;
       const partyId = `${input.partyHint}::${input.publicKeyFingerprint}`;
-      const digest = options.deterministicMultiHash
-        ? createHash("sha256").update(partyId).digest("hex")
-        : generated.toString(16).padStart(64, "0");
       return {
         partyId,
-        // Starts with 0x12 0x20, as Canton's SHA-256 topology multi-hash does.
-        multiHashHex: `1220${digest}`,
-        topologyTransactions: ["dG9wb2xvZ3k="],
+        ...(await generatedTopology({
+          partyId,
+          publicKeyBase64: input.publicKeyBase64,
+          ...(options.protoVersion !== undefined
+            ? { protoVersion: options.protoVersion }
+            : {}),
+        })),
       };
     },
   );
@@ -320,6 +325,7 @@ export function createTestPartyLedger(
     }),
   );
   return {
+    participantId,
     generateTopology,
     allocate,
     ...(options.lookup ? { findParty } : {}),

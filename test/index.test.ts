@@ -36,6 +36,7 @@ import {
   onboardCantonPrivyParty as onboardManagedParty,
   type PrivyManagedWalletRecord,
   type PrivyManagedWalletAdapter,
+  type CantonPrivyPartyLedger,
 } from "../src/server.js";
 import {
   AUDIENCE,
@@ -51,6 +52,69 @@ import {
   type TestAuth,
 } from "./support.js";
 import { PRIVY_DECLINES, PRIVY_FAILURES } from "./privy-errors.js";
+import { generatedTopology } from "./topology.js";
+
+type GeneratedTopology = Awaited<
+  ReturnType<CantonPrivyPartyLedger["generateTopology"]>
+>;
+type TopologyInput = Parameters<CantonPrivyPartyLedger["generateTopology"]>[0];
+
+/** Participant answers the backend must refuse before anything is shown or signed. */
+const TAMPERED_TOPOLOGIES: readonly (readonly [
+  string,
+  (
+    topology: GeneratedTopology,
+    input: TopologyInput,
+  ) => Promise<GeneratedTopology>,
+])[] = [
+  [
+    "another multi-hash",
+    async (topology) => ({
+      ...topology,
+      multiHashHex: `1220${"00".repeat(32)}`,
+    }),
+  ],
+  [
+    "another hosting participant",
+    async (topology, input) => ({
+      partyId: topology.partyId,
+      ...(await generatedTopology({
+        partyId: topology.partyId,
+        publicKeyBase64: input.publicKeyBase64,
+        participantUid: `mallory::1220${"cd".repeat(32)}`,
+      })),
+    }),
+  ],
+  [
+    "a second transaction",
+    async (topology, input) => {
+      const other = await generatedTopology({
+        partyId: topology.partyId,
+        publicKeyBase64: input.publicKeyBase64,
+        protoVersion: 30,
+      });
+      return {
+        ...topology,
+        topologyTransactions: [
+          ...topology.topologyTransactions,
+          ...other.topologyTransactions,
+        ],
+      };
+    },
+  ],
+];
+
+/** Makes `partyLedger.generateTopology` answer `tamper` of the real topology. */
+function tamperTopology(
+  partyLedger: ReturnType<typeof createTestPartyLedger>,
+  tamper: (typeof TAMPERED_TOPOLOGIES)[number][1],
+) {
+  const real = partyLedger.generateTopology.getMockImplementation();
+  if (real === undefined) throw new Error("no generateTopology");
+  partyLedger.generateTopology.mockImplementation(async (input) =>
+    tamper(await real(input), input),
+  );
+}
 
 interface TestEd25519Key {
   readonly publicKeyBase64: string;
@@ -365,6 +429,20 @@ async function userSignedSetup(
 }
 
 describe("user-signed onboarding", () => {
+  it("refuses a topology the backend cannot bind to the request before the app or Privy sees it", async () => {
+    for (const [why, tamper] of TAMPERED_TOPOLOGIES) {
+      const { signRawHash, confirm, partyLedger, onboard } =
+        await userSignedSetup();
+      tamperTopology(partyLedger, tamper);
+      await expect(onboard(), why).rejects.toMatchObject({
+        message: expect.stringMatching(/nothing was signed/u),
+      });
+      expect(confirm, why).not.toHaveBeenCalled();
+      expect(signRawHash, why).not.toHaveBeenCalled();
+      expect(partyLedger.allocate, why).not.toHaveBeenCalled();
+    }
+  });
+
   it("asks the app, raw-signs the topology hash with Privy's canton wallet, verifies it and allocates the party", async () => {
     const { key, signRawHash, confirm, partyLedger, onboard } =
       await userSignedSetup();
@@ -379,7 +457,10 @@ describe("user-signed onboarding", () => {
     expect(confirm).toHaveBeenCalledTimes(1);
     // The multi-hash itself, as 0x hex: no rehash, no prefix.
     const allocated = partyLedger.generateTopology.mock.results[0]
-      ?.value as Promise<{ multiHashHex: string }>;
+      ?.value as Promise<{
+      multiHashHex: string;
+      topologyTransactions: readonly string[];
+    }>;
     expect(signRawHash).toHaveBeenCalledWith({
       address: key.address,
       chainType: "canton",
@@ -389,7 +470,8 @@ describe("user-signed onboarding", () => {
       expect.objectContaining({
         partyId: key.partyId,
         publicKeyFingerprint: key.fingerprint,
-        topologyTransactions: ["dG9wb2xvZ3k="],
+        multiHashHex: (await allocated).multiHashHex,
+        topologyTransactions: (await allocated).topologyTransactions,
       }),
     );
     await expect(onboard({ requestId: "request-2" })).resolves.toMatchObject({
@@ -418,7 +500,7 @@ describe("user-signed onboarding", () => {
     // The same multi-hash for the same party, so the retry is the same operation (and signature) as the lost one.
     let lose = true;
     const { key, partyLedger, onboard } = await userSignedSetup({
-      partyLedger: createTestPartyLedger({ deterministicMultiHash: true }),
+      partyLedger: createTestPartyLedger(),
       client: (inner) => ({
         call: async (op, account, params, options) => {
           const result = await inner.call(op, account, params, options);
@@ -897,6 +979,21 @@ describe("privy-managed wallet resolution and onboarding", () => {
       onboard,
     };
   }
+
+  it("refuses a topology the backend cannot bind to the request before the policy or Privy raw signing runs", async () => {
+    for (const [why, tamper] of TAMPERED_TOPOLOGIES) {
+      const partyLedger = createTestPartyLedger();
+      tamperTopology(partyLedger, tamper);
+      const { adapter, policy, onboard } = await managedSetup({ partyLedger });
+      await expect(onboard(), why).rejects.toMatchObject({
+        message: expect.stringMatching(/nothing was signed/u),
+      });
+      expect(partyLedger.generateTopology, why).toHaveBeenCalledTimes(1);
+      expect(policy.authorize, why).not.toHaveBeenCalled();
+      expect(adapter.rawSign, why).not.toHaveBeenCalled();
+      expect(partyLedger.allocate, why).not.toHaveBeenCalled();
+    }
+  });
 
   it("creates a canton wallet, raw-signs the topology hash under the policy and verifies it", async () => {
     const { key, adapter, policy, partyLedger, onboard } = await managedSetup();

@@ -86,6 +86,7 @@
     }
   },
   "devDependencies": {
+    "@canton-network/core-tx-visualizer": "1.18.0",
     "@fairmint/canton-node-sdk": "0.0.298",
     "@privy-io/api-base": "2.1.1",
     "@privy-io/js-sdk-core": "0.81.0",

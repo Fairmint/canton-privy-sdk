@@ -10,6 +10,7 @@ import { CantonPrivyError, base64ToBytes } from "../index.js";
 import { isRecord } from "../internal/cip103.js";
 import { classifyLedgerFailure } from "../internal/ledger-errors.js";
 import { bytesToHex } from "../internal/provider.js";
+import { isCantonParticipantUid } from "../server/party-topology.js";
 import type { CantonPrivyPartyLedger } from "../server.js";
 import type {
   CantonPrivyNodeSdkLedgerClient,
@@ -26,8 +27,11 @@ const CONFIG: CantonPrivyNodeSdkRequestConfig = Object.freeze({
 /**
  * The backend's {@link CantonPrivyPartyLedger} over `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, ready to use:
  *
+ * - `participantId` reads `GET /v2/parties/participant-id` once (a failure is retried on the next call) and checks it
+ *   is a participant's unique identifier, `name::1220…`.
  * - `generateTopology` posts `/v2/parties/external/generate-topology` for the party's Ed25519 key (DER SPKI) and
- *   checks the participant answered for the same party and key; the multi-hash comes back as hex.
+ *   checks the participant answered for the same party and key; the multi-hash comes back as hex. The backend then
+ *   binds the transactions to the request and recomputes the multi-hash itself.
  * - `allocate` posts `/v2/parties/external/allocate` with the signed multi-hash, as a mutation (never retried). A 409
  *   `ALREADY_EXISTS` is confirmed with `findParty`: the party is then `already-existed`, else the error is rethrown.
  *   A non-empty `userId` is sent with it, so the participant grants that user `CanActAs` on the new party (Canton
@@ -159,7 +163,32 @@ export function createNodeSdkPartyLedger(options: {
   const invalidResponse = (message: string) =>
     new CantonPrivyError("TRANSPORT_INVALID_RESPONSE", "transport", message);
 
+  let participant: Promise<string> | undefined;
   const port: Required<CantonPrivyPartyLedger> = {
+    participantId() {
+      participant ??= (async () => {
+        const response = await ledgerClient.makeGetRequest<unknown>(
+          url("/v2/parties/participant-id"),
+          CONFIG,
+        );
+        const participantId = isRecord(response)
+          ? response["participantId"]
+          : undefined;
+        if (!isCantonParticipantUid(participantId)) {
+          throw invalidResponse(
+            "The participant returned an invalid participant id.",
+          );
+        }
+        return participantId;
+      })();
+      const pending = participant;
+      // A failure is not cached: the next call asks again.
+      pending.catch(() => {
+        if (participant === pending) participant = undefined;
+      });
+      return pending;
+    },
+
     async generateTopology(input) {
       const response = await ledgerClient.makePostRequest<unknown>(
         url("/v2/parties/external/generate-topology"),

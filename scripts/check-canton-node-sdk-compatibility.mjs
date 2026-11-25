@@ -36,7 +36,7 @@ let tarballPath;
  */
 const RUNTIME_SMOKE = `
 import assert from "node:assert/strict";
-import { generateKeyPairSync, sign as nodeSign } from "node:crypto";
+import { createHash, generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { createRequire } from "node:module";
 import {
   bytesToBase64,
@@ -61,7 +61,7 @@ import {
   createNodeSdkPartyLedger,
 } from "@fairmint/canton-privy-sdk/node-sdk";
 import { onboardCantonPrivyParty as onboardUserSignedParty } from "@fairmint/canton-privy-sdk/browser";
-import { PreparedTransaction } from "@canton-network/core-ledger-proto";
+import { PreparedTransaction, TopologyTransaction } from "@canton-network/core-ledger-proto";
 import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
 
 const require = createRequire(import.meta.url);
@@ -177,14 +177,60 @@ const ledger = {
   },
 };
 const parties = new Set();
-let topologies = 0;
+const participantUid = "participant1::1220" + "ab".repeat(32);
+// Canton's hash: 0x12 0x20 and SHA-256 of the 4-byte big-endian purpose and the bytes.
+const cantonHash = (purpose, bytes) => {
+  const prefix = Buffer.alloc(4);
+  prefix.writeInt32BE(purpose);
+  return Buffer.concat([Buffer.from([0x12, 0x20]), createHash("sha256").update(prefix).update(bytes).digest()]);
+};
+const varint = (value) => {
+  const out = [];
+  while (value >= 0x80) {
+    out.push((value % 0x80) | 0x80);
+    value = Math.floor(value / 0x80);
+  }
+  out.push(value);
+  return out;
+};
 const partyLedger = {
+  async participantId() {
+    return participantUid;
+  },
+  // What a Canton 3.7 participant generates on a protocol 36 synchronizer: one v30 PartyToParticipant transaction,
+  // wrapped in its UntypedVersionedMessage, and its multi-hash.
   async generateTopology(input) {
-    topologies += 1;
+    const partyId = input.partyHint + "::" + input.publicKeyFingerprint;
+    const data = TopologyTransaction.toBinary(
+      TopologyTransaction.create({
+        operation: 1,
+        serial: 1,
+        mapping: {
+          mapping: {
+            oneofKind: "partyToParticipant",
+            partyToParticipant: {
+              party: partyId,
+              threshold: 1,
+              participants: [{ participantUid, permission: 2 }],
+              partySigningKeys: {
+                keys: [{ format: 4, publicKey: Buffer.from(input.publicKeyBase64, "base64"), scheme: 0, usage: [1, 5, 4], keySpec: 1 }],
+                threshold: 1,
+              },
+            },
+          },
+        },
+      }),
+    );
+    const wrapped = Buffer.from([0x0a, ...varint(data.length), ...data, 0x10, 30]);
+    const transactionHash = cantonHash(11, wrapped);
+    const count = Buffer.alloc(4);
+    count.writeInt32BE(1);
+    const length = Buffer.alloc(4);
+    length.writeInt32BE(transactionHash.length);
     return {
-      partyId: input.partyHint + "::" + input.publicKeyFingerprint,
-      multiHashHex: "1220" + topologies.toString(16).padStart(64, "0"),
-      topologyTransactions: ["dG9wb2xvZ3k="],
+      partyId,
+      multiHashHex: toHex(cantonHash(55, Buffer.concat([count, length, transactionHash]))),
+      topologyTransactions: [wrapped.toString("base64")],
     };
   },
   async allocate(input) {
