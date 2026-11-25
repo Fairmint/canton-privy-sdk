@@ -843,25 +843,14 @@ export function suggestCantonPrivyPartyHint(
 }
 
 /**
- * A deterministic party hint for a key: `privy-` and the 16 hex characters after the fingerprint's `1220` multihash
- * prefix. The managed onboarding's default, and default browser onboarding's when an incomplete list shows no hosted
- * party (otherwise it suggests a short hint, see {@link suggestCantonPrivyPartyHint}).
- */
-export function deriveCantonPrivyPartyHint(publicKeyBase64: string): string {
-  return `privy-${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64).slice(4, 20)}`;
-}
-
-/**
- * The party ID `partyHint::fingerprint` of a key; `partyHint` defaults to {@link deriveCantonPrivyPartyHint}. The hint
- * is trimmed and checked exactly as onboarding does, so the ID is the one onboarding with the same hint allocates.
+ * The party ID `partyHint::fingerprint` of a key. The hint is required (a party ID is not derivable from the key alone),
+ * and is trimmed and checked exactly as onboarding does, so the ID is the one onboarding with the same hint allocates.
  */
 export function deriveCantonPrivyPartyId(
   publicKeyBase64: string,
-  partyHint?: string,
+  partyHint: string,
 ): string {
-  const hint = normalizeIdentifier(
-    partyHint ?? deriveCantonPrivyPartyHint(publicKeyBase64),
-  );
+  const hint = normalizeIdentifier(partyHint);
   if (hint === undefined) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",

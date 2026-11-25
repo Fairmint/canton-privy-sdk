@@ -13,7 +13,6 @@ import {
   base64ToBytes,
   bytesToBase64,
   deriveCantonEd25519PublicKeyFingerprint,
-  deriveCantonPrivyPartyHint,
   deriveCantonPrivyStableId,
   isCantonPrivyCip103ErrorCode,
   normalizeEd25519PublicKeyForCanton,
@@ -352,7 +351,8 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
 
 /**
  * Creates or recovers the external party whose key is a Privy-managed wallet (`wallet.kind: "privy-managed"`), finding
- * the wallet or, only when `allowCreate` is true, creating it. Server only. Calls `backend` in-process with `auth`:
+ * the wallet or, only when `allowCreate` is true, creating it. Server only. `partyHint` is required and checked before
+ * any Privy, policy or ledger call. Calls `backend` in-process with `auth`:
  * backend `findParty` first, and a party the participant already has is returned as `recovered` with no policy call
  * and no Privy signature. Otherwise backend `prepareParty`, the policy's approval of the topology, Privy raw signing
  * (verified here), backend `allocateParty`.
@@ -369,8 +369,11 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
   readonly auth: CantonPrivyManagedAuth<TAuth>;
   /** Defaults to a stable ID of the audience and party, so a retry shares it. */
   readonly requestId?: string;
-  /** Defaults to `deriveCantonPrivyPartyHint(key)`, `privy-<16 hex>`. */
-  readonly partyHint?: string;
+  /**
+   * Required: the party ID's hint, the part before `::`. It is public and permanent on the Canton ledger: use an app
+   * label (`"treasury"`), never personal data.
+   */
+  readonly partyHint: string;
   /**
    * The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours
    * (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`). Must be at least the backend's `ttlMs`.
@@ -390,8 +393,21 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
   const spec = validateManagedSpec(options.wallet);
   const backend = validateBackend(options.backend);
   const now = options.now ?? Date.now;
-  if (options.partyHint !== undefined) {
-    validateIdentifier(options.partyHint, "partyHint");
+  // Before any Privy, policy or ledger call: a managed party has no user to list or choose for.
+  if (options.partyHint === undefined) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "partyHint is required: the managed party's hint, the part of its party ID before ::.",
+    );
+  }
+  const partyHint = validateIdentifier(options.partyHint, "partyHint");
+  if (partyHint.includes("::")) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "partyHint must not contain the Canton party separator (::).",
+    );
   }
   const { wallet, authorizationKeyRef } = await resolveManagedWallet(spec, {
     allowCreate: options.allowCreate,
@@ -399,10 +415,6 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
   });
   const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
     wallet.publicKeyBase64,
-  );
-  const partyHint = validateIdentifier(
-    options.partyHint ?? deriveCantonPrivyPartyHint(publicKeyBase64),
-    "partyHint",
   );
   const auth = resolveManagedAuth(options.auth, {
     partyId: `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`,
@@ -2364,19 +2376,19 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         cause,
       );
     if (options.synchronizerId !== undefined) {
-      let fallback: unknown;
+      let configured: unknown;
       try {
-        fallback =
+        configured =
           typeof options.synchronizerId === "function"
             ? await options.synchronizerId()
             : options.synchronizerId;
       } catch (error) {
         throw notConfigured(error);
       }
-      if (!isBoundedIdentifier(fallback)) {
+      if (!isBoundedIdentifier(configured)) {
         throw notConfigured(new Error("synchronizerId gave no synchronizer."));
       }
-      return fallback;
+      return configured;
     }
     const at = now();
     if (connected !== undefined && at - connected.at < SYNCHRONIZER_CACHE_MS) {

@@ -891,6 +891,7 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
         audience: AUDIENCE,
         backend: s.backend,
         auth: managedAuth,
+        partyHint: "treasury",
       }).catch((caught: unknown) => caught);
       expect(error).toMatchObject({
         code: "PRIVY_UNAVAILABLE",

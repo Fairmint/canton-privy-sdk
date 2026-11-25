@@ -13,7 +13,6 @@ import {
   bytesToBase64,
   deriveCantonEd25519PublicKeyFingerprint,
   deriveCantonPrivyPartyId,
-  deriveCantonPrivyPartyHint,
   deriveCantonPrivyStableId,
   suggestCantonPrivyPartyHint,
   hexToBytes,
@@ -1175,9 +1174,10 @@ export async function findPartyCore(options: {
  * Creates or recovers the party whose key is the seam's wallet.
  *
  * Which party: `partyHint` when given. Otherwise the backend's `listParties` is read first: a party this participant
- * hosts is recovered (`privy-<16 hex>` first, else the first by hint), and with none a new party is created under a
- * short suggested hint (`hintBase`, else `wallet`, made unique) when the list is complete. An incomplete list with no
- * hosted party keeps `privy-<16 hex>`.
+ * hosts is recovered (the first by hint), and with none a new party is created under a short suggested hint
+ * (`hintBase`, else `wallet`, made unique) when the list is complete. An incomplete list with no hosted party is read
+ * once more; still incomplete with none hosted, onboarding rejects with `STATE_CONFLICT` (retryable) before anything is
+ * prepared, approved or signed: list the parties and pass `partyHint`.
  *
  * Then backend `findParty` looks up the exact party `partyHint::fingerprint`: when it exists, it is returned as
  * `recovered` and nothing is approved, signed or submitted. Otherwise: backend `prepareParty`, check the prepared
@@ -1234,20 +1234,35 @@ export async function runOnboardingCore<TContext>(options: {
     if (givenHint !== undefined) {
       partyHint = givenHint;
     } else {
-      let discovery: PartyDiscovery;
-      try {
-        discovery = await discoverParties(
-          client,
-          publicKeyBase64,
-          options.hintBase,
-          signal,
-        );
-      } catch (error) {
+      const discover = async (): Promise<PartyDiscovery> => {
+        let discovery: PartyDiscovery;
+        try {
+          discovery = await discoverParties(
+            client,
+            publicKeyBase64,
+            options.hintBase,
+            signal,
+          );
+        } catch (error) {
+          throwIfAborted(signal, abortPhase);
+          throw error;
+        }
         throwIfAborted(signal, abortPhase);
-        throw error;
+        return discovery;
+      };
+      // An incomplete list that shows no hosted party is scanned once more before onboarding gives up.
+      const chosen =
+        chooseDefaultHint(await discover()) ??
+        chooseDefaultHint(await discover());
+      if (chosen === undefined) {
+        throw new CantonPrivyError(
+          "STATE_CONFLICT",
+          "state",
+          "This participant's party list is incomplete and shows no party of this key: list the parties (listCantonPrivyParties) and pass partyHint.",
+          { retryable: true },
+        );
       }
-      throwIfAborted(signal, abortPhase);
-      partyHint = chooseDefaultHint(discovery, publicKeyBase64);
+      partyHint = chosen;
     }
     const partyId = `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`;
     const requestId = validateIdentifier(
@@ -1368,23 +1383,24 @@ export async function runOnboardingCore<TContext>(options: {
 }
 
 /**
- * The hint onboarding uses when the app gave none: a hosted party of the key (`privy-<16 hex>` first, then the first by
- * hint, so the pick is deterministic); else, when the list is complete, the short new hint discovery confirmed free.
- * When the list is incomplete and showed no hosted party, another one may exist beyond it, so onboarding never opens a
- * new short hint then: it keeps `privy-<16 hex>`, the same party for the key every time. Apps that let the user choose
- * among several parties call `listCantonPrivyParties` first and pass `partyHint`.
+ * The hint onboarding uses when the app gave none: the first hosted party of the key by hint (so the pick is
+ * deterministic); else, when the list is complete, the short new hint discovery confirmed free. Undefined when the list
+ * is incomplete and shows no hosted party: another one may exist beyond it, so onboarding never creates a party then
+ * (it scans again, then refuses with `STATE_CONFLICT`). Apps that let the user choose among several parties call
+ * `listCantonPrivyParties` first and pass `partyHint`.
  */
-function chooseDefaultHint(
-  discovery: PartyDiscovery,
-  publicKeyBase64: string,
-): string {
+function chooseDefaultHint(discovery: PartyDiscovery): string | undefined {
   const { list, suggestedHint } = discovery;
-  const legacy = deriveCantonPrivyPartyHint(publicKeyBase64);
-  const hosted = list.parties.filter((party) => party.hostedHere);
-  const existing =
-    hosted.find((party) => party.partyHint === legacy) ?? hosted[0];
-  if (existing !== undefined) return existing.partyHint;
-  if (!list.complete || suggestedHint === undefined) return legacy;
+  const hosted = list.parties.find((party) => party.hostedHere);
+  if (hosted !== undefined) return hosted.partyHint;
+  if (!list.complete) return undefined;
+  if (suggestedHint === undefined) {
+    throw new CantonPrivyError(
+      "STATE_CONFLICT",
+      "state",
+      "No free party hint could be confirmed for this key: pass partyHint.",
+    );
+  }
   return suggestedHint;
 }
 

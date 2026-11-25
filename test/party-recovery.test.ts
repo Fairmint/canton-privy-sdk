@@ -5,7 +5,6 @@ import {
   CantonPrivyCip103Error,
   bytesToBase64,
   deriveCantonEd25519PublicKeyFingerprint,
-  deriveCantonPrivyPartyHint,
   deriveCantonPrivyPartyId,
   deriveCantonPrivyStableId,
   normalizeEd25519PublicKeyForCanton,
@@ -624,8 +623,9 @@ describe("onboarding with recovery", () => {
         audience: AUDIENCE,
         backend,
         auth: "session",
+        partyHint: "treasury",
       });
-    const hint = deriveCantonPrivyPartyHint(key.publicKeyBase64);
+    const hint = "treasury";
     await expect(onboard()).resolves.toMatchObject({
       walletKind: "privy-managed",
       partyId: `${hint}::${key.fingerprint}`,
@@ -644,27 +644,72 @@ describe("onboarding with recovery", () => {
     expect(policy.authorize).toHaveBeenCalledTimes(1);
     expect(adapter.rawSign).toHaveBeenCalledTimes(1);
   });
+
+  it("privy-managed: requires partyHint, before any Privy, policy or ledger call", async () => {
+    const key = await createEd25519Key();
+    const authorizationKey = await createAuthorizationKey();
+    for (const existing of [false, true]) {
+      const adapter = createManagedAdapter(key, authorizationKey, { existing });
+      const policy = allowAllPolicy();
+      const partyLedger = createTestPartyLedger();
+      const { backend } = await backendWith({ partyLedger });
+      for (const [partyHint, message] of [
+        [undefined, /partyHint is required/u],
+        ["", /partyHint is invalid/u],
+        ["   ", /partyHint is invalid/u],
+        ["a::b", /separator/u],
+      ] as const) {
+        for (const allowCreate of [true, false]) {
+          await expect(
+            onboardManagedParty({
+              wallet: managedWallet(authorizationKey, adapter, { policy }),
+              allowCreate,
+              audience: AUDIENCE,
+              backend,
+              auth: "session",
+              ...(partyHint !== undefined ? { partyHint } : {}),
+            } as Parameters<typeof onboardManagedParty>[0]),
+            String(partyHint),
+          ).rejects.toMatchObject({
+            code: "INVALID_SIGNING_REQUEST",
+            phase: "input",
+            message: expect.stringMatching(message),
+          });
+        }
+      }
+      expect(adapter.findWalletByExternalId).not.toHaveBeenCalled();
+      expect(adapter.createWallet).not.toHaveBeenCalled();
+      expect(adapter.rawSign).not.toHaveBeenCalled();
+      expect(policy.authorize).not.toHaveBeenCalled();
+      expect(partyLedger.findPartyMock).not.toHaveBeenCalled();
+      expect(partyLedger.listPartiesMock).not.toHaveBeenCalled();
+      expect(partyLedger.generateTopology).not.toHaveBeenCalled();
+      expect(partyLedger.allocate).not.toHaveBeenCalled();
+    }
+  });
 });
 
 describe("party hint helpers", () => {
-  it("derives a deterministic privy-<16 hex> hint and the party ID", async () => {
+  it("derives the party ID of a key and a required hint", async () => {
     const key = await createEd25519Key();
-    const other = await createEd25519Key();
-    const hint = deriveCantonPrivyPartyHint(key.publicKeyBase64);
-    expect(hint).toMatch(/^privy-[0-9a-f]{16}$/u);
-    expect(deriveCantonPrivyPartyHint(key.publicKeyBase64)).toBe(hint);
-    expect(
-      deriveCantonPrivyPartyHint(
-        normalizeEd25519PublicKeyForCanton(key.publicKeyBase64),
-      ),
-    ).toBe(hint);
-    expect(deriveCantonPrivyPartyHint(other.publicKeyBase64)).not.toBe(hint);
-    expect(hint.slice(6)).toBe(key.fingerprint.slice(4, 20));
-    const partyId = deriveCantonPrivyPartyId(key.publicKeyBase64);
-    expect(partyId).toBe(`${hint}::${key.fingerprint}`);
+    const partyId = deriveCantonPrivyPartyId(key.publicKeyBase64, "alice");
+    expect(partyId).toBe(`alice::${key.fingerprint}`);
     expect(readPartyNamespace(partyId)).toBe(
       deriveCantonEd25519PublicKeyFingerprint(key.publicKeyBase64),
     );
+    // DER or raw, the same key gives the same ID.
+    expect(
+      deriveCantonPrivyPartyId(
+        normalizeEd25519PublicKeyForCanton(key.publicKeyBase64),
+        "alice",
+      ),
+    ).toBe(partyId);
+    // No default hint: a party ID is not derivable from the key alone.
+    for (const missing of [undefined, "", "  "]) {
+      expect(() =>
+        deriveCantonPrivyPartyId(key.publicKeyBase64, missing as never),
+      ).toThrow(/partyHint is invalid/u);
+    }
     expect(deriveCantonPrivyPartyId(key.publicKeyBase64, "alice")).toBe(
       key.partyId,
     );

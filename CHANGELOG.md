@@ -96,6 +96,17 @@ signal? })`, and the core requires the wallet's external ID to be exactly the de
     and the session loses the `lookup-unavailable` refusal: a failed lookup is the step's error and binds nothing.
   - `prepareSubmission`'s `maxRecordTime` is required under V3 (see below).
 
+- **Default onboarding never creates a party from an incomplete list.** The browser `onboardCantonPrivyParty` without
+  `partyHint` recovers the first hosted party of the key by hint (the `privy-<16 hex>` hint has no preference any
+  more), and creates under the suggested short hint only when the participant's list is complete. When an incomplete
+  list shows no hosted party, it reads the list once more; still incomplete with none hosted, it rejects with
+  `STATE_CONFLICT` (retryable, "list the parties (listCantonPrivyParties) and pass partyHint", naming no key, hint or
+  party) before anything is looked up, prepared, approved or signed. It no longer falls back to `privy-<16 hex>`.
+- **Managed onboarding requires `partyHint`.** The `/server` `onboardCantonPrivyParty` refuses a missing, blank or
+  `::`-containing `partyHint` with `INVALID_SIGNING_REQUEST` before any Privy, policy or ledger call.
+  `deriveCantonPrivyPartyHint` is removed (root), and `deriveCantonPrivyPartyId(publicKeyBase64, partyHint)` takes a
+  required hint.
+
 - **`CantonPrivyPartyLedger` requires `participantId(): Promise<string>`**, the participant's unique identifier
   (`name::1220…`, as the Ledger API's `GET /v2/parties/participant-id` names it, without a `PAR::` prefix): the only
   participant a party's topology may host it on. A port without it is refused at construction ("onboarding must
@@ -323,6 +334,14 @@ executeBefore, the maxRecordTime the prepared transaction carries)`, read from t
   fails, binding nothing and keeping the hint taken. A repeat onboarding now recovers through the lookup; the
   idempotent allocation (`already-existed`) is tested with a lookup that misses. Removed with their features: the
   legacy external-ID order, `hintsChecked`, the rc.5 create-without-lookup and the rc.6 default-hint fallbacks.
+- Onboarding defaults: an incomplete list with no hosted party rejects `STATE_CONFLICT` after exactly two scans, with
+  no lookup, prepare, approval or signature (an explicit `partyHint` still creates); a rescan that completes the list
+  creates the suggested hint; a rescan that shows a hosted party recovers it; with no free hint and no hosted party,
+  listing and default onboarding both reject `STATE_CONFLICT`; the first hosted party by hint is recovered, with no
+  `privy-` preference. Managed onboarding without a valid `partyHint` (missing, blank, `::`) is
+  `INVALID_SIGNING_REQUEST` with no wallet lookup, creation, policy, raw signing or ledger call, with and without
+  `allowCreate`; `deriveCantonPrivyPartyId` requires its hint. `npm run smoke:package` checks that
+  `deriveCantonPrivyPartyHint` is no longer exported.
 
 ### Dependencies
 

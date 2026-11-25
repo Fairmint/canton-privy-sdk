@@ -290,11 +290,12 @@ export async function listCantonPrivyParties<
 /**
  * Creates or recovers the external party whose key is the user's Privy `canton` wallet (`wallet.kind: "user-signed"`).
  *
- * Without `partyHint`, it reads the key's parties first (`listParties`): a hosted one is recovered (`privy-<16 hex>`
- * first, else the first by hint: with several, the pick is silent), else a new party is created under a short hint the
- * backend confirmed free (`hintBase`, else `wallet`, made unique); an incomplete list with no hosted party keeps
- * `privy-<16 hex>`. Apps that let the user choose call
- * {@link listCantonPrivyParties} first and pass the chosen `partyHint`. The party ID is no longer derivable from the
+ * Without `partyHint`, it reads the key's parties first (`listParties`): a hosted one is recovered (the first by hint:
+ * with several, the pick is silent), else, when the list is complete, a new party is created under a short hint the
+ * backend confirmed free (`hintBase`, else `wallet`, made unique). When the list is incomplete and shows no hosted
+ * party (another may exist beyond it), it reads the list once more; still incomplete with none hosted, it rejects with
+ * `STATE_CONFLICT` (retryable) before anything is prepared, approved or signed: list the parties and pass `partyHint`. Apps that let the user choose call
+ * {@link listCantonPrivyParties} first and pass the chosen `partyHint`. The party ID is not derivable from the
  * key alone: store the returned `partyId`, or list it again.
  *
  * It then asks the backend for the exact party `partyHint::fingerprint` (`findParty`). When the participant has it,
@@ -315,7 +316,10 @@ export async function onboardCantonPrivyParty<
   readonly backend: CantonPrivyCip103Client;
   /** The client's idempotency key for this onboarding. Defaults to a stable ID of the audience and party. */
   readonly requestId?: string;
-  /** The party ID's hint: the part before `::`. Defaults to an existing hosted party, else a short new hint. */
+  /**
+   * The party ID's hint: the part before `::`. Defaults to an existing hosted party, else a short new hint when the
+   * participant's list is complete (see above).
+   */
   readonly partyHint?: string;
   /**
    * The base of the new hint when `partyHint` is left out. Defaults to `wallet`. The hint is public and permanent on

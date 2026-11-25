@@ -9,7 +9,6 @@ import {
   CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
   CantonPrivyCip103Error,
   bytesToBase64,
-  deriveCantonPrivyPartyHint,
   deriveCantonPrivyPartyId,
   suggestCantonPrivyPartyHint,
   type CantonPrivyCip103Account,
@@ -531,28 +530,100 @@ describe("listCantonPrivyParties and the default onboarding", () => {
     }
   });
 
-  it("keeps the rc.6 default instead of a new short hint when an incomplete list shows no hosted party", async () => {
+  it("rejects STATE_CONFLICT after exactly two scans when an incomplete list shows no hosted party, creating nothing", async () => {
     const key = await createEd25519Key();
-    const legacy = deriveCantonPrivyPartyId(key.publicKeyBase64);
     const partyLedger = createTestPartyLedger({
       list: { complete: false },
     });
-    const backend = clientFor(await backendWith(partyLedger));
-    const first = await onboardCantonPrivyParty({
-      wallet: walletOf(key),
+    const ops: string[] = [];
+    const backend = clientFor(await backendWith(partyLedger), ops);
+    const wallet = walletOf(key);
+    const appConfirm = vi.fn(async () => true);
+    const error = await onboardCantonPrivyParty({
+      wallet: { ...wallet, appConfirm },
       audience: AUDIENCE,
       backend,
+    }).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      code: "STATE_CONFLICT",
+      phase: "state",
+      retryable: true,
+      message:
+        "This participant's party list is incomplete and shows no party of this key: list the parties (listCantonPrivyParties) and pass partyHint.",
     });
-    expect(first).toMatchObject({ partyId: legacy, outcome: "created" });
-    // The same party every time: a repeat recovers it rather than opening wallet.
+    // No key, hint or party ID in the message.
+    expect((error as Error).message).not.toContain(key.fingerprint);
+    expect(ops).toEqual(["listParties", "listParties"]);
+    expect(partyLedger.listPartiesMock).toHaveBeenCalledTimes(2);
+    expect(partyLedger.generateTopology).not.toHaveBeenCalled();
+    expect(partyLedger.allocate).not.toHaveBeenCalled();
+    expect(appConfirm).not.toHaveBeenCalled();
+    expect(wallet.signRawHash).not.toHaveBeenCalled();
+    expect(partyLedger.parties.size).toBe(0);
+    // The app may still create a party it chose: a party ID exists only once, and the lookup recovers it if it does.
+    await expect(
+      onboardCantonPrivyParty({
+        wallet,
+        audience: AUDIENCE,
+        backend,
+        partyHint: "wallet",
+      }),
+    ).resolves.toMatchObject({
+      partyId: `wallet::${key.fingerprint}`,
+      outcome: "created",
+    });
+  });
+
+  it("creates the suggested hint when the rescan completes the list", async () => {
+    const key = await createEd25519Key();
+    const partyLedger = createTestPartyLedger();
+    // The first scan stops early; the second reads the list to the end.
+    partyLedger.listPartiesMock.mockResolvedValueOnce({
+      parties: [],
+      complete: false,
+    });
+    const ops: string[] = [];
+    const backend = clientFor(await backendWith(partyLedger), ops);
     await expect(
       onboardCantonPrivyParty({
         wallet: walletOf(key),
         audience: AUDIENCE,
         backend,
       }),
-    ).resolves.toMatchObject({ partyId: legacy, outcome: "recovered" });
-    expect(partyLedger.parties.has(`wallet::${key.fingerprint}`)).toBe(false);
+    ).resolves.toMatchObject({
+      partyId: `wallet::${key.fingerprint}`,
+      outcome: "created",
+    });
+    expect(ops).toEqual([
+      "listParties",
+      "listParties",
+      "findParty",
+      "prepareParty",
+      "allocateParty",
+    ]);
+  });
+
+  it("recovers a hosted party the rescan finds", async () => {
+    const key = await createEd25519Key();
+    const savings = `savings::${key.fingerprint}`;
+    const partyLedger = createTestPartyLedger({
+      list: { complete: false },
+      existing: [savings],
+    });
+    // The first scan misses it; the second, still incomplete, shows it.
+    partyLedger.listPartiesMock.mockResolvedValueOnce({
+      parties: [],
+      complete: false,
+    });
+    const ops: string[] = [];
+    const backend = clientFor(await backendWith(partyLedger), ops);
+    const wallet = walletOf(key);
+    await expect(
+      onboardCantonPrivyParty({ wallet, audience: AUDIENCE, backend }),
+    ).resolves.toMatchObject({ partyId: savings, outcome: "recovered" });
+    expect(ops).toEqual(["listParties", "listParties", "findParty"]);
+    expect(partyLedger.generateTopology).not.toHaveBeenCalled();
+    expect(wallet.signRawHash).not.toHaveBeenCalled();
   });
 
   it("returns the found parties and a suggestion unique among them", async () => {
@@ -831,11 +902,40 @@ describe("listCantonPrivyParties and the default onboarding", () => {
     expect(wallet.signRawHash).not.toHaveBeenCalled();
   });
 
-  it("recovers an existing long-hint party by default without signing", async () => {
+  it("rejects default onboarding with STATE_CONFLICT when no hint is free and no party is hosted here", async () => {
     const key = await createEd25519Key();
-    const legacy = deriveCantonPrivyPartyId(key.publicKeyBase64);
+    // Every suggestion names a party of the key that this participant does not host.
+    const elsewhere = Array.from(
+      { length: 16 },
+      (_, index) =>
+        `${index === 0 ? "wallet" : `wallet-${index + 1}`}::${key.fingerprint}`,
+    );
     const partyLedger = createTestPartyLedger({
-      existing: [`aaa::${key.fingerprint}`, legacy],
+      list: { complete: false },
+      notHosted: elsewhere,
+    });
+    const ops: string[] = [];
+    const backend = clientFor(await backendWith(partyLedger), ops);
+    await expect(
+      listCantonPrivyParties({ wallet: walletOf(key), backend }),
+    ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
+    ops.length = 0;
+    const wallet = walletOf(key);
+    await expect(
+      onboardCantonPrivyParty({ wallet, audience: AUDIENCE, backend }),
+    ).rejects.toMatchObject({ code: "STATE_CONFLICT", retryable: true });
+    // Two scans of four batches each; nothing looked up, prepared or signed.
+    expect(ops).toEqual(Array.from({ length: 8 }, () => "listParties"));
+    expect(partyLedger.generateTopology).not.toHaveBeenCalled();
+    expect(wallet.signRawHash).not.toHaveBeenCalled();
+  });
+
+  it("recovers the first hosted party by hint by default, without signing", async () => {
+    const key = await createEd25519Key();
+    // A privy-<16 hex> party earlier tools made has no preference: the first by hint wins.
+    const privyParty = `${privyHintOf(key)}::${key.fingerprint}`;
+    const partyLedger = createTestPartyLedger({
+      existing: [privyParty, `aaa::${key.fingerprint}`],
     });
     const ops: string[] = [];
     const wallet = walletOf(key);
@@ -845,7 +945,10 @@ describe("listCantonPrivyParties and the default onboarding", () => {
         audience: AUDIENCE,
         backend: clientFor(await backendWith(partyLedger), ops),
       }),
-    ).resolves.toMatchObject({ partyId: legacy, outcome: "recovered" });
+    ).resolves.toMatchObject({
+      partyId: `aaa::${key.fingerprint}`,
+      outcome: "recovered",
+    });
     expect(ops).toEqual(["listParties", "findParty"]);
     expect(wallet.signRawHash).not.toHaveBeenCalled();
   });
