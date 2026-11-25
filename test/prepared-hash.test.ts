@@ -1105,6 +1105,65 @@ describe("binding the prepared transaction's subject and times", () => {
     });
   }
 
+  it("executes a 24-hour operation prepared at the skew limit when the ledger round-trip moved its issue later", async () => {
+    // Execute's preparationTime floor (the expiry less the lifetime ceiling and the skew) is never above prepare's (the
+    // start of the prepare call less the skew): the expiry counts from the start of the prepare call, so the ledger
+    // round-trip shortens the operation's life rather than moving the floor.
+    let clock = Date.now();
+    const key = await createEd25519Key();
+    const ledger = createTestLedger({ now: () => clock });
+    ledger.prepareSubmission.mockImplementation(async (input) => {
+      const startedAt = clock;
+      clock += 2 * MINUTE;
+      return buildPreparedTransaction({
+        partyId: input.partyId,
+        commandId: input.commandId,
+        synchronizerId: input.synchronizerId,
+        preparationTimeMs: startedAt - 4 * MINUTE,
+      });
+    });
+    const { backend } = await createTestBackend({
+      now: () => clock,
+      ledger,
+      ttlMs: 24 * 60 * MINUTE,
+    });
+    const prepared = await backend.handle(
+      envelope("prepare", key, {
+        commandId: "cmd-1",
+        command: MINT_OFFER_ACCEPT,
+      }),
+      { type: "session" },
+    );
+    expect(prepared.status).toBe(200);
+    const op = (
+      prepared.body as {
+        result: {
+          operationId: string;
+          requestId: string;
+          bindingToken: string;
+          payloadHex: string;
+          expiresAt: string;
+          issuedAt: string;
+        };
+      }
+    ).result;
+    expect(Date.parse(op.expiresAt) - Date.parse(op.issuedAt)).toBe(
+      24 * 60 * MINUTE - 2 * MINUTE,
+    );
+    const executed = await backend.handle(
+      envelope("execute", key, {
+        operationId: op.operationId,
+        requestId: op.requestId,
+        bindingToken: op.bindingToken,
+        publicKeyBase64: key.publicKeyBase64,
+        signatureBase64: bytesToBase64(await key.sign(fromHex(op.payloadHex))),
+      }),
+      { type: "session" },
+    );
+    expect(executed.status).toBe(200);
+    expect(ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
   it("executes a V3 operation whose transaction carries its expiry as maxRecordTime", async () => {
     // The control for the rows above: the same token path, with the operation's own transaction.
     const key = await createEd25519Key();
