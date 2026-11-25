@@ -48,7 +48,7 @@ export async function createSimulationBackend(
     ...(options.now ? { now: options.now } : {}),
     ledger: ledger.transactions,
     // The simulation has no identity provider: a session may act as the key it claims. A real app checks the verified
-    // Privy identity (`assertPrivyIdentityLinkedSolanaKey`) and its own key-to-party record here.
+    // Privy identity (`assertPrivyIdentityLinkedCantonKey`) and its own key-to-party record here.
     resolveAccount: async (auth, claimed) =>
       auth.type === "session" ||
       auth.publicKeyBase64 === claimed.publicKeyBase64

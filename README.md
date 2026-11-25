@@ -1,6 +1,19 @@
 # canton-privy-sdk
 
-TypeScript helpers for Canton parties whose Ed25519 key is a Privy wallet, as CIP-0103 (Canton dApp API) providers.
+TypeScript helpers for Canton parties whose Ed25519 key is a Privy `canton` wallet, as CIP-0103 (Canton dApp API)
+providers.
+
+> **Canton wallets only (0.1.0-rc.13, breaking).** The SDK creates and recognizes Privy wallets of chain type `canton`
+> only. **Solana and Stellar wallets are no longer supported; a canton wallet is a new key and therefore a new party.**
+> A party ID's namespace is the Canton fingerprint of its key, so a party made from a Solana or Stellar key stays
+> bound to that key: it cannot move to a canton wallet, and this SDK no longer signs for it. Apps with such parties
+> stay on rc.12 until they onboard new ones. Privy's own guide:
+> [Canton](https://docs.privy.io/wallets/using-wallets/other-chains/canton).
+
+A Privy `canton` wallet is Ed25519. Its `address` is its key's Canton fingerprint (`1220` and the 32-byte SHA-256
+digest, lowercase hex), so Privy shows the same fingerprint the party ID ends with (`<hint>::<address>`). Privy signs
+the prepared transaction hash or topology multi-hash directly with raw signing (`0x` and the hash: no rehash, no
+prefix), and the provider verifies every signature against the party's key before anything is submitted.
 
 The package has three entry points:
 
@@ -34,7 +47,8 @@ const server = await createCantonPrivyServer({
     } catch {
       return null; // refuses (401)
     }
-    // identity must be the user's profile with its linked accounts: the default key check reads them.
+    // identity must be the user's profile with its linked accounts: the default key check finds the linked Privy
+    // canton embedded wallet whose address is the key's fingerprint.
     const user = await privy.getUser(claims.userId);
     return { subject: claims.userId, identity: user };
   },
@@ -49,20 +63,39 @@ Browser: create (or recover) the user's party, then a CIP-0103 provider and node
 ```ts
 // node-sdk's browser-safe wallets entry (the ./wallets export needs @fairmint/canton-node-sdk >= 0.0.288).
 import { createWallet } from "@fairmint/canton-node-sdk/wallets";
+import { usePrivy } from "@privy-io/react-auth";
+import {
+  useCreateWallet,
+  useSignRawHash,
+} from "@privy-io/react-auth/extended-chains";
 import {
   createCantonPrivyCip103Provider,
   createCantonPrivyFetchClient,
+  hasLinkedCantonEmbeddedWallet,
   listCantonPrivyParties,
   onboardCantonPrivyParty,
+  privyCantonEmbeddedWallets,
   type CantonPrivyUserSignedWallet,
 } from "@fairmint/canton-privy-sdk/browser";
 
+const { user } = usePrivy();
+const { createWallet: createPrivyWallet } = useCreateWallet();
+const { signRawHash } = useSignRawHash();
+
+// New users: create the Privy canton wallet once (another wallet is another key, so another party).
+// `user` from this render predates the create: use the refreshed user that createWallet returns.
+let currentUser = user;
+if (!hasLinkedCantonEmbeddedWallet(currentUser)) {
+  ({ user: currentUser } = await createPrivyWallet({ chainType: "canton" }));
+}
+// Privy has no wallet-list hook for extended chains: the user's linked accounts list it, with its public key.
+const [privyWallet] = privyCantonEmbeddedWallets(currentUser);
+
 const wallet: CantonPrivyUserSignedWallet = {
   kind: "user-signed",
-  privyWallet, // the user's Privy Solana wallet
-  signMessage, // Privy's useSignMessage (Solana)
-  approval: "auto", // the app's dialog, then Privy signs silently; "prompt" (the default) shows Privy's modal
-  appConfirm: (intent) => myConfirmDialog(intent), // resolve true only after the user agreed
+  privyWallet, // { address: <Canton fingerprint>, publicKey: "00<32-byte key hex>", chainType: "canton", ... }
+  signRawHash, // Privy's raw-hash signing: no Privy UI...
+  appConfirm: (intent) => myConfirmDialog(intent), // ...so your dialog is the consent: true only after the user agreed
 };
 const backend = createCantonPrivyFetchClient({
   url: "/api/canton",
@@ -92,10 +125,12 @@ const provider = await createCantonPrivyCip103Provider({
   backend,
 });
 const tokenWallet = createWallet({ provider, partyId, network: "devnet" });
-
-// A settings toggle: the same provider, from its next signature on.
-provider.setApproval(autoSign ? "auto" : "prompt");
 ```
+
+`@privy-io/react-auth`'s published types may predate `canton` in `CurveSigningChainType` (3.52.1 pins
+`@privy-io/api-types` 0.25.0, which lists it from 0.27.0). The SDK types `signRawHash` and the session's
+`createWallet` so Privy's hooks fit as they are; your own direct call `createWallet({ chainType: "canton" })` may need
+a cast until Privy's types catch up.
 
 What the defaults guarantee:
 
@@ -107,7 +142,7 @@ What the defaults guarantee:
 | Ledger deduplication on every execute                         | The backend asks the participant to deduplicate each signed command for `ttlMs` + 5 minutes, which covers the token's whole life. A replay on another instance (or after a restart) is refused by the ledger (`DUPLICATE_COMMAND`, reported as -32002), whatever that instance's replay store remembers. `createNodeSdkCip103Ledger` forwards it; a custom port must.                                                                                                                                                                                               |
 | In-memory replay store                                        | A fast first line on **one instance only**: the same operation is accepted once per process. Across instances the ledger's deduplication (above) is the guard; a custom port that cannot forward it needs a shared `replayStore`.                                                                                                                                                                                                                                                                                                                                   |
 | `synchronizerId` left out                                     | The participant's one connected synchronizer (`/v2/state/connected-synchronizers` for node-sdk's configured party, or `synchronizerParty`), cached for 60 seconds. None or several is -32603, not submitted: pass `synchronizerId` then.                                                                                                                                                                                                                                                                                                                            |
-| Approval `"prompt"` / `"auto"`                                | `"prompt"` shows Privy's modal with `describeCantonPrivySigningIntent`. `"auto"` needs `appConfirm` (never a silent default) and signs silently only with Privy's embedded wallet; any other wallet always gets Privy's prompt. The mode is fixed when a signature's approval starts (after the backend prepared it); a `setApproval` after that applies from the next signature.                                                                                                                                                                                   |
+| Approval: the app's `appConfirm`                              | Privy shows no approval UI for a `canton` wallet's raw-hash signature, so `appConfirm` is required (never a silent default) and asked for every signature, after the backend prepared it, before Privy signs. False is 4001; a throw is a not-submitted failure. Only a Privy `canton` embedded wallet whose address is its key's fingerprint is accepted, and every signature is verified against the party's key before it is submitted.                                                                                                                          |
 | Party onboarding                                              | `listCantonPrivyParties` shows the user's key's parties on this participant first (a read, no `writes`). Onboarding recovers an existing party without signing anything; otherwise creates it (which needs `writes`). Without a hint it recovers a hosted party of the key (rc.6's `privy-<16 hex>` first), else creates a short one (`wallet`, or the app's `hintBase`, made unique). The request ID is stable, so a retry targets the same party.                                                                                                                 |
 | `describeCantonPrivySigningIntent`                            | Every token-wallet action is shown with its amount, instrument and admin, the full counterparty, the memo or burn reference; anything else is shown as raw JSON. Every value is shown losslessly: hidden characters, right-to-left characters, unusual whitespace and invisible line breaks are marked `\u{XXXX}` with a warning, and nothing is trimmed or cut. `details` opens with an `Action` line.                                                                                                                                                             |
 | Errors and logs                                               | Short messages, a bounded `data.category` (and Canton's error ID) in every ledger failure, ledger refusals mapped to their CIP-0103 codes, and the real cause only to `onError`. The SDK never logs, and `onError` never receives the request, its headers, its body, a binding token, a signature or the secret.                                                                                                                                                                                                                                                   |
@@ -126,13 +161,14 @@ What the defaults guarantee:
   write too.
 - **Identity.** `verifyRequest` must authenticate from your session (headers), never from the request body, and its
   `subject` must be a stable user ID, never a token. The default `resolveAccount` then proves the caller owns the key
-  (`assertPrivyIdentityLinkedSolanaKey` on `identity`).
+  (`assertPrivyIdentityLinkedCantonKey` on `identity`: a linked Privy `canton` embedded wallet whose address is the
+  key's fingerprint).
 - **Writes.** Decide who may write in `writes` (a feature flag, a KYC state); the token-wallet policy still checks
   every command.
 - **Secret.** One `secret` of 32+ random bytes for every instance; rotating it voids pending operations only.
 - **CSP.** The page runs Privy and your wallet code: a strict `Content-Security-Policy` (`script-src` your origin and
-  Privy's, no inline scripts) and `frame-ancestors` matter most in `"auto"` approval, where any script in the page could
-  call your `appConfirm`.
+  Privy's, no inline scripts) and `frame-ancestors` matter most: the app's dialog is the only consent, and any script in
+  the page could call your `appConfirm` or Privy's `signRawHash`.
 - **Logs.** Log `onError` events server-side; they carry the ledger's real error, which `data` deliberately does not.
   What `verifyRequest` throws reaches `onError` unchanged as `cause`, so make sure your auth check never throws an
   error that quotes the token.
@@ -142,10 +178,12 @@ What the defaults guarantee:
 1. **Deny by default.** Server writes are off unless `writes` returns exactly `true`; an unknown operation is refused
    before authentication; the command policy is still the token-wallet allowlist, and `authorize` can only narrow it
    (deny wins, a throw denies); a failed party lookup never creates a party.
-2. **A signature keeps the approval mode its approval started with.** The mode is read when approval starts (after
-   the backend's `prepare`); `setApproval` affects later signatures only.
-3. **`"auto"` never signs without the app's own confirmation**, and only with Privy's embedded wallet: an external
-   wallet always shows Privy's prompt, and `"auto"` without `appConfirm` is a construction error.
+2. **Every signature is approved in the app's dialog first.** `appConfirm` runs after the backend's `prepare`, with
+   the exact prepared operation, and Privy is asked to sign only once it resolved true; a wallet without
+   `appConfirm` is a construction error.
+3. **Only Privy's `canton` embedded wallet, and only its own key.** A wallet of another chain type or wallet client
+   is refused, its address must be exactly its key's Canton fingerprint, and the provider verifies each signature
+   against the party's key before it reaches the backend.
 4. **Recovery never signs.** `findParty` involves no approval, no signature, no Privy UI, no managed policy and no raw
    signing.
 5. **Server-level refusals carry `data.submitted: false`.**
@@ -161,19 +199,20 @@ Privy identity may hold is the app's choice: apiv2 allows one Canton party per P
 "receiver" wallet needs a second Privy user. If you allow several, keep the mapping in your own records and check it in
 `resolveAccount`.
 
-### The approval UI belongs to Privy
+### The approval UI is the app's
 
-In `"prompt"` approval the approval window is Privy's: its markup, wording and test selectors change without notice
-(between 19 and 20 November 2026 it moved from an in-page dialog to an iframe titled "Approve Canton transaction").
-Do not automate it in end-to-end tests. Test with `"auto"`, where your own dialog (`appConfirm`, fed by
-`describeCantonPrivySigningIntent(intent).details`) is the approval, and keep `"prompt"` for users who want it.
+Privy's `useSignRawHash` takes no UI options and shows no approval window, so the app's own dialog (`appConfirm`, fed
+by `describeCantonPrivySigningIntent(intent).details`, or `createCantonPrivyConfirmQueue`) is the approval for every
+signature, and the one to drive in end-to-end tests. Privy may still show its own MFA prompt where the app enabled MFA.
+The rc.12 `approval: "auto" | "prompt"` switch, `provider.setApproval` and `cantonPrivyApprovalState` are gone: there
+is no Privy modal to switch to.
 
 ## Two kinds of Privy wallet
 
-| `kind`          | Who holds the key                                                              | Who approves each signature                                                  | Entry      | Provider reaches the backend |
-| --------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- | ---------- | ---------------------------- |
-| `user-signed`   | The user's Privy embedded wallet, in the browser                               | The user: Privy's modal (`"prompt"`) or the app's own UI (`"auto"`)          | `/browser` | Over HTTP (the fetch client) |
-| `privy-managed` | Privy, for the app's server, under an application policy and authorization key | The app's policy (`PrivyManagedCantonPolicy.authorize`); no user in the loop | `/server`  | In-process, with its `auth`  |
+| `kind`          | Who holds the key                                                             | Who approves each signature                                                  | Entry      | Provider reaches the backend |
+| --------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ---------- | ---------------------------- |
+| `user-signed`   | The user's Privy `canton` embedded wallet, in the browser                     | The user, in the app's own dialog (`appConfirm`)                             | `/browser` | Over HTTP (the fetch client) |
+| `privy-managed` | Privy (a `canton` wallet), for the app's server, under a policy and owner key | The app's policy (`PrivyManagedCantonPolicy.authorize`); no user in the loop | `/server`  | In-process, with its `auth`  |
 
 - `wallet.kind` is required by every provider and onboarding call, and checked: a missing, unknown or wrongly cased
   kind is refused with `WALLET_KIND_UNSUPPORTED`, and so is the other kind (`/browser` refuses `privy-managed`,
@@ -244,7 +283,7 @@ and execute checks.
   },
   ```
 
-- `resolveAccount` defaults to the linked-Solana-key check on `caller.identity`; `authorize`, `authorizeCommand`,
+- `resolveAccount` defaults to the linked-canton-key check on `caller.identity` (`assertPrivyIdentityLinkedCantonKey`); `authorize`, `authorizeCommand`,
   `tokenWallet`, `synchronizerId`, `replayStore`, `ttlMs`, `maxPageSize` and `now` pass through to the backend.
 - To refuse a party with a reason the browser can show, throw `new CantonPrivyPartyRefusedError(message, { reason })`
   from `onboarding.authorizeParty` or from `onboarding.allocate` before it calls `allocate()`. The answer stays -32000
@@ -261,7 +300,7 @@ and execute checks.
 
 ```ts
 import {
-  assertPrivyIdentityLinkedSolanaKey,
+  assertPrivyIdentityLinkedCantonKey,
   cantonPrivyTokenWalletPolicy,
   createCantonPrivyCip103Backend,
   createNodeSdkCip103Ledger,
@@ -288,7 +327,7 @@ const backend = await createCantonPrivyCip103Backend<Auth>({
     if (auth.type === "managed") {
       return auth.publicKeyBase64 === claimed.publicKeyBase64 ? claimed : null;
     }
-    assertPrivyIdentityLinkedSolanaKey({
+    assertPrivyIdentityLinkedCantonKey({
       verifiedIdentity: auth.identity,
       publicKeyBase64: claimed.publicKeyBase64,
     });
@@ -397,7 +436,7 @@ What the backend enforces, and what the app must add:
   the party's namespace is the key's fingerprint.
 - `prepare` acts as that party only, after `authorizeCommand` allows the command (deny by default; -32000 otherwise).
   Writes cannot move assets without the party's signature; the risks are traffic the app's participant pays for (add
-  rate limits) and unattended signing (`"auto"` approval, and every managed wallet).
+  rate limits) and unattended signing (an `appConfirm` that answers true without asking, and every managed wallet).
 - `execute` and `allocateParty` accept only the party's own prepared operation, with a valid signature and an
   unexpired binding token. `execute` accepts each operation once: the replay store's claims are permanent, since the
   signature covers only the payload, and the same payload for the same party and purpose is the same operation under
@@ -422,22 +461,22 @@ What the backend enforces, and what the app must add:
 
 ```ts
 import { createWallet } from "@fairmint/canton-node-sdk/wallets";
-import { useSignMessage } from "@privy-io/react-auth/solana";
+import { useSignRawHash } from "@privy-io/react-auth/extended-chains";
 import {
   createCantonPrivyCip103Provider,
   createCantonPrivyFetchClient,
   onboardCantonPrivyParty,
-  type CantonPrivyUserSignedProvider,
+  privyCantonEmbeddedWallets,
+  type CantonPrivyCip103Provider,
 } from "@fairmint/canton-privy-sdk/browser";
 
-const { signMessage } = useSignMessage();
+const { signRawHash } = useSignRawHash();
+const [privyWallet] = privyCantonEmbeddedWallets(user); // usePrivy().user: its linked canton embedded wallet
 const wallet = {
   kind: "user-signed",
-  privyWallet, // the user's Privy Solana embedded wallet
-  signMessage,
-  approval: "prompt", // or "auto"; switch later with provider.setApproval
-  appConfirm: (intent) => myConfirmDialog(intent), // required for "auto"
-  knownContracts: () => walletStateRef.current, // the last tokenWallet.loadState(), read at every signature
+  privyWallet, // address = the key's Canton fingerprint; publicKey = "00" + the 32-byte key, hex
+  signRawHash,
+  appConfirm: (intent) => myConfirmDialog(intent), // required: the only consent to every signature
 } as const;
 const backend = createCantonPrivyFetchClient({
   url: "/api/canton",
@@ -452,7 +491,7 @@ const { partyId } = await onboardCantonPrivyParty({
 });
 
 // The provider is async; useMemo cannot await, so create it in an effect and keep it in state.
-const [provider, setProvider] = useState<CantonPrivyUserSignedProvider | null>(
+const [provider, setProvider] = useState<CantonPrivyCip103Provider | null>(
   null,
 );
 useEffect(() => {
@@ -469,47 +508,48 @@ useEffect(() => {
   return () => {
     cancelled = true;
   };
-}, [privyWallet, partyId]); // not the approval mode: setApproval switches it
+}, [privyWallet, partyId]);
 
 // Once the provider is in state:
 const tokenWallet = createWallet({ provider, partyId, network: "devnet" });
 await tokenWallet.acceptMintOffer(mintOfferCid);
 ```
 
-### Approval modes
+### The Privy canton wallet
 
-CIP-0103 has no prompt parameter, so the wallet carries the approval mode. Both modes see the
-`CantonPrivySigningIntent`, with the prepared operation for a transaction or a party.
+- `privyWallet` is the user's Privy `canton` embedded wallet as `usePrivy().user.linkedAccounts` lists it
+  (`privyCantonEmbeddedWallets(user)`; Privy has no wallet-list hook for extended chains). It must carry `publicKey`
+  (Privy's `00` and the 32-byte key, hex; `0x`-prefixed or the raw 32 bytes are read too): the address is only the
+  key's fingerprint. The address must equal `deriveCantonEd25519PublicKeyFingerprint(key)` exactly
+  (`WALLET_PUBLIC_KEY_MISMATCH` otherwise), and a wallet whose `chainType` is not `canton` or whose `walletClientType`
+  is not `privy` is refused (`INVALID_SIGNING_REQUEST`). `privyCantonWalletPublicKeyBase64(wallet)` (root) is that
+  check.
+- Create the wallet once with `useCreateWallet().createWallet({ chainType: "canton" })` from
+  `@privy-io/react-auth/extended-chains`. `hasLinkedCantonEmbeddedWallet(user)` says whether the user already has one
+  (another wallet is another key, so another party); `pickPrivyCantonWallet(wallets)` picks the first Privy canton
+  wallet and never one of another chain or client.
+- `signRawHash` is `useSignRawHash().signRawHash` from `@privy-io/react-auth/extended-chains`. The provider calls it
+  with `{ address, chainType: "canton", hash: "0x<hex>" }`: the prepared transaction hash, the topology multi-hash, or
+  a message's UTF-8 bytes, unchanged. It expects `{ signature: "0x<128 hex>" }` and verifies it against the party's
+  key before anything reaches the backend (a wrong or malformed signature is refused, nothing submitted).
 
-- `approval: "prompt"` (the default): Privy's own modal shows the prompt (`showWalletUIs: true`, cancellable). The
-  prompt is `wallet.prompt(intent)` when given, else `describeCantonPrivySigningIntent(intent, { knownContracts })`,
-  with `knownContracts()` read at signing time (a getter that throws is ignored).
-- `approval: "auto"`: the app asks the user in its own UI first (`appConfirm(intent, { signal })` resolves true only
-  after they agreed; false is 4001; a throw is a not-submitted failure), then Privy signs without its UI
-  (`showWalletUIs: false`, apiv2's "auto" signing). `appConfirm` is required: `"auto"` without it is refused at
-  construction, never a silent default. Only Privy's embedded wallet can sign without its UI
-  (`isPrivyEmbeddedWallet(privyWallet)`), so with any other wallet each signature falls back to `"prompt"`.
-  `appConfirm: async () => true` lets any script in the page sign unattended.
-- `provider.setApproval("auto" | "prompt")` switches the mode from the next signature on, without rebuilding the
-  provider, disconnecting it or emitting anything (listeners and the token wallet stay). A signature whose approval
-  already started (after the backend's `prepare`) keeps the mode it started with. It throws `INVALID_SIGNING_REQUEST` for an unknown mode or for
-  `"auto"` without `appConfirm`, and leaves the mode unchanged. `provider.getApproval()` answers `{ requested,
-effective }` (`effective` is `"prompt"` for a non-embedded wallet).
-- `onboardCantonPrivyParty` takes the same wallet, so the same mode approves the party topology.
-- `cantonPrivyApprovalState(privyWallet, requested)` answers what an approval switch shows, in `getApproval()`'s
-  shape: `{ requested, effective, lockedReason }`. `effective` is what a signature would use (`"auto"` only for
-  `"auto"` with Privy's embedded wallet; `"prompt"` with no wallet yet), and `lockedReason: "external-wallet"` marks a
-  wallet that is not Privy's embedded one. A switch that keeps the user's choice before login shows `requested`. `createCantonPrivyUserSignedWallet({ privyWallet, signMessage,
-approval, appConfirm, ... })` builds the wallet object with its `kind`.
-- For the app's own dialog, `describeCantonPrivySigningIntent(intent, { knownContracts })` returns `details` and the same
-  lines as `lines: [label, value][]`. Show every value in full: in `"auto"` that dialog is the only consent.
+### Approval
+
+Privy shows no approval UI for a raw-hash signature, so the app's own dialog is the consent to every signature.
+
+- `appConfirm(intent, { signal })` is required. It runs once the backend prepared the operation, with the
+  `CantonPrivySigningIntent` (the prepared operation for a transaction or a party, or the message), and resolves true
+  only after the user agreed; false is 4001, and a throw is a not-submitted failure. Privy is asked to sign only after
+  it resolved true. `appConfirm: async () => true` lets any script in the page sign unattended.
+- For the dialog, `describeCantonPrivySigningIntent(intent, { knownContracts })` returns `details` and the same lines
+  as `lines: [label, value][]`, and `createCantonPrivyConfirmQueue` queues one dialog at a time. Show every value in
+  full: this dialog is the only consent.
+- `onboardCantonPrivyParty` takes the same wallet, so the same dialog approves the party topology.
+- `createCantonPrivyUserSignedWallet({ privyWallet, signRawHash, appConfirm, signingTimeoutMs? })` builds the wallet
+  object with its `kind`.
 - A decline is not a failure: `isCantonPrivyUserRejection(error)` (root) is true for the provider's 4001 (the app's
-  confirm resolved false, or Privy's prompt was cancelled) and onboarding's `USER_REJECTED`, and false for a managed
+  confirm resolved false, or Privy's signing was cancelled) and onboarding's `USER_REJECTED`, and false for a managed
   policy denial or anything else. No message matching is needed.
-- Deprecated: the rc.5 object form `approval: { mode: "privy-prompt", prompt }` (= `approval: "prompt", prompt`) and
-  `{ mode: "app-confirm", confirm }` (= `approval: "auto", appConfirm: confirm`) still work exactly as in rc.5,
-  including the refusal of `app-confirm` for a wallet that is not Privy's embedded one. Passing the object together
-  with `appConfirm` or `prompt` is refused as ambiguous.
 
 ### Party onboarding and recovery
 
@@ -538,9 +578,9 @@ choiceBlocker }` is what the app's server knows: the party it stored for the use
 - `cantonPrivyCreatePartyBlocker({ hint, choices, partyPolicy? })` is why "create" waits: `"policy"` while
   `choiceBlocker` is set (show the app's own words), else the hint's code.
 
-In the browser, `pickPrivySolanaWallet(wallets)` picks Privy's embedded wallet first (else the first listed), and
-`hasLinkedSolanaEmbeddedWallet(user)` says whether the Privy user already has one (Privy refuses a second create), so a
-wallet missing from a list that is still loading is waited for rather than created.
+In the browser, `privyCantonEmbeddedWallets(user)` lists the user's Privy canton embedded wallets,
+`pickPrivyCantonWallet(wallets)` picks the first, and `hasLinkedCantonEmbeddedWallet(user)` says whether the Privy user
+already has one, so a wallet missing from a list that is still loading is waited for rather than created.
 
 The hint is part of the party ID, which is **public and permanent** on the Canton ledger: every counterparty, Scan and
 explorers see it, and it can never be changed or removed. Use an app label (`"my-app"`) or a nickname the user picks
@@ -611,7 +651,7 @@ on this participant (`hostedHere: false`) is refused with -32000 `not-allowed`.
 ### Framework-free setup session
 
 `createCantonPrivySession` wraps the steps above (wallet, `listCantonPrivyParties`, `onboardCantonPrivyParty`,
-`createCantonPrivyCip103Provider`, the approval switch) in one controller with `subscribe` and `getSnapshot`, so a page
+`createCantonPrivyCip103Provider`) in one controller with `subscribe` and `getSnapshot`, so a page
 renders a snapshot of codes and calls actions. It imports no framework; in React,
 `useSyncExternalStore(session.subscribe, session.getSnapshot)`.
 
@@ -647,22 +687,20 @@ const session = createCantonPrivySession({
       },
     };
   },
-  confirm: confirmQueue.confirm,
-  approval: "auto",
+  confirm: confirmQueue.confirm, // the only consent: Privy shows no UI for a canton raw-hash signature
   storageKey: "my-app.canton-wallet",
   // The session tells the reader of every login, logout and user change it sees through update().
   identityTokenReader: identityToken,
 });
 
-// Each render: Privy's hook outputs.
+// Each render: Privy's hook outputs. The wallets are the user's linked canton embedded wallets
+// (privyCantonEmbeddedWallets(user)) unless you pass `wallets` (and `walletsReady`, which defaults to `ready`).
 session.update({
-  ready,
+  ready, // usePrivy()
   authenticated,
   user,
-  walletsReady,
-  wallets,
-  signMessage,
-  createWallet,
+  signRawHash, // useSignRawHash() from @privy-io/react-auth/extended-chains
+  createWallet, // useCreateWallet() from @privy-io/react-auth/extended-chains: called with { chainType: "canton" }
 });
 
 // Then, by snapshot.phase: login → wallet (createWallet / setWallet) → load → choose-party (choose / create) → ready.
@@ -761,10 +799,10 @@ so a list Privy has not caught up with (and `linkedAccounts` not updated yet) ne
 `createWallet()` is also refused while an embedded wallet is selected or held, whenever Privy lists an embedded
 wallet, whatever is selected (an external wallet, or nothing), and whenever `linkedAccounts` links one. These are read
 from the current state only: the session remembers no wallet across renders to block a create, because Privy itself
-enforces one embedded wallet per user. Its `createWallet()` without `createAdditional` (the session calls it with no
-options, so pass `useCreateWallet().createWallet` unwrapped) throws "User already has an embedded wallet." for a user
-who has one, and `createWallet()` answers that refusal `wallet-exists` (not `failed`), releases its hold and selects the
-wallet once Privy lists it. After a later login in the page (after a logout, or another user `id`), Privy's list may
+enforces one embedded wallet per user. The session calls Privy's extended-chains `createWallet({ chainType: "canton" })`
+(pass `useCreateWallet().createWallet` unwrapped). If Privy refuses it for a user who has one ("User already has an
+embedded wallet.", or the code `embedded_wallet_already_exists`), `createWallet()` answers that refusal
+`wallet-exists` (not `failed`), releases its hold and selects the wallet once Privy lists it. After a later login in the page (after a logout, or another user `id`), Privy's list may
 still show the previous user's wallet for any number of renders, alone or beside the new user's own. For the page's
 lifetime the session records each embedded wallet's owner: the login (its `id`, or that login alone when it has none)
 on whose ready list it appeared while not another owner's, or that created it. An embedded wallet recorded for another
@@ -801,11 +839,11 @@ import {
 
 const wallet = {
   kind: "privy-managed",
-  resourceKey: "devnet/treasury", // one managed wallet per resource key and chain
-  chainType: "stellar",
+  resourceKey: "devnet/treasury", // one managed wallet per resource key
+  chainType: "canton", // required, and the only chain type
   displayName: "Treasury",
   authorizationKey, // { keyRef, publicKeyDerBase64 }: the stage's P-256 authorization key
-  privy, // PrivyManagedWalletAdapter over Privy's server API
+  privy, // PrivyManagedWalletAdapter over Privy's server API (below)
   policy: {
     id: "treasury-v1",
     privyPolicyIds: ["<privy policy id>"],
@@ -850,8 +888,14 @@ await createWallet({ provider, partyId, network: "devnet" }).acceptMintOffer(
 );
 ```
 
+- The wallet is a Privy `canton` wallet: `chainType` must be `"canton"` (a Solana or Stellar config, or a wallet
+  Privy reports with another chain type, is refused), and its `address` must equal
+  `deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)` exactly (`WALLET_PUBLIC_KEY_MISMATCH`), before the policy
+  or Privy is asked to sign anything. A `canton` wallet for a resource key that had a Solana or Stellar wallet is a
+  new wallet (its external ID includes the chain type), with a new key and a new party; the old one is never touched.
 - Onboarding finds the wallet by its external ID (derived from `resourceKey` and `chainType`, then any
-  `legacyExternalIds`) and checks it exactly: key, chain, address, external ID, owner authorization key and policy set.
+  `legacyExternalIds`, which must still name a `canton` wallet) and checks it exactly: key, chain, address, external
+  ID, owner authorization key and policy set.
   `allowCreate` is required: true only for a new lifecycle; false for any legacy or uncertain resource, where a
   missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY` and never replaced.
 - The provider never creates a wallet, and `partyId`'s namespace must be the wallet key's fingerprint
@@ -867,6 +911,50 @@ await createWallet({ provider, partyId, network: "devnet" }).acceptMintOffer(
   failures, unless it carries `data.submitted: false` (-32000) or is a ledger rejection (-32003).
 - Raw-sign idempotency keys cover the wallet, the operation, the policy, the payload and its expiry, so a re-prepared
   operation is signed anew.
+
+A sketch of the adapter over `@privy-io/node` (0.42), mapping Privy's wallet onto `PrivyManagedWalletRecord`. Privy's `public_key` for a
+`canton` wallet is hex (`00` and the 32-byte key); `privyCantonPublicKeyToBase64` (root) converts it. `rawSign`
+receives the hash as `payloadHex`: send it as `params: { hash: "0x" + payloadHex }`, unchanged, and return the
+`signature` as `signatureHex`.
+
+```ts
+import { privyCantonPublicKeyToBase64 } from "@fairmint/canton-privy-sdk";
+
+const record = (wallet: Wallet): PrivyManagedWalletRecord => ({
+  walletId: wallet.id,
+  externalId: wallet.external_id!,
+  chainType: wallet.chain_type as "canton", // checked by the SDK
+  address: wallet.address, // the Canton fingerprint, checked against the key
+  publicKeyBase64: privyCantonPublicKeyToBase64(wallet.public_key!),
+  ownerAuthorizationPublicKeyDerBase64: ownerKeyOf(wallet), // the owner key quorum's P-256 key
+  policyIds: wallet.policy_ids as [string, ...string[]],
+});
+const privy: PrivyManagedWalletAdapter = {
+  // Your lookup of the wallet by external_id (current first, then legacy), as record(...), or null.
+  findWalletByExternalIds: async ({ externalIds }) =>
+    findByExternalId(externalIds),
+  createWallet: async (input) =>
+    record(
+      await client.wallets().create({
+        chain_type: input.chainType, // "canton"
+        external_id: input.externalId,
+        display_name: input.displayName,
+        owner: { public_key: input.ownerAuthorizationPublicKeyDerBase64 },
+        policy_ids: [...input.policyIds],
+        idempotency_key: input.idempotencyKey,
+      }),
+    ),
+  rawSign: async (input) => {
+    const { signature } = await client.wallets().rawSign(input.walletId, {
+      params: { hash: `0x${input.payloadHex}` }, // no rehash, no prefix
+      idempotency_key: input.idempotencyKey,
+      request_expiry: Date.parse(input.expiresAt),
+      authorization_context: authorizationContextFor(input.authorizationKeyRef),
+    });
+    return { signatureHex: signature };
+  },
+};
+```
 
 ## Errors
 
@@ -933,7 +1021,8 @@ The [demo](demo/) is an integrator reference for both wallet kinds, run against 
 simulated participant. No real Privy account, Canton node or registry is contacted, and every key and record lives
 in memory. The `user-signed` tab walks the four steps of a real integration:
 
-1. **Sign in (simulated):** a WebCrypto Ed25519 key stands in for the user's Privy embedded Solana wallet.
+1. **Sign in (simulated):** a WebCrypto Ed25519 key stands in for the user's Privy `canton` embedded wallet (its
+   address is the key's Canton fingerprint), and a stand-in `signRawHash` signs as Privy does, with no UI.
 2. **Create the party:** `onboardCantonPrivyParty`, the one call outside CIP-0103.
 3. **Connect the CIP-0103 provider:** `createCantonPrivyCip103Provider`, with buttons for `status`,
    `getPrimaryAccount`, `ledgerApi` reads (ledger end, the party's active contracts) and a custom-template
@@ -942,16 +1031,14 @@ in memory. The `user-signed` tab walks the four steps of a real integration:
    offer, preview and send a transfer and withdraw it, accept or reject an incoming transfer, and prove wallet
    ownership (`proveWalletOwnership`). A collapsible panel shows the same code for a real app (browser and server).
 
-The **approval toggle** switches the provider between Privy's modal (`"prompt"`) and auto-sign (`"auto"`: the app's
-own dialog, then Privy signs with no UI) with `provider.setApproval`, without rebuilding it. Auto-sign is the smoother UX, but the app's dialog becomes the
-only consent boundary; see the approval modes under [User-signed (browser)](#user-signed-browser). The
-`privy-managed` tab has no approval UI: the Privy policy and `authorizeCommand` are the consent.
+Every signature is approved in the app's own dialog first (`appConfirm`), then Privy raw-signs with no UI: that
+dialog is the only consent boundary; see [Approval](#approval). The `privy-managed` tab has no approval UI: the Privy
+policy and `authorizeCommand` are the consent.
 
 What is real: the SDK's backend (`createCantonPrivyCip103Backend` with
 `CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES` plus the demo's note rule), the provider and party onboarding, the binding,
 signature and replay checks, and node-sdk's `createWallet`, `proveWalletOwnership` and (on the local server)
-`verifyWalletOwnership`. What is simulated: the Privy wallet (its key, a stand-in modal, and
-`isPrivyWallet: true`), the participant (it runs only the demo's commands, and refuses the paged ACS read as Canton
+`verifyWalletOwnership`. What is simulated: the Privy `canton` wallet (its key and a stand-in `signRawHash`), the participant (it runs only the demo's commands, and refuses the paged ACS read as Canton
 3.5 does; node-sdk's wallets read the unpaged one), DA's Utilities API (a stand-in `registry.fetch` that answers in
 DA's wire format, with contracts that use DA's template names only because the command rules match on them), and the
 faucets (a simulated registrar and a simulated "alice" act outside CIP-0103).

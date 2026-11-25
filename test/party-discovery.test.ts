@@ -38,6 +38,8 @@ import {
   createTestPartyLedger,
   fromHex,
   type TestKey,
+  privyCantonWallet,
+  signRawHashWith,
 } from "./support.js";
 
 type PartyLedger = ReturnType<typeof createTestPartyLedger>;
@@ -113,11 +115,8 @@ function clientFor(
 function walletOf(key: TestKey) {
   return {
     kind: "user-signed" as const,
-    privyWallet: { address: key.address, standardWallet: { name: "Privy" } },
-    signMessage: vi.fn(async (input: { readonly message: Uint8Array }) => ({
-      signature: await key.sign(input.message),
-    })),
-    approval: "auto" as const,
+    privyWallet: privyCantonWallet(key),
+    signRawHash: signRawHashWith(key),
     appConfirm: async () => true,
   };
 }
@@ -782,7 +781,12 @@ describe("listCantonPrivyParties and the default onboarding", () => {
           subject: "user-1",
           identity: {
             linked_accounts: [
-              { type: "wallet", chain_type: "solana", address: key.address },
+              {
+                type: "wallet",
+                chain_type: "canton",
+                wallet_client_type: "privy",
+                address: key.address,
+              },
             ],
           },
         }),
@@ -922,7 +926,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
       partyId: `wallet::${key.fingerprint}`,
       outcome: "recovered",
     });
-    expect(wallet.signMessage).not.toHaveBeenCalled();
+    expect(wallet.signRawHash).not.toHaveBeenCalled();
   });
 
   it("recovers an existing long-hint party by default without signing", async () => {
@@ -943,7 +947,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
       }),
     ).resolves.toMatchObject({ partyId: legacy, outcome: "recovered" });
     expect(ops).toEqual(["listParties", "findParty"]);
-    expect(wallet.signMessage).not.toHaveBeenCalled();
+    expect(wallet.signRawHash).not.toHaveBeenCalled();
   });
 
   it("recovers another hosted party, and creates a short new one when only unhosted parties exist", async () => {
@@ -1273,7 +1277,12 @@ describe("onboarding allocate hook", () => {
         subject: "user-1",
         identity: {
           linked_accounts: [
-            { type: "wallet", chain_type: "solana", address: key.address },
+            {
+              type: "wallet",
+              chain_type: "canton",
+              wallet_client_type: "privy",
+              address: key.address,
+            },
           ],
         },
         app: { tier: "gold" },

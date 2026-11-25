@@ -12,7 +12,7 @@ import {
 } from "../index.js";
 import { isBoundedIdentifier, isRecord } from "../internal/cip103.js";
 import {
-  assertPrivyIdentityLinkedSolanaKey,
+  assertPrivyIdentityLinkedCantonKey,
   cantonPrivyCip103HttpStatus,
   createCantonPrivyCip103Backend,
   createNodeSdkCip103Ledger,
@@ -35,7 +35,7 @@ import {
 export interface CantonPrivyServerCaller<TApp = unknown> {
   /** A stable per-person ID (for example the Privy DID): the rate-limit key and the `onError` subject. Never a token. */
   readonly subject: string;
-  /** The verified Privy identity (its linked accounts), for the default key check (`assertPrivyIdentityLinkedSolanaKey`). */
+  /** The verified Privy identity (its linked accounts), for the default key check (`assertPrivyIdentityLinkedCantonKey`). */
   readonly identity: unknown;
   /** The app's own data, handed to every hook. */
   readonly app?: TApp;
@@ -152,7 +152,7 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
     caller: CantonPrivyServerCaller<TApp>,
     context: { readonly op: CantonPrivyCip103Op },
   ) => boolean | Promise<boolean>;
-  /** Defaults to the linked-key check: the claimed key must be a Solana wallet linked to `caller.identity`. */
+  /** Defaults to the linked-key check: the claimed key must be a Privy canton embedded wallet linked to `caller.identity`. */
   readonly resolveAccount?: BackendOptions<
     CantonPrivyServerCaller<TApp>
   >["resolveAccount"];
@@ -364,7 +364,7 @@ export async function createCantonPrivyServer<TApp = unknown>(options: {
     resolveAccount:
       options.resolveAccount ??
       (async (caller, claimed): Promise<CantonPrivyCip103Account> => {
-        assertPrivyIdentityLinkedSolanaKey({
+        assertPrivyIdentityLinkedCantonKey({
           verifiedIdentity: caller.identity,
           publicKeyBase64: claimed.publicKeyBase64,
         });

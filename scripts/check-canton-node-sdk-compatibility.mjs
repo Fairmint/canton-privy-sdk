@@ -29,9 +29,6 @@ import { generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { createRequire } from "node:module";
 import {
   bytesToBase64,
-  describeCantonPrivySigningIntent,
-  ed25519PublicKeyBase64ToSolanaAddress,
-  ed25519PublicKeyBase64ToStellarAddress,
   deriveCantonEd25519PublicKeyFingerprint,
 } from "@fairmint/canton-privy-sdk";
 import {
@@ -58,10 +55,25 @@ const { verifyWalletOwnership } = require("@fairmint/canton-node-sdk");
 const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
 const publicKeyBase64 = bytesToBase64(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
 const partyId = "alice::" + deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64);
-const privyWallet = { address: ed25519PublicKeyBase64ToSolanaAddress(publicKeyBase64), standardWallet: { name: "Privy" } };
-const signMessage = async ({ message }) => ({
-  signature: new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, pair.privateKey, message)),
+// A Privy canton embedded wallet as usePrivy().user.linkedAccounts lists it: its address is the key's fingerprint and
+// its public key is hex, 00 then the 32-byte key. signRawHash is shaped like useSignRawHash() (extended-chains).
+const toHex = (bytes) => Buffer.from(bytes).toString("hex");
+const privyCantonWallet = (rawKeyBase64) => ({
+  type: "wallet",
+  chainType: "canton",
+  walletClientType: "privy",
+  address: deriveCantonEd25519PublicKeyFingerprint(rawKeyBase64),
+  publicKey: "00" + toHex(Buffer.from(rawKeyBase64, "base64")),
 });
+const signRawHashWith = (privateKey, address) => async (input) => {
+  assert.equal(input.chainType, "canton");
+  assert.equal(input.address, address);
+  assert.match(input.hash, /^0x(?:[0-9a-f]{2})+$/);
+  const signature = await crypto.subtle.sign({ name: "Ed25519" }, privateKey, Buffer.from(input.hash.slice(2), "hex"));
+  return { signature: "0x" + toHex(new Uint8Array(signature)) };
+};
+const privyWallet = privyCantonWallet(publicKeyBase64);
+const signRawHash = signRawHashWith(pair.privateKey, privyWallet.address);
 
 let hashes = 0;
 let failNextPrepare = false;
@@ -221,8 +233,8 @@ const provider = await createCantonPrivyCip103Provider({
   wallet: {
     kind: "user-signed",
     privyWallet,
-    signMessage,
-    approval: { mode: "privy-prompt", prompt: describeCantonPrivySigningIntent },
+    signRawHash,
+    appConfirm: async () => true,
   },
   audience: "compat",
   partyId,
@@ -291,7 +303,7 @@ const privy = {
       walletId: "managed-wallet-1",
       externalId: input.externalId,
       chainType: input.chainType,
-      address: ed25519PublicKeyBase64ToStellarAddress(managedPublicKeyBase64),
+      address: deriveCantonEd25519PublicKeyFingerprint(managedPublicKeyBase64),
       publicKeyBase64: managedPublicKeyBase64,
       ownerAuthorizationPublicKeyDerBase64: input.ownerAuthorizationPublicKeyDerBase64,
       policyIds: [...input.policyIds],
@@ -306,7 +318,7 @@ const privy = {
 const managedWallet = {
   kind: "privy-managed",
   resourceKey: "compat/treasury",
-  chainType: "stellar",
+  chainType: "canton",
   displayName: "Compat treasury",
   authorizationKey: {
     keyRef: "memory://compat",
@@ -376,7 +388,8 @@ assert.equal(recoveredManaged.partyId, party.partyId);
 // then the node-sdk wallet through the provider over the server's fetch handler.
 const serverPair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
 const serverKey = bytesToBase64(new Uint8Array(await crypto.subtle.exportKey("raw", serverPair.publicKey)));
-const serverAddress = ed25519PublicKeyBase64ToSolanaAddress(serverKey);
+const serverCantonWallet = privyCantonWallet(serverKey);
+const serverAddress = serverCantonWallet.address;
 const server = await createCantonPrivyServer({
   ledger,
   audience: "compat-server",
@@ -385,7 +398,7 @@ const server = await createCantonPrivyServer({
   synchronizerId: "global-domain::1220abcd",
   verifyRequest: async (request) =>
     request.headers.get("authorization") === "Bearer session"
-      ? { subject: "user-1", identity: { linked_accounts: [{ type: "wallet", chain_type: "solana", address: serverAddress }] } }
+      ? { subject: "user-1", identity: { linked_accounts: [{ type: "wallet", chain_type: "canton", wallet_client_type: "privy", address: serverAddress }] } }
       : null,
   writes: () => true,
   onboarding: { ledger: partyLedger },
@@ -401,11 +414,8 @@ const serverBackend = createCantonPrivyFetchClient({
 });
 const serverWallet = {
   kind: "user-signed",
-  privyWallet: { address: serverAddress, standardWallet: { name: "Privy" } },
-  signMessage: async ({ message }) => ({
-    signature: new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, serverPair.privateKey, message)),
-  }),
-  approval: "auto",
+  privyWallet: serverCantonWallet,
+  signRawHash: signRawHashWith(serverPair.privateKey, serverAddress),
   appConfirm: async () => true,
 };
 const onboarded = await onboardUserSignedParty({ wallet: serverWallet, audience: "compat-server", backend: serverBackend });
@@ -435,7 +445,7 @@ const portServer = await createCantonPrivyServer({
   synchronizerId: "global-domain::1220abcd",
   verifyRequest: async () => ({
     subject: "user-1",
-    identity: { linked_accounts: [{ type: "wallet", chain_type: "solana", address: serverAddress }] },
+    identity: { linked_accounts: [{ type: "wallet", chain_type: "canton", wallet_client_type: "privy", address: serverAddress }] },
   }),
   onboarding: {
     ledger: createNodeSdkPartyLedger({

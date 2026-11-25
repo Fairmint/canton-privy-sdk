@@ -1,6 +1,7 @@
 /**
- * The `user-signed` wallet kind: the user's Privy embedded wallet in the browser, which the user approves for every
- * signature. A `privy-managed` wallet is server-only (`@fairmint/canton-privy-sdk/server`); this entry refuses it.
+ * The `user-signed` wallet kind: the user's Privy `canton` embedded wallet in the browser, which the user approves in
+ * the app's own dialog for every signature. A `privy-managed` wallet is server-only
+ * (`@fairmint/canton-privy-sdk/server`); this entry refuses it.
  */
 import {
   CANTON_PRIVY_CIP103_PROTOCOL,
@@ -8,12 +9,8 @@ import {
   CantonPrivyCip103Error,
   CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
   CantonPrivyError,
-  describeCantonPrivySigningIntent,
-  normalizePrivySignatureBytes,
-  solanaAddressToEd25519PublicKeyBase64,
-  type CantonPrivyApprovalPrompt,
+  privyCantonWalletPublicKeyBase64,
   type CantonPrivyCip103Client,
-  type CantonPrivyKnownContracts,
   type CantonPrivyPartyDiscovery,
   type CantonPrivyPartyResult,
   type CantonPrivySigningIntent,
@@ -21,6 +18,7 @@ import {
 import { decodeCip103Response, isRecord } from "./internal/cip103.js";
 import {
   abortPromise,
+  bytesToHex,
   createCip103ProviderCore,
   linkAbortSignal,
   listPartiesCore,
@@ -32,158 +30,96 @@ import {
   type CantonPrivyCip103Provider,
   type Cip103SigningSeam,
 } from "./internal/provider.js";
+import { privyRawSignatureToBytes } from "./internal/raw-signature.js";
 
 export type { CantonPrivyCip103Provider };
 
 // ---------------------------------------------------------------------------
-// Approval: how the user approves each signature.
+// Approval: the app's own dialog approves each signature.
 
 /**
- * How the user approves a signature. Every request is approved after the backend prepared it, so approval spends the
- * prepared operation's lifetime (5 minutes by default).
- *
- * - `prompt` (the default): Privy's own approval modal shows a plain-language prompt (`showWalletUIs: true`,
- *   cancellable).
- * - `auto`: the app asks the user in its own UI (`appConfirm`), then Privy signs without showing its UI
- *   (`showWalletUIs: false`). Only Privy's embedded wallet can sign without its UI, so for any other wallet a signature
- *   in `auto` falls back to `prompt`: an external wallet always shows Privy's prompt.
- *
- * The mode can change at any time with `provider.setApproval(mode)`; it applies from the next signature.
- */
-export type CantonPrivyApprovalMode = "auto" | "prompt";
-
-/**
- * The app's own confirmation, for `auto`. Resolve true only after the user agreed in the app's UI; false is the user
- * declining (4001). `async () => true` is an explicit opt-in to unattended signing by any script running in the page.
- * `signal` aborts when the provider disconnects.
+ * The app's own approval of a signature: resolve true only after the user agreed in the app's UI; false is the user
+ * declining (4001). Privy shows no approval UI for a `canton` wallet's raw-hash signature (`useSignRawHash` takes no UI
+ * options), so this is the only consent. Every request is approved after the backend prepared it, so approval spends
+ * the prepared operation's lifetime (5 minutes by default). `async () => true` is an explicit opt-in to unattended
+ * signing by any script running in the page. `signal` aborts when the provider disconnects.
  */
 export type CantonPrivyAppConfirm = (
   intent: CantonPrivySigningIntent,
   options: { readonly signal: AbortSignal },
 ) => Promise<boolean>;
 
-/**
- * @deprecated The rc.5 shape. Pass `approval: "auto" | "prompt"` with `appConfirm` and `prompt` instead:
- * `{ mode: "privy-prompt", prompt }` is `approval: "prompt", prompt`, and `{ mode: "app-confirm", confirm }` is
- * `approval: "auto", appConfirm: confirm` (except that the object form still refuses a non-embedded wallet).
- */
-export type CantonPrivyApproval =
-  | {
-      readonly mode: "privy-prompt";
-      /** `describeCantonPrivySigningIntent(intent)` gives a ready prompt. */
-      readonly prompt: (
-        intent: CantonPrivySigningIntent,
-      ) => CantonPrivyApprovalPrompt;
-    }
-  | {
-      readonly mode: "app-confirm";
-      /**
-       * Required. Resolve true only after the user consented in the app's own UI. `async () => true` is an explicit
-       * opt-in to unattended signing by any script running in the page.
-       */
-      readonly confirm: CantonPrivyAppConfirm;
-    };
-
 // ---------------------------------------------------------------------------
-// Privy's Solana `signMessage`, structurally.
-
-export interface PrivySolanaBrowserWallet {
-  readonly address: string;
-  readonly standardWallet?: {
-    readonly name?: string | null;
-    readonly isPrivyWallet?: boolean;
-  };
-}
-
-/** Privy's `uiOptions`: its modal with an operation-specific prompt, or no Privy UI at all (embedded wallet only). */
-export type PrivySolanaSignUiOptions =
-  | (CantonPrivyApprovalPrompt & {
-      readonly isCancellable: true;
-      readonly showWalletUIs: true;
-    })
-  | { readonly showWalletUIs: false };
-
-export interface PrivySolanaSignMessageInput<
-  TWallet extends PrivySolanaBrowserWallet,
-> {
-  readonly wallet: TWallet;
-  readonly message: Uint8Array;
-  readonly options: { readonly uiOptions: PrivySolanaSignUiOptions };
-}
-
-/** `useSignMessage().signMessage` from `@privy-io/react-auth/solana`. */
-export type PrivySolanaSignMessage<TWallet extends PrivySolanaBrowserWallet> = (
-  input: PrivySolanaSignMessageInput<TWallet>,
-) => Promise<unknown>;
+// Privy's `canton` wallet and `signRawHash`, structurally (the SDK does not import Privy).
 
 /**
- * Whether `wallet` is Privy's embedded wallet, the only one that signs without Privy's UI (`auto`). Wallet Standard's
- * `isPrivyWallet` decides when present, else the wallet's name `Privy`. Null-safe: no wallet is not embedded.
+ * The user's Privy `canton` wallet: a linked account of `usePrivy().user` (Privy's `WalletWithMetadata`), as
+ * {@link privyCantonEmbeddedWallets} lists them.
  */
-export function isPrivyEmbeddedWallet(
-  wallet: PrivySolanaBrowserWallet | null | undefined,
-): boolean {
-  if (!isRecord(wallet)) return false;
-  const standard: unknown = wallet.standardWallet;
-  if (!isRecord(standard)) return false;
-  if (typeof standard["isPrivyWallet"] === "boolean") {
-    return standard["isPrivyWallet"];
-  }
-  return standard["name"] === "Privy";
+export interface PrivyCantonBrowserWallet {
+  /** Privy's `canton` address: the Canton fingerprint of the wallet's key (`1220` and 64 lowercase hex characters). */
+  readonly address: string;
+  /**
+   * Privy's public key for the wallet, hex (`00` and the 32-byte Ed25519 key). Required to sign or list parties: the
+   * address is only the key's fingerprint, and it must be exactly the fingerprint of this key.
+   */
+  readonly publicKey?: string | null;
+  /** `canton` when given; any other chain type is refused. */
+  readonly chainType?: string;
+  /** `privy` (Privy's embedded wallet) when given; any other wallet client is refused. */
+  readonly walletClientType?: string;
 }
 
-/** The user's Privy Solana wallet, and how the user approves each signature. */
+/** What the SDK passes to Privy's `signRawHash`: the wallet's address, `chainType: "canton"`, and the hash as `0x` hex. */
+export interface PrivyCantonSignRawHashInput {
+  readonly address: string;
+  /**
+   * Always `"canton"`. Typed as a string so Privy's own `signRawHash` is assignable while its published types predate
+   * `canton` in `CurveSigningChainType`.
+   */
+  readonly chainType: string;
+  /** The prepared hash (or message bytes) to sign, unchanged: no rehash and no prefix. */
+  readonly hash: `0x${string}`;
+}
+
+/** Whether `wallet` is a Privy `canton` embedded wallet: an address, and no other chain type or wallet client. */
+export function isPrivyCantonEmbeddedWallet(
+  wallet: PrivyCantonBrowserWallet | null | undefined,
+): boolean {
+  if (!isRecord(wallet) || typeof wallet["address"] !== "string") return false;
+  const chainType: unknown = wallet["chainType"];
+  const walletClientType: unknown = wallet["walletClientType"];
+  return (
+    (chainType === undefined || chainType === "canton") &&
+    (walletClientType === undefined || walletClientType === "privy")
+  );
+}
+
+/** The user's Privy `canton` wallet, and the app's own approval of each signature. */
 export interface CantonPrivyUserSignedWallet<
-  TWallet extends PrivySolanaBrowserWallet = PrivySolanaBrowserWallet,
+  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
 > {
   readonly kind: "user-signed";
   readonly privyWallet: TWallet;
-  /** `useSignMessage().signMessage` from `@privy-io/react-auth/solana`. */
-  readonly signMessage: PrivySolanaSignMessage<TWallet>;
   /**
-   * `"prompt"` (the default) or `"auto"`; see {@link CantonPrivyApprovalMode}. The deprecated rc.5 object form
-   * ({@link CantonPrivyApproval}) is still accepted, but not together with `appConfirm` or `prompt`.
+   * `useSignRawHash().signRawHash` from `@privy-io/react-auth/extended-chains`. Called with the wallet's address,
+   * `chainType: "canton"` and the hash; Privy signs it with no UI of its own. Its signature is verified against the
+   * wallet's key before anything is submitted.
    */
-  readonly approval?: CantonPrivyApprovalMode | CantonPrivyApproval;
-  /** Required for `"auto"` (and for `setApproval("auto")`). Resolve true only after the user agreed in the app's UI. */
-  readonly appConfirm?: CantonPrivyAppConfirm;
-  /**
-   * Privy's modal text in `"prompt"` (and in the external-wallet fallback of `"auto"`). Defaults to
-   * `describeCantonPrivySigningIntent(intent, { knownContracts: knownContracts?.() })`.
-   */
-  readonly prompt?: (
-    intent: CantonPrivySigningIntent,
-  ) => CantonPrivyApprovalPrompt;
-  /**
-   * Read at every signature, so the default prompt can describe an accept, reject, withdraw or cancel by the contract it
-   * acts on: for example `() => walletStateRef.current`, kept from `@fairmint/canton-node-sdk`'s `wallet.loadState()`.
-   * A getter that throws is ignored.
-   */
-  readonly knownContracts?: () => CantonPrivyKnownContracts | null | undefined;
+  signRawHash(input: PrivyCantonSignRawHashInput): Promise<unknown>;
+  /** Required: the app's approval of every signature (see {@link CantonPrivyAppConfirm}). */
+  readonly appConfirm: CantonPrivyAppConfirm;
   /** How long Privy may take to sign once approved. Defaults to 120 seconds; at most 5 minutes. */
   readonly signingTimeoutMs?: number;
 }
 
-/**
- * The wallet an app selects by default among the user's Privy Solana wallets (`useWallets().wallets` from
- * `@privy-io/react-auth/solana`): the first Privy embedded wallet (the key Fairmint's flows create parties for, and
- * the only one that can sign in `auto`), else the first listed one, else null.
- */
-export function pickPrivySolanaWallet<TWallet extends PrivySolanaBrowserWallet>(
-  wallets: readonly TWallet[],
-): TWallet | null {
-  return (
-    wallets.find((wallet) => isPrivyEmbeddedWallet(wallet)) ??
-    wallets[0] ??
-    null
-  );
-}
-
-/** The fields of a Privy linked account that say whether it is an embedded Solana wallet. */
+/** The fields of a Privy linked account that say whether it is a Privy `canton` embedded wallet. */
 export interface PrivyLinkedAccountLike {
   readonly type?: string;
   /** The wallet's address (Privy's `WalletWithMetadata.address`). */
   readonly address?: string;
+  /** The wallet's public key (Privy's `WalletWithMetadata.publicKey`). */
+  readonly publicKey?: string | null;
   readonly walletClientType?: string;
   readonly chainType?: string;
 }
@@ -197,93 +133,92 @@ export interface PrivyUserLike {
   readonly linkedAccounts?: readonly PrivyLinkedAccountLike[] | null;
 }
 
+/** Whether a linked account is a Privy `canton` embedded wallet. */
+function isLinkedCantonEmbeddedWallet(
+  account: unknown,
+): account is PrivyCantonBrowserWallet {
+  return (
+    isRecord(account) &&
+    account["type"] === "wallet" &&
+    account["walletClientType"] === "privy" &&
+    account["chainType"] === "canton" &&
+    typeof account["address"] === "string"
+  );
+}
+
 /**
- * Whether the Privy user already has a Solana embedded wallet: the check Privy's `createWallet` makes on
- * `user.linkedAccounts` before it refuses a create without `createAdditional`. An app that finds no listed wallet but
- * this true should wait for (or reload) Privy's wallet list rather than offer a create Privy would refuse.
+ * The user's Privy `canton` embedded wallets, from `user.linkedAccounts` (Privy has no wallet-list hook for extended
+ * chains): every linked account of type `wallet`, wallet client `privy` and chain type `canton`.
  */
-export function hasLinkedSolanaEmbeddedWallet(
+export function privyCantonEmbeddedWallets(
+  user: PrivyUserLike | null | undefined,
+): readonly PrivyCantonBrowserWallet[] {
+  const accounts = isRecord(user) ? user.linkedAccounts : undefined;
+  if (!Array.isArray(accounts)) return [];
+  return accounts.filter((account: unknown) =>
+    isLinkedCantonEmbeddedWallet(account),
+  );
+}
+
+/**
+ * Whether the Privy user already has a `canton` embedded wallet in `user.linkedAccounts`. An app that finds none
+ * listed but this true should wait for (or reload) Privy's user rather than create a second wallet: another wallet is
+ * another key, and so another party.
+ */
+export function hasLinkedCantonEmbeddedWallet(
   user: PrivyUserLike | null | undefined,
 ): boolean {
   const accounts = isRecord(user) ? user.linkedAccounts : undefined;
   if (!Array.isArray(accounts)) return false;
+  // Any linked canton embedded wallet holds off a create, even one whose address Privy has not filled in yet.
   return accounts.some(
     (account: unknown) =>
       isRecord(account) &&
       account["type"] === "wallet" &&
       account["walletClientType"] === "privy" &&
-      account["chainType"] === "solana",
+      account["chainType"] === "canton",
   );
 }
 
 /**
- * What an approval-mode switch shows for `wallet`, in the same shape as the provider's `getApproval()`: `requested` is
- * the mode the app asked for, `effective` is the mode the next signature would use, and `lockedReason` says why
- * `effective` cannot be `auto`. `effective` follows the provider's rule exactly: `auto` only when `requested` is
- * `auto` and `wallet` is Privy's embedded wallet, otherwise `prompt`. So with no wallet selected yet `effective` is
- * `prompt` (and `lockedReason` is null, since nothing is locked); a switch that should keep showing the user's choice
- * before login reads `requested`. An external wallet is locked to Privy's prompt (`lockedReason: "external-wallet"`).
+ * The wallet an app selects by default among the user's Privy `canton` wallets: the first Privy `canton` embedded
+ * wallet, else null.
  */
-export function cantonPrivyApprovalState(
-  wallet: PrivySolanaBrowserWallet | null | undefined,
-  requested: CantonPrivyApprovalMode,
-): {
-  readonly requested: CantonPrivyApprovalMode;
-  readonly effective: CantonPrivyApprovalMode;
-  readonly lockedReason: "external-wallet" | null;
-} {
-  const embedded = isPrivyEmbeddedWallet(wallet);
-  const effective = requested === "auto" && embedded ? "auto" : "prompt";
-  const lockedReason =
-    wallet !== null && wallet !== undefined && !embedded
-      ? "external-wallet"
-      : null;
-  return Object.freeze({ requested, effective, lockedReason });
+export function pickPrivyCantonWallet<TWallet extends PrivyCantonBrowserWallet>(
+  wallets: readonly TWallet[],
+): TWallet | null {
+  return wallets.find((wallet) => isPrivyCantonEmbeddedWallet(wallet)) ?? null;
 }
 
 /**
- * The user's Privy Solana wallet as a {@link CantonPrivyUserSignedWallet}, for {@link onboardCantonPrivyParty},
+ * The user's Privy `canton` wallet as a {@link CantonPrivyUserSignedWallet}, for {@link onboardCantonPrivyParty},
  * {@link listCantonPrivyParties} and {@link createCantonPrivyCip103Provider} alike. `kind` is set for you; the other
- * fields are the wallet's, checked when it is used. In `auto`, `appConfirm` resolving false is the user declining:
- * the provider rejects with a `CantonPrivyCip103Error` 4001 and onboarding with a `CantonPrivyError` `USER_REJECTED`
+ * fields are the wallet's, checked when it is used. `appConfirm` resolving false is the user declining: the provider
+ * rejects with a `CantonPrivyCip103Error` 4001 and onboarding with a `CantonPrivyError` `USER_REJECTED`
  * (`isCantonPrivyUserRejection` recognizes both).
  */
 export function createCantonPrivyUserSignedWallet<
-  TWallet extends PrivySolanaBrowserWallet,
+  TWallet extends PrivyCantonBrowserWallet,
 >(
   options: Omit<CantonPrivyUserSignedWallet<TWallet>, "kind">,
 ): CantonPrivyUserSignedWallet<TWallet> {
   return Object.freeze({ ...options, kind: "user-signed" as const });
 }
 
-/** The user-signed provider: a CIP-0103 provider whose approval mode can change without rebuilding it. */
-export interface CantonPrivyUserSignedProvider extends CantonPrivyCip103Provider {
-  /**
-   * Applies from the next signature; a signature whose approval already started keeps its mode. Throws
-   * `INVALID_SIGNING_REQUEST` for an unknown mode, or for `"auto"` without `appConfirm`. Does not rebuild, disconnect
-   * or emit anything.
-   */
-  setApproval(mode: CantonPrivyApprovalMode): void;
-  /** `requested` is what was set; `effective` is what the next signature uses (`"prompt"` for a non-embedded wallet). */
-  getApproval(): {
-    readonly requested: CantonPrivyApprovalMode;
-    readonly effective: CantonPrivyApprovalMode;
-  };
-}
-
 // ---------------------------------------------------------------------------
 // CIP-0103 provider and party onboarding.
 
 /**
- * A CIP-0103 provider whose party's key is the user's Privy Solana wallet (`wallet.kind: "user-signed"`). Drop it into
- * `@fairmint/canton-node-sdk`'s `createWallet({ provider, partyId, network })` (node-sdk 0.0.286). It reaches the app's server, the Canton
- * node hosting the party, through `backend` (usually {@link createCantonPrivyFetchClient}).
+ * A CIP-0103 provider whose party's key is the user's Privy `canton` wallet (`wallet.kind: "user-signed"`). Drop it
+ * into `@fairmint/canton-node-sdk`'s `createWallet({ provider, partyId, network })` (node-sdk 0.0.286). It reaches the
+ * app's server, the Canton node hosting the party, through `backend` (usually {@link createCantonPrivyFetchClient}).
  *
- * A write is: backend `prepare`, the user's approval of the prepared operation, Privy's Ed25519 signature over the
- * prepared hash (verified here), backend `execute`. See the README for the error codes.
+ * A write is: backend `prepare`, the user's approval of the prepared operation (`appConfirm`), Privy's raw-hash
+ * Ed25519 signature over the prepared hash (verified here against the party's key), backend `execute`. See the README
+ * for the error codes.
  */
 export async function createCantonPrivyCip103Provider<
-  TWallet extends PrivySolanaBrowserWallet,
+  TWallet extends PrivyCantonBrowserWallet,
 >(options: {
   readonly wallet: CantonPrivyUserSignedWallet<TWallet>;
   /** The backend's binding audience. */
@@ -298,12 +233,11 @@ export async function createCantonPrivyCip103Provider<
   /** The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 15 minutes. */
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
-}): Promise<CantonPrivyUserSignedProvider> {
+}): Promise<CantonPrivyCip103Provider> {
   requireWalletKind(options.wallet, "user-signed");
   const now = options.now ?? Date.now;
-  const { seam, approval } = createUserSignedSeam(options.wallet, now);
-  const provider = createCip103ProviderCore({
-    seam,
+  return createCip103ProviderCore({
+    seam: createUserSignedSeam(options.wallet, now),
     audience: options.audience,
     partyId: options.partyId,
     networkId: options.networkId,
@@ -315,11 +249,6 @@ export async function createCantonPrivyCip103Provider<
       ? { maxPreparedTtlMs: options.maxPreparedTtlMs }
       : {}),
     now,
-  });
-  // The same object (the core registered it, and `on` returns it), with the approval controls added.
-  return Object.assign(provider, {
-    setApproval: approval.set,
-    getApproval: approval.get,
   });
 }
 
@@ -337,7 +266,7 @@ export async function createCantonPrivyCip103Provider<
  * one) to {@link onboardCantonPrivyParty}.
  */
 export async function listCantonPrivyParties<
-  TWallet extends PrivySolanaBrowserWallet,
+  TWallet extends PrivyCantonBrowserWallet,
 >(options: {
   readonly wallet: CantonPrivyUserSignedWallet<TWallet>;
   readonly backend: CantonPrivyCip103Client;
@@ -345,26 +274,16 @@ export async function listCantonPrivyParties<
   readonly signal?: AbortSignal;
 }): Promise<CantonPrivyPartyDiscovery> {
   requireWalletKind(options.wallet, "user-signed");
-  const privyWallet: unknown = options.wallet.privyWallet;
-  if (!isRecord(privyWallet) || typeof privyWallet["address"] !== "string") {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "wallet.privyWallet must be the user's Privy Solana wallet.",
-    );
-  }
   return listPartiesCore({
     client: options.backend,
-    publicKeyBase64: solanaAddressToEd25519PublicKeyBase64(
-      privyWallet["address"],
-    ),
+    publicKeyBase64: cantonWalletKey(options.wallet.privyWallet),
     ...(options.hintBase !== undefined ? { hintBase: options.hintBase } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
   });
 }
 
 /**
- * Creates or recovers the external party whose key is the user's Privy wallet (`wallet.kind: "user-signed"`).
+ * Creates or recovers the external party whose key is the user's Privy `canton` wallet (`wallet.kind: "user-signed"`).
  *
  * Without `partyHint`, it reads the key's parties first (`listParties`): a hosted one is recovered (rc.6's default
  * `privy-<16 hex>` first, else the first by hint: with several, the pick is silent), else a new party is created under
@@ -374,7 +293,7 @@ export async function listCantonPrivyParties<
  *
  * It then asks the backend for the exact party `partyHint::fingerprint` (`findParty`). When the participant has it,
  * the party is returned as `recovered` with no approval, no signature and no Privy UI. Otherwise: backend
- * `prepareParty`, the user's approval of the topology (in the wallet's approval mode), Privy's signature over its
+ * `prepareParty`, the user's approval of the topology (`appConfirm`), Privy's raw-hash signature over its
  * multi-hash (verified here), backend `allocateParty`. An rc.5 backend without `findParty` goes straight to creation.
  *
  * Idempotent: the same key and hint always target the same party, and the default `requestId` is stable, so a retry
@@ -383,7 +302,7 @@ export async function listCantonPrivyParties<
  * {@link createCantonPrivyCip103Provider}.
  */
 export async function onboardCantonPrivyParty<
-  TWallet extends PrivySolanaBrowserWallet,
+  TWallet extends PrivyCantonBrowserWallet,
 >(options: {
   readonly wallet: CantonPrivyUserSignedWallet<TWallet>;
   readonly audience: string;
@@ -404,7 +323,7 @@ export async function onboardCantonPrivyParty<
   requireWalletKind(options.wallet, "user-signed");
   const now = options.now ?? Date.now;
   return runOnboardingCore({
-    seam: createUserSignedSeam(options.wallet, now).seam,
+    seam: createUserSignedSeam(options.wallet, now),
     audience: options.audience,
     client: options.backend,
     ...(options.requestId !== undefined
@@ -595,191 +514,90 @@ export function createCantonPrivyFetchClient(options: {
 }
 
 // ---------------------------------------------------------------------------
-// The user-signed seam: approval, then Privy's `signMessage`.
+// The user-signed seam: the app's approval, then Privy's `signRawHash`.
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 
-interface ApprovalControls {
-  readonly set: (mode: CantonPrivyApprovalMode) => void;
-  readonly get: () => {
-    readonly requested: CantonPrivyApprovalMode;
-    readonly effective: CantonPrivyApprovalMode;
-  };
+/**
+ * The wallet's Ed25519 key, after checking it is a Privy `canton` embedded wallet whose address is exactly its key's
+ * Canton fingerprint.
+ */
+function cantonWalletKey(privyWallet: PrivyCantonBrowserWallet): string {
+  if (!isRecord(privyWallet) || typeof privyWallet.address !== "string") {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "wallet.privyWallet must be the user's Privy canton wallet.",
+    );
+  }
+  if (!isPrivyCantonEmbeddedWallet(privyWallet)) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "wallet.privyWallet must be a Privy canton embedded wallet (chainType canton, walletClientType privy).",
+    );
+  }
+  return privyCantonWalletPublicKeyBase64(privyWallet);
 }
 
-function createUserSignedSeam<TWallet extends PrivySolanaBrowserWallet>(
+function createUserSignedSeam<TWallet extends PrivyCantonBrowserWallet>(
   wallet: CantonPrivyUserSignedWallet<TWallet>,
   now: () => number,
-): {
-  readonly seam: Cip103SigningSeam<PrivySolanaSignUiOptions>;
-  readonly approval: ApprovalControls;
-} {
-  if (
-    !isRecord(wallet.privyWallet) ||
-    typeof wallet.privyWallet.address !== "string"
-  ) {
+): Cip103SigningSeam<true> {
+  const publicKeyBase64 = cantonWalletKey(wallet.privyWallet);
+  if (typeof wallet.signRawHash !== "function") {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "wallet.privyWallet must be the user's Privy Solana wallet.",
+      "wallet.signRawHash must be Privy's signRawHash (@privy-io/react-auth/extended-chains).",
     );
   }
-  if (typeof wallet.signMessage !== "function") {
+  if (typeof wallet.appConfirm !== "function") {
+    // Never a silent default: Privy shows no approval UI for a raw-hash signature, so the app's dialog is the only
+    // consent.
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "wallet.signMessage must be Privy's Solana signMessage.",
+      "wallet.appConfirm is required: Privy shows no approval UI for a canton wallet's signature.",
     );
   }
-  const publicKeyBase64 = solanaAddressToEd25519PublicKeyBase64(
-    wallet.privyWallet.address,
-  );
-  const privyWallet = wallet.privyWallet;
-  const signMessage = wallet.signMessage;
+  const address = wallet.privyWallet.address;
+  const signRawHash = wallet.signRawHash;
+  const appConfirm = wallet.appConfirm;
   const timeoutMs = validateTimeout(
     wallet.signingTimeoutMs ?? DEFAULT_TIMEOUT_MS,
   );
-  const config = resolveApproval(wallet);
-  const embedded = isPrivyEmbeddedWallet(privyWallet);
-  // The only mutable approval state. `authorize` reads it once, synchronously, when a signature's approval starts, and
-  // the context it returns never changes afterwards: a signature in flight keeps the mode it started with.
-  let requested = config.requested;
-  const effectiveOf = (
-    mode: CantonPrivyApprovalMode,
-  ): CantonPrivyApprovalMode =>
-    mode === "auto" && embedded ? "auto" : "prompt";
-  const approval: ApprovalControls = {
-    set(mode) {
-      requested = validateMode(mode, config.appConfirm);
-    },
-    get: () => Object.freeze({ requested, effective: effectiveOf(requested) }),
-  };
-  const seam: Cip103SigningSeam<PrivySolanaSignUiOptions> = {
+  return {
     kind: "user-signed",
     publicKeyBase64,
     providerType: "browser",
-    async authorize(intent, { signal }) {
-      // Read before the first await: this signature's mode is fixed here.
-      const effective = effectiveOf(requested);
-      const appConfirm = config.appConfirm;
-      if (effective === "auto" && appConfirm) {
-        return confirmInApp(appConfirm, intent, signal);
-      }
-      return {
-        ...validatePrompt(config.prompt(intent)),
-        isCancellable: true,
-        showWalletUIs: true,
-      };
-    },
-    async sign({ bytes, context, expiresAtMs, signal }) {
+    authorize: (intent, { signal }) => confirmInApp(appConfirm, intent, signal),
+    async sign({ bytes, expiresAtMs, signal }) {
       const raw = await signWithPrivy({
-        wallet: privyWallet,
-        signMessage,
+        sign: () =>
+          signRawHash({
+            address,
+            chainType: "canton",
+            hash: `0x${bytesToHex(bytes)}`,
+          }),
         timeoutMs,
         now,
-        message: bytes,
-        uiOptions: context,
         signal,
         ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
       });
-      return normalizePrivySignatureBytes(raw);
+      return privyRawSignatureToBytes(raw);
     },
   };
-  return { seam, approval };
-}
-
-/** The wallet's approval settings, from the new options or the deprecated rc.5 object. */
-function resolveApproval<TWallet extends PrivySolanaBrowserWallet>(
-  wallet: CantonPrivyUserSignedWallet<TWallet>,
-): {
-  readonly requested: CantonPrivyApprovalMode;
-  readonly appConfirm: CantonPrivyAppConfirm | undefined;
-  readonly prompt: (
-    intent: CantonPrivySigningIntent,
-  ) => CantonPrivyApprovalPrompt;
-} {
-  const invalid = (message: string) =>
-    new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
-  const { approval } = wallet;
-  for (const [name, value] of [
-    ["appConfirm", wallet.appConfirm],
-    ["prompt", wallet.prompt],
-    ["knownContracts", wallet.knownContracts],
-  ] as const) {
-    if (value !== undefined && typeof value !== "function") {
-      throw invalid(`wallet.${name} must be a function.`);
-    }
-  }
-  const knownContracts = wallet.knownContracts;
-  const defaultPrompt = (intent: CantonPrivySigningIntent) => {
-    let known: CantonPrivyKnownContracts | null | undefined;
-    try {
-      known = knownContracts?.();
-    } catch {
-      // A failing getter only costs the prompt its contract details.
-      known = undefined;
-    }
-    return describeCantonPrivySigningIntent(
-      intent,
-      isRecord(known) ? { knownContracts: known } : {},
-    );
-  };
-  if (isRecord(approval)) {
-    if (wallet.appConfirm !== undefined || wallet.prompt !== undefined) {
-      throw invalid(
-        "Pass either the deprecated approval object or approval: 'auto' | 'prompt' with appConfirm and prompt, not both.",
-      );
-    }
-    validateLegacyApproval(approval, wallet.privyWallet);
-    return approval.mode === "privy-prompt"
-      ? { requested: "prompt", appConfirm: undefined, prompt: approval.prompt }
-      : {
-          requested: "auto",
-          appConfirm: approval.confirm,
-          prompt: defaultPrompt,
-        };
-  }
-  const requested = validateMode(approval ?? "prompt", wallet.appConfirm);
-  return {
-    requested,
-    appConfirm: wallet.appConfirm,
-    prompt: wallet.prompt ?? defaultPrompt,
-  };
-}
-
-function validateMode(
-  mode: unknown,
-  appConfirm: CantonPrivyAppConfirm | undefined,
-): CantonPrivyApprovalMode {
-  if (mode !== "auto" && mode !== "prompt") {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "approval must be 'auto' or 'prompt'.",
-    );
-  }
-  if (mode === "auto" && appConfirm === undefined) {
-    // Never a silent default: auto signs without Privy's UI, so the app's own confirmation is the only consent.
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "auto signs without Privy's UI; pass appConfirm.",
-    );
-  }
-  return mode;
 }
 
 /**
- * Asks Privy to sign `message` and returns its raw answer. Bounded by the timeout and the request's expiry, and
- * cancellable through `signal`. The core verifies the signature.
+ * Asks Privy to sign and returns its raw answer. Bounded by the timeout and the request's expiry, and cancellable
+ * through `signal`. The core verifies the signature.
  */
-async function signWithPrivy<TWallet extends PrivySolanaBrowserWallet>(input: {
-  readonly wallet: TWallet;
-  readonly signMessage: PrivySolanaSignMessage<TWallet>;
+async function signWithPrivy(input: {
+  readonly sign: () => Promise<unknown>;
   readonly timeoutMs: number;
   readonly now: () => number;
-  readonly message: Uint8Array;
-  readonly uiOptions: PrivySolanaSignUiOptions;
   readonly expiresAtMs?: number;
   readonly signal: AbortSignal;
 }): Promise<unknown> {
@@ -803,21 +621,20 @@ async function signWithPrivy<TWallet extends PrivySolanaBrowserWallet>(input: {
           expiresBeforeTimeout ? "SIGNING_REQUEST_EXPIRED" : "SIGNING_TIMEOUT",
           expiresBeforeTimeout ? "input" : "browser-sign",
           expiresBeforeTimeout
-            ? "The Canton signing request expired before it was approved."
-            : "Privy signing timed out before the user approved it.",
+            ? "The Canton signing request expired before it was signed."
+            : "Privy signing timed out.",
           { retryable: !expiresBeforeTimeout },
         ),
       );
     }, effectiveTimeoutMs);
   });
   try {
-    const signing = Promise.resolve(
-      input.signMessage({
-        wallet: input.wallet,
-        message: input.message,
-        options: { uiOptions: input.uiOptions },
-      }),
-    );
+    let signing: Promise<unknown>;
+    try {
+      signing = Promise.resolve(input.sign());
+    } catch (error) {
+      signing = Promise.reject(error);
+    }
     // If the timeout or the abort wins the race, a later rejection of the signing must not go unhandled. It cannot
     // change the outcome: the race already settled.
     signing.catch(() => undefined);
@@ -848,12 +665,12 @@ async function signWithPrivy<TWallet extends PrivySolanaBrowserWallet>(input: {
   }
 }
 
-/** Asks the app's own confirmation (`auto`); Privy then signs without its UI. */
+/** Asks the app's own confirmation; Privy then signs without any UI of its own. */
 async function confirmInApp(
   appConfirm: CantonPrivyAppConfirm,
   request: CantonPrivySigningIntent,
   signal: AbortSignal | undefined,
-): Promise<PrivySolanaSignUiOptions> {
+): Promise<true> {
   throwIfAborted(signal);
   const controller = new AbortController();
   const cleanup = linkAbortSignal(signal, controller);
@@ -891,55 +708,7 @@ async function confirmInApp(
     );
   }
   throwIfAborted(signal);
-  return { showWalletUIs: false };
-}
-
-/** The deprecated rc.5 approval object, checked exactly as rc.5 did. */
-function validateLegacyApproval(
-  approval: CantonPrivyApproval,
-  wallet: PrivySolanaBrowserWallet,
-): void {
-  if (
-    !isRecord(approval) ||
-    (approval.mode === "privy-prompt"
-      ? typeof approval.prompt !== "function"
-      : approval.mode !== "app-confirm" ||
-        typeof approval.confirm !== "function")
-  ) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "approval must be { mode: 'privy-prompt', prompt } or { mode: 'app-confirm', confirm }.",
-    );
-  }
-  if (approval.mode === "app-confirm" && !isPrivyEmbeddedWallet(wallet)) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "app-confirm signs without Privy's UI, which only the Privy embedded wallet supports; use privy-prompt.",
-    );
-  }
-}
-
-function validatePrompt(
-  prompt: CantonPrivyApprovalPrompt,
-): CantonPrivyApprovalPrompt {
-  // The prompt reaches Privy's modal exactly as written: nothing is trimmed, collapsed or cut, so a message's trailing
-  // line break or space (which `describeCantonPrivySigningIntent` writes as a visible escape) is shown as signed. A
-  // field that is missing, not a string, or only whitespace is refused.
-  const text = (value: unknown): value is string =>
-    typeof value === "string" && /\S/u.test(value);
-  const title: unknown = prompt?.title;
-  const description: unknown = prompt?.description;
-  const buttonText: unknown = prompt?.buttonText;
-  if (!text(title) || !text(description) || !text(buttonText)) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "Every Privy signing request requires an operation-specific prompt.",
-    );
-  }
-  return { title, description, buttonText };
+  return true;
 }
 
 function validateTimeout(value: number): number {
@@ -981,7 +750,6 @@ export {
   type CantonPrivyBackendPurpose,
   type CantonPrivyHookState,
   type CantonPrivySession,
-  type CantonPrivySessionApproval,
   type CantonPrivySessionChoice,
   type CantonPrivySessionContext,
   type CantonPrivySessionErrorPhase,

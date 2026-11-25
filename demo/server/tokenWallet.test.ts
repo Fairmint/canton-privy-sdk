@@ -8,16 +8,15 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
-  describeCantonPrivySigningIntent,
-  ed25519PublicKeyBase64ToSolanaAddress,
+  deriveCantonEd25519PublicKeyFingerprint,
   type CantonPrivySigningIntent,
 } from "@fairmint/canton-privy-sdk";
 import {
   createCantonPrivyCip103Provider,
   createCantonPrivyFetchClient,
   onboardCantonPrivyParty,
-  type CantonPrivyApproval,
-  type PrivySolanaSignUiOptions,
+  type CantonPrivyAppConfirm,
+  type PrivyCantonSignRawHashInput,
 } from "@fairmint/canton-privy-sdk/browser";
 import { verifyWalletOwnership } from "@fairmint/canton-node-sdk";
 import {
@@ -40,16 +39,12 @@ import {
   SIMULATION_NETWORK_ID,
 } from "./simulationService.js";
 
-const PROMPT: CantonPrivyApproval = {
-  mode: "privy-prompt",
-  prompt: describeCantonPrivySigningIntent,
-};
+/** The user agrees to everything in the app's dialog. */
+const APPROVE: CantonPrivyAppConfirm = async () => true;
 
-interface Signing {
-  readonly uiOptions: PrivySolanaSignUiOptions;
-}
+type Signing = PrivyCantonSignRawHashInput;
 
-/** One simulated user: a node:crypto key standing in for the Privy embedded wallet, and the runtime's HTTP route. */
+/** One simulated user: a node:crypto key standing in for the Privy canton embedded wallet, and the runtime's HTTP route. */
 function user(runtime: SimulationRuntime) {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const publicKeyBase64 = publicKey
@@ -64,25 +59,28 @@ function user(runtime: SimulationRuntime) {
       return new Response(JSON.stringify(reply.body), { status: reply.status });
     },
   });
-  const walletWith = (approval: CantonPrivyApproval) => ({
+  const walletWith = (appConfirm: CantonPrivyAppConfirm) => ({
     kind: "user-signed" as const,
+    // As usePrivy().user.linkedAccounts lists Privy's canton embedded wallet.
     privyWallet: {
-      address: ed25519PublicKeyBase64ToSolanaAddress(publicKeyBase64),
-      // The SDK refuses app-confirm for anything but the Privy embedded wallet.
-      standardWallet: { name: "Privy", isPrivyWallet: true },
+      address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+      publicKey: `00${Buffer.from(publicKeyBase64, "base64").subarray(-32).toString("hex")}`,
+      chainType: "canton",
+      walletClientType: "privy",
     },
-    approval,
-    signMessage: async (input: {
-      message: Uint8Array;
-      options: { uiOptions: PrivySolanaSignUiOptions };
-    }) => {
-      signings.push({ uiOptions: input.options.uiOptions });
+    appConfirm,
+    // useSignRawHash().signRawHash: no UI of its own.
+    signRawHash: async (input: PrivyCantonSignRawHashInput) => {
+      signings.push(input);
       const gate = nextGate;
       nextGate = null;
       if (gate) await gate;
-      return {
-        signature: new Uint8Array(sign(null, input.message, privateKey)),
-      };
+      const signature = sign(
+        null,
+        Buffer.from(input.hash.slice(2), "hex"),
+        privateKey,
+      );
+      return { signature: `0x${signature.toString("hex")}` };
     },
   });
   return {
@@ -100,7 +98,7 @@ function user(runtime: SimulationRuntime) {
   };
 }
 
-async function setup(approval: CantonPrivyApproval = PROMPT) {
+async function setup(approval: CantonPrivyAppConfirm = APPROVE) {
   const runtime = new SimulationRuntime();
   const reads: string[] = [];
   const read = runtime.ledger.transactions.read;
@@ -112,13 +110,13 @@ async function setup(approval: CantonPrivyApproval = PROMPT) {
   };
   const alice = user(runtime);
   const party = await onboardCantonPrivyParty({
-    wallet: alice.walletWith(PROMPT),
+    wallet: alice.walletWith(APPROVE),
     audience: SIMULATION_AUDIENCE,
     backend: alice.backend,
     requestId: "onboard-1",
     partyHint: "holder",
   });
-  const providerFor = (walletApproval: CantonPrivyApproval) =>
+  const providerFor = (walletApproval: CantonPrivyAppConfirm) =>
     createCantonPrivyCip103Provider({
       wallet: alice.walletWith(walletApproval),
       audience: SIMULATION_AUDIENCE,
@@ -238,7 +236,7 @@ describe("createWallet over the user-signed provider and the simulated registry"
     });
   });
 
-  it("app-confirm: the app's dialog is the consent; declining is 4001 (rejected-by-user), confirming signs silently", async () => {
+  it("the app's dialog is the consent; declining is 4001 (rejected-by-user), confirming has Privy raw-sign", async () => {
     const intents: CantonPrivySigningIntent[] = [];
     let answer = false;
     const {
@@ -246,12 +244,9 @@ describe("createWallet over the user-signed provider and the simulated registry"
       partyId,
       wallet,
       user: holder,
-    } = await setup({
-      mode: "app-confirm",
-      confirm: async (intent) => {
-        intents.push(intent);
-        return answer;
-      },
+    } = await setup(async (intent) => {
+      intents.push(intent);
+      return answer;
     });
     runtime.faucetMintOffer(partyId, 1);
     const [offer] = (await wallet.loadState()).mintOffers;
@@ -266,25 +261,14 @@ describe("createWallet over the user-signed provider and the simulated registry"
     expect(intents[0]).toMatchObject({ kind: "transaction", partyId });
 
     answer = true;
-    await wallet.acceptMintOffer(offer!.contractId);
-    expect(holder.signings.at(-1)?.uiOptions).toStrictEqual({
-      showWalletUIs: false,
-    });
-  });
-
-  it("privy-prompt: Privy's modal (showWalletUIs: true) approves and the write succeeds", async () => {
-    const { runtime, partyId, wallet, user: holder } = await setup();
-    runtime.faucetMintOffer(partyId, 1);
-    const [offer] = (await wallet.loadState()).mintOffers;
     await expect(
       wallet.acceptMintOffer(offer!.contractId),
     ).resolves.toMatchObject({
       updateId: expect.stringMatching(/^simulated-update-/u),
     });
-    expect(holder.signings.at(-1)?.uiOptions).toMatchObject({
-      showWalletUIs: true,
-      isCancellable: true,
-      title: "Accept mint offer",
+    expect(holder.signings.at(-1)).toMatchObject({
+      chainType: "canton",
+      hash: expect.stringMatching(/^0x[0-9a-f]+$/u),
     });
   });
 
@@ -324,8 +308,8 @@ describe("createWallet over the user-signed provider and the simulated registry"
       walletFor,
     } = await setup();
     runtime.faucetMintOffer(partyId, 7);
-    const first = walletFor(await providerFor(PROMPT));
-    const second = walletFor(await providerFor(PROMPT));
+    const first = walletFor(await providerFor(APPROVE));
+    const second = walletFor(await providerFor(APPROVE));
     const [offer] = (await first.loadState()).mintOffers;
     const signed = holder.signings.length;
     // `first` is prepared, then held at its signature while `second` runs to completion.

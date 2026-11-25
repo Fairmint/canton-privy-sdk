@@ -35,7 +35,7 @@ export interface CantonPrivyApprovalPrompt {
   readonly title: string;
   readonly description: string;
   readonly buttonText: string;
-  /** The description's facts as labelled lines, for an app's own dialog. Privy's modal shows `description`. */
+  /** The description's facts as labelled lines, for the app's own dialog. */
   readonly details?: readonly CantonPrivyApprovalDetail[];
 }
 
@@ -197,16 +197,61 @@ export function deriveCantonEd25519PublicKeyFingerprint(
   );
 }
 
-export function solanaAddressToEd25519PublicKeyBase64(address: string): string {
-  const bytes = base58ToBytes(address.trim());
-  if (bytes.length !== 32) {
+/**
+ * The canonical DER base64 of a Privy `canton` wallet's Ed25519 public key, as Privy reports it (`public_key` from
+ * `@privy-io/node`, `publicKey` on a linked account in `@privy-io/react-auth`): hex, with or without `0x`, either Privy's
+ * 33 bytes (a `00` byte, then the 32-byte key) or the raw 32 bytes. Refuses anything else, and small-order or
+ * non-canonical keys, as `INVALID_SIGNING_REQUEST`.
+ */
+export function privyCantonPublicKeyToBase64(publicKey: string): string {
+  const invalid = () =>
+    new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "A Privy canton wallet public key must be hex: 00 and the 32-byte Ed25519 key, or the 32-byte key.",
+    );
+  if (typeof publicKey !== "string") throw invalid();
+  const hex = publicKey.trim().replace(/^0x/iu, "");
+  if (!/^(?:00)?[0-9a-f]{64}$/iu.test(hex)) throw invalid();
+  const raw = hexToBytes(hex.length === 66 ? hex.slice(2) : hex);
+  return normalizeEd25519PublicKeyForCanton(bytesToBase64(raw));
+}
+
+/**
+ * A Privy `canton` wallet's Ed25519 key (canonical DER base64), checked against its address: Privy's `canton` address is
+ * the key's Canton fingerprint (`1220` and a 32-byte SHA-256 digest, lowercase hex), so the address must equal
+ * `deriveCantonEd25519PublicKeyFingerprint(key)` exactly. A missing key is `INVALID_SIGNING_REQUEST`; a key whose
+ * fingerprint is not the address is `WALLET_PUBLIC_KEY_MISMATCH`.
+ */
+export function privyCantonWalletPublicKeyBase64(wallet: {
+  readonly address: string;
+  readonly publicKey?: string | null | undefined;
+}): string {
+  if (!isRecord(wallet) || typeof wallet.address !== "string") {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "The Privy Solana wallet address is not a 32-byte Ed25519 key.",
+      "A Privy canton wallet address is required.",
     );
   }
-  return normalizeEd25519PublicKeyForCanton(bytesToBase64(bytes));
+  if (typeof wallet.publicKey !== "string" || wallet.publicKey === "") {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "The Privy canton wallet's public key is required (publicKey on its linked account).",
+    );
+  }
+  const publicKeyBase64 = privyCantonPublicKeyToBase64(wallet.publicKey);
+  if (
+    deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64) !== wallet.address
+  ) {
+    throw new CantonPrivyError(
+      "WALLET_PUBLIC_KEY_MISMATCH",
+      "wallet",
+      "The Privy canton wallet address is not its public key's Canton fingerprint.",
+    );
+  }
+  return publicKeyBase64;
 }
 
 /** Returns the canonical Canton DER/X.509 encoding for a raw or DER Ed25519 public key. */
@@ -217,28 +262,6 @@ export function normalizeEd25519PublicKeyForCanton(value: string): string {
   der.set(derPrefix);
   der.set(raw, derPrefix.length);
   return bytesToBase64(der);
-}
-
-export function ed25519PublicKeyBase64ToSolanaAddress(
-  publicKeyBase64: string,
-): string {
-  return bytesToBase58(decodeEd25519PublicKey(publicKeyBase64));
-}
-
-/** Converts a raw or DER Ed25519 public key to a Stellar StrKey public address. */
-export function ed25519PublicKeyBase64ToStellarAddress(
-  publicKeyBase64: string,
-): string {
-  const raw = decodeEd25519PublicKey(publicKeyBase64);
-  const versioned = new Uint8Array(1 + raw.length);
-  versioned[0] = 6 << 3;
-  versioned.set(raw, 1);
-  const checksum = crc16Xmodem(versioned);
-  const encoded = new Uint8Array(versioned.length + 2);
-  encoded.set(versioned);
-  encoded[versioned.length] = checksum & 0xff;
-  encoded[versioned.length + 1] = checksum >> 8;
-  return bytesToBase32(encoded);
 }
 
 export async function verifyCantonEd25519Signature(input: {
@@ -445,107 +468,6 @@ function bytesToBase64Url(bytes: Uint8Array): string {
     .replace(/=+$/u, "");
 }
 
-const BASE58_ALPHABET =
-  "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-
-function base58ToBytes(value: string): Uint8Array {
-  if (!value) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "A Privy Solana wallet address is required.",
-    );
-  }
-  const output: number[] = [];
-  for (const character of value) {
-    const digit = BASE58_ALPHABET.indexOf(character);
-    if (digit < 0) {
-      throw new CantonPrivyError(
-        "INVALID_SIGNING_REQUEST",
-        "input",
-        "The Privy Solana wallet address is not valid base58.",
-      );
-    }
-    let carry = digit;
-    for (let index = 0; index < output.length; index += 1) {
-      const current = output[index] ?? 0;
-      const next = current * 58 + carry;
-      output[index] = next & 0xff;
-      carry = next >> 8;
-    }
-    while (carry > 0) {
-      output.push(carry & 0xff);
-      carry >>= 8;
-    }
-  }
-  for (const character of value) {
-    if (character !== "1") break;
-    output.push(0);
-  }
-  return Uint8Array.from(output.reverse());
-}
-
-function bytesToBase58(bytes: Uint8Array): string {
-  if (bytes.length === 0) return "";
-  const digits: number[] = [];
-  for (const byte of bytes) {
-    let carry = byte;
-    for (let index = 0; index < digits.length; index += 1) {
-      const current = digits[index] ?? 0;
-      const next = current * 256 + carry;
-      digits[index] = next % 58;
-      carry = Math.floor(next / 58);
-    }
-    while (carry > 0) {
-      digits.push(carry % 58);
-      carry = Math.floor(carry / 58);
-    }
-  }
-  let leadingZeroes = 0;
-  while (leadingZeroes < bytes.length && bytes[leadingZeroes] === 0) {
-    leadingZeroes += 1;
-  }
-  return (
-    "1".repeat(leadingZeroes) +
-    digits
-      .reverse()
-      .map((digit) => BASE58_ALPHABET[digit])
-      .join("")
-  );
-}
-
-const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-
-function bytesToBase32(bytes: Uint8Array): string {
-  let output = "";
-  let buffer = 0;
-  let bits = 0;
-  for (const byte of bytes) {
-    buffer = (buffer << 8) | byte;
-    bits += 8;
-    while (bits >= 5) {
-      bits -= 5;
-      output += BASE32_ALPHABET[(buffer >> bits) & 31];
-    }
-  }
-  if (bits > 0) output += BASE32_ALPHABET[(buffer << (5 - bits)) & 31];
-  return output;
-}
-
-function crc16Xmodem(bytes: Uint8Array): number {
-  let crc = 0;
-  for (const byte of bytes) {
-    crc ^= byte << 8;
-    for (let bit = 0; bit < 8; bit += 1) {
-      crc =
-        (crc & 0x8000) !== 0
-          ? ((crc << 1) ^ 0x1021) & 0xffff
-          : (crc << 1) & 0xffff;
-    }
-  }
-  return crc;
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -558,7 +480,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 // CIP-0103 (Canton dApp API): types and codes the browser provider and the server backend share.
 
 /** This package's version, reported by the CIP-0103 provider's `status`. */
-export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.12";
+export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.13";
 
 /** CIP-0103 error codes (EIP-1193 and EIP-1474), as `ProviderRpcError.code`. */
 export const CANTON_PRIVY_CIP103_ERROR_CODES = {
@@ -972,8 +894,8 @@ export interface CantonPrivyApprovalDetail {
 
 /**
  * What {@link describeCantonPrivySigningIntent} returns: the prompt, always with `details`, and the same lines as
- * `[label, value]` pairs for a dialog that renders rows. Every value is shown in full (never shortened): in `auto` the
- * app's dialog is the only consent, so render each value whole. A label may repeat (a `Warning` line); the order is
+ * `[label, value]` pairs for a dialog that renders rows. Every value is shown in full (never shortened): the app's
+ * dialog is the only consent, so render each value whole. A label may repeat (a `Warning` line); the order is
  * fixed.
  */
 export interface CantonPrivyIntentDescription extends CantonPrivyApprovalPrompt {
@@ -1051,8 +973,8 @@ export {
 } from "./internal/token-wallet.js";
 
 /**
- * A plain-language prompt for a signing intent, for Privy's modal (`privy-prompt`) or the app's own dialog
- * (`app-confirm`, where it is the only consent). Every token-wallet action `@fairmint/canton-node-sdk` builds is
+ * A plain-language prompt for a signing intent, for the app's own approval dialog (`appConfirm`, the only consent: Privy
+ * shows no approval UI for a `canton` wallet's raw-hash signature). Every token-wallet action `@fairmint/canton-node-sdk` builds is
  * described with what it moves and to whom: amounts, instruments (with their admin), the sender or receiver in full,
  * the memo or burn reference, a preapproval's admin and instruments. Pass `knownContracts` (node-sdk's
  * `wallet.loadState()`) to describe an accept, reject, withdraw, cancel or lock release by the contract it acts on.

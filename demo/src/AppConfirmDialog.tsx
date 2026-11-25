@@ -8,7 +8,7 @@ import type { PendingConfirm } from "./useSimulatedPrivyWallet";
 const ARM_DELAY_MS = 500;
 
 /**
- * The app's own confirmation (app-confirm), in the app's style rather than Privy's: what the user agrees to before
+ * The app's own confirmation, the only consent to every signature: what the user agrees to before
  * Privy signs with no UI of its own.
  *
  * Render it keyed by `request.id`: both buttons answer that request's id, never whatever request is open when the click

@@ -1,5 +1,5 @@
 /**
- * The app's own approval dialog for `auto`, as a framework-free queue: the page renders `getSnapshot()` and answers
+ * The app's own approval dialog (the wallet's `appConfirm`), as a framework-free queue: the page renders `getSnapshot()` and answers
  * with `settle(request.id, approved)`. Browser-safe; re-exported from `@fairmint/canton-privy-sdk/browser`.
  */
 import {
@@ -24,7 +24,7 @@ export interface CantonPrivyConfirmRequest {
   readonly id: number;
   readonly title: string;
   /**
-   * Every value in full: never shorten one (in `auto` this dialog is the only consent). A label may repeat (a
+   * Every value in full: never shorten one (this dialog is the only consent). A label may repeat (a
    * `Warning` line); the order is fixed.
    */
   readonly lines: readonly (readonly [label: string, value: string])[];

@@ -5,9 +5,8 @@ import { vi } from "vitest";
 
 import {
   bytesToBase64,
+  base64ToBytes,
   deriveCantonEd25519PublicKeyFingerprint,
-  ed25519PublicKeyBase64ToSolanaAddress,
-  ed25519PublicKeyBase64ToStellarAddress,
   type CantonPrivyCip103Account,
 } from "../src/index.js";
 import {
@@ -21,7 +20,6 @@ import {
   type CantonPrivyPartyLedger,
   type PrivyManagedCantonPolicy,
   type PrivyManagedWalletRecord,
-  type PrivyManagedEd25519Chain,
   type PrivyManagedWalletAdapter,
 } from "../src/server.js";
 
@@ -59,7 +57,10 @@ export async function createEd25519Key(hint = "alice") {
     );
   return {
     publicKeyBase64,
-    address: ed25519PublicKeyBase64ToSolanaAddress(publicKeyBase64),
+    /** Privy's `canton` address: the key's Canton fingerprint. */
+    address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+    /** Privy's `canton` public key: hex, `00` and the 32-byte key. */
+    privyPublicKey: `00${toHex(base64ToBytes(publicKeyBase64))}`,
     fingerprint: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
     partyId: `${hint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`,
     sign,
@@ -69,6 +70,30 @@ export async function createEd25519Key(hint = "alice") {
 }
 
 export type TestKey = Awaited<ReturnType<typeof createEd25519Key>>;
+
+/** The key as a Privy `canton` embedded wallet, the linked account `usePrivy().user.linkedAccounts` lists. */
+export function privyCantonWallet(key: TestKey) {
+  return {
+    type: "wallet",
+    chainType: "canton",
+    walletClientType: "privy",
+    address: key.address,
+    publicKey: key.privyPublicKey,
+  } as const;
+}
+
+/** Privy's `useSignRawHash().signRawHash` over the key: `{ signature: "0x<128 hex>" }` for `0x<hash>`. */
+export function signRawHashWith(key: TestKey) {
+  return vi.fn(
+    async (input: {
+      readonly address: string;
+      readonly chainType: string;
+      readonly hash: `0x${string}`;
+    }): Promise<{ signature: `0x${string}` }> => ({
+      signature: `0x${await key.signHex(input.hash.slice(2))}`,
+    }),
+  );
+}
 
 export async function createAuthorizationKey() {
   const pair = (await crypto.subtle.generateKey(
@@ -243,22 +268,17 @@ export function createManagedAdapter(
   key: TestKey,
   authorizationKey: { readonly publicKeyDerBase64: string },
   options: {
-    readonly chainType?: PrivyManagedEd25519Chain;
     readonly walletId?: string;
     readonly existing?: boolean;
     readonly policyIds?: readonly [string, ...string[]];
   } = {},
 ) {
-  const chainType = options.chainType ?? "stellar";
   const wallets = new Map<string, PrivyManagedWalletRecord>();
   const walletFor = (externalId: string): PrivyManagedWalletRecord => ({
     walletId: options.walletId ?? "wallet-1",
     externalId,
-    chainType,
-    address:
-      chainType === "solana"
-        ? ed25519PublicKeyBase64ToSolanaAddress(key.publicKeyBase64)
-        : ed25519PublicKeyBase64ToStellarAddress(key.publicKeyBase64),
+    chainType: "canton",
+    address: key.address,
     publicKeyBase64: key.publicKeyBase64,
     ownerAuthorizationPublicKeyDerBase64: authorizationKey.publicKeyDerBase64,
     policyIds: options.policyIds ?? ["policy-1"],
@@ -311,7 +331,7 @@ export function managedWallet(
   return {
     kind: "privy-managed",
     resourceKey: "devnet/5n/user-1",
-    chainType: "stellar",
+    chainType: "canton",
     displayName: "User 1 Canton wallet",
     authorizationKey,
     privy,

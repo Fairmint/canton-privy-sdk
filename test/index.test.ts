@@ -7,11 +7,11 @@ import {
   deriveCantonEd25519PublicKeyFingerprint,
   deriveCantonPrivyStableId,
   describeCantonPrivySigningIntent,
-  ed25519PublicKeyBase64ToSolanaAddress,
   normalizeEd25519PublicKeyForCanton,
   normalizePrivySignatureBytes,
+  privyCantonPublicKeyToBase64,
+  privyCantonWalletPublicKeyBase64,
   verifyCantonEd25519Signature,
-  type CantonPrivyApprovalPrompt,
   type CantonPrivyCip103Client,
   type CantonPrivyPreparedOperation,
   type CantonPrivySigningIntent,
@@ -24,11 +24,11 @@ import { parseCantonPrivyPreparedOperation } from "../src/internal/operation.js"
 import {
   createCantonPrivyFetchClient,
   onboardCantonPrivyParty as onboardUserSignedParty,
-  type CantonPrivyApproval,
+  type CantonPrivyAppConfirm,
 } from "../src/browser.js";
 import {
-  assertPrivyIdentityLinkedSolanaKey,
-  findPrivyIdentityLinkedSolanaKey,
+  assertPrivyIdentityLinkedCantonKey,
+  findPrivyIdentityLinkedCantonKey,
   onboardCantonPrivyParty as onboardManagedParty,
   type PrivyManagedWalletRecord,
   type PrivyManagedWalletAdapter,
@@ -42,6 +42,8 @@ import {
   createTestBackend,
   createTestPartyLedger,
   managedWallet,
+  privyCantonWallet,
+  toHex,
   type TestAuth,
 } from "./support.js";
 
@@ -62,7 +64,7 @@ async function createKey(): Promise<TestEd25519Key> {
   const publicKeyBase64 = bytesToBase64(raw);
   return {
     publicKeyBase64,
-    address: ed25519PublicKeyBase64ToSolanaAddress(publicKeyBase64),
+    address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
     async sign(payloadHex) {
       const payload = Uint8Array.from(
         { length: payloadHex.length / 2 },
@@ -291,8 +293,8 @@ const MANAGED: TestAuth = { type: "managed", publicKeyBase64: "" };
 /** A backend served over the fetch client, as a browser reaches it. */
 async function userSignedSetup(
   options: {
-    readonly name?: string;
-    readonly approval?: CantonPrivyApproval;
+    readonly privyWallet?: Record<string, unknown>;
+    readonly confirm?: CantonPrivyAppConfirm;
     readonly now?: () => number;
     readonly sign?: (message: Uint8Array) => Promise<Uint8Array>;
     readonly client?: (
@@ -317,25 +319,28 @@ async function userSignedSetup(
       });
     },
   });
-  const signMessage = vi.fn(
+  const signRawHash = vi.fn(
     async (input: {
-      readonly message: Uint8Array;
-      readonly options: { readonly uiOptions: unknown };
+      readonly address: string;
+      readonly chainType: string;
+      readonly hash: `0x${string}`;
     }) => ({
-      signature: await (options.sign ?? key.sign)(input.message),
+      signature: `0x${toHex(
+        await (options.sign ?? key.sign)(
+          Uint8Array.from(Buffer.from(input.hash.slice(2), "hex")),
+        ),
+      )}`,
     }),
   );
+  const confirm = vi.fn(options.confirm ?? (async () => true));
   const wallet = {
     kind: "user-signed" as const,
     privyWallet: {
-      address: key.address,
-      standardWallet: { name: options.name ?? "Privy" },
-    },
-    signMessage,
-    approval: options.approval ?? {
-      mode: "privy-prompt" as const,
-      prompt: describeCantonPrivySigningIntent,
-    },
+      ...privyCantonWallet(key),
+      ...options.privyWallet,
+    } as ReturnType<typeof privyCantonWallet>,
+    signRawHash,
+    appConfirm: confirm,
   };
   const onboard = (input: { requestId?: string; partyHint?: string } = {}) =>
     onboardUserSignedParty({
@@ -346,12 +351,13 @@ async function userSignedSetup(
       partyHint: input.partyHint ?? "alice",
       ...(options.now ? { now: options.now } : {}),
     });
-  return { key, wallet, signMessage, partyLedger, onboard };
+  return { key, wallet, signRawHash, confirm, partyLedger, onboard };
 }
 
 describe("user-signed onboarding", () => {
-  it("privy-prompt shows Privy's cancellable modal, verifies the signature and allocates the party", async () => {
-    const { key, signMessage, partyLedger, onboard } = await userSignedSetup();
+  it("asks the app, raw-signs the topology hash with Privy's canton wallet, verifies it and allocates the party", async () => {
+    const { key, signRawHash, confirm, partyLedger, onboard } =
+      await userSignedSetup();
     const result = await onboard();
     expect(result).toMatchObject({
       walletKind: "user-signed",
@@ -360,12 +366,14 @@ describe("user-signed onboarding", () => {
       outcome: "created",
       receipt: { partyId: key.partyId, outcome: "created" },
     });
-    expect(signMessage.mock.calls[0]?.[0].options.uiOptions).toEqual({
-      title: "Create Canton party",
-      description: expect.stringContaining(key.partyId) as string,
-      buttonText: "Create party",
-      isCancellable: true,
-      showWalletUIs: true,
+    expect(confirm).toHaveBeenCalledTimes(1);
+    // The multi-hash itself, as 0x hex: no rehash, no prefix.
+    const allocated = partyLedger.generateTopology.mock.results[0]
+      ?.value as Promise<{ multiHashHex: string }>;
+    expect(signRawHash).toHaveBeenCalledWith({
+      address: key.address,
+      chainType: "canton",
+      hash: `0x${(await allocated).multiHashHex}`,
     });
     expect(partyLedger.allocate).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -379,48 +387,7 @@ describe("user-signed onboarding", () => {
     });
   });
 
-  it("passes the prompt to Privy's modal unchanged: no trim, collapse or cut", async () => {
-    const description = "  Create a party.\n\nMessage: hi\\u{A}\n \t";
-    const { signMessage, onboard } = await userSignedSetup({
-      approval: {
-        mode: "privy-prompt",
-        prompt: () => ({
-          title: " Create party ",
-          description,
-          buttonText: "Create  party\n",
-        }),
-      },
-    });
-    await onboard();
-    expect(signMessage.mock.calls[0]?.[0].options.uiOptions).toEqual({
-      title: " Create party ",
-      description,
-      buttonText: "Create  party\n",
-      isCancellable: true,
-      showWalletUIs: true,
-    });
-  });
-
-  it("refuses a prompt field that is missing or only whitespace, and signs nothing", async () => {
-    for (const bad of [
-      { title: "T", description: " \n\t", buttonText: "B" },
-      { title: "", description: "D", buttonText: "B" },
-      { title: "T", description: "D" },
-    ]) {
-      const { signMessage, onboard } = await userSignedSetup({
-        approval: {
-          mode: "privy-prompt",
-          prompt: () => bad as CantonPrivyApprovalPrompt,
-        },
-      });
-      await expect(onboard()).rejects.toMatchObject({
-        code: "INVALID_SIGNING_REQUEST",
-      });
-      expect(signMessage).not.toHaveBeenCalled();
-    }
-  });
-
-  it("keeps a message's trailing line break visible in the description Privy shows", () => {
+  it("keeps a message's trailing line break visible in the description the app shows", () => {
     const descriptionOf = (message: string) =>
       describeCantonPrivySigningIntent({
         kind: "message",
@@ -486,11 +453,8 @@ describe("user-signed onboarding", () => {
     expect(partyLedger.allocate).not.toHaveBeenCalled();
   });
 
-  it("app-confirm asks the app with the prepared topology, then signs without Privy's UI", async () => {
-    const confirm = vi.fn(async () => true);
-    const { key, signMessage, onboard } = await userSignedSetup({
-      approval: { mode: "app-confirm", confirm },
-    });
+  it("asks the app with the prepared topology before Privy signs", async () => {
+    const { key, signRawHash, confirm, onboard } = await userSignedSetup();
     await onboard();
     expect(confirm).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -508,25 +472,74 @@ describe("user-signed onboarding", () => {
       prepared: Record<string, unknown>;
     };
     expect("bindingToken" in intent.prepared).toBe(false);
-    expect(signMessage.mock.calls[0]?.[0].options.uiOptions).toEqual({
-      showWalletUIs: false,
+    expect(confirm.mock.invocationCallOrder[0]).toBeLessThan(
+      signRawHash.mock.invocationCallOrder[0] ?? 0,
+    );
+  });
+
+  it("refuses a wallet that is not a Privy canton embedded wallet, and signs nothing", async () => {
+    for (const privyWallet of [
+      { chainType: "solana" },
+      { chainType: "stellar" },
+      { walletClientType: "phantom" },
+    ]) {
+      const { signRawHash, partyLedger, onboard } = await userSignedSetup({
+        privyWallet,
+      });
+      await expect(
+        onboard(),
+        JSON.stringify(privyWallet),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+      expect(signRawHash).not.toHaveBeenCalled();
+      expect(partyLedger.generateTopology).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses a canton wallet whose address is not its key's fingerprint, or that has no key", async () => {
+    const other = await createEd25519Key("mallory");
+    const mismatched = await userSignedSetup({
+      privyWallet: { publicKey: other.privyPublicKey },
+    });
+    await expect(mismatched.onboard()).rejects.toMatchObject({
+      code: "WALLET_PUBLIC_KEY_MISMATCH",
+    });
+    expect(mismatched.signRawHash).not.toHaveBeenCalled();
+    const keyless = await userSignedSetup({ privyWallet: { publicKey: null } });
+    await expect(keyless.onboard()).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
     });
   });
 
-  it("refuses app-confirm for a wallet that is not the Privy embedded wallet", async () => {
-    const { onboard } = await userSignedSetup({
-      name: "Phantom",
-      approval: { mode: "app-confirm", confirm: async () => true },
+  it("requires appConfirm: Privy shows no approval UI for a raw-hash signature", async () => {
+    const { wallet, signRawHash } = await userSignedSetup();
+    await expect(
+      onboardUserSignedParty({
+        wallet: { ...wallet, appConfirm: undefined as never },
+        audience: AUDIENCE,
+        backend: { call: vi.fn() },
+        partyHint: "alice",
+      }),
+    ).rejects.toThrowError(/appConfirm is required/u);
+    expect(signRawHash).not.toHaveBeenCalled();
+  });
+
+  it("refuses a raw signature that is not 64 bytes of 0x hex", async () => {
+    const { signRawHash, partyLedger, onboard } = await userSignedSetup();
+    signRawHash.mockResolvedValueOnce({
+      signature: "not-a-signature" as `0x${string}`,
     });
-    await expect(onboard()).rejects.toThrowError(/Privy embedded wallet/u);
+    await expect(onboard()).rejects.toMatchObject({
+      code: "PRIVY_INVALID_RESPONSE",
+    });
+    expect(partyLedger.allocate).not.toHaveBeenCalled();
   });
 
   it("reports a decline as USER_REJECTED and allocates nothing", async () => {
-    const { signMessage, partyLedger, onboard } = await userSignedSetup({
-      approval: { mode: "app-confirm", confirm: async () => false },
+    const { signRawHash, partyLedger, onboard } = await userSignedSetup({
+      confirm: async () => false,
     });
     await expect(onboard()).rejects.toMatchObject({ code: "USER_REJECTED" });
-    expect(signMessage).not.toHaveBeenCalled();
+    expect(signRawHash).not.toHaveBeenCalled();
     expect(partyLedger.allocate).not.toHaveBeenCalled();
   });
 
@@ -543,20 +556,17 @@ describe("user-signed onboarding", () => {
 
   it("rechecks expiry after the user finishes approving", async () => {
     let now = Date.now();
-    const { signMessage, onboard } = await userSignedSetup({
+    const { signRawHash, onboard } = await userSignedSetup({
       now: () => now,
-      approval: {
-        mode: "app-confirm",
-        confirm: async () => {
-          now += 6 * 60_000;
-          return true;
-        },
+      confirm: async () => {
+        now += 6 * 60_000;
+        return true;
       },
     });
     await expect(onboard()).rejects.toMatchObject({
       code: "SIGNING_REQUEST_EXPIRED",
     });
-    expect(signMessage).not.toHaveBeenCalled();
+    expect(signRawHash).not.toHaveBeenCalled();
   });
 
   it("rechecks expiry after browser signature verification", async () => {
@@ -583,7 +593,7 @@ describe("user-signed onboarding", () => {
       { requestId: "another-request" },
       { audience: "another-app" },
     ]) {
-      const { signMessage, onboard } = await userSignedSetup({
+      const { signRawHash, onboard } = await userSignedSetup({
         client: (inner) => ({
           async call(op, account, params, callOptions) {
             const result = await inner.call(op, account, params, callOptions);
@@ -598,7 +608,7 @@ describe("user-signed onboarding", () => {
       await expect(onboard(), JSON.stringify(change)).rejects.toBeInstanceOf(
         CantonPrivyError,
       );
-      expect(signMessage).not.toHaveBeenCalled();
+      expect(signRawHash).not.toHaveBeenCalled();
     }
   });
 
@@ -630,35 +640,129 @@ describe("user-signed onboarding", () => {
 });
 
 describe("server identity", () => {
-  it("matches exact linked Solana wallet forms", async () => {
+  it("matches a linked Privy canton embedded wallet whose address is the key's fingerprint", async () => {
     const key = await createKey();
     const account = {
       type: "wallet",
-      chain_type: "solana",
+      chain_type: "canton",
+      wallet_client_type: "privy",
       address: key.address,
     };
+    expect(key.address).toBe(
+      deriveCantonEd25519PublicKeyFingerprint(key.publicKeyBase64),
+    );
     expect(
-      findPrivyIdentityLinkedSolanaKey({
+      findPrivyIdentityLinkedCantonKey({
         verifiedIdentity: { linked_accounts: JSON.stringify([account]) },
         publicKeyBase64: key.publicKeyBase64,
       }),
-    ).toMatchObject({ address: key.address });
+    ).toMatchObject({ address: key.address, chainType: "canton" });
+    // @privy-io/server-auth's camelCase form.
     expect(
-      assertPrivyIdentityLinkedSolanaKey({
-        verifiedIdentity: { linkedAccounts: [account] },
+      assertPrivyIdentityLinkedCantonKey({
+        verifiedIdentity: {
+          linkedAccounts: [
+            {
+              type: "wallet",
+              chainType: "canton",
+              walletClientType: "privy",
+              address: key.address,
+            },
+          ],
+        },
         publicKeyBase64: key.publicKeyBase64,
       }),
     ).toMatchObject({ address: key.address });
   });
 
-  it("rejects an unlinked key", async () => {
+  it("refuses another chain, a wallet that is not Privy's embedded one, or another key's address", async () => {
+    const key = await createKey();
+    const other = await createKey();
+    const base = {
+      type: "wallet",
+      chain_type: "canton",
+      wallet_client_type: "privy",
+      address: key.address,
+    };
+    for (const account of [
+      { ...base, chain_type: "solana" },
+      { ...base, chain_type: "stellar" },
+      { ...base, wallet_client_type: "metamask" },
+      { ...base, wallet_client_type: undefined },
+      { ...base, address: other.address },
+      { ...base, address: key.address.toUpperCase() },
+      { ...base, type: "smart_wallet" },
+    ]) {
+      expect(
+        findPrivyIdentityLinkedCantonKey({
+          verifiedIdentity: { linked_accounts: [account] },
+          publicKeyBase64: key.publicKeyBase64,
+        }),
+        JSON.stringify(account),
+      ).toBeNull();
+    }
+  });
+
+  it("rejects an unlinked key, and a missing identity", async () => {
     const key = await createKey();
     expect(() =>
-      assertPrivyIdentityLinkedSolanaKey({
+      assertPrivyIdentityLinkedCantonKey({
         verifiedIdentity: { linked_accounts: [] },
         publicKeyBase64: key.publicKeyBase64,
       }),
-    ).toThrowError(/not linked/u);
+    ).toThrowError(/not a Privy canton wallet linked/u);
+    expect(() =>
+      assertPrivyIdentityLinkedCantonKey({
+        verifiedIdentity: null,
+        publicKeyBase64: key.publicKeyBase64,
+      }),
+    ).toThrowError(/verified Privy identity is required/u);
+  });
+});
+
+describe("Privy canton wallet keys", () => {
+  it("reads Privy's 00-prefixed hex key, with or without 0x, and the raw 32 bytes", async () => {
+    const key = await createKey();
+    const hex = toHex(base64ToBytes(key.publicKeyBase64));
+    const der = normalizeEd25519PublicKeyForCanton(key.publicKeyBase64);
+    for (const value of [
+      `00${hex}`,
+      `0x00${hex}`,
+      hex,
+      `0X${hex.toUpperCase()}`,
+    ]) {
+      expect(privyCantonPublicKeyToBase64(value), value).toBe(der);
+    }
+    expect(
+      privyCantonWalletPublicKeyBase64({
+        address: key.address,
+        publicKey: `00${hex}`,
+      }),
+    ).toBe(der);
+  });
+
+  it("refuses a malformed key, and an address that is not exactly the key's fingerprint", async () => {
+    const key = await createKey();
+    const other = await createKey();
+    const hex = toHex(base64ToBytes(key.publicKeyBase64));
+    for (const value of [`01${hex}`, `00${hex}00`, hex.slice(2), "zz", ""]) {
+      expect(() => privyCantonPublicKeyToBase64(value), value).toThrowError(
+        CantonPrivyError,
+      );
+    }
+    for (const address of [
+      other.address,
+      key.address.toUpperCase(),
+      key.address.slice(4),
+    ]) {
+      expect(() =>
+        privyCantonWalletPublicKeyBase64({ address, publicKey: `00${hex}` }),
+      ).toThrowError(
+        expect.objectContaining({
+          code: "WALLET_PUBLIC_KEY_MISMATCH",
+        }) as Error,
+      );
+    }
   });
 });
 
@@ -716,6 +820,85 @@ describe("privy-managed wallet resolution and onboarding", () => {
     };
   }
 
+  it("creates a canton wallet, raw-signs the topology hash under the policy and verifies it", async () => {
+    const { key, adapter, policy, partyLedger, onboard } = await managedSetup();
+    await expect(onboard()).resolves.toMatchObject({
+      walletKind: "privy-managed",
+      partyId: `treasury::${key.fingerprint}`,
+      outcome: "created",
+    });
+    expect(adapter.findWalletByExternalIds).toHaveBeenCalledWith(
+      expect.objectContaining({ chainType: "canton" }),
+    );
+    expect(adapter.createWallet).toHaveBeenCalledWith(
+      expect.objectContaining({ chainType: "canton", policyIds: ["policy-1"] }),
+    );
+    expect(policy.authorize).toHaveBeenCalledTimes(1);
+    const { multiHashHex } = await (partyLedger.generateTopology.mock.results[0]
+      ?.value as Promise<{ multiHashHex: string }>);
+    expect(adapter.rawSign).toHaveBeenCalledWith(
+      expect.objectContaining({ payloadHex: multiHashHex }),
+    );
+    expect(partyLedger.allocate).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a canton wallet whose address is not exactly its key's fingerprint, before any signature", async () => {
+    const other = await createEd25519Key("mallory");
+    for (const address of [
+      other.fingerprint,
+      "invalid",
+      (await createEd25519Key()).fingerprint.toUpperCase(),
+    ]) {
+      const { key, adapter, policy, partyLedger, onboard } =
+        await managedSetup();
+      adapter.createWallet.mockImplementationOnce(async (input) => ({
+        walletId: "wallet-1",
+        externalId: input.externalId,
+        chainType: "canton",
+        address: address === "invalid" ? key.fingerprint.slice(4) : address,
+        publicKeyBase64: key.publicKeyBase64,
+        ownerAuthorizationPublicKeyDerBase64:
+          input.ownerAuthorizationPublicKeyDerBase64,
+        policyIds: input.policyIds,
+      }));
+      await expect(onboard(), address).rejects.toMatchObject({
+        code: "WALLET_PUBLIC_KEY_MISMATCH",
+        phase: "wallet",
+      });
+      expect(policy.authorize).not.toHaveBeenCalled();
+      expect(adapter.rawSign).not.toHaveBeenCalled();
+      expect(partyLedger.generateTopology).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses a Solana or Stellar wallet from Privy, and a config that names another chain", async () => {
+    for (const chainType of ["solana", "stellar"]) {
+      const { key, adapter, policy, onboard } = await managedSetup();
+      adapter.findWalletByExternalIds.mockResolvedValueOnce({
+        walletId: "wallet-1",
+        externalId: "x",
+        chainType,
+        address: key.address,
+        publicKeyBase64: key.publicKeyBase64,
+        ownerAuthorizationPublicKeyDerBase64: "x",
+        policyIds: ["policy-1"],
+      } as unknown as PrivyManagedWalletRecord);
+      await expect(onboard(), chainType).rejects.toMatchObject({
+        code: "PRIVY_INVALID_RESPONSE",
+        phase: "wallet",
+      });
+      expect(policy.authorize).not.toHaveBeenCalled();
+      expect(adapter.rawSign).not.toHaveBeenCalled();
+    }
+    const { adapter, wallet, onboard } = await managedSetup();
+    await expect(
+      onboard({
+        wallet: { ...wallet, chainType: "stellar" as unknown as "canton" },
+      }),
+    ).rejects.toThrowError(/wallet.chainType must be canton/u);
+    expect(adapter.findWalletByExternalIds).not.toHaveBeenCalled();
+  });
+
   it("reports a cancellation after allocateParty was sent as outcome unknown", async () => {
     const partyLedger = createTestPartyLedger();
     let allocating!: () => void;
@@ -771,7 +954,7 @@ describe("privy-managed wallet resolution and onboarding", () => {
     adapter.findWalletByExternalIds.mockResolvedValueOnce({
       walletId: 42,
       externalId: "wallet-external-id",
-      chainType: "stellar",
+      chainType: "canton",
       address: "invalid",
       publicKeyBase64: "invalid",
       ownerAuthorizationPublicKeyDerBase64: "invalid",

@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-privy-sdk";
 import {
   createCantonPrivyCip103Provider,
   onboardCantonPrivyParty,
-  type CantonPrivyUserSignedProvider,
+  type CantonPrivyCip103Provider,
 } from "@fairmint/canton-privy-sdk/browser";
 import { createWallet, type Wallet } from "@fairmint/canton-node-sdk/wallets";
 
@@ -12,8 +12,6 @@ import { createSimulatedRegistry } from "../server/simulatedRegistry.js";
 import { SIMULATION_NETWORK_ID } from "../server/simulationService.js";
 import { SIMULATION_AUDIENCE } from "./api";
 import { AppConfirmDialog } from "./AppConfirmDialog";
-import { sdkApprovalMode, type ApprovalMode } from "./approval";
-import { ApprovalModeCard } from "./ApprovalModeCard";
 import { createDemoBackend } from "./backend";
 import { CodePanel } from "./CodePanel";
 import { describeError } from "./errors";
@@ -28,7 +26,6 @@ import type {
   SimulationState,
 } from "./types";
 import { useSimulatedPrivyWallet } from "./useSimulatedPrivyWallet";
-import { useDialogFocus } from "./useDialogFocus";
 
 type ReplayAction =
   | {
@@ -50,10 +47,10 @@ interface LatestResult {
   readonly operation: OperationSummary;
 }
 
-/** The provider and the token wallet over it, for one party, key and simulation generation (not per approval mode). */
+/** The provider and the token wallet over it, for one party, key and simulation generation. */
 interface Connection {
   readonly partyId: string;
-  readonly provider: CantonPrivyUserSignedProvider;
+  readonly provider: CantonPrivyCip103Provider;
   readonly tokenWallet: Wallet;
 }
 
@@ -68,10 +65,6 @@ const emptyState: SimulationState = {
 export function App() {
   const backend = useMemo(() => createDemoBackend(), []);
   const [mode, setMode] = useState<ControlMode>("browser");
-  const [approvalMode, setApprovalMode] =
-    useState<ApprovalMode>("privy-prompt");
-  // Read when a provider is built, so a new provider starts in the selected mode; a live one switches with setApproval.
-  const approvalModeRef = useRef(approvalMode);
   const [activity, setActivity] = useState<readonly ActivityItem[]>([]);
 
   const addActivity = useCallback(
@@ -89,8 +82,8 @@ export function App() {
   const wallet = useSimulatedPrivyWallet({
     onSilentSign: () =>
       addActivity(
-        "Privy signed silently",
-        "Privy signed silently — the only consent was your app's dialog.",
+        "Privy signed the hash",
+        "Privy raw-signed the hash with no UI of its own — the only consent was your app's dialog.",
         "warning",
       ),
   });
@@ -140,19 +133,15 @@ export function App() {
   const activeParty = mode === "browser" ? browserParty : managedParty;
   const browserPartyId = browserParty?.partyId ?? null;
 
-  // The CIP-0103 provider and node-sdk's token wallet, rebuilt for each party, key and reset (an approval mode change
-  // only calls provider.setApproval). A rebuild or reset ends the old token wallet: `isActive` refuses its in-flight
-  // writes.
+  // The CIP-0103 provider and node-sdk's token wallet, rebuilt for each party, key and reset. A rebuild or reset ends
+  // the old token wallet: `isActive` refuses its in-flight writes.
   useEffect(() => {
     setConnection(null);
     const userWallet = wallet.wallet;
     if (!userWallet || !browserPartyId) return;
     let live = true;
     void createCantonPrivyCip103Provider({
-      wallet: {
-        ...userWallet,
-        approval: sdkApprovalMode(approvalModeRef.current),
-      },
+      wallet: userWallet,
       audience: SIMULATION_AUDIENCE,
       partyId: browserPartyId,
       networkId: SIMULATION_NETWORK_ID,
@@ -160,8 +149,6 @@ export function App() {
     }).then(
       (provider) => {
         if (!live) return;
-        // A mode switched while the provider was being built never reached setApproval: apply the live one now.
-        provider.setApproval(sdkApprovalMode(approvalModeRef.current));
         setConnection({
           partyId: browserPartyId,
           provider,
@@ -218,10 +205,10 @@ export function App() {
           if (!userWallet) {
             throw new Error("The in-memory browser wallet is still loading.");
           }
-          // The one call outside CIP-0103: the backend prepares the topology, the user approves it (in the selected
-          // approval mode), Privy signs its multi-hash.
+          // The one call outside CIP-0103: the backend prepares the topology, the user approves it in the app's dialog,
+          // Privy raw-signs its multi-hash.
           const party = await onboardCantonPrivyParty({
-            wallet: { ...userWallet, approval: sdkApprovalMode(approvalMode) },
+            wallet: userWallet,
             audience: SIMULATION_AUDIENCE,
             backend: backend.client,
             requestId: action.requestId,
@@ -274,7 +261,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [addActivity, approvalMode, backend, refreshState, wallet.wallet],
+    [addActivity, backend, refreshState, wallet.wallet],
   );
 
   const handleCreateParty = () => {
@@ -329,21 +316,6 @@ export function App() {
       setGeneration(backend.generation);
       setBusy(false);
     }
-  };
-
-  const handleApprovalMode = (next: ApprovalMode) => {
-    if (next === approvalMode) return;
-    // The same provider, switched from its next signature on: no rebuild, and an approval already open keeps its mode.
-    connection?.provider.setApproval(sdkApprovalMode(next));
-    approvalModeRef.current = next;
-    setApprovalMode(next);
-    addActivity(
-      "Approval mode changed",
-      next === "privy-prompt"
-        ? "Privy's modal approves every signature. provider.setApproval switched the same provider."
-        : "Your app's dialog approves, then Privy signs silently. provider.setApproval switched the same provider.",
-      "neutral",
-    );
   };
 
   const partyHint = mode === "browser" ? browserHint : managedHint;
@@ -431,11 +403,7 @@ export function App() {
                   {index < browserSteps.length - 1 ? <ArrowIcon /> : null}
                 </div>
               ))}
-              <div className="flow-mode">
-                {approvalMode === "privy-prompt"
-                  ? "Privy modal"
-                  : "App dialog → Privy signs silently"}
-              </div>
+              <div className="flow-mode">App dialog → Privy raw-signs</div>
             </div>
           ) : (
             <div className="flow-strip" aria-label="Managed backend flow">
@@ -472,21 +440,13 @@ export function App() {
 
           <div className="content-grid">
             <div className="main-column">
-              {mode === "browser" ? (
-                <ApprovalModeCard
-                  disabled={busy}
-                  mode={approvalMode}
-                  onChange={handleApprovalMode}
-                />
-              ) : null}
-
               <section className="panel action-panel">
                 <PanelHeading
                   number="01"
                   title="Create the party"
                   copy={
                     mode === "browser"
-                      ? "onboardCantonPrivyParty (user-signed), the one call outside CIP-0103: the backend prepares the party topology, the user approves it in the selected mode, Privy signs its hash."
+                      ? "onboardCantonPrivyParty (user-signed), the one call outside CIP-0103: the backend prepares the party topology, the user approves it in the app's dialog, Privy raw-signs its hash."
                       : backend.managed
                         ? "privy-managed: the server finds or creates an in-memory managed wallet, and its policy approves the prepared topology before Privy signs."
                         : "privy-managed wallets are server-only, so this static build cannot run them. Run the local server (npm --prefix demo run dev)."
@@ -536,7 +496,7 @@ export function App() {
                     }
                     onClick={handleCreateParty}
                   >
-                    {busy && mode === "browser" && !wallet.pendingApproval
+                    {busy && mode === "browser" && !wallet.pendingConfirm
                       ? "Working…"
                       : "Prepare party"}
                   </button>
@@ -628,13 +588,6 @@ export function App() {
         />
       </main>
 
-      {wallet.pendingApproval ? (
-        <ApprovalDialog
-          approval={wallet.pendingApproval}
-          onApprove={() => void wallet.approve()}
-          onReject={wallet.reject}
-        />
-      ) : null}
       {wallet.pendingConfirm ? (
         // Keyed by the confirmation: a new request remounts the dialog (Confirm starts disarmed, focus moves to
         // Cancel), and both buttons answer only the request this dialog rendered.
@@ -957,71 +910,6 @@ function PartyRow({ party }: { readonly party: SimulationParty }) {
   );
 }
 
-function ApprovalDialog({
-  approval,
-  onApprove,
-  onReject,
-}: {
-  readonly approval: {
-    readonly prompt: {
-      readonly title: string;
-      readonly description: string;
-      readonly buttonText: string;
-    };
-    readonly payloadPreview: string;
-  };
-  readonly onApprove: () => void;
-  readonly onReject: () => void;
-}) {
-  const dialogRef = useDialogFocus<HTMLElement>(onReject);
-  return (
-    <div className="dialog-backdrop" role="presentation">
-      <section
-        aria-labelledby="approval-title"
-        aria-modal="true"
-        className="approval-dialog privy-modal"
-        ref={dialogRef}
-        role="dialog"
-      >
-        <span className="dialog-badge privy">Simulated Privy modal</span>
-        <div className="dialog-icon">
-          <KeyIcon />
-        </div>
-        <h2 id="approval-title">{approval.prompt.title}</h2>
-        <p>{approval.prompt.description}</p>
-        <div className="payload-box">
-          <span>Payload preview</span>
-          <code>{approval.payloadPreview}…</code>
-        </div>
-        <div className="dialog-note">
-          <LockIcon />
-          <span>
-            Privy&apos;s own UI (simulated), requested by the app with{" "}
-            <code>showWalletUIs: true</code>. The private key stays in this
-            browser tab.
-          </span>
-        </div>
-        <div className="dialog-actions">
-          <button
-            className="button button-secondary"
-            onClick={onReject}
-            type="button"
-          >
-            Reject
-          </button>
-          <button
-            className="button button-primary"
-            onClick={onApprove}
-            type="button"
-          >
-            {approval.prompt.buttonText}
-          </button>
-        </div>
-      </section>
-    </div>
-  );
-}
-
 function labelFor(action: ReplayAction["action"]): string {
   return action === "create-party"
     ? "Party signature verified"
@@ -1104,22 +992,6 @@ function InspectIcon() {
   return (
     <svg aria-hidden="true" viewBox="0 0 24 24">
       <path d="M4 5h16v14H4zM8 9h8M8 13h5" />
-    </svg>
-  );
-}
-function KeyIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 24 24">
-      <circle cx="8" cy="12" r="4" />
-      <path d="M12 12h9M17 12v3M20 12v2" />
-    </svg>
-  );
-}
-function LockIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 24 24">
-      <rect x="5" y="10" width="14" height="10" rx="2" />
-      <path d="M8 10V7a4 4 0 0 1 8 0v3" />
     </svg>
   );
 }

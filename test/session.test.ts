@@ -1,7 +1,7 @@
 /**
  * The framework-free Privy setup session (`createCantonPrivySession`), ported from the apiv2 Canton Wallet
- * playground's `usePrivyCanton` hook: wallet selection, the returning visit, the party step, the provider build and
- * the approval switch, driven with fake Privy hook state over the real backend in memory.
+ * playground's `usePrivyCanton` hook: wallet selection, the returning visit, the party step and the provider build,
+ * driven with fake Privy hook state (a Privy `canton` wallet and `signRawHash`) over the real backend in memory.
  */
 import { describe, expect, it, vi } from "vitest";
 
@@ -20,7 +20,8 @@ import {
   type CantonPrivySessionContext,
   type CantonPrivySessionInput,
   type CantonPrivyWriteLatch,
-  type PrivySolanaBrowserWallet,
+  type PrivyCantonBrowserWallet,
+  type PrivyCantonSignRawHashInput,
   type StorageLike,
 } from "../src/browser.js";
 import {
@@ -44,39 +45,33 @@ import {
 
 const NETWORK_ID = "canton:devnet";
 
-interface FakeWallet extends PrivySolanaBrowserWallet {
+interface FakeWallet extends PrivyCantonBrowserWallet {
+  readonly type: "wallet";
   readonly address: string;
-  readonly standardWallet: {
-    readonly name: string;
-    readonly isPrivyWallet: boolean;
-  };
+  readonly publicKey: string;
+  readonly chainType: string;
+  readonly walletClientType: string;
 }
 
+/** The key as Privy's `canton` embedded wallet (a linked account of `usePrivy().user`). */
 function embedded(key: TestKey): FakeWallet {
   return {
+    type: "wallet",
     address: key.address,
-    standardWallet: { name: "Privy", isPrivyWallet: true },
+    publicKey: key.privyPublicKey,
+    chainType: "canton",
+    walletClientType: "privy",
   };
 }
 
+/** A wallet the session must never take for Privy's embedded one (another wallet client). */
 function external(key: TestKey): FakeWallet {
-  return {
-    address: key.address,
-    standardWallet: { name: "Phantom", isPrivyWallet: false },
-  };
+  return { ...embedded(key), walletClientType: "phantom" };
 }
 
-/** A Privy user whose `linkedAccounts` links `keys` as Solana embedded wallets. */
+/** A Privy user whose `linkedAccounts` links `keys` as `canton` embedded wallets. */
 function linkedUser(id: string, ...keys: TestKey[]) {
-  return {
-    id,
-    linkedAccounts: keys.map((key) => ({
-      type: "wallet",
-      walletClientType: "privy",
-      chainType: "solana",
-      address: key.address,
-    })),
-  };
+  return { id, linkedAccounts: keys.map(embedded) };
 }
 
 function memoryStorage(initial: Record<string, string> = {}): StorageLike & {
@@ -184,16 +179,13 @@ async function setup(
       })
     : createCantonPrivySession<FakeWallet>(input);
   const byAddress = new Map(keys.map((key) => [key.address, key]));
-  const signMessage = vi.fn(
-    async (signInput: {
-      readonly wallet: FakeWallet;
-      readonly message: Uint8Array;
-    }) => {
-      const key = byAddress.get(signInput.wallet.address);
-      if (!key) throw new Error("unknown wallet");
-      return { signature: await key.sign(signInput.message) };
-    },
-  );
+  const signRawHash = vi.fn(async (signInput: PrivyCantonSignRawHashInput) => {
+    const key = byAddress.get(signInput.address);
+    if (!key || signInput.chainType !== "canton") {
+      throw new Error("unknown wallet");
+    }
+    return { signature: `0x${await key.signHex(signInput.hash.slice(2))}` };
+  });
   const hook = (
     state: Partial<CantonPrivyHookState<FakeWallet>> = {},
   ): CantonPrivyHookState<FakeWallet> => ({
@@ -202,7 +194,7 @@ async function setup(
     user: null,
     walletsReady: true,
     wallets: keys.map(embedded),
-    signMessage,
+    signRawHash,
     ...state,
   });
   return {
@@ -214,7 +206,7 @@ async function setup(
     signals,
     loadContext,
     confirm,
-    signMessage,
+    signRawHash,
     hook,
     setPolicy: (next: CantonPrivySessionContext["partyPolicy"]) => {
       policy = next;
@@ -322,7 +314,38 @@ describe("wallet selection", () => {
     expect(snapshot.walletStep).toBe("select");
   });
 
-  it("reports the wallet step as codes (solanaWalletStep)", async () => {
+  it("skips a listed wallet that cannot sign when it selects the default", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const t = await setup({ keys: [a!, b!] });
+    // Listed first: a's address with b's key (mismatched), and a's address with no key.
+    const mismatched: FakeWallet = {
+      ...embedded(a!),
+      publicKey: b!.privyPublicKey,
+    };
+    const keyless = {
+      ...embedded(a!),
+      publicKey: undefined,
+    } as unknown as FakeWallet;
+    for (const unusable of [mismatched, keyless]) {
+      t.session.update(t.hook({ wallets: [unusable, embedded(b!)] }));
+      const snapshot = t.session.getSnapshot();
+      expect(snapshot.wallet?.address).toBe(b!.address);
+      expect(snapshot.keyFingerprint).toBe(b!.fingerprint);
+    }
+  });
+
+  it("drops the key when the selected wallet's metadata alone changes to an ineligible wallet", async () => {
+    const [a] = [await createEd25519Key("a")];
+    const t = await setup({ keys: [a!] });
+    t.session.update(t.hook({ wallets: [embedded(a!)] }));
+    expect(t.session.getSnapshot().keyFingerprint).toBe(a!.fingerprint);
+    // Same address and key, another wallet client: the cached key must not keep it usable.
+    t.session.update(t.hook({ wallets: [external(a!)] }));
+    t.session.setWallet(a!.address);
+    expect(t.session.getSnapshot().keyFingerprint).toBeNull();
+  });
+
+  it("reports the wallet step as codes (walletStep)", async () => {
     const t = await setup();
     t.session.update(t.hook({ walletsReady: false, wallets: [] }));
     expect(t.session.getSnapshot().walletStep).toBe("loading");
@@ -336,7 +359,7 @@ describe("wallet selection", () => {
         wallets: [],
         user: {
           linkedAccounts: [
-            { type: "wallet", walletClientType: "privy", chainType: "solana" },
+            { type: "wallet", walletClientType: "privy", chainType: "canton" },
           ],
         },
       }),
@@ -577,7 +600,7 @@ describe("wallet selection", () => {
     const result = t.session.createWallet();
     await flush();
     // Listed while the create runs: left alone, so the create is not superseded.
-    t.session.update(t.hook({ wallets: [external(other!)], createWallet }));
+    t.session.update(t.hook({ wallets: [embedded(other!)], createWallet }));
     expect(t.session.getSnapshot()).toMatchObject({
       operation: "create-wallet",
       wallet: null,
@@ -620,7 +643,7 @@ describe("wallet selection", () => {
     expect(createWallet).toHaveBeenCalledTimes(1);
   });
 
-  it("creates an embedded wallet beside a selected external one across re-renders", async () => {
+  it("never selects a wallet of another client, and creates the embedded wallet beside it across re-renders", async () => {
     const [other, created] = [
       await createEd25519Key("o"),
       await createEd25519Key("c"),
@@ -629,8 +652,8 @@ describe("wallet selection", () => {
     const gate = deferred<{ readonly address: string }>();
     const createWallet = vi.fn(() => gate.promise);
     t.session.update(t.hook({ wallets: [external(other!)], createWallet }));
-    expect(t.session.getSnapshot().wallet?.address).toBe(other!.address);
-    // A selected external wallet does not block the create; no setWallet(null) needed.
+    // It cannot sign a canton raw hash: never auto-selected, and it does not block the create.
+    expect(t.session.getSnapshot().wallet).toBeNull();
     const result = t.session.createWallet();
     await flush();
     // A re-render while Privy creates: the step keeps running.
@@ -655,13 +678,16 @@ describe("wallet selection", () => {
     const createWallet = vi.fn(() => gate.promise);
     const state = t.hook({ wallets: [external(other!)], createWallet });
     t.session.update(state);
-    // setWallet(null), then a render before createWallet(): update() re-selects the external wallet, and the create
-    // is still allowed.
-    t.session.setWallet(null);
-    t.session.update(state);
-    expect(t.session.getSnapshot()).toMatchObject({ walletStep: "select" });
+    // The user picks the other wallet, then clears it: a render before createWallet() selects nothing (a wallet of
+    // another client is never auto-selected), and the create is still allowed.
+    t.session.setWallet(other!.address);
     expect(t.session.getSnapshot().wallet?.address).toBe(other!.address);
     t.session.setWallet(null);
+    t.session.update(state);
+    expect(t.session.getSnapshot()).toMatchObject({
+      walletStep: "select",
+      wallet: null,
+    });
     const result = t.session.createWallet();
     await flush();
     // A render while Privy creates leaves the cleared selection alone: the create is not superseded.
@@ -687,6 +713,7 @@ describe("wallet selection", () => {
     const t = await setup({ keys: [other!, created!] });
     const createWallet = vi.fn(async () => ({ address: created!.address }));
     t.session.update(t.hook({ wallets: [external(other!)], createWallet }));
+    t.session.setWallet(other!.address);
     expect(t.session.getSnapshot().wallet?.address).toBe(other!.address);
     // The external wallet disconnects: Privy's list stays empty, the selection is held, and create is offered.
     t.session.update(t.hook({ wallets: [], createWallet, user: {} }));
@@ -983,7 +1010,7 @@ describe("wallet selection", () => {
         createWallet: async () => ({}),
         user: {
           linkedAccounts: [
-            { type: "wallet", walletClientType: "privy", chainType: "solana" },
+            { type: "wallet", walletClientType: "privy", chainType: "canton" },
           ],
         },
       }),
@@ -1166,7 +1193,7 @@ describe("load and the returning visit", () => {
       expect.objectContaining({ partyId: storedPartyId }),
     );
     expect(t.confirm).not.toHaveBeenCalled();
-    expect(t.signMessage).not.toHaveBeenCalled();
+    expect(t.signRawHash).not.toHaveBeenCalled();
     expect(t.partyLedger.generateTopology).not.toHaveBeenCalled();
     expect(t.partyLedger.allocate).not.toHaveBeenCalled();
     expect(t.partyLedger.parties.has(storedPartyId)).toBe(false);
@@ -1207,7 +1234,7 @@ describe("load and the returning visit", () => {
     // A missing row is looked up again (read-only), never refused up front on the stale mark.
     expect(t.partyLedger.findPartyMock).toHaveBeenCalledTimes(1);
     expect(t.confirm).not.toHaveBeenCalled();
-    expect(t.signMessage).not.toHaveBeenCalled();
+    expect(t.signRawHash).not.toHaveBeenCalled();
     expect(t.partyLedger.generateTopology).not.toHaveBeenCalled();
     expect(t.partyLedger.allocate).not.toHaveBeenCalled();
     expect(t.partyLedger.parties.has(storedPartyId)).toBe(false);
@@ -1223,7 +1250,7 @@ describe("load and the returning visit", () => {
       partyId: `alice::${key.fingerprint}`,
       lastChoice: { partyId: `alice::${key.fingerprint}`, recovered: true },
     });
-    expect(t.signMessage).not.toHaveBeenCalled();
+    expect(t.signRawHash).not.toHaveBeenCalled();
     expect(t.partyLedger.allocate).not.toHaveBeenCalled();
     expect(latch.submitted).toEqual([]);
     await waitForPhase(t.session, "ready");
@@ -1262,7 +1289,7 @@ describe("load and the returning visit", () => {
       ],
     });
     expect(t.confirm).not.toHaveBeenCalled();
-    expect(t.signMessage).not.toHaveBeenCalled();
+    expect(t.signRawHash).not.toHaveBeenCalled();
     expect(t.partyLedger.generateTopology).not.toHaveBeenCalled();
     expect(t.partyLedger.allocate).not.toHaveBeenCalled();
     expect(t.purposes).not.toContain("create-party");
@@ -1635,7 +1662,7 @@ describe("the party step", () => {
       "list-parties",
     ]);
     // Topology approved in the app's dialog (auto is not requested: Privy's prompt is the default).
-    expect(t.signMessage).toHaveBeenCalled();
+    expect(t.signRawHash).toHaveBeenCalled();
   });
 
   it("reports a stored party that did not follow the choice, and a failed re-read as null", async () => {
@@ -1778,7 +1805,7 @@ describe("the party lookup: not found versus unavailable", () => {
     expect(t.session.createBlocker("alice")).toBe("taken");
     expect(onboardCalls).not.toHaveBeenCalled();
     expect(t.confirm).not.toHaveBeenCalled();
-    expect(t.signMessage).not.toHaveBeenCalled();
+    expect(t.signRawHash).not.toHaveBeenCalled();
     expect(t.partyLedger.allocate).not.toHaveBeenCalled();
     expect(latch.submitted).toEqual([]);
   });
@@ -1851,7 +1878,7 @@ describe("the party lookup: not found versus unavailable", () => {
     expect(t.session.createBlocker("gone")).toBe("taken");
     expect(onboardCalls).not.toHaveBeenCalled();
     expect(t.confirm).not.toHaveBeenCalled();
-    expect(t.signMessage).not.toHaveBeenCalled();
+    expect(t.signRawHash).not.toHaveBeenCalled();
     expect(t.partyLedger.generateTopology).not.toHaveBeenCalled();
     expect(t.partyLedger.allocate).not.toHaveBeenCalled();
     expect(t.purposes).not.toContain("create-party");
@@ -1930,7 +1957,7 @@ describe("the party lookup: not found versus unavailable", () => {
       parties: [expect.objectContaining({ listed: true, missing: false })],
     });
     expect(t.confirm).not.toHaveBeenCalled();
-    expect(t.signMessage).not.toHaveBeenCalled();
+    expect(t.signRawHash).not.toHaveBeenCalled();
     expect(t.partyLedger.allocate).not.toHaveBeenCalled();
     expect(latch.submitted).toEqual([]);
   });
@@ -2247,7 +2274,8 @@ describe("the provider", () => {
       wallet: {
         kind: "user-signed",
         privyWallet: embedded(t.key),
-        signMessage: t.signMessage,
+        signRawHash: t.signRawHash,
+        appConfirm: t.confirm,
       },
       audience: AUDIENCE,
       partyId: `alice::${t.key.fingerprint}`,
@@ -2382,49 +2410,78 @@ describe("the provider", () => {
     await waitForPhase(t.session, "ready");
   });
 
-  it("switches approval in place and rolls back when the provider refuses", async () => {
-    const t = await setup({ existing: (key) => [`alice::${key.fingerprint}`] });
+  it("asks the app's confirm for the topology it signs, and Privy raw-signs it for the canton wallet", async () => {
+    const t = await setup();
     t.session.update(t.hook());
-    expect(t.session.getSnapshot().approval).toEqual({
-      requested: "prompt",
-      effective: "prompt",
-      lockedReason: null,
-    });
     await t.session.load();
-    await t.session.choose("alice");
+    await expect(t.session.create("savings")).resolves.toEqual({
+      status: "done",
+    });
+    expect(t.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "party",
+        partyId: `savings::${t.key.fingerprint}`,
+      }),
+      expect.anything(),
+    );
+    expect(t.signRawHash).toHaveBeenCalledWith(
+      expect.objectContaining({ address: t.key.address, chainType: "canton" }),
+    );
     await waitForPhase(t.session, "ready");
-    const provider = t.session.getSnapshot().provider!;
-    t.session.setApproval("auto");
-    expect(provider.getApproval().requested).toBe("auto");
-    expect(t.session.getSnapshot().approval.effective).toBe("auto");
-    expect(t.session.getSnapshot().provider).toBe(provider);
-    const refusal = new Error("refused");
-    vi.spyOn(provider, "setApproval").mockImplementation(() => {
-      throw refusal;
-    });
-    t.session.setApproval("prompt");
-    expect(t.session.getSnapshot()).toMatchObject({
-      approval: { requested: "auto" },
-      error: { phase: "set-approval", error: refusal },
-    });
-    // A later switch the provider accepts clears the stale failure.
-    vi.mocked(provider.setApproval).mockRestore();
-    t.session.setApproval("prompt");
-    expect(t.session.getSnapshot()).toMatchObject({
-      approval: { requested: "prompt" },
-      error: null,
-    });
   });
 
-  it("locks an external wallet to Privy's prompt", async () => {
-    const key = await createEd25519Key();
-    const t = await setup({ keys: [key], session: { approval: "auto" } });
-    t.session.update(t.hook({ wallets: [external(key)] }));
-    expect(t.session.getSnapshot().approval).toEqual({
-      requested: "auto",
-      effective: "prompt",
-      lockedReason: "external-wallet",
+  it("lists the user's linked canton embedded wallets when the app passes no wallet list", async () => {
+    const t = await setup();
+    const user = linkedUser("did:privy:a", t.key);
+    const { wallets: _w, walletsReady: _r, ...state } = t.hook({ user });
+    t.session.update(state);
+    const first = t.session.getSnapshot();
+    expect(first).toMatchObject({
+      walletStep: "select",
+      wallet: embedded(t.key),
+      keyFingerprint: t.key.fingerprint,
+      phase: "load",
     });
+    // The same linked accounts again: the same snapshot (nothing republished).
+    t.session.update({ ...state });
+    expect(t.session.getSnapshot()).toBe(first);
+    // Not ready yet: the list is loading.
+    t.session.update({ ...state, ready: false });
+    expect(t.session.getSnapshot().phase).toBe("login");
+  });
+
+  it("selects nothing that cannot sign: a wallet without its key, or whose address is not its key's fingerprint", async () => {
+    const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
+    const t = await setup({ keys: [a!, b!] });
+    for (const wallet of [
+      { ...embedded(a!), publicKey: b!.privyPublicKey },
+      { ...embedded(a!), publicKey: "" },
+    ]) {
+      t.session.update(t.hook({ wallets: [wallet] }));
+      expect(t.session.getSnapshot()).toMatchObject({
+        keyFingerprint: null,
+      });
+      await expect(t.session.load()).resolves.toEqual({
+        status: "refused",
+        reason: "no-wallet",
+      });
+    }
+  });
+
+  it("creates the wallet with Privy's extended-chains createWallet({ chainType: 'canton' })", async () => {
+    const [created] = [await createEd25519Key("created")];
+    const t = await setup({ keys: [created!] });
+    const createWallet = vi.fn(
+      async (_input: { readonly chainType: string }) => ({
+        user: linkedUser("did:privy:a", created!),
+        wallet: { address: created!.address, chain_type: "canton" },
+      }),
+    );
+    t.session.update(t.hook({ wallets: [], createWallet }));
+    await expect(t.session.createWallet()).resolves.toEqual({ status: "done" });
+    expect(createWallet).toHaveBeenCalledWith({ chainType: "canton" });
+    t.session.update(t.hook({ wallets: [embedded(created!)], createWallet }));
+    expect(t.session.getSnapshot().wallet?.address).toBe(created!.address);
   });
 });
 
@@ -3040,9 +3097,9 @@ describe("createWallet with an embedded wallet listed", () => {
   it("answers Privy's already-exists refusal wallet-exists, releases the hold and selects the wallet once listed", async () => {
     const [a] = [await createEd25519Key("a")];
     const t = await setup({ keys: [a!] });
-    // Privy's createWallet() without createAdditional, for a user who has an embedded wallet it has not listed yet.
+    // Privy's createWallet({ chainType: "canton" }), for a user who has an embedded wallet it has not listed yet.
     const createWallet = vi.fn(async (...args: unknown[]) => {
-      expect(args).toEqual([]);
+      expect(args).toEqual([{ chainType: "canton" }]);
       throw new Error("User already has an embedded wallet.");
     });
     const user = { id: "A" };
@@ -3146,7 +3203,7 @@ describe("createWallet with an embedded wallet listed", () => {
     // While the latch holds the step, Privy links the user's embedded wallet (the list has not caught up).
     const linked = {
       linkedAccounts: [
-        { type: "wallet", walletClientType: "privy", chainType: "solana" },
+        { type: "wallet", walletClientType: "privy", chainType: "canton" },
       ],
     };
     t.session.update(t.hook({ wallets: [], createWallet, user: linked }));
