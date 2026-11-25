@@ -84,6 +84,9 @@ export interface PrivyNodeManagedWalletAdapterOptions {
  * - `createWallet` creates a `canton` wallet owned by `owner.public_key`, with the policy IDs and the idempotency key.
  * - `rawSign` sends `{ hash: "0x" + payloadHex }` (no rehash, no prefix) with the idempotency key, the request expiry and
  *   the authorization context for the key reference.
+ * - Organization (key-quorum) wallets are not implemented: such a wallet is `WALLET_OWNERSHIP_MISMATCH` (above), a
+ *   `rawSign` carrying `quorum` is refused before any request, and the optional `createKeyQuorumWallet` and intent
+ *   methods are absent, so the organization functions refuse this adapter before Privy is asked.
  * - A Privy failure is `PRIVY_UNAVAILABLE` with `safeContext.privyStatus` (the HTTP status) only, and no `cause`.
  */
 export function createPrivyNodeManagedWalletAdapter(
@@ -179,6 +182,8 @@ export function createPrivyNodeManagedWalletAdapter(
       address: wallet.address,
       publicKeyBase64,
       ownerAuthorizationPublicKeyDerBase64: ownerKey,
+      // Refused above unless empty; reported so the core checks it against the configured signers too.
+      additionalSignerIds: [],
       policyIds: (Array.isArray(wallet.policy_ids)
         ? wallet.policy_ids
         : []) as unknown as NonEmptyStrings,
@@ -231,6 +236,15 @@ export function createPrivyNodeManagedWalletAdapter(
     },
 
     async rawSign(input) {
+      // Organization (key-quorum) wallets are not implemented here: this adapter never reports one, and never signs
+      // with a quorum's approvals (only the one authorization key's context), so a quorum request is refused unsent.
+      if (input.quorum !== undefined) {
+        throw new CantonPrivyError(
+          "WALLET_OWNERSHIP_MISMATCH",
+          "raw-sign",
+          "This adapter does not sign for key-quorum (organization) wallets.",
+        );
+      }
       let context: AuthorizationContext | undefined;
       try {
         context = await authorizationContext(input.authorizationKeyRef);

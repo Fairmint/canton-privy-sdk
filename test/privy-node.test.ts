@@ -28,6 +28,7 @@ import {
 import {
   createCantonPrivyCip103Provider,
   onboardCantonPrivyParty,
+  proposeCantonPrivyOrganizationTransaction,
   type CantonPrivyCip103ErrorEvent,
   type CantonPrivyManagedWallet,
   type PrivyManagedWalletAdapter,
@@ -603,6 +604,78 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
       // No wallet creation and no raw signing.
       expect(s.api.calls("POST", /.*/u), chain_type).toHaveLength(0);
     }
+  });
+
+  it("does not implement organization wallets: a quorum-owned wallet, a quorum raw sign and the intent methods are refused before any request", async () => {
+    const s = await setup();
+    // A 2-of-2 quorum of the app's key and a user: an organization wallet.
+    seedWallet(
+      s.api,
+      s.key,
+      s.authorizationKey.publicKeyDerBase64,
+      { external_id: s.externalId },
+      { authorization_threshold: 2, user_ids: ["did:privy:alice"] },
+    );
+    const keyQuorum = {
+      keyQuorumId: "quorum-seeded-1",
+      threshold: 2,
+      userIds: ["did:privy:alice"],
+      authorizationPublicKeysDerBase64: [s.authorizationKey.publicKeyDerBase64],
+    };
+    for (const attempt of [
+      () => s.onboard(),
+      () => s.provider(),
+      () =>
+        createCantonPrivyCip103Provider({
+          wallet: { ...s.wallet, keyQuorum },
+          audience: AUDIENCE,
+          partyId: s.key.partyId,
+          networkId: "canton:devnet",
+          backend: s.backend,
+          auth: managedAuth,
+          approvals: { users: [{ userId: "did:privy:alice", jwt: "a.b.c" }] },
+        }),
+    ]) {
+      await expect(attempt()).rejects.toMatchObject({
+        code: "WALLET_OWNERSHIP_MISMATCH",
+      });
+    }
+    // The organization functions need the intent methods, which this adapter does not offer.
+    expect(s.privy.createKeyQuorumWallet).toBeUndefined();
+    expect(s.privy.createRawSignIntent).toBeUndefined();
+    expect(s.privy.getIntent).toBeUndefined();
+    expect(s.privy.authorizeIntent).toBeUndefined();
+    expect(s.privy.rejectIntent).toBeUndefined();
+    await expect(
+      proposeCantonPrivyOrganizationTransaction({
+        wallet: { ...s.wallet, keyQuorum },
+        audience: AUDIENCE,
+        partyId: s.key.partyId,
+        backend: s.backend,
+        auth: managedAuth,
+        ttlMs: 60 * 60_000,
+        command: {
+          ExerciseCommand: {
+            templateId: "#pkg:Module:Template",
+            contractId: "00c1",
+            choice: "Choice",
+            choiceArgument: {},
+          },
+        },
+      }),
+    ).rejects.toThrowError(/createRawSignIntent/u);
+    // A raw sign carrying a quorum is refused unsent: this adapter signs with the one authorization key only.
+    await expect(
+      s.privy.rawSign({
+        walletId: "seeded-1",
+        authorizationKeyRef: "stage",
+        payloadHex: "ab".repeat(32),
+        idempotencyKey: "idem-1",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        quorum: { authorizationKeyRefs: ["stage"], userJwts: ["a.b.c"] },
+      }),
+    ).rejects.toMatchObject({ code: "WALLET_OWNERSHIP_MISMATCH" });
+    expect(s.api.calls("POST", /.*/u)).toHaveLength(0);
   });
 
   it("refuses a wallet without a canton public key as PRIVY_INVALID_RESPONSE", async () => {

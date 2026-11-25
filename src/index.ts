@@ -111,7 +111,8 @@ export type CantonPrivyErrorCode =
   | "PRIVY_INVALID_RESPONSE"
   | "TRANSPORT_FAILED"
   | "TRANSPORT_INVALID_RESPONSE"
-  | "WALLET_KIND_UNSUPPORTED";
+  | "WALLET_KIND_UNSUPPORTED"
+  | "QUORUM_APPROVALS_INSUFFICIENT";
 
 export type CantonPrivySafeContext = Readonly<
   Record<string, string | number | boolean>
@@ -486,7 +487,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 // CIP-0103 (Canton dApp API): types and codes the browser provider and the server backend share.
 
 /** This package's version, reported by the CIP-0103 provider's `status`. */
-export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.14";
+export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.15";
 
 /** CIP-0103 error codes (EIP-1193 and EIP-1474), as `ProviderRpcError.code`. */
 export const CANTON_PRIVY_CIP103_ERROR_CODES = {
@@ -651,12 +652,25 @@ export interface CantonPrivyCip103Wire {
       readonly disclosedContracts?: readonly CantonPrivyCip103DisclosedContract[];
       readonly synchronizerId?: string;
       readonly packageIdSelectionPreference?: readonly string[];
+      /**
+       * An organization (key-quorum) wallet's operation: the backend asks its `organization.authorizeActor` hook
+       * (`propose`, and `execute` later), and `ttlMs` (for approval that waits on several people) may be longer than the
+       * backend's own `ttlMs`, up to its `organization.maxTtlMs`. Refused by a backend without `organization`.
+       */
+      readonly organization?: { readonly ttlMs?: number };
     };
     /** Purpose `interactive-submission`, `requestId` = `commandId`, context `{ commandId, hashingSchemeVersion }`. */
     readonly result: CantonPrivyPreparedOperation;
   };
   readonly execute: {
-    readonly params: CantonPrivySignedSubmission;
+    readonly params: CantonPrivySignedSubmission & {
+      /**
+       * Set (true) by the organization functions: the binding token must be an organization operation's (prepared with
+       * `organization`), so the backend's `organization.authorizeActor` hook is asked for `execute`. Refused (-32602,
+       * `submitted: false`) otherwise, before the replay claim.
+       */
+      readonly organization?: true;
+    };
     readonly result: {
       readonly commandId: string;
       readonly updateId: string;
@@ -701,6 +715,50 @@ export interface CantonPrivyCip103Wire {
    * as well when the participant's list does not show them, so a hint the app is about to suggest or recover is never
    * missed. A read: it creates and records nothing.
    */
+  /**
+   * Asks the backend whether the caller may approve or reject an organization operation it prepared: it checks the
+   * binding token (this backend's, this account's, unexpired, an organization operation) and then its
+   * `organization.authorizeActor` hook. Nothing is signed or submitted. Server only: the organization functions call it
+   * in-process, and `createCantonPrivyServer` does not serve it. The result carries the operation as the binding token
+   * authenticates it, so the caller acts only on that operation's payload, never on fields it was handed alongside.
+   */
+  readonly organizationAction: {
+    readonly params: {
+      /**
+       * `close`: the operation's Privy intent ended unsigned, so the backend claims the operation in its replay store
+       * (no hook asked). Answered only when that claim was the first; -32002 when the operation was already claimed.
+       * `inspect`: returns the authenticated operation, expired or not (no hook asked, nothing decided), for a resume.
+       */
+      readonly action: "approve" | "reject" | "inspect" | "close";
+      readonly operationId: string;
+      readonly requestId: string;
+      readonly bindingToken: string;
+      /** For `close` only: the hash Privy's intent was over, which must be the operation's payload. */
+      readonly payloadHex?: string;
+      /**
+       * For `close` only: the unsigned intent's status. A `pending` or `processing` one closes the operation only once
+       * the authenticated operation expired by the backend's clock.
+       */
+      readonly intentStatus?:
+        | "pending"
+        | "processing"
+        | "rejected"
+        | "expired"
+        | "failed"
+        | "dismissed";
+    };
+    readonly result: {
+      readonly operationId: string;
+      readonly action: "approve" | "reject" | "inspect" | "close";
+      /** The prepared operation the binding token authenticates (its payload is what Privy's intent must sign). */
+      readonly operation: CantonPrivyPreparedOperation;
+      /**
+       * For `approve`, `reject` and `inspect`: true when the replay store's read-only `isClaimed` reports the operation already
+       * claimed (closed or submitted). Absent otherwise, including when the store cannot tell.
+       */
+      readonly claimed?: true;
+    };
+  };
   readonly listParties: {
     readonly params: { readonly hints?: readonly string[] };
     readonly result: CantonPrivyPartyList;

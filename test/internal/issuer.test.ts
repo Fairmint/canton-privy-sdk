@@ -480,10 +480,82 @@ describe("prepared-operation lifetime", () => {
   it("refuses a notAfterMs at or before the issue time, or not finite", async () => {
     const issuer = await issuerWith({ now: START });
     const key = await createKey();
-    for (const notAfterMs of [START, START - 1, Number.NaN, Infinity]) {
+    // At, before, or less than a second after the issue time: no time left to sign (the deadline semantics of the
+    // organization wallets' issuer, merged from 0.1.0-rc.14), and nothing issued.
+    for (const notAfterMs of [START, START - 1, START + 999]) {
+      await expect(issueUntil(issuer, key, notAfterMs)).rejects.toMatchObject({
+        code: "SIGNING_REQUEST_EXPIRED",
+      });
+    }
+    for (const notAfterMs of [Number.NaN, Infinity, -Infinity]) {
       await expect(issueUntil(issuer, key, notAfterMs)).rejects.toMatchObject({
         code: "INVALID_SIGNING_REQUEST",
       });
     }
+    // A second left is enough.
+    await expect(issueUntil(issuer, key, START + 1_000)).resolves.toMatchObject(
+      {
+        expiresAt: new Date(START + 1_000).toISOString(),
+      },
+    );
+  });
+
+  it("bounds a per-operation ttlMs by maxTtlMs, which defaults to ttlMs and lies between ttlMs and 24 hours", async () => {
+    const key = await createKey();
+    const issue = (issuer: CantonPrivyOperationIssuer, ttlMs: number) =>
+      issuer.issue({
+        requestId: "request-1",
+        purpose: "interactive-submission",
+        partyId: key.partyId,
+        publicKeyBase64: key.publicKeyBase64,
+        synchronizerId: "global-domain::1220abcd",
+        payloadHex: HASH_HEX,
+        ttlMs,
+      });
+    const plain = await issuerWith({ now: START });
+    // Without maxTtlMs, no operation may outlive the issuer's own ttlMs.
+    await expect(issue(plain, 5 * 60_000 + 1)).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+    });
+    await expect(issue(plain, 999)).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+    });
+    const long = await createCantonPrivyOperationIssuer({
+      audience: "explorer",
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+      now: () => START,
+      maxTtlMs: 24 * 60 * 60_000,
+    });
+    const prepared = await issue(long, 24 * 60 * 60_000);
+    expect(prepared.expiresAt).toBe(
+      new Date(START + 24 * 60 * 60_000).toISOString(),
+    );
+    await expect(issue(long, 24 * 60 * 60_000 + 1)).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+    });
+    for (const maxTtlMs of [60_000, 24 * 60 * 60_000 + 1, 1.5e6 + 0.5]) {
+      await expect(
+        createCantonPrivyOperationIssuer({
+          audience: "explorer",
+          secret: SECRET,
+          replayStore: createInMemoryCantonPrivyReplayStore(),
+          ttlMs: 2 * 60_000,
+          maxTtlMs,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    }
+  });
+
+  it("issues whole-millisecond lifetimes on a fractional clock, never past notAfterMs", async () => {
+    const issuer = await issuerWith({ now: START + 0.7 }, 60 * 60_000);
+    const key = await createKey();
+    const prepared = await issueUntil(issuer, key, START + 2 * 60_000 + 0.2);
+    expect(Date.parse(prepared.expiresAt)).toBeLessThanOrEqual(
+      START + 2 * 60_000,
+    );
+    expect(
+      Date.parse(prepared.expiresAt) - Date.parse(prepared.issuedAt),
+    ).toBeLessThanOrEqual(2 * 60_000);
   });
 });

@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.1.0-rc.14 (unreleased)
+## 0.1.0-rc.15
+
+Everything below applies to the organization (key-quorum) wallets of 0.1.0-rc.14 as to every other wallet: a
+synchronous quorum signature and a proposal's Privy raw-sign intent are over the hash the backend recomputed after the
+prepared-transaction checks, a quorum wallet's onboarding signs the recomputed topology multi-hash, and the breaking
+changes (no SDK `chainType`, one exact external ID, `findWalletByExternalId`, a required managed `partyHint`) reach
+the organization adapter methods and calls too.
 
 ### Security
 
@@ -84,6 +90,10 @@ signal? })`, and the core requires the wallet's external ID to be exactly the de
     wallet's external ID is now `deriveCantonPrivyStableId("canton_privy", [resourceKey])`, so an existing managed
     wallet is not found under it. With `allowCreate: false` that is `MANAGED_WALLET_REQUIRES_RECOVERY`; with
     `allowCreate: true` a new wallet is created, which is a new key and so a new party (accepted).
+  - Organization wallets the same way: the adapter's `createKeyQuorumWallet` input loses `chainType` (create a
+    `canton` wallet), a quorum-owned wallet is looked up with `findWalletByExternalId` under the same derived external
+    ID (an organization wallet created by 0.1.0-rc.14 is not found under it), and its `PrivyManagedWalletRecord` has
+    no `chainType`.
   - `CantonPrivyPartyLedger.findParty` and `listParties` are required; a port without either is refused at
     construction ("onboarding must be …"). The backend no longer answers `findParty` or `listParties` with -32601 for
     a port without them, and `listParties` no longer looks up the `privy-<16 hex>` hint on its own: only the requested
@@ -103,7 +113,8 @@ signal? })`, and the core requires the wallet's external ID to be exactly the de
   `STATE_CONFLICT` (retryable, "list the parties (listCantonPrivyParties) and pass partyHint", naming no key, hint or
   party) before anything is looked up, prepared, approved or signed. It no longer falls back to `privy-<16 hex>`.
 - **Managed onboarding requires `partyHint`.** The `/server` `onboardCantonPrivyParty` refuses a missing, blank or
-  `::`-containing `partyHint` with `INVALID_SIGNING_REQUEST` before any Privy, policy or ledger call.
+  `::`-containing `partyHint` with `INVALID_SIGNING_REQUEST` before any Privy, policy or ledger call, for a
+  single-key and an organization (`keyQuorum`) wallet alike.
   `deriveCantonPrivyPartyHint` is removed (root), and `deriveCantonPrivyPartyId(publicKeyBase64, partyHint)` takes a
   required hint.
 
@@ -210,10 +221,20 @@ publicKeyDerBase64 }` the wallet config takes from Privy's base64 PKCS#8 P-256 k
   that is not base64) is now `AUTHORIZATION_KEY_UNAVAILABLE` (phase `authorization-key`), not `INVALID_SIGNING_REQUEST`
   (phase `input`). Either way it is refused before any Privy call, and no message names the key reference or the key.
   Raw signing passes Privy the trimmed `keyRef` that was validated, not the value as written.
+- For an organization (`keyQuorum`) wallet, whether the app's authorization key is a quorum member is decided from the
+  validated key (canonical P-256 SPKI), and a synchronous quorum signature (`quorum.authorizationKeyRefs`) and an
+  `approveCantonPrivyOrganizationTransaction` with `{ authorizationKey: true }` (`authorizeIntent`) pass the validated
+  (trimmed) `keyRef`, never the configuration's value as written.
+- `/privy-node` does not implement organization wallets: it refuses a quorum-owned wallet as before
+  (`WALLET_OWNERSHIP_MISMATCH`), refuses a `rawSign` carrying `quorum` before any request (`WALLET_OWNERSHIP_MISMATCH`,
+  phase `raw-sign`), and offers neither `createKeyQuorumWallet` nor the intent methods, so the organization functions
+  refuse it before Privy is asked. Its records report `additionalSignerIds: []` (a wallet with signers is refused), so
+  the core also checks them against `wallet.additionalSignerIds`.
 
 ### Prepared-operation lifetime
 
-- **The default stays 5 minutes; an explicit lifetime may now go up to 24 hours (was 15 minutes).** The ceiling is
+- **The default stays 5 minutes; an explicit lifetime may now go up to 24 hours (was 15 minutes outside organization
+  operations).** The ceiling is
   CIP-0107's window for end-user CC transactions, for asynchronous approval. `ttlMs` on `createCantonPrivyCip103Backend`
   and `createCantonPrivyServer` (`/server`, `/node-sdk`) takes 1 second to 24 hours, and `maxPreparedTtlMs` on both
   providers and both `onboardCantonPrivyParty` 1 ms to 24 hours; anything else (above the ceiling, zero, negative, not
@@ -234,7 +255,20 @@ executeBefore, the maxRecordTime the prepared transaction carries)`, read from t
 - `CantonPrivyCip103Ledger.prepareSubmission` gains `input.maxRecordTime` (ISO-8601), required under
   `HASHING_SCHEME_VERSION_V3` and absent under V2. Ports forward it as the prepare request's `maxRecordTime`
   (**Breaking**, see above: a V3 transaction without it is refused). `createNodeSdkCip103Ledger` does.
-- The internal issuer takes an optional `notAfterMs` and issues `expiresAt = min(issuedAt + ttlMs, notAfterMs)`.
+- The internal issuer's `notAfterMs` (0.1.0-rc.14, for organization operations' `executeBefore`) bounds every
+  transaction now: `expiresAt = min(issuedAt + lifetime, notAfterMs)`, where `notAfterMs` is the requested bound clamped
+  to the transaction's `maxRecordTime`; a non-finite one is `INVALID_SIGNING_REQUEST`, and less than a second left
+  `SIGNING_REQUEST_EXPIRED`. The issuer's `maxTtlMs` (the longest per-operation `ttlMs`, for organization operations)
+  defaults to its `ttlMs` and may be up to 24 hours; verification, `inspect` and `close` accept an operation of up to
+  24 hours from any instance holding the secret. A prepare whose preparation used up the whole lifetime is now -32602
+  "The command's executeBefore leaves no time to approve it." (`submitted: false`) when a transfer's or burn's
+  `executeBefore` set the bound, as for organization operations in 0.1.0-rc.14, and otherwise -32603 "Preparing the
+  transaction used up its lifetime; nothing was signed." (`submitted: false`), where it was -32603 "The prepared
+  transaction could not be issued.".
+- An organization operation's own `ttlMs` (0.1.0-rc.14) is the base lifetime in place of the backend's `ttlMs`, under
+  the same bounds: a transfer's or burn's `executeBefore` (now for every transaction, organization or not), and under
+  hashing scheme V3 the prepare request's `maxRecordTime` and the transaction's own. `organization.maxTtlMs` still
+  takes 15 minutes to 24 hours; the issuer accepts the longer of it and the backend's `ttlMs`.
 - With a longer lifetime, execute's ledger deduplication period grows with it (up to 24 hours + 5 minutes, still under
   Canton's 7-day default maximum), and so do the replay-claim window and the window an approval may take.
 
@@ -322,6 +356,13 @@ executeBefore, the maxRecordTime the prepared transaction carries)`, read from t
   onboarding (with `allowCreate`) and `/privy-node` paths before any Privy request, wallet creation, policy call or
   ledger call, without its key reference or key in the error or `toSafeCantonPrivyError`.
 
+- Organization wallets on this release's checks: the organization tests run on real prepared transactions and real
+  topologies (the test ledger on the fixed clock), with `findWalletByExternalId`, no SDK `chainType` and a required
+  `partyHint`, and the executed transaction is exactly the bytes the ledger prepared, whose recomputed hash the quorum
+  signed. The issuer refuses a `notAfterMs` at, before or under a second after issuance (`SIGNING_REQUEST_EXPIRED`) or
+  not finite (`INVALID_SIGNING_REQUEST`), and issues whole-millisecond timestamps on a fractional clock. `/privy-node`
+  refuses a quorum-owned wallet, a synchronous quorum provider, a proposal and a quorum `rawSign`, with no request to
+  Privy.
 - No backward compatibility, refusals in place of fallbacks: `createCantonPrivyServer` without `ledger` (with or
   without `ledgerClient`/`userId`) is "ledger is required"; a `wallet-api:` authorization key is refused without
   echoing it; the managed wallet is looked up once, by the external ID derived from `resourceKey` alone, and without
@@ -366,6 +407,85 @@ executeBefore, the maxRecordTime the prepared transaction carries)`, read from t
   decline and type tests only. A root `overrides` entry gives `@privy-io/node`'s optional `@solana/kit` peer the
   version react-auth's tree installs (8.6.0), since npm otherwise refuses the two together (`ERESOLVE`); it applies to
   this repository's install only, never to an app's.
+
+## 0.1.0-rc.14
+
+Organization wallets: a `privy-managed` `canton` wallet owned by a Privy key quorum (m-of-n users and P-256 keys), so
+several people, or a delegate, approve each signature. Privy enforces who approves; the backend's command policy and the
+wallet's `policy` stay the content check. Tested against a fake Privy only; not yet run against Privy's live API.
+
+### Added
+
+- **`wallet.keyQuorum`** (`PrivyKeyQuorumOwner`: `keyQuorumId`, `threshold`, `userIds`,
+  `authorizationPublicKeysDerBase64`) and **`wallet.additionalSignerIds`**. Privy's wallet record
+  (`PrivyManagedWalletRecord.ownerKeyQuorum`, `additionalSignerIds`) must match exactly: the quorum ID, the threshold,
+  every member, no nested quorum, and exactly the configured additional signers (`WALLET_OWNERSHIP_MISMATCH`
+  otherwise). The app's `authorizationKey` approves as one member only when it is one.
+- **Synchronous quorum signing:** the managed provider's and onboarding's `approvals: { users: [{ userId, jwt }] }`.
+  With the app's key (when a member), they go to the adapter's `rawSign` as `quorum: { authorizationKeyRefs,
+userJwts }` (Privy's `authorization_context`). Too few approvals is refused before the policy or Privy is asked
+  (`QUORUM_APPROVALS_INSUFFICIENT`, a new error code; -32000 with that `data.backendCode` from a provider).
+- **Approval over time, through Privy raw-sign intents:** `proposeCantonPrivyOrganizationTransaction` (backend
+  `prepare` with an explicit `ttlMs`, the wallet's policy, then an intent for the exact prepared hash),
+  `approveCantonPrivyOrganizationTransaction` (one member: the app's key or a member's access token; the approval that
+  meets the threshold also executes), `resumeCantonPrivyOrganizationTransaction` (pending, or verify Privy's signature
+  against the party's key and execute) and `rejectCantonPrivyOrganizationTransaction`. The returned
+  `CantonPrivyOrganizationTicket` is plain JSON holding the binding token: any instance with the backend's secret
+  resumes it, and the ledger's deduplication (or a shared replay store) executes it once. Before any approval or
+  rejection the backend authenticates the ticket's binding token and returns its operation; the ticket must hold exactly
+  that operation, and the intent is read and checked (`RAW_SIGN`, this wallet, exactly that operation's hash), so a
+  ticket whose payload and intent were swapped for another proposal's is `SIGNER_PARTY_MISMATCH` before Privy is asked.
+  The execute is marked an organization's: a ticket built from a plain `prepare` is -32602 (`submitted: false`) and
+  never skips `authorizeActor`. An approval or a rejection once the prepared operation expired is -32002 (outcome
+  unknown, never `submitted: false`): a final approval may have executed it before its answer was lost.
+- **Unsigned outcomes are judged by the operation, not one intent.** Another intent over the same hash may have
+  executed it, and a pending answer may be stale, so every unsigned end (rejected, expired, failed, dismissed, or
+  pending past the operation's expiry) first closes the operation at the backend (`organizationAction` `close`, with
+  the hash the intent was over, which must be the authenticated payload): it claims the operation in the replay store
+  as an execute would. Only a first claim reports `USER_REJECTED`, `SIGNING_REQUEST_EXPIRED` or
+  `PRIVY_SIGNING_FAILED` (nothing submitted, and no execute is accepted any more); an operation already claimed is
+  -32002, a later call after a close included, since the store cannot tell the two apart.
+  `rejectCantonPrivyOrganizationTransaction` closes the operation too, and is -32002 (never `STATE_CONFLICT`) when the
+  intent was already signed or the operation already closed or submitted, after rejecting a dangling `pending` intent
+  at Privy all the same. A backend with `organization` therefore needs an
+  explicit `replayStore`, one durable store shared by every instance. A still `pending` or `processing` intent closes
+  the operation only once the authenticated operation expired by the backend's clock (the close carries the intent's
+  `intentStatus`), and a resume authenticates the ticket first (`organizationAction` `inspect`, which accepts an
+  expired operation and asks no one), so no field of a ticket, its `expiresAt` included, can close a live operation.
+- **`CantonPrivyReplayStore.isClaimed`** (optional, read-only; the in-memory store implements it). When present, a
+  resume or an approval of an operation already closed or submitted is -32002 at once, instead of `pending`, and no
+  approval is recorded. It never claims; without it, behavior is unchanged.
+- **Backend `organization: { authorizeActor, maxTtlMs? }`.** Deny by default: `authorizeActor({ auth, account,
+action, operationId? })` must return exactly true for `propose` (at `prepare`), `approve` and `reject` (the new
+  `organizationAction` op, which checks the binding token and signs nothing) and `execute` (before the replay claim).
+  An organization `prepare` may live up to `maxTtlMs` (default and maximum `CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS`, 24
+  hours, Canton's default preparation-time tolerance), and no longer than a token-wallet transfer's or burn's
+  `executeBefore`, measured at issuance (time spent preparing counts) whatever the lifetime (`organization.ttlMs`, or
+  the backend's own `ttlMs` for a synchronous quorum provider's `organization: {}`); less than 1 second left is -32602
+  (`submitted: false`). Its execute deduplicates for that whole lifetime. `createCantonPrivyServer` does not serve
+  `organizationAction` over HTTP.
+- **Adapter methods** (optional, structural): `createKeyQuorumWallet`, `createRawSignIntent`, `getIntent`,
+  `authorizeIntent`, `rejectIntent`; `rawSign` receives `quorum` for a quorum-owned wallet.
+
+### Changed
+
+- `PrivyManagedWalletRecord.ownerAuthorizationPublicKeyDerBase64` is optional: a record carries it or
+  `ownerKeyQuorum`, exactly one. A single-key wallet is checked as before; when its record reports
+  `additionalSignerIds`, they must now match the configured ones (none by default). `createWallet` takes no signers,
+  so a single-key wallet with `additionalSignerIds` is refused by `allowCreate` before Privy is asked
+  (`MANAGED_WALLET_REQUIRES_RECOVERY`).
+- The managed and organization calls race their adapter, policy and in-process backend calls against `signal` with a
+  listener removed once either side settles, so a long-lived signal reused for polling keeps none. The listener is
+  installed before the call starts, so an abort raised inside it is `SIGNING_ABORTED` instead of a hang, and work
+  started before the race (Privy's `rawSign`, the in-process backend) keeps a rejection handler, so its late failure
+  after an abort is never unhandled. Wallet recovery and creation (`findWalletByExternalIds`, `createWallet`,
+  `createKeyQuorumWallet`) are raced the same way, so a cancelled onboarding ends with `SIGNING_ABORTED` even when the
+  adapter ignores the signal; a create Privy still finishes is recovered by its external ID next time.
+- The wire `prepare` takes `organization?: { ttlMs? }`, and `CantonPrivyCip103Wire` has `organizationAction`
+  (`approve`, `reject`, `inspect`, or `close` with `payloadHex` and `intentStatus`; its result carries the
+  authenticated `operation`, and `claimed` when the store's `isClaimed` reports it). A backend without `organization` refuses both, so user-signed and
+  single-key managed flows are unchanged. The wire `execute` takes `organization?: true`: the binding token must then be
+  an organization operation's (-32602 otherwise, before the replay claim).
 
 ## 0.1.0-rc.13
 
