@@ -372,3 +372,125 @@ describe("operation issuer", () => {
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
   });
 });
+
+describe("long-lived topology operations", () => {
+  const DAY = 24 * 60 * 60_000;
+
+  it("lets a party topology live up to maxTtlMs (7 days at most), but never a transaction past 24 hours", async () => {
+    const clock = { now: START };
+    const key = await createKey();
+    const issuer = await createCantonPrivyOperationIssuer({
+      audience: "explorer",
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+      maxTtlMs: 7 * DAY,
+      now: () => clock.now,
+    });
+    const topology = await issuer.issue({
+      requestId: "party-1",
+      purpose: "external-party-topology",
+      partyId: key.partyId,
+      publicKeyBase64: key.publicKeyBase64,
+      synchronizerId: "global-domain::1220abcd",
+      payloadHex: HASH_HEX,
+      ttlMs: 7 * DAY,
+    });
+    expect(Date.parse(topology.expiresAt) - START).toBe(7 * DAY);
+    clock.now = START + 6 * DAY;
+    await expect(
+      issuer.verifySubmission(await submissionFor(key, topology)),
+    ).resolves.toBeDefined();
+    await expect(
+      issuer.issue({
+        requestId: "tx-1",
+        purpose: "interactive-submission",
+        partyId: key.partyId,
+        publicKeyBase64: key.publicKeyBase64,
+        synchronizerId: "global-domain::1220abcd",
+        payloadHex: HASH_HEX,
+        ttlMs: DAY + 1,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    await expect(
+      createCantonPrivyOperationIssuer({
+        audience: "explorer",
+        secret: SECRET,
+        replayStore: createInMemoryCantonPrivyReplayStore(),
+        maxTtlMs: 7 * DAY + 1,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+  });
+
+  it("claims the key claimKey gives, so two operations with one operation ID are claimed apart", async () => {
+    const clock = { now: START };
+    const key = await createKey();
+    const claimed: string[] = [];
+    const store = createInMemoryCantonPrivyReplayStore();
+    const issuer = await createCantonPrivyOperationIssuer({
+      audience: "explorer",
+      secret: SECRET,
+      replayStore: {
+        claim: async (input) => {
+          claimed.push(input.operationId);
+          return store.claim(input);
+        },
+      },
+      claimKey: (operation) =>
+        `${operation.operationId}/${operation.requestId}`,
+      now: () => clock.now,
+    });
+    const issue = (requestId: string) =>
+      issuer.issue({
+        requestId,
+        purpose: "external-party-topology",
+        partyId: key.partyId,
+        publicKeyBase64: key.publicKeyBase64,
+        synchronizerId: "global-domain::1220abcd",
+        payloadHex: HASH_HEX,
+      });
+    const first = await issue("party-1");
+    const second = await issue("party-2");
+    expect(second.operationId).toBe(first.operationId);
+    expect(issuer.claimKeyOf(first)).toBe(`${first.operationId}/party-1`);
+    await issuer.close(first, { purpose: "external-party-topology" }, () => {
+      // nothing to check
+    });
+    await expect(
+      issuer.verifySubmission(await submissionFor(key, first)),
+    ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
+    await expect(
+      issuer.verifySubmission(await submissionFor(key, second)),
+    ).resolves.toBeDefined();
+    expect(claimed).toEqual([
+      `${first.operationId}/party-1`,
+      `${first.operationId}/party-1`,
+      `${first.operationId}/party-2`,
+    ]);
+  });
+
+  it("verifies without claiming until claim() is called, then claims once", async () => {
+    const clock = { now: START };
+    const key = await createKey();
+    const store = createInMemoryCantonPrivyReplayStore();
+    const issuer = await createCantonPrivyOperationIssuer({
+      audience: "explorer",
+      secret: SECRET,
+      replayStore: store,
+      now: () => clock.now,
+    });
+    const prepared = await issueFor(issuer, key);
+    const submission = await submissionFor(key, prepared);
+    const first = await issuer.verifyDeferringClaim(submission);
+    const second = await issuer.verifyDeferringClaim(submission);
+    await expect(
+      store.isClaimed!({ operationId: prepared.operationId }),
+    ).resolves.toBe(false);
+    await first.claim();
+    await expect(second.claim()).rejects.toMatchObject({
+      code: "STATE_CONFLICT",
+    });
+    await expect(issuer.verifySubmission(submission)).rejects.toMatchObject({
+      code: "STATE_CONFLICT",
+    });
+  });
+});

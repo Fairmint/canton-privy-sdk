@@ -79,6 +79,8 @@ export interface VerifiedCantonPrivySubmission<
 
 export interface CantonPrivyOperationIssuer {
   readonly audience: string;
+  /** The replay store key this issuer claims for `operation` (its `operationId` unless `claimKey` says otherwise). */
+  readonly claimKeyOf: (operation: CantonPrivyPreparedOperation) => string;
   /** Wraps a prepared Canton payload, and the backend's state, in a signed binding token. */
   readonly issue: <TState extends CantonPrivyJsonValue | undefined = undefined>(
     input: IssueCantonPrivyOperationInput<TState>,
@@ -106,6 +108,28 @@ export interface CantonPrivyOperationIssuer {
       }) => Promise<void>;
     },
   ) => Promise<VerifiedCantonPrivySubmission<TState>>;
+  /**
+   * Every check `verifySubmission` makes, but the replay claim is left to the caller: `claim()` claims the operation
+   * (the same `STATE_CONFLICT` when it was already claimed or the store failed, and the expiry checked again after it).
+   * For a submission that the app's own code may still refuse before it reaches the ledger: claim just before the
+   * dispatch, so a refusal before it leaves the operation unclaimed and a retry can still submit it once.
+   */
+  readonly verifyDeferringClaim: <
+    TState extends CantonPrivyJsonValue | undefined = undefined,
+  >(
+    submission: CantonPrivySignedSubmission,
+    expected?: CantonPrivyExpectedOperation,
+    hooks?: {
+      readonly beforeClaim?: (verified: {
+        readonly operation: CantonPrivyPreparedOperation;
+        readonly state: TState;
+      }) => Promise<void>;
+    },
+  ) => Promise<
+    VerifiedCantonPrivySubmission<TState> & {
+      readonly claim: () => Promise<void>;
+    }
+  >;
   /**
    * Checks a binding token as `verifySubmission` does (this issuer's, unexpired, unaltered, the `expected` operation,
    * and the same operation and request IDs), with no signature and no replay claim. For a decision about an operation
@@ -169,6 +193,14 @@ const MAX_DEFAULT_TTL_MS = 15 * 60_000;
  * which the synchronizer refuses a prepared transaction however it was signed.
  */
 export const CANTON_PRIVY_MAX_OPERATION_TTL_MS = 24 * 60 * 60_000;
+/**
+ * The longest a party topology operation (`external-party-topology`) may live, for an organization's party proposal.
+ * A topology carries no time: Canton's `generateExternalPartyTopology` builds a serial-1 `Replace` transaction for the
+ * synchronizer's protocol version, and `allocateExternalParty` checks only that serial and protocol version. So the
+ * bound is the app's own (Privy's intent expiry), not the ledger's. Transactions stay at
+ * {@link CANTON_PRIVY_MAX_OPERATION_TTL_MS}.
+ */
+export const CANTON_PRIVY_MAX_TOPOLOGY_OPERATION_TTL_MS = 7 * 24 * 60 * 60_000;
 
 /**
  * Creates the server half of the canton-privy protocol for one audience. The binding token is stateless: an HMAC-SHA256
@@ -183,9 +215,16 @@ export async function createCantonPrivyOperationIssuer(options: {
   readonly ttlMs?: number;
   /**
    * The longest lifetime one `issue` may ask for, and that a verified token may carry. Defaults to 15 minutes; at least
-   * `ttlMs` and at most 24 hours (Canton's default preparation-time tolerance).
+   * `ttlMs` and at most 7 days. Whatever it is, a transaction (any purpose but `external-party-topology`) never lives
+   * longer than 24 hours (Canton's default preparation-time tolerance).
    */
   readonly maxTtlMs?: number;
+  /**
+   * The replay store key of an operation (defaults to its `operationId`). A party topology's operation ID is the same
+   * for every proposal of the same party (its multi-hash is deterministic), so an organization's party proposals claim
+   * a key of their own: closing one proposal must not stop the next.
+   */
+  readonly claimKey?: (operation: CantonPrivyPreparedOperation) => string;
   readonly now?: () => number;
 }): Promise<CantonPrivyOperationIssuer> {
   const audience = validateRequiredString(options.audience, "audience");
@@ -212,14 +251,31 @@ export async function createCantonPrivyOperationIssuer(options: {
   if (
     !Number.isSafeInteger(maxTtlMs) ||
     maxTtlMs < Math.max(ttlMs, MAX_DEFAULT_TTL_MS) ||
-    maxTtlMs > CANTON_PRIVY_MAX_OPERATION_TTL_MS
+    maxTtlMs > CANTON_PRIVY_MAX_TOPOLOGY_OPERATION_TTL_MS
   ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "The longest prepared operation lifetime must be between 15 minutes and 24 hours.",
+      "The longest prepared operation lifetime must be between 15 minutes and 7 days.",
     );
   }
+  if (
+    options.claimKey !== undefined &&
+    typeof options.claimKey !== "function"
+  ) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "claimKey must be a function.",
+    );
+  }
+  const claimKeyOf = (operation: CantonPrivyPreparedOperation): string =>
+    options.claimKey ? options.claimKey(operation) : operation.operationId;
+  /** The longest a transaction may live, whatever `maxTtlMs` allows a party topology. */
+  const lifetimeCap = (purpose: CantonSigningPurpose): number =>
+    purpose === "external-party-topology"
+      ? maxTtlMs
+      : Math.min(maxTtlMs, CANTON_PRIVY_MAX_OPERATION_TTL_MS);
   const now = options.now ?? Date.now;
   const key = await globalThis.crypto.subtle.importKey(
     "raw",
@@ -231,6 +287,7 @@ export async function createCantonPrivyOperationIssuer(options: {
 
   return {
     audience,
+    claimKeyOf,
     async issue(input) {
       const requestId = validateRequiredString(input.requestId, "requestId");
       const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
@@ -243,7 +300,7 @@ export async function createCantonPrivyOperationIssuer(options: {
       if (
         !Number.isSafeInteger(lifetimeMs) ||
         lifetimeMs < 1_000 ||
-        lifetimeMs > maxTtlMs
+        lifetimeMs > lifetimeCap(input.purpose)
       ) {
         throw new CantonPrivyError(
           "INVALID_SIGNING_REQUEST",
@@ -333,7 +390,7 @@ export async function createCantonPrivyOperationIssuer(options: {
       const { operation, decoded } = await decodeToken(input);
       validateCantonSigningRequest(signingRequestOf(operation), {
         publicKeyBase64: operation.publicKeyBase64,
-        maxTtlMs,
+        maxTtlMs: lifetimeCap(operation.purpose),
         // Judged at its own issuance when expiry does not matter, so every other check still applies.
         now: inspectOptions?.allowExpired
           ? () => Date.parse(operation.issuedAt)
@@ -359,7 +416,7 @@ export async function createCantonPrivyOperationIssuer(options: {
       // Every check but expiry: judged at its own issuance, so an expired operation can still be closed.
       validateCantonSigningRequest(signingRequestOf(operation), {
         publicKeyBase64: operation.publicKeyBase64,
-        maxTtlMs,
+        maxTtlMs: lifetimeCap(operation.purpose),
         now: () => Date.parse(operation.issuedAt),
       });
       assertExpected(operation, expected);
@@ -368,7 +425,7 @@ export async function createCantonPrivyOperationIssuer(options: {
       let closed: boolean;
       try {
         closed = await options.replayStore.claim({
-          operationId: operation.operationId,
+          operationId: claimKeyOf(operation),
         });
       } catch (error) {
         throw new CantonPrivyError(
@@ -391,60 +448,94 @@ export async function createCantonPrivyOperationIssuer(options: {
         }) => Promise<void>;
       },
     ): Promise<VerifiedCantonPrivySubmission<TState>> {
-      const invalid = (message: string) =>
-        new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
-      const { operation, decoded } = await decodeToken(submission);
-      let submittedKey: string;
-      try {
-        submittedKey = normalizeEd25519PublicKeyForCanton(
-          submission.publicKeyBase64,
-        );
-      } catch {
-        throw invalid("The submitted public key is invalid.");
-      }
-      // Rechecks expiry and that the party, key and fingerprint agree.
-      const signingRequest = signingRequestOf(operation);
-      // Rechecked after each await below: verification and the replay store are asynchronous, and nothing
-      // expired may be returned as verified.
-      const assertCurrent = () =>
-        validateCantonSigningRequest(signingRequest, {
-          publicKeyBase64: submittedKey,
-          maxTtlMs,
-          now,
-        });
+      const { claim, ...verified } = await verifyUnclaimed<TState>(
+        submission,
+        expected,
+        hooks,
+      );
+      await claim();
+      return verified;
+    },
+
+    verifyDeferringClaim: verifyUnclaimed,
+  };
+
+  /**
+   * Every check of a signed submission, and the claim that accepts it once, returned for the caller to make (see
+   * `verifyDeferringClaim`).
+   */
+  async function verifyUnclaimed<
+    TState extends CantonPrivyJsonValue | undefined,
+  >(
+    submission: CantonPrivySignedSubmission,
+    expected?: CantonPrivyExpectedOperation,
+    hooks?: {
+      readonly beforeClaim?: (verified: {
+        readonly operation: CantonPrivyPreparedOperation;
+        readonly state: TState;
+      }) => Promise<void>;
+    },
+  ): Promise<
+    VerifiedCantonPrivySubmission<TState> & {
+      readonly claim: () => Promise<void>;
+    }
+  > {
+    const invalid = (message: string) =>
+      new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
+    const { operation, decoded } = await decodeToken(submission);
+    let submittedKey: string;
+    try {
+      submittedKey = normalizeEd25519PublicKeyForCanton(
+        submission.publicKeyBase64,
+      );
+    } catch {
+      throw invalid("The submitted public key is invalid.");
+    }
+    // Rechecks expiry and that the party, key and fingerprint agree.
+    const signingRequest = signingRequestOf(operation);
+    // Rechecked after each await below: verification and the replay store are asynchronous, and nothing
+    // expired may be returned as verified.
+    const assertCurrent = () =>
+      validateCantonSigningRequest(signingRequest, {
+        publicKeyBase64: submittedKey,
+        maxTtlMs: lifetimeCap(operation.purpose),
+        now,
+      });
+    assertCurrent();
+    const signatureBase64 =
+      typeof submission.signatureBase64 === "string"
+        ? submission.signatureBase64.trim()
+        : "";
+    if (
+      !(await verifyCantonEd25519Signature({
+        publicKeyBase64: operation.publicKeyBase64,
+        payloadHex: operation.payloadHex,
+        signatureBase64,
+      }))
+    ) {
+      throw new CantonPrivyError(
+        "PRIVY_SIGNATURE_INVALID",
+        "verify",
+        "The signature does not cover the prepared operation.",
+        { safeContext: { operationId: operation.operationId } },
+      );
+    }
+    assertCurrent();
+    // Checked before the claim, so a submission for someone else's operation cannot use it up.
+    assertExpected(operation, expected);
+    if (hooks?.beforeClaim) {
+      await hooks.beforeClaim({
+        operation,
+        state: decoded.state as TState,
+      });
       assertCurrent();
-      const signatureBase64 =
-        typeof submission.signatureBase64 === "string"
-          ? submission.signatureBase64.trim()
-          : "";
-      if (
-        !(await verifyCantonEd25519Signature({
-          publicKeyBase64: operation.publicKeyBase64,
-          payloadHex: operation.payloadHex,
-          signatureBase64,
-        }))
-      ) {
-        throw new CantonPrivyError(
-          "PRIVY_SIGNATURE_INVALID",
-          "verify",
-          "The signature does not cover the prepared operation.",
-          { safeContext: { operationId: operation.operationId } },
-        );
-      }
+    }
+    const claim = async (): Promise<void> => {
       assertCurrent();
-      // Checked before the claim, so a submission for someone else's operation cannot use it up.
-      assertExpected(operation, expected);
-      if (hooks?.beforeClaim) {
-        await hooks.beforeClaim({
-          operation,
-          state: decoded.state as TState,
-        });
-        assertCurrent();
-      }
       let first: boolean;
       try {
         first = await options.replayStore.claim({
-          operationId: operation.operationId,
+          operationId: claimKeyOf(operation),
         });
       } catch (error) {
         // The claim may have been recorded before the store failed, so this may be a retry of an operation that was
@@ -466,13 +557,14 @@ export async function createCantonPrivyOperationIssuer(options: {
       }
       // Claimed but expired meanwhile: the operation stays consumed and the client prepares a new one.
       assertCurrent();
-      return {
-        operation,
-        state: decoded.state as TState,
-        signatureBase64: bytesToBase64(base64ToBytes(signatureBase64)),
-      };
-    },
-  };
+    };
+    return {
+      operation,
+      state: decoded.state as TState,
+      signatureBase64: bytesToBase64(base64ToBytes(signatureBase64)),
+      claim,
+    };
+  }
 
   /**
    * The binding token's operation and state: this issuer's MAC, this audience, and the same operation and request IDs

@@ -26,6 +26,7 @@ import {
   type CantonPrivyCip103Wire,
   type CantonPrivyErrorCode,
   type CantonPrivyErrorPhase,
+  type CantonPrivyOperationReceipt,
   type CantonPrivyPartyResult,
   type CantonPrivySignedSubmission,
   type CantonPrivyPreparedOperation,
@@ -46,7 +47,10 @@ import {
   readPartyNamespace,
   validatePreparedOperation,
 } from "./internal/cip103.js";
-import { parseCantonPrivyPreparedOperation } from "./internal/operation.js";
+import {
+  parseCantonPrivyOperationReceipt,
+  parseCantonPrivyPreparedOperation,
+} from "./internal/operation.js";
 import {
   createCantonPrivyOperationIssuer,
   sameKey,
@@ -814,33 +818,12 @@ export async function resumeCantonPrivyOrganizationTransaction<TAuth>(
 export async function approveCantonPrivyOrganizationTransaction<TAuth>(
   options: CantonPrivyOrganizationOptions<TAuth> & {
     readonly ticket: CantonPrivyOrganizationTicket;
-    readonly approval:
-      | { readonly authorizationKey: true }
-      | { readonly userId: string; readonly jwt: string };
+    readonly approval: CantonPrivyOrganizationApproval;
   },
 ): Promise<CantonPrivyOrganizationStatus> {
   const org = await openOrganization(options, ["getIntent", "authorizeIntent"]);
   const stored = parseOrganizationTicket(options.ticket, org);
-  const approval = options.approval as unknown;
-  let approver:
-    { readonly authorizationKeyRef: string } | { readonly userJwt: string };
-  if (
-    isRecord(approval) &&
-    hasOnlyKeys(approval, ["authorizationKey"]) &&
-    approval["authorizationKey"] === true
-  ) {
-    if (!appKeyIsQuorumMember(org.spec)) {
-      throw new CantonPrivyError(
-        "INVALID_SIGNING_REQUEST",
-        "input",
-        "The app's authorization key is not a member of the wallet's key quorum.",
-      );
-    }
-    approver = { authorizationKeyRef: org.spec.authorizationKey.keyRef };
-  } else {
-    const users = validateQuorumApprovalUsers(org.spec, [approval]);
-    approver = { userJwt: users.userJwts[0] as string };
-  }
+  const approver = readApprover(org, options.approval);
   const { ticket } = await authenticateOrganizationTicket(
     org,
     stored,
@@ -852,18 +835,65 @@ export async function approveCantonPrivyOrganizationTransaction<TAuth>(
   if (current.status !== "pending") {
     return organizationStatus(org, ticket, current, options.signal);
   }
+  const record = await authorizeIntentFor(
+    org,
+    ticket,
+    approver,
+    options.signal,
+  );
+  return organizationStatus(org, ticket, record, options.signal);
+}
+
+/** One member's approval: the app's key (only when it is a quorum member) or a member's Privy access token. */
+export type CantonPrivyOrganizationApproval =
+  | { readonly authorizationKey: true }
+  | { readonly userId: string; readonly jwt: string };
+
+/** Checks an approval before anything is asked: the app's key must be a member, a user a distinct member. */
+function readApprover(
+  org: OrganizationContext,
+  value: unknown,
+): { readonly authorizationKeyRef: string } | { readonly userJwt: string } {
+  if (
+    isRecord(value) &&
+    hasOnlyKeys(value, ["authorizationKey"]) &&
+    value["authorizationKey"] === true
+  ) {
+    if (!appKeyIsQuorumMember(org.spec)) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        "The app's authorization key is not a member of the wallet's key quorum.",
+      );
+    }
+    return { authorizationKeyRef: org.spec.authorizationKey.keyRef };
+  }
+  const users = validateQuorumApprovalUsers(org.spec, [value]);
+  return { userJwt: users.userJwts[0] as string };
+}
+
+/** Asks Privy to count one approval of the ticket's intent, and checks the intent it answers with. */
+async function authorizeIntentFor(
+  org: OrganizationContext,
+  ticket: {
+    readonly intentId: string;
+    readonly prepared: CantonPrivyPreparedOperation;
+  },
+  approver: ReturnType<typeof readApprover>,
+  signal: AbortSignal | undefined,
+): Promise<PrivyRawSignIntentRecord> {
   const record = await callIntentAdapter(
     () =>
       org.adapter.authorizeIntent!.call(org.spec.privy, {
         intentId: ticket.intentId,
         ...approver,
-        ...(options.signal ? { signal: options.signal } : {}),
+        ...(signal ? { signal } : {}),
       }),
-    options.signal,
+    signal,
     "Privy could not record the approval.",
   );
   assertIntentMatches(record, org, ticket);
-  return organizationStatus(org, ticket, record, options.signal);
+  return record;
 }
 
 /**
@@ -885,13 +915,36 @@ export async function rejectCantonPrivyOrganizationTransaction<TAuth>(
     "reject",
     options.signal,
   );
+  await rejectAuthenticated(
+    org,
+    ticket,
+    claimed,
+    options.signal,
+    "transaction",
+  );
+}
+
+/**
+ * Rejects an authenticated ticket's intent at Privy and closes its operation at the backend (see
+ * {@link rejectCantonPrivyOrganizationTransaction}).
+ */
+async function rejectAuthenticated(
+  org: OrganizationContext,
+  ticket: {
+    readonly intentId: string;
+    readonly prepared: CantonPrivyPreparedOperation;
+  },
+  claimed: boolean,
+  signal: AbortSignal | undefined,
+  kind: CantonPrivyOrganizationOperationKind,
+): Promise<void> {
   const { operationId } = ticket.prepared;
-  const current = await readIntent(org, ticket, options.signal);
+  const current = await readIntent(org, ticket, signal);
   // Signed: the transaction may have been submitted, whatever the store can tell. Never a plain conflict.
   if (current.status === "executed") throw signedAlready(operationId);
   if (current.status === "rejected") {
     if (claimed) throw closedOrSubmitted(operationId);
-    await closeOrganizationOperation(org, ticket, current, options.signal);
+    await closeOrganizationOperation(org, ticket, current, signal, kind);
     return;
   }
   if (current.status !== "pending") {
@@ -906,9 +959,9 @@ export async function rejectCantonPrivyOrganizationTransaction<TAuth>(
     () =>
       org.adapter.rejectIntent!.call(org.spec.privy, {
         intentId: ticket.intentId,
-        ...(options.signal ? { signal: options.signal } : {}),
+        ...(signal ? { signal } : {}),
       }),
-    options.signal,
+    signal,
     "Privy could not reject the intent.",
   );
   assertIntentMatches(record, org, ticket);
@@ -925,7 +978,7 @@ export async function rejectCantonPrivyOrganizationTransaction<TAuth>(
   // A dangling intent of an operation already closed or submitted is rejected all the same, and the answer is -32002.
   if (claimed) throw closedOrSubmitted(operationId);
   // Closed too, so no other signature of the same payload (a duplicate intent) can execute it.
-  await closeOrganizationOperation(org, ticket, record, options.signal);
+  await closeOrganizationOperation(org, ticket, record, signal, kind);
 }
 
 /** -32002 for a rejection that found the intent already signed: the transaction may have been submitted. */
@@ -934,6 +987,652 @@ function signedAlready(operationId: string): CantonPrivyCip103Error {
     CODES.resourceUnavailable,
     "The Privy intent was already signed, so the transaction may have been submitted; its outcome is unknown.",
     { operationId },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Organization parties: an organization wallet's own party, created once its members approved the topology through a
+// Privy intent, at whatever times they sign in.
+
+/**
+ * What a party proposal leaves with the app, to store next to the proposal and pass back to
+ * {@link approveCantonPrivyOrganizationParty}, {@link resumeCantonPrivyOrganizationParty} or
+ * {@link rejectCantonPrivyOrganizationParty} from any instance. It holds no secret: the prepared topology is the
+ * backend's signed binding token, and every field is checked again on every call, against the backend's secret, the
+ * wallet and Privy's intent. The party is `ticket.prepared.partyId`.
+ */
+export interface CantonPrivyOrganizationPartyTicket {
+  readonly version: 1;
+  readonly kind: "party";
+  readonly walletId: string;
+  /** Privy's raw-sign intent for the topology's multi-hash. */
+  readonly intentId: string;
+  /** The prepared party topology (purpose `external-party-topology`). */
+  readonly prepared: CantonPrivyPreparedOperation;
+}
+
+/** Where an organization's party proposal stands. A rejected, expired or failed one is thrown instead. */
+export type CantonPrivyOrganizationPartyStatus =
+  | {
+      readonly status: "pending";
+      readonly ticket: CantonPrivyOrganizationPartyTicket;
+      readonly partyId: string;
+      /** Privy's status: `pending` (waiting for approvals) or `processing` (signing). */
+      readonly intentStatus: "pending" | "processing";
+      /** When the proposal (and Privy's intent) expire. */
+      readonly expiresAt: string;
+      /** Per quorum Privy asks, its threshold and the approvals it has so far. */
+      readonly approvals: readonly {
+        readonly threshold: number;
+        readonly approved: number;
+      }[];
+    }
+  | {
+      readonly status: "allocated";
+      readonly partyId: string;
+      /** The party's key, base64 DER. */
+      readonly publicKeyBase64: string;
+      /**
+       * `created` or `already-existed`: this call allocated the party (the ledger's answer). `recovered`: this call
+       * allocated nothing, and the participant has the party (a proposal found it already there, or a later call found
+       * the proposal already allocated or closed and the party on the participant).
+       */
+      readonly outcome: "created" | "already-existed" | "recovered";
+      /** The proposal's ticket; absent when a proposal found the party already there and proposed nothing. */
+      readonly ticket?: CantonPrivyOrganizationPartyTicket;
+      /** The backend's allocation receipt, when this call allocated the party. */
+      readonly receipt?: CantonPrivyOperationReceipt;
+    };
+
+/** What every organization party call takes: the wallet (with `keyQuorum`), the backend, and the caller. */
+export interface CantonPrivyOrganizationPartyOptions<TAuth> {
+  /** A `privy-managed` wallet with `keyQuorum`, and an adapter with the intent methods. */
+  readonly wallet: CantonPrivyManagedWallet;
+  readonly audience: string;
+  /** A backend with `onboarding` and `organization`. */
+  readonly backend: CantonPrivyCip103Backend<TAuth>;
+  /**
+   * The caller acting now (the proposer, the approving member or delegate, or the job that resumes), as the backend's
+   * `resolveAccount`, `onboarding.authorizeParty` and `organization.authorizeActor` see it. Never derive it from request
+   * input.
+   */
+  readonly auth: CantonPrivyManagedAuth<TAuth>;
+  readonly now?: () => number;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Proposes the organization wallet's party for its members' approval over time: backend `findParty` first (a party the
+ * participant already has is returned `allocated` with outcome `recovered`, and nothing is proposed), then backend
+ * `prepareParty` as an organization's proposal (asking `organization.authorizeActor` for `propose`, kind `party`, and
+ * `onboarding.authorizeParty`) with a lifetime of `ttlMs`, the wallet's policy (a `party` intent), and a Privy raw-sign
+ * intent for the topology's exact multi-hash. Members approve it in their own time
+ * ({@link approveCantonPrivyOrganizationParty}, or Privy's dashboard); the approval that meets the threshold also
+ * allocates the party. Server only.
+ *
+ * Returns `pending` with the ticket to store. `ttlMs` is required, from 1 minute to the backend's
+ * `organization.maxPartyTtlMs` (7 days at most), and is also the intent's expiry. Canton sets no deadline on a party
+ * topology, so the bound is only how long the members may take. Nothing is signed or allocated yet.
+ */
+export async function proposeCantonPrivyOrganizationParty<TAuth>(
+  options: CantonPrivyOrganizationPartyOptions<TAuth> & {
+    /**
+     * Required. True only for a new organization: a wallet that is not found is created, owned by `keyQuorum` (the
+     * adapter's `createKeyQuorumWallet`). False when it must already exist: a missing one is
+     * `MANAGED_WALLET_REQUIRES_RECOVERY`.
+     */
+    readonly allowCreate: boolean;
+    /** How long the members have to approve: the proposal's lifetime and the intent's expiry. */
+    readonly ttlMs: number;
+    /** Defaults to `deriveCantonPrivyPartyHint(key)`, `privy-<16 hex>`. */
+    readonly partyHint?: string;
+    /** Defaults to a random ID. Give each proposal its own. */
+    readonly requestId?: string;
+  },
+): Promise<CantonPrivyOrganizationPartyStatus> {
+  const invalid = (message: string) =>
+    new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
+  if (typeof options.allowCreate !== "boolean") {
+    throw invalid("allowCreate must be true or false.");
+  }
+  const { ttlMs } = options;
+  if (
+    typeof ttlMs !== "number" ||
+    !Number.isSafeInteger(ttlMs) ||
+    ttlMs < MIN_ORGANIZATION_TTL_MS ||
+    ttlMs > CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS
+  ) {
+    throw invalid("ttlMs must be an integer from 1 minute to 7 days.");
+  }
+  if (options.partyHint !== undefined) {
+    validateIdentifier(options.partyHint, "partyHint");
+    if (options.partyHint.includes("::")) {
+      throw invalid("partyHint must not contain '::'.");
+    }
+  }
+  const requestId = validateIdentifier(
+    options.requestId ?? globalThis.crypto.randomUUID(),
+    "requestId",
+  );
+  const opened = await openOrganizationWallet(
+    options,
+    ["createRawSignIntent", "getIntent"],
+    options.allowCreate,
+  );
+  const partyHint = validateIdentifier(
+    options.partyHint ?? deriveCantonPrivyPartyHint(opened.publicKeyBase64),
+    "partyHint",
+  );
+  const org = organizationContext(
+    opened,
+    `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(opened.publicKeyBase64)}`,
+    options.auth,
+  );
+  const { partyId, publicKeyBase64 } = org.account;
+  // Recovery proposes nothing: no policy, no intent, no allocation.
+  if (
+    (await lookupOrganizationParty(org, partyHint, options.signal)) === "found"
+  ) {
+    return Object.freeze({
+      status: "allocated",
+      partyId,
+      publicKeyBase64,
+      outcome: "recovered",
+    });
+  }
+  const preparedRaw = await org.client.call(
+    "prepareParty",
+    org.account,
+    { requestId, partyHint, organization: { ttlMs } },
+    options.signal ? { signal: options.signal } : {},
+  );
+  throwIfAborted(options.signal, "raw-sign");
+  let prepared: CantonPrivyPreparedOperation;
+  try {
+    prepared = validatePreparedOperation(preparedRaw, {
+      audience: org.audience,
+      publicKeyBase64,
+      maxTtlMs: ttlMs,
+      now: org.now,
+      purpose: "external-party-topology",
+      requestId,
+      partyId,
+      partyHint,
+    });
+  } catch (cause) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "The backend returned a different party topology; nothing was allocated.",
+      { cause },
+    );
+  }
+  const { bindingToken: _bindingToken, ...shown } = prepared;
+  // The wallet's policy judges the exact topology, as for a synchronous onboarding.
+  await authorizeManagedIntent(
+    org.spec,
+    Object.freeze({
+      kind: "party",
+      partyId,
+      partyHint,
+      publicKeyBase64,
+      prepared: Object.freeze(shown),
+    } as const),
+    options.signal,
+  );
+  const record = await callIntentAdapter(
+    () =>
+      org.adapter.createRawSignIntent!.call(org.spec.privy, {
+        walletId: org.wallet.walletId,
+        payloadHex: prepared.payloadHex,
+        expiresAt: prepared.expiresAt,
+        idempotencyKey: deriveCantonPrivyStableId(
+          "privy_raw_sign_party_intent",
+          [
+            org.wallet.walletId,
+            prepared.operationId,
+            prepared.requestId,
+            org.spec.policyId,
+            prepared.payloadHex,
+            prepared.expiresAt,
+          ],
+        ),
+        ...(options.signal ? { signal: options.signal } : {}),
+      }),
+    options.signal,
+    "The Privy intent could not be created.",
+  );
+  const ticket: CantonPrivyOrganizationPartyTicket = Object.freeze({
+    version: 1,
+    kind: "party",
+    walletId: org.wallet.walletId,
+    intentId: record.intentId,
+    prepared,
+  });
+  return organizationPartyStatus(org, ticket, record, options.signal);
+}
+
+/**
+ * Reads the organization's party proposal from Privy and, once the quorum approved it and Privy signed it, allocates
+ * the party: the signature is verified against the wallet's key over the exact topology multi-hash, then backend
+ * `allocateParty` (asking `organization.authorizeActor` for `execute`, kind `party`) allocates it, claiming the
+ * proposal in the replay store so it is allocated at most once. Server only; any instance holding the backend's
+ * secret can resume any ticket.
+ *
+ * Returns `pending` until then, or `allocated`. Throws `USER_REJECTED`, `SIGNING_REQUEST_EXPIRED` or
+ * `PRIVY_SIGNING_FAILED` as {@link resumeCantonPrivyOrganizationTransaction} does: nothing was allocated by this
+ * proposal, and it can no longer be, so the organization may propose again. A resume after the allocation never
+ * allocates again: the proposal is already claimed, so it is `allocated` with outcome `recovered` when the backend's
+ * `findParty` finds the party on the participant, and -32002 (outcome unknown) when it cannot look (no
+ * `onboarding.ledger.findParty`) or does not find it.
+ */
+export async function resumeCantonPrivyOrganizationParty<TAuth>(
+  options: CantonPrivyOrganizationPartyOptions<TAuth> & {
+    readonly ticket: CantonPrivyOrganizationPartyTicket;
+  },
+): Promise<CantonPrivyOrganizationPartyStatus> {
+  const { org, ticket: stored } = await openOrganizationParty(options, [
+    "getIntent",
+  ]);
+  return recoverOrganizationParty(org, stored, options.signal, async () => {
+    const { ticket } = await authenticateOrganizationTicket(
+      org,
+      stored,
+      "inspect",
+      options.signal,
+      "party",
+    );
+    const record = await readIntent(org, ticket, options.signal);
+    return organizationPartyStatus(org, ticket, record, options.signal);
+  });
+}
+
+/**
+ * One member's approval of a party proposal, then {@link resumeCantonPrivyOrganizationParty}'s answer (so the
+ * approval that meets the threshold also allocates the party). The backend's `organization.authorizeActor` must allow
+ * `approve` (kind `party`) for `auth` first, and returns the topology the ticket's binding token authenticates: the
+ * ticket must hold exactly that operation (`SIGNER_PARTY_MISMATCH` otherwise), and the intent is read and checked
+ * against it (wallet and exact multi-hash) before Privy is asked to count the approval. Server only.
+ */
+export async function approveCantonPrivyOrganizationParty<TAuth>(
+  options: CantonPrivyOrganizationPartyOptions<TAuth> & {
+    readonly ticket: CantonPrivyOrganizationPartyTicket;
+    readonly approval: CantonPrivyOrganizationApproval;
+  },
+): Promise<CantonPrivyOrganizationPartyStatus> {
+  const { org, ticket: stored } = await openOrganizationParty(options, [
+    "getIntent",
+    "authorizeIntent",
+  ]);
+  const approver = readApprover(org, options.approval);
+  return recoverOrganizationParty(org, stored, options.signal, async () => {
+    const { ticket } = await authenticateOrganizationTicket(
+      org,
+      stored,
+      "approve",
+      options.signal,
+      "party",
+    );
+    // Read first: the member approves exactly this wallet's intent for exactly the authenticated hash, never another.
+    const current = await readIntent(org, ticket, options.signal);
+    if (current.status !== "pending") {
+      return organizationPartyStatus(org, ticket, current, options.signal);
+    }
+    const record = await authorizeIntentFor(
+      org,
+      ticket,
+      approver,
+      options.signal,
+    );
+    return organizationPartyStatus(org, ticket, record, options.signal);
+  });
+}
+
+/**
+ * Rejects a party proposal at Privy, so it can never be signed, and closes it at the backend, so it can never be
+ * allocated either. As {@link rejectCantonPrivyOrganizationTransaction}: -32002 when the intent was already signed or
+ * the proposal was already closed or allocated (a dangling `pending` intent is still rejected at Privy first). The
+ * backend's `organization.authorizeActor` must allow `reject` (kind `party`) for `auth` first. Server only.
+ */
+export async function rejectCantonPrivyOrganizationParty<TAuth>(
+  options: CantonPrivyOrganizationPartyOptions<TAuth> & {
+    readonly ticket: CantonPrivyOrganizationPartyTicket;
+  },
+): Promise<void> {
+  const { org, ticket: stored } = await openOrganizationParty(options, [
+    "getIntent",
+    "rejectIntent",
+  ]);
+  const { ticket, claimed } = await authenticateOrganizationTicket(
+    org,
+    stored,
+    "reject",
+    options.signal,
+    "party",
+  );
+  await rejectAuthenticated(org, ticket, claimed, options.signal, "party");
+}
+
+/** Opens the wallet and the party a stored party ticket names, and checks the ticket against them. */
+async function openOrganizationParty<TAuth>(
+  options: CantonPrivyOrganizationPartyOptions<TAuth> & {
+    readonly ticket: CantonPrivyOrganizationPartyTicket;
+  },
+  methods: readonly IntentAdapterMethod[],
+): Promise<{
+  readonly org: OrganizationContext;
+  readonly ticket: CantonPrivyOrganizationPartyTicket;
+}> {
+  const value = options.ticket as unknown;
+  const prepared =
+    isRecord(value) && isRecord(value["prepared"])
+      ? value["prepared"]
+      : undefined;
+  const org = organizationContext(
+    await openOrganizationWallet(options, methods),
+    prepared?.["partyId"],
+    options.auth,
+  );
+  return { org, ticket: parseOrganizationPartyTicket(value, org) };
+}
+
+/**
+ * A stored party ticket, checked again: its shape, the wallet, and that the prepared operation is this audience's, this
+ * party's and key's topology within the longest party proposal lifetime. Its expiry is judged with the intent's
+ * status, and its binding token by the backend.
+ */
+function parseOrganizationPartyTicket(
+  value: unknown,
+  org: OrganizationContext,
+): CantonPrivyOrganizationPartyTicket {
+  const invalid = (message: string) =>
+    new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      "version",
+      "kind",
+      "walletId",
+      "intentId",
+      "prepared",
+    ]) ||
+    value["version"] !== 1 ||
+    value["kind"] !== "party"
+  ) {
+    throw invalid("The organization party ticket is invalid.");
+  }
+  if (value["walletId"] !== org.wallet.walletId) {
+    throw invalid("The organization party ticket names another wallet.");
+  }
+  const intentId = validateRequiredString(value["intentId"], "ticket.intentId");
+  let prepared: CantonPrivyPreparedOperation;
+  try {
+    prepared = parseCantonPrivyPreparedOperation(value["prepared"]);
+  } catch (cause) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "The organization party ticket's prepared topology is invalid.",
+      { cause },
+    );
+  }
+  const lifetime =
+    Date.parse(prepared.expiresAt) - Date.parse(prepared.issuedAt);
+  if (
+    prepared.audience !== org.audience ||
+    prepared.purpose !== "external-party-topology" ||
+    prepared.partyId !== org.account.partyId ||
+    !sameKey(prepared.publicKeyBase64, org.account.publicKeyBase64) ||
+    !Number.isFinite(lifetime) ||
+    lifetime <= 0 ||
+    lifetime > CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS
+  ) {
+    throw invalid(
+      "The organization party ticket's prepared topology is not this wallet's party.",
+    );
+  }
+  return Object.freeze({
+    version: 1,
+    kind: "party",
+    walletId: org.wallet.walletId,
+    intentId,
+    prepared,
+  });
+}
+
+/**
+ * The backend's exact lookup of the party (`findParty`): `found`, `not-found`, or `unavailable` when the backend offers
+ * no lookup (-32601). A lookup creates nothing.
+ */
+async function lookupOrganizationParty(
+  org: OrganizationContext,
+  partyHint: string,
+  signal: AbortSignal | undefined,
+): Promise<"found" | "not-found" | "unavailable"> {
+  let found: unknown;
+  try {
+    found = await org.client.call(
+      "findParty",
+      org.account,
+      { partyHint },
+      signal ? { signal } : {},
+    );
+  } catch (error) {
+    if (
+      error instanceof CantonPrivyCip103Error &&
+      error.code === CODES.methodNotFound
+    ) {
+      return "unavailable";
+    }
+    throw error;
+  }
+  if (
+    !isRecord(found) ||
+    found["partyId"] !== org.account.partyId ||
+    typeof found["exists"] !== "boolean"
+  ) {
+    throw new CantonPrivyError(
+      "TRANSPORT_INVALID_RESPONSE",
+      "transport",
+      "The backend's party lookup does not match the party.",
+    );
+  }
+  return found["exists"] ? "found" : "not-found";
+}
+
+/**
+ * Runs a party call, and reads an outcome-unknown answer (-32002: the proposal was already allocated or closed, or its
+ * allocation's answer was lost) against the participant: when the backend's `findParty` finds the party, the answer is
+ * `allocated` with outcome `recovered` (this call allocated nothing). Otherwise, or after a cancellation, the -32002
+ * stands. Every other answer stands as it is.
+ */
+async function recoverOrganizationParty(
+  org: OrganizationContext,
+  ticket: CantonPrivyOrganizationPartyTicket,
+  signal: AbortSignal | undefined,
+  run: () => Promise<CantonPrivyOrganizationPartyStatus>,
+): Promise<CantonPrivyOrganizationPartyStatus> {
+  try {
+    return await run();
+  } catch (error) {
+    if (
+      !(error instanceof CantonPrivyCip103Error) ||
+      error.code !== CODES.resourceUnavailable ||
+      signal?.aborted
+    ) {
+      throw error;
+    }
+    let found: "found" | "not-found" | "unavailable";
+    try {
+      found = await lookupOrganizationParty(
+        org,
+        ticket.prepared.partyId.split("::", 1)[0] as string,
+        signal,
+      );
+    } catch {
+      throw error;
+    }
+    if (found !== "found") throw error;
+    return Object.freeze({
+      status: "allocated",
+      partyId: org.account.partyId,
+      publicKeyBase64: org.account.publicKeyBase64,
+      outcome: "recovered",
+      ticket,
+    });
+  }
+}
+
+/** The status the party proposal's intent stands at: pending, or allocated (allocating it now), or the refusal. */
+async function organizationPartyStatus(
+  org: OrganizationContext,
+  ticket: CantonPrivyOrganizationPartyTicket,
+  record: PrivyRawSignIntentRecord,
+  signal: AbortSignal | undefined,
+): Promise<CantonPrivyOrganizationPartyStatus> {
+  assertIntentMatches(record, org, ticket);
+  const { prepared } = ticket;
+  // As for a transaction: an unsigned end is reported only once the backend closed the proposal (its replay claim was
+  // the first, so it was never allocated and never can be); otherwise the close is -32002 (outcome unknown).
+  switch (record.status) {
+    case "pending":
+    case "processing":
+      if (org.now() >= Date.parse(prepared.expiresAt)) {
+        await closeOrganizationOperation(org, ticket, record, signal, "party");
+        throw new CantonPrivyError(
+          "SIGNING_REQUEST_EXPIRED",
+          "raw-sign",
+          "The organization did not approve its party in time; nothing was allocated, and this proposal can no longer be.",
+        );
+      }
+      return Object.freeze({
+        status: "pending",
+        ticket,
+        partyId: prepared.partyId,
+        intentStatus: record.status,
+        expiresAt: prepared.expiresAt,
+        approvals: Object.freeze([...(record.approvals ?? [])]),
+      });
+    case "rejected":
+      await closeOrganizationOperation(org, ticket, record, signal, "party");
+      throw new CantonPrivyError(
+        "USER_REJECTED",
+        "raw-sign",
+        "The organization rejected its party; nothing was allocated, and this proposal can no longer be.",
+      );
+    case "expired":
+      await closeOrganizationOperation(org, ticket, record, signal, "party");
+      throw new CantonPrivyError(
+        "SIGNING_REQUEST_EXPIRED",
+        "raw-sign",
+        "The organization did not approve its party in time; nothing was allocated, and this proposal can no longer be.",
+      );
+    case "failed":
+    case "dismissed":
+      await closeOrganizationOperation(org, ticket, record, signal, "party");
+      throw new CantonPrivyError(
+        "PRIVY_SIGNING_FAILED",
+        "raw-sign",
+        `Privy ${record.status === "failed" ? "failed to sign" : "dismissed"} the party topology; nothing was allocated, and this proposal can no longer be.`,
+      );
+    case "executed":
+      break;
+  }
+  if (record.signatureHex === undefined) {
+    throw new CantonPrivyError(
+      "PRIVY_INVALID_RESPONSE",
+      "raw-sign",
+      "Privy reported the intent executed without its signature.",
+    );
+  }
+  const signatureBase64 = bytesToBase64(
+    signatureHexToBytes(record.signatureHex),
+  );
+  // Verified here against the wallet's key over the exact multi-hash, and again by the backend.
+  if (
+    !(await verifyCantonEd25519Signature({
+      publicKeyBase64: org.account.publicKeyBase64,
+      payloadHex: prepared.payloadHex,
+      signatureBase64,
+    }))
+  ) {
+    throw new CantonPrivyError(
+      "PRIVY_SIGNATURE_INVALID",
+      "verify",
+      "Privy returned a signature that does not match the wallet.",
+      { safeContext: { operationId: prepared.operationId } },
+    );
+  }
+  throwIfAborted(signal, "raw-sign");
+  let allocated: unknown;
+  try {
+    allocated = await org.client.call(
+      "allocateParty",
+      org.account,
+      {
+        operationId: prepared.operationId,
+        requestId: prepared.requestId,
+        bindingToken: prepared.bindingToken,
+        publicKeyBase64: org.account.publicKeyBase64,
+        signatureBase64,
+        // Only an organization's proposal, so the backend asks `organization.authorizeActor` and claims it once.
+        organization: true,
+      },
+      signal ? { signal } : {},
+    );
+  } catch (error) {
+    throw organizationAllocationFailure(error, prepared.partyId);
+  }
+  let receipt: CantonPrivyOperationReceipt | undefined;
+  try {
+    receipt = parseCantonPrivyOperationReceipt(allocated);
+  } catch {
+    receipt = undefined;
+  }
+  if (
+    receipt === undefined ||
+    receipt.operationId !== prepared.operationId ||
+    receipt.requestId !== prepared.requestId ||
+    receipt.partyId !== prepared.partyId
+  ) {
+    throw new CantonPrivyCip103Error(
+      CODES.resourceUnavailable,
+      "The backend returned an invalid allocation receipt; the outcome is unknown.",
+      { partyId: prepared.partyId },
+    );
+  }
+  return Object.freeze({
+    status: "allocated",
+    partyId: prepared.partyId,
+    publicKeyBase64: org.account.publicKeyBase64,
+    outcome: receipt.outcome,
+    ticket,
+    receipt,
+  });
+}
+
+/**
+ * A failed organization `allocateParty`, as the caller should read it. It stays as it is when nothing was sent (the
+ * client found the abort before dispatch), when it is already -32002, or when the backend refused it before the ledger
+ * (`submitted: false`). Anything else, a cancellation or transport failure after dispatch included, may have allocated
+ * the party: -32002, outcome unknown.
+ */
+function organizationAllocationFailure(
+  error: unknown,
+  partyId: string,
+): unknown {
+  if (wasAbortedBeforeDispatch(error)) return error;
+  if (
+    error instanceof CantonPrivyCip103Error &&
+    (error.code === CODES.resourceUnavailable ||
+      error.data?.["submitted"] === false)
+  ) {
+    return error;
+  }
+  return new CantonPrivyCip103Error(
+    CODES.resourceUnavailable,
+    "The party allocation's outcome is unknown: it may have been allocated.",
+    { partyId },
   );
 }
 
@@ -950,18 +1649,38 @@ interface OrganizationContext {
   readonly now: () => number;
 }
 
-/** Checks the wallet (it must have `keyQuorum`) and the adapter, finds and checks the wallet at Privy, and the party. */
-async function openOrganization<TAuth>(
-  options: CantonPrivyOrganizationOptions<TAuth>,
+/** An organization wallet found and checked at Privy, before its party is known. */
+interface OrganizationWallet<TAuth> {
+  readonly spec: OrganizationContext["spec"];
+  readonly wallet: PrivyManagedWalletRecord;
+  readonly publicKeyBase64: string;
+  readonly backend: CantonPrivyCip103Backend<TAuth>;
+  readonly audience: string;
+  readonly now: () => number;
+}
+
+/**
+ * Checks the wallet (it must have `keyQuorum`) and the adapter, and finds and checks the wallet at Privy (creating it
+ * only when `allowCreate`, for a party proposal).
+ */
+async function openOrganizationWallet<TAuth>(
+  options: {
+    readonly wallet: CantonPrivyManagedWallet;
+    readonly audience: string;
+    readonly backend: CantonPrivyCip103Backend<TAuth>;
+    readonly now?: () => number;
+    readonly signal?: AbortSignal;
+  },
   methods: readonly IntentAdapterMethod[],
-): Promise<OrganizationContext> {
+  allowCreate = false,
+): Promise<OrganizationWallet<TAuth>> {
   requireWalletKind(options.wallet, "privy-managed");
   const spec = validateManagedSpec(options.wallet);
   if (spec.keyQuorum === undefined) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "An organization transaction needs a wallet with keyQuorum.",
+      "An organization operation needs a wallet with keyQuorum.",
     );
   }
   const missing = methods.filter(
@@ -978,17 +1697,30 @@ async function openOrganization<TAuth>(
   const audience = validateIdentifier(options.audience, "audience");
   const now = options.now ?? Date.now;
   const wallet = await resolveManagedWallet(spec, {
-    allowCreate: false,
+    allowCreate,
     ...(options.signal ? { signal: options.signal } : {}),
   });
-  const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
-    wallet.publicKeyBase64,
-  );
+  return {
+    spec: spec as OrganizationContext["spec"],
+    wallet,
+    publicKeyBase64: normalizeEd25519PublicKeyForCanton(wallet.publicKeyBase64),
+    backend,
+    audience,
+    now,
+  };
+}
+
+/** The organization context for `partyId`, whose namespace must be the wallet key's fingerprint. */
+function organizationContext<TAuth>(
+  opened: OrganizationWallet<TAuth>,
+  partyId: unknown,
+  auth: CantonPrivyManagedAuth<TAuth>,
+): OrganizationContext {
   if (
-    typeof options.partyId !== "string" ||
-    !isBoundedIdentifier(options.partyId) ||
-    readPartyNamespace(options.partyId) !==
-      deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)
+    typeof partyId !== "string" ||
+    !isBoundedIdentifier(partyId) ||
+    readPartyNamespace(partyId) !==
+      deriveCantonEd25519PublicKeyFingerprint(opened.publicKeyBase64)
   ) {
     throw new CantonPrivyError(
       "WALLET_PUBLIC_KEY_MISMATCH",
@@ -996,17 +1728,34 @@ async function openOrganization<TAuth>(
       "partyId's namespace is not the organization wallet key's fingerprint.",
     );
   }
-  const account = Object.freeze({ partyId: options.partyId, publicKeyBase64 });
-  const auth = resolveManagedAuth(options.auth, account);
+  const account = Object.freeze({
+    partyId,
+    publicKeyBase64: opened.publicKeyBase64,
+  });
   return {
-    spec: spec as OrganizationContext["spec"],
-    adapter: spec.privy,
-    wallet,
-    audience,
+    spec: opened.spec,
+    adapter: opened.spec.privy,
+    wallet: opened.wallet,
+    audience: opened.audience,
     account,
-    client: createInProcessCip103Client(backend, auth),
-    now,
+    client: createInProcessCip103Client(
+      opened.backend,
+      resolveManagedAuth(auth, account),
+    ),
+    now: opened.now,
   };
+}
+
+/** Checks the wallet (it must have `keyQuorum`) and the adapter, finds and checks the wallet at Privy, and the party. */
+async function openOrganization<TAuth>(
+  options: CantonPrivyOrganizationOptions<TAuth>,
+  methods: readonly IntentAdapterMethod[],
+): Promise<OrganizationContext> {
+  return organizationContext(
+    await openOrganizationWallet(options, methods),
+    options.partyId,
+    options.auth,
+  );
 }
 
 /**
@@ -1073,13 +1822,16 @@ function parseOrganizationTicket(
  * is `SIGNER_PARTY_MISMATCH`, before Privy is asked anything, so an approval or a rejection only ever reaches the intent
  * over the authenticated hash.
  */
-async function authenticateOrganizationTicket(
+async function authenticateOrganizationTicket<
+  TTicket extends { readonly prepared: CantonPrivyPreparedOperation },
+>(
   org: OrganizationContext,
-  ticket: CantonPrivyOrganizationTicket,
+  ticket: TTicket,
   action: "approve" | "reject" | "inspect",
   signal: AbortSignal | undefined,
+  kind: CantonPrivyOrganizationOperationKind = "transaction",
 ): Promise<{
-  readonly ticket: CantonPrivyOrganizationTicket;
+  readonly ticket: TTicket;
   /** The store's read-only check reported the operation already claimed (only a rejection gets this far with it). */
   readonly claimed: boolean;
 }> {
@@ -1088,6 +1840,7 @@ async function authenticateOrganizationTicket(
     org.account,
     {
       action,
+      ...(kind === "party" ? { kind } : {}),
       operationId: ticket.prepared.operationId,
       requestId: ticket.prepared.requestId,
       bindingToken: ticket.prepared.bindingToken,
@@ -1163,7 +1916,10 @@ function sameJson(left: unknown, right: unknown): boolean {
 
 async function readIntent(
   org: OrganizationContext,
-  ticket: CantonPrivyOrganizationTicket,
+  ticket: {
+    readonly intentId: string;
+    readonly prepared: CantonPrivyPreparedOperation;
+  },
   signal: AbortSignal | undefined,
 ): Promise<PrivyRawSignIntentRecord> {
   const record = await callIntentAdapter(
@@ -1319,9 +2075,10 @@ function assertIntentMatches(
  */
 async function closeOrganizationOperation(
   org: OrganizationContext,
-  ticket: CantonPrivyOrganizationTicket,
+  ticket: { readonly prepared: CantonPrivyPreparedOperation },
   record: PrivyRawSignIntentRecord,
   signal: AbortSignal | undefined,
+  kind: CantonPrivyOrganizationOperationKind = "transaction",
 ): Promise<void> {
   throwIfAborted(signal, "raw-sign");
   await org.client.call(
@@ -1329,6 +2086,7 @@ async function closeOrganizationOperation(
     org.account,
     {
       action: "close",
+      ...(kind === "party" ? { kind } : {}),
       operationId: ticket.prepared.operationId,
       requestId: ticket.prepared.requestId,
       bindingToken: ticket.prepared.bindingToken,
@@ -2841,17 +3599,29 @@ interface Cip103SubmissionState {
   readonly [key: string]: CantonPrivyJsonValue;
 }
 
-/** What a caller does to an organization wallet's operation, as `organization.authorizeActor` is asked. */
+/**
+ * What a caller does to an organization wallet's operation, as `organization.authorizeActor` is asked. For a party
+ * proposal (`kind: "party"`), `execute` is the party's allocation.
+ */
 export type CantonPrivyOrganizationAction =
   "propose" | "approve" | "reject" | "execute";
+
+/**
+ * Which organization operation `organization.authorizeActor` is asked about: a `transaction` (a prepared Ledger API
+ * command) or a `party` (the organization's own party, created through
+ * {@link proposeCantonPrivyOrganizationParty}).
+ */
+export type CantonPrivyOrganizationOperationKind = "transaction" | "party";
 
 /** What the backend's `organization.authorizeActor` hook judges. */
 export interface CantonPrivyOrganizationActorInput<TAuth> {
   /** The caller, as the app authenticated it (for an approval, the approving member or delegate). */
   readonly auth: TAuth;
-  /** The organization's party, as `resolveAccount` confirmed it. */
+  /** The organization's party, as `resolveAccount` confirmed it (for a party proposal, the party to create). */
   readonly account: CantonPrivyCip103Account;
   readonly action: CantonPrivyOrganizationAction;
+  /** A transaction or the organization's party. */
+  readonly kind: CantonPrivyOrganizationOperationKind;
   /** The prepared operation, for `approve`, `reject` and `execute`. */
   readonly operationId?: string;
 }
@@ -2861,6 +3631,14 @@ export interface CantonPrivyOrganizationActorInput<TAuth> {
  * 24 hours, past which the synchronizer refuses a prepared transaction however it was signed.
  */
 export const CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS = 24 * 60 * 60_000;
+
+/**
+ * The longest an organization's party proposal may wait for approval: 7 days, the backend's default and maximum
+ * `organization.maxPartyTtlMs`. Canton sets no deadline between generating an external party's topology and allocating
+ * it (the topology is a serial-1 `Replace` transaction with no timestamp; `allocateExternalParty` checks only that
+ * serial and the synchronizer's protocol version), so the bound is the app's: how long Privy's intent stays open.
+ */
+export const CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS = 7 * 24 * 60 * 60_000;
 
 /** The CIP-0103 backend operations, as `resolveAccount` sees them. */
 export type CantonPrivyCip103Op = keyof CantonPrivyCip103Wire;
@@ -2883,9 +3661,10 @@ export interface CantonPrivyPartyLedger {
   }>;
   /**
    * Allocate the party with the signed multi-hash. Report a party that already existed as `already-existed`. Must be
-   * idempotent: the backend does not claim topology submissions in the replay store, so the same signed topology (and
-   * `submissionId`) can arrive again, after a lost response or concurrently. Repeats are not deduplicated, so a
-   * caller can send them until the binding token expires: rate-limit `allocateParty` per account.
+   * idempotent: the backend does not claim topology submissions in the replay store (except an organization's party
+   * proposal, claimed once per proposal), so the same signed topology (and `submissionId`) can arrive again, after a
+   * lost response or concurrently. Repeats are not deduplicated, so a caller can send them until the binding token
+   * expires: rate-limit `allocateParty` per account.
    */
   allocate(input: {
     readonly partyId: string;
@@ -3039,7 +3818,9 @@ const SYNCHRONIZER_CACHE_MS = 60_000;
  * only, `execute` accepts only that party's own prepared operations (once, through the replay store), `ledgerApi`
  * forwards only ledger-end and active-contract reads filtered to that party, and `prepareParty` / `allocateParty`
  * (with `onboarding`) create only that party. `allocateParty` is not claimed in the replay store: a repeat of the same
- * signed topology reaches `allocate` again, which must report the existing party as `already-existed`.
+ * signed topology reaches `allocate` again, which must report the existing party as `already-existed`. The exception
+ * is an organization's party proposal (`organization: true`), claimed once per proposal, so a rejected or expired
+ * proposal is never allocated and an approved one is allocated at most once.
  *
  * Prepared operations are bound with an HMAC-SHA256 token over `secret`, so any instance holding it can verify a
  * submission.
@@ -3054,7 +3835,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
    * replay guard is the ledger's command deduplication (`deduplicationPeriodMs`), which {@link createNodeSdkCip103Ledger}
    * forwards; a custom ledger port that cannot forward it needs a shared store here. Required with `organization`: one
    * durable store shared by every instance, since an organization operation whose Privy intent ended unsigned is
-   * reported as not submitted only when its claim here is the first.
+   * reported as not submitted only when its claim here is the first. An organization's party proposal is claimed under
+   * a key derived from its operation ID, request ID and issue time (every proposal of one party has the same operation
+   * ID), passed to the store as `operationId`.
    */
   readonly replayStore?: CantonPrivyReplayStore;
   /**
@@ -3156,6 +3939,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
      * above it plus 5 minutes.
      */
     readonly maxTtlMs?: number;
+    /**
+     * The longest lifetime an organization's party proposal may ask for (`prepareParty`'s `organization.ttlMs`).
+     * Defaults to and at most {@link CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS} (7 days); at least 15 minutes. Canton
+     * sets no deadline on a party topology, so this bounds only how long the members have to approve (Privy's intent
+     * expires with it). A party proposal needs `onboarding` too.
+     */
+    readonly maxPartyTtlMs?: number;
   };
   /** Party onboarding. Without it, `findParty`, `prepareParty` and `allocateParty` are -32601. */
   readonly onboarding?: {
@@ -3175,7 +3965,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
      * (lock, recheck its own rules, `await input.allocate()`, persist). Throw {@link CantonPrivyPartyRefusedError}
      * before calling `allocate()` to refuse the party (-32000, `submitted: false`); any other throw before it is
      * -32603, `submitted: false`. Once `allocate()` was called, a failure is -32002 (outcome unknown). Returning without
-     * calling `allocate()` is -32603, `submitted: false`. `onAllocated` still runs after it.
+     * calling `allocate()` is -32603, `submitted: false`. `onAllocated` still runs after it. An organization's party
+     * proposal is claimed in the replay store inside `allocate()`, just before the ledger is asked, so a refusal before
+     * it leaves the proposal allocatable; a proposal already allocated or closed makes `allocate()` reject (-32002).
      */
     readonly allocate?: (
       input: CantonPrivyPartyAllocateInput<TAuth>,
@@ -3287,10 +4079,16 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   if (
     organization !== undefined &&
     (!isRecord(organization) ||
-      !hasOnlyKeys(organization, ["authorizeActor", "maxTtlMs"]) ||
+      !hasOnlyKeys(organization, [
+        "authorizeActor",
+        "maxTtlMs",
+        "maxPartyTtlMs",
+      ]) ||
       typeof organization.authorizeActor !== "function")
   ) {
-    throw invalidOption("organization must be { authorizeActor, maxTtlMs? }.");
+    throw invalidOption(
+      "organization must be { authorizeActor, maxTtlMs?, maxPartyTtlMs? }.",
+    );
   }
   if (organization !== undefined && options.replayStore === undefined) {
     // An organization's unsigned outcomes rest on the replay claim, so the store must be the one every instance uses.
@@ -3307,6 +4105,17 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   ) {
     throw invalidOption(
       "organization.maxTtlMs must be between 15 minutes and 24 hours.",
+    );
+  }
+  const organizationPartyMaxTtlMs =
+    organization?.maxPartyTtlMs ?? CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS;
+  if (
+    !Number.isSafeInteger(organizationPartyMaxTtlMs) ||
+    organizationPartyMaxTtlMs < 15 * 60_000 ||
+    organizationPartyMaxTtlMs > CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS
+  ) {
+    throw invalidOption(
+      "organization.maxPartyTtlMs must be between 15 minutes and 7 days.",
     );
   }
   const maxPageSize = options.maxPageSize ?? DEFAULT_MAX_PAGE_SIZE;
@@ -3337,6 +4146,25 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       secret: options.secret,
       replayStore: { claim: async () => true },
       ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
+      ...(options.now !== undefined ? { now: options.now } : {}),
+    });
+  // An organization's party proposal: verified with every check and claimed in the replay store, like a transaction,
+  // so a closed (rejected or expired) proposal can never be allocated and a proposal is allocated at most once. Its claim
+  // key is the proposal's own (operation, request and issuance), because every proposal of the same party has the same
+  // topology, so the same operation ID: closing one proposal must not stop the organization from proposing again.
+  const organizationPartyIssuer: CantonPrivyOperationIssuer =
+    await createCantonPrivyOperationIssuer({
+      audience: options.audience,
+      secret: options.secret,
+      replayStore,
+      ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
+      maxTtlMs: organizationPartyMaxTtlMs,
+      claimKey: (operation) =>
+        deriveCantonPrivyStableId("organization_party_proposal", [
+          operation.operationId,
+          operation.requestId,
+          operation.issuedAt,
+        ]),
       ...(options.now !== undefined ? { now: options.now } : {}),
     });
   const { ledger } = options;
@@ -3749,6 +4577,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         auth,
         account,
         action: "propose",
+        kind: "transaction",
       });
     }
 
@@ -3974,9 +4803,11 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       "bindingToken",
       ...(action === "close" ? ["payloadHex", "intentStatus"] : []),
     ];
+    const kindParam = isRecord(params) ? params["kind"] : undefined;
     if (
       !isRecord(params) ||
-      !hasOnlyKeys(params, fields) ||
+      !hasOnlyKeys(params, [...fields, "kind"]) ||
+      (kindParam !== undefined && kindParam !== "party") ||
       (action !== "approve" &&
         action !== "reject" &&
         action !== "inspect" &&
@@ -3990,11 +4821,17 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       )
     ) {
       throw badParams(
-        "organizationAction takes { action: approve | reject | inspect, operationId, requestId, bindingToken }, or { action: close, operationId, requestId, bindingToken, payloadHex, intentStatus }.",
+        "organizationAction takes { action: approve | reject | inspect, operationId, requestId, bindingToken, kind? }, or { action: close, operationId, requestId, bindingToken, payloadHex, intentStatus, kind? }.",
       );
     }
+    const kind: CantonPrivyOrganizationOperationKind =
+      kindParam === "party" ? "party" : "transaction";
+    if (kind === "party" && !onboarding) {
+      throw fail(CODES.methodNotFound, "Party onboarding is not offered.");
+    }
+    const target = organizationTarget(kind);
     if (action === "close") {
-      return closeOrganizationOperation(account, {
+      return closeOrganizationOperation(account, target, {
         operationId: params["operationId"] as string,
         requestId: params["requestId"] as string,
         bindingToken: params["bindingToken"] as string,
@@ -4004,17 +4841,17 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     }
     let inspected: {
       readonly operation: CantonPrivyPreparedOperation;
-      readonly state: Cip103SubmissionState;
+      readonly state: CantonPrivyJsonValue | undefined;
     };
     try {
-      inspected = await issuer.inspect<Cip103SubmissionState>(
+      inspected = await target.issuer.inspect<CantonPrivyJsonValue | undefined>(
         {
           bindingToken: params["bindingToken"] as string,
           operationId: params["operationId"] as string,
           requestId: params["requestId"] as string,
         },
         {
-          purpose: "interactive-submission",
+          purpose: target.purpose,
           partyId: account.partyId,
           publicKeyBase64: account.publicKeyBase64,
         },
@@ -4026,7 +4863,10 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       // expired (a final approval whose answer was lost), so it must never read as safe to propose again.
       throw verificationFailure(error);
     }
-    if (!isRecord(inspected.state) || inspected.state.organization !== true) {
+    if (
+      !isRecord(inspected.state) ||
+      inspected.state["organization"] !== true
+    ) {
       throw badParams("The prepared operation is not an organization's.");
     }
     if (action !== "inspect") {
@@ -4034,6 +4874,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         auth,
         account,
         action,
+        kind,
         operationId: inspected.operation.operationId,
       });
     }
@@ -4041,21 +4882,34 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       operationId: inspected.operation.operationId,
       action,
       operation: inspected.operation,
-      ...((await alreadyClaimed(inspected.operation.operationId))
+      ...((await alreadyClaimed(target.issuer.claimKeyOf(inspected.operation)))
         ? { claimed: true as const }
         : {}),
     };
   }
 
   /**
-   * Whether the replay store already holds a claim for the operation, through its optional read-only `isClaimed`
+   * The issuer and purpose of an organization operation: a transaction's (`issuer`, claimed by operation ID) or a party
+   * proposal's (`organizationPartyIssuer`, claimed by proposal).
+   */
+  function organizationTarget(kind: CantonPrivyOrganizationOperationKind): {
+    readonly issuer: CantonPrivyOperationIssuer;
+    readonly purpose: "interactive-submission" | "external-party-topology";
+  } {
+    return kind === "party"
+      ? { issuer: organizationPartyIssuer, purpose: "external-party-topology" }
+      : { issuer, purpose: "interactive-submission" };
+  }
+
+  /**
+   * Whether the replay store already holds a claim for the key, through its optional read-only `isClaimed`
    * (never a claim). False when the store has none, or did not answer: then only the operation's own close or execute
    * decides, as it always does.
    */
-  async function alreadyClaimed(operationId: string): Promise<boolean> {
+  async function alreadyClaimed(claimKey: string): Promise<boolean> {
     if (typeof replayStore.isClaimed !== "function") return false;
     try {
-      return (await replayStore.isClaimed({ operationId })) === true;
+      return (await replayStore.isClaimed({ operationId: claimKey })) === true;
     } catch {
       return false;
     }
@@ -4073,6 +4927,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
    */
   async function closeOrganizationOperation(
     account: CantonPrivyCip103Account,
+    target: ReturnType<typeof organizationTarget>,
     params: {
       readonly operationId: string;
       readonly requestId: string;
@@ -4099,15 +4954,15 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       readonly closed: boolean;
     };
     try {
-      result = await issuer.close<Cip103SubmissionState>(
+      result = await target.issuer.close<CantonPrivyJsonValue | undefined>(
         params,
         {
-          purpose: "interactive-submission",
+          purpose: target.purpose,
           partyId: account.partyId,
           publicKeyBase64: account.publicKeyBase64,
         },
         ({ operation, state }) => {
-          if (!isRecord(state) || state.organization !== true) {
+          if (!isRecord(state) || state["organization"] !== true) {
             refusal = badParams(
               "The prepared operation is not an organization's.",
             );
@@ -4254,7 +5109,20 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           // An organization operation's execute is an act for the organization too: asked before the claim, so a
           // refused caller leaves it unclaimed for an allowed one.
           beforeClaim: async ({ operation, state }) => {
-            if (!isRecord(state) || state.organization !== true) {
+            // Checked before the claim: nothing may refuse between the claim and the ledger with `submitted: false`.
+            if (
+              !isRecord(state) ||
+              typeof state.preparedTransaction !== "string" ||
+              !HASHING_SCHEMES.includes(state.hashingSchemeVersion) ||
+              typeof state.commandId !== "string"
+            ) {
+              actorRefusal = fail(
+                CODES.internalError,
+                "The prepared operation carries no transaction.",
+              );
+              throw actorRefusal;
+            }
+            if (state.organization !== true) {
               if (!requireOrganization) return;
               actorRefusal = badParams(
                 "The prepared operation is not an organization's.",
@@ -4272,6 +5140,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
                 auth,
                 account,
                 action: "execute",
+                kind: "transaction",
                 operationId: operation.operationId,
               });
             } catch (error) {
@@ -4412,11 +5281,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   ): Promise<CantonPrivyCip103Wire["prepareParty"]["result"]> {
     if (
       !isRecord(params) ||
-      !hasOnlyKeys(params, ["requestId", "partyHint"]) ||
+      !hasOnlyKeys(params, ["requestId", "partyHint", "organization"]) ||
       !isBoundedIdentifier(params["requestId"]) ||
       !isBoundedIdentifier(params["partyHint"])
     ) {
-      throw badParams("prepareParty takes { requestId, partyHint }.");
+      throw badParams(
+        "prepareParty takes { requestId, partyHint, organization? }.",
+      );
     }
     const requestId = params["requestId"];
     const partyHint = params["partyHint"];
@@ -4426,6 +5297,38 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(account.publicKeyBase64)}`
     ) {
       throw badParams("partyHint must be the account's party hint.");
+    }
+    // An organization's party proposal: the organization's actor hook first (deny by default), then the party policy.
+    const organizationParam = params["organization"];
+    let requestedTtlMs: number | undefined;
+    if (organizationParam !== undefined) {
+      if (!organization) {
+        throw fail(
+          CODES.invalidParams,
+          "Organization approval is not offered.",
+          { submitted: false },
+        );
+      }
+      if (
+        !isRecord(organizationParam) ||
+        !hasOnlyKeys(organizationParam, ["ttlMs"]) ||
+        (organizationParam["ttlMs"] !== undefined &&
+          (typeof organizationParam["ttlMs"] !== "number" ||
+            !Number.isSafeInteger(organizationParam["ttlMs"]) ||
+            organizationParam["ttlMs"] < 1_000 ||
+            organizationParam["ttlMs"] > organizationPartyMaxTtlMs))
+      ) {
+        throw badParams(
+          `organization takes { ttlMs? }, from 1 second to ${String(organizationPartyMaxTtlMs)} ms.`,
+        );
+      }
+      requestedTtlMs = organizationParam["ttlMs"] as number | undefined;
+      await assertActor(organization, {
+        auth,
+        account,
+        action: "propose",
+        kind: "party",
+      });
     }
     let allowed: unknown;
     try {
@@ -4484,7 +5387,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       );
     }
     try {
-      return await issuer.issue<PartyState>({
+      return await (
+        organizationParam !== undefined ? organizationPartyIssuer : issuer
+      ).issue<PartyState>({
         requestId,
         purpose: "external-party-topology",
         partyId: account.partyId,
@@ -4495,7 +5400,10 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         state: {
           topologyTransactions: [...topology.topologyTransactions],
           partyHint,
+          // Allocated only through `allocateParty` with `organization: true`, which asks the actor hook and claims it.
+          ...(organizationParam !== undefined ? { organization: true } : {}),
         },
+        ...(requestedTtlMs !== undefined ? { ttlMs: requestedTtlMs } : {}),
       });
     } catch {
       throw fail(
@@ -4730,17 +5638,99 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     auth: TAuth,
     signal: AbortSignal | undefined,
   ): Promise<CantonPrivyCip103Wire["allocateParty"]["result"]> {
-    const submission = readSubmission(params);
+    // `organization: true` (the organization party functions): an organization's party proposal, verified and claimed
+    // once, after the actor hook allowed `execute`.
+    let isOrganization = false;
+    let submitted = params;
+    if (isRecord(params) && "organization" in params) {
+      if (params["organization"] !== true) {
+        throw badParams(
+          "allocateParty takes organization: true, or no organization.",
+        );
+      }
+      if (!organization) {
+        throw unauthorized("Organization approval is not offered.");
+      }
+      const { organization: _organization, ...rest } = params;
+      isOrganization = true;
+      submitted = rest;
+    }
+    const submission = readSubmission(submitted);
     let verified: VerifiedCantonPrivySubmission<PartyState>;
+    /** An organization's proposal is claimed only just before the ledger is asked (see `ledgerAllocate`). */
+    let claimBeforeDispatch: (() => Promise<void>) | undefined;
+    let refusal: CantonPrivyCip103Error | undefined;
+    const expected = {
+      purpose: "external-party-topology",
+      partyId: account.partyId,
+      publicKeyBase64: account.publicKeyBase64,
+    } as const;
     try {
-      // The token, signature, expiry, purpose and account are checked as for `execute`; only the replay claim is
-      // skipped (see topologyIssuer), so a repeat reaches the ledger and reports `already-existed`.
-      verified = await topologyIssuer.verifySubmission<PartyState>(submission, {
-        purpose: "external-party-topology",
-        partyId: account.partyId,
-        publicKeyBase64: account.publicKeyBase64,
-      });
+      if (isOrganization) {
+        // Every check now, after the actor hook (a refused caller leaves it unclaimed). The replay claim (by proposal)
+        // waits until just before the ledger is asked, so the app's `allocate` hook can still refuse the party, or
+        // return without allocating, and leave the approved proposal allocatable. A proposal already allocated or
+        // closed (rejected, expired) fails that claim and never reaches the ledger (again).
+        const { claim, ...checked } =
+          await organizationPartyIssuer.verifyDeferringClaim<PartyState>(
+            submission,
+            expected,
+            {
+              beforeClaim: async ({ operation, state }) => {
+                if (!isRecord(state) || state["organization"] !== true) {
+                  refusal = badParams(
+                    "The prepared party is not an organization's.",
+                  );
+                  throw refusal;
+                }
+                try {
+                  await assertActor(organization!, {
+                    auth,
+                    account,
+                    action: "execute",
+                    kind: "party",
+                    operationId: operation.operationId,
+                  });
+                } catch (error) {
+                  refusal =
+                    error instanceof CantonPrivyCip103Error
+                      ? error
+                      : unauthorized(undefined, error);
+                  throw refusal;
+                }
+              },
+            },
+          );
+        verified = checked;
+        claimBeforeDispatch = async () => {
+          try {
+            await claim();
+          } catch (error) {
+            // Already claimed (allocated, or closed), or the store did not answer: -32002, never "not submitted".
+            throw verificationFailure(error);
+          }
+        };
+      } else {
+        // The token, signature, expiry, purpose and account are checked as for `execute`; only the replay claim is
+        // skipped (see topologyIssuer), so a repeat reaches the ledger and reports `already-existed`. An
+        // organization's proposal is refused here: only its own path asks the actor hook and claims it.
+        verified = await topologyIssuer.verifySubmission<PartyState>(
+          submission,
+          expected,
+          {
+            beforeClaim: async ({ state }) => {
+              if (isRecord(state) && state["organization"] === true) {
+                refusal = badParams(
+                  "The prepared party is an organization's proposal: allocate it with organization: true.",
+                );
+                throw refusal;
+              }
+            },
+          },
+        );
+      }
     } catch (error) {
+      if (refusal !== undefined && error === refusal) throw error;
       throw verificationFailure(error);
     }
     const { operation, state, signatureBase64 } = verified;
@@ -4756,8 +5746,10 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         "The prepared operation carries no party topology.",
       );
     }
-    const ledgerAllocate = () =>
-      party.ledger.allocate({
+    const ledgerAllocate = async () => {
+      // Once `progress.handedToLedger` is set: a failed claim is -32002 like any failure from here on.
+      await claimBeforeDispatch?.();
+      return party.ledger.allocate({
         partyId: operation.partyId,
         partyHint: state.partyHint,
         synchronizerId: operation.synchronizerId,
@@ -4768,6 +5760,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         topologyTransactions: [...state.topologyTransactions],
         submissionId: operation.operationId,
       });
+    };
     let result: unknown;
     try {
       result =
@@ -4787,6 +5780,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
             });
     } catch (error) {
       if (!progress.handedToLedger) throw error;
+      // The claim's own -32002 (already allocated or closed) keeps its message.
+      if (
+        error instanceof CantonPrivyCip103Error &&
+        error.code === CODES.resourceUnavailable
+      ) {
+        throw error;
+      }
       throw outcomeUnknown(
         undefined,
         "The party allocation outcome is unknown.",
