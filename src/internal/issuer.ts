@@ -58,6 +58,13 @@ export interface IssueCantonPrivyOperationInput<
    * topology transactions). It is signed but not encrypted: the browser can read it, so never put secrets in it.
    */
   readonly state?: TState;
+  /** This operation's lifetime, instead of the issuer's `ttlMs`: at least 1 second and at most the issuer's `maxTtlMs`. */
+  readonly ttlMs?: number;
+  /**
+   * A deadline (epoch ms) the operation must not outlive: its lifetime is cut to end there, measured from the
+   * `issuedAt` it is stamped with. Less than 1 second left is `SIGNING_REQUEST_EXPIRED`, and nothing is issued.
+   */
+  readonly notAfterMs?: number;
 }
 
 export interface VerifiedCantonPrivySubmission<
@@ -88,7 +95,60 @@ export interface CantonPrivyOperationIssuer {
   >(
     submission: CantonPrivySignedSubmission,
     expected?: CantonPrivyExpectedOperation,
+    hooks?: {
+      /**
+       * Runs once every check passed and before the replay claim, so a refusal it throws leaves the operation
+       * unclaimed.
+       */
+      readonly beforeClaim?: (verified: {
+        readonly operation: CantonPrivyPreparedOperation;
+        readonly state: TState;
+      }) => Promise<void>;
+    },
   ) => Promise<VerifiedCantonPrivySubmission<TState>>;
+  /**
+   * Checks a binding token as `verifySubmission` does (this issuer's, unexpired, unaltered, the `expected` operation,
+   * and the same operation and request IDs), with no signature and no replay claim. For a decision about an operation
+   * that is not being submitted (an approval or a rejection).
+   */
+  readonly inspect: <
+    TState extends CantonPrivyJsonValue | undefined = undefined,
+  >(
+    input: {
+      readonly bindingToken: string;
+      readonly operationId: string;
+      readonly requestId: string;
+    },
+    expected: CantonPrivyExpectedOperation,
+    /** `allowExpired`: every check but expiry (a read of an operation that may have expired; nothing is decided). */
+    options?: { readonly allowExpired?: boolean },
+  ) => Promise<{
+    readonly operation: CantonPrivyPreparedOperation;
+    readonly state: TState;
+  }>;
+  /**
+   * Closes an operation that was never signed: checks the binding token as `inspect` does, except its expiry (an
+   * expired operation can be closed too), runs `check`, then claims the operation in the replay store, exactly as an
+   * accepted submission would. `closed` is true when this claim was the first, so no submission was ever accepted for
+   * it through this store and none can be any more; false when it was already claimed (it may have been submitted). A
+   * claim the store failed to answer is `STATE_CONFLICT`.
+   */
+  readonly close: <TState extends CantonPrivyJsonValue | undefined = undefined>(
+    input: {
+      readonly bindingToken: string;
+      readonly operationId: string;
+      readonly requestId: string;
+    },
+    expected: CantonPrivyExpectedOperation,
+    check: (verified: {
+      readonly operation: CantonPrivyPreparedOperation;
+      readonly state: TState;
+    }) => void,
+  ) => Promise<{
+    readonly operation: CantonPrivyPreparedOperation;
+    readonly state: TState;
+    readonly closed: boolean;
+  }>;
 }
 
 /**
@@ -103,6 +163,12 @@ export interface CantonPrivyExpectedOperation {
 
 const BINDING_TOKEN_PREFIX = "cpb1";
 const MIN_SECRET_BYTES = 32;
+const MAX_DEFAULT_TTL_MS = 15 * 60_000;
+/**
+ * The longest any prepared operation may live: Canton's default `preparationTimeRecordTimeTolerance` (24 hours), past
+ * which the synchronizer refuses a prepared transaction however it was signed.
+ */
+export const CANTON_PRIVY_MAX_OPERATION_TTL_MS = 24 * 60 * 60_000;
 
 /**
  * Creates the server half of the canton-privy protocol for one audience. The binding token is stateless: an HMAC-SHA256
@@ -115,6 +181,11 @@ export async function createCantonPrivyOperationIssuer(options: {
   readonly replayStore: ReplayStore;
   /** How long a prepared operation stays signable. Defaults to 5 minutes; at most 15 minutes. */
   readonly ttlMs?: number;
+  /**
+   * The longest lifetime one `issue` may ask for, and that a verified token may carry. Defaults to 15 minutes; at least
+   * `ttlMs` and at most 24 hours (Canton's default preparation-time tolerance).
+   */
+  readonly maxTtlMs?: number;
   readonly now?: () => number;
 }): Promise<CantonPrivyOperationIssuer> {
   const audience = validateRequiredString(options.audience, "audience");
@@ -137,6 +208,18 @@ export async function createCantonPrivyOperationIssuer(options: {
       "The prepared operation lifetime must be between 1 second and 15 minutes.",
     );
   }
+  const maxTtlMs = options.maxTtlMs ?? MAX_DEFAULT_TTL_MS;
+  if (
+    !Number.isSafeInteger(maxTtlMs) ||
+    maxTtlMs < Math.max(ttlMs, MAX_DEFAULT_TTL_MS) ||
+    maxTtlMs > CANTON_PRIVY_MAX_OPERATION_TTL_MS
+  ) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "The longest prepared operation lifetime must be between 15 minutes and 24 hours.",
+    );
+  }
   const now = options.now ?? Date.now;
   const key = await globalThis.crypto.subtle.importKey(
     "raw",
@@ -156,7 +239,29 @@ export async function createCantonPrivyOperationIssuer(options: {
       // Normalized as the request validation below does, so every spelling of one operation hashes to one ID.
       const partyId = validateRequiredString(input.partyId, "partyId");
       const payloadHex = input.payloadHex.trim().toLowerCase();
+      let lifetimeMs = input.ttlMs ?? ttlMs;
+      if (
+        !Number.isSafeInteger(lifetimeMs) ||
+        lifetimeMs < 1_000 ||
+        lifetimeMs > maxTtlMs
+      ) {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "The prepared operation lifetime is out of range.",
+        );
+      }
       const issuedAtMs = now();
+      if (input.notAfterMs !== undefined) {
+        lifetimeMs = Math.min(lifetimeMs, input.notAfterMs - issuedAtMs);
+        if (!(lifetimeMs >= 1_000)) {
+          throw new CantonPrivyError(
+            "SIGNING_REQUEST_EXPIRED",
+            "input",
+            "The operation's deadline leaves no time to sign it.",
+          );
+        }
+      }
       // Independent of the request ID: the signature covers only the payload, so one payload must be one operation
       // (one replay claim) however many requests name it. The request ID stays bound in the token.
       const operationId = deriveCantonPrivyStableId("op", [
@@ -177,10 +282,10 @@ export async function createCantonPrivyOperationIssuer(options: {
           payloadHex,
           payloadBase64: bytesToBase64(hexToBytes(payloadHex)),
           issuedAt: new Date(issuedAtMs).toISOString(),
-          expiresAt: new Date(issuedAtMs + ttlMs).toISOString(),
+          expiresAt: new Date(issuedAtMs + lifetimeMs).toISOString(),
           ...(input.context ? { context: input.context } : {}),
         },
-        { publicKeyBase64, maxTtlMs: ttlMs, now: () => issuedAtMs },
+        { publicKeyBase64, maxTtlMs: lifetimeMs, now: () => issuedAtMs },
       );
       const unsigned = {
         protocol: "canton-privy" as const,
@@ -216,61 +321,79 @@ export async function createCantonPrivyOperationIssuer(options: {
       return parseCantonPrivyPreparedOperation({ ...unsigned, bindingToken });
     },
 
+    async inspect<TState extends CantonPrivyJsonValue | undefined>(
+      input: {
+        readonly bindingToken: string;
+        readonly operationId: string;
+        readonly requestId: string;
+      },
+      expected: CantonPrivyExpectedOperation,
+      inspectOptions?: { readonly allowExpired?: boolean },
+    ) {
+      const { operation, decoded } = await decodeToken(input);
+      validateCantonSigningRequest(signingRequestOf(operation), {
+        publicKeyBase64: operation.publicKeyBase64,
+        maxTtlMs,
+        // Judged at its own issuance when expiry does not matter, so every other check still applies.
+        now: inspectOptions?.allowExpired
+          ? () => Date.parse(operation.issuedAt)
+          : now,
+      });
+      assertExpected(operation, expected);
+      return { operation, state: decoded.state as TState };
+    },
+
+    async close<TState extends CantonPrivyJsonValue | undefined>(
+      input: {
+        readonly bindingToken: string;
+        readonly operationId: string;
+        readonly requestId: string;
+      },
+      expected: CantonPrivyExpectedOperation,
+      check: (verified: {
+        readonly operation: CantonPrivyPreparedOperation;
+        readonly state: TState;
+      }) => void,
+    ) {
+      const { operation, decoded } = await decodeToken(input);
+      // Every check but expiry: judged at its own issuance, so an expired operation can still be closed.
+      validateCantonSigningRequest(signingRequestOf(operation), {
+        publicKeyBase64: operation.publicKeyBase64,
+        maxTtlMs,
+        now: () => Date.parse(operation.issuedAt),
+      });
+      assertExpected(operation, expected);
+      const state = decoded.state as TState;
+      check({ operation, state });
+      let closed: boolean;
+      try {
+        closed = await options.replayStore.claim({
+          operationId: operation.operationId,
+        });
+      } catch (error) {
+        throw new CantonPrivyError(
+          "STATE_CONFLICT",
+          "state",
+          "The replay store could not claim the prepared operation; it may already have been submitted.",
+          { cause: error, safeContext: { operationId: operation.operationId } },
+        );
+      }
+      return { operation, state, closed };
+    },
+
     async verifySubmission<TState extends CantonPrivyJsonValue | undefined>(
       submission: CantonPrivySignedSubmission,
       expected?: CantonPrivyExpectedOperation,
+      hooks?: {
+        readonly beforeClaim?: (verified: {
+          readonly operation: CantonPrivyPreparedOperation;
+          readonly state: TState;
+        }) => Promise<void>;
+      },
     ): Promise<VerifiedCantonPrivySubmission<TState>> {
       const invalid = (message: string) =>
         new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
-      const token =
-        typeof submission.bindingToken === "string"
-          ? submission.bindingToken.trim()
-          : "";
-      const parts = token.split(".");
-      if (
-        token.length > CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH ||
-        parts.length !== 3 ||
-        parts[0] !== BINDING_TOKEN_PREFIX
-      ) {
-        throw invalid("The binding token is malformed.");
-      }
-      const [, body = "", macPart = ""] = parts;
-      let mac: Uint8Array;
-      try {
-        mac = base64ToBytes(macPart);
-      } catch {
-        throw invalid("The binding token is malformed.");
-      }
-      const authentic = await globalThis.crypto.subtle.verify(
-        "HMAC",
-        key,
-        Uint8Array.from(mac).buffer,
-        new TextEncoder().encode(`${BINDING_TOKEN_PREFIX}.${body}`),
-      );
-      if (!authentic) {
-        throw invalid("The binding token was not issued by this backend.");
-      }
-      let decoded: { operation?: unknown; state?: unknown };
-      try {
-        decoded = JSON.parse(
-          new TextDecoder().decode(base64ToBytes(body)),
-        ) as typeof decoded;
-      } catch {
-        throw invalid("The binding token is malformed.");
-      }
-      const operation = parseCantonPrivyPreparedOperation({
-        ...(isRecord(decoded.operation) ? decoded.operation : {}),
-        bindingToken: token,
-      });
-      if (operation.audience !== audience) {
-        throw invalid("The binding token belongs to another audience.");
-      }
-      if (
-        submission.operationId !== operation.operationId ||
-        submission.requestId !== operation.requestId
-      ) {
-        throw invalid("The submission does not match the prepared operation.");
-      }
+      const { operation, decoded } = await decodeToken(submission);
       let submittedKey: string;
       try {
         submittedKey = normalizeEd25519PublicKeyForCanton(
@@ -280,20 +403,13 @@ export async function createCantonPrivyOperationIssuer(options: {
         throw invalid("The submitted public key is invalid.");
       }
       // Rechecks expiry and that the party, key and fingerprint agree.
-      const {
-        protocol: _protocol,
-        version: _version,
-        audience: _audience,
-        requestId: _requestId,
-        bindingToken: _bindingToken,
-        ...signingRequest
-      } = operation;
+      const signingRequest = signingRequestOf(operation);
       // Rechecked after each await below: verification and the replay store are asynchronous, and nothing
       // expired may be returned as verified.
       const assertCurrent = () =>
         validateCantonSigningRequest(signingRequest, {
           publicKeyBase64: submittedKey,
-          maxTtlMs: 15 * 60_000,
+          maxTtlMs,
           now,
         });
       assertCurrent();
@@ -317,24 +433,13 @@ export async function createCantonPrivyOperationIssuer(options: {
       }
       assertCurrent();
       // Checked before the claim, so a submission for someone else's operation cannot use it up.
-      if (
-        expected?.purpose !== undefined &&
-        operation.purpose !== expected.purpose
-      ) {
-        throw invalid("The prepared operation has another purpose.");
-      }
-      if (
-        (expected?.partyId !== undefined &&
-          operation.partyId !== expected.partyId) ||
-        (expected?.publicKeyBase64 !== undefined &&
-          !sameKey(expected.publicKeyBase64, operation.publicKeyBase64))
-      ) {
-        throw new CantonPrivyError(
-          "SIGNER_PARTY_MISMATCH",
-          "input",
-          "The prepared operation belongs to another party or key.",
-          { safeContext: { operationId: operation.operationId } },
-        );
+      assertExpected(operation, expected);
+      if (hooks?.beforeClaim) {
+        await hooks.beforeClaim({
+          operation,
+          state: decoded.state as TState,
+        });
+        assertCurrent();
       }
       let first: boolean;
       try {
@@ -368,6 +473,114 @@ export async function createCantonPrivyOperationIssuer(options: {
       };
     },
   };
+
+  /**
+   * The binding token's operation and state: this issuer's MAC, this audience, and the same operation and request IDs
+   * as `submission` names. Expiry and the expected operation are the caller's checks.
+   */
+  async function decodeToken(submission: {
+    readonly bindingToken: unknown;
+    readonly operationId: unknown;
+    readonly requestId: unknown;
+  }): Promise<{
+    readonly operation: CantonPrivyPreparedOperation;
+    readonly decoded: { readonly state?: unknown };
+  }> {
+    const invalid = (message: string) =>
+      new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
+    const token =
+      typeof submission.bindingToken === "string"
+        ? submission.bindingToken.trim()
+        : "";
+    const parts = token.split(".");
+    if (
+      token.length > CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH ||
+      parts.length !== 3 ||
+      parts[0] !== BINDING_TOKEN_PREFIX
+    ) {
+      throw invalid("The binding token is malformed.");
+    }
+    const [, body = "", macPart = ""] = parts;
+    let mac: Uint8Array;
+    try {
+      mac = base64ToBytes(macPart);
+    } catch {
+      throw invalid("The binding token is malformed.");
+    }
+    const authentic = await globalThis.crypto.subtle.verify(
+      "HMAC",
+      key,
+      Uint8Array.from(mac).buffer,
+      new TextEncoder().encode(`${BINDING_TOKEN_PREFIX}.${body}`),
+    );
+    if (!authentic) {
+      throw invalid("The binding token was not issued by this backend.");
+    }
+    let decoded: { operation?: unknown; state?: unknown };
+    try {
+      decoded = JSON.parse(
+        new TextDecoder().decode(base64ToBytes(body)),
+      ) as typeof decoded;
+    } catch {
+      throw invalid("The binding token is malformed.");
+    }
+    const operation = parseCantonPrivyPreparedOperation({
+      ...(isRecord(decoded.operation) ? decoded.operation : {}),
+      bindingToken: token,
+    });
+    if (operation.audience !== audience) {
+      throw invalid("The binding token belongs to another audience.");
+    }
+    if (
+      submission.operationId !== operation.operationId ||
+      submission.requestId !== operation.requestId
+    ) {
+      throw invalid("The submission does not match the prepared operation.");
+    }
+    return { operation, decoded };
+  }
+
+  function assertExpected(
+    operation: CantonPrivyPreparedOperation,
+    expected: CantonPrivyExpectedOperation | undefined,
+  ): void {
+    if (
+      expected?.purpose !== undefined &&
+      operation.purpose !== expected.purpose
+    ) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        "The prepared operation has another purpose.",
+      );
+    }
+    if (
+      (expected?.partyId !== undefined &&
+        operation.partyId !== expected.partyId) ||
+      (expected?.publicKeyBase64 !== undefined &&
+        !sameKey(expected.publicKeyBase64, operation.publicKeyBase64))
+    ) {
+      throw new CantonPrivyError(
+        "SIGNER_PARTY_MISMATCH",
+        "input",
+        "The prepared operation belongs to another party or key.",
+        { safeContext: { operationId: operation.operationId } },
+      );
+    }
+  }
+}
+
+/** The prepared operation without its envelope: what the signing-request checks take. */
+function signingRequestOf(operation: CantonPrivyPreparedOperation) {
+  const {
+    protocol: _protocol,
+    version: _version,
+    audience: _audience,
+    requestId: _requestId,
+    bindingToken: _bindingToken,
+    ...signingRequest
+  } = operation;
+  return signingRequest;
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
