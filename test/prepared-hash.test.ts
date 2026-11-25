@@ -754,6 +754,20 @@ describe("binding the prepared transaction's subject and times", () => {
         fractional,
       ),
     ).toEqual({ ok: false, field: "preparationTime", reason: "out-of-window" });
+    // A bound exactly a second after the floored answer still leaves a second to sign.
+    expect(
+      checkPreparedTransactionTimes(
+        metadata({ maxRecordTimeMicros: micros(T + 1_200) }),
+        fractional,
+      ),
+    ).toEqual({ ok: true, notAfterMs: T + 1_200 });
+    // Under V2 (no maxRecordTime) the expiry handed to the issuer is whole milliseconds.
+    expect(
+      checkPreparedTransactionTimes(metadata({}), {
+        ...fractional,
+        scheme: "HASHING_SCHEME_VERSION_V2",
+      }),
+    ).toEqual({ ok: true, notAfterMs: T + 5 * 60_000 });
     expect(microsOf(1.9)).toBe(1_000n);
     expect(() => microsOf(Number.NaN)).toThrowError(RangeError);
   });

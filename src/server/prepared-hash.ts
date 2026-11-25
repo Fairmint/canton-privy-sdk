@@ -235,7 +235,7 @@ export function checkPreparedTransactionTimes(
     if (times.scheme === "HASHING_SCHEME_VERSION_V3") {
       return { ok: false, field: "maxRecordTime", reason: "missing" };
     }
-    return { ok: true, notAfterMs: times.requestedNotAfterMs };
+    return { ok: true, notAfterMs: Math.floor(times.requestedNotAfterMs) };
   }
   if (maxRecordTime > microsOf(times.requestedNotAfterMs)) {
     return { ok: false, field: "maxRecordTime", reason: "later" };
@@ -244,7 +244,7 @@ export function checkPreparedTransactionTimes(
     Math.floor(times.requestedNotAfterMs),
     Number(maxRecordTime / 1_000n),
   );
-  if (notAfterMs < times.checkedAtMs + 1_000) {
+  if (notAfterMs < Math.floor(times.checkedAtMs) + 1_000) {
     return { ok: false, field: "maxRecordTime", reason: "no-time" };
   }
   // Within the skew allowance the participant's preparationTime may be ahead of the backend's clock: a bound that
