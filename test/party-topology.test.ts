@@ -1155,6 +1155,48 @@ describe("the backend's party onboarding", () => {
     );
   });
 
+  it("refuses a binding token that carries no topology as not submitted, before the hook and the ledger", async () => {
+    const { key, backend, partyLedger, allocateHook } = await setup();
+    const forger = await createCantonPrivyOperationIssuer({
+      audience: AUDIENCE,
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+    });
+    const payloadHex = `1220${"ab".repeat(32)}`;
+    const forged = await forger.issue({
+      requestId: "party-1",
+      purpose: "external-party-topology",
+      partyId: key.partyId,
+      publicKeyBase64: key.publicKeyBase64,
+      synchronizerId: SYNCHRONIZER,
+      payloadHex,
+      context: { partyHint: "alice" },
+      state: { partyHint: "alice" },
+    });
+    const response = await backend.handle(
+      envelope("allocateParty", key, {
+        operationId: forged.operationId,
+        requestId: forged.requestId,
+        bindingToken: forged.bindingToken,
+        publicKeyBase64: key.publicKeyBase64,
+        signatureBase64: bytesToBase64(await key.sign(fromHex(payloadHex))),
+      }),
+      "session",
+    );
+    expect(response).toMatchObject({
+      status: 500,
+      body: {
+        error: {
+          code: -32603,
+          message: "The prepared operation carries no party topology.",
+          data: { submitted: false },
+        },
+      },
+    });
+    expect(allocateHook).not.toHaveBeenCalled();
+    expect(partyLedger.allocate).not.toHaveBeenCalled();
+  });
+
   it("refuses a party port without participantId at construction", async () => {
     const { participantId: _omitted, ...partyLedger } = createTestPartyLedger();
     await expect(

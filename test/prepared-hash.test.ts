@@ -1119,6 +1119,47 @@ describe("binding the prepared transaction's subject and times", () => {
     });
   }
 
+  it("refuses to execute a binding token that carries no transaction as not submitted", async () => {
+    const key = await createEd25519Key();
+    const { backend, ledger } = await createTestBackend();
+    const forger = await createCantonPrivyOperationIssuer({
+      audience: AUDIENCE,
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+    });
+    const payloadHex = "ab".repeat(32);
+    const forged = await forger.issue({
+      requestId: "cmd-1",
+      purpose: "interactive-submission",
+      partyId: key.partyId,
+      publicKeyBase64: key.publicKeyBase64,
+      synchronizerId: SYNCHRONIZER,
+      payloadHex,
+      state: { commandId: "cmd-1" },
+    });
+    const response = await backend.handle(
+      envelope("execute", key, {
+        operationId: forged.operationId,
+        requestId: forged.requestId,
+        bindingToken: forged.bindingToken,
+        publicKeyBase64: key.publicKeyBase64,
+        signatureBase64: bytesToBase64(await key.sign(fromHex(payloadHex))),
+      }),
+      { type: "session" },
+    );
+    expect(response).toMatchObject({
+      status: 500,
+      body: {
+        error: {
+          code: -32603,
+          message: "The prepared operation carries no transaction.",
+          data: { submitted: false },
+        },
+      },
+    });
+    expect(ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
   it("executes a 24-hour operation prepared at the skew limit when the ledger round-trip moved its issue later", async () => {
     // Execute's preparationTime floor (the expiry less the lifetime ceiling and the skew) is never above prepare's (the
     // start of the prepare call less the skew): the expiry counts from the start of the prepare call, so the ledger
