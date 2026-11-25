@@ -1,6 +1,6 @@
 {
   "name": "@fairmint/canton-privy-sdk",
-  "version": "0.1.0-rc.13",
+  "version": "0.1.0-rc.14",
   "description": "Reusable TypeScript helpers for Privy-backed Canton external signing flows.",
   "keywords": [
     "canton",
@@ -56,7 +56,7 @@
     "validate": "npm run format && npm run typecheck && npm run test"
   },
   "dependencies": {
-    "@fairmint/canton-node-sdk": "0.0.297",
+    "@fairmint/canton-node-sdk": "0.0.298",
     "@noble/hashes": "2.4.0",
     "zod": "4.6.7"
   },

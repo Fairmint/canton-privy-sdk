@@ -1,5 +1,84 @@
 # Changelog
 
+## 0.1.0-rc.14
+
+Organization wallets: a `privy-managed` `canton` wallet owned by a Privy key quorum (m-of-n users and P-256 keys), so
+several people, or a delegate, approve each signature. Privy enforces who approves; the backend's command policy and the
+wallet's `policy` stay the content check. Tested against a fake Privy only; not yet run against Privy's live API.
+
+### Added
+
+- **`wallet.keyQuorum`** (`PrivyKeyQuorumOwner`: `keyQuorumId`, `threshold`, `userIds`,
+  `authorizationPublicKeysDerBase64`) and **`wallet.additionalSignerIds`**. Privy's wallet record
+  (`PrivyManagedWalletRecord.ownerKeyQuorum`, `additionalSignerIds`) must match exactly: the quorum ID, the threshold,
+  every member, no nested quorum, and exactly the configured additional signers (`WALLET_OWNERSHIP_MISMATCH`
+  otherwise). The app's `authorizationKey` approves as one member only when it is one.
+- **Synchronous quorum signing:** the managed provider's and onboarding's `approvals: { users: [{ userId, jwt }] }`.
+  With the app's key (when a member), they go to the adapter's `rawSign` as `quorum: { authorizationKeyRefs,
+userJwts }` (Privy's `authorization_context`). Too few approvals is refused before the policy or Privy is asked
+  (`QUORUM_APPROVALS_INSUFFICIENT`, a new error code; -32000 with that `data.backendCode` from a provider).
+- **Approval over time, through Privy raw-sign intents:** `proposeCantonPrivyOrganizationTransaction` (backend
+  `prepare` with an explicit `ttlMs`, the wallet's policy, then an intent for the exact prepared hash),
+  `approveCantonPrivyOrganizationTransaction` (one member: the app's key or a member's access token; the approval that
+  meets the threshold also executes), `resumeCantonPrivyOrganizationTransaction` (pending, or verify Privy's signature
+  against the party's key and execute) and `rejectCantonPrivyOrganizationTransaction`. The returned
+  `CantonPrivyOrganizationTicket` is plain JSON holding the binding token: any instance with the backend's secret
+  resumes it, and the ledger's deduplication (or a shared replay store) executes it once. Before any approval or
+  rejection the backend authenticates the ticket's binding token and returns its operation; the ticket must hold exactly
+  that operation, and the intent is read and checked (`RAW_SIGN`, this wallet, exactly that operation's hash), so a
+  ticket whose payload and intent were swapped for another proposal's is `SIGNER_PARTY_MISMATCH` before Privy is asked.
+  The execute is marked an organization's: a ticket built from a plain `prepare` is -32602 (`submitted: false`) and
+  never skips `authorizeActor`. An approval or a rejection once the prepared operation expired is -32002 (outcome
+  unknown, never `submitted: false`): a final approval may have executed it before its answer was lost.
+- **Unsigned outcomes are judged by the operation, not one intent.** Another intent over the same hash may have
+  executed it, and a pending answer may be stale, so every unsigned end (rejected, expired, failed, dismissed, or
+  pending past the operation's expiry) first closes the operation at the backend (`organizationAction` `close`, with
+  the hash the intent was over, which must be the authenticated payload): it claims the operation in the replay store
+  as an execute would. Only a first claim reports `USER_REJECTED`, `SIGNING_REQUEST_EXPIRED` or
+  `PRIVY_SIGNING_FAILED` (nothing submitted, and no execute is accepted any more); an operation already claimed is
+  -32002, a later call after a close included, since the store cannot tell the two apart.
+  `rejectCantonPrivyOrganizationTransaction` closes the operation too, and is -32002 (never `STATE_CONFLICT`) when the
+  intent was already signed or the operation already closed or submitted, after rejecting a dangling `pending` intent
+  at Privy all the same. A backend with `organization` therefore needs an
+  explicit `replayStore`, one durable store shared by every instance. A still `pending` or `processing` intent closes
+  the operation only once the authenticated operation expired by the backend's clock (the close carries the intent's
+  `intentStatus`), and a resume authenticates the ticket first (`organizationAction` `inspect`, which accepts an
+  expired operation and asks no one), so no field of a ticket, its `expiresAt` included, can close a live operation.
+- **`CantonPrivyReplayStore.isClaimed`** (optional, read-only; the in-memory store implements it). When present, a
+  resume or an approval of an operation already closed or submitted is -32002 at once, instead of `pending`, and no
+  approval is recorded. It never claims; without it, behavior is unchanged.
+- **Backend `organization: { authorizeActor, maxTtlMs? }`.** Deny by default: `authorizeActor({ auth, account,
+action, operationId? })` must return exactly true for `propose` (at `prepare`), `approve` and `reject` (the new
+  `organizationAction` op, which checks the binding token and signs nothing) and `execute` (before the replay claim).
+  An organization `prepare` may live up to `maxTtlMs` (default and maximum `CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS`, 24
+  hours, Canton's default preparation-time tolerance), and no longer than a token-wallet transfer's or burn's
+  `executeBefore`, measured at issuance (time spent preparing counts) whatever the lifetime (`organization.ttlMs`, or
+  the backend's own `ttlMs` for a synchronous quorum provider's `organization: {}`); less than 1 second left is -32602
+  (`submitted: false`). Its execute deduplicates for that whole lifetime. `createCantonPrivyServer` does not serve
+  `organizationAction` over HTTP.
+- **Adapter methods** (optional, structural): `createKeyQuorumWallet`, `createRawSignIntent`, `getIntent`,
+  `authorizeIntent`, `rejectIntent`; `rawSign` receives `quorum` for a quorum-owned wallet.
+
+### Changed
+
+- `PrivyManagedWalletRecord.ownerAuthorizationPublicKeyDerBase64` is optional: a record carries it or
+  `ownerKeyQuorum`, exactly one. A single-key wallet is checked as before; when its record reports
+  `additionalSignerIds`, they must now match the configured ones (none by default). `createWallet` takes no signers,
+  so a single-key wallet with `additionalSignerIds` is refused by `allowCreate` before Privy is asked
+  (`MANAGED_WALLET_REQUIRES_RECOVERY`).
+- The managed and organization calls race their adapter, policy and in-process backend calls against `signal` with a
+  listener removed once either side settles, so a long-lived signal reused for polling keeps none. The listener is
+  installed before the call starts, so an abort raised inside it is `SIGNING_ABORTED` instead of a hang, and work
+  started before the race (Privy's `rawSign`, the in-process backend) keeps a rejection handler, so its late failure
+  after an abort is never unhandled. Wallet recovery and creation (`findWalletByExternalIds`, `createWallet`,
+  `createKeyQuorumWallet`) are raced the same way, so a cancelled onboarding ends with `SIGNING_ABORTED` even when the
+  adapter ignores the signal; a create Privy still finishes is recovered by its external ID next time.
+- The wire `prepare` takes `organization?: { ttlMs? }`, and `CantonPrivyCip103Wire` has `organizationAction`
+  (`approve`, `reject`, `inspect`, or `close` with `payloadHex` and `intentStatus`; its result carries the
+  authenticated `operation`, and `claimed` when the store's `isClaimed` reports it). A backend without `organization` refuses both, so user-signed and
+  single-key managed flows are unchanged. The wire `execute` takes `organization?: true`: the binding token must then be
+  an organization operation's (-32602 otherwise, before the replay claim).
+
 ## 0.1.0-rc.13
 
 Privy's native `canton` wallet, and only it. A Privy `canton` wallet is Ed25519 and its `address` is the key's Canton
