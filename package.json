@@ -86,7 +86,7 @@
     }
   },
   "devDependencies": {
-    "@fairmint/canton-node-sdk": "0.0.297",
+    "@fairmint/canton-node-sdk": "0.0.298",
     "@privy-io/api-base": "2.1.1",
     "@privy-io/js-sdk-core": "0.81.0",
     "@privy-io/node": "0.42.0",

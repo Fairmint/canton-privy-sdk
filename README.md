@@ -97,11 +97,13 @@ const { createWallet: createPrivyWallet } = useCreateWallet();
 const { signRawHash } = useSignRawHash();
 
 // New users: create the Privy canton wallet once (another wallet is another key, so another party).
-if (!hasLinkedCantonEmbeddedWallet(user)) {
-  await createPrivyWallet({ chainType: "canton" }); // Privy refreshes usePrivy().user
+// `user` from this render predates the create: use the refreshed user that createWallet returns.
+let currentUser = user;
+if (!hasLinkedCantonEmbeddedWallet(currentUser)) {
+  ({ user: currentUser } = await createPrivyWallet({ chainType: "canton" }));
 }
 // Privy has no wallet-list hook for extended chains: the user's linked accounts list it, with its public key.
-const [privyWallet] = privyCantonEmbeddedWallets(user);
+const [privyWallet] = privyCantonEmbeddedWallets(currentUser);
 
 const wallet: CantonPrivyUserSignedWallet = {
   kind: "user-signed",
@@ -1054,9 +1056,10 @@ The examples import `createWallet` from `@fairmint/canton-node-sdk/wallets`, nod
 which needs `@fairmint/canton-node-sdk` >= 0.0.288 (earlier versions have no `./wallets` export). The token-wallet
 rules match the commands node-sdk builds from 0.0.286 on. The `/node-sdk` entry needs `@fairmint/canton-node-sdk`
 0.0.297 or later (the first release with `./external-parties`, which `createNodeSdkPartyLedger` uses); the peer range
-is `>=0.0.297 <0.1.0`. `npm run check:node-sdk-compat` defaults to the devDependency pin; it checks that node-sdk's
-`LedgerJsonApiClient` fits `createNodeSdkCip103Ledger`, constructs `createNodeSdkCantonPrivyServer`, and runs both
-wallet kinds through the real wallets (set `CANTON_NODE_SDK_VERSION` to check another version).
+is `>=0.0.297 <0.1.0`. `npm run check:node-sdk-compat` defaults to the pinned node-sdk and imports it only through its
+public entry points (never its `build/` files); it checks that node-sdk's `LedgerJsonApiClient` fits
+`createNodeSdkCip103Ledger`, constructs `createNodeSdkCantonPrivyServer`, and runs both wallet kinds through the real
+wallets (set `CANTON_NODE_SDK_VERSION` to check another version).
 
 ## Developer documentation
 
