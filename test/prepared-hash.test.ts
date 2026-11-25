@@ -549,19 +549,20 @@ describe("prepared hash recomputation", () => {
         commandId: "cmd-1",
       },
     });
-    const response = await backend.handle(
-      envelope("execute", key, {
-        operationId: forged.operationId,
-        requestId: forged.requestId,
-        bindingToken: forged.bindingToken,
-        publicKeyBase64: key.publicKeyBase64,
-        signatureBase64: bytesToBase64(
-          await key.sign(fromHex(signed.preparedTransactionHashHex)),
-        ),
-      }),
-      { type: "session" },
-    );
-    expect(response).toMatchObject({
+    const execute = async () =>
+      backend.handle(
+        envelope("execute", key, {
+          operationId: forged.operationId,
+          requestId: forged.requestId,
+          bindingToken: forged.bindingToken,
+          publicKeyBase64: key.publicKeyBase64,
+          signatureBase64: bytesToBase64(
+            await key.sign(fromHex(signed.preparedTransactionHashHex)),
+          ),
+        }),
+        { type: "session" },
+      );
+    const refused = {
       status: 500,
       body: {
         error: {
@@ -570,7 +571,10 @@ describe("prepared hash recomputation", () => {
           data: { commandId: "cmd-1", submitted: false },
         },
       },
-    });
+    };
+    expect(await execute()).toMatchObject(refused);
+    // Refused before the replay claim, so a repeat is refused the same way, never read as already submitted.
+    expect(await execute()).toMatchObject(refused);
     expect(ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
     expect((errors[0]?.cause as Error).message).toMatch(
       /does not match the recomputed/u,

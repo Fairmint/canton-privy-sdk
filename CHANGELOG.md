@@ -1,17 +1,19 @@
 # Changelog
 
-## 0.1.0-rc.15
+## 0.1.0-rc.16
 
-Everything below applies to the organization (key-quorum) wallets of 0.1.0-rc.14 as to every other wallet: a
-synchronous quorum signature and a proposal's Privy raw-sign intent are over the hash the backend recomputed after the
-prepared-transaction checks, a quorum wallet's onboarding signs the recomputed topology multi-hash, and the breaking
-changes (no SDK `chainType`, one exact external ID, `findWalletByExternalId`, a required managed `partyHint`) reach
-the organization adapter methods and calls too.
+Everything below applies to the organization (key-quorum) wallets of 0.1.0-rc.14 and the organization parties of
+0.1.0-rc.15 as to every other wallet: a synchronous quorum signature and a proposal's Privy raw-sign intent are over the
+hash the backend recomputed after the prepared-transaction checks, a quorum wallet's onboarding and an organization
+party proposal's Privy intent are over the recomputed topology multi-hash (checked again before the allocation), and
+the breaking changes (no SDK `chainType`, one exact external ID, `findWalletByExternalId`, a required managed
+`partyHint`, a required `findParty`) reach the organization adapter methods and calls too.
 
 ### Security
 
 - **An organization operation's `close` asks `organization.authorizeActor` while the operation is live.** In
-  0.1.0-rc.14 `organizationAction` `close` believed the intent status the caller sent: a `rejected`, `expired`,
+  0.1.0-rc.14 and 0.1.0-rc.15 `organizationAction` `close` (of a transaction or, in 0.1.0-rc.15, a party proposal)
+  believed the intent status the caller sent: a `rejected`, `expired`,
   `failed` or `dismissed` close claimed a live operation in the replay store without asking the hook, so a caller that
   `resolveAccount` accepted but `authorizeActor` refused for every action could end any proposal it held the ticket
   for, and the members' real approvals then failed with -32002 although nothing was submitted. The backend cannot see
@@ -20,7 +22,8 @@ the organization adapter methods and calls too.
   operation still closes without asking: nobody can execute it any more. `CantonPrivyOrganizationAction` gains
   `"close"` (**Breaking** for a hook that refuses unknown actions: allow `close` to everyone who may approve or reject,
   since `rejectCantonPrivyOrganizationTransaction`, an approval and a resume close an operation whose intent ended
-  unsigned).
+  unsigned). A party proposal's close asks it with `kind: "party"` (`rejectCantonPrivyOrganizationParty`, and an
+  approval or resume of a proposal whose intent ended unsigned).
 - **The CIP-0103 backend recomputes the prepared-transaction hash and never signs the participant's word for it.**
   `prepare` hashes the participant's `preparedTransaction` itself under its `hashingSchemeVersion` (V2 or V3) with
   `@canton-network/core-tx-hashing`, the hashing `@canton-network/wallet-sdk` ships, and refuses with -32603
@@ -122,6 +125,18 @@ signal? })`, and the core requires the wallet's external ID to be exactly the de
     to a default hint or to creating without a lookup. `CantonPrivyPartyLookup` loses `{ status: "unavailable" }`,
     and the session loses the `lookup-unavailable` refusal: a failed lookup is the step's error and binds nothing.
   - `prepareSubmission`'s `maxRecordTime` is required under V3 (see below).
+
+- **Organization parties (0.1.0-rc.15) the same way:**
+  - `proposeCantonPrivyOrganizationParty` requires `partyHint` (it defaulted to `deriveCantonPrivyPartyHint(key)`,
+    `privy-<16 hex>`) and refuses a missing, blank or invalid one with `INVALID_SIGNING_REQUEST` under the same rules
+    as the managed `onboardCantonPrivyParty`, before the wallet is looked up or created, the party is looked up or
+    anything is proposed.
+  - The proposal's party lookup is required: a backend `findParty` refusal (-32601 included) or failure is the
+    proposal's error, and nothing is prepared, approved or proposed. 0.1.0-rc.15 read -32601 as "no lookup" and
+    proposed without one. A resume or approval that finds the proposal already allocated or closed (-32002) still asks
+    `findParty`, and keeps the -32002 when the lookup fails or does not find the party (`recovered` otherwise).
+  - The wallet is found with `findWalletByExternalId` under the one derived external ID and, with `allowCreate`, created
+    with `createKeyQuorumWallet` without `chainType`, as for every organization wallet.
 
 - **Default onboarding never creates a party from an incomplete list.** The browser `onboardCantonPrivyParty` without
   `partyHint` recovers the first hosted party of the key by hint (the `privy-<16 hex>` hint has no preference any
@@ -225,6 +240,21 @@ publicKeyDerBase64 }` the wallet config takes from Privy's base64 PKCS#8 P-256 k
 
 ### Changed
 
+- **An organization party proposal (0.1.0-rc.15) signs only the recomputed topology multi-hash.** Its backend
+  `prepareParty` (`organization`) runs the topology checks above before the proposal is issued, so before the wallet's
+  policy and the Privy intent: a participant's wrong multi-hash, a foreign participant, a second transaction or another
+  party, key or permission is -32603 `submitted: false`, and nothing is proposed. The intent is over the backend's own
+  hash. `allocateParty` with `organization: true` checks the binding token's topology, signed hash and party hint
+  again before the replay claim, the app's `allocate` hook and the ledger: a refusal there leaves the approved
+  proposal unclaimed, so it stays allocatable once the cause is fixed. A 7-day proposal sent to the plain
+  `allocateParty` is verified and then refused (-32602 "allocate it with organization: true"), never read as a forged
+  token.
+- `execute` checks the binding token's transaction (the backend's scheme, the recomputed hash, the subject and the
+  times above) before the replay claim, as 0.1.0-rc.15 does for a token that carries no transaction: nothing refuses
+  between the claim and the ledger with `submitted: false`, so a refused (forged) token never spends the claim.
+- `organization.maxPartyTtlMs` (0.1.0-rc.15) no longer has to be at least the backend's `ttlMs`: the party proposal
+  issuer accepts the longer of the two, as `organization.maxTtlMs` does, so a backend whose `ttlMs` is above 15 minutes
+  (now up to 24 hours) and `maxPartyTtlMs` below it constructs.
 - `npm run check:boundaries` also forbids `@privy-io/node` and `./privy-node.js` in the root, `/browser`, `/server`
   (and its modules) and `/node-sdk`, and checks that the built `/privy-node` JavaScript imports neither `@privy-io/node`
   (its declarations alone name it), a `node:` builtin nor the browser entry. `npm run smoke:package` checks that
@@ -290,8 +320,10 @@ executeBefore, the maxRecordTime the prepared transaction carries)`, read from t
   transaction now: `expiresAt = min(issuedAt + lifetime, notAfterMs)`, where `notAfterMs` is the requested bound clamped
   to the transaction's `maxRecordTime`; a non-finite one is `INVALID_SIGNING_REQUEST`, and less than a second left
   `SIGNING_REQUEST_EXPIRED`. The issuer's `maxTtlMs` (the longest per-operation `ttlMs`, for organization operations)
-  defaults to its `ttlMs` and may be up to 24 hours; verification, `inspect` and `close` accept an operation of up to
-  24 hours from any instance holding the secret. A prepare whose preparation used up the whole lifetime is now -32602
+  defaults to its `ttlMs` (it defaulted to 15 minutes) and may be up to 7 days (0.1.0-rc.15's bound for an
+  organization party proposal), but a transaction is never issued for longer than 24 hours; verification, `inspect` and
+  `close` accept a transaction of up to 24 hours and a party topology of up to 7 days from any instance holding the
+  secret (0.1.0-rc.15 accepted only the verifying instance's own `maxTtlMs`; the HMAC binds the lifetime). A prepare whose preparation used up the whole lifetime is now -32602
   "The command's executeBefore leaves no time to approve it." (`submitted: false`) when a transfer's or burn's
   `executeBefore` set the bound, as for organization operations in 0.1.0-rc.14, and otherwise -32603 "Preparing the
   transaction used up its lifetime; nothing was signed." (`submitted: false`), where it was -32603 "The prepared
@@ -328,6 +360,20 @@ executeBefore, the maxRecordTime the prepared transaction carries)`, read from t
 
 ### Tests
 
+- Organization parties (0.1.0-rc.15) on this release's checks: a missing, blank or invalid `partyHint` refused before
+  Privy, the party lookup or the ledger; the wallet looked up by its one derived external ID and created without
+  `chainType`; a wrong topology multi-hash or a foreign participant refused before the policy and the intent; the
+  intent over exactly the recomputed multi-hash; a failing lookup thrown at the proposal before any topology; a
+  topology that no longer checks out at allocation refused before the claim, and the proposal then allocated by a
+  resume; a live proposal's close asking `authorizeActor` for `close` with `kind: "party"`, and the members' approvals
+  then allocating it; a 7-day proposal sent to the plain `allocateParty` refused as an organization's; a backend
+  `ttlMs` of 24 hours next to a 15-minute `maxPartyTtlMs`; a repeated resume -32002 when the lookup fails or does not
+  find the party. The tests run on the real topology Canton generates, so every proposal of one party has the same
+  multi-hash (the `deterministicMultiHash` and `partyLookup` test options are gone); the tampered-ticket test's second
+  proposal uses Canton's v30 message for another multi-hash. The issuer verifies a 7-day party topology from another
+  instance whose own `maxTtlMs` is the default, refuses a transaction past 24 hours under a 7-day `maxTtlMs`, and
+  refuses a `maxTtlMs` past 7 days. A forged execute refused for its transaction is refused the same way when repeated
+  (never read as already submitted).
 - Declines against Privy's real error classes (`PrivyClientError`, `PrivyApiError`, `PrivyErrorCode`) and predicates
   (`errorIndicatesMfaCanceled`, `errorIndicatesMfaTimeout`, `errorIndicatesMfaVerificationFailed`,
   `errorIndicatesMaxMfaRetries`): each decline shape is 4001 (transaction and message) and `USER_REJECTED` (onboarding),
@@ -445,6 +491,62 @@ executeBefore, the maxRecordTime the prepared transaction carries)`, read from t
   decline and type tests only. A root `overrides` entry gives `@privy-io/node`'s optional `@solana/kit` peer the
   version react-auth's tree installs (8.6.0), since npm otherwise refuses the two together (`ERESOLVE`); it applies to
   this repository's install only, never to an app's.
+
+## 0.1.0-rc.15
+
+Organization parties approved over time. An organization wallet's own party is proposed once, and each member approves
+it through a Privy raw-sign intent whenever they sign in, hours or days apart, as organization transactions already are.
+The approval that meets the threshold gets Privy's signature, and the party is allocated. No member's access token is
+stored, and no one has to be online at the same time. Synchronous onboarding with every approval in the call is
+unchanged. Tested against a fake Privy only; not yet run against Privy's live API.
+
+### Added
+
+- **`proposeCantonPrivyOrganizationParty`**, **`approveCantonPrivyOrganizationParty`**,
+  **`resumeCantonPrivyOrganizationParty`** and **`rejectCantonPrivyOrganizationParty`**, with
+  `CantonPrivyOrganizationPartyTicket` (plain JSON, `kind: "party"`, holding the backend's binding token over the
+  topology) and `CantonPrivyOrganizationPartyStatus` (`pending`, or `allocated` with outcome `created`,
+  `already-existed` or `recovered`). Propose looks the party up first (a party the participant has is `recovered`, and
+  nothing is proposed), finds the wallet (or creates it when `allowCreate` is true), runs backend `prepareParty` as an
+  organization's proposal, asks the wallet's policy (a `party` intent) and creates a Privy intent over the exact
+  multi-hash. Once Privy reports the intent `executed`, the signature is checked against the wallet's key over that
+  multi-hash, and backend `allocateParty` allocates the party.
+- **The same guarantees as transactions.** Every approval, rejection and resume first authenticates the ticket's
+  binding token at the backend, and acts only on the operation it returns. A ticket whose intent or payload was
+  swapped is `SIGNER_PARTY_MISMATCH` before Privy is asked. A rejected, expired, failed or dismissed proposal is closed
+  in the replay store before it is reported, so it can never be allocated. An allocation claims the proposal just
+  before the ledger is asked, inside `allocate()` when the backend has an `onboarding.allocate` hook, so it happens at
+  most once. A hook that refuses the party, or returns without calling `allocate()`, leaves the approved proposal
+  allocatable: its `submitted: false` answer is true, and a later resume allocates it.
+- **A repeat after the allocation allocates nothing.** A second resume or approval finds the proposal already claimed.
+  When the backend's `findParty` finds the party on the participant, the answer is `allocated` with outcome
+  `recovered`. Otherwise it is -32002 (outcome unknown).
+- **Backend:** `organization.maxPartyTtlMs` (default and maximum `CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS`, 7 days;
+  at least 15 minutes). The wire `prepareParty` takes `organization?: { ttlMs? }`, `allocateParty` takes
+  `organization?: true`, and `organizationAction` takes `kind?: "party"`. A party proposal needs `onboarding` and
+  `organization`.
+- **Why 7 days.** Canton sets no deadline between generating an external party's topology and allocating it.
+  `generateExternalPartyTopology` builds a serial-1 `Replace` `PartyToParticipant` transaction with no timestamp, and
+  `allocateExternalParty` checks only that serial and the synchronizer's current protocol version (Canton's
+  `ApiPartyManagementService`). A synchronizer upgrade between the two makes the allocation fail; propose again then.
+  So the bound is Privy's: an intent's expiry, which Privy defaults to 72 hours and documents no maximum for.
+
+### Changed
+
+- **`organization.authorizeActor` receives `kind`**: `"transaction"` or `"party"`. For a party, `propose` is asked at
+  `prepareParty`, `approve` and `reject` at `organizationAction`, and `execute` before the allocation. A hook that
+  ignores `kind` now also allows its members to propose and approve the organization's party. `onboarding.authorizeParty`
+  is still asked at every `prepareParty`.
+- **An organization's party proposal is claimed per proposal.** Every proposal of one party has the same topology, so
+  the same operation ID. Its replay-store key is therefore derived from the operation ID, the request ID and the issue
+  time, and closing one proposal never stops the next. Plain onboarding is unchanged: it is not claimed, and a repeat
+  reports `already-existed`. A plain `allocateParty` refuses an organization's proposal (-32602), and an organization's
+  allocation refuses a plain topology, so neither the actor hook nor the claim can be skipped.
+- The binding issuer accepts a lifetime of up to 7 days for a party topology only. A transaction stays at 24 hours at
+  most.
+- An `execute` whose binding token carries no prepared transaction is refused before the replay claim (it was refused
+  after it, with `submitted: false`, which spent the claim). Only a token signed with the backend's secret but issued
+  without a transaction could reach that check.
 
 ## 0.1.0-rc.14
 

@@ -500,7 +500,7 @@ describe("prepared-operation lifetime", () => {
     );
   });
 
-  it("bounds a per-operation ttlMs by maxTtlMs, which defaults to ttlMs and lies between ttlMs and 24 hours", async () => {
+  it("bounds a per-operation ttlMs by maxTtlMs, which defaults to ttlMs and lies between ttlMs and 7 days, a transaction never past 24 hours", async () => {
     const key = await createKey();
     const issue = (issuer: CantonPrivyOperationIssuer, ttlMs: number) =>
       issuer.issue({
@@ -534,7 +534,18 @@ describe("prepared-operation lifetime", () => {
     await expect(issue(long, 24 * 60 * 60_000 + 1)).rejects.toMatchObject({
       code: "INVALID_SIGNING_REQUEST",
     });
-    for (const maxTtlMs of [60_000, 24 * 60 * 60_000 + 1, 1.5e6 + 0.5]) {
+    // Whatever maxTtlMs allows a party topology, a transaction is never issued past 24 hours.
+    const longest = await createCantonPrivyOperationIssuer({
+      audience: "explorer",
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+      now: () => START,
+      maxTtlMs: 7 * 24 * 60 * 60_000,
+    });
+    await expect(issue(longest, 24 * 60 * 60_000 + 1)).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+    });
+    for (const maxTtlMs of [60_000, 7 * 24 * 60 * 60_000 + 1, 1.5e6 + 0.5]) {
       await expect(
         createCantonPrivyOperationIssuer({
           audience: "explorer",
@@ -557,5 +568,163 @@ describe("prepared-operation lifetime", () => {
     expect(
       Date.parse(prepared.expiresAt) - Date.parse(prepared.issuedAt),
     ).toBeLessThanOrEqual(2 * 60_000);
+  });
+});
+
+describe("long-lived topology operations", () => {
+  const DAY = 24 * 60 * 60_000;
+
+  it("lets a party topology live up to maxTtlMs (7 days at most), but never a transaction past 24 hours", async () => {
+    const clock = { now: START };
+    const key = await createKey();
+    const issuer = await createCantonPrivyOperationIssuer({
+      audience: "explorer",
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+      maxTtlMs: 7 * DAY,
+      now: () => clock.now,
+    });
+    const topology = await issuer.issue({
+      requestId: "party-1",
+      purpose: "external-party-topology",
+      partyId: key.partyId,
+      publicKeyBase64: key.publicKeyBase64,
+      synchronizerId: "global-domain::1220abcd",
+      payloadHex: HASH_HEX,
+      ttlMs: 7 * DAY,
+    });
+    expect(Date.parse(topology.expiresAt) - START).toBe(7 * DAY);
+    clock.now = START + 6 * DAY;
+    await expect(
+      issuer.verifySubmission(await submissionFor(key, topology)),
+    ).resolves.toBeDefined();
+    await expect(
+      issuer.issue({
+        requestId: "tx-1",
+        purpose: "interactive-submission",
+        partyId: key.partyId,
+        publicKeyBase64: key.publicKeyBase64,
+        synchronizerId: "global-domain::1220abcd",
+        payloadHex: HASH_HEX,
+        ttlMs: DAY + 1,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    await expect(
+      createCantonPrivyOperationIssuer({
+        audience: "explorer",
+        secret: SECRET,
+        replayStore: createInMemoryCantonPrivyReplayStore(),
+        maxTtlMs: 7 * DAY + 1,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+  });
+
+  it("verifies a party topology of up to 7 days issued by another instance holding the secret, whatever its own maxTtlMs", async () => {
+    const clock = { now: START };
+    const key = await createKey();
+    const long = await createCantonPrivyOperationIssuer({
+      audience: "explorer",
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+      maxTtlMs: 7 * DAY,
+      now: () => clock.now,
+    });
+    const short = await createCantonPrivyOperationIssuer({
+      audience: "explorer",
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+      now: () => clock.now,
+    });
+    const topology = await long.issue({
+      requestId: "party-1",
+      purpose: "external-party-topology",
+      partyId: key.partyId,
+      publicKeyBase64: key.publicKeyBase64,
+      synchronizerId: "global-domain::1220abcd",
+      payloadHex: HASH_HEX,
+      ttlMs: 7 * DAY,
+    });
+    clock.now = START + 6 * DAY;
+    await expect(
+      short.verifySubmission(await submissionFor(key, topology)),
+    ).resolves.toBeDefined();
+    // Past its own expiry it is refused, as any operation.
+    clock.now = START + 7 * DAY;
+    await expect(
+      long.verifySubmission(await submissionFor(key, topology)),
+    ).rejects.toMatchObject({ code: "SIGNING_REQUEST_EXPIRED" });
+  });
+
+  it("claims the key claimKey gives, so two operations with one operation ID are claimed apart", async () => {
+    const clock = { now: START };
+    const key = await createKey();
+    const claimed: string[] = [];
+    const store = createInMemoryCantonPrivyReplayStore();
+    const issuer = await createCantonPrivyOperationIssuer({
+      audience: "explorer",
+      secret: SECRET,
+      replayStore: {
+        claim: async (input) => {
+          claimed.push(input.operationId);
+          return store.claim(input);
+        },
+      },
+      claimKey: (operation) =>
+        `${operation.operationId}/${operation.requestId}`,
+      now: () => clock.now,
+    });
+    const issue = (requestId: string) =>
+      issuer.issue({
+        requestId,
+        purpose: "external-party-topology",
+        partyId: key.partyId,
+        publicKeyBase64: key.publicKeyBase64,
+        synchronizerId: "global-domain::1220abcd",
+        payloadHex: HASH_HEX,
+      });
+    const first = await issue("party-1");
+    const second = await issue("party-2");
+    expect(second.operationId).toBe(first.operationId);
+    expect(issuer.claimKeyOf(first)).toBe(`${first.operationId}/party-1`);
+    await issuer.close(first, { purpose: "external-party-topology" }, () => {
+      // nothing to check
+    });
+    await expect(
+      issuer.verifySubmission(await submissionFor(key, first)),
+    ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
+    await expect(
+      issuer.verifySubmission(await submissionFor(key, second)),
+    ).resolves.toBeDefined();
+    expect(claimed).toEqual([
+      `${first.operationId}/party-1`,
+      `${first.operationId}/party-1`,
+      `${first.operationId}/party-2`,
+    ]);
+  });
+
+  it("verifies without claiming until claim() is called, then claims once", async () => {
+    const clock = { now: START };
+    const key = await createKey();
+    const store = createInMemoryCantonPrivyReplayStore();
+    const issuer = await createCantonPrivyOperationIssuer({
+      audience: "explorer",
+      secret: SECRET,
+      replayStore: store,
+      now: () => clock.now,
+    });
+    const prepared = await issueFor(issuer, key);
+    const submission = await submissionFor(key, prepared);
+    const first = await issuer.verifyDeferringClaim(submission);
+    const second = await issuer.verifyDeferringClaim(submission);
+    await expect(
+      store.isClaimed!({ operationId: prepared.operationId }),
+    ).resolves.toBe(false);
+    await first.claim();
+    await expect(second.claim()).rejects.toMatchObject({
+      code: "STATE_CONFLICT",
+    });
+    await expect(issuer.verifySubmission(submission)).rejects.toMatchObject({
+      code: "STATE_CONFLICT",
+    });
   });
 });
