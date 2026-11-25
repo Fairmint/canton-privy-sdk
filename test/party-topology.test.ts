@@ -1155,6 +1155,25 @@ describe("the backend's party onboarding", () => {
     );
   });
 
+  it("answers every prepareParty failure as not submitted, a port failure and a refusal of its own included", async () => {
+    const partyLedger = createTestPartyLedger();
+    partyLedger.generateTopology.mockRejectedValueOnce(new Error("down"));
+    const { prepare } = await setup(partyLedger);
+    await expect(prepare("party-1")).resolves.toMatchObject({
+      body: { error: { data: { submitted: false } } },
+    });
+    // The participant's topology is refused by the backend's own check.
+    partyLedger.generateTopology.mockImplementationOnce(async () => ({
+      partyId: "other::1220" + "ab".repeat(32),
+      publicKeyFingerprint: "1220" + "ab".repeat(32),
+      topologyTransactions: ["dA=="],
+      multiHashHex: "1220" + "ab".repeat(32),
+    }));
+    await expect(prepare("party-2")).resolves.toMatchObject({
+      body: { error: { code: -32603, data: { submitted: false } } },
+    });
+  });
+
   it("refuses a binding token that carries no topology as not submitted, before the hook and the ledger", async () => {
     const { key, backend, partyLedger, allocateHook } = await setup();
     const forger = await createCantonPrivyOperationIssuer({

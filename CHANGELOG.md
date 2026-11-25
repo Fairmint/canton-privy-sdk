@@ -284,6 +284,10 @@ publicKeyDerBase64 }` the wallet config takes from Privy's base64 PKCS#8 P-256 k
 
 ### Fixed
 
+- Every `prepare` and `prepareParty` failure now carries `data.submitted: false`, as `findParty` failures and
+  pre-ledger `execute` and `allocateParty` failures already did, so a client other than this SDK's provider reads it
+  as not submitted (the README's "Server-level refusals carry `data.submitted: false`"). The provider already treated
+  them so.
 - `createNodeSdkPartyLedger` (`/node-sdk`) never caches an incomplete participant scan. node-sdk's directory cached
   every scan for `listCacheMs`, a `complete: false` one included, so default onboarding's rescan after an incomplete
   list (and every `listParties` for 30 s) was served the same truncated scan and never reached the participant. Now

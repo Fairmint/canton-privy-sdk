@@ -4533,12 +4533,17 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         throw fail(CODES.methodNotFound, "Party onboarding is not offered.");
       }
       if (op === "prepareParty") {
-        return prepareParty(
-          onboarding,
-          await authenticate(body["account"], auth, op),
-          params,
-          auth,
-        );
+        try {
+          return await prepareParty(
+            onboarding,
+            await authenticate(body["account"], auth, op),
+            params,
+            auth,
+          );
+        } catch (error) {
+          // Preparing a party submits nothing.
+          throw notSubmitted(error);
+        }
       }
       const progress = { handedToLedger: false };
       try {
@@ -4567,16 +4572,26 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         throw progress.handedToLedger ? error : notSubmitted(error);
       }
     }
-    const account = await authenticate(body["account"], auth, op);
-    return op === "prepare"
-      ? prepare(account, params, auth)
-      : ledgerApi(account, params);
+    if (op === "prepare") {
+      try {
+        return await prepare(
+          await authenticate(body["account"], auth, op),
+          params,
+          auth,
+        );
+      } catch (error) {
+        // Preparing submits nothing.
+        throw notSubmitted(error);
+      }
+    }
+    return ledgerApi(await authenticate(body["account"], auth, op), params);
   }
 
   /**
-   * An `execute` failure found before the ledger was asked to execute: marked `submitted: false`, so the provider
-   * reports it as not submitted. -32002 stays as it is: it means an earlier request may have submitted the operation
-   * (a replayed operation, or one whose token expired).
+   * A failure that submitted nothing: any failure of `prepare`, `prepareParty` or `findParty`, and an `execute` or
+   * `allocateParty` failure found before the ledger was handed the operation. Marked `submitted: false`, so every client,
+   * not only this SDK's provider, reads it as not submitted. -32002 stays as it is: it means an earlier request may
+   * have submitted the operation (a replayed operation, or one whose token expired).
    */
   function notSubmitted(error: unknown): CantonPrivyCip103Error {
     const failure =

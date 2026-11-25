@@ -1119,6 +1119,23 @@ describe("binding the prepared transaction's subject and times", () => {
     });
   }
 
+  it("answers every prepare failure as not submitted, a ledger port failure included", async () => {
+    const key = await createEd25519Key();
+    const ledger = createTestLedger();
+    ledger.prepareSubmission.mockRejectedValueOnce(new Error("down"));
+    const { backend } = await createTestBackend({ ledger });
+    const response = await backend.handle(
+      envelope("prepare", key, {
+        commandId: "cmd-1",
+        command: MINT_OFFER_ACCEPT,
+      }),
+      { type: "session" },
+    );
+    expect(response).toMatchObject({
+      body: { error: { data: { submitted: false } } },
+    });
+  });
+
   it("refuses to execute a binding token that carries no transaction as not submitted", async () => {
     const key = await createEd25519Key();
     const { backend, ledger } = await createTestBackend();
