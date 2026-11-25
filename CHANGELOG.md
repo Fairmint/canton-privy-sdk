@@ -70,7 +70,9 @@ action, operationId? })` must return exactly true for `propose` (at `prepare`), 
   listener removed once either side settles, so a long-lived signal reused for polling keeps none. The listener is
   installed before the call starts, so an abort raised inside it is `SIGNING_ABORTED` instead of a hang, and work
   started before the race (Privy's `rawSign`, the in-process backend) keeps a rejection handler, so its late failure
-  after an abort is never unhandled.
+  after an abort is never unhandled. Wallet recovery and creation (`findWalletByExternalIds`, `createWallet`,
+  `createKeyQuorumWallet`) are raced the same way, so a cancelled onboarding ends with `SIGNING_ABORTED` even when the
+  adapter ignores the signal; a create Privy still finishes is recovered by its external ID next time.
 - The wire `prepare` takes `organization?: { ttlMs? }`, and `CantonPrivyCip103Wire` has `organizationAction`
   (`approve`, `reject`, `inspect`, or `close` with `payloadHex` and `intentStatus`; its result carries the
   authenticated `operation`, and `claimed` when the store's `isClaimed` reports it). A backend without `organization` refuses both, so user-signed and

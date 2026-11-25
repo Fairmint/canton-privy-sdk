@@ -1738,11 +1738,17 @@ async function resolveManagedWallet(
 
   let wallet: PrivyManagedWalletRecord | null;
   try {
-    const recovered = await spec.privy.findWalletByExternalIds({
-      externalIds,
-      chainType: spec.chainType,
-      ...(signal ? { signal } : {}),
-    });
+    // Raced against the signal too: an adapter that ignores it must not leave onboarding hanging.
+    const recovered = await raceAbortSignal(
+      () =>
+        spec.privy.findWalletByExternalIds({
+          externalIds,
+          chainType: spec.chainType,
+          ...(signal ? { signal } : {}),
+        }),
+      signal,
+      "wallet",
+    );
     throwIfAborted(signal, "wallet");
     wallet = recovered === null ? null : parseManagedWallet(recovered);
   } catch (cause) {
@@ -1789,28 +1795,34 @@ async function resolveManagedWallet(
         spec.resourceKey,
         externalId,
       ]);
-      const created =
-        keyQuorum !== undefined && createKeyQuorumWallet !== undefined
-          ? await createKeyQuorumWallet.call(spec.privy, {
-              externalId,
-              chainType: spec.chainType,
-              displayName: spec.displayName,
-              ownerKeyQuorumId: keyQuorum.keyQuorumId,
-              additionalSignerIds: [...spec.additionalSignerIds],
-              policyIds: spec.policyIds,
-              idempotencyKey,
-              ...(signal ? { signal } : {}),
-            })
-          : await spec.privy.createWallet({
-              externalId,
-              chainType: spec.chainType,
-              displayName: spec.displayName,
-              ownerAuthorizationPublicKeyDerBase64:
-                authorizationKey.publicKeyDerBase64,
-              policyIds: spec.policyIds,
-              idempotencyKey,
-              ...(signal ? { signal } : {}),
-            });
+      // Raced against the signal: a cancelled create may still finish at Privy, and its idempotency key and external
+      // ID let the next onboarding recover that wallet.
+      const created = await raceAbortSignal(
+        () =>
+          keyQuorum !== undefined && createKeyQuorumWallet !== undefined
+            ? createKeyQuorumWallet.call(spec.privy, {
+                externalId,
+                chainType: spec.chainType,
+                displayName: spec.displayName,
+                ownerKeyQuorumId: keyQuorum.keyQuorumId,
+                additionalSignerIds: [...spec.additionalSignerIds],
+                policyIds: spec.policyIds,
+                idempotencyKey,
+                ...(signal ? { signal } : {}),
+              })
+            : spec.privy.createWallet({
+                externalId,
+                chainType: spec.chainType,
+                displayName: spec.displayName,
+                ownerAuthorizationPublicKeyDerBase64:
+                  authorizationKey.publicKeyDerBase64,
+                policyIds: spec.policyIds,
+                idempotencyKey,
+                ...(signal ? { signal } : {}),
+              }),
+        signal,
+        "wallet",
+      );
       throwIfAborted(signal, "wallet");
       wallet = parseManagedWallet(created);
     } catch (cause) {

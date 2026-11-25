@@ -536,6 +536,40 @@ describe("organization wallet creation", () => {
     expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
   });
 
+  it("ends onboarding on cancellation when the wallet adapter ignores the signal and never answers", async () => {
+    for (const stalled of [
+      "findWalletByExternalIds",
+      "createKeyQuorumWallet",
+    ] as const) {
+      const env = await setup();
+      const controller = new AbortController();
+      if (stalled === "createKeyQuorumWallet") {
+        env.privy.adapter.findWalletByExternalIds.mockResolvedValueOnce(null);
+      }
+      const adapterMethod = env.privy.adapter[stalled] as unknown as {
+        mockImplementationOnce: (impl: () => Promise<never>) => void;
+      };
+      adapterMethod.mockImplementationOnce(() => {
+        queueMicrotask(() => controller.abort());
+        return new Promise<never>(() => undefined);
+      });
+      const outcome = await Promise.race([
+        onboardCantonPrivyParty({
+          ...env.base(ALICE),
+          allowCreate: true,
+          partyHint: "acme",
+          requestId: "onboard-acme",
+          approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
+          signal: controller.signal,
+        }).catch((caught: unknown) => caught),
+        new Promise((resolve) => setTimeout(() => resolve("hung"), 500)),
+      ]);
+      expect(outcome, stalled).toMatchObject({ code: "SIGNING_ABORTED" });
+      expect(env.privy.adapter.rawSign).not.toHaveBeenCalled();
+      expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+    }
+  });
+
   it("refuses a created organization wallet whose metadata differs, before the policy, any signature or the allocation", async () => {
     type Change = (
       quorum: PrivyKeyQuorumOwner,
