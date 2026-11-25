@@ -255,7 +255,6 @@ export class SimulationRuntime {
     return {
       kind: "privy-managed",
       resourceKey: "local-demo-managed-party",
-      chainType: "canton",
       displayName: "Local demo managed wallet",
       authorizationKey: this.#authorizationKeys.get(),
       privy: this.#privy,

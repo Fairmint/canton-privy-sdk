@@ -266,10 +266,9 @@ export async function createCantonPrivyCip103Provider<
  *
  * `hintBase` is the suggestion's base (defaults to `wallet`). The hint is part of the party ID, which is public and
  * permanent on the Canton ledger: use an app label or a nickname the user picks, never a name, email or other personal
- * data. `complete: false` means this participant's list could not be read to the end; the suggested hints and rc.6's
- * default were then looked up exactly. A backend that cannot list (rc.6, or a `resolveAccount` refusing `listParties`)
- * answers no parties and rc.6's default hint as `suggestedHint`. Choose a party, then pass its `partyHint` (or a new
- * one) to {@link onboardCantonPrivyParty}.
+ * data. `complete: false` means this participant's list could not be read to the end; the suggested hints were then
+ * looked up exactly. A listing failure (-32601, 4100 and 4200 included) rejects, not submitted. Choose a party, then
+ * pass its `partyHint` (or a new one) to {@link onboardCantonPrivyParty}.
  */
 export async function listCantonPrivyParties<
   TWallet extends PrivyCantonBrowserWallet,
@@ -291,16 +290,17 @@ export async function listCantonPrivyParties<
 /**
  * Creates or recovers the external party whose key is the user's Privy `canton` wallet (`wallet.kind: "user-signed"`).
  *
- * Without `partyHint`, it reads the key's parties first (`listParties`): a hosted one is recovered (rc.6's default
- * `privy-<16 hex>` first, else the first by hint: with several, the pick is silent), else a new party is created under
- * a short hint the backend confirmed free (`hintBase`, else `wallet`, made unique). Apps that let the user choose call
+ * Without `partyHint`, it reads the key's parties first (`listParties`): a hosted one is recovered (`privy-<16 hex>`
+ * first, else the first by hint: with several, the pick is silent), else a new party is created under a short hint the
+ * backend confirmed free (`hintBase`, else `wallet`, made unique); an incomplete list with no hosted party keeps
+ * `privy-<16 hex>`. Apps that let the user choose call
  * {@link listCantonPrivyParties} first and pass the chosen `partyHint`. The party ID is no longer derivable from the
  * key alone: store the returned `partyId`, or list it again.
  *
  * It then asks the backend for the exact party `partyHint::fingerprint` (`findParty`). When the participant has it,
  * the party is returned as `recovered` with no approval, no signature and no Privy UI. Otherwise: backend
  * `prepareParty`, the user's approval of the topology (`appConfirm`), Privy's raw-hash signature over its
- * multi-hash (verified here), backend `allocateParty`. An rc.5 backend without `findParty` goes straight to creation.
+ * multi-hash (verified here), backend `allocateParty`. A failed lookup rejects and never leads to a creation.
  *
  * Idempotent: the same key and hint always target the same party, and the default `requestId` is stable, so a retry
  * after a lost answer recovers the party (or the allocation reports `already-existed`). Topology signing is outside

@@ -238,7 +238,8 @@ export class SimulationLedger {
         note: JSON.stringify(payload),
         preparationTimeMs: this.#now(),
         hashingSchemeVersion: input.hashingSchemeVersion,
-        ...(input.maxRecordTime !== undefined
+        // Required under V3, absent under V2.
+        ...(input.hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
           ? { maxRecordTime: input.maxRecordTime }
           : {}),
       });
@@ -313,6 +314,15 @@ export class SimulationLedger {
       this.#parties.has(input.partyId)
         ? { exists: true, hostedHere: true }
         : { exists: false },
+    // Every party of the key the simulation knows: all hosted here, and the list is always complete.
+    listParties: async (input) => ({
+      parties: [...this.#parties.keys()]
+        .filter((partyId) =>
+          partyId.endsWith(`::${input.publicKeyFingerprint}`),
+        )
+        .map((partyId) => ({ partyId, hostedHere: true })),
+      complete: true,
+    }),
   };
 
   /**
@@ -808,8 +818,8 @@ export class SimulationLedger {
       return { offset: this.#offset };
     }
     if (input.resource === "/v2/state/active-contracts-page") {
-      // Mirrors Canton 3.5: the paged ACS is served as GET only, so a POST is 405. The backend maps that to 4200;
-      // node-sdk's wallets (0.0.288) read the unpaged ACS only, and older ones fall back to it on 4200.
+      // Mirrors Canton 3.5 and later: the paged ACS is served as GET only, so a POST is 405, which the backend maps to
+      // 4200. node-sdk's wallets read the unpaged ACS.
       throw { status: 405 };
     }
     const body = input.body as {

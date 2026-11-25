@@ -104,7 +104,6 @@ export type { CantonPrivyCip103Provider };
 export interface PrivyLinkedCantonWallet {
   /** The wallet's Canton fingerprint (Privy's `canton` address). */
   readonly address: string;
-  readonly chainType: "canton";
   readonly raw: unknown;
 }
 
@@ -138,7 +137,7 @@ export function findPrivyIdentityLinkedCantonKey(input: {
       walletClientType === "privy" &&
       address === expectedAddress
     ) {
-      return { address, chainType: "canton", raw: account };
+      return { address, raw: account };
     }
   }
   return null;
@@ -174,8 +173,6 @@ export function assertPrivyIdentityLinkedCantonKey(input: {
 }
 
 export type NonEmptyStrings = readonly [string, ...string[]];
-/** The chain type of a Privy-managed wallet: Privy's `canton` (Ed25519; its address is the key's Canton fingerprint). */
-export type PrivyManagedChain = "canton";
 
 export interface PrivyManagedAuthorizationKeyRef {
   readonly keyRef: string;
@@ -183,14 +180,13 @@ export interface PrivyManagedAuthorizationKeyRef {
 }
 
 /**
- * The wallet record a {@link PrivyManagedWalletAdapter} returns from Privy. Not the provider's wallet config, which is
- * {@link CantonPrivyManagedWallet}.
+ * The wallet record a {@link PrivyManagedWalletAdapter} returns from Privy: a Privy `canton` wallet (the adapter refuses
+ * any other chain). Not the provider's wallet config, which is {@link CantonPrivyManagedWallet}.
  */
 export interface PrivyManagedWalletRecord {
   readonly walletId: string;
   readonly externalId: string;
-  readonly chainType: PrivyManagedChain;
-  /** Privy's `address`: for `canton`, the key's Canton fingerprint (checked exactly). */
+  /** Privy's `address`: the key's Canton fingerprint (checked exactly). */
   readonly address: string;
   /**
    * The wallet's Ed25519 key, raw or DER base64. Privy's `public_key` is hex (`00` and the 32-byte key):
@@ -206,14 +202,14 @@ export interface PrivyManagedWalletRecord {
  * `createPrivyNodeManagedWalletAdapter` in `@fairmint/canton-privy-sdk/privy-node`.
  */
 export interface PrivyManagedWalletAdapter {
-  readonly findWalletByExternalIds: (input: {
-    readonly externalIds: NonEmptyStrings;
-    readonly chainType: PrivyManagedChain;
+  /** The `canton` wallet whose external ID is exactly `externalId` (archived ones included), or null. */
+  readonly findWalletByExternalId: (input: {
+    readonly externalId: string;
     readonly signal?: AbortSignal;
   }) => Promise<PrivyManagedWalletRecord | null>;
+  /** Creates a Privy `canton` wallet. */
   readonly createWallet: (input: {
     readonly externalId: string;
-    readonly chainType: PrivyManagedChain;
     readonly displayName: string;
     readonly ownerAuthorizationPublicKeyDerBase64: string;
     readonly policyIds: NonEmptyStrings;
@@ -254,20 +250,16 @@ export interface PrivyManagedCantonPolicy {
  */
 export interface CantonPrivyManagedWallet {
   readonly kind: "privy-managed";
-  /** The app's stable key for this wallet's owner (one wallet per resource key and chain). */
+  /**
+   * The app's stable key for this wallet's owner: one Privy `canton` wallet per resource key, whose external ID is
+   * derived from it alone.
+   */
   readonly resourceKey: string;
-  /** `canton`: Privy's Canton wallet, whose address is the key's Canton fingerprint. Required, and checked. */
-  readonly chainType: PrivyManagedChain;
   readonly displayName: string;
   /** A pre-resolved application authorization key, normally shared by one deployment stage. */
   readonly authorizationKey: PrivyManagedAuthorizationKeyRef;
   readonly privy: PrivyManagedWalletAdapter;
   readonly policy: PrivyManagedCantonPolicy;
-  /**
-   * External IDs an earlier lifecycle used; such a wallet is recovered, never replaced. It must still be a `canton`
-   * wallet that passes every check.
-   */
-  readonly legacyExternalIds?: readonly string[];
 }
 
 /**
@@ -368,7 +360,7 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
 export async function onboardCantonPrivyParty<TAuth>(options: {
   readonly wallet: CantonPrivyManagedWallet;
   /**
-   * Required. True only for a new lifecycle: a wallet that is not found is created. False for any legacy or uncertain
+   * Required. True only for a new lifecycle: a wallet that is not found is created. False for an existing or uncertain
    * resource: a missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY`, never replaced.
    */
   readonly allowCreate: boolean;
@@ -434,14 +426,12 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
 
 interface ManagedSpec {
   readonly resourceKey: string;
-  readonly chainType: PrivyManagedChain;
   readonly displayName: string;
   readonly authorizationKey: PrivyManagedAuthorizationKeyRef;
   readonly privy: PrivyManagedWalletAdapter;
   readonly policy: PrivyManagedCantonPolicy;
   readonly policyId: string;
   readonly policyIds: NonEmptyStrings;
-  readonly legacyExternalIds: readonly string[];
 }
 
 function validateManagedSpec(wallet: CantonPrivyManagedWallet): ManagedSpec {
@@ -450,12 +440,12 @@ function validateManagedSpec(wallet: CantonPrivyManagedWallet): ManagedSpec {
   const { privy, policy } = wallet;
   if (
     !isRecord(privy) ||
-    typeof privy.findWalletByExternalIds !== "function" ||
+    typeof privy.findWalletByExternalId !== "function" ||
     typeof privy.createWallet !== "function" ||
     typeof privy.rawSign !== "function"
   ) {
     throw invalid(
-      "wallet.privy must implement findWalletByExternalIds, createWallet and rawSign.",
+      "wallet.privy must implement findWalletByExternalId, createWallet and rawSign.",
     );
   }
   if (!isRecord(policy) || typeof policy.authorize !== "function") {
@@ -465,18 +455,8 @@ function validateManagedSpec(wallet: CantonPrivyManagedWallet): ManagedSpec {
       "wallet.policy.authorize must be a function.",
     );
   }
-  if (wallet.chainType !== "canton") {
-    throw invalid("wallet.chainType must be canton.");
-  }
-  if (
-    wallet.legacyExternalIds !== undefined &&
-    !Array.isArray(wallet.legacyExternalIds)
-  ) {
-    throw invalid("wallet.legacyExternalIds must be a list.");
-  }
   return {
     resourceKey: validateRequiredString(wallet.resourceKey, "resourceKey"),
-    chainType: wallet.chainType,
     displayName: validateRequiredString(wallet.displayName, "displayName"),
     authorizationKey: wallet.authorizationKey,
     privy,
@@ -487,7 +467,6 @@ function validateManagedSpec(wallet: CantonPrivyManagedWallet): ManagedSpec {
       "policy.privyPolicyIds",
       { code: "MANAGED_POLICY_INVALID", phase: "policy" },
     ),
-    legacyExternalIds: wallet.legacyExternalIds ?? [],
   };
 }
 
@@ -516,8 +495,8 @@ function resolveManagedAuth<TAuth>(
 }
 
 /**
- * Finds the managed wallet by its external IDs (current first, then legacy), or creates it when `allowCreate` is true,
- * and checks it exactly: key, chain, address, external ID, owner key and policy set.
+ * Finds the managed wallet by its external ID, or creates it when `allowCreate` is true, and checks it exactly: key,
+ * address, external ID, owner key and policy set.
  */
 async function resolveManagedWallet(
   spec: ManagedSpec,
@@ -535,19 +514,12 @@ async function resolveManagedWallet(
   throwIfAborted(signal, "wallet");
   const externalId = deriveCantonPrivyStableId("canton_privy", [
     spec.resourceKey,
-    spec.chainType,
   ]);
-  const externalIds = normalizeNonEmptyStrings(
-    [externalId, ...spec.legacyExternalIds],
-    "externalIds",
-    { code: "INVALID_SIGNING_REQUEST", phase: "input" },
-  );
 
   let wallet: PrivyManagedWalletRecord | null;
   try {
-    const recovered = await spec.privy.findWalletByExternalIds({
-      externalIds,
-      chainType: spec.chainType,
+    const recovered = await spec.privy.findWalletByExternalId({
+      externalId,
       ...(signal ? { signal } : {}),
     });
     throwIfAborted(signal, "wallet");
@@ -574,7 +546,6 @@ async function resolveManagedWallet(
     try {
       const created = await spec.privy.createWallet({
         externalId,
-        chainType: spec.chainType,
         displayName: spec.displayName,
         ownerAuthorizationPublicKeyDerBase64:
           authorizationKey.publicKeyDerBase64,
@@ -600,8 +571,7 @@ async function resolveManagedWallet(
   }
 
   assertManagedWallet(wallet, {
-    chainType: spec.chainType,
-    externalIds,
+    externalId,
     authorizationKey,
     policyIds: spec.policyIds,
   });
@@ -770,8 +740,7 @@ function createInProcessCip103Client<TAuth>(
 function assertManagedWallet(
   wallet: PrivyManagedWalletRecord,
   expected: {
-    readonly chainType: PrivyManagedChain;
-    readonly externalIds: NonEmptyStrings;
+    readonly externalId: string;
     readonly authorizationKey: PrivyManagedAuthorizationKeyRef;
     readonly policyIds: NonEmptyStrings;
   },
@@ -791,13 +760,6 @@ function assertManagedWallet(
       { cause },
     );
   }
-  if (wallet.chainType !== expected.chainType) {
-    throw new CantonPrivyError(
-      "WALLET_PUBLIC_KEY_MISMATCH",
-      "wallet",
-      "The managed Privy wallet has the wrong chain type.",
-    );
-  }
   // Privy's canton address is the key's Canton fingerprint: exactly, so the wallet's key is the party's.
   if (
     address !== deriveCantonEd25519PublicKeyFingerprint(wallet.publicKeyBase64)
@@ -808,7 +770,7 @@ function assertManagedWallet(
       "The managed Privy wallet address is not its Ed25519 public key's Canton fingerprint.",
     );
   }
-  if (!expected.externalIds.includes(wallet.externalId)) {
+  if (wallet.externalId !== expected.externalId) {
     throw new CantonPrivyError(
       "WALLET_OWNERSHIP_MISMATCH",
       "wallet",
@@ -991,10 +953,6 @@ function parseManagedWallet(value: unknown): PrivyManagedWalletRecord {
     value,
     "ownerAuthorizationPublicKeyDerBase64",
   );
-  const chainType = value.chainType;
-  if (chainType !== "canton") {
-    throw invalidManagedWalletResponse();
-  }
   const policyIds = normalizeNonEmptyStrings(
     value.policyIds,
     "wallet.policyIds",
@@ -1003,7 +961,6 @@ function parseManagedWallet(value: unknown): PrivyManagedWalletRecord {
   return {
     walletId,
     externalId,
-    chainType,
     address,
     publicKeyBase64,
     ownerAuthorizationPublicKeyDerBase64,
@@ -1152,23 +1109,34 @@ export interface CantonPrivyCip103Ledger {
    * {@link CANTON_PRIVY_CIP103_CLOCK_SKEW_MS} of clock skew), or, under V3, carries no `maxRecordTime` or a later one
    * than requested.
    */
-  prepareSubmission(input: {
-    readonly partyId: string;
-    readonly commandId: string;
-    readonly command: CantonPrivyCip103Command;
-    readonly disclosedContracts: readonly CantonPrivyCip103DisclosedContract[];
-    readonly synchronizerId: string;
-    readonly packageIdSelectionPreference?: readonly string[];
-    /** The hashing scheme to prepare under (the backend's `hashingSchemeVersion`); the answer must name the same. */
-    readonly hashingSchemeVersion: CantonPrivyCip103HashingScheme;
-    /**
-     * The latest record time the participant may accept the transaction at (ISO-8601 UTC): the operation's expiry.
-     * Forward it as the prepare request's `maxRecordTime` whenever it is given. The backend gives it under
-     * `HASHING_SCHEME_VERSION_V3` only, whose hash covers it, so the synchronizer, not only the binding token, refuses
-     * the transaction after the operation expires; it requires it in the V3 transaction.
-     */
-    readonly maxRecordTime?: string;
-  }): Promise<{
+  prepareSubmission(
+    input: {
+      readonly partyId: string;
+      readonly commandId: string;
+      readonly command: CantonPrivyCip103Command;
+      readonly disclosedContracts: readonly CantonPrivyCip103DisclosedContract[];
+      readonly synchronizerId: string;
+      readonly packageIdSelectionPreference?: readonly string[];
+    } & (
+      | {
+          /** The hashing scheme to prepare under (the backend's `hashingSchemeVersion`); the answer must name the same. */
+          readonly hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2";
+          /** Absent: V2's hash cannot cover a `maxRecordTime` (`FIELD_NOT_COVERED_BY_SCHEME`), so none is sent. */
+          readonly maxRecordTime?: never;
+        }
+      | {
+          /** The hashing scheme to prepare under (the backend's `hashingSchemeVersion`); the answer must name the same. */
+          readonly hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3";
+          /**
+           * The latest record time the participant may accept the transaction at (ISO-8601 UTC): the operation's
+           * expiry. Required under V3, whose hash covers it: forward it as the prepare request's `maxRecordTime`, so
+           * the synchronizer, not only the binding token, refuses the transaction after the operation expires. The
+           * backend requires it in the V3 transaction.
+           */
+          readonly maxRecordTime: string;
+        }
+    ),
+  ): Promise<{
     readonly preparedTransaction: string;
     readonly preparedTransactionHashHex: string;
     readonly hashingSchemeVersion: CantonPrivyCip103HashingScheme;
@@ -1287,7 +1255,7 @@ export function cantonPrivyCip103HttpStatus(code: number): number {
 /** A Canton prepared-transaction hash: SHA-256, 32 bytes, as hex. */
 const PREPARED_HASH_HEX = /^[0-9a-fA-F]{64}$/u;
 const DEFAULT_MAX_PAGE_SIZE = 1_000;
-/** The most party hints one `listParties` looks up exactly (plus rc.6's default), bounding its participant lookups. */
+/** The most party hints one `listParties` looks up exactly, bounding its participant lookups. */
 const MAX_LISTED_HINTS = 8;
 /** `@fairmint/canton-node-sdk` asks for pages of 200 (`ACS_PAGE_SIZE`). */
 const MIN_MAX_PAGE_SIZE = 200;
@@ -1353,12 +1321,12 @@ export interface CantonPrivyPartyLedger {
     readonly submissionId: string;
   }): Promise<{ readonly outcome: "created" | "already-existed" }>;
   /**
-   * Exact lookup of `partyId` on this participant, for onboarding's recovery. `exists` is whether the party exists;
-   * `hostedHere: false` says it exists but this participant does not host it (the backend then refuses it). Optional:
-   * without it, the backend's `findParty` is -32601 and onboarding creates the party as rc.5 did.
-   * `createNodeSdkPartyLedger` (`@fairmint/canton-privy-sdk/node-sdk`) implements it.
+   * Exact lookup of `partyId` on this participant, for onboarding's recovery and `listParties`' exact lookups of the
+   * requested hints. `exists` is whether the party exists; `hostedHere: false` says it exists but this participant does
+   * not host it (the backend then refuses it). Required. `createNodeSdkPartyLedger`
+   * (`@fairmint/canton-privy-sdk/node-sdk`) implements it.
    */
-  findParty?(input: {
+  findParty(input: {
     readonly partyId: string;
     readonly publicKeyBase64: string;
     readonly publicKeyFingerprint: string;
@@ -1368,11 +1336,10 @@ export interface CantonPrivyPartyLedger {
    * Read-only and bounded: stop after a bounded number of pages or time and answer `complete: false`; each call must
    * settle within its bound even when one participant request stalls. `signal` is the caller's request: once it aborts
    * its answer is no longer read. A listing is a read any authenticated caller may make, so keep it cheap (cache the
-   * participant's scan briefly). Optional: without it, `listParties` answers the exact `findParty` lookups of the
-   * requested hints only (`complete: false`). With it but without `findParty`, an incomplete answer cannot check the
-   * requested hints, so such a request is refused (4200) and the browser falls back to rc.6's default hint. `createNodeSdkPartyLedger` (`@fairmint/canton-privy-sdk/node-sdk`) implements it over `GET /v2/parties`.
+   * participant's scan briefly). Required. `createNodeSdkPartyLedger` (`@fairmint/canton-privy-sdk/node-sdk`) implements
+   * it over `GET /v2/parties`.
    */
-  listParties?(input: {
+  listParties(input: {
     readonly publicKeyBase64: string;
     readonly publicKeyFingerprint: string;
     readonly signal?: AbortSignal;
@@ -1716,10 +1683,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       typeof onboarding.ledger.participantId !== "function" ||
       typeof onboarding.ledger.generateTopology !== "function" ||
       typeof onboarding.ledger.allocate !== "function" ||
-      (onboarding.ledger.findParty !== undefined &&
-        typeof onboarding.ledger.findParty !== "function") ||
-      (onboarding.ledger.listParties !== undefined &&
-        typeof onboarding.ledger.listParties !== "function") ||
+      typeof onboarding.ledger.findParty !== "function" ||
+      typeof onboarding.ledger.listParties !== "function" ||
       typeof onboarding.authorizeParty !== "function" ||
       (onboarding.allocate !== undefined &&
         typeof onboarding.allocate !== "function") ||
@@ -1927,11 +1892,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     }
     const params = body["params"];
     if (op === "listParties") {
-      if (
-        !onboarding ||
-        (typeof onboarding.ledger.listParties !== "function" &&
-          typeof onboarding.ledger.findParty !== "function")
-      ) {
+      if (!onboarding) {
         throw fail(CODES.methodNotFound, "Party listing is not offered.");
       }
       try {
@@ -1947,7 +1908,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       }
     }
     if (op === "findParty") {
-      if (!onboarding || typeof onboarding.ledger.findParty !== "function") {
+      if (!onboarding) {
         throw fail(CODES.methodNotFound, "Party lookup is not offered.");
       }
       try {
@@ -2223,20 +2184,26 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       ReturnType<CantonPrivyCip103Ledger["prepareSubmission"]>
     >;
     try {
-      prepared = await ledger.prepareSubmission({
+      const common = {
         partyId: account.partyId,
         commandId,
         command,
         disclosedContracts,
         synchronizerId,
-        hashingSchemeVersion,
-        ...(hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
-          ? { maxRecordTime: new Date(notAfterMs).toISOString() }
-          : {}),
         ...(preference !== undefined
           ? { packageIdSelectionPreference: preference as string[] }
           : {}),
-      });
+      };
+      // maxRecordTime exactly under V3, whose hash covers it.
+      prepared = await ledger.prepareSubmission(
+        hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
+          ? {
+              ...common,
+              hashingSchemeVersion,
+              maxRecordTime: new Date(notAfterMs).toISOString(),
+            }
+          : { ...common, hashingSchemeVersion },
+      );
     } catch (error) {
       throw ledgerFailure(error, "The ledger could not prepare the command.", {
         submitted: false,
@@ -2838,7 +2805,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     }
     let found: unknown;
     try {
-      found = await party.ledger.findParty?.({
+      found = await party.ledger.findParty({
         partyId: account.partyId,
         publicKeyBase64: account.publicKeyBase64,
         publicKeyFingerprint,
@@ -2893,9 +2860,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   }
 
   /**
-   * Every party of the caller's key: the port's list, filtered again to the key's namespace, plus (when that list is not
-   * complete) exact lookups of the requested hints and the rc.6 default hint, each stopped by the request's `signal`. An
-   * incomplete list whose requested hints cannot be looked up (no `findParty`) is refused (4200). Never records anything.
+   * Every party of the caller's key: the port's list, filtered again to the key's namespace, plus exact lookups of the
+   * requested hints the list did not show, each stopped by the request's `signal`. Never records anything.
    */
   async function listParties(
     party: NonNullable<typeof onboarding>,
@@ -2935,37 +2901,29 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         `listParties takes { hints? } with at most ${MAX_LISTED_HINTS} party hints, each giving a party ID of at most ${MAX_EXTERNAL_PARTY_ID_LENGTH} characters.`,
       );
     }
-    const { listParties: portList, findParty: portFind } = party.ledger;
-    // node-sdk's discovery: the port's list, filtered to the key's namespace, plus exact lookups of the rc.6 default and
-    // the requested hints the list did not show, even when it says complete (a cached scan can predate a party another
-    // server instance allocated since). Each port call gets the request's signal and is raced against it.
+    const ledger = party.ledger;
+    // node-sdk's discovery: the port's list, filtered to the key's namespace, plus exact lookups of the requested hints
+    // the list did not show, even when it says complete (a cached scan can predate a party another server instance
+    // allocated since). Each port call gets the request's signal and is raced against it.
     let discovered: ExternalPartyDiscovery;
     try {
       discovered = await discoverExternalParties({
         publicKeyFingerprint,
-        hints: [deriveCantonPrivyPartyHint(publicKeyBase64), ...requestedHints],
+        hints: requestedHints,
         ...(signal ? { signal } : {}),
-        ...(typeof portList === "function"
-          ? {
-              listParties: async (request) =>
-                (await portList.call(party.ledger, {
-                  publicKeyBase64,
-                  publicKeyFingerprint,
-                  ...(request.signal ? { signal: request.signal } : {}),
-                })) as ExternalPartyListAnswer,
-            }
-          : {}),
-        ...(typeof portFind === "function"
-          ? {
-              // A port's lookup takes no signal; discovery still checks it before each lookup and races it.
-              findParty: async (request) =>
-                (await portFind.call(party.ledger, {
-                  partyId: request.partyId,
-                  publicKeyBase64,
-                  publicKeyFingerprint,
-                })) as ExternalPartyLookupAnswer,
-            }
-          : {}),
+        listParties: async (request) =>
+          (await ledger.listParties({
+            publicKeyBase64,
+            publicKeyFingerprint,
+            ...(request.signal ? { signal: request.signal } : {}),
+          })) as ExternalPartyListAnswer,
+        // A port's lookup takes no signal; discovery still checks it before each lookup and races it.
+        findParty: async (request) =>
+          (await ledger.findParty({
+            partyId: request.partyId,
+            publicKeyBase64,
+            publicKeyFingerprint,
+          })) as ExternalPartyLookupAnswer,
       });
     } catch (error) {
       if (!isExternalPartyError(error)) throw error;
@@ -3013,16 +2971,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           throw error;
       }
     }
-    // An incomplete list and no exact lookup: the requested hints go unchecked. The parties the scan found are still
-    // answered (a hosted one can be recovered), marked so the caller never takes a hint outside them as free.
-    const hintsUnchecked =
-      !discovered.complete &&
-      typeof portFind !== "function" &&
-      requestedHints.length > 0;
     return Object.freeze({
       parties: discovered.parties,
       complete: discovered.complete,
-      ...(hintsUnchecked ? { hintsChecked: false as const } : {}),
     });
   }
 

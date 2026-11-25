@@ -246,8 +246,8 @@ describe("root protocol", () => {
   });
 
   it.each([
-    // The eight small-order points (multiples 0..7 of an order-8 point): the order-8 c7176a…037a and both sign
-    // encodings were missed or mistyped before rc.12.
+    // The eight small-order points (multiples 0..7 of an order-8 point), the order-8 c7176a…037a and both sign
+    // encodings included.
     "0100000000000000000000000000000000000000000000000000000000000000",
     "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
     "0000000000000000000000000000000000000000000000000000000000000080",
@@ -474,9 +474,20 @@ describe("user-signed onboarding", () => {
         topologyTransactions: (await allocated).topologyTransactions,
       }),
     );
+    // Again: the lookup finds the party, so nothing is approved, signed or allocated.
     await expect(onboard({ requestId: "request-2" })).resolves.toMatchObject({
+      outcome: "recovered",
+      recovered: true,
+    });
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(signRawHash).toHaveBeenCalledTimes(1);
+    expect(partyLedger.allocate).toHaveBeenCalledTimes(1);
+    // A lookup that misses the party (a participant that has not caught up): the allocation reports it already existed.
+    partyLedger.findPartyMock.mockResolvedValueOnce({ exists: false });
+    await expect(onboard({ requestId: "request-3" })).resolves.toMatchObject({
       outcome: "already-existed",
     });
+    expect(partyLedger.allocate).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a message's trailing line break visible in the description the app shows", () => {
@@ -517,6 +528,14 @@ describe("user-signed onboarding", () => {
       data: { partyId: key.partyId },
     });
     expect(partyLedger.allocate).toHaveBeenCalledTimes(1);
+    // The retry's lookup finds the allocated party: recovered, nothing signed again.
+    await expect(onboard({ requestId: "request-2" })).resolves.toMatchObject({
+      partyId: key.partyId,
+      outcome: "recovered",
+    });
+    expect(partyLedger.allocate).toHaveBeenCalledTimes(1);
+    // A retry whose lookup misses it is the same operation and signature as the lost one: already-existed.
+    partyLedger.findPartyMock.mockResolvedValueOnce({ exists: false });
     await expect(onboard({ requestId: "request-2" })).resolves.toMatchObject({
       partyId: key.partyId,
       outcome: "already-existed",
@@ -816,7 +835,7 @@ describe("server identity", () => {
         verifiedIdentity: { linked_accounts: JSON.stringify([account]) },
         publicKeyBase64: key.publicKeyBase64,
       }),
-    ).toMatchObject({ address: key.address, chainType: "canton" });
+    ).toEqual({ address: key.address, raw: account });
     // @privy-io/server-auth's camelCase form.
     expect(
       assertPrivyIdentityLinkedCantonKey({
@@ -996,18 +1015,31 @@ describe("privy-managed wallet resolution and onboarding", () => {
   });
 
   it("creates a canton wallet, raw-signs the topology hash under the policy and verifies it", async () => {
-    const { key, adapter, policy, partyLedger, onboard } = await managedSetup();
+    const { key, adapter, policy, partyLedger, wallet, onboard } =
+      await managedSetup();
     await expect(onboard()).resolves.toMatchObject({
       walletKind: "privy-managed",
       partyId: `treasury::${key.fingerprint}`,
       outcome: "created",
     });
-    expect(adapter.findWalletByExternalIds).toHaveBeenCalledWith(
-      expect.objectContaining({ chainType: "canton" }),
+    // The external ID is derived from the resource key alone.
+    const externalId = deriveCantonPrivyStableId("canton_privy", [
+      wallet.resourceKey,
+    ]);
+    expect(adapter.findWalletByExternalId).toHaveBeenCalledTimes(1);
+    expect(adapter.findWalletByExternalId).toHaveBeenCalledWith(
+      expect.objectContaining({ externalId }),
     );
     expect(adapter.createWallet).toHaveBeenCalledWith(
-      expect.objectContaining({ chainType: "canton", policyIds: ["policy-1"] }),
+      expect.objectContaining({ externalId, policyIds: ["policy-1"] }),
     );
+    expect(Object.keys(adapter.createWallet.mock.calls[0]![0]).sort()).toEqual([
+      "displayName",
+      "externalId",
+      "idempotencyKey",
+      "ownerAuthorizationPublicKeyDerBase64",
+      "policyIds",
+    ]);
     expect(policy.authorize).toHaveBeenCalledTimes(1);
     const { multiHashHex } = await (partyLedger.generateTopology.mock.results[0]
       ?.value as Promise<{ multiHashHex: string }>);
@@ -1029,7 +1061,6 @@ describe("privy-managed wallet resolution and onboarding", () => {
       adapter.createWallet.mockImplementationOnce(async (input) => ({
         walletId: "wallet-1",
         externalId: input.externalId,
-        chainType: "canton",
         address: address === "invalid" ? key.fingerprint.slice(4) : address,
         publicKeyBase64: key.publicKeyBase64,
         ownerAuthorizationPublicKeyDerBase64:
@@ -1046,32 +1077,49 @@ describe("privy-managed wallet resolution and onboarding", () => {
     }
   });
 
-  it("refuses a Solana or Stellar wallet from Privy, and a config that names another chain", async () => {
-    for (const chainType of ["solana", "stellar"]) {
-      const { key, adapter, policy, onboard } = await managedSetup();
-      adapter.findWalletByExternalIds.mockResolvedValueOnce({
-        walletId: "wallet-1",
-        externalId: "x",
-        chainType,
-        address: key.address,
-        publicKeyBase64: key.publicKeyBase64,
-        ownerAuthorizationPublicKeyDerBase64: "x",
-        policyIds: ["policy-1"],
-      } as unknown as PrivyManagedWalletRecord);
-      await expect(onboard(), chainType).rejects.toMatchObject({
-        code: "PRIVY_INVALID_RESPONSE",
-        phase: "wallet",
-      });
-      expect(policy.authorize).not.toHaveBeenCalled();
-      expect(adapter.rawSign).not.toHaveBeenCalled();
+  it("refuses a record whose address is the key's Solana or Stellar address, before the policy and raw signing", async () => {
+    for (const chain of ["solana", "stellar"] as const) {
+      const { key, adapter, policy, partyLedger, onboard } =
+        await managedSetup();
+      // normalizeEd25519PublicKeyForCanton gives DER SPKI: the raw key is its last 32 bytes.
+      const raw = base64ToBytes(
+        normalizeEd25519PublicKeyForCanton(key.publicKeyBase64),
+      ).slice(-32);
+      expect(raw).toHaveLength(32);
+      const address =
+        chain === "solana" ? solanaAddress(raw) : stellarAddress(raw);
+      expect(address).toMatch(
+        chain === "solana"
+          ? /^[1-9A-HJ-NP-Za-km-z]{43,44}$/u
+          : /^G[A-Z2-7]{55}$/u,
+      );
+      for (const lookup of ["find", "create"] as const) {
+        const record = (externalId: string): PrivyManagedWalletRecord => ({
+          walletId: "wallet-1",
+          externalId,
+          address,
+          publicKeyBase64: key.publicKeyBase64,
+          ownerAuthorizationPublicKeyDerBase64: "x",
+          policyIds: ["policy-1"],
+        });
+        if (lookup === "find") {
+          adapter.findWalletByExternalId.mockImplementationOnce(
+            async ({ externalId }) => record(externalId),
+          );
+        } else {
+          adapter.createWallet.mockImplementationOnce(async ({ externalId }) =>
+            record(externalId),
+          );
+        }
+        await expect(onboard(), `${chain} ${lookup}`).rejects.toMatchObject({
+          code: "WALLET_PUBLIC_KEY_MISMATCH",
+          phase: "wallet",
+        });
+      }
+      expect(policy.authorize, chain).not.toHaveBeenCalled();
+      expect(adapter.rawSign, chain).not.toHaveBeenCalled();
+      expect(partyLedger.generateTopology, chain).not.toHaveBeenCalled();
     }
-    const { adapter, wallet, onboard } = await managedSetup();
-    await expect(
-      onboard({
-        wallet: { ...wallet, chainType: "stellar" as unknown as "canton" },
-      }),
-    ).rejects.toThrowError(/wallet.chainType must be canton/u);
-    expect(adapter.findWalletByExternalIds).not.toHaveBeenCalled();
   });
 
   it("reports a cancellation after allocateParty was sent as outcome unknown", async () => {
@@ -1103,7 +1151,7 @@ describe("privy-managed wallet resolution and onboarding", () => {
       code: "SIGNING_ABORTED",
       phase: "wallet",
     });
-    expect(adapter.findWalletByExternalIds).not.toHaveBeenCalled();
+    expect(adapter.findWalletByExternalId).not.toHaveBeenCalled();
   });
 
   it("rejects malformed P-256 authorization public keys before wallet lookup", async () => {
@@ -1121,7 +1169,7 @@ describe("privy-managed wallet resolution and onboarding", () => {
         },
       }),
     ).rejects.toMatchObject({ code: "AUTHORIZATION_KEY_UNAVAILABLE" });
-    expect(adapter.findWalletByExternalIds).not.toHaveBeenCalled();
+    expect(adapter.findWalletByExternalId).not.toHaveBeenCalled();
   });
 
   it("refuses onboarding with no authorization key, creating no wallet and allocating nothing", async () => {
@@ -1154,7 +1202,7 @@ describe("privy-managed wallet resolution and onboarding", () => {
       expect(text, name).not.toContain("secret-ref-XYZ");
       expect(text, name).not.toContain(der);
     }
-    expect(adapter.findWalletByExternalIds).not.toHaveBeenCalled();
+    expect(adapter.findWalletByExternalId).not.toHaveBeenCalled();
     expect(adapter.createWallet).not.toHaveBeenCalled();
     expect(adapter.rawSign).not.toHaveBeenCalled();
     expect(policy.authorize).not.toHaveBeenCalled();
@@ -1182,10 +1230,9 @@ describe("privy-managed wallet resolution and onboarding", () => {
 
   it("maps malformed managed-wallet metadata to a typed Privy response error", async () => {
     const { adapter, onboard } = await managedSetup();
-    adapter.findWalletByExternalIds.mockResolvedValueOnce({
+    adapter.findWalletByExternalId.mockResolvedValueOnce({
       walletId: 42,
       externalId: "wallet-external-id",
-      chainType: "canton",
       address: "invalid",
       publicKeyBase64: "invalid",
       ownerAuthorizationPublicKeyDerBase64: "invalid",
@@ -1213,7 +1260,7 @@ describe("privy-managed wallet resolution and onboarding", () => {
     const { adapter, policy, onboard } = await managedSetup();
     const controller = new AbortController();
     await onboard({ signal: controller.signal });
-    expect(adapter.findWalletByExternalIds).toHaveBeenCalledWith(
+    expect(adapter.findWalletByExternalId).toHaveBeenCalledWith(
       expect.objectContaining({ signal: controller.signal }),
     );
     expect(adapter.rawSign).toHaveBeenCalledWith(
@@ -1267,10 +1314,16 @@ describe("privy-managed wallet resolution and onboarding", () => {
       }),
     );
     const again = await onboard({ allowCreate: false });
-    expect(again.outcome).toBe("already-existed");
+    expect(again.outcome).toBe("recovered");
     expect(again.publicKeyBase64).toBe(
       normalizeEd25519PublicKeyForCanton(key.publicKeyBase64),
     );
+    expect(adapter.rawSign).toHaveBeenCalledTimes(1);
+    expect(partyLedger.allocate).toHaveBeenCalledTimes(1);
+    // A lookup that misses the party: the allocation is idempotent and reports it already existed.
+    partyLedger.findPartyMock.mockResolvedValueOnce({ exists: false });
+    const raced = await onboard({ allowCreate: false });
+    expect(raced.outcome).toBe("already-existed");
     expect(adapter.createWallet).toHaveBeenCalledTimes(1);
     expect(partyLedger.allocate).toHaveBeenCalledTimes(2);
   });
@@ -1290,20 +1343,24 @@ describe("privy-managed wallet resolution and onboarding", () => {
     expect(partyLedger.allocate).not.toHaveBeenCalled();
   });
 
-  it("never creates a replacement wallet for a legacy recovery", async () => {
-    const { adapter, wallet, onboard } = await managedSetup();
-    await expect(
-      onboard({
-        allowCreate: false,
-        wallet: { ...wallet, legacyExternalIds: ["legacy-wallet-id"] },
-      }),
-    ).rejects.toMatchObject({ code: "MANAGED_WALLET_REQUIRES_RECOVERY" });
-    expect(adapter.findWalletByExternalIds).toHaveBeenCalledWith(
+  it("never creates a replacement wallet without allowCreate", async () => {
+    const { adapter, policy, partyLedger, wallet, onboard } =
+      await managedSetup();
+    await expect(onboard({ allowCreate: false })).rejects.toMatchObject({
+      code: "MANAGED_WALLET_REQUIRES_RECOVERY",
+    });
+    expect(adapter.findWalletByExternalId).toHaveBeenCalledTimes(1);
+    expect(adapter.findWalletByExternalId).toHaveBeenCalledWith(
       expect.objectContaining({
-        externalIds: [expect.any(String), "legacy-wallet-id"],
+        externalId: deriveCantonPrivyStableId("canton_privy", [
+          wallet.resourceKey,
+        ]),
       }),
     );
     expect(adapter.createWallet).not.toHaveBeenCalled();
+    expect(policy.authorize).not.toHaveBeenCalled();
+    expect(adapter.rawSign).not.toHaveBeenCalled();
+    expect(partyLedger.generateTopology).not.toHaveBeenCalled();
   });
 
   it("rechecks expiry after policy evaluation before raw signing", async () => {
@@ -1371,6 +1428,49 @@ describe("privy-managed wallet resolution and onboarding", () => {
         partyHint: "treasury",
       }),
     ).rejects.toThrowError(/allowCreate/u);
-    expect(adapter.findWalletByExternalIds).not.toHaveBeenCalled();
+    expect(adapter.findWalletByExternalId).not.toHaveBeenCalled();
   });
 });
+
+/** Solana's address of an Ed25519 key: base58 (Bitcoin alphabet) of the raw 32 bytes. */
+function solanaAddress(raw: Uint8Array): string {
+  const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  let value = BigInt(`0x${toHex(raw)}`);
+  let out = "";
+  while (value > 0n) {
+    out = alphabet[Number(value % 58n)]! + out;
+    value /= 58n;
+  }
+  for (const byte of raw) {
+    if (byte !== 0) break;
+    out = `1${out}`;
+  }
+  return out;
+}
+
+/** Stellar's address of an Ed25519 key: StrKey `G…` (version byte 6 << 3, the key, CRC16-XModem little endian, base32). */
+function stellarAddress(raw: Uint8Array): string {
+  const payload = new Uint8Array([6 << 3, ...raw]);
+  let crc = 0;
+  for (const byte of payload) {
+    crc ^= byte << 8;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+    }
+  }
+  const bytes = new Uint8Array([...payload, crc & 0xff, crc >> 8]);
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0;
+  let buffer = 0;
+  let out = "";
+  for (const byte of bytes) {
+    buffer = ((buffer << 8) | byte) & 0xffff;
+    bits += 8;
+    while (bits >= 5) {
+      out += alphabet[(buffer >> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += alphabet[(buffer << (5 - bits)) & 31];
+  return out;
+}

@@ -228,7 +228,7 @@ export async function buildPreparedTransaction(input: {
 
 /**
  * A participant in memory. Like `createNodeSdkCip103Ledger`, it prepares under the requested scheme (or `scheme`, a
- * participant answering another) and writes the backend's `maxRecordTime`, when given, into the transaction's
+ * participant answering another) and, under V3, writes the backend's required `maxRecordTime` into the transaction's
  * metadata. It prepares at `now()` (the backend's clock in tests with a fixed one).
  */
 export function createTestLedger(
@@ -250,7 +250,7 @@ export function createTestLedger(
         note: String(hashes),
         scheme: options.scheme ?? input.hashingSchemeVersion,
         preparationTimeMs: now(),
-        ...(input.maxRecordTime !== undefined
+        ...(input.hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
           ? { maxRecordTime: input.maxRecordTime }
           : {}),
       });
@@ -269,19 +269,18 @@ export function createTestLedger(
  * A participant's party onboarding in memory. `allocate` is idempotent. `generateTopology` returns the real topology a
  * Canton 3.7 participant generates for the key and hint (proto v31, or v30 with `protoVersion: 30`), hosted on
  * {@link TEST_PARTICIPANT_UID}, with the visualizer oracle's multi-hash: deterministic for a party, as Canton's is, so
- * a repeat onboarding signs the same hash. With `lookup`, it also implements `findParty` (an rc.6 participant port);
- * without it, the backend answers `findParty` with -32601, as an rc.5 port.
+ * a repeat onboarding signs the same hash. `findParty` looks a party up exactly and `listParties` lists every known
+ * party in the key's namespace (complete unless `list.complete` is false).
  */
 export function createTestPartyLedger(
   options: {
     readonly protoVersion?: 30 | 31;
-    readonly lookup?: boolean;
     /** Parties the participant already has. */
     readonly existing?: readonly string[];
     /** `hostedHere` of every party found; defaults to true. */
     readonly hostedHere?: boolean;
-    /** Offer `listParties` (every known party in the key's namespace); `complete` defaults to true. */
-    readonly list?: boolean | { readonly complete: boolean };
+    /** What `listParties` answers as `complete`; defaults to true. */
+    readonly list?: { readonly complete: boolean };
     /** Parties the participant knows but does not host. */
     readonly notHosted?: readonly string[];
   } = {},
@@ -310,14 +309,13 @@ export function createTestPartyLedger(
     parties.add(input.partyId);
     return { outcome: existed ? "already-existed" : "created" };
   });
-  const findParty = vi.fn<NonNullable<CantonPrivyPartyLedger["findParty"]>>(
-    async (input) =>
-      parties.has(input.partyId)
-        ? { exists: true, hostedHere: options.hostedHere ?? true }
-        : { exists: false },
+  const findParty = vi.fn<CantonPrivyPartyLedger["findParty"]>(async (input) =>
+    parties.has(input.partyId)
+      ? { exists: true, hostedHere: options.hostedHere ?? true }
+      : { exists: false },
   );
   const notHosted = new Set<string>(options.notHosted ?? []);
-  const listParties = vi.fn<NonNullable<CantonPrivyPartyLedger["listParties"]>>(
+  const listParties = vi.fn<CantonPrivyPartyLedger["listParties"]>(
     async (input) => ({
       parties: [
         ...[...parties].map((partyId) => ({
@@ -328,15 +326,15 @@ export function createTestPartyLedger(
       ].filter((party) =>
         party.partyId.endsWith(`::${input.publicKeyFingerprint}`),
       ),
-      complete: typeof options.list === "object" ? options.list.complete : true,
+      complete: options.list?.complete ?? true,
     }),
   );
   return {
     participantId,
     generateTopology,
     allocate,
-    ...(options.lookup ? { findParty } : {}),
-    ...(options.list ? { listParties } : {}),
+    findParty,
+    listParties,
     parties,
     findPartyMock: findParty,
     listPartiesMock: listParties,
@@ -422,21 +420,16 @@ export function createManagedAdapter(
   const walletFor = (externalId: string): PrivyManagedWalletRecord => ({
     walletId: options.walletId ?? "wallet-1",
     externalId,
-    chainType: "canton",
     address: key.address,
     publicKeyBase64: key.publicKeyBase64,
     ownerAuthorizationPublicKeyDerBase64: authorizationKey.publicKeyDerBase64,
     policyIds: options.policyIds ?? ["policy-1"],
   });
-  const findWalletByExternalIds = vi.fn<
-    PrivyManagedWalletAdapter["findWalletByExternalIds"]
-  >(async ({ externalIds }) => {
-    if (options.existing) return walletFor(externalIds[0]);
-    for (const externalId of externalIds) {
-      const wallet = wallets.get(externalId);
-      if (wallet) return wallet;
-    }
-    return null;
+  const findWalletByExternalId = vi.fn<
+    PrivyManagedWalletAdapter["findWalletByExternalId"]
+  >(async ({ externalId }) => {
+    if (options.existing) return walletFor(externalId);
+    return wallets.get(externalId) ?? null;
   });
   const createWallet = vi.fn<PrivyManagedWalletAdapter["createWallet"]>(
     async (input) => {
@@ -448,7 +441,7 @@ export function createManagedAdapter(
   const rawSign = vi.fn<PrivyManagedWalletAdapter["rawSign"]>(
     async ({ payloadHex }) => ({ signatureHex: await key.signHex(payloadHex) }),
   );
-  return { findWalletByExternalIds, createWallet, rawSign };
+  return { findWalletByExternalId, createWallet, rawSign };
 }
 
 export function allowAllPolicy(
@@ -476,7 +469,6 @@ export function managedWallet(
   return {
     kind: "privy-managed",
     resourceKey: "devnet/5n/user-1",
-    chainType: "canton",
     displayName: "User 1 Canton wallet",
     authorizationKey,
     privy,

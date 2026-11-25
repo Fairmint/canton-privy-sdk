@@ -105,7 +105,7 @@ async function setup(
   const ledger = createTestLedger(
     options.now !== undefined ? { now: options.now } : {},
   );
-  const partyLedger = createTestPartyLedger({ lookup: true });
+  const partyLedger = createTestPartyLedger();
   const events: CantonPrivyServerErrorEvent[] = [];
   const verifyRequest = vi.fn(
     async (
@@ -397,7 +397,6 @@ describe("createCantonPrivyServer party records", () => {
       limits: { limiter: { consume } },
       onboarding: {
         ledger: createTestPartyLedger({
-          lookup: true,
           existing: [key.partyId],
         }),
         onAllocated: denied,
@@ -420,7 +419,6 @@ describe("createCantonPrivyServer party records", () => {
       writes,
       onboarding: {
         ledger: createTestPartyLedger({
-          lookup: true,
           existing: [key.partyId],
         }),
         onAllocated: recorded,
@@ -594,7 +592,7 @@ describe("createCantonPrivyServer end to end", () => {
   it("onboards, recovers and transacts through the default linked-key check", async () => {
     const key = await createEd25519Key();
     const onAllocated = vi.fn();
-    const partyLedger = createTestPartyLedger({ lookup: true });
+    const partyLedger = createTestPartyLedger();
     const { server, ledger } = await setup({
       keys: [key],
       writes: () => true,
@@ -1026,21 +1024,22 @@ describe("createCantonPrivyServer construction", () => {
     makePostRequest: async <T>() => ({}) as T,
   };
 
-  it("requires ledger, and refuses rc.13's ledgerClient and userId with where they moved", async () => {
+  it("requires ledger", async () => {
     await expect(createCantonPrivyServer(base as never)).rejects.toThrowError(
       /ledger is required/u,
     );
-    for (const moved of [
+    // node-sdk's client and user are not options here: without ledger, they are refused as a missing ledger.
+    for (const withoutLedger of [
       { ledgerClient, userId: "u" },
       { ledgerClient },
       { userId: "u" },
-      { ledger: createTestLedger(), ledgerClient, userId: "u" },
     ]) {
       await expect(
-        createCantonPrivyServer({ ...base, ...moved } as never),
-      ).rejects.toThrowError(
-        /ledgerClient and userId moved to @fairmint\/canton-privy-sdk\/node-sdk: use createNodeSdkCantonPrivyServer/u,
-      );
+        createCantonPrivyServer({ ...base, ...withoutLedger } as never),
+      ).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message: expect.stringMatching(/ledger is required/u),
+      });
     }
   });
 

@@ -1690,7 +1690,7 @@ describe("createNodeSdkCip103Ledger", () => {
     expect(gets).toEqual(["https://participant.example/v2/state/ledger-end"]);
   });
 
-  it("prepares under the backend's scheme and forwards its maxRecordTime exactly when given", async () => {
+  it("prepares under the backend's scheme and forwards maxRecordTime exactly under V3", async () => {
     // The backend owns the scheme: the port has no scheme of its own and sends what each call names.
     const v2 = fakeClient(() => ({
       preparedTransaction: "dHg=",
@@ -1755,7 +1755,7 @@ describe("createNodeSdkCip103Ledger", () => {
     });
   });
 
-  it("refuses the hashingSchemeVersion it no longer takes, naming the backend option", () => {
+  it("refuses a hashingSchemeVersion option, naming the backend option that takes it", () => {
     const { client } = fakeClient(() => ({}));
     for (const hashingSchemeVersion of [
       "HASHING_SCHEME_VERSION_V3",
@@ -1772,7 +1772,7 @@ describe("createNodeSdkCip103Ledger", () => {
         expect.objectContaining({
           code: "INVALID_SIGNING_REQUEST",
           message:
-            "hashingSchemeVersion moved to the backend: pass it to createCantonPrivyServer, createNodeSdkCantonPrivyServer or createCantonPrivyCip103Backend.",
+            "hashingSchemeVersion is the backend's option, not the port's: pass it to createCantonPrivyServer, createNodeSdkCantonPrivyServer or createCantonPrivyCip103Backend.",
         }),
       );
     }

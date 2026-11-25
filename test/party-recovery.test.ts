@@ -21,6 +21,7 @@ import {
   onboardCantonPrivyParty as onboardManagedParty,
   type CantonPrivyCip103Op,
   type CantonPrivyPartyAllocatedEvent,
+  type CantonPrivyPartyLedger,
 } from "../src/server.js";
 import {
   createNodeSdkPartyLedger,
@@ -72,7 +73,7 @@ async function backendWith(
 ) {
   const partyLedger =
     options.partyLedger === undefined
-      ? createTestPartyLedger({ lookup: true })
+      ? createTestPartyLedger()
       : options.partyLedger;
   const backend = await createCantonPrivyCip103Backend<string>({
     audience: AUDIENCE,
@@ -151,7 +152,6 @@ describe("backend findParty", () => {
     );
     const { backend, partyLedger } = await backendWith({
       partyLedger: createTestPartyLedger({
-        lookup: true,
         existing: [key.partyId],
       }),
       onAllocated,
@@ -200,7 +200,6 @@ describe("backend findParty", () => {
     const other = await createEd25519Key("bob");
     const { backend } = await backendWith({
       partyLedger: createTestPartyLedger({
-        lookup: true,
         existing: [key.partyId],
         hostedHere: false,
       }),
@@ -240,20 +239,44 @@ describe("backend findParty", () => {
     }
   });
 
-  it("is -32601 without onboarding or without a ledger lookup", async () => {
+  it("is -32601 without onboarding", async () => {
     const key = await createEd25519Key();
-    for (const partyLedger of [null, createTestPartyLedger()]) {
-      const { backend } = await backendWith({ partyLedger });
-      await expect(findPartyCall(backend, key)).resolves.toMatchObject({
-        status: 404,
-        body: { error: { code: -32601 } },
+    const { backend } = await backendWith({ partyLedger: null });
+    await expect(findPartyCall(backend, key)).resolves.toMatchObject({
+      status: 404,
+      body: { error: { code: -32601 } },
+    });
+  });
+
+  it("refuses a party port without findParty or listParties at construction", async () => {
+    for (const missing of ["findParty", "listParties"] as const) {
+      const partyLedger: Record<string, unknown> = {
+        ...createTestPartyLedger(),
+      };
+      delete partyLedger[missing];
+      await expect(
+        createCantonPrivyCip103Backend<string>({
+          audience: AUDIENCE,
+          secret: SECRET,
+          ledger: createTestLedger(),
+          synchronizerId: SYNCHRONIZER,
+          resolveAccount: async (_auth, claimed) => claimed,
+          onboarding: {
+            ledger: partyLedger as unknown as CantonPrivyPartyLedger,
+            authorizeParty: () => true,
+          },
+        }),
+        missing,
+      ).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message: expect.stringMatching(/onboarding must be/u),
       });
     }
   });
 
   it("classifies a failed lookup, not submitted", async () => {
     const key = await createEd25519Key();
-    const partyLedger = createTestPartyLedger({ lookup: true });
+    const partyLedger = createTestPartyLedger();
     partyLedger.findPartyMock.mockRejectedValueOnce({ status: 503 });
     const { backend } = await backendWith({ partyLedger });
     await expect(findPartyCall(backend, key)).resolves.toMatchObject({
@@ -326,8 +349,7 @@ describe("onboarding with recovery", () => {
     } = {},
   ) {
     const key = await createEd25519Key();
-    const partyLedger =
-      options.partyLedger ?? createTestPartyLedger({ lookup: true });
+    const partyLedger = options.partyLedger ?? createTestPartyLedger();
     const { backend } = await backendWith({ partyLedger });
     const ops: string[] = [];
     const sent: Record<string, unknown>[] = [];
@@ -410,17 +432,29 @@ describe("onboarding with recovery", () => {
     expect(setup.signRawHash).toHaveBeenCalledTimes(1);
   });
 
-  it("falls back to creation against a backend without findParty (rc.5), and never after another lookup failure", async () => {
-    const legacy = await userSignedSetup({
-      partyLedger: createTestPartyLedger(),
+  it("never creates after a failed lookup: -32601 from findParty, a ledger failure or a transport failure", async () => {
+    // A backend answering findParty with -32601 is a failed lookup, not "no lookup": nothing is prepared or signed.
+    const noLookup = await userSignedSetup({
+      client: (inner) => ({
+        call: async (op, account, params, options) => {
+          if (op === "findParty") {
+            throw new CantonPrivyCip103Error(-32601, "Unknown operation.");
+          }
+          return inner.call(op, account, params, options);
+        },
+      }),
     });
-    await expect(legacy.onboard({ partyHint: "alice" })).resolves.toMatchObject(
-      {
-        outcome: "created",
-        recovered: false,
-      },
-    );
-    expect(legacy.ops).toEqual(["findParty", "prepareParty", "allocateParty"]);
+    await expect(
+      noLookup.onboard({ partyHint: "alice" }),
+    ).rejects.toMatchObject({
+      code: -32601,
+      data: { submitted: false },
+    });
+    expect(noLookup.ops).toEqual([]);
+    expect(noLookup.appConfirm).not.toHaveBeenCalled();
+    expect(noLookup.signRawHash).not.toHaveBeenCalled();
+    expect(noLookup.partyLedger.generateTopology).not.toHaveBeenCalled();
+    expect(noLookup.partyLedger.allocate).not.toHaveBeenCalled();
 
     const failing = await userSignedSetup();
     failing.partyLedger.findPartyMock.mockRejectedValueOnce({ status: 503 });
@@ -457,10 +491,7 @@ describe("onboarding with recovery", () => {
 
   it("creates a short default hint with a stable request ID when they are omitted", async () => {
     const setup = await userSignedSetup({
-      partyLedger: createTestPartyLedger({
-        lookup: true,
-        list: true,
-      }),
+      partyLedger: createTestPartyLedger(),
     });
     // The first run's allocation answer is lost: the second run must send the same request.
     const hint = "wallet";
@@ -584,7 +615,7 @@ describe("onboarding with recovery", () => {
       existing: true,
     });
     const policy = allowAllPolicy();
-    const partyLedger = createTestPartyLedger({ lookup: true });
+    const partyLedger = createTestPartyLedger();
     const { backend } = await backendWith({ partyLedger });
     const onboard = () =>
       onboardManagedParty({

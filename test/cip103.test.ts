@@ -2908,7 +2908,7 @@ describe("privy-managed provider", () => {
       }),
     ).rejects.toMatchObject({ code: "MANAGED_POLICY_INVALID" });
     for (const missing of [
-      "findWalletByExternalIds",
+      "findWalletByExternalId",
       "createWallet",
       "rawSign",
     ] as const) {
@@ -2927,7 +2927,7 @@ describe("privy-managed provider", () => {
         missing,
       ).rejects.toThrowError(/wallet\.privy/u);
     }
-    expect(setup.adapter.findWalletByExternalIds).not.toHaveBeenCalled();
+    expect(setup.adapter.findWalletByExternalId).not.toHaveBeenCalled();
   });
 
   it("refuses a wallet with no authorization key, before Privy, without leaking it", async () => {
@@ -2969,7 +2969,7 @@ describe("privy-managed provider", () => {
       expect(text, name).not.toContain("secret-ref-XYZ");
       expect(text, name).not.toContain(real.publicKeyDerBase64);
     }
-    expect(setup.adapter.findWalletByExternalIds).not.toHaveBeenCalled();
+    expect(setup.adapter.findWalletByExternalId).not.toHaveBeenCalled();
     expect(setup.adapter.createWallet).not.toHaveBeenCalled();
     expect(setup.adapter.rawSign).not.toHaveBeenCalled();
     expect(setup.wallet.policy.authorize).not.toHaveBeenCalled();
@@ -3267,7 +3267,7 @@ describe("wallet kind", () => {
         });
       }
     }
-    expect(adapter.findWalletByExternalIds).not.toHaveBeenCalled();
+    expect(adapter.findWalletByExternalId).not.toHaveBeenCalled();
     expect(client.call).not.toHaveBeenCalled();
   });
 });

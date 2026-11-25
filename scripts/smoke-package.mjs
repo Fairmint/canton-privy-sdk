@@ -179,7 +179,7 @@ try {
       '    "createCantonPrivyOperationIssuer",',
       '    "assertPrivyIdentityLinkedSolanaKey",',
       '    "findPrivyIdentityLinkedSolanaKey",',
-      "    // Moved to @fairmint/canton-privy-sdk/node-sdk (0.1.0-rc.14).",
+      "    // Served by @fairmint/canton-privy-sdk/node-sdk.",
       '    "createNodeSdkCip103Ledger",',
       '    "createNodeSdkPartyLedger",',
       "  ],",

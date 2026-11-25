@@ -231,7 +231,6 @@ describe("InMemoryPrivyAdapter", () => {
     const authorizationKey = authorizationKeys.get();
     const input = {
       externalId: "managed-wallet-1",
-      chainType: "canton" as const,
       displayName: "Managed wallet",
       ownerAuthorizationPublicKeyDerBase64: authorizationKey.publicKeyDerBase64,
       policyIds: ["policy-1"] as const,

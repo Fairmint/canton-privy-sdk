@@ -29,8 +29,8 @@ export type CantonPrivyPartyHintError = ExternalPartyHintError;
  * the hints the key's parties already have (`listParties`' `partyHint`s, or {@link cantonPrivyPartyChoices}' rows).
  * node-sdk's `validateExternalPartyHint`.
  *
- * Only for new names: an existing party keeps its hint, which may be an older, longer one (rc.6's
- * `privy-<16 hex>` passes, but parties made by other tools may not), so check `taken` first and recover an existing
+ * Only for new names: an existing party keeps its hint, which may be longer or use other characters (for example one
+ * made by another tool), so check `taken` first and recover an existing
  * party by its own hint without validating it. The rule is deliberately narrower than what the participant accepts,
  * so a hint is short, readable and safe in a URL. The hint is public and permanent on the ledger: never personal data.
  */

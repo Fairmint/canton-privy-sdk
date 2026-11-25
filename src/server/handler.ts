@@ -227,12 +227,6 @@ export async function createCantonPrivyServer<TApp = unknown>(
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
 
-  // rc.13 and earlier took node-sdk's client here; refuse it by name so an upgrading JavaScript caller learns where it went.
-  if (isRecord(options) && ("ledgerClient" in options || "userId" in options)) {
-    throw invalid(
-      "ledgerClient and userId moved to @fairmint/canton-privy-sdk/node-sdk: use createNodeSdkCantonPrivyServer, or pass ledger and onboarding.ledger.",
-    );
-  }
   if (options.ledger === undefined) {
     throw invalid(
       "ledger is required: pass a CantonPrivyCip103Ledger, or use createNodeSdkCantonPrivyServer from @fairmint/canton-privy-sdk/node-sdk.",

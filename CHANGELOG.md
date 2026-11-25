@@ -68,6 +68,34 @@
 
 ### Breaking
 
+- **No backward compatibility.** The SDK keeps no shim for an earlier release candidate:
+  - `createCantonPrivyServer` no longer recognizes `ledgerClient` or `userId`: they are not options, and without
+    `ledger` construction is refused as "ledger is required".
+  - `privyNodeAuthorizationKey` refuses a `wallet-api:` key (`AUTHORIZATION_KEY_UNAVAILABLE`, without echoing it); only
+    Privy's `wallet-auth:` prefix is read.
+  - `CantonPrivyManagedWallet.legacyExternalIds` is gone. The managed-wallet adapter's
+    `findWalletByExternalIds({ externalIds, chainType, signal? })` is now `findWalletByExternalId({ externalId,
+signal? })`, and the core requires the wallet's external ID to be exactly the derived one.
+  - The SDK's own one-value `chainType` is gone: `CantonPrivyManagedWallet.chainType`, the adapter's `createWallet`
+    and lookup inputs, `PrivyManagedWalletRecord.chainType`, `PrivyLinkedCantonWallet.chainType` and the
+    `PrivyManagedChain` type. Privy's own `chainType`/`chain_type` fields stay. `/privy-node` creates `canton` wallets
+    and refuses any other chain type Privy reports (`PRIVY_INVALID_RESPONSE`); the core's exact address check (the
+    key's Canton fingerprint) still refuses a Solana or Stellar wallet. **Managed external IDs change**: a managed
+    wallet's external ID is now `deriveCantonPrivyStableId("canton_privy", [resourceKey])`, so an existing managed
+    wallet is not found under it. With `allowCreate: false` that is `MANAGED_WALLET_REQUIRES_RECOVERY`; with
+    `allowCreate: true` a new wallet is created, which is a new key and so a new party (accepted).
+  - `CantonPrivyPartyLedger.findParty` and `listParties` are required; a port without either is refused at
+    construction ("onboarding must be …"). The backend no longer answers `findParty` or `listParties` with -32601 for
+    a port without them, and `listParties` no longer looks up the `privy-<16 hex>` hint on its own: only the requested
+    hints.
+  - The wire's `listParties` result drops `hintsChecked`; the browser refuses an answer carrying anything but
+    `parties` and `complete` (`TRANSPORT_INVALID_RESPONSE`). The browser's placeholder account for `listParties` is
+    its first requested hint's party ID.
+  - A `listParties` or `findParty` refusal (-32601, 4200 or 4100) is an error, thrown not submitted, never a fallback
+    to a default hint or to creating without a lookup. `CantonPrivyPartyLookup` loses `{ status: "unavailable" }`,
+    and the session loses the `lookup-unavailable` refusal: a failed lookup is the step's error and binds nothing.
+  - `prepareSubmission`'s `maxRecordTime` is required under V3 (see below).
+
 - **`CantonPrivyPartyLedger` requires `participantId(): Promise<string>`**, the participant's unique identifier
   (`name::1220…`, as the Ledger API's `GET /v2/parties/participant-id` names it, without a `PAR::` prefix): the only
   participant a party's topology may host it on. A port without it is refused at construction ("onboarding must
@@ -85,9 +113,10 @@
   Passing the option refuses construction with `INVALID_SIGNING_REQUEST`, naming the backend option that replaces it.
 - **Ports must return a transaction prepared during the call**: its `preparationTime` within the prepare call ±5
   minutes (`CANTON_PRIVY_CIP103_CLOCK_SKEW_MS`). Test doubles that hard-code a `preparationTime` are refused.
-- **Under V3, `maxRecordTime` is required.** The backend sends `input.maxRecordTime` under V3 only; the port must
-  forward it whenever it is given, and the transaction must carry it. The participant may set it earlier than
-  requested, never later.
+- **Under V3, `maxRecordTime` is required.** `prepareSubmission`'s input is a union on the scheme: under
+  `HASHING_SCHEME_VERSION_V3` it carries a required `maxRecordTime`, under `HASHING_SCHEME_VERSION_V2` none (V2's hash
+  cannot cover it). The port forwards it under V3, and the transaction must carry it. The participant may set it earlier
+  than requested, never later.
 
 - **The core no longer depends on a Canton client.** `@fairmint/canton-node-sdk` is now an optional peer dependency
   (`>=0.0.297 <0.1.0`), used only by the new `@fairmint/canton-privy-sdk/node-sdk` entry (server only). The root,
@@ -97,23 +126,13 @@
   `CantonPrivyNodeSdkLedgerClient` and `CantonPrivyNodeSdkRequestConfig`. Install `@fairmint/canton-node-sdk` to use
   them; without it, importing `/node-sdk` fails with `ERR_MODULE_NOT_FOUND`.
 - `createCantonPrivyServer` no longer takes `ledgerClient` or `userId`: `ledger` is required (and `onboarding.ledger`,
-  unless `onboarding: false`). Passing either refuses construction with `INVALID_SIGNING_REQUEST` naming `/node-sdk`.
-  The new `createNodeSdkCantonPrivyServer` (`/node-sdk`) takes the same options as before, `ledgerClient` and `userId`
-  included, with the same checks (`userId` required; without `synchronizerId`, a client with a configured party).
-  `CantonPrivyServerOptions` (`/server`) and `CantonPrivyNodeSdkServerOptions` (`/node-sdk`) name the options.
+  unless `onboarding: false`); without `ledger` it refuses construction with `INVALID_SIGNING_REQUEST` ("ledger is
+  required"). The new `createNodeSdkCantonPrivyServer` (`/node-sdk`) takes `ledgerClient` and `userId`, with the same
+  checks (`userId` required; without `synchronizerId`, a client with a configured party). `CantonPrivyServerOptions`
+  (`/server`) and `CantonPrivyNodeSdkServerOptions` (`/node-sdk`) name the options.
 
   ```ts
-  // Before (rc.13)
-  import {
-    createCantonPrivyServer,
-    createNodeSdkCip103Ledger,
-  } from "@fairmint/canton-privy-sdk/server";
-  const server = await createCantonPrivyServer({
-    ledgerClient,
-    userId,
-    ...options,
-  });
-  // After: npm install @fairmint/canton-node-sdk
+  // npm install @fairmint/canton-node-sdk
   import {
     createNodeSdkCantonPrivyServer,
     createNodeSdkCip103Ledger,
@@ -145,9 +164,9 @@
 authorizationContext })` takes the app's `PrivyClient` (typed as `PrivyNodeClient`, the part it calls) and a function
   from the wallet's `authorizationKey.keyRef` to Privy's authorization context (`authorization_private_keys`, or
   `sign_fns` for a KMS); `privyNodeAuthorizationKey({ keyRef, privateKey })` derives the `{ keyRef,
-publicKeyDerBase64 }` the wallet config takes from Privy's base64 PKCS#8 P-256 key (a `wallet-auth:` prefix, or the
-  legacy `wallet-api:` one `@privy-io/node` still accepts, is ignored). The adapter looks wallets up by `external_id`
-  in order, archived ones included, refuses an archived wallet (`WALLET_OWNERSHIP_MISMATCH`: restored in Privy, never
+publicKeyDerBase64 }` the wallet config takes from Privy's base64 PKCS#8 P-256 key (a `wallet-auth:` prefix is
+  ignored). The adapter looks the wallet up by its `external_id`, archived ones included, refuses a wallet of any chain
+  type but `canton` (`PRIVY_INVALID_RESPONSE`) and an archived wallet (`WALLET_OWNERSHIP_MISMATCH`: restored in Privy, never
   replaced by a new wallet and so a new party), reads the owner from the wallet's key quorum and refuses (`WALLET_OWNERSHIP_MISMATCH`, before
   any signing) an owner that is not exactly one key at threshold 1 without users or nested quorums, a wallet with
   additional signers, and an exported or imported wallet; it creates `canton` wallets owned by the authorization key
@@ -156,7 +175,7 @@ publicKeyDerBase64 }` the wallet config takes from Privy's base64 PKCS#8 P-256 k
   throws (retryable, no cause: no request reached Privy). Privy failures are
   `PRIVY_UNAVAILABLE` with `safeContext.privyStatus` only and no `cause`, since Privy's errors echo the response body;
   the app secret, the authorization key and signatures never reach a message, `safeContext` or `cause`. Every exact
-  check (key, chain, address, external ID, owner key, policy set, signature) stays in the core. Tested against a fake
+  check (key, address, external ID, owner key, policy set, signature) stays in the core. Tested against a fake
   Privy HTTP API through a real `PrivyClient`.
 - `PrivyNodeClient` and `PrivyNodeManagedWalletAdapterOptions` types.
 
@@ -200,8 +219,8 @@ executeBefore, the maxRecordTime the prepared transaction carries)`, read from t
   `submitted: false`), even under a custom `authorizeCommand`; the default token-wallet policy already refused a past
   one. A transaction whose `maxRecordTime` is later than requested, or leaves less than a second to sign once the
   ledger answered, is -32603 `submitted: false` and nothing is issued.
-- `CantonPrivyCip103Ledger.prepareSubmission` gains `input.maxRecordTime` (ISO-8601), given under
-  `HASHING_SCHEME_VERSION_V3` only. Ports forward it as the prepare request's `maxRecordTime` whenever it is given
+- `CantonPrivyCip103Ledger.prepareSubmission` gains `input.maxRecordTime` (ISO-8601), required under
+  `HASHING_SCHEME_VERSION_V3` and absent under V2. Ports forward it as the prepare request's `maxRecordTime`
   (**Breaking**, see above: a V3 transaction without it is refused). `createNodeSdkCip103Ledger` does.
 - The internal issuer takes an optional `notAfterMs` and issues `expiresAt = min(issuedAt + ttlMs, notAfterMs)`.
 - With a longer lifetime, execute's ledger deduplication period grows with it (up to 24 hours + 5 minutes, still under
@@ -248,7 +267,7 @@ executeBefore, the maxRecordTime the prepared transaction carries)`, read from t
   `maxRecordTime` ignored, a later or under-a-second `maxRecordTime` in the transaction refused, a V2 transaction
   carrying `maxRecordTime` refused through the real hash check (`FIELD_NOT_COVERED_BY_SCHEME`), a past
   `executeBefore` under a permissive policy, the default provider refusing a 6-minute operation, and
-  `createNodeSdkCip103Ledger` posting `maxRecordTime` only when given and only under V3. The test ledger, like
+  `createNodeSdkCip103Ledger` posting `maxRecordTime` exactly under V3. The test ledger, like
   `createNodeSdkCip103Ledger`, forwards `maxRecordTime` under V3 only.
 - Prepared-transaction binding: a correctly hashed transaction acting as another party, as the party and another, as
   no one, under another command ID, on another synchronizer, or on a synchronizer whose id only starts with the
@@ -256,9 +275,9 @@ executeBefore, the maxRecordTime the prepared transaction carries)`, read from t
   V3. The captured participant vectors (which act as the vectors' own party, whose key the tests do not hold) are now
   checked directly (hash and metadata) and, end to end, refused as another party's transaction after their hash
   matched; end-to-end signing and execute run on transactions built with the same hashing library.
-- `/privy-node`: an archived wallet (current or legacy external ID) is found (`include_archived`) and refused, never
+- `/privy-node`: an archived wallet is found (`include_archived`, by its one external ID) and refused, never
   replaced, with or without `allowCreate`; a throwing `sign_fns` signer is `AUTHORIZATION_KEY_UNAVAILABLE`, retryable,
-  with no cause and no raw-sign request; `privyNodeAuthorizationKey` accepts the legacy `wallet-api:` prefix; the
+  with no cause and no raw-sign request; `privyNodeAuthorizationKey` refuses the `wallet-api:` prefix; the
   managed seam raw-signs under the validated key reference even when the app's config object changes during the
   wallet lookup. The fake Privy API hides archived wallets unless `include_archived=true`, as Privy does.
 - `npm run check:boundaries`: the root and `/browser` graphs refuse `@canton-network/core-tx-hashing` and
@@ -290,6 +309,20 @@ executeBefore, the maxRecordTime the prepared transaction carries)`, read from t
 - A managed wallet with no authorization key (missing, empty or blank fields, not base64) is refused on the provider,
   onboarding (with `allowCreate`) and `/privy-node` paths before any Privy request, wallet creation, policy call or
   ledger call, without its key reference or key in the error or `toSafeCantonPrivyError`.
+
+- No backward compatibility, refusals in place of fallbacks: `createCantonPrivyServer` without `ledger` (with or
+  without `ledgerClient`/`userId`) is "ledger is required"; a `wallet-api:` authorization key is refused without
+  echoing it; the managed wallet is looked up once, by the external ID derived from `resourceKey` alone, and without
+  `allowCreate` a missing one is `MANAGED_WALLET_REQUIRES_RECOVERY` with no create, policy, raw signing or ledger call;
+  a record whose address is the key's Solana or Stellar address is `WALLET_PUBLIC_KEY_MISMATCH` before the policy and
+  raw signing, and `/privy-node` refuses a Privy `solana` or `stellar` wallet before any signing; a party port without
+  `findParty` or `listParties` is refused at construction; a backend answering `findParty` with -32601 fails
+  onboarding with nothing prepared, approved or signed; `listParties` refused with -32601, 4200 or 4100 fails listing
+  and default onboarding, not submitted, with nothing looked up or prepared; the browser refuses a party list carrying
+  `hintsChecked`; `listParties` looks up only the requested hints; the session fails a choice or recovery whose lookup
+  fails, binding nothing and keeping the hint taken. A repeat onboarding now recovers through the lookup; the
+  idempotent allocation (`already-existed`) is tested with a lookup that misses. Removed with their features: the
+  legacy external-ID order, `hintsChecked`, the rc.5 create-without-lookup and the rc.6 default-hint fallbacks.
 
 ### Dependencies
 

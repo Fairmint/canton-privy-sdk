@@ -32,7 +32,7 @@ export interface CantonPrivyNodeSdkLedgerClient {
   makeGetRequest<T>(
     url: string,
     config?: CantonPrivyNodeSdkRequestConfig,
-    /** node-sdk's `HttpReadRequestOptions`: `signal` aborts the request (an older client may ignore it). */
+    /** node-sdk's `HttpReadRequestOptions`: `signal` aborts the request. */
     options?: { readonly signal?: AbortSignal },
   ): Promise<T>;
   makePostRequest<T, Body = unknown>(
@@ -53,9 +53,9 @@ export interface CantonPrivyNodeSdkLedgerClient {
  * The backend's {@link CantonPrivyCip103Ledger} over `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, ready to use:
  *
  * - `prepareSubmission` posts `/v2/interactive-submission/prepare` as `userId`, acting as the party only (`actAs:
- *   [partyId]`, `readAs: []`) under the backend's `hashingSchemeVersion`, forwards the backend's `maxRecordTime` (the
- *   operation's expiry, given under V3 only) when given, and returns the prepared hash as hex (which the backend
- *   recomputes from the transaction and binds to the request, before anything is signed).
+ *   [partyId]`, `readAs: []`) under the backend's `hashingSchemeVersion`, forwards the required V3 `maxRecordTime` (the
+ *   operation's expiry; V2 has none), and returns the prepared hash as hex (which the backend recomputes from the
+ *   transaction and binds to the request, before anything is signed).
  * - `executeSubmissionAndWait` posts `/v2/interactive-submission/executeAndWait` as the same `userId` with the party's
  *   Ed25519 signature and the backend's deduplication period, so the participant refuses a replay of a signed operation
  *   on any instance. The client's errors pass through for the backend to classify.
@@ -75,12 +75,12 @@ export function createNodeSdkCip103Ledger(options: {
    */
   readonly synchronizerParty?: string;
 }): Required<CantonPrivyCip103Ledger> {
-  // The port took a scheme before rc.14; refuse it by name rather than silently preparing under the backend's default.
+  // The port prepares under the scheme each call names; refuse the option rather than silently ignore a scheme the caller meant.
   if (isRecord(options) && "hashingSchemeVersion" in options) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "hashingSchemeVersion moved to the backend: pass it to createCantonPrivyServer, createNodeSdkCantonPrivyServer or createCantonPrivyCip103Backend.",
+      "hashingSchemeVersion is the backend's option, not the port's: pass it to createCantonPrivyServer, createNodeSdkCantonPrivyServer or createCantonPrivyCip103Backend.",
     );
   }
   const { ledgerClient } = options;
@@ -124,9 +124,9 @@ export function createNodeSdkCip103Ledger(options: {
             input.packageIdSelectionPreference ?? [],
           verboseHashing: false,
           hashingSchemeVersion: input.hashingSchemeVersion,
-          // The operation's expiry (the backend gives it under V3, whose hash covers it): the synchronizer refuses the
-          // transaction recorded after it.
-          ...(input.maxRecordTime !== undefined
+          // The operation's expiry, required under V3, whose hash covers it: the synchronizer refuses the transaction
+          // recorded after it.
+          ...(input.hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
             ? { maxRecordTime: input.maxRecordTime }
             : {}),
         },

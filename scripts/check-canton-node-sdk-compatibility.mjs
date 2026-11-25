@@ -127,10 +127,12 @@ async function preparedTransactionFor(input, note) {
         synchronizerId: input.synchronizerId,
         transactionUuid: "53a00b41-b390-4313-80eb-f3ae2f7112e1",
         // Prepared now (the backend refuses a transaction prepared outside its prepare call), with the expiry the
-        // backend asks for under V3.
+        // backend requires under V3 (V2 has none).
         preparationTime: BigInt(Date.now()) * 1000n,
         inputContracts: [],
-        ...(input.maxRecordTime !== undefined ? { maxRecordTime: BigInt(Date.parse(input.maxRecordTime)) * 1000n } : {}),
+        ...(input.hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
+          ? { maxRecordTime: BigInt(Date.parse(input.maxRecordTime)) * 1000n }
+          : {}),
       },
     }),
   );
@@ -405,15 +407,13 @@ const managedKey = generateKeyPairSync("ed25519");
 const managedPublicKeyBase64 = managedKey.publicKey.export({ type: "spki", format: "der" }).toString("base64");
 const wallets = new Map();
 const privy = {
-  async findWalletByExternalIds({ externalIds }) {
-    for (const id of externalIds) if (wallets.has(id)) return wallets.get(id);
-    return null;
+  async findWalletByExternalId({ externalId }) {
+    return wallets.get(externalId) ?? null;
   },
   async createWallet(input) {
     const wallet = {
       walletId: "managed-wallet-1",
       externalId: input.externalId,
-      chainType: input.chainType,
       address: deriveCantonEd25519PublicKeyFingerprint(managedPublicKeyBase64),
       publicKeyBase64: managedPublicKeyBase64,
       ownerAuthorizationPublicKeyDerBase64: input.ownerAuthorizationPublicKeyDerBase64,
@@ -429,7 +429,6 @@ const privy = {
 const managedWallet = {
   kind: "privy-managed",
   resourceKey: "compat/treasury",
-  chainType: "canton",
   displayName: "Compat treasury",
   authorizationKey: {
     keyRef: "memory://compat",
@@ -591,7 +590,7 @@ assert.deepEqual(portDiscovered, {
   complete: true,
   suggestedHint: "nick-2",
 });
-// One listing scan; the exact lookups of the rc.6 default and the requested hints follow it.
+// One listing scan; the exact lookups of the requested hints follow it.
 assert.equal(partyGets.filter((url) => url.includes("/v2/parties?")).length, 1);
 holders.add(onboarded.partyId);
 const serverProvider = await createCantonPrivyCip103Provider({
@@ -641,12 +640,12 @@ await assert.rejects(
     secret: "compatibility-server-secret-32-bytes!!",
     verifyRequest: async () => null,
   }),
-  /moved to @fairmint.canton-privy-sdk.node-sdk/,
+  /ledger is required/,
 );
-// The scheme belongs to the backend: a JavaScript caller still passing it to the port is refused, not run under V2.
+// The scheme belongs to the backend: a JavaScript caller passing it to the port is refused, not silently ignored.
 assert.throws(
   () => createNodeSdkCip103Ledger({ ledgerClient: nodeSdkClient, userId: "app-user", hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3" }),
-  /hashingSchemeVersion moved to the backend/,
+  /hashingSchemeVersion is the backend's option, not the port's/,
 );
 await assert.rejects(
   createNodeSdkCantonPrivyServer({

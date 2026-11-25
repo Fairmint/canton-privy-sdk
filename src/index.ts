@@ -696,19 +696,14 @@ export interface CantonPrivyCip103Wire {
   /**
    * Every party of the account's key that this participant knows: the parties whose namespace is the key's
    * fingerprint (parties of the key on other participants are not visible). The account is any party ID in that
-   * namespace (the browser sends rc.6's `deriveCantonPrivyPartyId(key)`); only its key counts, so `resolveAccount`
-   * must not require the app's own party record for it. `hints` (at most 8) are looked up exactly as well when the
-   * participant's list could not be read to the end, so a hint the app is about to suggest or recover is never missed.
-   * When they could not be (an incomplete list and a port without `findParty`), the answer carries
-   * `hintsChecked: false`: the parties the scan found still count, but no hint outside them is known to be free.
-   * A read: it creates and records nothing.
+   * namespace (the browser sends its first requested hint's party ID, `hints[0]::fingerprint`); only its key counts,
+   * so `resolveAccount` must not require the app's own party record for it. `hints` (at most 8) are looked up exactly
+   * as well when the participant's list does not show them, so a hint the app is about to suggest or recover is never
+   * missed. A read: it creates and records nothing.
    */
   readonly listParties: {
     readonly params: { readonly hints?: readonly string[] };
-    readonly result: CantonPrivyPartyList & {
-      /** False when the requested `hints` were not looked up (absent when they were, or when none were asked). */
-      readonly hintsChecked?: false;
-    };
+    readonly result: CantonPrivyPartyList;
   };
 }
 
@@ -848,10 +843,9 @@ export function suggestCantonPrivyPartyHint(
 }
 
 /**
- * The rc.6 default party hint for a key: `privy-` and the 16 hex characters after the fingerprint's `1220` multihash
- * prefix. Deterministic. Onboarding no longer defaults to it (it suggests a short hint, see
- * {@link suggestCantonPrivyPartyHint}), but `listParties` still looks it up exactly, so a party created under it is
- * always found and recovered.
+ * A deterministic party hint for a key: `privy-` and the 16 hex characters after the fingerprint's `1220` multihash
+ * prefix. The managed onboarding's default, and default browser onboarding's when an incomplete list shows no hosted
+ * party (otherwise it suggests a short hint, see {@link suggestCantonPrivyPartyHint}).
  */
 export function deriveCantonPrivyPartyHint(publicKeyBase64: string): string {
   return `privy-${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64).slice(4, 20)}`;

@@ -73,9 +73,11 @@ export interface PrivyNodeManagedWalletAdapterOptions {
 /**
  * A {@link PrivyManagedWalletAdapter} over `@privy-io/node`:
  *
- * - `findWalletByExternalIds` lists Privy's wallets by `external_id`, in order (current first, then legacy), for any
- *   chain type, so a legacy ID naming another chain's wallet is refused by the core rather than replaced. Two wallets
- *   for one ID are `PRIVY_INVALID_RESPONSE`.
+ * - `findWalletByExternalId` lists Privy's wallets by `external_id`, archived ones included, for any chain type. Two
+ *   wallets for one ID are `PRIVY_INVALID_RESPONSE`; an archived wallet is `WALLET_OWNERSHIP_MISMATCH` (restored in
+ *   Privy, never replaced).
+ * - A wallet of any chain type but `canton` is `PRIVY_INVALID_RESPONSE`, before any signing (the core's exact address
+ *   check refuses one too).
  * - The owner is read from the wallet's key quorum (`owner_id`): exactly one authorization key, threshold 1, no users,
  *   no nested quorums, and the wallet has no additional signers and was never exported or imported. Anything else is
  *   `WALLET_OWNERSHIP_MISMATCH`.
@@ -113,6 +115,14 @@ export function createPrivyNodeManagedWalletAdapter(
     signal: AbortSignal | undefined,
   ): Promise<PrivyManagedWalletRecord> {
     if (!isRecord(wallet)) throw invalidWallet();
+    // Only Privy's canton wallet: its address is the key's Canton fingerprint (which the core checks exactly).
+    if (wallet.chain_type !== "canton") {
+      throw new CantonPrivyError(
+        "PRIVY_INVALID_RESPONSE",
+        "wallet",
+        "The managed Privy wallet is not a canton wallet.",
+      );
+    }
     const additionalSigners: unknown = wallet.additional_signers;
     if (
       typeof wallet.owner_id !== "string" ||
@@ -166,8 +176,6 @@ export function createPrivyNodeManagedWalletAdapter(
     return {
       walletId: wallet.id,
       externalId: wallet.external_id ?? "",
-      // Checked by the core: only `canton` is accepted.
-      chainType: wallet.chain_type as "canton",
       address: wallet.address,
       publicKeyBase64,
       ownerAuthorizationPublicKeyDerBase64: ownerKey,
@@ -178,33 +186,30 @@ export function createPrivyNodeManagedWalletAdapter(
   }
 
   return {
-    async findWalletByExternalIds({ externalIds, signal }) {
-      for (const externalId of externalIds) {
-        let wallets: readonly Wallet[];
-        try {
-          // Archived wallets included: Privy hides them by default, and a hidden wallet would be replaced.
-          const page = await client
-            .wallets()
-            .list(
-              { external_id: externalId, include_archived: true },
-              signal ? { signal } : undefined,
-            );
-          wallets = page.data;
-        } catch (error) {
-          throw privyFailure(error, "wallet", "wallet lookup");
-        }
-        if (!Array.isArray(wallets)) throw invalidWallet();
-        if (wallets.length > 1) {
-          throw new CantonPrivyError(
-            "PRIVY_INVALID_RESPONSE",
-            "wallet",
-            "Privy returned more than one wallet for one external ID.",
+    async findWalletByExternalId({ externalId, signal }) {
+      let wallets: readonly Wallet[];
+      try {
+        // Archived wallets included: Privy hides them by default, and a hidden wallet would be replaced.
+        const page = await client
+          .wallets()
+          .list(
+            { external_id: externalId, include_archived: true },
+            signal ? { signal } : undefined,
           );
-        }
-        const [wallet] = wallets;
-        if (wallet !== undefined) return toRecord(wallet, signal);
+        wallets = page.data;
+      } catch (error) {
+        throw privyFailure(error, "wallet", "wallet lookup");
       }
-      return null;
+      if (!Array.isArray(wallets)) throw invalidWallet();
+      if (wallets.length > 1) {
+        throw new CantonPrivyError(
+          "PRIVY_INVALID_RESPONSE",
+          "wallet",
+          "Privy returned more than one wallet for one external ID.",
+        );
+      }
+      const [wallet] = wallets;
+      return wallet === undefined ? null : toRecord(wallet, signal);
     },
 
     async createWallet(input) {
@@ -212,7 +217,7 @@ export function createPrivyNodeManagedWalletAdapter(
       try {
         // Privy's create takes no abort signal; the core races the abort itself.
         created = await client.wallets().create({
-          chain_type: input.chainType,
+          chain_type: "canton",
           external_id: input.externalId,
           display_name: input.displayName,
           owner: { public_key: input.ownerAuthorizationPublicKeyDerBase64 },
@@ -289,8 +294,7 @@ export function createPrivyNodeManagedWalletAdapter(
 
 /**
  * The {@link PrivyManagedAuthorizationKeyRef} of a Privy authorization private key (base64 PKCS#8 P-256, as Privy's
- * dashboard and `generateP256KeyPair` give it; whitespace and a `wallet-auth:` prefix, or the legacy `wallet-api:` one
- * `@privy-io/node` still accepts, are ignored): its public key, as
+ * dashboard and `generateP256KeyPair` give it; whitespace and a `wallet-auth:` prefix are ignored): its public key, as
  * the base64 DER SPKI Privy names the wallet's owner with. The private key is neither returned nor kept.
  */
 export async function privyNodeAuthorizationKey(input: {
@@ -321,9 +325,7 @@ export async function privyNodeAuthorizationKey(input: {
   if (typeof input.privateKey !== "string") throw unavailable();
   try {
     const der = base64ToBytes(
-      input.privateKey
-        .replace(/\s/gu, "")
-        .replace(/^(?:wallet-auth|wallet-api):/u, ""),
+      input.privateKey.replace(/\s/gu, "").replace(/^wallet-auth:/u, ""),
     );
     const algorithm = { name: "ECDSA", namedCurve: "P-256" } as const;
     const privateKey = await globalThis.crypto.subtle.importKey(

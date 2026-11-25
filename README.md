@@ -3,17 +3,12 @@
 TypeScript helpers for Canton parties whose Ed25519 key is a Privy `canton` wallet, as CIP-0103 (Canton dApp API)
 providers.
 
-> **Canton wallets only (0.1.0-rc.13, breaking).** The SDK creates and recognizes Privy wallets of chain type `canton`
-> only. **Solana and Stellar wallets are no longer supported; a canton wallet is a new key and therefore a new party.**
-> A party ID's namespace is the Canton fingerprint of its key, so a party made from a Solana or Stellar key stays
-> bound to that key: it cannot move to a canton wallet, and this SDK no longer signs for it. Apps with such parties
-> stay on rc.12 until they onboard new ones. Privy's own guide:
-> [Canton](https://docs.privy.io/wallets/using-wallets/other-chains/canton).
-
 A Privy `canton` wallet is Ed25519. Its `address` is its key's Canton fingerprint (`1220` and the 32-byte SHA-256
 digest, lowercase hex), so Privy shows the same fingerprint the party ID ends with (`<hint>::<address>`). Privy signs
 the prepared transaction hash or topology multi-hash directly with raw signing (`0x` and the hash: no rehash, no
-prefix), and the provider verifies every signature against the party's key before anything is submitted.
+prefix), as Privy's [Canton guide](https://docs.privy.io/wallets/using-wallets/other-chains/canton) describes, and the
+provider verifies every signature against the party's key before anything is submitted. Solana and Stellar wallets are
+not supported: a party ID's namespace is its key's fingerprint, so a party belongs to one key.
 
 The package has three core entry points and two optional ones:
 
@@ -159,7 +154,7 @@ What the defaults guarantee:
 | In-memory replay store                                        | A fast first line on **one instance only**: the same operation is accepted once per process. Across instances the ledger's deduplication (above) is the guard; a custom port that cannot forward it needs a shared `replayStore`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `synchronizerId` left out                                     | The participant's one connected synchronizer (`/v2/state/connected-synchronizers` for node-sdk's configured party, or `synchronizerParty`), cached for 60 seconds. None or several is -32603, not submitted: pass `synchronizerId` then.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Approval: the app's `appConfirm`                              | Privy shows no approval UI for a `canton` wallet's raw-hash signature, so `appConfirm` is required (never a silent default) and asked for every signature, after the backend prepared it, before Privy signs. False is 4001; a throw is a not-submitted failure. Only a Privy `canton` embedded wallet whose address is its key's fingerprint is accepted, and every signature is verified against the party's key before it is submitted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Party onboarding                                              | `listCantonPrivyParties` shows the user's key's parties on this participant first (a read, no `writes`). Onboarding recovers an existing party without signing anything; otherwise creates it (which needs `writes`). Without a hint it recovers a hosted party of the key (rc.6's `privy-<16 hex>` first), else creates a short one (`wallet`, or the app's `hintBase`, made unique). The request ID is stable, so a retry targets the same party.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Party onboarding                                              | `listCantonPrivyParties` shows the user's key's parties on this participant first (a read, no `writes`). Onboarding recovers an existing party without signing anything; otherwise creates it (which needs `writes`). Without a hint it recovers a hosted party of the key (`privy-<16 hex>` first), else creates a short one (`wallet`, or the app's `hintBase`, made unique). The request ID is stable, so a retry targets the same party.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `describeCantonPrivySigningIntent`                            | Every token-wallet action is shown with its amount, instrument and admin, the full counterparty, the memo or burn reference; anything else is shown as raw JSON. Every value is shown losslessly: hidden characters, right-to-left characters, unusual whitespace and invisible line breaks are marked `\u{XXXX}` with a warning, and nothing is trimmed or cut. `details` opens with an `Action` line.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Errors and logs                                               | Short messages, a bounded `data.category` (and Canton's error ID) in every ledger failure, ledger refusals mapped to their CIP-0103 codes, and the real cause only to `onError`. The SDK never logs, and `onError` never receives the request, its headers, its body, a binding token, a signature or the secret.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
@@ -220,8 +215,6 @@ Privy identity may hold is the app's choice: apiv2 allows one Canton party per P
 Privy's `useSignRawHash` takes no UI options and shows no approval window, so the app's own dialog (`appConfirm`, fed
 by `describeCantonPrivySigningIntent(intent).details`, or `createCantonPrivyConfirmQueue`) is the approval for every
 signature, and the one to drive in end-to-end tests. Privy may still show its own MFA prompt where the app enabled MFA.
-The rc.12 `approval: "auto" | "prompt"` switch, `provider.setApproval` and `cantonPrivyApprovalState` are gone: there
-is no Privy modal to switch to.
 
 ## Two kinds of Privy wallet
 
@@ -279,7 +272,6 @@ and execute checks.
   whose error reaches `onError` as `cause` unchanged, so it must not quote the token.
 - `network` is the `networkId` the browser provider takes (`canton:<name>`), and `GET` answers it as `networkId`.
 - `createCantonPrivyServer` requires `ledger`, and onboarding then needs `onboarding.ledger` (or `onboarding: false`).
-  It refuses `ledgerClient` and `userId` (rc.13 and earlier took them) with a message naming `/node-sdk`.
 - `createNodeSdkCantonPrivyServer` builds `ledger` (`createNodeSdkCip103Ledger`) and, unless `onboarding` is false or
   names its own `ledger`, `onboarding.ledger` (`createNodeSdkPartyLedger`) over `ledgerClient` as `userId`. Without
   `synchronizerId`, the node-sdk port looks the synchronizer up for `ledgerClient`'s configured party (`getPartyId()`);
@@ -442,8 +434,8 @@ cannot act or execute as it, a participant admin grants `CanActAs` (or `CanExecu
 
 - `prepareSubmission` → `prepareExternalTransaction` with one fixed participant `userId` (the same for execute, or
   command deduplication breaks), `actAs: [partyId]`, `readAs: []`, and the input's `hashingSchemeVersion` (never a
-  scheme of the port's own: an answer under another scheme is refused); forward the input's `maxRecordTime` whenever
-  it is given (the backend gives it under V3 only); return the transaction unchanged, the base64
+  scheme of the port's own: an answer under another scheme is refused); forward `maxRecordTime`, which the input
+  carries under V3 only (required there, absent under V2); return the transaction unchanged, the base64
   `preparedTransactionHash` as hex and the scheme it was hashed under. The backend recomputes the hash from the
   transaction (`@canton-network/core-tx-hashing`) and refuses a mismatch with -32603 before anything is signed, as it
   does a transaction for another party, command ID or synchronizer, one whose `preparationTime` is outside the prepare
@@ -619,7 +611,7 @@ For an app's own party picker, the root entry has pure helpers that return codes
 - `validateCantonPrivyPartyHint(hint, taken?)` (node-sdk's `validateExternalPartyHint`) checks a hint the user typed
   for a **new** party: `null`, or `"empty"`,
   `"too-long"` (over 40), `"charset"` (a letter or digit, then letters, digits, `-` and `_`) or `"taken"`. Existing
-  parties may have longer hints (rc.6's `privy-<16 hex>`, or other tools'): recover those by their own hint, unchecked.
+  parties may have longer hints (made by other tools): recover those by their own hint, unchecked.
 - `cantonPrivyPartyChoices({ parties, publicKeyFingerprint, currentPartyId?, partyPolicy? })` turns the list into rows
   with `current`, `stored`, `listed` and `blocker` (`"not-hosted"` or null). `partyPolicy: { storedPartyId,
 choiceBlocker }` is what the app's server knows: the party it stored for the user (added as an unlisted row when a
@@ -640,8 +632,7 @@ for `hintBase` and `partyHint`, never a display name, an email (or its local par
 Party discovery itself is node-sdk's rule (`@fairmint/canton-node-sdk/external-parties`, browser-safe), built into the
 core as a port of node-sdk 0.0.297's code (the fingerprint, party IDs, hints, errors and `discoverExternalParties`;
 a differential test keeps it identical to node-sdk's), so the core needs no Canton client. Nothing in it is
-Privy-specific, so this package only turns the Privy wallet into its Ed25519 key and keeps the rc.6 `privy-` hint
-lookup. The backend's `listParties` runs `discoverExternalParties` over the port, and the node-sdk port
+Privy-specific, so this package only turns the Privy wallet into its Ed25519 key. The backend's `listParties` runs `discoverExternalParties` over the port, and the node-sdk port
 (`createNodeSdkPartyLedger`, `/node-sdk`) is an adapter over node-sdk's `createExternalPartyDirectory`: it pages `GET /v2/parties`
 and keeps the `::<fingerprint>` parties. The
 participant API has no namespace filter, so this reads the participant's whole party store: one scan answers every key
@@ -650,22 +641,17 @@ is bounded: `listPageSize` 1000, `listMaxPages` 10, `listTimeoutMs` 10 s by defa
 aborted at the deadline). So at the defaults one scan costs at most 10 participant requests, plus at most 9 exact
 lookups per `listParties` when the list is incomplete; `listParties` is charged to the read budget (120 per caller per
 minute). When a bound stops a scan, `complete` is false, and the backend then looks up exactly the hints the browser
-asked for (at most 8) and rc.6's `privy-<16 hex>`. The browser asks for the suggestions in batches of 4 (`wallet` to
+asked for (at most 8). The browser asks for the suggestions in batches of 4 (`wallet` to
 `wallet-4`, then `wallet-5` to `wallet-8`, ...), so `suggestedHint` is always a hint the backend checked; with none
 confirmed free after 16, `listCantonPrivyParties` throws `STATE_CONFLICT` (pass `partyHint`). The lookups stop when
-the request's signal aborts. A port that lists but cannot look up (`listParties` without `findParty`) cannot check the
-hints when its list is incomplete: the backend then answers the parties the scan found with `hintsChecked: false`, and
-the browser takes no hint outside them as free. It recovers a hosted party the scan found, and otherwise offers rc.6's
-`privy-<16 hex>` as `suggestedHint`, as for a backend that cannot list.
+the request's signal aborts. `onboarding.ledger` must implement both `listParties` and `findParty`; construction
+refuses a port without either. A listing failure, -32601, 4100 and 4200 included, is thrown (not submitted), never
+replaced by a default.
 
 Default onboarding opens a new short hint only when the list is complete. When it is incomplete and shows no hosted
-party of the key (another may exist beyond it), onboarding keeps rc.6's `privy-<16 hex>`: the same party for the key
-every time, recovered when it exists, else created. A hosted party found in an incomplete list is still recovered,
+party of the key (another may exist beyond it), onboarding keeps `privy-<16 hex>`: the same party for the key every
+time, recovered when it exists, else created. A hosted party found in an incomplete list is still recovered,
 even when no free suggestion could be confirmed.
-
-A backend that cannot list answers no parties, `complete: false`, and rc.6's default hint as `suggestedHint`
-(onboarding with it recovers that party when it exists, or creates it). That covers an rc.6 server (-32601) and an
-rc.6-era `resolveAccount` that refuses the new `listParties` op (4100, or 4200).
 
 `onboardCantonPrivyParty` (both entries) is idempotent and recovers before it creates:
 
@@ -676,17 +662,15 @@ rc.6-era `resolveAccount` that refuses the new `listParties` op (4100, or 4200).
    managed policy call and no raw signing. There is no `receipt`, since nothing was submitted.
 3. Not found: prepare, approve, sign and allocate as before; the result has `recovered: false`, `outcome` `created` or
    `already-existed`, and the `receipt`. `created` is reported at most once per party, as the backend saw it.
-4. A backend without `findParty` (an rc.5 server, -32601) goes straight to step 3. Any other lookup failure is thrown
-   (not submitted) and never followed by a creation.
+4. A lookup failure (-32601 included) is thrown (not submitted) and never followed by a creation.
 
 Pass the `partyHint` the user chose. Left out (browser), onboarding reads `listParties` and recovers a party this
-participant hosts (rc.6's default `deriveCantonPrivyPartyHint(key)`, `privy-<16 hex>`, first; else the first by hint),
-or creates a new one under the suggested short hint (`hintBase`, else `wallet`). With several hosted parties the pick
-is deterministic but silent: apps that let the user choose call `listCantonPrivyParties` and pass `partyHint`. Against
-a backend that cannot list it keeps rc.6's default hint.
+participant hosts (`deriveCantonPrivyPartyHint(key)`, `privy-<16 hex>`, first; else the first by hint), or creates a
+new one under the suggested short hint (`hintBase`, else `wallet`). With several hosted parties the pick is
+deterministic but silent: apps that let the user choose call `listCantonPrivyParties` and pass `partyHint`.
 
-**The party ID is no longer derivable from the key alone** (rc.7). A browser-onboarded party may be `wallet::<fp>`,
-`wallet-2::<fp>` or rc.6's `privy-<16 hex>::<fp>`: store the `partyId` onboarding returns, or list it again.
+**The party ID is not derivable from the key alone.** A browser-onboarded party may be `wallet::<fp>` or
+`wallet-2::<fp>`: store the `partyId` onboarding returns, or list it again.
 `deriveCantonPrivyPartyId(key, hint?)` gives the ID for a known hint only. The managed (`/server`) entry keeps
 `deriveCantonPrivyPartyHint(key)` as its default on purpose: a managed wallet has no user to choose or list for, and
 server code that derives the managed party from the key keeps working.
@@ -921,7 +905,6 @@ const privy = createPrivyNodeManagedWalletAdapter({
 const wallet = {
   kind: "privy-managed",
   resourceKey: "devnet/treasury", // one managed wallet per resource key
-  chainType: "canton", // required, and the only chain type
   displayName: "Treasury",
   authorizationKey, // { keyRef, publicKeyDerBase64 }: the stage's P-256 authorization key
   privy, // the PrivyManagedWalletAdapter above
@@ -969,16 +952,14 @@ await createWallet({ provider, partyId, network: "devnet" }).acceptMintOffer(
 );
 ```
 
-- The wallet is a Privy `canton` wallet: `chainType` must be `"canton"` (a Solana or Stellar config, or a wallet
-  Privy reports with another chain type, is refused), and its `address` must equal
-  `deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)` exactly (`WALLET_PUBLIC_KEY_MISMATCH`), before the policy
-  or Privy is asked to sign anything. A `canton` wallet for a resource key that had a Solana or Stellar wallet is a
-  new wallet (its external ID includes the chain type), with a new key and a new party; the old one is never touched.
-- Onboarding finds the wallet by its external ID (derived from `resourceKey` and `chainType`, then any
-  `legacyExternalIds`, which must still name a `canton` wallet) and checks it exactly: key, chain, address, external
-  ID, owner authorization key and policy set.
-  `allowCreate` is required: true only for a new lifecycle; false for any legacy or uncertain resource, where a
-  missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY` and never replaced.
+- The wallet is a Privy `canton` wallet: its `address` must equal
+  `deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)` exactly (`WALLET_PUBLIC_KEY_MISMATCH`), so a Solana or
+  Stellar wallet is refused before the policy or Privy is asked to sign anything (and the `/privy-node` adapter refuses
+  a wallet Privy reports with another chain type).
+- Onboarding finds the wallet by the one external ID derived from `resourceKey` (`deriveCantonPrivyStableId(
+"canton_privy", [resourceKey])`) and checks it exactly: key, address, external ID, owner authorization key and
+  policy set. `allowCreate` is required: true only for a new lifecycle; false for an existing or uncertain resource,
+  where a missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY` and never replaced.
 - The provider never creates a wallet, and `partyId`'s namespace must be the wallet key's fingerprint
   (`WALLET_PUBLIC_KEY_MISMATCH` otherwise).
 - A policy denial is 4001 with `data.backendCode: "MANAGED_POLICY_DENIED"` (node-sdk reports it as
@@ -994,11 +975,10 @@ await createWallet({ provider, partyId, network: "devnet" }).acceptMintOffer(
   operation is signed anew.
 
 `createPrivyNodeManagedWalletAdapter({ client, authorizationContext })` (`/privy-node`) is thin; every exact check
-stays in the core:
+of key, address, external ID, owner key, policy set and signature stays in the core:
 
-- `findWalletByExternalIds` lists Privy's wallets by `external_id`, one ID at a time in order (current first, then
-  legacy), for any chain type, so a legacy ID naming another chain's wallet is refused rather than replaced. Two wallets
-  for one ID are `PRIVY_INVALID_RESPONSE`. The lookup includes archived wallets (`include_archived: true`; Privy hides
+- `findWalletByExternalId` looks the wallet up by its `external_id`. Two wallets for one ID are
+  `PRIVY_INVALID_RESPONSE`, and so is a wallet of any chain type but `canton`. The lookup includes archived wallets (`include_archived: true`; Privy hides
   them by default), and an archived wallet is `WALLET_OWNERSHIP_MISMATCH`: it is restored in Privy, never replaced by a
   new wallet (a new key, so a new party).
 - The owner key comes from the wallet's key quorum (`owner_id`), which must be exactly one authorization key with
@@ -1059,7 +1039,7 @@ Onboarding rejects with a `CantonPrivyError` (for example `USER_REJECTED`, `MANA
 `PRIVY_SIGNATURE_INVALID`, `SIGNING_REQUEST_EXPIRED`) or the backend's `CantonPrivyCip103Error`. A failed party lookup
 is the backend's error with `data.submitted: false`. A failure after the signed `allocateParty` was sent (a
 cancellation, a lost connection, a timeout) is -32002 outcome unknown, since the party may have been allocated: onboard
-the same wallet again, which recovers the party if it was (or reports `already-existed` from an rc.5 backend). The
+the same wallet again, which recovers the party if it was. The
 backend lets that retry reach the ledger even when the topology's multi-hash, and so the operation, is the same as
 before.
 
