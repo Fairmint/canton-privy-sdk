@@ -1012,11 +1012,12 @@ const backend = await createCantonPrivyCip103Backend({
     authorizeActor: async ({ auth, account, action, operationId }) =>
       isOrgMember(auth.userId, account.partyId, action),
     // maxTtlMs: 24 * 60 * 60_000, // the default and the maximum
+    // maxPartyTtlMs: 7 * 24 * 60 * 60_000, // party proposals: the default and the maximum
   },
 });
 ```
 
-`authorizeActor` is asked for `propose` (at `prepare`), `approve` and `reject` (the `organizationAction` op, which
+`authorizeActor` receives `kind`: `"transaction"`, or `"party"` for the organization's own party (below). It is asked for `propose` (at `prepare`), `approve` and `reject` (the `organizationAction` op, which
 checks the binding token and signs nothing; its `close` records an unsigned end and asks no one), and `execute` (before the replay claim, so a refused caller leaves the
 operation for an allowed one). Without `organization`, a backend refuses an organization `prepare` (-32602) and
 `organizationAction` (-32601). `createCantonPrivyServer` never serves `organizationAction` over HTTP: organization
@@ -1129,8 +1130,81 @@ await rejectCantonPrivyOrganizationTransaction({
   approval of an operation already closed or submitted is -32002 at once, never `pending` (a duplicate intent of a
   closed operation, for example) and no approval is recorded; without it, such an answer stays `pending` until the
   operation's own close or execute, which decide either way.
-- **Not supported.** Nested key quorums; party onboarding through an intent (onboarding signs synchronously, so its
-  topology needs approvals in the call); intents for messages.
+- **Not supported.** Nested key quorums; intents for messages.
+
+**The organization's party, approved over time.** Creating the organization's party works the same way: the server
+proposes it, each member approves it whenever they sign in, and the approval that meets the threshold gets Privy's
+signature and allocates the party. No member's access token is stored. `onboardCantonPrivyParty` with `approvals` still
+works when every approval is at hand in one call.
+
+```ts
+// 1. Propose (once): a party the participant already has comes back allocated, outcome "recovered".
+const proposal = await proposeCantonPrivyOrganizationParty({
+  wallet,
+  audience,
+  backend, // with onboarding and organization
+  auth: { userId: "did:privy:alice" },
+  allowCreate: true, // create the quorum-owned wallet if it does not exist yet
+  partyHint: "acme", // optional; defaults to privy-<16 hex> of the key
+  ttlMs: 3 * 24 * 60 * 60_000, // required: from 1 minute to organization.maxPartyTtlMs (7 days at most)
+});
+if (proposal.status === "pending") await db.saveProposal(proposal.ticket); // plain JSON, no secret
+
+// 2. Each member, whenever they sign in. The approval that meets the threshold also allocates the party.
+const status = await approveCantonPrivyOrganizationParty({
+  wallet,
+  audience,
+  backend,
+  auth: { userId: "did:privy:bob" },
+  ticket,
+  approval: { userId: "did:privy:bob", jwt: bobAccessToken }, // used now, never stored
+});
+if (status.status === "allocated") await db.saveParty(status.partyId);
+
+// 3. Any instance, any time (a job, or Privy's intent.executed webhook): pending, or allocated.
+await resumeCantonPrivyOrganizationParty({
+  wallet,
+  audience,
+  backend,
+  auth,
+  ticket,
+});
+
+// Or reject it, so this proposal can never be allocated.
+await rejectCantonPrivyOrganizationParty({
+  wallet,
+  audience,
+  backend,
+  auth,
+  ticket,
+});
+```
+
+- **Party ID.** `ticket.prepared.partyId` (and `status.partyId`): `partyHint::fingerprint` of the wallet's key. The
+  calls after the proposal take no `partyId`: the ticket names it, and it must be in the wallet key's namespace.
+- **Lifetime.** `ttlMs` is the proposal's lifetime and the intent's expiry, capped by the backend's
+  `organization.maxPartyTtlMs` (default and maximum 7 days). Canton sets no deadline between generating a party's
+  topology and allocating it: `generateExternalPartyTopology` builds a serial-1 `Replace` transaction with no timestamp,
+  and `allocateExternalParty` checks only that serial and the synchronizer's current protocol version. So the bound is
+  Privy's intent expiry. Privy defaults it to 72 hours and documents no maximum. If Privy refuses a longer
+  `request_expiry`, lower `ttlMs`. A synchronizer upgrade between the proposal and the allocation makes the allocation
+  fail; the organization then proposes again.
+- **Checked on every call, as for transactions.** The backend authenticates the ticket's binding token and returns its
+  operation, and the call acts only on that. The intent must be a `RAW_SIGN` intent on this wallet over exactly that
+  multi-hash. Privy's signature is checked against the wallet's key before the allocation, and again by the backend.
+  The allocation is marked an organization's (`organization: true`), so it asks `authorizeActor` for `execute` (kind
+  `party`) and claims the proposal. A plain onboarding topology can never be allocated this way, and a proposal never
+  through plain onboarding.
+- **Outcomes.** `pending` (with Privy's `approvals`), or `allocated` with outcome `created` or `already-existed`
+  (this call allocated it). A rejected, expired, failed or dismissed proposal is closed in the replay store first, then
+  reported as `USER_REJECTED`, `SIGNING_REQUEST_EXPIRED` or `PRIVY_SIGNING_FAILED`: nothing was allocated, and this
+  proposal can never be. Propose the party again; the new proposal is claimed apart. A second resume or approval
+  after the allocation allocates nothing: the proposal is already claimed. When the backend's `findParty` finds the party
+  on the participant, the answer is `allocated` with outcome `recovered`; without `findParty`, it is -32002 (outcome
+  unknown). A cancellation once the allocation was handed to the backend is -32002 too.
+- **One approval approves the topology.** Every proposal of one party has the same multi-hash, so a signature from any
+  of them could allocate it. That is harmless: they all create the same party, and a second allocation reports
+  `already-existed`.
 
 The adapter's organization methods over `@privy-io/node` (0.42). Privy's types do not declare the raw-sign result, which
 its API returns as `action_result.response_body.data.signature`:

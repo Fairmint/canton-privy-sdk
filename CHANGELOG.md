@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.1.0-rc.15
+
+Organization parties approved over time. An organization wallet's own party is proposed once, and each member approves
+it through a Privy raw-sign intent whenever they sign in, hours or days apart, as organization transactions already are.
+The approval that meets the threshold gets Privy's signature, and the party is allocated. No member's access token is
+stored, and no one has to be online at the same time. Synchronous onboarding with every approval in the call is
+unchanged. Tested against a fake Privy only; not yet run against Privy's live API.
+
+### Added
+
+- **`proposeCantonPrivyOrganizationParty`**, **`approveCantonPrivyOrganizationParty`**,
+  **`resumeCantonPrivyOrganizationParty`** and **`rejectCantonPrivyOrganizationParty`**, with
+  `CantonPrivyOrganizationPartyTicket` (plain JSON, `kind: "party"`, holding the backend's binding token over the
+  topology) and `CantonPrivyOrganizationPartyStatus` (`pending`, or `allocated` with outcome `created`,
+  `already-existed` or `recovered`). Propose looks the party up first (a party the participant has is `recovered`, and
+  nothing is proposed), finds the wallet (or creates it when `allowCreate` is true), runs backend `prepareParty` as an
+  organization's proposal, asks the wallet's policy (a `party` intent) and creates a Privy intent over the exact
+  multi-hash. Once Privy reports the intent `executed`, the signature is checked against the wallet's key over that
+  multi-hash, and backend `allocateParty` allocates the party.
+- **The same guarantees as transactions.** Every approval, rejection and resume first authenticates the ticket's
+  binding token at the backend, and acts only on the operation it returns. A ticket whose intent or payload was
+  swapped is `SIGNER_PARTY_MISMATCH` before Privy is asked. A rejected, expired, failed or dismissed proposal is closed
+  in the replay store before it is reported, so it can never be allocated. An allocation claims the proposal first,
+  so it happens at most once.
+- **A repeat after the allocation allocates nothing.** A second resume or approval finds the proposal already claimed.
+  When the backend's `findParty` finds the party on the participant, the answer is `allocated` with outcome
+  `recovered`. Otherwise it is -32002 (outcome unknown).
+- **Backend:** `organization.maxPartyTtlMs` (default and maximum `CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS`, 7 days;
+  at least 15 minutes). The wire `prepareParty` takes `organization?: { ttlMs? }`, `allocateParty` takes
+  `organization?: true`, and `organizationAction` takes `kind?: "party"`. A party proposal needs `onboarding` and
+  `organization`.
+- **Why 7 days.** Canton sets no deadline between generating an external party's topology and allocating it.
+  `generateExternalPartyTopology` builds a serial-1 `Replace` `PartyToParticipant` transaction with no timestamp, and
+  `allocateExternalParty` checks only that serial and the synchronizer's current protocol version (Canton's
+  `ApiPartyManagementService`). A synchronizer upgrade between the two makes the allocation fail; propose again then.
+  So the bound is Privy's: an intent's expiry, which Privy defaults to 72 hours and documents no maximum for.
+
+### Changed
+
+- **`organization.authorizeActor` receives `kind`**: `"transaction"` or `"party"`. For a party, `propose` is asked at
+  `prepareParty`, `approve` and `reject` at `organizationAction`, and `execute` before the allocation. A hook that
+  ignores `kind` now also allows its members to propose and approve the organization's party. `onboarding.authorizeParty`
+  is still asked at every `prepareParty`.
+- **An organization's party proposal is claimed per proposal.** Every proposal of one party has the same topology, so
+  the same operation ID. Its replay-store key is therefore derived from the operation ID, the request ID and the issue
+  time, and closing one proposal never stops the next. Plain onboarding is unchanged: it is not claimed, and a repeat
+  reports `already-existed`. A plain `allocateParty` refuses an organization's proposal (-32602), and an organization's
+  allocation refuses a plain topology, so neither the actor hook nor the claim can be skipped.
+- The binding issuer accepts a lifetime of up to 7 days for a party topology only. A transaction stays at 24 hours at
+  most.
+
 ## 0.1.0-rc.14
 
 Organization wallets: a `privy-managed` `canton` wallet owned by a Privy key quorum (m-of-n users and P-256 keys), so

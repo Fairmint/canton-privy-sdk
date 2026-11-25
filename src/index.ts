@@ -481,7 +481,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 // CIP-0103 (Canton dApp API): types and codes the browser provider and the server backend share.
 
 /** This package's version, reported by the CIP-0103 provider's `status`. */
-export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.14";
+export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.15";
 
 /** CIP-0103 error codes (EIP-1193 and EIP-1474), as `ProviderRpcError.code`. */
 export const CANTON_PRIVY_CIP103_ERROR_CODES = {
@@ -684,12 +684,28 @@ export interface CantonPrivyCip103Wire {
    * the key's fingerprint. Purpose `external-party-topology`, `requestId` as given, payload the topology multi-hash.
    */
   readonly prepareParty: {
-    readonly params: { readonly requestId: string; readonly partyHint: string };
+    readonly params: {
+      readonly requestId: string;
+      readonly partyHint: string;
+      /**
+       * An organization's party proposal (a key-quorum wallet's party, approved over time): the backend asks its
+       * `organization.authorizeActor` hook (`propose`, kind `party`), and `ttlMs` may be up to its
+       * `organization.maxPartyTtlMs` (7 days at most). Refused by a backend without `organization`.
+       */
+      readonly organization?: { readonly ttlMs?: number };
+    };
     readonly result: CantonPrivyPreparedOperation;
   };
   /** Allocates the party once its topology multi-hash is signed. */
   readonly allocateParty: {
-    readonly params: CantonPrivySignedSubmission;
+    readonly params: CantonPrivySignedSubmission & {
+      /**
+       * Set (true) by the organization party functions: the binding token must be an organization's party proposal, so
+       * the backend asks `organization.authorizeActor` (`execute`, kind `party`) and claims the proposal in its replay
+       * store, allocating it at most once. An organization's proposal sent without it is refused (-32602).
+       */
+      readonly organization?: true;
+    };
     readonly result: CantonPrivyOperationReceipt;
   };
   /**
@@ -726,6 +742,8 @@ export interface CantonPrivyCip103Wire {
        * `inspect`: returns the authenticated operation, expired or not (no hook asked, nothing decided), for a resume.
        */
       readonly action: "approve" | "reject" | "inspect" | "close";
+      /** `party` for an organization's party proposal (a prepared topology); absent for a transaction. */
+      readonly kind?: "party";
       readonly operationId: string;
       readonly requestId: string;
       readonly bindingToken: string;
