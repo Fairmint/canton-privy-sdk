@@ -13,7 +13,6 @@ import {
   privyCantonPublicKeyToBase64,
   privyCantonWalletPublicKeyBase64,
   toSafeCantonPrivyError,
-  verifyCantonEd25519Signature,
   type CantonPrivyCip103Client,
   type CantonPrivyPreparedOperation,
   type CantonPrivySigningIntent,
@@ -22,6 +21,10 @@ import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,
 } from "../src/internal/keys.js";
+import {
+  verifyHashSignature,
+  verifyMessageSignature,
+} from "../src/internal/signature.js";
 import {
   validateCantonSigningRequest,
   type CantonEd25519SigningRequest,
@@ -285,9 +288,16 @@ describe("root protocol", () => {
           CantonPrivyError,
         );
         await expect(
-          verifyCantonEd25519Signature({
+          verifyHashSignature({
             publicKeyBase64,
             payloadHex: "01",
+            signatureBase64: bytesToBase64(new Uint8Array(64)),
+          }),
+        ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+        await expect(
+          verifyMessageSignature({
+            publicKeyBase64,
+            message: new Uint8Array(64),
             signatureBase64: bytesToBase64(new Uint8Array(64)),
           }),
         ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
@@ -306,32 +316,255 @@ describe("root protocol", () => {
       /not safe/u,
     );
     await expect(
-      verifyCantonEd25519Signature({
+      verifyHashSignature({
         publicKeyBase64,
         payloadHex: "01",
         signatureBase64: bytesToBase64(trivialSignature),
       }),
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    await expect(
+      verifyMessageSignature({
+        publicKeyBase64,
+        message: new Uint8Array([1]),
+        signatureBase64: bytesToBase64(trivialSignature),
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
   });
 
-  it("verifies Ed25519 signatures over the exact payload", async () => {
+  it("verifies Ed25519 signatures over the exact Canton hash", async () => {
     const key = await createKey();
     const request = requestFor(key);
     const signatureBase64 = bytesToBase64(await key.sign(request.payloadHex));
     await expect(
-      verifyCantonEd25519Signature({
+      verifyHashSignature({
         publicKeyBase64: key.publicKeyBase64,
         payloadHex: request.payloadHex,
         signatureBase64,
       }),
     ).resolves.toBe(true);
+    // Either case of hex, and the key as canonical DER.
     await expect(
-      verifyCantonEd25519Signature({
+      verifyHashSignature({
+        publicKeyBase64: canonicalCantonPublicKey(key.publicKeyBase64),
+        payloadHex: request.payloadHex.toUpperCase(),
+        signatureBase64,
+      }),
+    ).resolves.toBe(true);
+    await expect(
+      verifyHashSignature({
         publicKeyBase64: key.publicKeyBase64,
         payloadHex: "1220" + "cd".repeat(32),
         signatureBase64,
       }),
     ).resolves.toBe(false);
+    // A 32-byte prepared-transaction hash.
+    const preparedHashHex = "ef".repeat(32);
+    await expect(
+      verifyHashSignature({
+        publicKeyBase64: key.publicKeyBase64,
+        payloadHex: preparedHashHex,
+        signatureBase64: bytesToBase64(await key.sign(preparedHashHex)),
+      }),
+    ).resolves.toBe(true);
+    // Another key's signature over the same hash.
+    const other = await createKey();
+    await expect(
+      verifyHashSignature({
+        publicKeyBase64: other.publicKeyBase64,
+        payloadHex: request.payloadHex,
+        signatureBase64,
+      }),
+    ).resolves.toBe(false);
+  });
+
+  it("never verifies a signature over a payload that is not a Canton hash, even a valid one", async () => {
+    const key = await createKey();
+    for (const payloadHex of [
+      "01",
+      "ab".repeat(31),
+      "ab".repeat(33),
+      // 34 bytes, but not 1220 and a SHA-256 digest.
+      "1221" + "ab".repeat(32),
+      "ab".repeat(34),
+      "1220" + "ab".repeat(33),
+      "ab".repeat(64),
+    ]) {
+      await expect(
+        verifyHashSignature({
+          publicKeyBase64: key.publicKeyBase64,
+          payloadHex,
+          signatureBase64: bytesToBase64(await key.sign(payloadHex)),
+        }),
+      ).resolves.toBe(false);
+    }
+  });
+
+  it("refuses a malformed hash signature without verifying it", async () => {
+    const key = await createKey();
+    const request = requestFor(key);
+    const signature = await key.sign(request.payloadHex);
+    // Not 64 bytes: never valid.
+    for (const bytes of [
+      signature.slice(0, 63),
+      new Uint8Array([...signature, 0]),
+      new Uint8Array(0x01),
+    ]) {
+      await expect(
+        verifyHashSignature({
+          publicKeyBase64: key.publicKeyBase64,
+          payloadHex: request.payloadHex,
+          signatureBase64: bytesToBase64(bytes),
+        }),
+      ).resolves.toBe(false);
+    }
+    // Not base64, not hex, or an empty or malformed key: refused as input.
+    for (const input of [
+      { signatureBase64: "" },
+      { signatureBase64: "not base64!" },
+      { signatureBase64: "A" },
+      { payloadHex: "" },
+      { payloadHex: "abc" },
+      { payloadHex: "zz".repeat(32) },
+      { publicKeyBase64: "" },
+      { publicKeyBase64: bytesToBase64(new Uint8Array(31)) },
+    ]) {
+      await expect(
+        verifyHashSignature({
+          publicKeyBase64: key.publicKeyBase64,
+          payloadHex: request.payloadHex,
+          signatureBase64: bytesToBase64(signature),
+          ...input,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    }
+    // A signature with a non-canonical scalar (S + L) does not verify.
+    const L = [
+      0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2,
+      0xde, 0xf9, 0xde, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
+    ];
+    const malleable = Uint8Array.from(signature);
+    let carry = 0;
+    for (let index = 0; index < 32; index += 1) {
+      const sum = (malleable[32 + index] ?? 0) + (L[index] ?? 0) + carry;
+      malleable[32 + index] = sum & 0xff;
+      carry = sum >> 8;
+    }
+    await expect(
+      verifyHashSignature({
+        publicKeyBase64: key.publicKeyBase64,
+        payloadHex: request.payloadHex,
+        signatureBase64: bytesToBase64(malleable),
+      }),
+    ).resolves.toBe(false);
+  });
+
+  it("verifies a message signature over the exact bytes, and nothing else", async () => {
+    const key = await createKey();
+    const message = new TextEncoder().encode(
+      "Sign in to the example app ".repeat(3),
+    );
+    const messageHex = Array.from(message, (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    const signature = await key.sign(messageHex);
+    await expect(
+      verifyMessageSignature({
+        publicKeyBase64: key.publicKeyBase64,
+        message,
+        signatureBase64: bytesToBase64(signature),
+      }),
+    ).resolves.toBe(true);
+    // A message is not a Canton hash: the hash check never accepts it.
+    await expect(
+      verifyHashSignature({
+        publicKeyBase64: key.publicKeyBase64,
+        payloadHex: messageHex,
+        signatureBase64: bytesToBase64(signature),
+      }),
+    ).resolves.toBe(false);
+    const altered = Uint8Array.from(message);
+    altered[0] = (altered[0] ?? 0) ^ 1;
+    await expect(
+      verifyMessageSignature({
+        publicKeyBase64: key.publicKeyBase64,
+        message: altered,
+        signatureBase64: bytesToBase64(signature),
+      }),
+    ).resolves.toBe(false);
+    await expect(
+      verifyMessageSignature({
+        publicKeyBase64: key.publicKeyBase64,
+        message,
+        signatureBase64: bytesToBase64(signature.slice(0, 63)),
+      }),
+    ).resolves.toBe(false);
+    await expect(
+      verifyMessageSignature({
+        publicKeyBase64: key.publicKeyBase64,
+        message,
+        signatureBase64: "not base64!",
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+  });
+
+  it("answers false, never true, when the platform cannot verify Ed25519", async () => {
+    const key = await createKey();
+    const request = requestFor(key);
+    const signatureBase64 = bytesToBase64(await key.sign(request.payloadHex));
+    const message = new Uint8Array(64).fill(0x61);
+    const messageSignatureBase64 = bytesToBase64(
+      await key.sign("61".repeat(64)),
+    );
+    const subtle = globalThis.crypto.subtle;
+    const failures = [
+      () => Promise.reject(new DOMException("no Ed25519", "NotSupportedError")),
+      () => Promise.reject(new Error("broken polyfill")),
+    ];
+    for (const failure of failures) {
+      for (const method of ["importKey", "verify"] as const) {
+        const spy = vi.spyOn(subtle, method).mockImplementation(failure);
+        try {
+          await expect(
+            verifyHashSignature({
+              publicKeyBase64: key.publicKeyBase64,
+              payloadHex: request.payloadHex,
+              signatureBase64,
+            }),
+          ).resolves.toBe(false);
+          await expect(
+            verifyMessageSignature({
+              publicKeyBase64: key.publicKeyBase64,
+              message,
+              signatureBase64: messageSignatureBase64,
+            }),
+          ).resolves.toBe(false);
+        } finally {
+          spy.mockRestore();
+        }
+      }
+    }
+    // A verify that answers something other than true is not a valid signature.
+    const spy = vi
+      .spyOn(subtle, "verify")
+      .mockImplementation(() => Promise.resolve(1 as unknown as boolean));
+    try {
+      await expect(
+        verifyHashSignature({
+          publicKeyBase64: key.publicKeyBase64,
+          payloadHex: request.payloadHex,
+          signatureBase64,
+        }),
+      ).resolves.toBe(false);
+      await expect(
+        verifyMessageSignature({
+          publicKeyBase64: key.publicKeyBase64,
+          message,
+          signatureBase64: messageSignatureBase64,
+        }),
+      ).resolves.toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("parses only the versioned prepared-operation protocol", async () => {

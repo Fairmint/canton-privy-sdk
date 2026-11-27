@@ -17,7 +17,6 @@ import {
   hexToBytes,
   isCantonPrivyCip103ErrorCode,
   normalizePrivySignatureBytes,
-  verifyCantonEd25519Signature,
   type CantonPrivyCip103Account,
   type CantonPrivyCip103Client,
   type CantonPrivyCip103ErrorCategory,
@@ -34,6 +33,7 @@ import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,
 } from "./keys.js";
+import { verifyHashSignature, verifyMessageSignature } from "./signature.js";
 import { normalizeIdentifier } from "./identifier.js";
 import {
   CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
@@ -1515,13 +1515,20 @@ async function signVerified<TContext>(
     );
   }
   const signatureBase64 = bytesToBase64(signature);
-  if (
-    !(await verifyCantonEd25519Signature({
-      publicKeyBase64: seam.publicKeyBase64,
-      payloadHex: bytesToHex(input.bytes),
-      signatureBase64,
-    }))
-  ) {
+  // A message is its UTF-8 text, not a Canton hash; a transaction or party payload is the hash the backend prepared.
+  const verified =
+    input.intent.kind === "message"
+      ? await verifyMessageSignature({
+          publicKeyBase64: seam.publicKeyBase64,
+          message: input.bytes,
+          signatureBase64,
+        })
+      : await verifyHashSignature({
+          publicKeyBase64: seam.publicKeyBase64,
+          payloadHex: bytesToHex(input.bytes),
+          signatureBase64,
+        });
+  if (!verified) {
     throw new CantonPrivyError(
       "PRIVY_SIGNATURE_INVALID",
       "verify",

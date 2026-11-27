@@ -9,7 +9,6 @@ import {
   bytesToBase64,
   deriveCantonPrivyStableId,
   hexToBytes,
-  verifyCantonEd25519Signature,
   type CantonPrivyPreparedOperation,
   type CantonPrivySignedSubmission,
   type CantonSigningPurpose,
@@ -18,6 +17,7 @@ import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,
 } from "./keys.js";
+import { verifyHashSignature } from "./signature.js";
 import { parseCantonPrivyPreparedOperation } from "./operation.js";
 import { isRecord } from "./cip103.js";
 import {
@@ -536,7 +536,7 @@ export async function createCantonPrivyOperationIssuer(options: {
         ? submission.signatureBase64.trim()
         : "";
     if (
-      !(await verifyCantonEd25519Signature({
+      !(await verifyHashSignature({
         publicKeyBase64: operation.publicKeyBase64,
         payloadHex: operation.payloadHex,
         signatureBase64,

@@ -104,7 +104,6 @@ try {
       '    "describeCantonPrivySigningIntent",',
       '    "parseCantonPrivyTokenWalletCommand",',
       '    "CANTON_PRIVY_TOKEN_WALLET_ACTIONS",',
-      '    "verifyCantonEd25519Signature",',
       '    "isCantonPrivyProvider",',
       '    "deriveCantonPrivyPartyId",',
       '    "validateCantonPrivyPartyHint",',

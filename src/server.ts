@@ -14,7 +14,6 @@ import {
   bytesToBase64,
   deriveCantonPrivyStableId,
   isCantonPrivyCip103ErrorCode,
-  verifyCantonEd25519Signature,
   type CantonPrivyCip103Account,
   type CantonPrivyCip103Client,
   type CantonPrivyCip103Command,
@@ -35,6 +34,7 @@ import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,
 } from "./internal/keys.js";
+import { verifyHashSignature } from "./internal/signature.js";
 import {
   boundedText,
   cip103CommandParts,
@@ -1606,7 +1606,7 @@ async function organizationPartyStatus(
   );
   // Verified here against the wallet's key over the exact multi-hash, and again by the backend.
   if (
-    !(await verifyCantonEd25519Signature({
+    !(await verifyHashSignature({
       publicKeyBase64: org.account.publicKeyBase64,
       payloadHex: prepared.payloadHex,
       signatureBase64,
@@ -2233,7 +2233,7 @@ async function organizationStatus(
   );
   // Verified here against the party's key over the exact prepared hash, and again by the backend.
   if (
-    !(await verifyCantonEd25519Signature({
+    !(await verifyHashSignature({
       publicKeyBase64: org.account.publicKeyBase64,
       payloadHex: prepared.payloadHex,
       signatureBase64,

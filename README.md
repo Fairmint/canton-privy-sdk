@@ -27,7 +27,7 @@ The package has three core entry points and two optional ones:
   [organization wallets](#organization-wallets-key-quorums) (it refuses a quorum-owned wallet).
 
 The browser entry never imports server code; a managed provider is server-only. The core entries depend only on
-`@fairmint/canton-protocol` (Canton's formats and cryptography: keys, fingerprints, party IDs and discovery),
+`@fairmint/canton-protocol` (Canton's formats and cryptography: keys, fingerprints, party IDs, discovery and hash signatures),
 `@noble/hashes`, `zod` and (the server entry only) `@canton-network/core-tx-hashing` and
 `@canton-network/core-ledger-proto`: no Canton client. See [`package.json`](package.json)
 and [`src/index.ts`](src/index.ts) for the exact public surface.

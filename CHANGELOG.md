@@ -35,6 +35,22 @@ URL-safe, the suggestion), which canton-protocol leaves out because it is not Ca
   parties." or "... look up the party.", `submitted: false`, as before), not as an invalid answer. Throw
   `CantonProtocolError` (or this package's `CantonPrivyError`) instead. `createNodeSdkPartyLedger` is not affected: it
   already turns node-sdk's errors into this package's.
+- **`verifyCantonEd25519Signature` is no longer exported from the root.** Use `verifyCantonHashSignature` from
+  `@fairmint/canton-protocol/signature` (browser-safe), which takes `{ hash, signature, publicKey }`. It takes only a
+  32-byte prepared-transaction hash or a 34-byte Canton hash (`1220` and a SHA-256 digest), and rejects with
+  `CantonProtocolError` `INVALID_INPUT` for malformed input (a hash of another length, a signature that is not 64 bytes,
+  a bad encoding or key) and `UNSUPPORTED` on a platform without Ed25519, where the old function threw
+  `INVALID_SIGNING_REQUEST` for a bad encoding or key and resolved `false` for the rest. Treat a rejection as a refused
+  signature.
+- **A signature over a transaction or party payload that is not a Canton hash never verifies.** Both providers, the
+  backend's `execute` and `allocateParty` and the organization flows check the signature over a prepared operation's
+  payload with canton-protocol's `verifyCantonHashSignature`, so a payload that is not a 32-byte prepared-transaction
+  hash or a 34-byte Canton hash is refused as `PRIVY_SIGNATURE_INVALID` (the backend answers -32602 "The signature does
+  not cover the prepared operation.", as for any signature that does not verify). This package's backend issues only
+  those two; a custom backend issuing another payload is refused after the signature. Every other outcome is
+  unchanged: a malformed key, hex payload or base64 signature is still `INVALID_SIGNING_REQUEST`, a signature that is
+  not 64 bytes or that the platform cannot check still does not verify, and nothing unverified is submitted. A
+  `signMessage` signature, over the message's UTF-8 bytes rather than a hash, is still checked with WebCrypto.
 
 ## 0.1.0-rc.16
 

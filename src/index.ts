@@ -4,7 +4,6 @@ import {
   asInputError,
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,
-  decodeCantonPublicKey,
 } from "./internal/keys.js";
 import {
   DEFAULT_PARTY_HINT,
@@ -253,34 +252,6 @@ export function privyCantonWalletPublicKeyBase64(wallet: {
   return publicKeyBase64;
 }
 
-export async function verifyCantonEd25519Signature(input: {
-  readonly publicKeyBase64: string;
-  readonly payloadHex: string;
-  readonly signatureBase64: string;
-}): Promise<boolean> {
-  const publicKey = decodeCantonPublicKey(input.publicKeyBase64);
-  const payload = hexToBytes(input.payloadHex);
-  const signature = base64ToBytes(input.signatureBase64);
-  if (signature.length !== 64) return false;
-  try {
-    const cryptoKey = await globalThis.crypto.subtle.importKey(
-      "raw",
-      toArrayBuffer(publicKey),
-      { name: "Ed25519" },
-      false,
-      ["verify"],
-    );
-    return globalThis.crypto.subtle.verify(
-      { name: "Ed25519" },
-      cryptoKey,
-      toArrayBuffer(signature),
-      toArrayBuffer(payload),
-    );
-  } catch {
-    return false;
-  }
-}
-
 export function normalizePrivySignatureBytes(value: unknown): Uint8Array {
   const seen = new Set<object>();
   let candidate = value;
@@ -436,10 +407,6 @@ function bytesToBase64Url(bytes: Uint8Array): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  return Uint8Array.from(bytes).buffer;
 }
 
 // ---------------------------------------------------------------------------
