@@ -866,6 +866,16 @@ describe("binding the prepared transaction's subject and times", () => {
       field: "maxRecordTime",
       reason: "no-time",
     });
+    // canton-protocol reads the field as int64: a maxRecordTime at or above 2^63 arrives as a time before 1970, which
+    // leaves no time to sign (the CHANGELOG's one changed message), never a time that passes.
+    for (const maxRecordTimeMicros of [-1n, -(2n ** 63n), 0n]) {
+      expect(
+        checkPreparedTransactionTimes(
+          metadata({ maxRecordTimeMicros }),
+          times(),
+        ),
+      ).toEqual({ ok: false, field: "maxRecordTime", reason: "no-time" });
+    }
     // A participant clock ahead of the backend's (inside the allowance): the bound leaves the backend time to sign but
     // is at or before the transaction's own preparation.
     for (const ahead of [0, 30_000]) {

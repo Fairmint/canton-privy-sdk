@@ -30,6 +30,7 @@ import {
   type CantonEd25519SigningRequest,
 } from "../src/internal/signing.js";
 import { parseCantonPrivyPreparedOperation } from "../src/internal/operation.js";
+import { validatePreparedOperation } from "../src/internal/cip103.js";
 import {
   createCantonPrivyFetchClient,
   onboardCantonPrivyParty as onboardUserSignedParty,
@@ -576,6 +577,63 @@ describe("root protocol", () => {
         version: 2,
       }),
     ).toThrowError(/invalid prepared/u);
+  });
+
+  it("reads a prepared operation's fingerprint as a canonical Canton hash", async () => {
+    const key = await createKey();
+    const fingerprint = cantonPublicKeyFingerprint(key.publicKeyBase64);
+    expect(
+      parseCantonPrivyPreparedOperation(
+        preparedFor(key, { publicKeyFingerprint: ` ${fingerprint}\t` }),
+      ).publicKeyFingerprint,
+    ).toBe(fingerprint);
+    for (const publicKeyFingerprint of [
+      fingerprint.toUpperCase(),
+      `1221${fingerprint.slice(4)}`,
+      fingerprint.slice(0, -2),
+      `${fingerprint}00`,
+      "",
+    ]) {
+      expect(() =>
+        parseCantonPrivyPreparedOperation(
+          preparedFor(key, { publicKeyFingerprint }),
+        ),
+      ).toThrowError(/invalid prepared/u);
+    }
+  });
+
+  it("matches a prepared party's hint only through a Daml-LF party ID", async () => {
+    const key = await createKey();
+    const fingerprint = cantonPublicKeyFingerprint(key.publicKeyBase64);
+    const expected = {
+      audience: "fairmint-apiv2",
+      publicKeyBase64: key.publicKeyBase64,
+      maxTtlMs: 5 * 60_000,
+      now: () => Date.parse("2026-07-09T12:01:00.000Z"),
+      purpose: "external-party-topology",
+      requestId: "request-1",
+      partyHint: "alice",
+    } as const;
+    expect(validatePreparedOperation(preparedFor(key), expected).partyId).toBe(
+      `alice::${fingerprint}`,
+    );
+    for (const partyId of [
+      `bob::${fingerprint}`,
+      // The text before the first "::" is "alice", but this is not a party ID: no hint is read from it.
+      `alice::x::${fingerprint}`,
+      `alice::`,
+      `alice.b::${fingerprint}`,
+    ]) {
+      expect(() =>
+        validatePreparedOperation(preparedFor(key, { partyId }), expected),
+      ).toThrowError(
+        expect.objectContaining({
+          code: "INVALID_SIGNING_REQUEST",
+          message:
+            "The prepared Canton operation does not match the requested operation.",
+        }),
+      );
+    }
   });
 
   it("rejects malformed and cyclic Privy signature wrappers with typed errors", () => {

@@ -23,8 +23,8 @@ URL-safe, the suggestion), which canton-protocol leaves out because it is not Ca
   characters outside `[A-Za-z0-9:_ -]`, so such an account is refused as one whose party is not its key's. The same
   reading (canton-protocol's `parsePartyId`) replaces this package's own `::` splitting everywhere else: a signing
   request's `partyId` that is not a Daml-LF Party is refused (`INVALID_SIGNING_REQUEST`, same message), the party
-  picker treats a stored party that is not one as not the key's, and an organization party proposal's lost answer
-  (-32002) is not looked up for such a party.
+  picker treats a stored party that is not one as not the key's, discovery (`listParties`) leaves out a listed party
+  whose ID is not one, and an organization party proposal's lost answer (-32002) is not looked up for such a party.
 - **A party hint over 185 characters is refused with a new message.** `deriveCantonPrivyPartyId` and a managed
   onboarding's `partyHint` say "partyHint is too long: at most 185 characters" (was "the party id would exceed 255
   characters"); the same hints are accepted. `listParties` refuses a hint over 185 characters with its first
@@ -72,8 +72,11 @@ URL-safe, the suggestion), which canton-protocol leaves out because it is not Ca
   exactly the party, the requested command ID, the requested synchronizer or its physical form). This package keeps
   its own policy: the binding-token length cap before anything is decoded, the participant's hash only as 64 hex
   characters, the answered scheme equal to the requested one, and the time checks (preparation time within the clock
-  skew, a V3 `maxRecordTime` no later than the expiry). Every refusal is still -32603 with the same message and
-  `submitted: false` (`execute` keeps its `commandId`). What changes is the `onError` cause: a hash mismatch is a
+  skew, a V3 `maxRecordTime` no later than the expiry). Every refusal is still -32603 with `submitted: false`
+  (`execute` keeps its `commandId`) and, but for one case, the same message. That case is a time at or above 2^63
+  microseconds, which canton-protocol reads as a signed 64-bit value, so before 1970: a V3 `maxRecordTime` there is
+  refused as leaving no time to sign rather than as later than requested, and a `preparationTime` there is printed as
+  that negative value. What changes is the `onError` cause: a hash mismatch is a
   `CantonProtocolError` `HASH_MISMATCH` (field `hash`) whose message no longer prints either hash, and a transaction
   the hashing library cannot read still carries that library's `TxHashingError`.
 

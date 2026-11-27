@@ -12,6 +12,7 @@ import {
   type CantonPrivyPreparedOperation,
   type CantonSigningPurpose,
 } from "../index.js";
+import { parsePartyId } from "@fairmint/canton-protocol/party";
 import { canonicalCantonPublicKey } from "./keys.js";
 import { parseCantonPrivyPreparedOperation } from "./operation.js";
 import { validateCantonSigningRequest } from "./signing.js";
@@ -254,7 +255,7 @@ export function validatePreparedOperation(
       prepared.requestId !== expected.requestId) ||
     (expected.partyId !== undefined && prepared.partyId !== expected.partyId) ||
     (expected.partyHint !== undefined &&
-      prepared.partyId.split("::", 1)[0] !== expected.partyHint)
+      parsePartyId(prepared.partyId)?.partyHint !== expected.partyHint)
   ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
