@@ -2,6 +2,12 @@
 import { randomBytes } from "node:crypto";
 
 import { decodeTopologyTransaction } from "@canton-network/core-tx-visualizer";
+import {
+  computeTopologyMultiHash,
+  isCantonProtocolError,
+  verifyPartyOnboardingTopology,
+  type PartyOnboardingTopologyExpectation,
+} from "@fairmint/canton-protocol/topology";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -19,8 +25,6 @@ import {
 } from "../src/server.js";
 import {
   checkPartyTopology,
-  computeCantonTopologyMultiHashHex,
-  decodePartyToParticipantTransaction,
   type ExpectedPartyTopology,
 } from "../src/server/party-topology.js";
 import {
@@ -124,29 +128,29 @@ const P2P_FIELDS: readonly ProtoField[] = [
   keysField(),
 ];
 
-describe("computeCantonTopologyMultiHashHex", () => {
+describe("computeTopologyMultiHash", () => {
   it("reproduces the participant's multi-hash of real generate-topology answers (v31 and v30)", () => {
     for (const vector of [GENERATED_TOPOLOGY.v31, GENERATED_TOPOLOGY.v30]) {
-      expect(
-        computeCantonTopologyMultiHashHex(vector.topologyTransactions),
-      ).toBe(hex(vector.multiHash));
+      expect(computeTopologyMultiHash(vector.topologyTransactions)).toBe(
+        hex(vector.multiHash),
+      );
     }
   });
 
   it("reproduces the three-transaction vector in any order", () => {
     const transactions = LEGACY_THREE_TRANSACTION_TOPOLOGY.topologyTransactions;
     const expected = hex(LEGACY_THREE_TRANSACTION_TOPOLOGY.multiHash);
-    expect(computeCantonTopologyMultiHashHex(transactions)).toBe(expected);
-    expect(computeCantonTopologyMultiHashHex([...transactions].reverse())).toBe(
+    expect(computeTopologyMultiHash(transactions)).toBe(expected);
+    expect(computeTopologyMultiHash([...transactions].reverse())).toBe(
       expected,
     );
   });
 
   it("counts a repeated transaction once, as Canton's set of hashes does", () => {
     const [transaction] = GENERATED_TOPOLOGY.v30.topologyTransactions;
-    expect(
-      computeCantonTopologyMultiHashHex([transaction!, transaction!]),
-    ).toBe(hex(GENERATED_TOPOLOGY.v30.multiHash));
+    expect(computeTopologyMultiHash([transaction!, transaction!])).toBe(
+      hex(GENERATED_TOPOLOGY.v30.multiHash),
+    );
   });
 
   it("agrees with the visualizer oracle on the vectors and on 200 random distinct sets", async () => {
@@ -166,26 +170,36 @@ describe("computeCantonTopologyMultiHashHex", () => {
       sets.push([...set]);
     }
     for (const set of sets) {
-      expect(computeCantonTopologyMultiHashHex(set)).toBe(
-        await oracleMultiHashHex(set),
-      );
+      expect(computeTopologyMultiHash(set)).toBe(await oracleMultiHashHex(set));
     }
   });
 
   it("refuses an empty list, too many transactions and non-canonical base64", () => {
-    expect(() => computeCantonTopologyMultiHashHex([])).toThrow();
+    const refused = { name: "CantonProtocolError", code: "INVALID_INPUT" };
+    expect(() => computeTopologyMultiHash([])).toThrow(
+      expect.objectContaining(refused),
+    );
     expect(() =>
-      computeCantonTopologyMultiHashHex(
-        Array.from({ length: 65 }, () => "AA=="),
-      ),
-    ).toThrow();
+      computeTopologyMultiHash(Array.from({ length: 65 }, () => "AA==")),
+    ).toThrow(expect.objectContaining(refused));
     for (const bad of ["AA", "A-==", " AA==", "AB==", "@@@@"]) {
-      expect(() => computeCantonTopologyMultiHashHex([bad])).toThrow();
+      expect(() => computeTopologyMultiHash([bad])).toThrow(
+        expect.objectContaining({ ...refused, field: "transactions[0]" }),
+      );
     }
   });
 });
 
-describe("decodePartyToParticipantTransaction", () => {
+describe("verifyPartyOnboardingTopology reads what the visualizer reads", () => {
+  const PERMISSIONS = ["", "SUBMISSION", "CONFIRMATION", "OBSERVATION"];
+  const USAGES = [
+    "",
+    "NAMESPACE",
+    "",
+    "SEQUENCER_AUTHENTICATION",
+    "PROTOCOL",
+    "PROOF_OF_OWNERSHIP",
+  ];
   const visualized = (transaction: string) => {
     const { version, transaction: decoded } = decodeTopologyTransaction(
       transaction,
@@ -205,37 +219,115 @@ describe("decodePartyToParticipantTransaction", () => {
       participants: p2p.participants.map((participant) => ({
         participantUid: participant.participantUid,
         permission: participant.permission,
-        ...("state" in participant ? { state: participant.state } : {}),
+        state: "state" in participant ? participant.state : undefined,
       })),
-      partySigningKeys: {
-        keys: (p2p.partySigningKeys?.keys ?? []).map((key) => ({
-          format: key.format,
-          publicKey: Buffer.from(key.publicKey).toString("hex"),
-          scheme: key.scheme,
-          usage: key.usage,
-          keySpec: key.keySpec,
-        })),
-        threshold: p2p.partySigningKeys?.threshold,
-      },
+      partySigningKeys:
+        p2p.partySigningKeys === undefined
+          ? undefined
+          : {
+              keys: p2p.partySigningKeys.keys.map((key) => ({
+                format: key.format,
+                publicKey: Buffer.from(key.publicKey).toString("hex"),
+                scheme: key.scheme,
+                usage: key.usage,
+                keySpec: key.keySpec,
+              })),
+              threshold: p2p.partySigningKeys.threshold,
+            },
     };
   };
-  const ours = (transaction: string) => {
-    const decoded = decodePartyToParticipantTransaction(
-      base64ToBytes(transaction),
+  type Visualized = ReturnType<typeof visualized>;
+
+  /**
+   * The expectation the visualizer's reading states, where it can be stated (party threshold, hosting participants
+   * and their permissions, the first key's usages); this package's policy for the rest.
+   */
+  const expectationOf = (
+    theirs: Visualized,
+  ): PartyOnboardingTopologyExpectation => {
+    const participants = theirs.participants.map(
+      ({ participantUid, permission }) => ({
+        participantUid,
+        permission: PERMISSIONS[permission] as "CONFIRMATION",
+      }),
+    );
+    const usages = (theirs.partySigningKeys?.keys[0]?.usage ?? []).map(
+      (usage) => USAGES[usage] as "NAMESPACE",
     );
     return {
-      ...decoded,
-      partySigningKeys: {
-        keys: (decoded.partySigningKeys?.keys ?? []).map((key) => ({
-          ...key,
-          publicKey: Buffer.from(key.publicKey).toString("hex"),
-        })),
-        threshold: decoded.partySigningKeys?.threshold,
-      },
+      partyId: EXPECTED.partyId,
+      publicKey: EXPECTED.publicKeyBase64,
+      threshold: theirs.threshold > 0 ? theirs.threshold : 1,
+      participants:
+        participants.length > 0 &&
+        participants.every(({ permission }) => permission) &&
+        new Set(participants.map(({ participantUid }) => participantUid))
+          .size === participants.length
+          ? participants
+          : [
+              {
+                participantUid: EXPECTED.participantUid,
+                permission: "CONFIRMATION",
+              },
+            ],
+      keyUsages:
+        usages.length > 0 &&
+        usages.every(Boolean) &&
+        new Set(usages).size === usages.length
+          ? usages
+          : ["NAMESPACE", "PROTOCOL", "PROOF_OF_OWNERSHIP"],
     };
   };
 
-  it("reads what the visualizer reads, on the real vectors and generated variants", () => {
+  /** canton-protocol's documented comparison, on the visualizer's reading: the first field that differs, or none. */
+  const differingField = (
+    theirs: Visualized,
+    expected: PartyOnboardingTopologyExpectation,
+  ): string | undefined => {
+    if (theirs.operation !== 1) return "operation";
+    if (theirs.serial !== 1) return "serial";
+    if (theirs.party !== expected.partyId) return "party";
+    if (theirs.threshold !== expected.threshold) return "threshold";
+    if (theirs.participants.length !== expected.participants.length) {
+      return "participants";
+    }
+    const seen = new Set<string>();
+    for (const [index, participant] of theirs.participants.entries()) {
+      const wanted = expected.participants.find(
+        ({ participantUid }) => participantUid === participant.participantUid,
+      );
+      if (wanted === undefined || seen.has(participant.participantUid)) {
+        return `participants[${String(index)}].participantUid`;
+      }
+      seen.add(participant.participantUid);
+      if (PERMISSIONS[participant.permission] !== wanted.permission) {
+        return `participants[${String(index)}].permission`;
+      }
+      if (theirs.protoVersion === 31 && participant.state !== 4) {
+        return `participants[${String(index)}].state`;
+      }
+    }
+    const keys = theirs.partySigningKeys;
+    if (keys === undefined) return "partySigningKeys";
+    if (keys.threshold !== 1) return "partySigningKeys.threshold";
+    if (keys.keys.length !== 1) return "partySigningKeys.keys";
+    const [key] = keys.keys;
+    if (key!.format !== 4) return "partySigningKeys.keys[0].format";
+    if (key!.keySpec !== 1) return "partySigningKeys.keys[0].keySpec";
+    if (
+      key!.publicKey !==
+      Buffer.from(derKey(EXPECTED.publicKeyBase64), "base64").toString("hex")
+    ) {
+      return "partySigningKeys.keys[0].publicKey";
+    }
+    const usage = key!.usage.map((value) => USAGES[value]).sort();
+    if (usage.join() !== [...expected.keyUsages].sort().join()) {
+      return "partySigningKeys.keys[0].usage";
+    }
+    return undefined;
+  };
+
+  it("accepts or refuses, at the field the visualizer reads differently, the real vectors and generated variants", async () => {
     const variants: PartyTopologyInput[] = [
       { ...BASE, protoVersion: 31 },
       { ...BASE, protoVersion: 30 },
@@ -255,8 +347,31 @@ describe("decodePartyToParticipantTransaction", () => {
         operation: 2,
         serial: 7,
       },
+      // Accepted for what it states: two hosting participants, threshold 2, the key for PROTOCOL alone.
+      {
+        ...BASE,
+        protoVersion: 31,
+        threshold: 2,
+        participants: [
+          { participantUid: EXPECTED.participantUid, permission: 3 },
+          { participantUid: "other::1220" + "cd".repeat(32), permission: 1 },
+        ],
+        keys: [{ publicKeyBase64: EXPECTED.publicKeyBase64, usage: [4] }],
+      },
+      {
+        ...BASE,
+        protoVersion: 31,
+        participants: [{ ...BASE.participants[0]!, state: 3 }],
+      },
+      { ...BASE, protoVersion: 31, keysThreshold: 2 },
+      {
+        ...BASE,
+        protoVersion: 30,
+        keys: [{ ...BASE.keys[0]!, keySpec: 2 }],
+      },
       { ...BASE, protoVersion: 30, serial: 300, threshold: 129 },
     ];
+    const verdicts = new Set<string>();
     for (const transaction of [
       ...GENERATED_TOPOLOGY.v31.topologyTransactions,
       ...GENERATED_TOPOLOGY.v30.topologyTransactions,
@@ -264,18 +379,34 @@ describe("decodePartyToParticipantTransaction", () => {
       ...variants.map(encodePartyTopology),
     ]) {
       const theirs = visualized(transaction);
-      const mine = ours(transaction);
-      if (theirs.partySigningKeys.threshold === 0) {
-        // The legacy PartyToParticipant names no keys.
-        expect(mine.partySigningKeys.keys).toEqual([]);
-        expect({ ...mine, partySigningKeys: undefined }).toEqual({
-          ...theirs,
-          partySigningKeys: undefined,
+      const expected = expectationOf(theirs);
+      const field = differingField(theirs, expected);
+      const multiHash = await oracleMultiHashHex([transaction]);
+      const verify = () =>
+        verifyPartyOnboardingTopology({
+          transactions: [transaction],
+          multiHash,
+          expected,
         });
+      if (field === undefined) {
+        expect(verify()).toEqual({ multiHash });
       } else {
-        expect(mine).toEqual(theirs);
+        expect(verify, field).toThrow(
+          expect.objectContaining({ code: "UNEXPECTED", field }),
+        );
       }
+      verdicts.add(field ?? "accepted");
     }
+    // Both verdicts, and refusals at several fields, are exercised.
+    expect([...verdicts].sort()).toEqual([
+      "accepted",
+      "operation",
+      "participants[0].state",
+      "partySigningKeys",
+      "partySigningKeys.keys[0].keySpec",
+      "partySigningKeys.threshold",
+      "serial",
+    ]);
   });
 
   it("encodes exactly as Canton does: the test encoder reproduces the real vectors", () => {
@@ -290,10 +421,7 @@ describe("decodePartyToParticipantTransaction", () => {
 
 describe("checkPartyTopology", () => {
   it("accepts the real v31 and v30 answers for their party, key and participant", () => {
-    for (const [version, vector] of [
-      [31, GENERATED_TOPOLOGY.v31],
-      [30, GENERATED_TOPOLOGY.v30],
-    ] as const) {
+    for (const vector of [GENERATED_TOPOLOGY.v31, GENERATED_TOPOLOGY.v30]) {
       expect(
         checkPartyTopology(
           vector.topologyTransactions,
@@ -303,7 +431,6 @@ describe("checkPartyTopology", () => {
       ).toEqual({
         ok: true,
         multiHashHex: hex(vector.multiHash),
-        protoVersion: version,
       });
     }
   });
@@ -336,6 +463,34 @@ describe("checkPartyTopology", () => {
         EXPECTED,
       );
       expect(result).toMatchObject({ ok: false, reason: "mismatch" });
+    }
+    // canton-protocol's own refusal names the multi-hash, never a value.
+    const refused = checkPartyTopology(
+      vector.topologyTransactions,
+      hex(GENERATED_TOPOLOGY.v30.multiHash),
+      EXPECTED,
+    );
+    expect(refused).toMatchObject({
+      ok: false,
+      reason: "mismatch",
+      cause: { code: "HASH_MISMATCH", field: "multiHash" },
+    });
+    expect(!refused.ok && refused.cause.message).not.toContain(
+      hex(vector.multiHash),
+    );
+    // The topology is bound to the request before a malformed hash is refused, as before.
+    for (const hash of [hex(vector.multiHash).toUpperCase(), "", "zz"]) {
+      expect(
+        checkPartyTopology(
+          [encodePartyTopology({ ...BASE, threshold: 2 })],
+          hash,
+          EXPECTED,
+        ),
+      ).toMatchObject({
+        ok: false,
+        reason: "unexpected",
+        cause: { code: "UNEXPECTED", field: "threshold" },
+      });
     }
   });
 
@@ -379,11 +534,11 @@ describe("checkPartyTopology", () => {
     const otherKey = derKey((await createEd25519Key()).publicKeyBase64);
     const fingerprint = EXPECTED.partyId.split("::")[1]!;
     const cases: [PartyTopologyInput, string][] = [
-      [{ ...BASE, partyId: `bob::${fingerprint}` }, "party differs"],
-      [{ ...BASE, partyId: `alice::1220${"ef".repeat(32)}` }, "party differs"],
+      [{ ...BASE, partyId: `bob::${fingerprint}` }, "party"],
+      [{ ...BASE, partyId: `alice::1220${"ef".repeat(32)}` }, "party"],
       [
         { ...BASE, keys: [{ publicKeyBase64: otherKey }] },
-        "public key differs",
+        "partySigningKeys.keys[0].publicKey",
       ],
       [
         {
@@ -392,16 +547,19 @@ describe("checkPartyTopology", () => {
             { participantUid: `participant2::1220${"cd".repeat(32)}` },
           ],
         },
-        "participant_uid differs",
+        "participants[0].participantUid",
       ],
     ];
-    for (const [input, why] of cases) {
+    for (const [input, field] of cases) {
       for (const protoVersion of [30, 31] as const) {
         const result = await check([
           encodePartyTopology({ ...input, protoVersion }),
         ]);
-        expect(result).toMatchObject({ ok: false, reason: "unexpected" });
-        if (!result.ok) expect(result.cause.message).toContain(why);
+        expect(result, field).toMatchObject({
+          ok: false,
+          reason: "unexpected",
+          cause: { code: "UNEXPECTED", field },
+        });
       }
     }
     // The request itself must be consistent: the party's namespace is the key's fingerprint.
@@ -418,7 +576,11 @@ describe("checkPartyTopology", () => {
           publicKeyBase64: otherKey,
         },
       ),
-    ).toMatchObject({ ok: false, reason: "unexpected" });
+    ).toMatchObject({
+      ok: false,
+      reason: "unexpected",
+      cause: { code: "INVALID_INPUT", field: "expected.partyId" },
+    });
   });
 
   it("refuses anything more or other than the request: keys, thresholds, hosting, operation and serial", async () => {
@@ -430,7 +592,7 @@ describe("checkPartyTopology", () => {
     const cases: [PartyTopologyInput, string][] = [
       [
         { ...BASE, keys: [{ ...key, format: 3, publicKeyBase64: rawKey }] },
-        "key format",
+        "partySigningKeys.keys[0].format",
       ],
       [
         {
@@ -444,48 +606,63 @@ describe("checkPartyTopology", () => {
             },
           ],
         },
-        "signing keys are not exactly one",
+        "partySigningKeys.keys",
       ],
-      [{ ...BASE, keys: [] }, "signing keys are not exactly one"],
-      [{ ...BASE, keysThreshold: 2 }, "signing key threshold"],
-      [{ ...BASE, keys: [{ ...key, usage: [1, 4] }] }, "key usage"],
-      [{ ...BASE, keys: [{ ...key, usage: [1, 5, 4, 2] }] }, "key usage"],
-      [{ ...BASE, keys: [{ ...key, usage: [1, 5, 4, 4] }] }, "key usage"],
-      [{ ...BASE, keys: [{ ...key, keySpec: 2 }] }, "key spec"],
-      [{ ...BASE, threshold: 2 }, "party threshold"],
+      [{ ...BASE, keys: [] }, "partySigningKeys.keys"],
+      [{ ...BASE, keysThreshold: 2 }, "partySigningKeys.threshold"],
+      [
+        { ...BASE, keys: [{ ...key, usage: [1, 4] }] },
+        "partySigningKeys.keys[0].usage",
+      ],
+      [
+        { ...BASE, keys: [{ ...key, usage: [1, 5, 4, 2] }] },
+        "partySigningKeys.keys[0].usage",
+      ],
+      [
+        { ...BASE, keys: [{ ...key, usage: [1, 5, 4, 4] }] },
+        "partySigningKeys.keys[0].usage",
+      ],
+      [
+        { ...BASE, keys: [{ ...key, keySpec: 2 }] },
+        "partySigningKeys.keys[0].keySpec",
+      ],
+      [{ ...BASE, threshold: 2 }, "threshold"],
       [
         { ...BASE, participants: [...BASE.participants, extraParticipant] },
-        "hosting participants",
+        "participants",
       ],
       [
         { ...BASE, participants: [extraParticipant, ...BASE.participants] },
-        "hosting participants",
+        "participants",
       ],
-      [{ ...BASE, participants: [] }, "hosting participants"],
+      [{ ...BASE, participants: [] }, "participants"],
       [
         {
           ...BASE,
           participants: [{ ...BASE.participants[0]!, permission: 3 }],
         },
-        "permission",
+        "participants[0].permission",
       ],
       [
         {
           ...BASE,
           participants: [{ ...BASE.participants[0]!, permission: 1 }],
         },
-        "permission",
+        "participants[0].permission",
       ],
       [{ ...BASE, operation: 2 }, "operation"],
       [{ ...BASE, serial: 2 }, "serial"],
     ];
-    for (const [input, why] of cases) {
+    for (const [input, field] of cases) {
       for (const protoVersion of [30, 31] as const) {
         const result = await check([
           encodePartyTopology({ ...input, protoVersion }),
         ]);
-        expect(result, why).toMatchObject({ ok: false, reason: "unexpected" });
-        if (!result.ok) expect(result.cause.message).toContain(why);
+        expect(result, field).toMatchObject({
+          ok: false,
+          reason: "unexpected",
+          cause: { code: "UNEXPECTED", field },
+        });
       }
     }
     for (const state of [1, 2, 3]) {
@@ -496,7 +673,11 @@ describe("checkPartyTopology", () => {
           participants: [{ ...BASE.participants[0]!, state }],
         }),
       ]);
-      expect(result).toMatchObject({ ok: false, reason: "unexpected" });
+      expect(result).toMatchObject({
+        ok: false,
+        reason: "unexpected",
+        cause: { code: "UNEXPECTED", field: "participants[0].state" },
+      });
     }
     // v30's onboarding flag is not a field this check reads.
     expect(
@@ -517,7 +698,11 @@ describe("checkPartyTopology", () => {
           participants: [{ ...BASE.participants[0]!, state: 0 }],
         }),
       ]),
-    ).toMatchObject({ ok: false, reason: "unexpected" });
+    ).toMatchObject({
+      ok: false,
+      reason: "unexpected",
+      cause: { code: "UNEXPECTED", field: "participants[0].state" },
+    });
   });
 
   it("refuses another mapping and an unsupported protocol version", async () => {
@@ -732,11 +917,15 @@ describe("checkPartyTopology", () => {
     );
     for (const [why, transaction] of undecodable) {
       const result = await check([transaction]);
-      expect(result, why).toMatchObject({ ok: false, reason: "undecodable" });
+      expect(result, why).toMatchObject({
+        ok: false,
+        reason: "undecodable",
+        cause: { code: "UNDECODABLE" },
+      });
     }
   });
 
-  it("reads strings byte for byte: a leading byte order mark is part of the party or participant", async () => {
+  it("refuses a party or participant that is not printable ASCII: a byte order mark, another character, a control", async () => {
     const [party, threshold, participant, keys] = P2P_FIELDS as [
       ProtoField,
       ProtoField,
@@ -765,14 +954,7 @@ describe("checkPartyTopology", () => {
       ],
       keys,
     ]);
-    expect(
-      decodePartyToParticipantTransaction(base64ToBytes(bomParty)).party,
-    ).toBe(`${bom}${EXPECTED.partyId}`);
-    expect(
-      decodePartyToParticipantTransaction(base64ToBytes(bomParticipant))
-        .participants[0]?.participantUid,
-    ).toBe(`${bom}${EXPECTED.participantUid}`);
-    // The visualizer oracle reads the same strings, mark included.
+    // The visualizer oracle reads the mark as part of the string: another party, never normalized to the expected one.
     expect(decodeTopologyTransaction(bomParty)).toMatchObject({
       transaction: {
         mapping: {
@@ -783,13 +965,39 @@ describe("checkPartyTopology", () => {
         },
       },
     });
-    for (const [transaction, why] of [
-      [bomParty, /party differs/u],
-      [bomParticipant, /participant_uid differs/u],
-    ] as const) {
-      const result = await check([transaction]);
-      expect(result).toMatchObject({ ok: false, reason: "unexpected" });
-      expect(!result.ok && result.cause.message).toMatch(why);
+    const otherCharacter = v31WithPartyToParticipant([
+      [1, 2, utf8(EXPECTED.partyId.replace("alice", "alicé"))],
+      threshold,
+      participant,
+      keys,
+    ]);
+    const control = v31WithPartyToParticipant([
+      party,
+      threshold,
+      [
+        3,
+        2,
+        message([
+          [1, 2, utf8(`${EXPECTED.participantUid}\n`)],
+          [2, 0, 2],
+          [3, 0, 4],
+        ]),
+      ],
+      keys,
+    ]);
+    // canton-protocol reads Canton identifiers as printable ASCII and refuses anything else as undecodable (this check
+    // refused them as another party or participant before 0.1.0-rc.17).
+    for (const transaction of [
+      bomParty,
+      bomParticipant,
+      otherCharacter,
+      control,
+    ]) {
+      expect(await check([transaction])).toMatchObject({
+        ok: false,
+        reason: "undecodable",
+        cause: { code: "UNDECODABLE" },
+      });
     }
   });
 
@@ -818,7 +1026,14 @@ describe("checkPartyTopology", () => {
           ...EXPECTED,
           participantUid,
         }),
-      ).toMatchObject({ ok: false, reason: "unexpected" });
+      ).toMatchObject({
+        ok: false,
+        reason: "unexpected",
+        cause: {
+          code: "INVALID_INPUT",
+          field: "expected.participants[0].participantUid",
+        },
+      });
     }
   });
 
@@ -946,7 +1161,7 @@ describe("the backend's party onboarding", () => {
       const generated = await (partyLedger.generateTopology.mock.results[0]
         ?.value as ReturnType<CantonPrivyPartyLedger["generateTopology"]>);
       expect(generated.multiHashHex).toBe(
-        computeCantonTopologyMultiHashHex(generated.topologyTransactions),
+        computeTopologyMultiHash(generated.topologyTransactions),
       );
       expect(prepared).toMatchObject({
         status: 200,
@@ -997,7 +1212,11 @@ describe("the backend's party onboarding", () => {
         },
       },
     });
-    expect((errors[0]?.cause as Error).message).toMatch(/multi-hash/u);
+    expect(errors[0]?.cause).toMatchObject({
+      code: "HASH_MISMATCH",
+      field: "multiHash",
+    });
+    expect(isCantonProtocolError(errors[0]?.cause)).toBe(true);
     expect(partyLedger.allocate).not.toHaveBeenCalled();
   });
 
@@ -1039,18 +1258,22 @@ describe("the backend's party onboarding", () => {
     });
     for (const [payloadHex, transactions, why] of [
       // Hash A, topology B.
-      [signed.multiHashHex, v30.topologyTransactions, /multi-hash/u],
+      [
+        signed.multiHashHex,
+        v30.topologyTransactions,
+        { code: "HASH_MISMATCH", field: "multiHash" },
+      ],
       // A topology and its own hash, hosting the party on another participant.
       [
         elsewhere.multiHashHex,
         elsewhere.topologyTransactions,
-        /participant_uid/u,
+        { code: "UNEXPECTED", field: "participants[0].participantUid" },
       ],
       // Two transactions.
       [
         signed.multiHashHex,
         [...signed.topologyTransactions, ...v30.topologyTransactions],
-        /exactly one/u,
+        { message: expect.stringMatching(/exactly one/u) as string },
       ],
     ] as const) {
       errors.length = 0;
@@ -1073,7 +1296,7 @@ describe("the backend's party onboarding", () => {
           },
         },
       });
-      expect((errors[0]?.cause as Error).message).toMatch(why);
+      expect(errors[0]?.cause).toMatchObject(why);
     }
     expect(allocateHook).not.toHaveBeenCalled();
     expect(partyLedger.allocate).not.toHaveBeenCalled();

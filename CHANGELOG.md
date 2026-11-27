@@ -51,6 +51,17 @@ URL-safe, the suggestion), which canton-protocol leaves out because it is not Ca
   unchanged: a malformed key, hex payload or base64 signature is still `INVALID_SIGNING_REQUEST`, a signature that is
   not 64 bytes or that the platform cannot check still does not verify, and nothing unverified is submitted. A
   `signMessage` signature, over the message's UTF-8 bytes rather than a hash, is still checked with WebCrypto.
+- **The party topology check is canton-protocol's, under this package's policy.** `prepareParty` and `allocateParty`
+  check the participant's topology with `verifyPartyOnboardingTopology` from `@fairmint/canton-protocol/topology`,
+  given the same expectation as before (exactly one transaction of at most 4096 base64 characters, `ADD_REPLACE` serial
+  1, party threshold 1, hosted only by the port's participant with `CONFIRMATION`, the caller's key alone with
+  `NAMESPACE`, `PROTOCOL` and `PROOF_OF_OWNERSHIP`, the multi-hash in lowercase hex). Every refusal is still -32603 with
+  the same message and `submitted: false`; what changes is the `onError` cause: a `CantonProtocolError`
+  (`UNDECODABLE`, `UNEXPECTED` with `field` naming the first field that differs, such as `party` or
+  `participants[0].participantUid`, `HASH_MISMATCH`, or `INVALID_INPUT` for an inconsistent request) instead of an
+  `Error` whose message described the field, except for this package's own checks (the transaction count, the length
+  cap, the hash's form). A party or participant that is not printable ASCII (a byte order mark, any other character,
+  a control) is now refused as undecodable rather than as another party or participant.
 
 ## 0.1.0-rc.16
 
