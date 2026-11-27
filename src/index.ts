@@ -6,7 +6,7 @@ import {
   fingerprintRawEd25519PublicKey,
   isExternalPartyError,
   suggestExternalPartyHint,
-} from "@fairmint/canton-node-sdk/external-parties";
+} from "./internal/external-parties.js";
 
 import { normalizeIdentifier } from "./internal/identifier.js";
 import { INVISIBLE_CHARACTERS } from "./internal/token-wallet.js";
@@ -188,6 +188,12 @@ export function toSafeCantonPrivyError(error: unknown): {
  * transaction) in the token, so the bound is generous.
  */
 export { CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH } from "./internal/schemas.js";
+
+/** Prepared-operation lifetime: the 5-minute default and the 24-hour ceiling (CIP-0107's end-user CC window). */
+export {
+  CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+  CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+} from "./internal/lifetime.js";
 
 /** The Canton fingerprint of an Ed25519 key: node-sdk's `deriveCantonEd25519PublicKeyFingerprint` (`ExternalParties`). */
 export function deriveCantonEd25519PublicKeyFingerprint(
@@ -481,7 +487,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 // CIP-0103 (Canton dApp API): types and codes the browser provider and the server backend share.
 
 /** This package's version, reported by the CIP-0103 provider's `status`. */
-export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.15";
+export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.16";
 
 /** CIP-0103 error codes (EIP-1193 and EIP-1474), as `ProviderRpcError.code`. */
 export const CANTON_PRIVY_CIP103_ERROR_CODES = {
@@ -577,8 +583,8 @@ export class CantonPrivyCip103Error extends Error {
 
 /**
  * Whether `error` is the user declining a signature, a normal outcome rather than a failure: a
- * {@link CantonPrivyCip103Error} (or any error object) with code 4001 (the provider's decline, in the app's own
- * confirmation or in Privy's prompt), or a {@link CantonPrivyError} `USER_REJECTED` (onboarding's decline). A managed
+ * {@link CantonPrivyCip103Error} (or any error object) with code 4001 (the provider's decline: the app's `appConfirm`
+ * resolving false, or the user cancelling Privy's MFA step), or a {@link CantonPrivyError} `USER_REJECTED` (onboarding's decline). A managed
  * policy denial (4001 with `data.backendCode: "MANAGED_POLICY_DENIED"`) is not the user, so it is false; so is any
  * other code, a string code `"4001"`, or a message that only reads like a decline.
  */
@@ -718,17 +724,7 @@ export interface CantonPrivyCip103Wire {
     readonly result: { readonly partyId: string; readonly exists: boolean };
   };
   /**
-   * Every party of the account's key that this participant knows: the parties whose namespace is the key's
-   * fingerprint (parties of the key on other participants are not visible). The account is any party ID in that
-   * namespace (the browser sends rc.6's `deriveCantonPrivyPartyId(key)`); only its key counts, so `resolveAccount`
-   * must not require the app's own party record for it. `hints` (at most 8) are looked up exactly as well when the
-   * participant's list could not be read to the end, so a hint the app is about to suggest or recover is never missed.
-   * When they could not be (an incomplete list and a port without `findParty`), the answer carries
-   * `hintsChecked: false`: the parties the scan found still count, but no hint outside them is known to be free.
-   * A read: it creates and records nothing.
-   */
-  /**
-   * Asks the backend whether the caller may approve or reject an organization operation it prepared: it checks the
+   * Asks the backend whether the caller may approve, reject or close an organization operation it prepared: it checks the
    * binding token (this backend's, this account's, unexpired, an organization operation) and then its
    * `organization.authorizeActor` hook. Nothing is signed or submitted. Server only: the organization functions call it
    * in-process, and `createCantonPrivyServer` does not serve it. The result carries the operation as the binding token
@@ -737,8 +733,10 @@ export interface CantonPrivyCip103Wire {
   readonly organizationAction: {
     readonly params: {
       /**
-       * `close`: the operation's Privy intent ended unsigned, so the backend claims the operation in its replay store
-       * (no hook asked). Answered only when that claim was the first; -32002 when the operation was already claimed.
+       * `close`: the operation's Privy intent ended unsigned, so the backend claims the operation in its replay store.
+       * Before it claims an operation that has not expired by its clock, it asks `organization.authorizeActor` for
+       * `close` (the backend cannot see Privy's end, only the caller's word); an expired operation closes without
+       * asking. Answered only when that claim was the first; -32002 when the operation was already claimed.
        * `inspect`: returns the authenticated operation, expired or not (no hook asked, nothing decided), for a resume.
        */
       readonly action: "approve" | "reject" | "inspect" | "close";
@@ -773,12 +771,17 @@ export interface CantonPrivyCip103Wire {
       readonly claimed?: true;
     };
   };
+  /**
+   * Every party of the account's key that this participant knows: the parties whose namespace is the key's
+   * fingerprint (parties of the key on other participants are not visible). The account is any party ID in that
+   * namespace (the browser sends its first requested hint's party ID, `hints[0]::fingerprint`); only its key counts,
+   * so `resolveAccount` must not require the app's own party record for it. `hints` (at most 8) are looked up exactly
+   * as well when the participant's list does not show them, so a hint the app is about to suggest or recover is never
+   * missed. A read: it creates and records nothing.
+   */
   readonly listParties: {
     readonly params: { readonly hints?: readonly string[] };
-    readonly result: CantonPrivyPartyList & {
-      /** False when the requested `hints` were not looked up (absent when they were, or when none were asked). */
-      readonly hintsChecked?: false;
-    };
+    readonly result: CantonPrivyPartyList;
   };
 }
 
@@ -795,8 +798,8 @@ export interface CantonPrivyKnownParty {
 export interface CantonPrivyPartyList {
   readonly parties: readonly CantonPrivyKnownParty[];
   /**
-   * True when the participant's whole party list was read. False when its pages or time ran out (or the port can only
-   * look parties up exactly): `parties` then holds what was read plus the exact lookups of the requested hints.
+   * True when the participant's whole party list was read. False when its pages or time ran out: `parties` then holds
+   * what was read plus the exact lookups of the requested hints.
    */
   readonly complete: boolean;
 }
@@ -918,26 +921,14 @@ export function suggestCantonPrivyPartyHint(
 }
 
 /**
- * The rc.6 default party hint for a key: `privy-` and the 16 hex characters after the fingerprint's `1220` multihash
- * prefix. Deterministic. Onboarding no longer defaults to it (it suggests a short hint, see
- * {@link suggestCantonPrivyPartyHint}), but `listParties` still looks it up exactly, so a party created under it is
- * always found and recovered.
- */
-export function deriveCantonPrivyPartyHint(publicKeyBase64: string): string {
-  return `privy-${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64).slice(4, 20)}`;
-}
-
-/**
- * The party ID `partyHint::fingerprint` of a key; `partyHint` defaults to {@link deriveCantonPrivyPartyHint}. The hint
- * is trimmed and checked exactly as onboarding does, so the ID is the one onboarding with the same hint allocates.
+ * The party ID `partyHint::fingerprint` of a key. The hint is required (a party ID is not derivable from the key alone),
+ * and is trimmed and checked exactly as onboarding does, so the ID is the one onboarding with the same hint allocates.
  */
 export function deriveCantonPrivyPartyId(
   publicKeyBase64: string,
-  partyHint?: string,
+  partyHint: string,
 ): string {
-  const hint = normalizeIdentifier(
-    partyHint ?? deriveCantonPrivyPartyHint(publicKeyBase64),
-  );
+  const hint = normalizeIdentifier(partyHint);
   if (hint === undefined) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",

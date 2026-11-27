@@ -13,7 +13,6 @@ import {
   base64ToBytes,
   bytesToBase64,
   deriveCantonEd25519PublicKeyFingerprint,
-  deriveCantonPrivyPartyHint,
   deriveCantonPrivyStableId,
   isCantonPrivyCip103ErrorCode,
   normalizeEd25519PublicKeyForCanton,
@@ -76,11 +75,29 @@ import {
   isExternalPartyError,
   isExternalPartyHint,
   MAX_EXTERNAL_PARTY_ID_LENGTH,
+  checkPartyIdHint,
   type ExternalPartyDiscovery,
   type ExternalPartyListAnswer,
   type ExternalPartyLookupAnswer,
-} from "@fairmint/canton-node-sdk/external-parties";
+} from "./internal/external-parties.js";
 import { classifyLedgerFailure } from "./internal/ledger-errors.js";
+import {
+  CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+  CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+} from "./internal/lifetime.js";
+import {
+  checkPreparedTransactionHash,
+  checkPreparedTransactionTimes,
+  microsOf,
+  preparedSubjectMismatch,
+  type PreparedTransactionMetadata,
+} from "./server/prepared-hash.js";
+import { checkPartyTopology } from "./server/party-topology.js";
+import {
+  HASHING_SCHEMES,
+  UNSERVED_HTTP_STATUSES,
+  validateRequiredString,
+} from "./server/ledger-shared.js";
 import { readCip103Reason } from "./internal/reason.js";
 import {
   cantonPrivyPolicyRefusalCause,
@@ -95,7 +112,6 @@ export type { CantonPrivyCip103Provider };
 export interface PrivyLinkedCantonWallet {
   /** The wallet's Canton fingerprint (Privy's `canton` address). */
   readonly address: string;
-  readonly chainType: "canton";
   readonly raw: unknown;
 }
 
@@ -129,7 +145,7 @@ export function findPrivyIdentityLinkedCantonKey(input: {
       walletClientType === "privy" &&
       address === expectedAddress
     ) {
-      return { address, chainType: "canton", raw: account };
+      return { address, raw: account };
     }
   }
   return null;
@@ -165,8 +181,6 @@ export function assertPrivyIdentityLinkedCantonKey(input: {
 }
 
 export type NonEmptyStrings = readonly [string, ...string[]];
-/** The chain type of a Privy-managed wallet: Privy's `canton` (Ed25519; its address is the key's Canton fingerprint). */
-export type PrivyManagedChain = "canton";
 
 export interface PrivyManagedAuthorizationKeyRef {
   readonly keyRef: string;
@@ -174,14 +188,13 @@ export interface PrivyManagedAuthorizationKeyRef {
 }
 
 /**
- * The wallet record a {@link PrivyManagedWalletAdapter} returns from Privy. Not the provider's wallet config, which is
- * {@link CantonPrivyManagedWallet}.
+ * The wallet record a {@link PrivyManagedWalletAdapter} returns from Privy: a Privy `canton` wallet (the adapter refuses
+ * any other chain). Not the provider's wallet config, which is {@link CantonPrivyManagedWallet}.
  */
 export interface PrivyManagedWalletRecord {
   readonly walletId: string;
   readonly externalId: string;
-  readonly chainType: PrivyManagedChain;
-  /** Privy's `address`: for `canton`, the key's Canton fingerprint (checked exactly). */
+  /** Privy's `address`: the key's Canton fingerprint (checked exactly). */
   readonly address: string;
   /**
    * The wallet's Ed25519 key, raw or DER base64. Privy's `public_key` is hex (`00` and the 32-byte key):
@@ -196,10 +209,10 @@ export interface PrivyManagedWalletRecord {
   /** The owner when it is a Privy key quorum (an organization wallet): Privy's `owner_id` quorum, read with its members. */
   readonly ownerKeyQuorum?: PrivyKeyQuorumRecord;
   /**
-   * Privy's `additional_signers` (their `signer_id`s). Required for a key-quorum wallet; for a single-key wallet it is
-   * checked when reported. A signer can sign without the owner, so the set must be exactly the configured one.
+   * Privy's `additional_signers` (their `signer_id`s), `[]` when there are none. Required for every wallet: a signer can
+   * sign without the owner, so the set must be exactly the configured one.
    */
-  readonly additionalSignerIds?: readonly string[];
+  readonly additionalSignerIds: readonly string[];
   readonly policyIds: NonEmptyStrings;
 }
 
@@ -268,15 +281,19 @@ export interface PrivyRawSignIntentRecord {
   }[];
 }
 
+/**
+ * The app's port to Privy's managed-wallet API. A ready-made one over `@privy-io/node` is
+ * `createPrivyNodeManagedWalletAdapter` in `@fairmint/canton-privy-sdk/privy-node`.
+ */
 export interface PrivyManagedWalletAdapter {
-  readonly findWalletByExternalIds: (input: {
-    readonly externalIds: NonEmptyStrings;
-    readonly chainType: PrivyManagedChain;
+  /** The `canton` wallet whose external ID is exactly `externalId` (archived ones included), or null. */
+  readonly findWalletByExternalId: (input: {
+    readonly externalId: string;
     readonly signal?: AbortSignal;
   }) => Promise<PrivyManagedWalletRecord | null>;
+  /** Creates a Privy `canton` wallet. */
   readonly createWallet: (input: {
     readonly externalId: string;
-    readonly chainType: PrivyManagedChain;
     readonly displayName: string;
     readonly ownerAuthorizationPublicKeyDerBase64: string;
     readonly policyIds: NonEmptyStrings;
@@ -306,7 +323,6 @@ export interface PrivyManagedWalletAdapter {
    */
   readonly createKeyQuorumWallet?: (input: {
     readonly externalId: string;
-    readonly chainType: PrivyManagedChain;
     readonly displayName: string;
     readonly ownerKeyQuorumId: string;
     readonly additionalSignerIds: readonly string[];
@@ -374,20 +390,16 @@ export interface PrivyManagedCantonPolicy {
  */
 export interface CantonPrivyManagedWallet {
   readonly kind: "privy-managed";
-  /** The app's stable key for this wallet's owner (one wallet per resource key and chain). */
+  /**
+   * The app's stable key for this wallet's owner: one Privy `canton` wallet per resource key, whose external ID is
+   * derived from it alone.
+   */
   readonly resourceKey: string;
-  /** `canton`: Privy's Canton wallet, whose address is the key's Canton fingerprint. Required, and checked. */
-  readonly chainType: PrivyManagedChain;
   readonly displayName: string;
   /** A pre-resolved application authorization key, normally shared by one deployment stage. */
   readonly authorizationKey: PrivyManagedAuthorizationKeyRef;
   readonly privy: PrivyManagedWalletAdapter;
   readonly policy: PrivyManagedCantonPolicy;
-  /**
-   * External IDs an earlier lifecycle used; such a wallet is recovered, never replaced. It must still be a `canton`
-   * wallet that passes every check.
-   */
-  readonly legacyExternalIds?: readonly string[];
   /**
    * An organization wallet: owned by this Privy key quorum instead of `authorizationKey` alone, and checked against it
    * exactly (quorum ID, threshold, user and key members). `authorizationKey` is still the app's key: it approves as
@@ -433,6 +445,10 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
    * {@link proposeCantonPrivyOrganizationTransaction}.
    */
   readonly approvals?: PrivyKeyQuorumApprovals;
+  /**
+   * The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours
+   * (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`). Must be at least the backend's `ttlMs`.
+   */
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
   /** Aborting it disconnects the provider. */
@@ -443,10 +459,11 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
   const quorumApprovals = validateQuorumApprovals(spec, options.approvals);
   const backend = validateBackend(options.backend);
   const now = options.now ?? Date.now;
-  const wallet = await resolveManagedWallet(spec, {
+  const resolved = await resolveManagedWallet(spec, {
     allowCreate: false,
     ...(options.signal ? { signal: options.signal } : {}),
   });
+  const { wallet, authorizationKeyRef } = resolved;
   const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
     wallet.publicKeyBase64,
   );
@@ -466,7 +483,13 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
     publicKeyBase64,
   });
   const provider = createCip103ProviderCore({
-    seam: createManagedSeam(spec, wallet, now, quorumApprovals),
+    seam: createManagedSeam(
+      spec,
+      wallet,
+      authorizationKeyRef,
+      now,
+      withAppKeyApproval(quorumApprovals, resolved),
+    ),
     audience: options.audience,
     partyId: options.partyId,
     networkId: options.networkId,
@@ -496,7 +519,8 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
 
 /**
  * Creates or recovers the external party whose key is a Privy-managed wallet (`wallet.kind: "privy-managed"`), finding
- * the wallet or, only when `allowCreate` is true, creating it. Server only. Calls `backend` in-process with `auth`:
+ * the wallet or, only when `allowCreate` is true, creating it. Server only. `partyHint` is required and checked before
+ * any Privy, policy or ledger call. Calls `backend` in-process with `auth`:
  * backend `findParty` first, and a party the participant already has is returned as `recovered` with no policy call
  * and no Privy signature. Otherwise backend `prepareParty`, the policy's approval of the topology, Privy raw signing
  * (verified here), backend `allocateParty`.
@@ -504,7 +528,7 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
 export async function onboardCantonPrivyParty<TAuth>(options: {
   readonly wallet: CantonPrivyManagedWallet;
   /**
-   * Required. True only for a new lifecycle: a wallet that is not found is created. False for any legacy or uncertain
+   * Required. True only for a new lifecycle: a wallet that is not found is created. False for an existing or uncertain
    * resource: a missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY`, never replaced.
    */
   readonly allowCreate: boolean;
@@ -513,10 +537,17 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
   readonly auth: CantonPrivyManagedAuth<TAuth>;
   /** Defaults to a stable ID of the audience and party, so a retry shares it. */
   readonly requestId?: string;
-  /** Defaults to `deriveCantonPrivyPartyHint(key)`, `privy-<16 hex>`. */
-  readonly partyHint?: string;
+  /**
+   * Required: the party ID's hint, the part before `::`. It is public and permanent on the Canton ledger: use an app
+   * label (`"treasury"`), never personal data.
+   */
+  readonly partyHint: string;
   /** A `keyQuorum` wallet's approvals for the topology signature (see the provider's `approvals`). */
   readonly approvals?: PrivyKeyQuorumApprovals;
+  /**
+   * The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours
+   * (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`). Must be at least the backend's `ttlMs`.
+   */
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
   readonly signal?: AbortSignal;
@@ -533,26 +564,28 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
   const quorumApprovals = validateQuorumApprovals(spec, options.approvals);
   const backend = validateBackend(options.backend);
   const now = options.now ?? Date.now;
-  if (options.partyHint !== undefined) {
-    validateIdentifier(options.partyHint, "partyHint");
-  }
-  const wallet = await resolveManagedWallet(spec, {
+  // Before any Privy, policy or ledger call: a managed party has no user to list or choose for.
+  const partyHint = readManagedPartyHint(options.partyHint);
+  const resolved = await resolveManagedWallet(spec, {
     allowCreate: options.allowCreate,
     ...(options.signal ? { signal: options.signal } : {}),
   });
+  const { wallet, authorizationKeyRef } = resolved;
   const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
     wallet.publicKeyBase64,
-  );
-  const partyHint = validateIdentifier(
-    options.partyHint ?? deriveCantonPrivyPartyHint(publicKeyBase64),
-    "partyHint",
   );
   const auth = resolveManagedAuth(options.auth, {
     partyId: `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`,
     publicKeyBase64,
   });
   return runOnboardingCore({
-    seam: createManagedSeam(spec, wallet, now, quorumApprovals),
+    seam: createManagedSeam(
+      spec,
+      wallet,
+      authorizationKeyRef,
+      now,
+      withAppKeyApproval(quorumApprovals, resolved),
+    ),
     audience: options.audience,
     client: createInProcessCip103Client(backend, auth),
     ...(options.requestId !== undefined
@@ -565,6 +598,43 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
     now,
     ...(options.signal ? { signal: options.signal } : {}),
   });
+}
+
+/**
+ * A managed party's required hint, checked against every rule the party ID will be held to (characters, no `::`, no
+ * trailing `:`, length), none of which needs the key: a hint the party ID would refuse must not first find or create a
+ * Privy wallet. `INVALID_SIGNING_REQUEST`.
+ */
+function readManagedPartyHint(value: unknown): string {
+  if (value === undefined) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "partyHint is required: the managed party's hint, the part of its party ID before ::.",
+    );
+  }
+  const partyHint = validateIdentifier(value, "partyHint");
+  if (partyHint.includes("::")) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "partyHint must not contain the Canton party separator (::).",
+    );
+  }
+  try {
+    checkPartyIdHint(partyHint);
+  } catch (error) {
+    if (!isExternalPartyError(error, "INVALID_INPUT")) throw error;
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      error.message,
+      {
+        cause: error,
+      },
+    );
+  }
+  return partyHint;
 }
 
 // ---------------------------------------------------------------------------
@@ -810,7 +880,8 @@ export async function resumeCantonPrivyOrganizationTransaction<TAuth>(
  * the approval that meets the threshold also executes it). The backend's `organization.authorizeActor` must allow
  * `approve` for `auth` first, and returns the operation the ticket's binding token authenticates: the ticket must hold
  * exactly that operation (`SIGNER_PARTY_MISMATCH` otherwise), and the intent is read and checked against it (wallet and
- * exact hash) before Privy is asked to count the approval. Server only.
+ * exact hash) before Privy is asked to count the approval. An intent that ended unsigned closes the operation, which
+ * asks the hook for `close` while the operation has not expired. Server only.
  *
  * `approval` is the app's own key (`{ authorizationKey: true }`, only when it is a quorum member) or a member's Privy
  * access token (`{ userId, jwt }`; Privy checks the token is that member's). The token goes to the adapter only.
@@ -859,14 +930,15 @@ function readApprover(
     hasOnlyKeys(value, ["authorizationKey"]) &&
     value["authorizationKey"] === true
   ) {
-    if (!appKeyIsQuorumMember(org.spec)) {
+    if (!org.appKeyIsQuorumMember) {
       throw new CantonPrivyError(
         "INVALID_SIGNING_REQUEST",
         "input",
         "The app's authorization key is not a member of the wallet's key quorum.",
       );
     }
-    return { authorizationKeyRef: org.spec.authorizationKey.keyRef };
+    // The validated (trimmed) reference, as raw signing uses it.
+    return { authorizationKeyRef: org.authorizationKeyRef };
   }
   const users = validateQuorumApprovalUsers(org.spec, [value]);
   return { userJwt: users.userJwts[0] as string };
@@ -900,7 +972,7 @@ async function authorizeIntentFor(
  * Rejects a proposed transaction at Privy, so it can never be signed, and closes the operation at the backend, so it can
  * never be executed either. -32002 (outcome unknown) when the intent was already signed, or the operation was already
  * closed or submitted; a dangling `pending` intent of such an operation is still rejected at Privy first. The backend's `organization.authorizeActor` must
- * allow `reject` for `auth` first, the ticket must hold exactly the operation its binding token authenticates, and the
+ * allow `reject` for `auth` first (and `close`, to close the operation once Privy rejected the intent), the ticket must hold exactly the operation its binding token authenticates, and the
  * intent must be that operation's (wallet and exact hash). Server only.
  */
 export async function rejectCantonPrivyOrganizationTransaction<TAuth>(
@@ -1084,8 +1156,11 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
     readonly allowCreate: boolean;
     /** How long the members have to approve: the proposal's lifetime and the intent's expiry. */
     readonly ttlMs: number;
-    /** Defaults to `deriveCantonPrivyPartyHint(key)`, `privy-<16 hex>`. */
-    readonly partyHint?: string;
+    /**
+     * Required: the party ID's hint, the part before `::`, checked before any Privy, policy or ledger call. It is public
+     * and permanent on the Canton ledger: use an app label (`"treasury"`), never personal data.
+     */
+    readonly partyHint: string;
     /** Defaults to a random ID. Give each proposal its own. */
     readonly requestId?: string;
   },
@@ -1104,12 +1179,8 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
   ) {
     throw invalid("ttlMs must be an integer from 1 minute to 7 days.");
   }
-  if (options.partyHint !== undefined) {
-    validateIdentifier(options.partyHint, "partyHint");
-    if (options.partyHint.includes("::")) {
-      throw invalid("partyHint must not contain '::'.");
-    }
-  }
+  // Before any Privy, policy or ledger call, as for a synchronous managed onboarding.
+  const partyHint = readManagedPartyHint(options.partyHint);
   const requestId = validateIdentifier(
     options.requestId ?? globalThis.crypto.randomUUID(),
     "requestId",
@@ -1118,10 +1189,6 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
     options,
     ["createRawSignIntent", "getIntent"],
     options.allowCreate,
-  );
-  const partyHint = validateIdentifier(
-    options.partyHint ?? deriveCantonPrivyPartyHint(opened.publicKeyBase64),
-    "partyHint",
   );
   const org = organizationContext(
     opened,
@@ -1223,8 +1290,8 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
  * `PRIVY_SIGNING_FAILED` as {@link resumeCantonPrivyOrganizationTransaction} does: nothing was allocated by this
  * proposal, and it can no longer be, so the organization may propose again. A resume after the allocation never
  * allocates again: the proposal is already claimed, so it is `allocated` with outcome `recovered` when the backend's
- * `findParty` finds the party on the participant, and -32002 (outcome unknown) when it cannot look (no
- * `onboarding.ledger.findParty`) or does not find it.
+ * `findParty` finds the party on the participant, and -32002 (outcome unknown) when the lookup fails or does not find
+ * it.
  */
 export async function resumeCantonPrivyOrganizationParty<TAuth>(
   options: CantonPrivyOrganizationPartyOptions<TAuth> & {
@@ -1401,31 +1468,20 @@ function parseOrganizationPartyTicket(
 }
 
 /**
- * The backend's exact lookup of the party (`findParty`): `found`, `not-found`, or `unavailable` when the backend offers
- * no lookup (-32601). A lookup creates nothing.
+ * The backend's exact lookup of the party (`findParty`, which every onboarding backend offers): `found` or `not-found`.
+ * A refusal or failure is thrown, never read as either. A lookup creates nothing.
  */
 async function lookupOrganizationParty(
   org: OrganizationContext,
   partyHint: string,
   signal: AbortSignal | undefined,
-): Promise<"found" | "not-found" | "unavailable"> {
-  let found: unknown;
-  try {
-    found = await org.client.call(
-      "findParty",
-      org.account,
-      { partyHint },
-      signal ? { signal } : {},
-    );
-  } catch (error) {
-    if (
-      error instanceof CantonPrivyCip103Error &&
-      error.code === CODES.methodNotFound
-    ) {
-      return "unavailable";
-    }
-    throw error;
-  }
+): Promise<"found" | "not-found"> {
+  const found: unknown = await org.client.call(
+    "findParty",
+    org.account,
+    { partyHint },
+    signal ? { signal } : {},
+  );
   if (
     !isRecord(found) ||
     found["partyId"] !== org.account.partyId ||
@@ -1462,7 +1518,7 @@ async function recoverOrganizationParty(
     ) {
       throw error;
     }
-    let found: "found" | "not-found" | "unavailable";
+    let found: "found" | "not-found";
     try {
       found = await lookupOrganizationParty(
         org,
@@ -1643,6 +1699,10 @@ interface OrganizationContext {
   readonly spec: ManagedSpec & { readonly keyQuorum: PrivyKeyQuorumOwner };
   readonly adapter: PrivyManagedWalletAdapter;
   readonly wallet: PrivyManagedWalletRecord;
+  /** The app's validated (trimmed) authorization key reference. */
+  readonly authorizationKeyRef: string;
+  /** Whether the app's validated authorization key is a member of the wallet's key quorum. */
+  readonly appKeyIsQuorumMember: boolean;
   readonly audience: string;
   readonly account: CantonPrivyCip103Account;
   readonly client: CantonPrivyCip103Client;
@@ -1653,6 +1713,8 @@ interface OrganizationContext {
 interface OrganizationWallet<TAuth> {
   readonly spec: OrganizationContext["spec"];
   readonly wallet: PrivyManagedWalletRecord;
+  readonly authorizationKeyRef: string;
+  readonly appKeyIsQuorumMember: boolean;
   readonly publicKeyBase64: string;
   readonly backend: CantonPrivyCip103Backend<TAuth>;
   readonly audience: string;
@@ -1696,13 +1758,16 @@ async function openOrganizationWallet<TAuth>(
   const backend = validateBackend(options.backend);
   const audience = validateIdentifier(options.audience, "audience");
   const now = options.now ?? Date.now;
-  const wallet = await resolveManagedWallet(spec, {
-    allowCreate,
-    ...(options.signal ? { signal: options.signal } : {}),
-  });
+  const { wallet, authorizationKeyRef, appKeyIsQuorumMember } =
+    await resolveManagedWallet(spec, {
+      allowCreate,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
   return {
     spec: spec as OrganizationContext["spec"],
     wallet,
+    authorizationKeyRef,
+    appKeyIsQuorumMember,
     publicKeyBase64: normalizeEd25519PublicKeyForCanton(wallet.publicKeyBase64),
     backend,
     audience,
@@ -1736,6 +1801,8 @@ function organizationContext<TAuth>(
     spec: opened.spec,
     adapter: opened.spec.privy,
     wallet: opened.wallet,
+    authorizationKeyRef: opened.authorizationKeyRef,
+    appKeyIsQuorumMember: opened.appKeyIsQuorumMember,
     audience: opened.audience,
     account,
     client: createInProcessCip103Client(
@@ -2255,14 +2322,12 @@ function organizationExecuteFailure(
 
 interface ManagedSpec {
   readonly resourceKey: string;
-  readonly chainType: PrivyManagedChain;
   readonly displayName: string;
   readonly authorizationKey: PrivyManagedAuthorizationKeyRef;
   readonly privy: PrivyManagedWalletAdapter;
   readonly policy: PrivyManagedCantonPolicy;
   readonly policyId: string;
   readonly policyIds: NonEmptyStrings;
-  readonly legacyExternalIds: readonly string[];
   readonly keyQuorum?: PrivyKeyQuorumOwner;
   readonly additionalSignerIds: readonly string[];
 }
@@ -2271,18 +2336,34 @@ interface ManagedSpec {
 const MAX_QUORUM_MEMBERS = 64;
 const P256_SPKI_PREFIX_BASE64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE";
 
+const MANAGED_WALLET_KEYS = [
+  "kind",
+  "resourceKey",
+  "displayName",
+  "authorizationKey",
+  "privy",
+  "policy",
+  "keyQuorum",
+  "additionalSignerIds",
+] as const;
+
 function validateManagedSpec(wallet: CantonPrivyManagedWallet): ManagedSpec {
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
+  // Unknown fields are refused, not ignored: a field that no longer exists (or a misspelt one) must not quietly
+  // select a new wallet and so a new party.
+  if (!isRecord(wallet) || !hasOnlyKeys(wallet, MANAGED_WALLET_KEYS)) {
+    throw invalid(`wallet takes only ${MANAGED_WALLET_KEYS.join(", ")}.`);
+  }
   const { privy, policy } = wallet;
   if (
     !isRecord(privy) ||
-    typeof privy.findWalletByExternalIds !== "function" ||
+    typeof privy.findWalletByExternalId !== "function" ||
     typeof privy.createWallet !== "function" ||
     typeof privy.rawSign !== "function"
   ) {
     throw invalid(
-      "wallet.privy must implement findWalletByExternalIds, createWallet and rawSign.",
+      "wallet.privy must implement findWalletByExternalId, createWallet and rawSign.",
     );
   }
   if (!isRecord(policy) || typeof policy.authorize !== "function") {
@@ -2292,18 +2373,8 @@ function validateManagedSpec(wallet: CantonPrivyManagedWallet): ManagedSpec {
       "wallet.policy.authorize must be a function.",
     );
   }
-  if (wallet.chainType !== "canton") {
-    throw invalid("wallet.chainType must be canton.");
-  }
-  if (
-    wallet.legacyExternalIds !== undefined &&
-    !Array.isArray(wallet.legacyExternalIds)
-  ) {
-    throw invalid("wallet.legacyExternalIds must be a list.");
-  }
   return {
     resourceKey: validateRequiredString(wallet.resourceKey, "resourceKey"),
-    chainType: wallet.chainType,
     displayName: validateRequiredString(wallet.displayName, "displayName"),
     authorizationKey: wallet.authorizationKey,
     privy,
@@ -2314,7 +2385,6 @@ function validateManagedSpec(wallet: CantonPrivyManagedWallet): ManagedSpec {
       "policy.privyPolicyIds",
       { code: "MANAGED_POLICY_INVALID", phase: "policy" },
     ),
-    legacyExternalIds: wallet.legacyExternalIds ?? [],
     ...(wallet.keyQuorum !== undefined
       ? { keyQuorum: validateKeyQuorumOwner(wallet.keyQuorum) }
       : {}),
@@ -2433,19 +2503,6 @@ function canonicalP256Spki(value: unknown): string | null {
   return bytesToBase64(der);
 }
 
-/** Whether the app's authorization key is one of the quorum's members. */
-function appKeyIsQuorumMember(spec: ManagedSpec): boolean {
-  // The key is validated later (AUTHORIZATION_KEY_UNAVAILABLE); a missing or malformed one is simply not a member here.
-  const key: unknown = spec.authorizationKey;
-  return (
-    spec.keyQuorum !== undefined &&
-    isRecord(key) &&
-    spec.keyQuorum.authorizationPublicKeysDerBase64.includes(
-      canonicalP256Spki(key["publicKeyDerBase64"]) ?? "",
-    )
-  );
-}
-
 function validateBackend<TAuth>(
   backend: CantonPrivyCip103Backend<TAuth>,
 ): CantonPrivyCip103Backend<TAuth> {
@@ -2471,13 +2528,19 @@ function resolveManagedAuth<TAuth>(
 }
 
 /**
- * Finds the managed wallet by its external IDs (current first, then legacy), or creates it when `allowCreate` is true,
- * and checks it exactly: key, chain, address, external ID, owner key and policy set.
+ * Finds the managed wallet by its external ID, or creates it when `allowCreate` is true, and checks it exactly: key,
+ * address, external ID, owner key and policy set.
  */
 async function resolveManagedWallet(
   spec: ManagedSpec,
   options: { readonly allowCreate: boolean; readonly signal?: AbortSignal },
-): Promise<PrivyManagedWalletRecord> {
+): Promise<{
+  readonly wallet: PrivyManagedWalletRecord;
+  /** The validated (trimmed) key reference, read once: the seam raw-signs under it, never re-reading the config. */
+  readonly authorizationKeyRef: string;
+  /** Whether the validated authorization key is a member of the wallet's key quorum (false without `keyQuorum`). */
+  readonly appKeyIsQuorumMember: boolean;
+}> {
   const { signal } = options;
   throwIfAborted(signal, "wallet");
   const authorizationKey = await validateAuthorizationKey(
@@ -2486,22 +2549,15 @@ async function resolveManagedWallet(
   throwIfAborted(signal, "wallet");
   const externalId = deriveCantonPrivyStableId("canton_privy", [
     spec.resourceKey,
-    spec.chainType,
   ]);
-  const externalIds = normalizeNonEmptyStrings(
-    [externalId, ...spec.legacyExternalIds],
-    "externalIds",
-    { code: "INVALID_SIGNING_REQUEST", phase: "input" },
-  );
 
   let wallet: PrivyManagedWalletRecord | null;
   try {
     // Raced against the signal too: an adapter that ignores it must not leave onboarding hanging.
     const recovered = await raceAbortSignal(
       () =>
-        spec.privy.findWalletByExternalIds({
-          externalIds,
-          chainType: spec.chainType,
+        spec.privy.findWalletByExternalId({
+          externalId,
           ...(signal ? { signal } : {}),
         }),
       signal,
@@ -2560,7 +2616,6 @@ async function resolveManagedWallet(
           keyQuorum !== undefined && createKeyQuorumWallet !== undefined
             ? createKeyQuorumWallet.call(spec.privy, {
                 externalId,
-                chainType: spec.chainType,
                 displayName: spec.displayName,
                 ownerKeyQuorumId: keyQuorum.keyQuorumId,
                 additionalSignerIds: [...spec.additionalSignerIds],
@@ -2570,7 +2625,6 @@ async function resolveManagedWallet(
               })
             : spec.privy.createWallet({
                 externalId,
-                chainType: spec.chainType,
                 displayName: spec.displayName,
                 ownerAuthorizationPublicKeyDerBase64:
                   authorizationKey.publicKeyDerBase64,
@@ -2596,22 +2650,53 @@ async function resolveManagedWallet(
   }
 
   assertManagedWallet(wallet, {
-    chainType: spec.chainType,
-    externalIds,
+    externalId,
     authorizationKey,
     policyIds: spec.policyIds,
     ...(spec.keyQuorum !== undefined ? { keyQuorum: spec.keyQuorum } : {}),
     additionalSignerIds: spec.additionalSignerIds,
   });
-  return wallet;
+  return {
+    wallet,
+    authorizationKeyRef: authorizationKey.keyRef,
+    appKeyIsQuorumMember:
+      spec.keyQuorum !== undefined &&
+      spec.keyQuorum.authorizationPublicKeysDerBase64.includes(
+        canonicalP256Spki(authorizationKey.publicKeyDerBase64) ?? "",
+      ),
+  };
 }
 
-/** The approvals a key-quorum seam signs with: the app's key when it is a member, and the members' tokens. */
-interface QuorumApprovals {
-  readonly authorizationKeyRefs: readonly string[];
+/** The members' approvals a key-quorum wallet's caller gave, checked against the configured quorum. */
+interface QuorumUserApprovals {
   readonly userIds: readonly string[];
   readonly userJwts: readonly string[];
   readonly threshold: number;
+}
+
+/** The approvals a key-quorum seam signs with: the app's key when it is a member, and the members' tokens. */
+interface QuorumApprovals extends QuorumUserApprovals {
+  readonly authorizationKeyRefs: readonly string[];
+}
+
+/**
+ * The quorum approvals a seam signs with, once the wallet is resolved: the members' tokens, and the app's validated
+ * (trimmed) key reference when its validated key is a member. Undefined for a single-key wallet.
+ */
+function withAppKeyApproval(
+  approvals: QuorumUserApprovals | undefined,
+  resolved: {
+    readonly authorizationKeyRef: string;
+    readonly appKeyIsQuorumMember: boolean;
+  },
+): QuorumApprovals | undefined {
+  if (approvals === undefined) return undefined;
+  return Object.freeze({
+    ...approvals,
+    authorizationKeyRefs: Object.freeze(
+      resolved.appKeyIsQuorumMember ? [resolved.authorizationKeyRef] : [],
+    ),
+  });
 }
 
 /**
@@ -2622,7 +2707,7 @@ interface QuorumApprovals {
 function validateQuorumApprovals(
   spec: ManagedSpec,
   approvals: PrivyKeyQuorumApprovals | undefined,
-): QuorumApprovals | undefined {
+): QuorumUserApprovals | undefined {
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
   const quorum = spec.keyQuorum;
@@ -2642,11 +2727,7 @@ function validateQuorumApprovals(
     spec,
     approvals?.users ?? [],
   );
-  const authorizationKeyRefs = appKeyIsQuorumMember(spec)
-    ? [spec.authorizationKey.keyRef]
-    : [];
   return Object.freeze({
-    authorizationKeyRefs: Object.freeze(authorizationKeyRefs),
     userIds: Object.freeze(userIds),
     userJwts: Object.freeze(userJwts),
     threshold: quorum.threshold,
@@ -2701,6 +2782,8 @@ function validateQuorumApprovalUsers(
 function createManagedSeam(
   spec: ManagedSpec,
   wallet: PrivyManagedWalletRecord,
+  /** The reference resolveManagedWallet validated (trimmed), fixed for the seam's lifetime. */
+  authorizationKeyRef: string,
   now: () => number,
   quorumApprovals?: QuorumApprovals,
 ): Cip103SigningSeam<PrivyManagedPolicyDecision> {
@@ -2768,7 +2851,7 @@ function createManagedSeam(
       try {
         const pending = spec.privy.rawSign({
           walletId: wallet.walletId,
-          authorizationKeyRef: spec.authorizationKey.keyRef,
+          authorizationKeyRef,
           payloadHex,
           idempotencyKey,
           expiresAt,
@@ -2915,8 +2998,7 @@ function createInProcessCip103Client<TAuth>(
 function assertManagedWallet(
   wallet: PrivyManagedWalletRecord,
   expected: {
-    readonly chainType: PrivyManagedChain;
-    readonly externalIds: NonEmptyStrings;
+    readonly externalId: string;
     readonly authorizationKey: PrivyManagedAuthorizationKeyRef;
     readonly policyIds: NonEmptyStrings;
     readonly keyQuorum?: PrivyKeyQuorumOwner;
@@ -2938,13 +3020,6 @@ function assertManagedWallet(
       { cause },
     );
   }
-  if (wallet.chainType !== expected.chainType) {
-    throw new CantonPrivyError(
-      "WALLET_PUBLIC_KEY_MISMATCH",
-      "wallet",
-      "The managed Privy wallet has the wrong chain type.",
-    );
-  }
   // Privy's canton address is the key's Canton fingerprint: exactly, so the wallet's key is the party's.
   if (
     address !== deriveCantonEd25519PublicKeyFingerprint(wallet.publicKeyBase64)
@@ -2955,7 +3030,7 @@ function assertManagedWallet(
       "The managed Privy wallet address is not its Ed25519 public key's Canton fingerprint.",
     );
   }
-  if (!expected.externalIds.includes(wallet.externalId)) {
+  if (wallet.externalId !== expected.externalId) {
     throw new CantonPrivyError(
       "WALLET_OWNERSHIP_MISMATCH",
       "wallet",
@@ -3010,19 +3085,9 @@ function assertManagedWallet(
         "The organization wallet's key quorum nests other quorums, which are not supported.",
       );
     }
-    if (wallet.additionalSignerIds === undefined) {
-      throw new CantonPrivyError(
-        "PRIVY_INVALID_RESPONSE",
-        "wallet",
-        "Privy returned an organization wallet without its additional signers.",
-      );
-    }
   }
   // A signer can sign without the owner: the set must be exactly the configured one (none by default).
-  if (
-    wallet.additionalSignerIds !== undefined &&
-    !sameStrings(wallet.additionalSignerIds, expected.additionalSignerIds)
-  ) {
+  if (!sameStrings(wallet.additionalSignerIds, expected.additionalSignerIds)) {
     throw ownerMismatch(
       "The managed Privy wallet has unexpected additional signers.",
     );
@@ -3046,12 +3111,31 @@ async function validateAuthorizationKey(
       "wallet.authorizationKey is required.",
     );
   }
-  const keyRef = validateRequiredString(value.keyRef, "authorization keyRef");
-  const publicKeyDerBase64 = validateRequiredString(
-    value.publicKeyDerBase64,
-    "authorization publicKeyDerBase64",
-  );
-  const der = base64ToBytes(publicKeyDerBase64);
+  // Missing or blank configuration is a missing key, not caller input; no message names the values.
+  const required = (field: unknown): string => {
+    const normalized = typeof field === "string" ? field.trim() : "";
+    if (!normalized || normalized.length > 512 || /[\r\n]/u.test(normalized)) {
+      throw new CantonPrivyError(
+        "AUTHORIZATION_KEY_UNAVAILABLE",
+        "authorization-key",
+        "wallet.authorizationKey needs a keyRef and a P-256 publicKeyDerBase64.",
+      );
+    }
+    return normalized;
+  };
+  const keyRef = required(value.keyRef);
+  const publicKeyDerBase64 = required(value.publicKeyDerBase64);
+  let der: Uint8Array;
+  try {
+    der = base64ToBytes(publicKeyDerBase64);
+  } catch (cause) {
+    throw new CantonPrivyError(
+      "AUTHORIZATION_KEY_UNAVAILABLE",
+      "authorization-key",
+      "The Privy authorization key must be a P-256 SPKI public key.",
+      { cause },
+    );
+  }
   const p256SpkiPrefix = base64ToBytes("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE");
   if (
     der.length !== 91 ||
@@ -3164,18 +3248,6 @@ function isPolicyDecision(value: unknown): value is PrivyManagedPolicyDecision {
   return typeof value.reason === "string";
 }
 
-function validateRequiredString(value: unknown, label: string): string {
-  const normalized = typeof value === "string" ? value.trim() : "";
-  if (!normalized || normalized.length > 512 || /[\r\n]/u.test(normalized)) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      `${label} is invalid.`,
-    );
-  }
-  return normalized;
-}
-
 function parseManagedWallet(value: unknown): PrivyManagedWalletRecord {
   if (!isRecord(value)) throw invalidManagedWalletResponse();
   const walletId = readManagedWalletString(value, "walletId");
@@ -3196,14 +3268,8 @@ function parseManagedWallet(value: unknown): PrivyManagedWalletRecord {
   ) {
     throw invalidManagedWalletResponse();
   }
-  const additionalSignerIds =
-    value.additionalSignerIds === undefined
-      ? undefined
-      : readIdList(value.additionalSignerIds);
-  const chainType = value.chainType;
-  if (chainType !== "canton") {
-    throw invalidManagedWalletResponse();
-  }
+  // Required for every wallet: an absent list could hide signers that sign without the owner.
+  const additionalSignerIds = readIdList(value.additionalSignerIds);
   const policyIds = normalizeNonEmptyStrings(
     value.policyIds,
     "wallet.policyIds",
@@ -3212,14 +3278,13 @@ function parseManagedWallet(value: unknown): PrivyManagedWalletRecord {
   return {
     walletId,
     externalId,
-    chainType,
     address,
     publicKeyBase64,
     ...(ownerAuthorizationPublicKeyDerBase64 !== undefined
       ? { ownerAuthorizationPublicKeyDerBase64 }
       : {}),
     ...(ownerKeyQuorum !== undefined ? { ownerKeyQuorum } : {}),
-    ...(additionalSignerIds !== undefined ? { additionalSignerIds } : {}),
+    additionalSignerIds,
     policyIds,
   };
 }
@@ -3444,15 +3509,45 @@ export type CantonPrivyCip103HashingScheme =
  * `@fairmint/canton-node-sdk`'s Ledger JSON API client; see the README).
  */
 export interface CantonPrivyCip103Ledger {
-  /** Prepare an interactive submission acting as `partyId` only (actAs = [partyId], readAs = []). */
-  prepareSubmission(input: {
-    readonly partyId: string;
-    readonly commandId: string;
-    readonly command: CantonPrivyCip103Command;
-    readonly disclosedContracts: readonly CantonPrivyCip103DisclosedContract[];
-    readonly synchronizerId: string;
-    readonly packageIdSelectionPreference?: readonly string[];
-  }): Promise<{
+  /**
+   * Prepare an interactive submission acting as `partyId` only: send `actAs: [partyId]` and `readAs: []` (the backend
+   * owns both; nothing else may widen them), the backend's `disclosedContracts`, `synchronizerId`, `commandId` and
+   * `hashingSchemeVersion` as given. Return the participant's `preparedTransaction` unchanged, Canton's own 32-byte hash
+   * of it as hex, and the scheme it was hashed under. Before anything is signed, the backend refuses with -32603
+   * `submitted: false`: another scheme than requested; a hash it cannot recompute from the transaction (with
+   * `@canton-network/core-tx-hashing`) or that differs; a transaction whose metadata acts as anyone but the party, names
+   * another command ID or synchronizer, was not prepared during this call (its `preparationTime`, within
+   * {@link CANTON_PRIVY_CIP103_CLOCK_SKEW_MS} of clock skew), or, under V3, carries no `maxRecordTime` or a later one
+   * than requested.
+   */
+  prepareSubmission(
+    input: {
+      readonly partyId: string;
+      readonly commandId: string;
+      readonly command: CantonPrivyCip103Command;
+      readonly disclosedContracts: readonly CantonPrivyCip103DisclosedContract[];
+      readonly synchronizerId: string;
+      readonly packageIdSelectionPreference?: readonly string[];
+    } & (
+      | {
+          /** The hashing scheme to prepare under (the backend's `hashingSchemeVersion`); the answer must name the same. */
+          readonly hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2";
+          /** Absent: V2's hash cannot cover a `maxRecordTime` (`FIELD_NOT_COVERED_BY_SCHEME`), so none is sent. */
+          readonly maxRecordTime?: never;
+        }
+      | {
+          /** The hashing scheme to prepare under (the backend's `hashingSchemeVersion`); the answer must name the same. */
+          readonly hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3";
+          /**
+           * The latest record time the participant may accept the transaction at (ISO-8601 UTC): the operation's
+           * expiry. Required under V3, whose hash covers it: forward it as the prepare request's `maxRecordTime`, so
+           * the synchronizer, not only the binding token, refuses the transaction after the operation expires. The
+           * backend requires it in the V3 transaction.
+           */
+          readonly maxRecordTime: string;
+        }
+    ),
+  ): Promise<{
     readonly preparedTransaction: string;
     readonly preparedTransactionHashHex: string;
     readonly hashingSchemeVersion: CantonPrivyCip103HashingScheme;
@@ -3463,7 +3558,7 @@ export interface CantonPrivyCip103Ledger {
    * seconds, nanos } } }`): it covers the prepared operation's whole lifetime plus clock skew, so the participant
    * refuses a replay of the same signed operation on any instance (`DUPLICATE_COMMAND`). That is the replay guard
    * across instances; a port that drops it falls back to the participant's default (30 seconds in
-   * `@fairmint/canton-node-sdk`). {@link createNodeSdkCip103Ledger} forwards it.
+   * `@fairmint/canton-node-sdk`). `createNodeSdkCip103Ledger` (`@fairmint/canton-privy-sdk/node-sdk`) forwards it.
    *
    * Throw `{ code: -32003, message }` when the ledger rejected the transaction, or the ledger client's own error (its
    * `status` and Canton error body), which the backend classifies: a definite refusal is -32003, a duplicate or
@@ -3488,7 +3583,7 @@ export interface CantonPrivyCip103Ledger {
   read(input: CantonPrivyCip103Read): Promise<unknown>;
   /**
    * The synchronizer IDs the participant is connected to, for a backend given no `synchronizerId`: the backend accepts
-   * exactly one unique ID, and refuses none or several. Optional; {@link createNodeSdkCip103Ledger} implements it.
+   * exactly one unique ID, and refuses none or several. Optional; `createNodeSdkCip103Ledger` (`@fairmint/canton-privy-sdk/node-sdk`) implements it.
    */
   connectedSynchronizers?(): Promise<readonly string[]>;
 }
@@ -3568,16 +3663,10 @@ export function cantonPrivyCip103HttpStatus(code: number): number {
   }
 }
 
-const HASHING_SCHEMES: readonly string[] = [
-  "HASHING_SCHEME_VERSION_V2",
-  "HASHING_SCHEME_VERSION_V3",
-];
+/** A Canton prepared-transaction hash: SHA-256, 32 bytes, as hex. */
+const PREPARED_HASH_HEX = /^[0-9a-fA-F]{64}$/u;
 const DEFAULT_MAX_PAGE_SIZE = 1_000;
-/** Not found, method not allowed, not implemented: the participant does not serve the read. */
-/** A POST that only reads or prepares: node-sdk may retry it and keeps a 5xx's status. */
-const READ_REQUEST = Object.freeze({ requestSemantics: "read" as const });
-const UNSERVED_HTTP_STATUSES: ReadonlySet<number> = new Set([404, 405, 501]);
-/** The most party hints one `listParties` looks up exactly (plus rc.6's default), bounding its participant lookups. */
+/** The most party hints one `listParties` looks up exactly, bounding its participant lookups. */
 const MAX_LISTED_HINTS = 8;
 /** `@fairmint/canton-node-sdk` asks for pages of 200 (`ACS_PAGE_SIZE`). */
 const MIN_MAX_PAGE_SIZE = 200;
@@ -3604,7 +3693,7 @@ interface Cip103SubmissionState {
  * proposal (`kind: "party"`), `execute` is the party's allocation.
  */
 export type CantonPrivyOrganizationAction =
-  "propose" | "approve" | "reject" | "execute";
+  "propose" | "approve" | "reject" | "close" | "execute";
 
 /**
  * Which organization operation `organization.authorizeActor` is asked about: a `transaction` (a prepared Ledger API
@@ -3622,7 +3711,7 @@ export interface CantonPrivyOrganizationActorInput<TAuth> {
   readonly action: CantonPrivyOrganizationAction;
   /** A transaction or the organization's party. */
   readonly kind: CantonPrivyOrganizationOperationKind;
-  /** The prepared operation, for `approve`, `reject` and `execute`. */
+  /** The prepared operation, for `approve`, `reject`, `close` and `execute`. */
   readonly operationId?: string;
 }
 
@@ -3630,7 +3719,8 @@ export interface CantonPrivyOrganizationActorInput<TAuth> {
  * The longest an organization operation may wait for approval: Canton's default `preparationTimeRecordTimeTolerance`,
  * 24 hours, past which the synchronizer refuses a prepared transaction however it was signed.
  */
-export const CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS = 24 * 60 * 60_000;
+export const CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS =
+  CANTON_PRIVY_MAX_PREPARED_TTL_MS;
 
 /**
  * The longest an organization's party proposal may wait for approval: 7 days, the backend's default and maximum
@@ -3648,7 +3738,16 @@ export type CantonPrivyCip103Op = keyof CantonPrivyCip103Wire;
  * API client: `generateExternalPartyTopology` and `allocateExternalParty`; see the README).
  */
 export interface CantonPrivyPartyLedger {
-  /** Generate the external party's topology for `publicKeyBase64` (DER) and its multi-hash, the bytes the key signs. */
+  /**
+   * This participant's unique identifier, `name::1220…` (the Ledger API's `GET /v2/parties/participant-id`, without a
+   * `PAR::` prefix). The backend refuses a topology that hosts the party anywhere else.
+   */
+  participantId(): Promise<string>;
+  /**
+   * Generate the external party's topology for `publicKeyBase64` (DER) and its multi-hash. The backend never signs the
+   * participant's word for either: it reads the transactions, refuses anything but this party on this participant with
+   * this key alone, recomputes the multi-hash from their bytes and refuses a mismatch, all before anything is signed.
+   */
   generateTopology(input: {
     readonly partyHint: string;
     readonly publicKeyBase64: string;
@@ -3673,19 +3772,19 @@ export interface CantonPrivyPartyLedger {
     /** The party's key, base64 DER, so an allocation pipeline can check the party against it again. */
     readonly publicKeyBase64: string;
     readonly publicKeyFingerprint: string;
-    /** The topology multi-hash the signature covers (what `generateTopology` returned), hex. */
+    /** The topology multi-hash the signature covers: the backend's own hash of `topologyTransactions`, hex. */
     readonly multiHashHex: string;
     readonly signatureBase64: string;
     readonly topologyTransactions: readonly string[];
     readonly submissionId: string;
   }): Promise<{ readonly outcome: "created" | "already-existed" }>;
   /**
-   * Exact lookup of `partyId` on this participant, for onboarding's recovery. `exists` is whether the party exists;
-   * `hostedHere: false` says it exists but this participant does not host it (the backend then refuses it). Optional:
-   * without it, the backend's `findParty` is -32601 and onboarding creates the party as rc.5 did.
-   * {@link createNodeSdkPartyLedger} implements it.
+   * Exact lookup of `partyId` on this participant, for onboarding's recovery and `listParties`' exact lookups of the
+   * requested hints. `exists` is whether the party exists; `hostedHere: false` says it exists but this participant does
+   * not host it (the backend then refuses it). Required. `createNodeSdkPartyLedger`
+   * (`@fairmint/canton-privy-sdk/node-sdk`) implements it.
    */
-  findParty?(input: {
+  findParty(input: {
     readonly partyId: string;
     readonly publicKeyBase64: string;
     readonly publicKeyFingerprint: string;
@@ -3695,11 +3794,10 @@ export interface CantonPrivyPartyLedger {
    * Read-only and bounded: stop after a bounded number of pages or time and answer `complete: false`; each call must
    * settle within its bound even when one participant request stalls. `signal` is the caller's request: once it aborts
    * its answer is no longer read. A listing is a read any authenticated caller may make, so keep it cheap (cache the
-   * participant's scan briefly). Optional: without it, `listParties` answers the exact `findParty` lookups of the
-   * requested hints only (`complete: false`). With it but without `findParty`, an incomplete answer cannot check the
-   * requested hints, so such a request is refused (4200) and the browser falls back to rc.6's default hint. {@link createNodeSdkPartyLedger} implements it over `GET /v2/parties`.
+   * participant's scan briefly). Required. `createNodeSdkPartyLedger` (`@fairmint/canton-privy-sdk/node-sdk`) implements
+   * it over `GET /v2/parties`.
    */
-  listParties?(input: {
+  listParties(input: {
     readonly publicKeyBase64: string;
     readonly publicKeyFingerprint: string;
     readonly signal?: AbortSignal;
@@ -3805,7 +3903,11 @@ export interface CantonPrivyCip103ErrorEvent {
  * duration (Canton's default is 7 days) must stay above `ttlMs` plus this.
  */
 export const CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS = 5 * 60_000;
-const DEFAULT_PREPARED_TTL_MS = 5 * 60_000;
+/**
+ * How far a prepared transaction's `preparationTime` may lie outside the backend's prepare call (before the request,
+ * after the answer): the allowance for clock skew between the backend and the participant.
+ */
+export const CANTON_PRIVY_CIP103_CLOCK_SKEW_MS = 5 * 60_000;
 /** How long a backend keeps the ledger's connected synchronizer. */
 const SYNCHRONIZER_CACHE_MS = 60_000;
 
@@ -3832,7 +3934,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   readonly secret: string | Uint8Array;
   /**
    * Defaults to {@link createInMemoryCantonPrivyReplayStore}, which covers this process only. Across instances the
-   * replay guard is the ledger's command deduplication (`deduplicationPeriodMs`), which {@link createNodeSdkCip103Ledger}
+   * replay guard is the ledger's command deduplication (`deduplicationPeriodMs`), which `createNodeSdkCip103Ledger` (`@fairmint/canton-privy-sdk/node-sdk`)
    * forwards; a custom ledger port that cannot forward it needs a shared store here. Required with `organization`: one
    * durable store shared by every instance, since an organization operation whose Privy intent ended unsigned is
    * reported as not submitted only when its claim here is the first. An organization's party proposal is claimed under
@@ -3841,11 +3943,25 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
    */
   readonly replayStore?: CantonPrivyReplayStore;
   /**
-   * How long a prepared operation stays signable (approval included). Defaults to 5 minutes; at most 15 minutes. Every
-   * execute asks the ledger to deduplicate the command for the longer of `ttlMs` and the operation's own lifetime (another instance may have prepared it, up to 15 minutes, or an organization
-   * operation up to `organization.maxTtlMs`), plus {@link CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS}.
+   * How long a prepared operation stays signable (approval included). Defaults to 5 minutes
+   * (`CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS`); at least 1 second and at most 24 hours (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`,
+   * CIP-0107's window for end-user CC transactions), else construction throws `INVALID_SIGNING_REQUEST`. A transaction's
+   * expiry is clamped to a transfer's or burn request's `executeBefore` and to the `maxRecordTime` the prepared
+   * transaction carries (hashing scheme V3; a later one than requested is refused). Raise the
+   * providers' `maxPreparedTtlMs` with it. An organization operation may ask for its own lifetime, up to
+   * `organization.maxTtlMs`. Every execute asks the ledger to deduplicate the command for the longer of
+   * `ttlMs` and the operation's own lifetime (another instance may have prepared it, up to 24 hours), plus
+   * {@link CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS}.
    */
   readonly ttlMs?: number;
+  /**
+   * The hashing scheme every transaction is prepared and signed under; the backend asks the ledger for it and refuses
+   * an answer under another. Defaults to `HASHING_SCHEME_VERSION_V2`. Under `HASHING_SCHEME_VERSION_V3` the backend
+   * also sends the operation's expiry as `maxRecordTime` and requires the transaction to carry it, so the signed bytes
+   * themselves expire with the operation; V2's hash does not cover `maxRecordTime`. Anything else throws
+   * `INVALID_SIGNING_REQUEST` at construction.
+   */
+  readonly hashingSchemeVersion?: CantonPrivyCip103HashingScheme;
   readonly now?: () => number;
   readonly ledger: CantonPrivyCip103Ledger;
   /**
@@ -3932,9 +4048,10 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     /**
      * The longest lifetime an organization `prepare` may ask for (`organization.ttlMs`), so that several people can
      * approve one prepared operation. Defaults to and at most {@link CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS} (24 hours);
-     * lower it when your synchronizer's `preparationTimeRecordTimeTolerance` is lower. A token-wallet command's own
-     * `executeBefore` shortens every organization operation's lifetime further (the requested `ttlMs` or, without one,
-     * the backend's `ttlMs`), measured at issuance; less than 1 second left is -32602. Every execute deduplicates for
+     * lower it when your synchronizer's `preparationTimeRecordTimeTolerance` is lower. As for every transaction, a
+     * token-wallet command's own `executeBefore` and (under hashing scheme V3) the prepared transaction's `maxRecordTime`
+     * shorten the lifetime further (the requested `ttlMs` or, without one, the backend's `ttlMs`), measured at
+     * issuance. Every execute deduplicates for
      * the operation's whole lifetime, so the participant's maximum deduplication duration (7 days by default) must stay
      * above it plus 5 minutes.
      */
@@ -3947,7 +4064,10 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
      */
     readonly maxPartyTtlMs?: number;
   };
-  /** Party onboarding. Without it, `findParty`, `prepareParty` and `allocateParty` are -32601. */
+  /**
+   * Party onboarding. Without it, `listParties`, `findParty`, `prepareParty` and `allocateParty` are -32601. With it,
+   * `ledger` must implement `findParty` and `listParties` (construction refuses a port without either).
+   */
   readonly onboarding?: {
     readonly ledger: CantonPrivyPartyLedger;
     /**
@@ -4006,6 +4126,16 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   if (typeof options.resolveAccount !== "function") {
     throw invalidOption("resolveAccount is required.");
   }
+  // Only an absent option takes the default: null (or any other non-scheme) is refused, never read as V2.
+  const hashingSchemeVersion: CantonPrivyCip103HashingScheme =
+    options.hashingSchemeVersion === undefined
+      ? "HASHING_SCHEME_VERSION_V2"
+      : options.hashingSchemeVersion;
+  if (!HASHING_SCHEMES.includes(hashingSchemeVersion)) {
+    throw invalidOption(
+      "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2 or HASHING_SCHEME_VERSION_V3.",
+    );
+  }
   if (
     options.authorizeCommand !== undefined &&
     typeof options.authorizeCommand !== "function"
@@ -4059,12 +4189,11 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     onboarding !== undefined &&
     (!isRecord(onboarding) ||
       !isRecord(onboarding.ledger) ||
+      typeof onboarding.ledger.participantId !== "function" ||
       typeof onboarding.ledger.generateTopology !== "function" ||
       typeof onboarding.ledger.allocate !== "function" ||
-      (onboarding.ledger.findParty !== undefined &&
-        typeof onboarding.ledger.findParty !== "function") ||
-      (onboarding.ledger.listParties !== undefined &&
-        typeof onboarding.ledger.listParties !== "function") ||
+      typeof onboarding.ledger.findParty !== "function" ||
+      typeof onboarding.ledger.listParties !== "function" ||
       typeof onboarding.authorizeParty !== "function" ||
       (onboarding.allocate !== undefined &&
         typeof onboarding.allocate !== "function") ||
@@ -4132,7 +4261,15 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       secret: options.secret,
       replayStore,
       ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
-      ...(organization !== undefined ? { maxTtlMs: organizationMaxTtlMs } : {}),
+      // An organization operation may ask for up to organization.maxTtlMs; any other lives exactly `ttlMs`.
+      ...(organization !== undefined
+        ? {
+            maxTtlMs: Math.max(
+              options.ttlMs ?? CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+              organizationMaxTtlMs,
+            ),
+          }
+        : {}),
       ...(options.now !== undefined ? { now: options.now } : {}),
     });
   // Verifies `allocateParty` submissions with every check but the permanent replay claim. A repeated party topology is
@@ -4158,7 +4295,11 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       secret: options.secret,
       replayStore,
       ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
-      maxTtlMs: organizationPartyMaxTtlMs,
+      // A party proposal may ask for up to organization.maxPartyTtlMs (and never less than the backend's `ttlMs`).
+      maxTtlMs: Math.max(
+        options.ttlMs ?? CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+        organizationPartyMaxTtlMs,
+      ),
       claimKey: (operation) =>
         deriveCantonPrivyStableId("organization_party_proposal", [
           operation.operationId,
@@ -4169,12 +4310,12 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     });
   const { ledger } = options;
   const now = options.now ?? Date.now;
-  const ttlMs = options.ttlMs ?? DEFAULT_PREPARED_TTL_MS;
+  const ttlMs = options.ttlMs ?? CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS;
   /**
    * The deduplication period of one execute: the longer of this instance's `ttlMs` and the verified operation's own
-   * lifetime (`expiresAt - issuedAt`: at most 15 minutes, or 24 hours for an organization operation, and another
-   * instance with a longer TTL may have prepared it), plus the skew margin. A replay anywhere inside the operation's
-   * life is therefore always inside the window.
+   * lifetime (`expiresAt - issuedAt`, at most 24 hours: another instance with a longer TTL may have prepared it, and
+   * an organization operation may ask for up to `organization.maxTtlMs`), plus the skew margin. A replay anywhere
+   * inside the operation's life is therefore always inside the window.
    */
   const deduplicationPeriodFor = (operation: {
     readonly issuedAt: string;
@@ -4356,11 +4497,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       }
     }
     if (op === "listParties") {
-      if (
-        !onboarding ||
-        (typeof onboarding.ledger.listParties !== "function" &&
-          typeof onboarding.ledger.findParty !== "function")
-      ) {
+      if (!onboarding) {
         throw fail(CODES.methodNotFound, "Party listing is not offered.");
       }
       try {
@@ -4376,7 +4513,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       }
     }
     if (op === "findParty") {
-      if (!onboarding || typeof onboarding.ledger.findParty !== "function") {
+      if (!onboarding) {
         throw fail(CODES.methodNotFound, "Party lookup is not offered.");
       }
       try {
@@ -4396,12 +4533,17 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         throw fail(CODES.methodNotFound, "Party onboarding is not offered.");
       }
       if (op === "prepareParty") {
-        return prepareParty(
-          onboarding,
-          await authenticate(body["account"], auth, op),
-          params,
-          auth,
-        );
+        try {
+          return await prepareParty(
+            onboarding,
+            await authenticate(body["account"], auth, op),
+            params,
+            auth,
+          );
+        } catch (error) {
+          // Preparing a party submits nothing.
+          throw notSubmitted(error);
+        }
       }
       const progress = { handedToLedger: false };
       try {
@@ -4430,16 +4572,26 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         throw progress.handedToLedger ? error : notSubmitted(error);
       }
     }
-    const account = await authenticate(body["account"], auth, op);
-    return op === "prepare"
-      ? prepare(account, params, auth)
-      : ledgerApi(account, params);
+    if (op === "prepare") {
+      try {
+        return await prepare(
+          await authenticate(body["account"], auth, op),
+          params,
+          auth,
+        );
+      } catch (error) {
+        // Preparing submits nothing.
+        throw notSubmitted(error);
+      }
+    }
+    return ledgerApi(await authenticate(body["account"], auth, op), params);
   }
 
   /**
-   * An `execute` failure found before the ledger was asked to execute: marked `submitted: false`, so the provider
-   * reports it as not submitted. -32002 stays as it is: it means an earlier request may have submitted the operation
-   * (a replayed operation, or one whose token expired).
+   * A failure that submitted nothing: any failure of `prepare`, `prepareParty` or `findParty`, and an `execute` or
+   * `allocateParty` failure found before the ledger was handed the operation. Marked `submitted: false`, so every client,
+   * not only this SDK's provider, reads it as not submitted. -32002 stays as it is: it means an earlier request may
+   * have submitted the operation (a replayed operation, or one whose token expired).
    */
   function notSubmitted(error: unknown): CantonPrivyCip103Error {
     const failure =
@@ -4594,13 +4746,14 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           }
         : {}),
     };
+    // Read once: the app's `authorize` sees it, and a transfer's or burn request's `executeBefore` bounds the lifetime.
+    let action: CantonPrivyTokenWalletCommand | null;
+    try {
+      action = parseCantonPrivyTokenWalletCommand(command);
+    } catch {
+      action = null;
+    }
     if (options.authorize) {
-      let action: CantonPrivyTokenWalletCommand | null;
-      try {
-        action = parseCantonPrivyTokenWalletCommand(command);
-      } catch {
-        action = null;
-      }
       try {
         allowed = await options.authorize(
           Object.freeze({
@@ -4658,44 +4811,40 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       );
     }
 
-    // An organization operation waits for approval, so it must not outlive the command's own deadline.
-    let executeBefore: number | undefined;
-    if (organizationParam !== undefined) {
-      try {
-        const action = parseCantonPrivyTokenWalletCommand(command);
-        if (
-          action !== null &&
-          (action.action === "transfer" || action.action === "requestBurn")
-        ) {
-          executeBefore = Date.parse(action.executeBefore);
-        }
-      } catch {
-        executeBefore = undefined;
-      }
-      if (executeBefore !== undefined && !Number.isFinite(executeBefore)) {
-        executeBefore = undefined;
-      }
-    }
-    const noTimeToApprove = () =>
-      fail(
-        CODES.invalidParams,
-        "The command's executeBefore leaves no time to approve it.",
-        { submitted: false },
-      );
-    // Refused before the ledger is asked when the deadline already leaves no time; cut again at issuance below.
-    if (executeBefore !== undefined && executeBefore - now() < 1_000) {
-      throw noTimeToApprove();
-    }
-
     const synchronizerId = await resolveSynchronizer(
       requested,
       disclosedContracts,
     );
+    // Lifetime: min(ttlMs (or an organization operation's own `ttlMs`), the command's executeBefore, the maxRecordTime
+    // the prepared transaction carries), never more than CANTON_PRIVY_MAX_PREPARED_TTL_MS. Under hashing scheme V3 the
+    // expiry goes to the participant as maxRecordTime and the transaction must carry it, so the synchronizer refuses the
+    // transaction after it too. The issuer cuts it again at issuance, from the `issuedAt` it stamps, so time spent
+    // preparing never carries the expiry past any of these bounds.
+    const lifetimeMs = requestedTtlMs ?? ttlMs;
+    const preparedAtMs = now();
+    let notAfterMs = preparedAtMs + lifetimeMs;
+    let boundByExecuteBefore = false;
+    if (action?.action === "transfer" || action?.action === "requestBurn") {
+      const deadline = Date.parse(action.executeBefore);
+      if (Number.isFinite(deadline) && deadline <= notAfterMs) {
+        notAfterMs = deadline;
+        boundByExecuteBefore = true;
+      }
+    }
+    // The issuer's own floor: an operation must stay signable for at least a second. The default token-wallet policy
+    // already refuses a past executeBefore; this guards a custom `authorizeCommand`.
+    if (notAfterMs < preparedAtMs + 1_000) {
+      throw fail(
+        CODES.invalidParams,
+        "The command's executeBefore leaves no time to sign or approve it.",
+        { submitted: false },
+      );
+    }
     let prepared: Awaited<
       ReturnType<CantonPrivyCip103Ledger["prepareSubmission"]>
     >;
     try {
-      prepared = await ledger.prepareSubmission({
+      const common = {
         partyId: account.partyId,
         commandId,
         command,
@@ -4704,7 +4853,17 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         ...(preference !== undefined
           ? { packageIdSelectionPreference: preference as string[] }
           : {}),
-      });
+      };
+      // maxRecordTime exactly under V3, whose hash covers it.
+      prepared = await ledger.prepareSubmission(
+        hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
+          ? {
+              ...common,
+              hashingSchemeVersion,
+              maxRecordTime: new Date(notAfterMs).toISOString(),
+            }
+          : { ...common, hashingSchemeVersion },
+      );
     } catch (error) {
       throw ledgerFailure(error, "The ledger could not prepare the command.", {
         submitted: false,
@@ -4715,11 +4874,95 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       typeof prepared.preparedTransaction !== "string" ||
       prepared.preparedTransaction.length === 0 ||
       typeof prepared.preparedTransactionHashHex !== "string" ||
+      !PREPARED_HASH_HEX.test(prepared.preparedTransactionHashHex) ||
       !HASHING_SCHEMES.includes(prepared.hashingSchemeVersion)
     ) {
       throw fail(
         CODES.internalError,
         "The ledger returned an invalid prepared transaction.",
+      );
+    }
+    // The backend chose the scheme; the participant does not get to pick a weaker one (V2 carries no maxRecordTime).
+    if (prepared.hashingSchemeVersion !== hashingSchemeVersion) {
+      throw fail(
+        CODES.internalError,
+        "The prepared transaction is not the requested command's; nothing was signed.",
+        { submitted: false },
+        new Error(
+          "The prepared transaction's hashingSchemeVersion differs from the request's.",
+        ),
+      );
+    }
+    // Never the participant's word for what the party signs: the backend recomputes the hash from the transaction
+    // bytes, refuses a mismatch before any signature (user-signed or managed), and issues its own hash.
+    const checked = await checkPreparedTransactionHash(
+      prepared.preparedTransaction,
+      hashingSchemeVersion,
+      prepared.preparedTransactionHashHex,
+    );
+    if (!checked.ok) {
+      throw fail(
+        CODES.internalError,
+        "The prepared transaction hash could not be verified against the transaction; nothing was signed.",
+        { submitted: false },
+        checked.cause,
+      );
+    }
+    // The hash only proves the participant hashed the bytes it returned. The bytes must also be this request's: acting
+    // as this party only, under this command id, on this synchronizer, prepared during this call, and (under V3)
+    // expiring no later than the operation. The transaction's nodes are not compared with the approved command; the
+    // participant is trusted for its ledger effects (see the README). The subject is checked before the times.
+    const { metadata } = checked;
+    const mismatch = preparedSubjectMismatch(metadata, {
+      partyId: account.partyId,
+      commandId,
+      synchronizerId,
+    });
+    if (mismatch !== undefined) {
+      throw fail(
+        CODES.internalError,
+        "The prepared transaction is not the requested command's; nothing was signed.",
+        { submitted: false },
+        new Error(
+          `The prepared transaction's ${mismatch} differs from the request's.`,
+        ),
+      );
+    }
+    const times = checkPreparedTransactionTimes(metadata, {
+      scheme: hashingSchemeVersion,
+      requestedNotAfterMs: notAfterMs,
+      preparedAtMs,
+      checkedAtMs: now(),
+      clockSkewMs: CANTON_PRIVY_CIP103_CLOCK_SKEW_MS,
+    });
+    if (!times.ok) {
+      if (times.reason === "later") {
+        throw fail(
+          CODES.internalError,
+          "The prepared transaction's maxRecordTime is later than requested; nothing was signed.",
+          { submitted: false },
+        );
+      }
+      if (times.reason === "no-time") {
+        throw fail(
+          CODES.internalError,
+          "The prepared transaction's maxRecordTime leaves no time to sign; nothing was signed.",
+          { submitted: false },
+        );
+      }
+      const detail =
+        times.reason === "missing"
+          ? ` It carries none under ${hashingSchemeVersion}.`
+          : times.reason === "not-after-preparation"
+            ? " It is not after the transaction's preparationTime."
+            : ` It is ${metadata.preparationTimeMicros.toString()}µs, outside the prepare call.`;
+      throw fail(
+        CODES.internalError,
+        "The prepared transaction is not the requested command's; nothing was signed.",
+        { submitted: false },
+        new Error(
+          `The prepared transaction's ${times.field} differs from the request's.${detail}`,
+        ),
       );
     }
     try {
@@ -4729,29 +4972,38 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         partyId: account.partyId,
         publicKeyBase64: account.publicKeyBase64,
         synchronizerId,
-        payloadHex: prepared.preparedTransactionHashHex,
+        payloadHex: checked.hashHex,
         context: {
           commandId,
-          hashingSchemeVersion: prepared.hashingSchemeVersion,
+          hashingSchemeVersion,
         },
         state: {
           preparedTransaction: prepared.preparedTransaction,
-          hashingSchemeVersion: prepared.hashingSchemeVersion,
+          hashingSchemeVersion,
           commandId,
           ...(organizationParam !== undefined ? { organization: true } : {}),
         },
         ...(requestedTtlMs !== undefined ? { ttlMs: requestedTtlMs } : {}),
-        // Cut at issuance, from the `issuedAt` it stamps, whatever lifetime applies (`organization.ttlMs` or the
-        // backend's own `ttlMs`): time spent preparing never carries the expiry past `executeBefore`.
-        ...(executeBefore !== undefined ? { notAfterMs: executeBefore } : {}),
+        // The requested bound, clamped to the transaction's own maxRecordTime.
+        notAfterMs: times.notAfterMs,
       });
     } catch (error) {
       if (
         error instanceof CantonPrivyError &&
         error.code === "SIGNING_REQUEST_EXPIRED"
       ) {
-        // Preparation used up what remained of the window.
-        throw noTimeToApprove();
+        // Preparation used up what remained of the window; nothing was issued.
+        throw boundByExecuteBefore && times.notAfterMs === notAfterMs
+          ? fail(
+              CODES.invalidParams,
+              "The command's executeBefore leaves no time to approve it.",
+              { submitted: false },
+            )
+          : fail(
+              CODES.internalError,
+              "Preparing the transaction used up its lifetime; nothing was signed.",
+              { submitted: false },
+            );
       }
       throw fail(
         CODES.internalError,
@@ -4831,7 +5083,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     }
     const target = organizationTarget(kind);
     if (action === "close") {
-      return closeOrganizationOperation(account, target, {
+      return closeOrganizationOperation(org, account, auth, target, {
         operationId: params["operationId"] as string,
         requestId: params["requestId"] as string,
         bindingToken: params["bindingToken"] as string,
@@ -4893,12 +5145,17 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
    * proposal's (`organizationPartyIssuer`, claimed by proposal).
    */
   function organizationTarget(kind: CantonPrivyOrganizationOperationKind): {
+    readonly kind: CantonPrivyOrganizationOperationKind;
     readonly issuer: CantonPrivyOperationIssuer;
     readonly purpose: "interactive-submission" | "external-party-topology";
   } {
     return kind === "party"
-      ? { issuer: organizationPartyIssuer, purpose: "external-party-topology" }
-      : { issuer, purpose: "interactive-submission" };
+      ? {
+          kind,
+          issuer: organizationPartyIssuer,
+          purpose: "external-party-topology",
+        }
+      : { kind, issuer, purpose: "interactive-submission" };
   }
 
   /**
@@ -4922,11 +5179,16 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
    * signed), the authenticated operation must have expired by this backend's clock. Then the operation is claimed in the replay store, as an execute
    * would claim it. Only a first claim proves no execute was ever accepted for it (and none can be any more): that is
    * the only answer that says nothing was submitted. Already claimed (an execute through another signature, or an
-   * earlier close: the store cannot tell which), or a claim the store failed to answer, is -32002. `authorizeActor` is
-   * not asked: a close decides nothing, it records an end Privy already reached.
+   * earlier close: the store cannot tell which), or a claim the store failed to answer, is -32002. The backend cannot
+   * see that Privy reached the end the caller reports, so a close of an operation that has not expired by this
+   * backend's clock (a `rejected`, `expired`, `failed` or `dismissed` intent) asks `authorizeActor` for `close` before
+   * the claim: a refused caller leaves the operation open for the members. An expired operation closes without asking:
+   * it can no longer be executed by anyone.
    */
   async function closeOrganizationOperation(
+    org: NonNullable<typeof organization>,
     account: CantonPrivyCip103Account,
+    auth: TAuth,
     target: ReturnType<typeof organizationTarget>,
     params: {
       readonly operationId: string;
@@ -4948,7 +5210,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     ) {
       throw badParams("close takes the unsigned intent's status.");
     }
-    let refusal: CantonPrivyCip103Error | undefined;
+    let refusal: unknown;
     let result: {
       readonly operation: CantonPrivyPreparedOperation;
       readonly closed: boolean;
@@ -4961,7 +5223,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           partyId: account.partyId,
           publicKeyBase64: account.publicKeyBase64,
         },
-        ({ operation, state }) => {
+        async ({ operation, state }) => {
           if (!isRecord(state) || state["organization"] !== true) {
             refusal = badParams(
               "The prepared operation is not an organization's.",
@@ -4981,6 +5243,22 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
             );
           }
           if (refusal !== undefined) throw refusal;
+          if (now() < Date.parse(operation.expiresAt)) {
+            // A live operation ended unsigned on the caller's word alone (the backend cannot ask Privy): the
+            // deny-by-default hook decides, before anything is claimed.
+            try {
+              await assertActor(org, {
+                auth,
+                account,
+                action: "close",
+                kind: target.kind,
+                operationId: operation.operationId,
+              });
+            } catch (error) {
+              refusal = error;
+              throw error;
+            }
+          }
         },
       );
     } catch (error) {
@@ -5032,19 +5310,19 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         cause,
       );
     if (options.synchronizerId !== undefined) {
-      let fallback: unknown;
+      let configured: unknown;
       try {
-        fallback =
+        configured =
           typeof options.synchronizerId === "function"
             ? await options.synchronizerId()
             : options.synchronizerId;
       } catch (error) {
         throw notConfigured(error);
       }
-      if (!isBoundedIdentifier(fallback)) {
+      if (!isBoundedIdentifier(configured)) {
         throw notConfigured(new Error("synchronizerId gave no synchronizer."));
       }
-      return fallback;
+      return configured;
     }
     const at = now();
     if (connected !== undefined && at - connected.at < SYNCHRONIZER_CACHE_MS) {
@@ -5072,6 +5350,117 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     }
     connected = { id: unique[0], at };
     return unique[0];
+  }
+
+  /**
+   * Execute's check of the transaction's times against the operation (a forged or buggy token), the first field that
+   * does not fit or undefined. Prepare issued the operation after the participant answered, and its expiry is at most
+   * the prepare request's time plus a lifetime of at most {@link CANTON_PRIVY_MAX_PREPARED_TTL_MS} (another instance may
+   * have prepared it), so a genuine `preparationTime` lies in `[expiresAt - CANTON_PRIVY_MAX_PREPARED_TTL_MS - skew,
+   * issuedAt + skew]`. Under this backend's V3 the transaction must carry a `maxRecordTime`, and any `maxRecordTime`
+   * must be no later than the operation's expiry (prepare clamped the expiry to it, to the millisecond).
+   */
+  function preparedOperationTimesMismatch(
+    metadata: PreparedTransactionMetadata,
+    operation: { readonly issuedAt: string; readonly expiresAt: string },
+  ): "preparationTime" | "maxRecordTime" | undefined {
+    const issuedAtMs = Date.parse(operation.issuedAt);
+    const expiresAtMs = Date.parse(operation.expiresAt);
+    if (!Number.isFinite(issuedAtMs) || !Number.isFinite(expiresAtMs)) {
+      return "preparationTime";
+    }
+    const preparation = metadata.preparationTimeMicros;
+    if (
+      preparation <= 0n ||
+      preparation <
+        microsOf(
+          expiresAtMs -
+            CANTON_PRIVY_MAX_PREPARED_TTL_MS -
+            CANTON_PRIVY_CIP103_CLOCK_SKEW_MS,
+        ) ||
+      preparation > microsOf(issuedAtMs + CANTON_PRIVY_CIP103_CLOCK_SKEW_MS)
+    ) {
+      return "preparationTime";
+    }
+    const maxRecordTime = metadata.maxRecordTimeMicros;
+    if (maxRecordTime === undefined) {
+      return hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
+        ? "maxRecordTime"
+        : undefined;
+    }
+    return maxRecordTime > microsOf(expiresAtMs) + 999n
+      ? "maxRecordTime"
+      : undefined;
+  }
+
+  /**
+   * Why a verified operation's binding token cannot be executed, or undefined. Asked before the replay claim, so a
+   * refusal (`submitted: false`) never spends it. Defense in depth: `prepare` already checked all of it, so this fails
+   * only on a forged binding token (a leaked secret) or a bug, and the participant would refuse the pair anyway.
+   */
+  async function transactionMismatch(
+    operation: CantonPrivyPreparedOperation,
+    state: Cip103SubmissionState,
+  ): Promise<CantonPrivyCip103Error | undefined> {
+    if (
+      !isRecord(state) ||
+      typeof state.preparedTransaction !== "string" ||
+      !HASHING_SCHEMES.includes(state.hashingSchemeVersion) ||
+      typeof state.commandId !== "string"
+    ) {
+      return fail(
+        CODES.internalError,
+        "The prepared operation carries no transaction.",
+      );
+    }
+    const commandId = state.commandId;
+    // Deny by default: only an operation prepared under this backend's scheme. A token from an instance configured for
+    // another scheme (a V2 one carries no signed maxRecordTime) fails closed, in-flight operations during a scheme
+    // change included.
+    if (state.hashingSchemeVersion !== hashingSchemeVersion) {
+      return fail(
+        CODES.internalError,
+        "The prepared operation does not match its transaction.",
+        { commandId, submitted: false },
+        new Error(
+          "The prepared operation's hashingSchemeVersion differs from the backend's.",
+        ),
+      );
+    }
+    // The transaction executed is the one whose hash the party signed.
+    const checked = await checkPreparedTransactionHash(
+      state.preparedTransaction,
+      state.hashingSchemeVersion,
+      operation.payloadHex,
+    );
+    if (!checked.ok) {
+      return fail(
+        CODES.internalError,
+        "The prepared operation does not match its transaction.",
+        { commandId, submitted: false },
+        checked.cause,
+      );
+    }
+    // The same for what the transaction says: this party only, this command, the operation's synchronizer, a
+    // preparationTime the operation's own times allow, and a ledger bound no later than the operation's expiry
+    // (required under V3, as at prepare).
+    const mismatch =
+      preparedSubjectMismatch(checked.metadata, {
+        partyId: operation.partyId,
+        commandId,
+        synchronizerId: operation.synchronizerId,
+      }) ?? preparedOperationTimesMismatch(checked.metadata, operation);
+    if (mismatch !== undefined) {
+      return fail(
+        CODES.internalError,
+        "The prepared operation does not match its transaction.",
+        { commandId, submitted: false },
+        new Error(
+          `The prepared transaction's ${mismatch} differs from the operation's.`,
+        ),
+      );
+    }
+    return undefined;
   }
 
   async function execute(
@@ -5106,22 +5495,12 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           publicKeyBase64: account.publicKeyBase64,
         },
         {
-          // An organization operation's execute is an act for the organization too: asked before the claim, so a
-          // refused caller leaves it unclaimed for an allowed one.
           beforeClaim: async ({ operation, state }) => {
             // Checked before the claim: nothing may refuse between the claim and the ledger with `submitted: false`.
-            if (
-              !isRecord(state) ||
-              typeof state.preparedTransaction !== "string" ||
-              !HASHING_SCHEMES.includes(state.hashingSchemeVersion) ||
-              typeof state.commandId !== "string"
-            ) {
-              actorRefusal = fail(
-                CODES.internalError,
-                "The prepared operation carries no transaction.",
-              );
-              throw actorRefusal;
-            }
+            actorRefusal = await transactionMismatch(operation, state);
+            if (actorRefusal !== undefined) throw actorRefusal;
+            // An organization operation's execute is an act for the organization too: asked before the claim, so a
+            // refused caller leaves it unclaimed for an allowed one.
             if (state.organization !== true) {
               if (!requireOrganization) return;
               actorRefusal = badParams(
@@ -5158,18 +5537,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       throw verificationFailure(error);
     }
     const { operation, state, signatureBase64 } = verified;
-    if (
-      !isRecord(state) ||
-      typeof state.preparedTransaction !== "string" ||
-      !HASHING_SCHEMES.includes(state.hashingSchemeVersion) ||
-      typeof state.commandId !== "string"
-    ) {
-      throw fail(
-        CODES.internalError,
-        "The prepared operation carries no transaction.",
-      );
-    }
-    const commandId = state.commandId;
+    // `transactionMismatch` accepted it before the claim.
+    const { preparedTransaction, hashingSchemeVersion: scheme } =
+      state as Cip103SubmissionState & {
+        readonly preparedTransaction: string;
+        readonly hashingSchemeVersion: (typeof HASHING_SCHEMES)[number];
+      };
+    const commandId = state.commandId as string;
     let result: unknown;
     progress.handedToLedger = true;
     try {
@@ -5177,8 +5551,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         partyId: operation.partyId,
         publicKeyFingerprint: operation.publicKeyFingerprint,
         signatureBase64,
-        preparedTransaction: state.preparedTransaction,
-        hashingSchemeVersion: state.hashingSchemeVersion,
+        preparedTransaction,
+        hashingSchemeVersion: scheme,
         submissionId: operation.operationId,
         deduplicationPeriodMs: deduplicationPeriodFor(operation),
       });
@@ -5271,6 +5645,31 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         : {}),
       ...(cause.status !== undefined ? { status: cause.status } : {}),
     };
+  }
+
+  /** The port's participant, the only one a party may be hosted on. A failure creates nothing. */
+  async function participantUid(
+    party: NonNullable<typeof onboarding>,
+  ): Promise<string> {
+    let value: unknown;
+    try {
+      value = await party.ledger.participantId();
+    } catch (error) {
+      throw ledgerFailure(
+        error,
+        "The ledger could not name its participant.",
+        { submitted: false },
+        true,
+      );
+    }
+    if (typeof value !== "string") {
+      throw fail(
+        CODES.internalError,
+        "The ledger returned an invalid participant id.",
+        { submitted: false },
+      );
+    }
+    return value;
   }
 
   async function prepareParty(
@@ -5386,6 +5785,25 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         "The ledger returned an invalid party topology.",
       );
     }
+    // Never the participant's word for what the key signs: the topology must be exactly this party, hosted here, with
+    // this key alone, and its multi-hash is recomputed from the bytes; refused before any signature or app hook.
+    const checked = checkPartyTopology(
+      topology.topologyTransactions,
+      topology.multiHashHex,
+      {
+        partyId: account.partyId,
+        publicKeyBase64: account.publicKeyBase64,
+        participantUid: await participantUid(party),
+      },
+    );
+    if (!checked.ok) {
+      throw fail(
+        CODES.internalError,
+        "The party topology could not be verified against the request; nothing was signed.",
+        { submitted: false },
+        checked.cause,
+      );
+    }
     try {
       return await (
         organizationParam !== undefined ? organizationPartyIssuer : issuer
@@ -5395,7 +5813,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         partyId: account.partyId,
         publicKeyBase64: account.publicKeyBase64,
         synchronizerId,
-        payloadHex: topology.multiHashHex,
+        payloadHex: checked.multiHashHex,
         context: { partyHint },
         state: {
           topologyTransactions: [...topology.topologyTransactions],
@@ -5442,7 +5860,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     }
     let found: unknown;
     try {
-      found = await party.ledger.findParty?.({
+      found = await party.ledger.findParty({
         partyId: account.partyId,
         publicKeyBase64: account.publicKeyBase64,
         publicKeyFingerprint,
@@ -5497,9 +5915,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   }
 
   /**
-   * Every party of the caller's key: the port's list, filtered again to the key's namespace, plus (when that list is not
-   * complete) exact lookups of the requested hints and the rc.6 default hint, each stopped by the request's `signal`. An
-   * incomplete list whose requested hints cannot be looked up (no `findParty`) is refused (4200). Never records anything.
+   * Every party of the caller's key: the port's list, filtered again to the key's namespace, plus exact lookups of the
+   * requested hints the list did not show, each stopped by the request's `signal`. Never records anything.
    */
   async function listParties(
     party: NonNullable<typeof onboarding>,
@@ -5539,37 +5956,29 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         `listParties takes { hints? } with at most ${MAX_LISTED_HINTS} party hints, each giving a party ID of at most ${MAX_EXTERNAL_PARTY_ID_LENGTH} characters.`,
       );
     }
-    const { listParties: portList, findParty: portFind } = party.ledger;
-    // node-sdk's discovery: the port's list, filtered to the key's namespace, plus exact lookups of the rc.6 default and
-    // the requested hints the list did not show, even when it says complete (a cached scan can predate a party another
-    // server instance allocated since). Each port call gets the request's signal and is raced against it.
+    const ledger = party.ledger;
+    // node-sdk's discovery: the port's list, filtered to the key's namespace, plus exact lookups of the requested hints
+    // the list did not show, even when it says complete (a cached scan can predate a party another server instance
+    // allocated since). Each port call gets the request's signal and is raced against it.
     let discovered: ExternalPartyDiscovery;
     try {
       discovered = await discoverExternalParties({
         publicKeyFingerprint,
-        hints: [deriveCantonPrivyPartyHint(publicKeyBase64), ...requestedHints],
+        hints: requestedHints,
         ...(signal ? { signal } : {}),
-        ...(typeof portList === "function"
-          ? {
-              listParties: async (request) =>
-                (await portList.call(party.ledger, {
-                  publicKeyBase64,
-                  publicKeyFingerprint,
-                  ...(request.signal ? { signal: request.signal } : {}),
-                })) as ExternalPartyListAnswer,
-            }
-          : {}),
-        ...(typeof portFind === "function"
-          ? {
-              // A port's lookup takes no signal; discovery still checks it before each lookup and races it.
-              findParty: async (request) =>
-                (await portFind.call(party.ledger, {
-                  partyId: request.partyId,
-                  publicKeyBase64,
-                  publicKeyFingerprint,
-                })) as ExternalPartyLookupAnswer,
-            }
-          : {}),
+        listParties: async (request) =>
+          (await ledger.listParties({
+            publicKeyBase64,
+            publicKeyFingerprint,
+            ...(request.signal ? { signal: request.signal } : {}),
+          })) as ExternalPartyListAnswer,
+        // A port's lookup takes no signal; discovery still checks it before each lookup and races it.
+        findParty: async (request) =>
+          (await ledger.findParty({
+            partyId: request.partyId,
+            publicKeyBase64,
+            publicKeyFingerprint,
+          })) as ExternalPartyLookupAnswer,
       });
     } catch (error) {
       if (!isExternalPartyError(error)) throw error;
@@ -5617,16 +6026,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           throw error;
       }
     }
-    // An incomplete list and no exact lookup: the requested hints go unchecked. The parties the scan found are still
-    // answered (a hosted one can be recovered), marked so the caller never takes a hint outside them as free.
-    const hintsUnchecked =
-      !discovered.complete &&
-      typeof portFind !== "function" &&
-      requestedHints.length > 0;
     return Object.freeze({
       parties: discovered.parties,
       complete: discovered.complete,
-      ...(hintsUnchecked ? { hintsChecked: false as const } : {}),
     });
   }
 
@@ -5736,6 +6138,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     const { operation, state, signatureBase64 } = verified;
     if (
       !isRecord(state) ||
+      typeof state.partyHint !== "string" ||
       !Array.isArray(state.topologyTransactions) ||
       !state.topologyTransactions.every(
         (transaction) => typeof transaction === "string",
@@ -5744,6 +6147,40 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       throw fail(
         CODES.internalError,
         "The prepared operation carries no party topology.",
+      );
+    }
+    // Defense in depth: the topology allocated is the one whose hash the party signed, for this party and key, on this
+    // participant. `prepareParty` already checked it, so this fails only on a forged binding token (a leaked secret) or
+    // a bug; nothing reaches the ledger or the app's allocate hook.
+    const checked = checkPartyTopology(
+      state.topologyTransactions,
+      operation.payloadHex,
+      {
+        partyId: operation.partyId,
+        publicKeyBase64: operation.publicKeyBase64,
+        participantUid: await participantUid(party),
+      },
+    );
+    if (!checked.ok) {
+      throw fail(
+        CODES.internalError,
+        "The prepared party operation does not match its topology.",
+        { submitted: false },
+        checked.cause,
+      );
+    }
+    // The hint the hook, `onAllocated` and the ledger port receive is the hint of the party allocated, not whatever
+    // a forged token carries next to a genuine topology.
+    if (
+      state.partyHint.includes("::") ||
+      operation.partyId !==
+        `${state.partyHint}::${deriveCantonEd25519PublicKeyFingerprint(operation.publicKeyBase64)}`
+    ) {
+      throw fail(
+        CODES.internalError,
+        "The prepared party operation does not match its topology.",
+        { submitted: false },
+        new Error("The party hint is not the hint of the party."),
       );
     }
     const ledgerAllocate = async () => {
@@ -6205,294 +6642,12 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   return { handle };
 }
 
-// ---------------------------------------------------------------------------
-// A ready ledger port over `@fairmint/canton-node-sdk`'s Ledger JSON API client.
-
-/** The request options the port passes to the ledger client. */
-export interface CantonPrivyNodeSdkRequestConfig {
-  readonly contentType?: "application/json";
-  readonly includeBearerToken?: boolean;
-}
-
-/**
- * The part of `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient` the port uses, structurally, so this package needs no
- * dependency on it: the client's base URL and its authenticated JSON GET and POST (which throw node-sdk's `ApiError`,
- * with the participant's `status` and Canton error body, on a failure).
- */
-export interface CantonPrivyNodeSdkLedgerClient {
-  getApiUrl(): string;
-  makeGetRequest<T>(
-    url: string,
-    config?: CantonPrivyNodeSdkRequestConfig,
-    /** node-sdk's `HttpReadRequestOptions`: `signal` aborts the request (an older client may ignore it). */
-    options?: { readonly signal?: AbortSignal },
-  ): Promise<T>;
-  makePostRequest<T, Body = unknown>(
-    url: string,
-    data: Body,
-    config?: CantonPrivyNodeSdkRequestConfig,
-    /**
-     * node-sdk's `HttpRequestOptions`. A POST is a mutation unless it says `requestSemantics: "read"`, and a mutation
-     * is neither retried nor kept with its HTTP status on a 5xx.
-     */
-    options?: { readonly requestSemantics?: "read" | "mutation" },
-  ): Promise<T>;
-  /** node-sdk's configured party (it throws when none is configured); the default party for connected synchronizers. */
-  getPartyId?(): string;
-}
-
-/**
- * The backend's {@link CantonPrivyCip103Ledger} over `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, ready to use:
- *
- * - `prepareSubmission` posts `/v2/interactive-submission/prepare` as `userId`, acting as the party only (`actAs:
- *   [partyId]`, `readAs: []`), and returns the prepared hash as hex.
- * - `executeSubmissionAndWait` posts `/v2/interactive-submission/executeAndWait` as the same `userId` with the party's
- *   Ed25519 signature and the backend's deduplication period, so the participant refuses a replay of a signed operation
- *   on any instance. The client's errors pass through for the backend to classify.
- * - `read` forwards the backend's constant reads; once the participant answered the paged read with 404, 405 or 501
- *   (Canton 3.5 serves it as GET only), later paged reads answer 404 without a round trip, so node-sdk's wallet falls
- *   back to the unpaged read at once.
- *
- * `userId` is the participant user both calls run as, which must hold `actAs` rights for the parties the app hosts;
- * the same user for prepare and execute is what makes command deduplication apply.
- */
-export function createNodeSdkCip103Ledger(options: {
-  readonly ledgerClient: CantonPrivyNodeSdkLedgerClient;
-  readonly userId: string;
-  /** Defaults to `HASHING_SCHEME_VERSION_V2`. */
-  readonly hashingSchemeVersion?: CantonPrivyCip103HashingScheme;
-  /**
-   * The party `/v2/state/connected-synchronizers` is asked about (the Ledger JSON API requires one), for a backend
-   * given no `synchronizerId`. Defaults to `ledgerClient.getPartyId()`, node-sdk's configured party.
-   */
-  readonly synchronizerParty?: string;
-}): Required<CantonPrivyCip103Ledger> {
-  const { ledgerClient } = options;
-  if (
-    !isRecord(ledgerClient) ||
-    typeof ledgerClient.getApiUrl !== "function" ||
-    typeof ledgerClient.makeGetRequest !== "function" ||
-    typeof ledgerClient.makePostRequest !== "function"
-  ) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "ledgerClient must be @fairmint/canton-node-sdk's LedgerJsonApiClient.",
-    );
-  }
-  const userId = validateRequiredString(options.userId, "userId");
-  const synchronizerParty =
-    options.synchronizerParty === undefined
-      ? undefined
-      : validateRequiredString(options.synchronizerParty, "synchronizerParty");
-  const hashingSchemeVersion =
-    options.hashingSchemeVersion ?? "HASHING_SCHEME_VERSION_V2";
-  if (!HASHING_SCHEMES.includes(hashingSchemeVersion)) {
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2 or V3.",
-    );
-  }
-  const config: CantonPrivyNodeSdkRequestConfig = {
-    contentType: "application/json",
-    includeBearerToken: true,
-  };
-  const url = (path: string) => `${ledgerClient.getApiUrl()}${path}`;
-  let pagedUnserved = false;
-
-  return {
-    async prepareSubmission(input) {
-      const response = await ledgerClient.makePostRequest<unknown>(
-        url("/v2/interactive-submission/prepare"),
-        {
-          userId,
-          commandId: input.commandId,
-          commands: [input.command],
-          actAs: [input.partyId],
-          readAs: [],
-          synchronizerId: input.synchronizerId,
-          disclosedContracts: input.disclosedContracts,
-          packageIdSelectionPreference:
-            input.packageIdSelectionPreference ?? [],
-          verboseHashing: false,
-          hashingSchemeVersion,
-        },
-        config,
-        READ_REQUEST,
-      );
-      const prepared = isRecord(response) ? response : {};
-      const transaction = prepared["preparedTransaction"];
-      const hash = prepared["preparedTransactionHash"];
-      const scheme = prepared["hashingSchemeVersion"] ?? hashingSchemeVersion;
-      if (
-        typeof transaction !== "string" ||
-        transaction.length === 0 ||
-        typeof hash !== "string" ||
-        typeof scheme !== "string" ||
-        !HASHING_SCHEMES.includes(scheme)
-      ) {
-        throw new CantonPrivyError(
-          "TRANSPORT_INVALID_RESPONSE",
-          "transport",
-          "The participant returned an invalid prepared transaction.",
-        );
-      }
-      const hashBytes = base64ToBytes(hash);
-      if (hashBytes.length === 0) {
-        throw new CantonPrivyError(
-          "TRANSPORT_INVALID_RESPONSE",
-          "transport",
-          "The participant returned an empty prepared transaction hash.",
-        );
-      }
-      return {
-        preparedTransaction: transaction,
-        preparedTransactionHashHex: bytesToHex(hashBytes),
-        hashingSchemeVersion: scheme as CantonPrivyCip103HashingScheme,
-      };
-    },
-
-    async executeSubmissionAndWait(input) {
-      if (
-        !Number.isSafeInteger(input.deduplicationPeriodMs) ||
-        input.deduplicationPeriodMs < 1_000
-      ) {
-        throw new CantonPrivyError(
-          "INVALID_SIGNING_REQUEST",
-          "input",
-          "deduplicationPeriodMs must be a whole number of milliseconds, at least 1 second.",
-        );
-      }
-      const seconds = Math.floor(input.deduplicationPeriodMs / 1_000);
-      const nanos = (input.deduplicationPeriodMs % 1_000) * 1_000_000;
-      const response = await ledgerClient.makePostRequest<unknown>(
-        url("/v2/interactive-submission/executeAndWait"),
-        {
-          userId,
-          preparedTransaction: input.preparedTransaction,
-          hashingSchemeVersion: input.hashingSchemeVersion,
-          submissionId: input.submissionId,
-          deduplicationPeriod: {
-            DeduplicationDuration: { value: { seconds, nanos } },
-          },
-          partySignatures: {
-            signatures: [
-              {
-                party: input.partyId,
-                signatures: [
-                  {
-                    signature: input.signatureBase64,
-                    signedBy: input.publicKeyFingerprint,
-                    format: "SIGNATURE_FORMAT_RAW",
-                    signingAlgorithmSpec: "SIGNING_ALGORITHM_SPEC_ED25519",
-                  },
-                ],
-              },
-            ],
-          },
-        },
-        config,
-      );
-      const executed = isRecord(response) ? response : {};
-      const updateId = executed["updateId"];
-      const completionOffset = executed["completionOffset"];
-      if (
-        typeof updateId !== "string" ||
-        typeof completionOffset !== "number"
-      ) {
-        // The participant accepted the submission but answered something unreadable: the outcome is unknown.
-        throw new CantonPrivyError(
-          "TRANSPORT_INVALID_RESPONSE",
-          "transport",
-          "The participant returned an invalid execution result.",
-        );
-      }
-      return { updateId, completionOffset };
-    },
-
-    async read(input) {
-      if (input.requestMethod === "get") {
-        return ledgerClient.makeGetRequest<unknown>(
-          url(input.resource),
-          config,
-        );
-      }
-      const paged = input.resource === "/v2/state/active-contracts-page";
-      if (paged && pagedUnserved) throw { status: 404 };
-      try {
-        return await ledgerClient.makePostRequest<unknown>(
-          url(input.resource),
-          input.body,
-          config,
-          READ_REQUEST,
-        );
-      } catch (error) {
-        if (
-          paged &&
-          isRecord(error) &&
-          typeof error["status"] === "number" &&
-          UNSERVED_HTTP_STATUSES.has(error["status"])
-        ) {
-          pagedUnserved = true;
-        }
-        throw error;
-      }
-    },
-
-    async connectedSynchronizers() {
-      let party = synchronizerParty;
-      if (
-        party === undefined &&
-        typeof ledgerClient.getPartyId === "function"
-      ) {
-        try {
-          party = ledgerClient.getPartyId();
-        } catch {
-          // node-sdk throws when no party is configured.
-          party = undefined;
-        }
-      }
-      if (typeof party !== "string" || party.length === 0) {
-        throw new CantonPrivyError(
-          "INVALID_SIGNING_REQUEST",
-          "input",
-          "The connected synchronizers need a party: pass synchronizerId or synchronizerParty.",
-        );
-      }
-      const response = await ledgerClient.makeGetRequest<unknown>(
-        url(
-          `/v2/state/connected-synchronizers?party=${encodeURIComponent(party)}`,
-        ),
-        config,
-      );
-      const list =
-        isRecord(response) && Array.isArray(response["connectedSynchronizers"])
-          ? (response["connectedSynchronizers"] as unknown[])
-          : null;
-      if (list === null) {
-        throw new CantonPrivyError(
-          "TRANSPORT_INVALID_RESPONSE",
-          "transport",
-          "The participant returned an invalid list of connected synchronizers.",
-        );
-      }
-      const ids = new Set<string>();
-      for (const entry of list) {
-        const id = isRecord(entry) ? entry["synchronizerId"] : undefined;
-        if (typeof id === "string" && id.length > 0) ids.add(id);
-      }
-      return [...ids];
-    },
-  };
-}
-
-export { createNodeSdkPartyLedger } from "./server/party-ledger.js";
 export {
   createCantonPrivyServer,
   type CantonPrivyServer,
   type CantonPrivyServerAllocateInput,
   type CantonPrivyServerCaller,
+  type CantonPrivyServerOptions,
   type CantonPrivyServerErrorEvent,
 } from "./server/handler.js";
 export {

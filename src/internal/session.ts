@@ -180,7 +180,7 @@ export interface CantonPrivySessionPartyChoice extends CantonPrivyPartyChoice {
   /**
    * True when this session looked the party up (a returning visit's recovery, or `choose`) and the backend answered
    * that the participant does not have it, for example a stored party that is gone. Only a row the list left out
-   * (`listed: false`) can be missing; a backend without the lookup (-32601) never marks one. `create` may take its hint
+   * (`listed: false`) can be missing. `create` may take its hint
    * again; `choose` looks it up again (a party that appeared since is chosen and the mark cleared). Any lookup that
    * finds the party, a later recovery included, clears the mark. Reset when the parties are listed again, except for a
    * row the new list still leaves out.
@@ -324,14 +324,6 @@ export type CantonPrivySessionRefusal =
   /** `choose(hint)`: the backend answered that the participant does not have the party. Choosing never creates one. */
   | "missing-party"
   /**
-   * `choose(hint)` when the backend has no lookup (-32601) for a row the list left out (`listed: false`), whose
-   * existence nothing confirms, or a listed `not-hosted` row, which cannot sign here: it is not bound (and not marked
-   * `missing`). Its hint stays `taken` for `create` too: on such a backend `create`'s onboarding cannot look the party
-   * up either, so it would ask the user to approve and sign a topology for a party that may already exist. The way on
-   * is another hint, or a backend that answers `findParty`.
-   */
-  | "lookup-unavailable"
-  /**
    * `createWallet()` while Privy lists an embedded wallet (whatever is selected), an embedded wallet is selected or
    * held, Privy already has a linked `canton` embedded wallet, one this login created is still held (see
    * {@link CantonPrivyWalletStep}), or a create is still running in Privy; and when Privy's create itself refuses
@@ -425,8 +417,7 @@ export interface CantonPrivySession<
    * `preferredCantonPrivyParty` (the stored party, else the hint this wallet used last), with purpose `recover-party`.
    * Recovery only looks the party up (`findParty`): it never approves, signs or allocates, and it is not a choice. When
    * the backend answers that the participant does not have the party, the session stays at `choose-party` (a row the
-   * list left out is marked `missing`). A backend without the lookup (-32601) recovers a listed party by its listed ID
-   * and leaves an unlisted one unbound and unmarked (its hint stays `taken`).
+   * list left out is marked `missing`). A failed lookup (-32601 included) is the step's error and binds nothing.
    */
   load(options?: {
     readonly recoverPreferred?: boolean;
@@ -437,9 +428,8 @@ export interface CantonPrivySession<
    * Uses one of `parties` by its hint, with purpose `choose-party`. It only looks the party up (`findParty`), every
    * time, even for a row marked `missing`: it never approves, signs or allocates, so `lastChoice.recovered` is true.
    * When the backend answers that the participant lacks the party it is refused `missing-party` (an unlisted row is
-   * marked `missing`); creating a party is `create`. When the backend has no lookup (-32601), a listed row is bound by
-   * its listed party ID unless it is `not-hosted`; that row and an unlisted one are refused `lookup-unavailable`. The
-   * hint is not validated: an existing party keeps its own, possibly older, hint. Then it remembers the hint and
+   * marked `missing`); creating a party is `create`. A failed lookup (-32601 included) is the step's error and binds
+   * nothing. The hint is not validated: an existing party keeps its own hint, which may not pass the rule for new ones. Then it remembers the hint and
    * re-reads the policy (`lastChoice.policyFollowed`).
    */
   choose(hint: string): Promise<CantonPrivySessionResult>;
@@ -454,8 +444,7 @@ export interface CantonPrivySession<
   clearError(): void;
   /**
    * Why `create(hint)` would be refused, for the button: `policy`, a hint code, or null. A `missing` row's hint is not
-   * `taken`; every other row's is, a listed one or one whose lookup was unavailable (-32601), since creating it could
-   * sign a topology for a party that already exists.
+   * `taken`; every other row's is, since creating it could sign a topology for a party that already exists.
    */
   createBlocker(hint: string): CantonPrivyPartyHintError | "policy" | null;
   /** The session as a live wallet option for node-sdk's connector. */
@@ -477,8 +466,8 @@ export interface CantonPrivySessionDeps {
   readonly listParties: typeof listCantonPrivyParties;
   readonly onboard: typeof onboardCantonPrivyParty;
   /**
-   * Lookup only (`findParty`) of `partyHint::fingerprint`: `found`, `not-found` (a positive answer), or `unavailable`
-   * (the backend has no lookup, -32601).
+   * Lookup only (`findParty`) of `partyHint::fingerprint`: `found` or `not-found` (a positive answer). A failed lookup
+   * rejects.
    */
   readonly findParty: (options: {
     readonly publicKeyBase64: string;
@@ -1389,7 +1378,7 @@ export function createCantonPrivySessionCore<
 
   /**
    * Recovery or a choice: looks the party up and never approves, signs or allocates. `missing` only on the backend's
-   * positive not-found answer; `unavailable` when it has no lookup (-32601).
+   * positive not-found answer; a failed lookup rejects.
    */
   async function lookUpHint(
     wallet: TWallet,
@@ -1410,14 +1399,13 @@ export function createCantonPrivySessionCore<
   }
 
   /**
-   * A row's party from a lookup: the found party, else the listed party ID when the backend has no lookup and the
-   * participant listed the party as one it hosts (a listed `not-hosted` party cannot sign here), else why not. Marks
-   * an unlisted row `missing` on a positive not-found answer only, and clears the mark on a hit.
+   * A row's party from a lookup: the found party, else `missing-party`. Marks an unlisted row `missing` on a positive
+   * not-found answer only, and clears the mark on a hit.
    */
   function resolveRow(
-    row: Pick<CantonPrivySessionPartyChoice, "partyId" | "listed" | "blocker">,
+    row: Pick<CantonPrivySessionPartyChoice, "partyId" | "listed">,
     found: CantonPrivyPartyLookup,
-  ): string | "missing-party" | "lookup-unavailable" {
+  ): string | "missing-party" {
     if (found.status === "found") {
       if (
         missingPartyIds.has(row.partyId) ||
@@ -1429,11 +1417,6 @@ export function createCantonPrivySessionCore<
         missingPartyIds = next;
       }
       return found.partyId;
-    }
-    if (found.status === "unavailable") {
-      return row.listed && row.blocker === null
-        ? row.partyId
-        : "lookup-unavailable";
     }
     if (!row.listed && !missingPartyIds.has(row.partyId)) {
       missingPartyIds = new Set([...missingPartyIds, row.partyId]);
@@ -1503,19 +1486,13 @@ export function createCantonPrivySessionCore<
         {
           partyId: preferred.partyId,
           listed: listedPreferred !== undefined,
-          blocker:
-            listedPreferred && !listedPreferred.hostedHere
-              ? "not-hosted"
-              : null,
         },
         scope.resumed(
           await lookUpHint(wallet, preferred.partyHint, "recover-party", scope),
         ),
       );
       // An unlisted row the backend positively lacks is now shown `missing`, so `create` may take its hint again.
-      if (recovered === "missing-party" || recovered === "lookup-unavailable") {
-        return;
-      }
+      if (recovered === "missing-party") return;
       partyId = recovered;
       error = null;
     });
@@ -1599,9 +1576,7 @@ export function createCantonPrivySessionCore<
         row,
         scope.resumed(await lookUpHint(wallet, trimmed, "choose-party", scope)),
       );
-      if (resolved === "missing-party" || resolved === "lookup-unavailable") {
-        return resolved;
-      }
+      if (resolved === "missing-party") return resolved;
       await settleChoice(
         wallet,
         trimmed,
@@ -1619,8 +1594,6 @@ export function createCantonPrivySessionCore<
     return cantonPrivyCreatePartyBlocker({
       hint: typeof hint === "string" ? hint : "",
       // A missing row's hint is free to create again (only an unlisted row is ever missing: a listed one is taken).
-      // An unlisted row whose lookup was unavailable stays taken: without `findParty`, `create`'s onboarding cannot
-      // recover an existing party and would prompt for and sign its topology.
       choices:
         choices()?.filter((choice) => !choice.missing) ??
         discovery?.parties ??

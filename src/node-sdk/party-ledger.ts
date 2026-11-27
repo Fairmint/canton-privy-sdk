@@ -1,6 +1,6 @@
 /**
  * A ready party-onboarding port over `@fairmint/canton-node-sdk`'s Ledger JSON API client. Server only; re-exported by
- * `@fairmint/canton-privy-sdk/server`.
+ * `@fairmint/canton-privy-sdk/node-sdk`, the one module that imports `@fairmint/canton-node-sdk` at runtime.
  */
 import {
   createExternalPartyDirectory,
@@ -10,11 +10,12 @@ import { CantonPrivyError, base64ToBytes } from "../index.js";
 import { isRecord } from "../internal/cip103.js";
 import { classifyLedgerFailure } from "../internal/ledger-errors.js";
 import { bytesToHex } from "../internal/provider.js";
+import { isCantonParticipantUid } from "../server/party-topology.js";
+import type { CantonPrivyPartyLedger } from "../server.js";
 import type {
   CantonPrivyNodeSdkLedgerClient,
   CantonPrivyNodeSdkRequestConfig,
-  CantonPrivyPartyLedger,
-} from "../server.js";
+} from "./cip103-ledger.js";
 
 /** A POST that only reads (generate-topology): node-sdk may retry it. */
 const READ_REQUEST = Object.freeze({ requestSemantics: "read" as const });
@@ -26,8 +27,11 @@ const CONFIG: CantonPrivyNodeSdkRequestConfig = Object.freeze({
 /**
  * The backend's {@link CantonPrivyPartyLedger} over `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, ready to use:
  *
+ * - `participantId` reads `GET /v2/parties/participant-id` once (a failure is retried on the next call) and checks it
+ *   is a participant's unique identifier, `name::1220…`.
  * - `generateTopology` posts `/v2/parties/external/generate-topology` for the party's Ed25519 key (DER SPKI) and
- *   checks the participant answered for the same party and key; the multi-hash comes back as hex.
+ *   checks the participant answered for the same party and key; the multi-hash comes back as hex. The backend then
+ *   binds the transactions to the request and recomputes the multi-hash itself.
  * - `allocate` posts `/v2/parties/external/allocate` with the signed multi-hash, as a mutation (never retried). A 409
  *   `ALREADY_EXISTS` is confirmed with `findParty`: the party is then `already-existed`, else the error is rethrown.
  *   A non-empty `userId` is sent with it, so the participant grants that user `CanActAs` on the new party (Canton
@@ -38,12 +42,14 @@ const CONFIG: CantonPrivyNodeSdkRequestConfig = Object.freeze({
  *     it, and `hostedHere` is its `isLocal`.
  *   - `listParties` pages through `GET /v2/parties` and keeps the parties whose namespace is the key's fingerprint
  *     (`::<fingerprint>` suffix). The participant API has no namespace filter, so this reads the participant's whole
- *     party store: one scan serves every key and caller for `listCacheMs` (30 s by default; concurrent calls share one
- *     scan), and parties this port allocates are added to it at once. Each scan is bounded: at most `listMaxPages`
- *     pages of `listPageSize` and `listTimeoutMs` overall, a stalled page included (its request is aborted at the
- *     deadline); when a bound stops it first, the answer is `complete: false` with what was read. A caller's `signal`
- *     stops that caller's wait, not the shared scan. At the defaults one scan is at most 10 requests of 1000 parties.
- *     The backend looks up its hints exactly through `findParty`.
+ *     party store: one complete scan serves every key and caller for `listCacheMs` (30 s by default; concurrent calls
+ *     share one scan), and parties this port allocates are added to it at once. Each scan is bounded: at most
+ *     `listMaxPages` pages of `listPageSize` and `listTimeoutMs` overall, a stalled page included (its request is
+ *     aborted at the deadline); when a bound stops it first, the answer is `complete: false` with what was read. An
+ *     incomplete scan is never cached: the callers sharing it get it, and the next call scans again (so onboarding's
+ *     rescan after an incomplete list reaches the participant). A caller's `signal` stops that caller's wait, not the
+ *     shared scan; a scan a caller stopped waiting for is not reused either. At the defaults one scan is at most 10
+ *     requests of 1000 parties. The backend looks up its hints exactly through `findParty`.
  *
  * The client's own errors pass through for the backend to classify.
  */
@@ -63,7 +69,10 @@ export function createNodeSdkPartyLedger(options: {
   readonly listMaxPages?: number;
   /** How long one `listParties` scan may take, in milliseconds, a stalled page included. Defaults to 10 seconds; 100 to 120000. */
   readonly listTimeoutMs?: number;
-  /** How long one participant scan answers `listParties` for every key, in milliseconds. Defaults to 30 seconds; 0 (no cache) to 600000. */
+  /**
+   * How long one complete participant scan answers `listParties` for every key, in milliseconds. Defaults to 30 seconds;
+   * 0 (no cache) to 600000. An incomplete scan is never cached.
+   */
   readonly listCacheMs?: number;
   readonly now?: () => number;
 }): Required<CantonPrivyPartyLedger> {
@@ -105,9 +114,9 @@ export function createNodeSdkPartyLedger(options: {
       "userId is invalid.",
     );
   }
-  let directory: ReturnType<typeof createExternalPartyDirectory>;
-  try {
-    directory = createExternalPartyDirectory({
+  type Directory = ReturnType<typeof createExternalPartyDirectory>;
+  const openDirectory = (): Directory =>
+    createExternalPartyDirectory({
       ledgerClient,
       identityProviderId,
       ...(options.listPageSize !== undefined
@@ -124,6 +133,9 @@ export function createNodeSdkPartyLedger(options: {
         : {}),
       ...(options.now !== undefined ? { now: options.now } : {}),
     });
+  let directory: Directory;
+  try {
+    directory = openDirectory();
   } catch (error) {
     // This port's option names: `pageSize` is `listPageSize`, and so on.
     if (isExternalPartyError(error, "INVALID_INPUT")) {
@@ -155,11 +167,63 @@ export function createNodeSdkPartyLedger(options: {
     if (isExternalPartyError(error, "LIST_FAILED")) return error.cause;
     return error;
   };
+  // node-sdk's directory caches every scan, an incomplete one included. This port never reuses an incomplete scan: the
+  // directory that served one is replaced, so the next call scans again. The parties this port allocated are recorded
+  // here too (with when), so a replacement still lists the ones within their window (it records them anew, so one may
+  // be listed up to one window longer: it was allocated here).
+  const now = options.now ?? Date.now;
+  const allocationWindowMs =
+    (options.listCacheMs ?? 30_000) + (options.listTimeoutMs ?? 10_000);
+  const allocatedHere = new Map<string, number>();
+  const pruneAllocations = () => {
+    const horizon = now() - allocationWindowMs;
+    for (const [partyId, at] of allocatedHere) {
+      if (at < horizon) allocatedHere.delete(partyId);
+    }
+  };
+  const noteAllocated = (partyId: string) => {
+    directory.noteAllocated(partyId);
+    pruneAllocations();
+    allocatedHere.set(partyId, now());
+  };
+  /** Drops `used` (when it is still current) and its cached scan, for a fresh directory that knows this port's allocations. */
+  const replaceDirectory = (used: Directory) => {
+    if (directory !== used) return;
+    const fresh = openDirectory();
+    pruneAllocations();
+    for (const partyId of allocatedHere.keys()) fresh.noteAllocated(partyId);
+    directory = fresh;
+  };
   const url = (path: string) => `${ledgerClient.getApiUrl()}${path}`;
   const invalidResponse = (message: string) =>
     new CantonPrivyError("TRANSPORT_INVALID_RESPONSE", "transport", message);
 
+  let participant: Promise<string> | undefined;
   const port: Required<CantonPrivyPartyLedger> = {
+    participantId() {
+      participant ??= (async () => {
+        const response = await ledgerClient.makeGetRequest<unknown>(
+          url("/v2/parties/participant-id"),
+          CONFIG,
+        );
+        const participantId = isRecord(response)
+          ? response["participantId"]
+          : undefined;
+        if (!isCantonParticipantUid(participantId)) {
+          throw invalidResponse(
+            "The participant returned an invalid participant id.",
+          );
+        }
+        return participantId;
+      })();
+      const pending = participant;
+      // A failure is not cached: the next call asks again.
+      pending.catch(() => {
+        if (participant === pending) participant = undefined;
+      });
+      return pending;
+    },
+
     async generateTopology(input) {
       const response = await ledgerClient.makePostRequest<unknown>(
         url("/v2/parties/external/generate-topology"),
@@ -252,7 +316,7 @@ export function createNodeSdkPartyLedger(options: {
           }
           // Only a party this participant hosts counts, as in findParty recovery: never confirm one it does not host.
           if (found.exists && found.hostedHere !== false) {
-            directory.noteAllocated(input.partyId);
+            noteAllocated(input.partyId);
             return { outcome: "already-existed" };
           }
         }
@@ -263,7 +327,7 @@ export function createNodeSdkPartyLedger(options: {
           "The participant allocated another party than the one signed.",
         );
       }
-      directory.noteAllocated(input.partyId);
+      noteAllocated(input.partyId);
       return { outcome: "created" };
     },
 
@@ -276,11 +340,14 @@ export function createNodeSdkPartyLedger(options: {
     },
 
     async listParties(input) {
+      const used = directory;
       try {
-        const { parties, complete } = await directory.listPartiesForKey({
+        const { parties, complete } = await used.listPartiesForKey({
           publicKeyFingerprint: input.publicKeyFingerprint,
           ...(input.signal ? { signal: input.signal } : {}),
         });
+        // Never cached: the next call scans again (callers already sharing this scan still get it).
+        if (!complete) replaceDirectory(used);
         return {
           parties: parties.map(({ partyId, hostedHere }) => ({
             partyId,
@@ -289,6 +356,8 @@ export function createNodeSdkPartyLedger(options: {
           complete,
         };
       } catch (error) {
+        // A caller that stopped waiting cannot tell whether the scan it left will finish incomplete: scan afresh next.
+        if (isExternalPartyError(error, "ABORTED")) replaceDirectory(used);
         throw asPortError(error);
       }
     },

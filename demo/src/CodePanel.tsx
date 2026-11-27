@@ -62,8 +62,8 @@ const SERVER_CODE = `import {
   cantonPrivyTokenWalletPolicy,
   createCantonPrivyCip103Backend,
   createInMemoryCantonPrivyReplayStore,
-  createNodeSdkCip103Ledger,
 } from "@fairmint/canton-privy-sdk/server";
+import { createNodeSdkCip103Ledger } from "@fairmint/canton-privy-sdk/node-sdk"; // needs @fairmint/canton-node-sdk
 
 const ledger = createNodeSdkCip103Ledger({ ledgerClient, userId }); // forwards the replay-guarding deduplication period
 const backend = await createCantonPrivyCip103Backend({

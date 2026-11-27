@@ -111,7 +111,7 @@ async function setup(
     readonly existing?: (key: TestKey) => readonly string[];
     /** Parties the participant lists but does not host. */
     readonly notHosted?: (key: TestKey) => readonly string[];
-    readonly list?: boolean | { readonly complete: boolean };
+    readonly list?: { readonly complete: boolean };
     readonly partyPolicy?: CantonPrivySessionContext["partyPolicy"];
     readonly storage?: StorageLike | null;
     readonly session?: Partial<CantonPrivySessionInput>;
@@ -121,8 +121,7 @@ async function setup(
   const keys = options.keys ?? [await createEd25519Key()];
   const existing = keys.flatMap((key) => options.existing?.(key) ?? []);
   const partyLedger = createTestPartyLedger({
-    lookup: true,
-    list: options.list ?? true,
+    ...(options.list ? { list: options.list } : {}),
     existing,
     notHosted: keys.flatMap((key) => options.notHosted?.(key) ?? []),
   });
@@ -1747,8 +1746,8 @@ describe("the party step", () => {
   });
 });
 
-/** `findParty` through the real client, with the backend answering -32601 (no lookup) as an rc.5 backend does. */
-const noLookup: Partial<CantonPrivySessionDeps> = {
+/** `findParty` through the real client, with the backend answering -32601: a failed lookup, not an answer. */
+const failingLookup: Partial<CantonPrivySessionDeps> = {
   findParty: (o) =>
     lookUpPartyCore({
       client: {
@@ -1765,8 +1764,8 @@ const noLookup: Partial<CantonPrivySessionDeps> = {
     }),
 };
 
-describe("the party lookup: not found versus unavailable", () => {
-  it("binds a listed party when the backend has no lookup (-32601), and keeps its hint taken", async () => {
+describe("the party lookup: not found versus a failed lookup", () => {
+  it("fails the choice when the lookup fails (-32601): binds nothing, and the listed hint stays taken", async () => {
     const latch = nodeLikeLatch();
     const onboardCalls = vi.fn();
     const onboard: CantonPrivySessionDeps["onboard"] = (o) => {
@@ -1776,7 +1775,7 @@ describe("the party lookup: not found versus unavailable", () => {
     const t = await setup({
       existing: (key) => [`alice::${key.fingerprint}`],
       session: { latch },
-      deps: { ...noLookup, onboard },
+      deps: { ...failingLookup, onboard },
     });
     t.session.update(t.hook());
     await t.session.load();
@@ -1787,22 +1786,21 @@ describe("the party lookup: not found versus unavailable", () => {
         missing: false,
       }),
     ]);
+    await expect(t.session.choose("alice")).resolves.toEqual({
+      status: "failed",
+    });
+    expect(t.session.getSnapshot()).toMatchObject({
+      partyId: null,
+      lastChoice: null,
+      provider: null,
+      error: expect.objectContaining({ phase: "choose-party" }),
+      parties: [expect.objectContaining({ listed: true, missing: false })],
+    });
     expect(t.session.createBlocker("alice")).toBe("taken");
     await expect(t.session.create("alice")).resolves.toEqual({
       status: "refused",
       reason: "taken",
     });
-    expect(onboardCalls).not.toHaveBeenCalled();
-    await expect(t.session.choose("alice")).resolves.toEqual({
-      status: "done",
-    });
-    expect(t.session.getSnapshot()).toMatchObject({
-      partyId: `alice::${t.key.fingerprint}`,
-      lastChoice: { partyId: `alice::${t.key.fingerprint}`, recovered: true },
-      error: null,
-    });
-    expect(t.session.getSnapshot().parties?.[0]?.missing).toBe(false);
-    expect(t.session.createBlocker("alice")).toBe("taken");
     expect(onboardCalls).not.toHaveBeenCalled();
     expect(t.confirm).not.toHaveBeenCalled();
     expect(t.signRawHash).not.toHaveBeenCalled();
@@ -1810,25 +1808,14 @@ describe("the party lookup: not found versus unavailable", () => {
     expect(latch.submitted).toEqual([]);
   });
 
-  it("never marks an unlisted stored party missing when the lookup is unavailable, and refuses to choose or create it", async () => {
+  it("fails the recovery when the lookup fails: never marks an unlisted stored party missing, and binds nothing", async () => {
     const key = await createEd25519Key();
     const storedPartyId = `gone::${key.fingerprint}`;
     const latch = nodeLikeLatch();
     const onboardCalls = vi.fn();
-    // The onboarding's backend has no lookup either, as on a real rc.5 backend: it could not recover the party.
     const onboard: CantonPrivySessionDeps["onboard"] = (o) => {
       onboardCalls();
-      return onboardCantonPrivyParty({
-        ...o,
-        backend: {
-          call: async (op, account, params, options) => {
-            if (op === "findParty") {
-              throw new CantonPrivyCip103Error(-32601, "Unknown operation.");
-            }
-            return o.backend.call(op, account, params, options);
-          },
-        },
-      });
+      return onboardCantonPrivyParty(o);
     };
     // The participant has the party but its list leaves it out.
     const t = await setup({
@@ -1837,7 +1824,7 @@ describe("the party lookup: not found versus unavailable", () => {
       list: { complete: false },
       partyPolicy: { storedPartyId },
       session: { latch },
-      deps: { ...noLookup, onboard },
+      deps: { ...failingLookup, onboard },
     });
     t.partyLedger.listPartiesMock.mockResolvedValue({
       parties: [],
@@ -1845,11 +1832,11 @@ describe("the party lookup: not found versus unavailable", () => {
     });
     t.session.update(t.hook());
     await expect(t.session.load({ recoverPreferred: true })).resolves.toEqual({
-      status: "done",
+      status: "failed",
     });
     expect(t.session.getSnapshot()).toMatchObject({
-      phase: "choose-party",
       partyId: null,
+      lastChoice: null,
       parties: [
         expect.objectContaining({
           partyId: storedPartyId,
@@ -1861,21 +1848,17 @@ describe("the party lookup: not found versus unavailable", () => {
     // Not known to be missing, so its hint stays taken: creating it would sign a topology for an existing party.
     expect(t.session.createBlocker("gone")).toBe("taken");
     await expect(t.session.choose("gone")).resolves.toEqual({
-      status: "refused",
-      reason: "lookup-unavailable",
+      status: "failed",
     });
     await expect(t.session.create("gone")).resolves.toEqual({
       status: "refused",
       reason: "taken",
     });
     expect(t.session.getSnapshot()).toMatchObject({
-      phase: "choose-party",
       partyId: null,
       lastChoice: null,
-      error: null,
       parties: [expect.objectContaining({ missing: false })],
     });
-    expect(t.session.createBlocker("gone")).toBe("taken");
     expect(onboardCalls).not.toHaveBeenCalled();
     expect(t.confirm).not.toHaveBeenCalled();
     expect(t.signRawHash).not.toHaveBeenCalled();
@@ -1902,8 +1885,8 @@ describe("the party lookup: not found versus unavailable", () => {
     expect(t.partyLedger.allocate).not.toHaveBeenCalled();
   });
 
-  it("never binds a listed party this participant does not host, with or without the lookup", async () => {
-    for (const deps of [noLookup, {}]) {
+  it("never binds a listed party this participant does not host, whether the lookup misses or fails", async () => {
+    for (const deps of [failingLookup, {}]) {
       const latch = nodeLikeLatch();
       const t = await setup({
         notHosted: (key) => [`bob::${key.fingerprint}`],
@@ -1920,10 +1903,11 @@ describe("the party lookup: not found versus unavailable", () => {
           missing: false,
         }),
       ]);
-      await expect(t.session.choose("bob")).resolves.toEqual({
-        status: "refused",
-        reason: deps === noLookup ? "lookup-unavailable" : "missing-party",
-      });
+      await expect(t.session.choose("bob")).resolves.toEqual(
+        deps === failingLookup
+          ? { status: "failed" }
+          : { status: "refused", reason: "missing-party" },
+      );
       expect(t.session.getSnapshot()).toMatchObject({
         partyId: null,
         lastChoice: null,
@@ -1936,7 +1920,7 @@ describe("the party lookup: not found versus unavailable", () => {
     }
   });
 
-  it("recovers a listed preferred party by its listed ID when the backend has no lookup (-32601)", async () => {
+  it("never binds a listed preferred party by its listed ID when the lookup fails", async () => {
     const key = await createEd25519Key();
     const storedPartyId = `alice::${key.fingerprint}`;
     const latch = nodeLikeLatch();
@@ -1945,15 +1929,16 @@ describe("the party lookup: not found versus unavailable", () => {
       existing: () => [storedPartyId],
       partyPolicy: { storedPartyId },
       session: { latch },
-      deps: noLookup,
+      deps: failingLookup,
     });
     t.session.update(t.hook());
     await expect(t.session.load({ recoverPreferred: true })).resolves.toEqual({
-      status: "done",
+      status: "failed",
     });
     expect(t.session.getSnapshot()).toMatchObject({
-      partyId: storedPartyId,
-      error: null,
+      partyId: null,
+      lastChoice: null,
+      provider: null,
       parties: [expect.objectContaining({ listed: true, missing: false })],
     });
     expect(t.confirm).not.toHaveBeenCalled();

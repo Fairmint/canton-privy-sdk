@@ -5,7 +5,6 @@ import {
   CantonPrivyCip103Error,
   bytesToBase64,
   deriveCantonEd25519PublicKeyFingerprint,
-  deriveCantonPrivyPartyHint,
   deriveCantonPrivyPartyId,
   deriveCantonPrivyStableId,
   normalizeEd25519PublicKeyForCanton,
@@ -18,12 +17,15 @@ import {
 } from "../src/browser.js";
 import {
   createCantonPrivyCip103Backend,
-  createNodeSdkPartyLedger,
   onboardCantonPrivyParty as onboardManagedParty,
   type CantonPrivyCip103Op,
-  type CantonPrivyNodeSdkLedgerClient,
   type CantonPrivyPartyAllocatedEvent,
+  type CantonPrivyPartyLedger,
 } from "../src/server.js";
+import {
+  createNodeSdkPartyLedger,
+  type CantonPrivyNodeSdkLedgerClient,
+} from "../src/node-sdk.js";
 import { readPartyNamespace } from "../src/internal/cip103.js";
 import {
   AUDIENCE,
@@ -70,7 +72,7 @@ async function backendWith(
 ) {
   const partyLedger =
     options.partyLedger === undefined
-      ? createTestPartyLedger({ lookup: true })
+      ? createTestPartyLedger()
       : options.partyLedger;
   const backend = await createCantonPrivyCip103Backend<string>({
     audience: AUDIENCE,
@@ -149,7 +151,6 @@ describe("backend findParty", () => {
     );
     const { backend, partyLedger } = await backendWith({
       partyLedger: createTestPartyLedger({
-        lookup: true,
         existing: [key.partyId],
       }),
       onAllocated,
@@ -198,7 +199,6 @@ describe("backend findParty", () => {
     const other = await createEd25519Key("bob");
     const { backend } = await backendWith({
       partyLedger: createTestPartyLedger({
-        lookup: true,
         existing: [key.partyId],
         hostedHere: false,
       }),
@@ -238,20 +238,44 @@ describe("backend findParty", () => {
     }
   });
 
-  it("is -32601 without onboarding or without a ledger lookup", async () => {
+  it("is -32601 without onboarding", async () => {
     const key = await createEd25519Key();
-    for (const partyLedger of [null, createTestPartyLedger()]) {
-      const { backend } = await backendWith({ partyLedger });
-      await expect(findPartyCall(backend, key)).resolves.toMatchObject({
-        status: 404,
-        body: { error: { code: -32601 } },
+    const { backend } = await backendWith({ partyLedger: null });
+    await expect(findPartyCall(backend, key)).resolves.toMatchObject({
+      status: 404,
+      body: { error: { code: -32601 } },
+    });
+  });
+
+  it("refuses a party port without findParty or listParties at construction", async () => {
+    for (const missing of ["findParty", "listParties"] as const) {
+      const partyLedger: Record<string, unknown> = {
+        ...createTestPartyLedger(),
+      };
+      delete partyLedger[missing];
+      await expect(
+        createCantonPrivyCip103Backend<string>({
+          audience: AUDIENCE,
+          secret: SECRET,
+          ledger: createTestLedger(),
+          synchronizerId: SYNCHRONIZER,
+          resolveAccount: async (_auth, claimed) => claimed,
+          onboarding: {
+            ledger: partyLedger as unknown as CantonPrivyPartyLedger,
+            authorizeParty: () => true,
+          },
+        }),
+        missing,
+      ).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message: expect.stringMatching(/onboarding must be/u),
       });
     }
   });
 
   it("classifies a failed lookup, not submitted", async () => {
     const key = await createEd25519Key();
-    const partyLedger = createTestPartyLedger({ lookup: true });
+    const partyLedger = createTestPartyLedger();
     partyLedger.findPartyMock.mockRejectedValueOnce({ status: 503 });
     const { backend } = await backendWith({ partyLedger });
     await expect(findPartyCall(backend, key)).resolves.toMatchObject({
@@ -324,8 +348,7 @@ describe("onboarding with recovery", () => {
     } = {},
   ) {
     const key = await createEd25519Key();
-    const partyLedger =
-      options.partyLedger ?? createTestPartyLedger({ lookup: true });
+    const partyLedger = options.partyLedger ?? createTestPartyLedger();
     const { backend } = await backendWith({ partyLedger });
     const ops: string[] = [];
     const sent: Record<string, unknown>[] = [];
@@ -408,17 +431,29 @@ describe("onboarding with recovery", () => {
     expect(setup.signRawHash).toHaveBeenCalledTimes(1);
   });
 
-  it("falls back to creation against a backend without findParty (rc.5), and never after another lookup failure", async () => {
-    const legacy = await userSignedSetup({
-      partyLedger: createTestPartyLedger(),
+  it("never creates after a failed lookup: -32601 from findParty, a ledger failure or a transport failure", async () => {
+    // A backend answering findParty with -32601 is a failed lookup, not "no lookup": nothing is prepared or signed.
+    const noLookup = await userSignedSetup({
+      client: (inner) => ({
+        call: async (op, account, params, options) => {
+          if (op === "findParty") {
+            throw new CantonPrivyCip103Error(-32601, "Unknown operation.");
+          }
+          return inner.call(op, account, params, options);
+        },
+      }),
     });
-    await expect(legacy.onboard({ partyHint: "alice" })).resolves.toMatchObject(
-      {
-        outcome: "created",
-        recovered: false,
-      },
-    );
-    expect(legacy.ops).toEqual(["findParty", "prepareParty", "allocateParty"]);
+    await expect(
+      noLookup.onboard({ partyHint: "alice" }),
+    ).rejects.toMatchObject({
+      code: -32601,
+      data: { submitted: false },
+    });
+    expect(noLookup.ops).toEqual([]);
+    expect(noLookup.appConfirm).not.toHaveBeenCalled();
+    expect(noLookup.signRawHash).not.toHaveBeenCalled();
+    expect(noLookup.partyLedger.generateTopology).not.toHaveBeenCalled();
+    expect(noLookup.partyLedger.allocate).not.toHaveBeenCalled();
 
     const failing = await userSignedSetup();
     failing.partyLedger.findPartyMock.mockRejectedValueOnce({ status: 503 });
@@ -455,11 +490,7 @@ describe("onboarding with recovery", () => {
 
   it("creates a short default hint with a stable request ID when they are omitted", async () => {
     const setup = await userSignedSetup({
-      partyLedger: createTestPartyLedger({
-        lookup: true,
-        list: true,
-        deterministicMultiHash: true,
-      }),
+      partyLedger: createTestPartyLedger(),
     });
     // The first run's allocation answer is lost: the second run must send the same request.
     const hint = "wallet";
@@ -583,7 +614,7 @@ describe("onboarding with recovery", () => {
       existing: true,
     });
     const policy = allowAllPolicy();
-    const partyLedger = createTestPartyLedger({ lookup: true });
+    const partyLedger = createTestPartyLedger();
     const { backend } = await backendWith({ partyLedger });
     const onboard = () =>
       onboardManagedParty({
@@ -592,8 +623,9 @@ describe("onboarding with recovery", () => {
         audience: AUDIENCE,
         backend,
         auth: "session",
+        partyHint: "treasury",
       });
-    const hint = deriveCantonPrivyPartyHint(key.publicKeyBase64);
+    const hint = "treasury";
     await expect(onboard()).resolves.toMatchObject({
       walletKind: "privy-managed",
       partyId: `${hint}::${key.fingerprint}`,
@@ -612,27 +644,76 @@ describe("onboarding with recovery", () => {
     expect(policy.authorize).toHaveBeenCalledTimes(1);
     expect(adapter.rawSign).toHaveBeenCalledTimes(1);
   });
+
+  it("privy-managed: requires partyHint, before any Privy, policy or ledger call", async () => {
+    const key = await createEd25519Key();
+    const authorizationKey = await createAuthorizationKey();
+    for (const existing of [false, true]) {
+      const adapter = createManagedAdapter(key, authorizationKey, { existing });
+      const policy = allowAllPolicy();
+      const partyLedger = createTestPartyLedger();
+      const { backend } = await backendWith({ partyLedger });
+      for (const [partyHint, message] of [
+        [undefined, /partyHint is required/u],
+        ["", /partyHint is invalid/u],
+        ["   ", /partyHint is invalid/u],
+        ["a::b", /separator/u],
+        // The party ID's other rules, checked without the key, so before any wallet is looked up or created.
+        ["trésor", /may hold only ASCII letters/u],
+        ["acme:", /end with ":"/u],
+        ["x".repeat(186), /partyHint is too long/u],
+      ] as const) {
+        for (const allowCreate of [true, false]) {
+          await expect(
+            onboardManagedParty({
+              wallet: managedWallet(authorizationKey, adapter, { policy }),
+              allowCreate,
+              audience: AUDIENCE,
+              backend,
+              auth: "session",
+              ...(partyHint !== undefined ? { partyHint } : {}),
+            } as Parameters<typeof onboardManagedParty>[0]),
+            String(partyHint),
+          ).rejects.toMatchObject({
+            code: "INVALID_SIGNING_REQUEST",
+            phase: "input",
+            message: expect.stringMatching(message),
+          });
+        }
+      }
+      expect(adapter.findWalletByExternalId).not.toHaveBeenCalled();
+      expect(adapter.createWallet).not.toHaveBeenCalled();
+      expect(adapter.rawSign).not.toHaveBeenCalled();
+      expect(policy.authorize).not.toHaveBeenCalled();
+      expect(partyLedger.findPartyMock).not.toHaveBeenCalled();
+      expect(partyLedger.listPartiesMock).not.toHaveBeenCalled();
+      expect(partyLedger.generateTopology).not.toHaveBeenCalled();
+      expect(partyLedger.allocate).not.toHaveBeenCalled();
+    }
+  });
 });
 
 describe("party hint helpers", () => {
-  it("derives a deterministic privy-<16 hex> hint and the party ID", async () => {
+  it("derives the party ID of a key and a required hint", async () => {
     const key = await createEd25519Key();
-    const other = await createEd25519Key();
-    const hint = deriveCantonPrivyPartyHint(key.publicKeyBase64);
-    expect(hint).toMatch(/^privy-[0-9a-f]{16}$/u);
-    expect(deriveCantonPrivyPartyHint(key.publicKeyBase64)).toBe(hint);
-    expect(
-      deriveCantonPrivyPartyHint(
-        normalizeEd25519PublicKeyForCanton(key.publicKeyBase64),
-      ),
-    ).toBe(hint);
-    expect(deriveCantonPrivyPartyHint(other.publicKeyBase64)).not.toBe(hint);
-    expect(hint.slice(6)).toBe(key.fingerprint.slice(4, 20));
-    const partyId = deriveCantonPrivyPartyId(key.publicKeyBase64);
-    expect(partyId).toBe(`${hint}::${key.fingerprint}`);
+    const partyId = deriveCantonPrivyPartyId(key.publicKeyBase64, "alice");
+    expect(partyId).toBe(`alice::${key.fingerprint}`);
     expect(readPartyNamespace(partyId)).toBe(
       deriveCantonEd25519PublicKeyFingerprint(key.publicKeyBase64),
     );
+    // DER or raw, the same key gives the same ID.
+    expect(
+      deriveCantonPrivyPartyId(
+        normalizeEd25519PublicKeyForCanton(key.publicKeyBase64),
+        "alice",
+      ),
+    ).toBe(partyId);
+    // No default hint: a party ID is not derivable from the key alone.
+    for (const missing of [undefined, "", "  "]) {
+      expect(() =>
+        deriveCantonPrivyPartyId(key.publicKeyBase64, missing as never),
+      ).toThrow(/partyHint is invalid/u);
+    }
     expect(deriveCantonPrivyPartyId(key.publicKeyBase64, "alice")).toBe(
       key.partyId,
     );
@@ -756,6 +837,39 @@ describe("createNodeSdkPartyLedger", () => {
         createNodeSdkPartyLedger({ ledgerClient: client }).generateTopology(
           input,
         ),
+      ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
+    }
+  });
+
+  it("reads the participant id once, asks again after a failure and refuses another shape", async () => {
+    const uid = `participant1::1220${"ab".repeat(32)}`;
+    let answer: () => unknown = () => {
+      throw new Error("participant unavailable");
+    };
+    const { client, gets } = fakeClient({ get: () => answer() });
+    const ledger = createNodeSdkPartyLedger({ ledgerClient: client });
+    await expect(ledger.participantId()).rejects.toThrow(
+      "participant unavailable",
+    );
+    answer = () => ({ participantId: uid });
+    await expect(ledger.participantId()).resolves.toBe(uid);
+    await expect(ledger.participantId()).resolves.toBe(uid);
+    expect(gets).toEqual([
+      "https://participant.example/v2/parties/participant-id",
+      "https://participant.example/v2/parties/participant-id",
+    ]);
+    for (const participantId of [
+      `PAR::${uid}`,
+      "participant1",
+      uid.toUpperCase(),
+      `${uid}0`,
+      42,
+      undefined,
+    ]) {
+      const bad = fakeClient({ get: () => ({ participantId }) });
+      await expect(
+        createNodeSdkPartyLedger({ ledgerClient: bad.client }).participantId(),
+        String(participantId),
       ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
     }
   });

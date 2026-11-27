@@ -1,10 +1,40 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  ALLOWED_CORE_DEPENDENCIES,
+  OPTIONAL_ENTRY_PEERS,
+  STRUCTURAL_PEERS,
+  TYPE_ONLY_PEER_ENTRIES,
+} from "./check-entry-boundaries.mjs";
+
 const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const pkg = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8"));
+const OPTIONAL_PEERS = [
+  ...Object.values(OPTIONAL_ENTRY_PEERS).flat(),
+  ...STRUCTURAL_PEERS,
+];
+/** What each optional entry exports, checked once its peer is installed. */
+const OPTIONAL_ENTRY_EXPORTS = {
+  "node-sdk": [
+    "createNodeSdkCip103Ledger",
+    "createNodeSdkPartyLedger",
+    "createNodeSdkCantonPrivyServer",
+  ],
+  "privy-node": [
+    "createPrivyNodeManagedWalletAdapter",
+    "privyNodeAuthorizationKey",
+  ],
+};
 const packOutput = execFileSync("npm", ["pack", "--json", "--silent"], {
   cwd: packageRoot,
   encoding: "utf8",
@@ -23,6 +53,40 @@ try {
     cwd: smokeDir,
     stdio: "inherit",
   });
+
+  // The core installs without a Canton client: no optional peer is installed, and the production tree holds only the
+  // core dependencies (and what they depend on).
+  for (const peer of OPTIONAL_PEERS) {
+    if (existsSync(join(smokeDir, "node_modules", peer))) {
+      throw new Error(`Installing the package alone installed ${peer}.`);
+    }
+  }
+  const tree = npmLsTree(smokeDir);
+  const sdk = tree.dependencies?.["@fairmint/canton-privy-sdk"];
+  const direct = Object.keys(sdk?.dependencies ?? {})
+    .filter((name) => !OPTIONAL_PEERS.includes(name))
+    .sort();
+  const allowed = Object.keys(pkg.dependencies ?? {}).sort();
+  if (JSON.stringify(direct) !== JSON.stringify(allowed)) {
+    throw new Error(
+      `@fairmint/canton-privy-sdk installs ${direct.join(", ")}; expected ${allowed.join(", ")}.`,
+    );
+  }
+  for (const name of allowed) {
+    if (!ALLOWED_CORE_DEPENDENCIES.includes(name)) {
+      throw new Error(`${name} is not an allowed core dependency.`);
+    }
+  }
+  const installedPeers = [...walkTree(tree)].filter(
+    ([name, node]) =>
+      OPTIONAL_PEERS.includes(name) && typeof node.version === "string",
+  );
+  if (installedPeers.length > 0) {
+    throw new Error(
+      `The production tree holds ${installedPeers.map(([name]) => name).join(", ")}.`,
+    );
+  }
+
   writeFileSync(
     join(smokeDir, "smoke.mjs"),
     [
@@ -33,6 +97,8 @@ try {
       "const expected = {",
       "  root: [",
       '    "CANTON_PRIVY_SDK_VERSION",',
+      '    "CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS",',
+      '    "CANTON_PRIVY_MAX_PREPARED_TTL_MS",',
       '    "CantonPrivyCip103Error",',
       '    "CantonPrivyError",',
       '    "deriveCantonEd25519PublicKeyFingerprint",',
@@ -41,7 +107,6 @@ try {
       '    "CANTON_PRIVY_TOKEN_WALLET_ACTIONS",',
       '    "verifyCantonEd25519Signature",',
       '    "isCantonPrivyProvider",',
-      '    "deriveCantonPrivyPartyHint",',
       '    "deriveCantonPrivyPartyId",',
       '    "validateCantonPrivyPartyHint",',
       '    "cantonPrivyPartyChoices",',
@@ -67,11 +132,11 @@ try {
       "  ],",
       "  server: [",
       '    "CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS",',
+      '    "CANTON_PRIVY_CIP103_CLOCK_SKEW_MS",',
       '    "CANTON_PRIVY_CIP103_TOKEN_WALLET_ACTION_RULES",',
       '    "CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES",',
       '    "allowCantonPrivyCip103Choices",',
       '    "cantonPrivyTokenWalletPolicy",',
-      '    "createNodeSdkCip103Ledger",',
       '    "assertPrivyIdentityLinkedCantonKey",',
       '    "cantonPrivyCip103HttpStatus",',
       '    "createCantonPrivyCip103Backend",',
@@ -81,7 +146,6 @@ try {
       '    "onboardCantonPrivyParty",',
       '    "createCantonPrivyServer",',
       '    "createInMemoryCantonPrivyRateLimiter",',
-      '    "createNodeSdkPartyLedger",',
       '    "CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS",',
       '    "proposeCantonPrivyOrganizationTransaction",',
       '    "approveCantonPrivyOrganizationTransaction",',
@@ -106,6 +170,7 @@ try {
       '    "solanaAddressToEd25519PublicKeyBase64",',
       '    "ed25519PublicKeyBase64ToSolanaAddress",',
       '    "ed25519PublicKeyBase64ToStellarAddress",',
+      '    "deriveCantonPrivyPartyHint",',
       "  ],",
       "  browser: [",
       '    "createPrivyBrowserCantonSigner",',
@@ -124,6 +189,9 @@ try {
       '    "createCantonPrivyOperationIssuer",',
       '    "assertPrivyIdentityLinkedSolanaKey",',
       '    "findPrivyIdentityLinkedSolanaKey",',
+      "    // Served by @fairmint/canton-privy-sdk/node-sdk.",
+      '    "createNodeSdkCip103Ledger",',
+      '    "createNodeSdkPartyLedger",',
       "  ],",
       "};",
       "const modules = { root, browser, server };",
@@ -150,11 +218,92 @@ try {
       "  );",
       'if (refused?.code !== "WALLET_KIND_UNSUPPORTED") throw new Error(`Expected WALLET_KIND_UNSUPPORTED, got ${String(refused?.code)}.`);',
       "",
+      "// Without its optional peer, an optional entry fails to load, naming the peer; a type-only entry loads and works.",
+      `const optional = ${JSON.stringify(OPTIONAL_ENTRY_PEERS)};`,
+      `const typeOnly = ${JSON.stringify(TYPE_ONLY_PEER_ENTRIES)};`,
+      "for (const [entry, peers] of Object.entries(optional)) {",
+      "  if (typeOnly.includes(entry)) continue;",
+      "  const error = await import(`@fairmint/canton-privy-sdk/${entry}`).then(",
+      "    () => null,",
+      "    (caught) => caught,",
+      "  );",
+      '  if (error?.code !== "ERR_MODULE_NOT_FOUND" || !peers.some((peer) => String(error.message).includes(peer))) {',
+      '    throw new Error(`Expected /${entry} to fail with ERR_MODULE_NOT_FOUND naming ${peers.join(", ")}, got ${String(error?.code)}: ${String(error?.message)}`);',
+      "  }",
+      "}",
+      'const privyNode = await import("@fairmint/canton-privy-sdk/privy-node");',
+      `for (const name of ${JSON.stringify(OPTIONAL_ENTRY_EXPORTS["privy-node"])}) {`,
+      '  if (typeof privyNode[name] !== "function") throw new Error(`Missing privy-node export ${name}.`);',
+      "}",
+      'const { generateKeyPairSync } = await import("node:crypto");',
+      'const pair = generateKeyPairSync("ec", { namedCurve: "P-256" });',
+      'const privateKey = pair.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");',
+      'const spki = pair.publicKey.export({ format: "der", type: "spki" }).toString("base64");',
+      'const authorizationKey = await privyNode.privyNodeAuthorizationKey({ keyRef: "k", privateKey });',
+      'if (authorizationKey.keyRef !== "k" || authorizationKey.publicKeyDerBase64 !== spki) throw new Error("privyNodeAuthorizationKey derived the wrong public key.");',
+      "let invalid = null;",
+      "try {",
+      "  privyNode.createPrivyNodeManagedWalletAdapter({});",
+      "} catch (error) {",
+      "  invalid = error;",
+      "}",
+      'if (invalid?.code !== "INVALID_SIGNING_REQUEST") throw new Error(`Expected INVALID_SIGNING_REQUEST, got ${String(invalid?.code)}.`);',
+      "",
     ].join("\n"),
   );
   execFileSync("node", ["smoke.mjs"], { cwd: smokeDir, stdio: "inherit" });
+
+  // With its peer installed (at the devDependency pin), each optional entry loads and exports its API.
+  for (const [entry, peers] of Object.entries(OPTIONAL_ENTRY_PEERS)) {
+    execFileSync(
+      "npm",
+      [
+        "install",
+        "--package-lock=false",
+        "--no-save",
+        tarballPath,
+        ...peers.map((peer) => `${peer}@${pkg.devDependencies[peer]}`),
+      ],
+      { cwd: smokeDir, stdio: "inherit" },
+    );
+    const script = `smoke-${entry}.mjs`;
+    writeFileSync(
+      join(smokeDir, script),
+      [
+        `const module = await import("@fairmint/canton-privy-sdk/${entry}");`,
+        `for (const name of ${JSON.stringify(OPTIONAL_ENTRY_EXPORTS[entry] ?? [])}) {`,
+        `  if (typeof module[name] !== "function") throw new Error(\`Missing ${entry} export \${name}.\`);`,
+        "}",
+        "",
+      ].join("\n"),
+    );
+    // A fresh process: the failed import above is cached in the first one.
+    execFileSync("node", [script], { cwd: smokeDir, stdio: "inherit" });
+  }
   console.log(`Package smoke passed for ${filename}`);
 } finally {
   rmSync(smokeDir, { force: true, recursive: true });
   rmSync(tarballPath, { force: true });
+}
+
+/** `npm ls --omit=dev --all --json` of `cwd`; npm exits non-zero on tree problems but still prints the tree. */
+function npmLsTree(cwd) {
+  let output;
+  try {
+    output = execFileSync("npm", ["ls", "--omit=dev", "--all", "--json"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    output = error.stdout;
+  }
+  return JSON.parse(output);
+}
+
+function* walkTree(node) {
+  for (const [name, child] of Object.entries(node.dependencies ?? {})) {
+    yield [name, child];
+    yield* walkTree(child);
+  }
 }

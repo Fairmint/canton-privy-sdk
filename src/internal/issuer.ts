@@ -19,6 +19,10 @@ import {
 import { parseCantonPrivyPreparedOperation } from "./operation.js";
 import { isRecord } from "./cip103.js";
 import {
+  CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+  CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+} from "./lifetime.js";
+import {
   validateCantonSigningRequest,
   type CantonSigningContextValue,
 } from "./signing.js";
@@ -61,8 +65,10 @@ export interface IssueCantonPrivyOperationInput<
   /** This operation's lifetime, instead of the issuer's `ttlMs`: at least 1 second and at most the issuer's `maxTtlMs`. */
   readonly ttlMs?: number;
   /**
-   * A deadline (epoch ms) the operation must not outlive: its lifetime is cut to end there, measured from the
-   * `issuedAt` it is stamped with. Less than 1 second left is `SIGNING_REQUEST_EXPIRED`, and nothing is issued.
+   * A time (ms since the epoch) the operation must not outlive, such as the ledger's `maxRecordTime` or the command's
+   * `executeBefore`: its lifetime is cut to end there, measured from the `issuedAt` it is stamped with, so the expiry
+   * is `min(issuedAt + lifetime, notAfterMs)`. Less than 1 second left is `SIGNING_REQUEST_EXPIRED`, and nothing is
+   * issued.
    */
   readonly notAfterMs?: number;
 }
@@ -152,7 +158,7 @@ export interface CantonPrivyOperationIssuer {
   }>;
   /**
    * Closes an operation that was never signed: checks the binding token as `inspect` does, except its expiry (an
-   * expired operation can be closed too), runs `check`, then claims the operation in the replay store, exactly as an
+   * expired operation can be closed too), runs (and awaits) `check`, then claims the operation in the replay store, exactly as an
    * accepted submission would. `closed` is true when this claim was the first, so no submission was ever accepted for
    * it through this store and none can be any more; false when it was already claimed (it may have been submitted). A
    * claim the store failed to answer is `STATE_CONFLICT`.
@@ -167,7 +173,7 @@ export interface CantonPrivyOperationIssuer {
     check: (verified: {
       readonly operation: CantonPrivyPreparedOperation;
       readonly state: TState;
-    }) => void,
+    }) => void | Promise<void>,
   ) => Promise<{
     readonly operation: CantonPrivyPreparedOperation;
     readonly state: TState;
@@ -187,20 +193,25 @@ export interface CantonPrivyExpectedOperation {
 
 const BINDING_TOKEN_PREFIX = "cpb1";
 const MIN_SECRET_BYTES = 32;
-const MAX_DEFAULT_TTL_MS = 15 * 60_000;
-/**
- * The longest any prepared operation may live: Canton's default `preparationTimeRecordTimeTolerance` (24 hours), past
- * which the synchronizer refuses a prepared transaction however it was signed.
- */
-export const CANTON_PRIVY_MAX_OPERATION_TTL_MS = 24 * 60 * 60_000;
 /**
  * The longest a party topology operation (`external-party-topology`) may live, for an organization's party proposal.
  * A topology carries no time: Canton's `generateExternalPartyTopology` builds a serial-1 `Replace` transaction for the
  * synchronizer's protocol version, and `allocateExternalParty` checks only that serial and protocol version. So the
  * bound is the app's own (Privy's intent expiry), not the ledger's. Transactions stay at
- * {@link CANTON_PRIVY_MAX_OPERATION_TTL_MS}.
+ * {@link CANTON_PRIVY_MAX_PREPARED_TTL_MS}.
  */
 export const CANTON_PRIVY_MAX_TOPOLOGY_OPERATION_TTL_MS = 7 * 24 * 60 * 60_000;
+
+/**
+ * The longest lifetime a verified token of `purpose` may carry, whatever this instance's own `maxTtlMs`: another
+ * instance holding the secret may have issued it, and the HMAC binds its lifetime. 24 hours for a transaction; 7 days for
+ * a party topology (only an organization's party proposal lives past 24 hours, and only its own path allocates it).
+ */
+function verifiableLifetime(purpose: CantonSigningPurpose): number {
+  return purpose === "external-party-topology"
+    ? CANTON_PRIVY_MAX_TOPOLOGY_OPERATION_TTL_MS
+    : CANTON_PRIVY_MAX_PREPARED_TTL_MS;
+}
 
 /**
  * Creates the server half of the canton-privy protocol for one audience. The binding token is stateless: an HMAC-SHA256
@@ -211,12 +222,17 @@ export async function createCantonPrivyOperationIssuer(options: {
   /** At least 32 bytes of secret key material, shared by every instance that verifies submissions. */
   readonly secret: string | Uint8Array;
   readonly replayStore: ReplayStore;
-  /** How long a prepared operation stays signable. Defaults to 5 minutes; at most 15 minutes. */
+  /**
+   * How long a prepared operation stays signable. Defaults to {@link CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS} (5 minutes); at
+   * least 1 second and at most {@link CANTON_PRIVY_MAX_PREPARED_TTL_MS} (24 hours).
+   */
   readonly ttlMs?: number;
   /**
-   * The longest lifetime one `issue` may ask for, and that a verified token may carry. Defaults to 15 minutes; at least
-   * `ttlMs` and at most 7 days. Whatever it is, a transaction (any purpose but `external-party-topology`) never lives
-   * longer than 24 hours (Canton's default preparation-time tolerance).
+   * The longest lifetime one `issue` may ask for (its own `ttlMs`). Defaults to `ttlMs`; at least `ttlMs` and at most
+   * {@link CANTON_PRIVY_MAX_TOPOLOGY_OPERATION_TTL_MS} (7 days). Whatever it is, a transaction (any purpose but
+   * `external-party-topology`) is never issued for longer than {@link CANTON_PRIVY_MAX_PREPARED_TTL_MS} (24 hours,
+   * Canton's default preparation-time tolerance). A verified token may carry up to 24 hours (a transaction) or 7 days (a
+   * party topology) whatever this is, since another instance holding the secret may have issued it.
    */
   readonly maxTtlMs?: number;
   /**
@@ -239,24 +255,28 @@ export async function createCantonPrivyOperationIssuer(options: {
       `The binding secret must hold at least ${String(MIN_SECRET_BYTES)} bytes.`,
     );
   }
-  const ttlMs = options.ttlMs ?? 5 * 60_000;
-  if (!Number.isSafeInteger(ttlMs) || ttlMs < 1_000 || ttlMs > 15 * 60_000) {
+  const ttlMs = options.ttlMs ?? CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS;
+  if (
+    !Number.isSafeInteger(ttlMs) ||
+    ttlMs < 1_000 ||
+    ttlMs > CANTON_PRIVY_MAX_PREPARED_TTL_MS
+  ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "The prepared operation lifetime must be between 1 second and 15 minutes.",
+      "ttlMs must be a whole number of milliseconds from 1 second to 24 hours.",
     );
   }
-  const maxTtlMs = options.maxTtlMs ?? MAX_DEFAULT_TTL_MS;
+  const maxTtlMs = options.maxTtlMs ?? ttlMs;
   if (
     !Number.isSafeInteger(maxTtlMs) ||
-    maxTtlMs < Math.max(ttlMs, MAX_DEFAULT_TTL_MS) ||
+    maxTtlMs < ttlMs ||
     maxTtlMs > CANTON_PRIVY_MAX_TOPOLOGY_OPERATION_TTL_MS
   ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "The longest prepared operation lifetime must be between 15 minutes and 7 days.",
+      "maxTtlMs must be a whole number of milliseconds from ttlMs to 7 days.",
     );
   }
   if (
@@ -271,11 +291,11 @@ export async function createCantonPrivyOperationIssuer(options: {
   }
   const claimKeyOf = (operation: CantonPrivyPreparedOperation): string =>
     options.claimKey ? options.claimKey(operation) : operation.operationId;
-  /** The longest a transaction may live, whatever `maxTtlMs` allows a party topology. */
+  /** The longest `issue` may ask for: a transaction never past 24 hours, whatever `maxTtlMs` allows a party topology. */
   const lifetimeCap = (purpose: CantonSigningPurpose): number =>
     purpose === "external-party-topology"
       ? maxTtlMs
-      : Math.min(maxTtlMs, CANTON_PRIVY_MAX_OPERATION_TTL_MS);
+      : Math.min(maxTtlMs, CANTON_PRIVY_MAX_PREPARED_TTL_MS);
   const now = options.now ?? Date.now;
   const key = await globalThis.crypto.subtle.importKey(
     "raw",
@@ -296,7 +316,7 @@ export async function createCantonPrivyOperationIssuer(options: {
       // Normalized as the request validation below does, so every spelling of one operation hashes to one ID.
       const partyId = validateRequiredString(input.partyId, "partyId");
       const payloadHex = input.payloadHex.trim().toLowerCase();
-      let lifetimeMs = input.ttlMs ?? ttlMs;
+      const lifetimeMs = input.ttlMs ?? ttlMs;
       if (
         !Number.isSafeInteger(lifetimeMs) ||
         lifetimeMs < 1_000 ||
@@ -309,9 +329,18 @@ export async function createCantonPrivyOperationIssuer(options: {
         );
       }
       const issuedAtMs = now();
+      let expiresAtMs = issuedAtMs + lifetimeMs;
       if (input.notAfterMs !== undefined) {
-        lifetimeMs = Math.min(lifetimeMs, input.notAfterMs - issuedAtMs);
-        if (!(lifetimeMs >= 1_000)) {
+        if (!Number.isFinite(input.notAfterMs)) {
+          throw new CantonPrivyError(
+            "INVALID_SIGNING_REQUEST",
+            "input",
+            "notAfterMs must be a finite time.",
+          );
+        }
+        // Never outlive a bound the ledger or the command enforces (exactly that bound when it is the earlier one).
+        expiresAtMs = Math.min(expiresAtMs, input.notAfterMs);
+        if (!(expiresAtMs - issuedAtMs >= 1_000)) {
           throw new CantonPrivyError(
             "SIGNING_REQUEST_EXPIRED",
             "input",
@@ -339,7 +368,7 @@ export async function createCantonPrivyOperationIssuer(options: {
           payloadHex,
           payloadBase64: bytesToBase64(hexToBytes(payloadHex)),
           issuedAt: new Date(issuedAtMs).toISOString(),
-          expiresAt: new Date(issuedAtMs + lifetimeMs).toISOString(),
+          expiresAt: new Date(expiresAtMs).toISOString(),
           ...(input.context ? { context: input.context } : {}),
         },
         { publicKeyBase64, maxTtlMs: lifetimeMs, now: () => issuedAtMs },
@@ -390,7 +419,8 @@ export async function createCantonPrivyOperationIssuer(options: {
       const { operation, decoded } = await decodeToken(input);
       validateCantonSigningRequest(signingRequestOf(operation), {
         publicKeyBase64: operation.publicKeyBase64,
-        maxTtlMs: lifetimeCap(operation.purpose),
+        // Any instance holding the secret may have issued it; the HMAC binds the lifetime.
+        maxTtlMs: verifiableLifetime(operation.purpose),
         // Judged at its own issuance when expiry does not matter, so every other check still applies.
         now: inspectOptions?.allowExpired
           ? () => Date.parse(operation.issuedAt)
@@ -410,18 +440,19 @@ export async function createCantonPrivyOperationIssuer(options: {
       check: (verified: {
         readonly operation: CantonPrivyPreparedOperation;
         readonly state: TState;
-      }) => void,
+      }) => void | Promise<void>,
     ) {
       const { operation, decoded } = await decodeToken(input);
       // Every check but expiry: judged at its own issuance, so an expired operation can still be closed.
       validateCantonSigningRequest(signingRequestOf(operation), {
         publicKeyBase64: operation.publicKeyBase64,
-        maxTtlMs: lifetimeCap(operation.purpose),
+        // Any instance holding the secret may have issued it; the HMAC binds the lifetime.
+        maxTtlMs: verifiableLifetime(operation.purpose),
         now: () => Date.parse(operation.issuedAt),
       });
       assertExpected(operation, expected);
       const state = decoded.state as TState;
-      check({ operation, state });
+      await check({ operation, state });
       let closed: boolean;
       try {
         closed = await options.replayStore.claim({
@@ -498,7 +529,8 @@ export async function createCantonPrivyOperationIssuer(options: {
     const assertCurrent = () =>
       validateCantonSigningRequest(signingRequest, {
         publicKeyBase64: submittedKey,
-        maxTtlMs: lifetimeCap(operation.purpose),
+        // Another instance with a longer ttlMs may have issued it; the HMAC still binds the lifetime.
+        maxTtlMs: verifiableLifetime(operation.purpose),
         now,
       });
     assertCurrent();

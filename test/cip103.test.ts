@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  CANTON_PRIVY_MAX_PREPARED_TTL_MS,
   CANTON_PRIVY_SDK_VERSION,
   CantonPrivyCip103Error,
   base64ToBytes,
@@ -7,6 +8,7 @@ import {
   deriveCantonEd25519PublicKeyFingerprint,
   isCantonPrivyProvider,
   normalizeEd25519PublicKeyForCanton,
+  toSafeCantonPrivyError,
   type CantonPrivyCip103Account,
   type CantonPrivyCip103Client,
   type CantonPrivyCip103Command,
@@ -34,6 +36,13 @@ import {
 } from "../src/server.js";
 import { createCantonPrivyOperationIssuer } from "../src/internal/issuer.js";
 import { readFileSync } from "node:fs";
+import { isCantonPrivyUserRejection } from "../src/index.js";
+import {
+  PRIVY_DECLINES,
+  PRIVY_FAILURES,
+  mfaEnrollmentCanceled,
+  reactAuthMfaCanceled,
+} from "./privy-errors.js";
 import {
   createCantonPrivyCip103Provider as createManagedProvider,
   onboardCantonPrivyParty as onboardManagedParty,
@@ -41,6 +50,7 @@ import {
 import { onboardCantonPrivyParty as onboardUserSignedParty } from "../src/browser.js";
 import {
   allowAllPolicy,
+  buildPreparedTransaction,
   createAuthorizationKey,
   createEd25519Key,
   createManagedAdapter,
@@ -115,17 +125,23 @@ async function createKey(hint = "alice") {
 
 type Key = Awaited<ReturnType<typeof createKey>>;
 
-function createLedger(overrides: Partial<CantonPrivyCip103Ledger> = {}) {
+function createLedger(
+  overrides: Partial<CantonPrivyCip103Ledger> = {},
+  /** The participant's clock (the backend's, in a test with a fixed one). */
+  now: () => number = Date.now,
+) {
   let hashes = 0;
   const prepareSubmission = vi.fn<CantonPrivyCip103Ledger["prepareSubmission"]>(
-    async () => {
+    async (input) => {
       hashes += 1;
-      return {
-        preparedTransaction: bytesToBase64(new TextEncoder().encode("tx")),
-        // A fresh hash per prepare, as Canton's prepared transactions differ.
-        preparedTransactionHashHex: hashes.toString(16).padStart(64, "0"),
-        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
-      };
+      // A fresh transaction (and hash) per prepare, as Canton's prepared transactions differ.
+      return buildPreparedTransaction({
+        partyId: input.partyId,
+        commandId: input.commandId,
+        synchronizerId: input.synchronizerId,
+        note: String(hashes),
+        preparationTimeMs: now(),
+      });
     },
   );
   const executeSubmissionAndWait = vi.fn<
@@ -163,6 +179,7 @@ async function createBackend(
     readonly replayStore?: CantonPrivyReplayStore;
     readonly partyLedger?: ReturnType<typeof createPartyLedger> | null;
     readonly authorizeParty?: () => boolean | Promise<boolean>;
+    readonly ttlMs?: number;
   } = {},
 ) {
   const ledger = options.ledger ?? createLedger();
@@ -175,6 +192,7 @@ async function createBackend(
     secret: SECRET,
     replayStore: options.replayStore ?? createInMemoryCantonPrivyReplayStore(),
     ...(options.now ? { now: options.now } : {}),
+    ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
     ledger,
     resolveAccount:
       options.resolveAccount ??
@@ -273,6 +291,8 @@ async function setup(
     ) => CantonPrivyCip103Client;
     readonly signingTimeoutMs?: number;
     readonly backendNow?: () => number;
+    readonly backendTtlMs?: number;
+    readonly maxPreparedTtlMs?: number;
     readonly authorizeCommand?: NonNullable<
       Parameters<typeof createBackend>[0]
     >["authorizeCommand"];
@@ -285,6 +305,9 @@ async function setup(
       : {}),
     ...(options.ledger ? { ledger: options.ledger } : {}),
     ...(options.backendNow ? { now: options.backendNow } : {}),
+    ...(options.backendTtlMs !== undefined
+      ? { ttlMs: options.backendTtlMs }
+      : {}),
   });
   const privy = privyWallet(key);
   const inner = createCantonPrivyFetchClient({
@@ -298,6 +321,9 @@ async function setup(
     partyId: key.partyId,
     networkId: "canton:devnet",
     backend: options.client ? options.client(inner) : inner,
+    ...(options.maxPreparedTtlMs !== undefined
+      ? { maxPreparedTtlMs: options.maxPreparedTtlMs }
+      : {}),
   });
   return { key, backend, ledger, privy, provider };
 }
@@ -338,6 +364,27 @@ function ownershipMessage(partyId: string): string {
     "Issued At: 2026-11-16T12:00:00.000Z",
     "Expiration Time: 2026-11-16T12:05:00.000Z",
   ].join("\n");
+}
+
+/** The binding token with `state.preparedTransaction` replaced and the original MAC kept (a transport's substitution). */
+function withPreparedTransaction(
+  token: string,
+  preparedTransaction: string,
+): string {
+  const [prefix, body, mac, ...rest] = token.split(".");
+  if (prefix === undefined || body === undefined || mac === undefined) {
+    throw new Error("unexpected binding token shape");
+  }
+  const decoded = JSON.parse(
+    Buffer.from(body, "base64url").toString("utf8"),
+  ) as { operation: unknown; state: Record<string, unknown> };
+  decoded.state = { ...decoded.state, preparedTransaction };
+  return [
+    prefix,
+    Buffer.from(JSON.stringify(decoded), "utf8").toString("base64url"),
+    mac,
+    ...rest,
+  ].join(".");
 }
 
 describe("CIP-0103 provider", () => {
@@ -459,6 +506,8 @@ describe("CIP-0103 provider", () => {
       command: mintOfferCommand(),
       disclosedContracts: [],
       synchronizerId: SYNCHRONIZER,
+      // The backend's scheme (V2 by default), with no maxRecordTime, which V2's hash does not cover.
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
     });
     expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -474,7 +523,7 @@ describe("CIP-0103 provider", () => {
     expect(privy.signRawHash).toHaveBeenCalledWith({
       address: key.address,
       chainType: "canton",
-      hash: `0x${"0".repeat(63)}1`,
+      hash: `0x${(await (ledger.mocks.prepareSubmission.mock.results[0]?.value as Promise<{ preparedTransactionHashHex: string }>)).preparedTransactionHashHex}`,
     });
 
     // A reused command ID is the safe retry; the ledger deduplicates it.
@@ -524,13 +573,11 @@ describe("CIP-0103 provider", () => {
     ]);
   });
 
-  it("Privy rejection: 4001, prepared but not executed", async () => {
+  it("Privy MFA cancel: 4001, prepared but not executed", async () => {
     const rejected = await setup();
     const events: unknown[] = [];
     rejected.provider.on("txChanged", (event) => events.push(event));
-    rejected.privy.signRawHash.mockRejectedValueOnce(
-      new Error("User rejected the request"),
-    );
+    rejected.privy.signRawHash.mockRejectedValueOnce(reactAuthMfaCanceled());
     await expect(
       rejected.provider.request(prepareExecute({ commandId: "cmd-r" })),
     ).rejects.toMatchObject({ code: 4001 });
@@ -542,6 +589,112 @@ describe("CIP-0103 provider", () => {
       { status: "pending", commandId: "cmd-r" },
       { status: "failed", commandId: "cmd-r" },
     ]);
+  });
+
+  describe("declines, by code (never by message)", () => {
+    it.each(PRIVY_DECLINES)(
+      "%s: a transaction is 4001, prepared, never executed",
+      async (_name, make) => {
+        const { provider, ledger, privy } = await setup();
+        privy.signRawHash.mockRejectedValueOnce(make());
+        const error: unknown = await provider
+          .request(prepareExecute({ commandId: "cmd-decline" }))
+          .catch((caught: unknown) => caught);
+        expect(error).toMatchObject({
+          code: 4001,
+          data: { commandId: "cmd-decline", submitted: false },
+        });
+        expect(isCantonPrivyUserRejection(error)).toBe(true);
+        expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
+        expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(PRIVY_FAILURES)(
+      "%s: a transaction is -32000 not submitted, not the user declining",
+      async (_name, make) => {
+        const { provider, ledger, privy } = await setup();
+        privy.signRawHash.mockRejectedValueOnce(make());
+        const error: unknown = await provider
+          .request(prepareExecute({ commandId: "cmd-fail" }))
+          .catch((caught: unknown) => caught);
+        expect(error).toMatchObject({
+          code: -32000,
+          data: { commandId: "cmd-fail", submitted: false },
+        });
+        expect(isCantonPrivyUserRejection(error)).toBe(false);
+        expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
+        expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(PRIVY_DECLINES)("%s: a message is 4001", async (_name, make) => {
+      const { key, provider, privy } = await setup();
+      privy.signRawHash.mockRejectedValueOnce(make());
+      const error: unknown = await provider
+        .request({
+          method: "signMessage",
+          params: { message: ownershipMessage(key.partyId) },
+        })
+        .catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ code: 4001 });
+      expect(isCantonPrivyUserRejection(error)).toBe(true);
+    });
+
+    it.each(PRIVY_FAILURES)(
+      "%s: a message is -32603, not the user declining",
+      async (_name, make) => {
+        const { key, provider, privy } = await setup();
+        privy.signRawHash.mockRejectedValueOnce(make());
+        const error: unknown = await provider
+          .request({
+            method: "signMessage",
+            params: { message: ownershipMessage(key.partyId) },
+          })
+          .catch((caught: unknown) => caught);
+        expect(error).toMatchObject({ code: -32603 });
+        expect(isCantonPrivyUserRejection(error)).toBe(false);
+      },
+    );
+
+    it("never copies Privy's error message onto the wire", async () => {
+      const { provider, privy } = await setup();
+      privy.signRawHash.mockRejectedValueOnce(
+        Object.assign(new Error("secret-token-abc"), { code: "mfa_canceled" }),
+      );
+      const error: unknown = await provider
+        .request(prepareExecute({ commandId: "cmd-leak" }))
+        .catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ code: 4001 });
+      expect(JSON.stringify(toSafeCantonPrivyError(error))).not.toContain(
+        "secret-token-abc",
+      );
+      expect((error as Error).message).not.toContain("secret-token-abc");
+    });
+
+    it.each([
+      ["undefined", undefined],
+      ["the string 'true'", "true"],
+      ["the number 1", 1],
+      ["an object", { approved: true }],
+    ])(
+      "appConfirm resolving %s is a failure, not a decline, and nothing is signed",
+      async (_name, value) => {
+        const { provider, ledger, privy } = await setup({
+          confirm: (async () => value) as unknown as CantonPrivyAppConfirm,
+        });
+        const error: unknown = await provider
+          .request(prepareExecute({ commandId: "cmd-odd" }))
+          .catch((caught: unknown) => caught);
+        expect(error).toMatchObject({
+          code: -32000,
+          data: { commandId: "cmd-odd", submitted: false },
+        });
+        expect(isCantonPrivyUserRejection(error)).toBe(false);
+        expect(privy.signRawHash).not.toHaveBeenCalled();
+        expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it("reports a confirm that throws as a failure, not as the user declining", async () => {
@@ -716,6 +869,48 @@ describe("CIP-0103 provider", () => {
       data: { submitted: false, backendCode: 4100 },
     });
     for (const { ledger } of [badSignature, badToken]) {
+      expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses execute when a transport substitutes the prepared transaction", async () => {
+    const other = await buildPreparedTransaction({
+      partyId: "mallory::1220ab",
+      commandId: "cmd-sub",
+      note: "substituted",
+    });
+    const substitute = (mutate: (params: Record<string, unknown>) => void) =>
+      setup({
+        hook: async (op, body, forward) => {
+          if (op === "execute")
+            mutate(body["params"] as Record<string, unknown>);
+          return forward();
+        },
+      });
+    const swapped = await substitute((params) => {
+      params["bindingToken"] = withPreparedTransaction(
+        String(params["bindingToken"]),
+        other.preparedTransaction,
+      );
+    });
+    await expect(
+      swapped.provider.request(prepareExecute({ commandId: "cmd-sub" })),
+    ).rejects.toMatchObject({
+      code: -32000,
+      data: { commandId: "cmd-sub", submitted: false, backendCode: 4100 },
+    });
+    const added = await substitute((params) => {
+      params["preparedTransaction"] = other.preparedTransaction;
+    });
+    await expect(
+      added.provider.request(prepareExecute({ commandId: "cmd-sub" })),
+    ).rejects.toMatchObject({
+      code: -32000,
+      data: { commandId: "cmd-sub", submitted: false, backendCode: -32602 },
+    });
+    for (const { privy, ledger } of [swapped, added]) {
+      // The user signed the real hash once; nothing reached the ledger.
+      expect(privy.signRawHash).toHaveBeenCalledTimes(1);
       expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
     }
   });
@@ -1290,15 +1485,13 @@ describe("CIP-0103 provider", () => {
     expect(events.slice(2)).toEqual(["pending", "failed"]);
   });
 
-  it("answers 4001 when the user rejects a message in Privy", async () => {
+  it("Privy MFA cancel: answers 4001 when the user cancels a message in Privy", async () => {
     const { key, provider, privy } = await setup();
     const events: unknown[] = [];
     provider.on("messageSignature", (event) =>
       events.push((event as { status: string }).status),
     );
-    privy.signRawHash.mockRejectedValueOnce(
-      new Error("User rejected the request"),
-    );
+    privy.signRawHash.mockRejectedValueOnce(mfaEnrollmentCanceled());
     await expect(
       provider.request({
         method: "signMessage",
@@ -1867,7 +2060,7 @@ describe("CIP-0103 backend", () => {
     const { key, account: alice } = await account();
     const other = await createKey("alice");
     let clock = Date.parse("2026-11-16T12:00:00.000Z");
-    const ledger = createLedger();
+    const ledger = createLedger({}, () => clock);
     const { backend } = await createBackend({ ledger, now: () => clock });
     const op = await prepareOp(backend, alice);
     const good = await signedSubmission(key, op);
@@ -1931,6 +2124,142 @@ describe("CIP-0103 backend", () => {
       backend.handle(envelope("execute", alice, good), SESSION),
     ).resolves.toMatchObject({ body: { error: { code: -32002 } } });
     expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("never executes bytes other than the ones prepared and signed", async () => {
+    const { key, account: alice } = await account();
+    const ledger = createLedger();
+    const { backend } = await createBackend({ ledger });
+    const opA = await prepareOp(backend, alice);
+    const resultB = (await backend.handle(
+      envelope("prepare", alice, {
+        commandId: "cmd-b",
+        command: mintOfferCommand("00d2"),
+      }),
+      SESSION,
+    )) as {
+      body: {
+        result: {
+          operationId: string;
+          requestId: string;
+          bindingToken: string;
+          payloadHex: string;
+        };
+      };
+    };
+    const opB = resultB.body.result;
+    const [preparedA, preparedB] = await Promise.all(
+      ledger.mocks.prepareSubmission.mock.results.map(
+        (result) =>
+          result.value as ReturnType<
+            CantonPrivyCip103Ledger["prepareSubmission"]
+          >,
+      ),
+    );
+    if (!preparedA || !preparedB) throw new Error("expected two prepares");
+    const txA = preparedA.preparedTransaction;
+    const txB = preparedB.preparedTransaction;
+    expect(txA).not.toBe(txB);
+    expect(opA.payloadHex).toBe(preparedA.preparedTransactionHashHex);
+    const goodA = await signedSubmission(key, opA);
+    const goodB = await signedSubmission(key, opB);
+
+    // A token that looks valid: the same operation, issued under another secret, carrying B's bytes.
+    const attacker = await createCantonPrivyOperationIssuer({
+      audience: AUDIENCE,
+      secret: "attacker-binding-secret-with-32-bytes!",
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+    });
+    const forged = await attacker.issue({
+      requestId: opA.requestId,
+      purpose: "interactive-submission",
+      partyId: alice.partyId,
+      publicKeyBase64: alice.publicKeyBase64,
+      synchronizerId: SYNCHRONIZER,
+      payloadHex: opA.payloadHex,
+      context: {
+        commandId: "cmd",
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+      },
+      state: {
+        preparedTransaction: txB,
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+        commandId: "cmd",
+      },
+    });
+    // The operation ID does not depend on the secret.
+    expect(forged.operationId).toBe(opA.operationId);
+
+    const cases: [string, Record<string, unknown>, number, number][] = [
+      [
+        "B's bytes in A's token, A's MAC kept",
+        {
+          ...goodA,
+          bindingToken: withPreparedTransaction(goodA.bindingToken, txB),
+        },
+        401,
+        4100,
+      ],
+      [
+        "A token from another secret, with A's genuine signature",
+        { ...goodA, bindingToken: forged.bindingToken },
+        401,
+        4100,
+      ],
+      [
+        "an extra preparedTransaction param",
+        { ...goodA, preparedTransaction: txB },
+        400,
+        -32602,
+      ],
+      [
+        "B's operation with A's signature",
+        { ...goodB, signatureBase64: goodA.signatureBase64 },
+        400,
+        -32602,
+      ],
+      [
+        "A's operation ID with B's token",
+        { ...goodA, bindingToken: goodB.bindingToken },
+        401,
+        4100,
+      ],
+    ];
+    for (const [name, submission, status, code] of cases) {
+      await expect(
+        backend.handle(envelope("execute", alice, submission), SESSION),
+        name,
+      ).resolves.toMatchObject({
+        status,
+        body: { error: { code, data: { submitted: false } } },
+      });
+    }
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+
+    // Neither operation was used up, and each executes exactly the bytes its prepare returned.
+    await expect(
+      backend.handle(envelope("execute", alice, goodA), SESSION),
+    ).resolves.toMatchObject({ status: 200 });
+    await expect(
+      backend.handle(envelope("execute", alice, goodB), SESSION),
+    ).resolves.toMatchObject({ status: 200 });
+    expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledTimes(2);
+    expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        preparedTransaction: txA,
+        signatureBase64: goodA.signatureBase64,
+        submissionId: opA.operationId,
+      }),
+    );
+    expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        preparedTransaction: txB,
+        signatureBase64: goodB.signatureBase64,
+        submissionId: opB.operationId,
+      }),
+    );
   });
 
   it("answers 4200 for a read the participant does not serve, so node-sdk falls back", async () => {
@@ -2226,6 +2555,8 @@ describe("privy-managed provider", () => {
       readonly now?: () => number;
       readonly signal?: AbortSignal;
       readonly existing?: boolean;
+      readonly ttlMs?: number;
+      readonly maxPreparedTtlMs?: number;
       readonly policyIds?: readonly [string, ...string[]];
       readonly auth?:
         TestAuth | ((account: CantonPrivyCip103Account) => TestAuth);
@@ -2265,6 +2596,7 @@ describe("privy-managed provider", () => {
     const { backend, ledger } = await createTestBackend({
       ...(options.ledger ? { ledger: options.ledger } : {}),
       ...(options.now ? { now: options.now } : {}),
+      ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
       resolveAccount,
       authorizeCommand,
     });
@@ -2283,6 +2615,9 @@ describe("privy-managed provider", () => {
         ...(options.allowMessage ? { allowMessage: options.allowMessage } : {}),
         ...(options.now ? { now: options.now } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.maxPreparedTtlMs !== undefined
+          ? { maxPreparedTtlMs: options.maxPreparedTtlMs }
+          : {}),
       });
     return {
       key,
@@ -2573,7 +2908,7 @@ describe("privy-managed provider", () => {
       }),
     ).rejects.toMatchObject({ code: "MANAGED_POLICY_INVALID" });
     for (const missing of [
-      "findWalletByExternalIds",
+      "findWalletByExternalId",
       "createWallet",
       "rawSign",
     ] as const) {
@@ -2592,7 +2927,53 @@ describe("privy-managed provider", () => {
         missing,
       ).rejects.toThrowError(/wallet\.privy/u);
     }
-    expect(setup.adapter.findWalletByExternalIds).not.toHaveBeenCalled();
+    expect(setup.adapter.findWalletByExternalId).not.toHaveBeenCalled();
+  });
+
+  it("refuses a wallet with no authorization key, before Privy, without leaking it", async () => {
+    const setup = await managedSetup();
+    const real = setup.wallet.authorizationKey;
+    const secretRef = "ssm://stage/secret-ref-XYZ";
+    const values: unknown[] = [
+      undefined,
+      null,
+      {},
+      "ssm://stage/secret-ref-XYZ",
+      { keyRef: secretRef },
+      { publicKeyDerBase64: real.publicKeyDerBase64 },
+      { keyRef: "", publicKeyDerBase64: real.publicKeyDerBase64 },
+      { keyRef: "   ", publicKeyDerBase64: real.publicKeyDerBase64 },
+      { keyRef: secretRef, publicKeyDerBase64: "" },
+      { keyRef: secretRef, publicKeyDerBase64: "   " },
+      { keyRef: secretRef, publicKeyDerBase64: "not base64!" },
+    ];
+    for (const authorizationKey of values) {
+      const error = await createManagedProvider({
+        wallet: {
+          ...setup.wallet,
+          authorizationKey: authorizationKey as never,
+        },
+        audience: AUDIENCE,
+        partyId: setup.key.partyId,
+        networkId: "canton:devnet",
+        backend: setup.backend,
+        auth: { type: "managed", publicKeyBase64: setup.key.publicKeyBase64 },
+      }).catch((caught: unknown) => caught);
+      const name = JSON.stringify(authorizationKey) ?? "undefined";
+      expect(error, name).toMatchObject({
+        code: "AUTHORIZATION_KEY_UNAVAILABLE",
+        phase: "authorization-key",
+        retryable: false,
+      });
+      const text = `${String((error as Error).message)}\n${JSON.stringify(toSafeCantonPrivyError(error))}`;
+      expect(text, name).not.toContain("secret-ref-XYZ");
+      expect(text, name).not.toContain(real.publicKeyDerBase64);
+    }
+    expect(setup.adapter.findWalletByExternalId).not.toHaveBeenCalled();
+    expect(setup.adapter.createWallet).not.toHaveBeenCalled();
+    expect(setup.adapter.rawSign).not.toHaveBeenCalled();
+    expect(setup.wallet.policy.authorize).not.toHaveBeenCalled();
+    expect(setup.ledger.prepareSubmission).not.toHaveBeenCalled();
   });
 
   it("signs a message only when allowMessage and the policy both allow it", async () => {
@@ -2751,13 +3132,13 @@ describe("privy-managed provider", () => {
   it("changes the raw-sign idempotency key when the expiry changes", async () => {
     let clock = Date.now();
     const ledger = createTestLedger();
-    // The same prepared hash every time: only the expiry differs between the two signatures.
-    ledger.prepareSubmission.mockImplementation(async () => ({
-      preparedTransaction: "dHg=",
-      preparedTransactionHashHex: "ab".repeat(32),
-      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
-    }));
     const setup = await managedSetup({ ledger, now: () => clock });
+    // The same prepared transaction (and hash) every time: only the expiry differs between the two signatures.
+    const same = await buildPreparedTransaction({
+      partyId: setup.key.partyId,
+      commandId: "cmd-1",
+    });
+    ledger.prepareSubmission.mockImplementation(async () => same);
     const provider = await setup.create();
     await provider.request(prepareExecute({ commandId: "cmd-1" }));
     clock += 1_000;
@@ -2770,6 +3151,33 @@ describe("privy-managed provider", () => {
     expect(calls[0]?.payloadHex).toBe(calls[1]?.payloadHex);
     expect(calls[0]?.expiresAt).not.toBe(calls[1]?.expiresAt);
     expect(calls[0]?.idempotencyKey).not.toBe(calls[1]?.idempotencyKey);
+  });
+
+  it("accepts a 24-hour operation with maxPreparedTtlMs at the ceiling, and refuses one out of range at construction", async () => {
+    const long = await managedSetup({
+      ttlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+      maxPreparedTtlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+    });
+    await expect(
+      (await long.create()).request(prepareExecute({ commandId: "cmd-24h" })),
+    ).resolves.toMatchObject({ tx: { status: "executed" } });
+    // The default provider refuses the same lifetime: deny by default.
+    const strict = await managedSetup({
+      ttlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+    });
+    await expect(
+      (await strict.create()).request(prepareExecute({ commandId: "cmd-24h" })),
+    ).rejects.toMatchObject({
+      code: -32000,
+      data: { commandId: "cmd-24h", submitted: false },
+    });
+    expect(strict.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    for (const maxPreparedTtlMs of [CANTON_PRIVY_MAX_PREPARED_TTL_MS + 1, 0]) {
+      const bad = await managedSetup({ maxPreparedTtlMs });
+      await expect(bad.create()).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+      });
+    }
   });
 });
 
@@ -2859,7 +3267,7 @@ describe("wallet kind", () => {
         });
       }
     }
-    expect(adapter.findWalletByExternalIds).not.toHaveBeenCalled();
+    expect(adapter.findWalletByExternalId).not.toHaveBeenCalled();
     expect(client.call).not.toHaveBeenCalled();
   });
 });
@@ -2937,10 +3345,14 @@ describe("CIP-0103 backend onboarding", () => {
         },
       },
     });
+    // The participant's own topology, and the backend's own hash of it.
+    const generated = await (partyLedger.generateTopology.mock.results[0]
+      ?.value as ReturnType<CantonPrivyPartyLedger["generateTopology"]>);
     expect(partyLedger.allocate).toHaveBeenCalledWith(
       expect.objectContaining({
         partyId: alice.partyId,
-        topologyTransactions: ["dG9wb2xvZ3k="],
+        multiHashHex: generated.multiHashHex,
+        topologyTransactions: generated.topologyTransactions,
         submissionId: op.operationId,
       }),
     );
@@ -2964,7 +3376,7 @@ describe("CIP-0103 backend onboarding", () => {
 
   it("lets a repeated topology with the same multi-hash reach the ledger, and still refuses a transaction replay", async () => {
     const { key, account: alice } = await account();
-    const partyLedger = createPartyLedger({ deterministicMultiHash: true });
+    const partyLedger = createPartyLedger();
     const ledger = createLedger();
     const { backend } = await createBackend({ partyLedger, ledger });
     const allocate = async (requestId: string) => {
@@ -3342,5 +3754,43 @@ describe("app approval and Privy raw-hash signing", () => {
     ).toBe(false);
     expect(isPrivyCantonEmbeddedWallet(null)).toBe(false);
     expect(isPrivyCantonEmbeddedWallet(undefined)).toBe(false);
+  });
+});
+
+describe("prepared-operation lifetime (user-signed provider)", () => {
+  it("accepts a 24-hour operation when maxPreparedTtlMs is raised to the ceiling", async () => {
+    const { provider, ledger, privy } = await setup({
+      backendTtlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+      maxPreparedTtlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+    });
+    await expect(
+      provider.request(prepareExecute({ commandId: "cmd-24h" })),
+    ).resolves.toMatchObject({ tx: { status: "executed" } });
+    expect(privy.calls).toHaveLength(1);
+    expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a 6-minute operation by default, before Privy signs", async () => {
+    const { provider, ledger, privy } = await setup({
+      backendTtlMs: 6 * 60_000,
+    });
+    await expect(
+      provider.request(prepareExecute({ commandId: "cmd-6m" })),
+    ).rejects.toMatchObject({
+      code: -32000,
+      data: { commandId: "cmd-6m", submitted: false },
+    });
+    expect(privy.calls).toHaveLength(0);
+    expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("refuses maxPreparedTtlMs above 24 hours or zero at construction", async () => {
+    for (const maxPreparedTtlMs of [CANTON_PRIVY_MAX_PREPARED_TTL_MS + 1, 0]) {
+      await expect(setup({ maxPreparedTtlMs })).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message:
+          "maxPreparedTtlMs must be a whole number of milliseconds from 1 ms to 24 hours.",
+      });
+    }
   });
 });

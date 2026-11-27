@@ -30,6 +30,7 @@ import {
   type CantonPrivyCip103Provider,
   type Cip103SigningSeam,
 } from "./internal/provider.js";
+import { classifyPrivySignRejection } from "./internal/privy-decline.js";
 import { privyRawSignatureToBytes } from "./internal/raw-signature.js";
 
 export type { CantonPrivyCip103Provider };
@@ -38,8 +39,9 @@ export type { CantonPrivyCip103Provider };
 // Approval: the app's own dialog approves each signature.
 
 /**
- * The app's own approval of a signature: resolve true only after the user agreed in the app's UI; false is the user
- * declining (4001). Privy shows no approval UI for a `canton` wallet's raw-hash signature (`useSignRawHash` takes no UI
+ * The app's own approval of a signature: resolve true only after the user agreed in the app's UI, false when the user
+ * declined (4001, `USER_REJECTED` in onboarding). Any other value, or a throw, is the app failing, not the user
+ * declining: reported as a failure, never 4001, and nothing is signed. Privy shows no approval UI for a `canton` wallet's raw-hash signature (`useSignRawHash` takes no UI
  * options), so this is the only consent. Every request is approved after the backend prepared it, so approval spends
  * the prepared operation's lifetime (5 minutes by default). `async () => true` is an explicit opt-in to unattended
  * signing by any script running in the page. `signal` aborts when the provider disconnects.
@@ -102,9 +104,10 @@ export interface CantonPrivyUserSignedWallet<
   readonly kind: "user-signed";
   readonly privyWallet: TWallet;
   /**
-   * `useSignRawHash().signRawHash` from `@privy-io/react-auth/extended-chains`. Called with the wallet's address,
-   * `chainType: "canton"` and the hash; Privy signs it with no UI of its own. Its signature is verified against the
-   * wallet's key before anything is submitted.
+   * `useSignRawHash().signRawHash` from `@privy-io/react-auth/extended-chains` (>=3.51.4 <4). Called with the wallet's
+   * address, `chainType: "canton"` and the hash; Privy shows no approval UI. With MFA on the wallet it may show its MFA
+   * verification, and the user cancelling it is a decline (4001); any other rejection is a failure. Its signature is
+   * verified against the wallet's key before anything is submitted.
    */
   signRawHash(input: PrivyCantonSignRawHashInput): Promise<unknown>;
   /** Required: the app's approval of every signature (see {@link CantonPrivyAppConfirm}). */
@@ -193,9 +196,9 @@ export function pickPrivyCantonWallet<TWallet extends PrivyCantonBrowserWallet>(
 /**
  * The user's Privy `canton` wallet as a {@link CantonPrivyUserSignedWallet}, for {@link onboardCantonPrivyParty},
  * {@link listCantonPrivyParties} and {@link createCantonPrivyCip103Provider} alike. `kind` is set for you; the other
- * fields are the wallet's, checked when it is used. `appConfirm` resolving false is the user declining: the provider
- * rejects with a `CantonPrivyCip103Error` 4001 and onboarding with a `CantonPrivyError` `USER_REJECTED`
- * (`isCantonPrivyUserRejection` recognizes both).
+ * fields are the wallet's, checked when it is used. `appConfirm` resolving false, or the user cancelling Privy's MFA
+ * step, is the user declining: the provider rejects with a `CantonPrivyCip103Error` 4001 and onboarding with a
+ * `CantonPrivyError` `USER_REJECTED` (`isCantonPrivyUserRejection` recognizes both).
  */
 export function createCantonPrivyUserSignedWallet<
   TWallet extends PrivyCantonBrowserWallet,
@@ -230,7 +233,10 @@ export async function createCantonPrivyCip103Provider<
   readonly backend: CantonPrivyCip103Client;
   /** An extra `signMessage` policy; every message the built-in checks accept is allowed by default. */
   readonly allowMessage?: (message: string) => boolean;
-  /** The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 15 minutes. */
+  /**
+   * The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours
+   * (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`). Must be at least the backend's `ttlMs`.
+   */
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
 }): Promise<CantonPrivyCip103Provider> {
@@ -260,10 +266,9 @@ export async function createCantonPrivyCip103Provider<
  *
  * `hintBase` is the suggestion's base (defaults to `wallet`). The hint is part of the party ID, which is public and
  * permanent on the Canton ledger: use an app label or a nickname the user picks, never a name, email or other personal
- * data. `complete: false` means this participant's list could not be read to the end; the suggested hints and rc.6's
- * default were then looked up exactly. A backend that cannot list (rc.6, or a `resolveAccount` refusing `listParties`)
- * answers no parties and rc.6's default hint as `suggestedHint`. Choose a party, then pass its `partyHint` (or a new
- * one) to {@link onboardCantonPrivyParty}.
+ * data. `complete: false` means this participant's list could not be read to the end; the suggested hints were then
+ * looked up exactly. A listing failure (-32601, 4100 and 4200 included) rejects, not submitted. Choose a party, then
+ * pass its `partyHint` (or a new one) to {@link onboardCantonPrivyParty}.
  */
 export async function listCantonPrivyParties<
   TWallet extends PrivyCantonBrowserWallet,
@@ -285,16 +290,18 @@ export async function listCantonPrivyParties<
 /**
  * Creates or recovers the external party whose key is the user's Privy `canton` wallet (`wallet.kind: "user-signed"`).
  *
- * Without `partyHint`, it reads the key's parties first (`listParties`): a hosted one is recovered (rc.6's default
- * `privy-<16 hex>` first, else the first by hint: with several, the pick is silent), else a new party is created under
- * a short hint the backend confirmed free (`hintBase`, else `wallet`, made unique). Apps that let the user choose call
- * {@link listCantonPrivyParties} first and pass the chosen `partyHint`. The party ID is no longer derivable from the
+ * Without `partyHint`, it reads the key's parties first (`listParties`): a hosted one is recovered (the first by hint:
+ * with several, the pick is silent), else, when the list is complete, a new party is created under a short hint the
+ * backend confirmed free (`hintBase`, else `wallet`, made unique). When the list is incomplete and shows no hosted
+ * party (another may exist beyond it), it reads the list once more; still incomplete with none hosted, it rejects with
+ * `STATE_CONFLICT` (retryable) before anything is prepared, approved or signed: list the parties and pass `partyHint`. Apps that let the user choose call
+ * {@link listCantonPrivyParties} first and pass the chosen `partyHint`. The party ID is not derivable from the
  * key alone: store the returned `partyId`, or list it again.
  *
  * It then asks the backend for the exact party `partyHint::fingerprint` (`findParty`). When the participant has it,
  * the party is returned as `recovered` with no approval, no signature and no Privy UI. Otherwise: backend
  * `prepareParty`, the user's approval of the topology (`appConfirm`), Privy's raw-hash signature over its
- * multi-hash (verified here), backend `allocateParty`. An rc.5 backend without `findParty` goes straight to creation.
+ * multi-hash (verified here), backend `allocateParty`. A failed lookup rejects and never leads to a creation.
  *
  * Idempotent: the same key and hint always target the same party, and the default `requestId` is stable, so a retry
  * after a lost answer recovers the party (or the allocation reports `already-existed`). Topology signing is outside
@@ -309,13 +316,17 @@ export async function onboardCantonPrivyParty<
   readonly backend: CantonPrivyCip103Client;
   /** The client's idempotency key for this onboarding. Defaults to a stable ID of the audience and party. */
   readonly requestId?: string;
-  /** The party ID's hint: the part before `::`. Defaults to an existing hosted party, else a short new hint. */
+  /**
+   * The party ID's hint: the part before `::`. Defaults to an existing hosted party, else a short new hint when the
+   * participant's list is complete (see above).
+   */
   readonly partyHint?: string;
   /**
    * The base of the new hint when `partyHint` is left out. Defaults to `wallet`. The hint is public and permanent on
    * the ledger: an app label or a user-picked nickname, never personal data.
    */
   readonly hintBase?: string;
+  /** The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours. */
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
   readonly signal?: AbortSignal;
@@ -644,12 +655,16 @@ async function signWithPrivy(input: {
       abortPromise(controller.signal),
     ]).catch((error: unknown) => {
       if (error instanceof CantonPrivyError) throw error;
-      if (isUserRejection(error)) {
+      // Decided by Privy's error codes, never by the message: see classifyPrivySignRejection.
+      const rejection = classifyPrivySignRejection(error);
+      if (rejection !== "failure") {
         throw new CantonPrivyError(
           "USER_REJECTED",
           "browser-sign",
-          "The user rejected the Privy signing request.",
-          { cause: error },
+          rejection.declinedIn === "privy-mfa"
+            ? "The user cancelled Privy's verification; nothing was signed."
+            : "The user declined the app's signing prompt; nothing was signed.",
+          { cause: error, safeContext: { declinedIn: rejection.declinedIn } },
         );
       }
       throw new CantonPrivyError(
@@ -700,11 +715,22 @@ async function confirmInApp(
   } finally {
     cleanup();
   }
-  if (confirmed !== true) {
+  if (confirmed === false) {
+    // The user declining in the app's own dialog: an explicit false, no message matching.
     throw new CantonPrivyError(
       "USER_REJECTED",
       "browser-sign",
       "The user did not approve the Canton request.",
+      { safeContext: { declinedIn: "app-confirm" } },
+    );
+  }
+  if (confirmed !== true) {
+    // An app bug (appConfirm must resolve a boolean), not the user declining: a failure, never 4001. Nothing is signed
+    // either way.
+    throw new CantonPrivyError(
+      "PRIVY_SIGNING_FAILED",
+      "browser-sign",
+      "appConfirm must resolve true or false; nothing was signed.",
     );
   }
   throwIfAborted(signal);
@@ -735,11 +761,6 @@ function resolveFetch(value: typeof fetch | undefined): typeof fetch {
     );
   }
   return value ?? ((input, init) => globalThis.fetch(input, init));
-}
-
-function isUserRejection(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  return /reject|cancel|declin/iu.test(`${error.name} ${error.message}`);
 }
 
 // ---------------------------------------------------------------------------

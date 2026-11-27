@@ -11,6 +11,7 @@ import {
   CantonPrivyCip103Error,
   CantonPrivyError,
   bytesToBase64,
+  deriveCantonPrivyStableId,
   type CantonPrivyCip103Command,
 } from "../src/index.js";
 import {
@@ -112,14 +113,14 @@ describe("organization wallet checks", () => {
 
   it("refuses a single-key owner for a quorum config, and a quorum owner for a single-key config", async () => {
     const env = await setup();
-    env.privy.adapter.findWalletByExternalIds.mockImplementation(
-      async ({ externalIds }) => ({
+    env.privy.adapter.findWalletByExternalId.mockImplementation(
+      async ({ externalId }) => ({
         walletId: "org-wallet",
-        externalId: externalIds[0],
-        chainType: "canton",
+        externalId,
         address: env.key.address,
         publicKeyBase64: env.key.publicKeyBase64,
         ownerAuthorizationPublicKeyDerBase64: env.appKey.publicKeyDerBase64,
+        additionalSignerIds: [],
         policyIds: ["policy-1"],
       }),
     );
@@ -161,7 +162,7 @@ describe("organization wallet checks", () => {
         }),
       ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     }
-    expect(env.privy.adapter.findWalletByExternalIds).not.toHaveBeenCalled();
+    expect(env.privy.adapter.findWalletByExternalId).not.toHaveBeenCalled();
   });
 
   it("refuses a missing authorization key on a quorum wallet as AUTHORIZATION_KEY_UNAVAILABLE, never a TypeError", async () => {
@@ -181,13 +182,13 @@ describe("organization wallet checks", () => {
         }),
       ).rejects.toMatchObject({ code: "AUTHORIZATION_KEY_UNAVAILABLE" });
     }
-    expect(env.privy.adapter.findWalletByExternalIds).not.toHaveBeenCalled();
+    expect(env.privy.adapter.findWalletByExternalId).not.toHaveBeenCalled();
   });
 
   it("refuses to create a single-key wallet with additionalSignerIds before Privy creates anything", async () => {
     const env = await setup();
     const { keyQuorum: _keyQuorum, ...singleKey } = env.wallet;
-    env.privy.adapter.findWalletByExternalIds.mockResolvedValueOnce(null);
+    env.privy.adapter.findWalletByExternalId.mockResolvedValueOnce(null);
     await expect(
       onboardCantonPrivyParty({
         ...env.base(ALICE),
@@ -217,7 +218,7 @@ describe("organization wallet creation", () => {
 
   it("creates a missing organization wallet owned by the quorum, with its signers and policies, then onboards", async () => {
     const env = await setup();
-    env.privy.adapter.findWalletByExternalIds.mockResolvedValueOnce(null);
+    env.privy.adapter.findWalletByExternalId.mockResolvedValueOnce(null);
     env.privy.setAdditionalSigners(["kq-delegate"]);
     const wallet = { ...env.wallet, additionalSignerIds: ["kq-delegate"] };
     await expect(onboard(env, wallet)).resolves.toMatchObject({
@@ -228,7 +229,6 @@ describe("organization wallet creation", () => {
     expect(env.privy.adapter.createKeyQuorumWallet).toHaveBeenCalledWith(
       expect.objectContaining({
         externalId: expect.any(String),
-        chainType: "canton",
         displayName: "Acme treasury",
         ownerKeyQuorumId: "kq-acme",
         additionalSignerIds: ["kq-delegate"],
@@ -244,13 +244,13 @@ describe("organization wallet creation", () => {
 
   it("ends onboarding on cancellation when the wallet adapter ignores the signal and never answers", async () => {
     for (const stalled of [
-      "findWalletByExternalIds",
+      "findWalletByExternalId",
       "createKeyQuorumWallet",
     ] as const) {
       const env = await setup();
       const controller = new AbortController();
       if (stalled === "createKeyQuorumWallet") {
-        env.privy.adapter.findWalletByExternalIds.mockResolvedValueOnce(null);
+        env.privy.adapter.findWalletByExternalId.mockResolvedValueOnce(null);
       }
       const adapterMethod = env.privy.adapter[stalled] as unknown as {
         mockImplementationOnce: (impl: () => Promise<never>) => void;
@@ -320,14 +320,13 @@ describe("organization wallet creation", () => {
     ];
     for (const [label, change, code] of variants) {
       const env = await setup();
-      env.privy.adapter.findWalletByExternalIds.mockResolvedValueOnce(null);
+      env.privy.adapter.findWalletByExternalId.mockResolvedValueOnce(null);
       env.privy.adapter.createKeyQuorumWallet.mockImplementationOnce(
         async (input) => {
           const quorum = { ...env.quorum, keyQuorumId: input.ownerKeyQuorumId };
           const base = {
             walletId: "org-wallet",
             externalId: input.externalId,
-            chainType: "canton",
             address: env.key.address,
             publicKeyBase64: env.key.publicKeyBase64,
             ownerKeyQuorum: quorum,
@@ -355,7 +354,7 @@ describe("organization wallet creation", () => {
 
   it("cannot create an organization wallet without the adapter's createKeyQuorumWallet", async () => {
     const env = await setup();
-    env.privy.adapter.findWalletByExternalIds.mockResolvedValueOnce(null);
+    env.privy.adapter.findWalletByExternalId.mockResolvedValueOnce(null);
     const { createKeyQuorumWallet: _create, ...adapter } = env.privy.adapter;
     await expect(
       onboard(env, { ...env.wallet, privy: adapter }),
@@ -686,9 +685,12 @@ describe("approval over time (Privy intents)", () => {
     expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
     const submitted = env.ledger.executeSubmissionAndWait.mock.calls[0]?.[0];
     // The exact prepared transaction, deduplicated for the operation's whole life.
+    const preparedByLedger =
+      await env.ledger.prepareSubmission.mock.results[0]?.value;
     expect(submitted).toMatchObject({
       partyId: env.partyId,
-      preparedTransaction: "dHg=", // base64 "tx", what the ledger prepared
+      // Exactly the bytes the ledger prepared, whose hash the backend recomputed and the quorum signed.
+      preparedTransaction: preparedByLedger.preparedTransaction,
       deduplicationPeriodMs:
         4 * HOUR + CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS,
     });
@@ -1486,6 +1488,97 @@ describe("approval over time (Privy intents)", () => {
     expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
   });
 
+  it("asks authorizeActor for close before a terminal intent status closes a live operation; an expired one closes without asking", async () => {
+    // MALLORY passes resolveAccount, but authorizeActor refuses her every action.
+    const env = await setup({ appKeyMember: false });
+    const ticket = await propose(env, HOUR);
+    const account = {
+      partyId: env.partyId,
+      publicKeyBase64: env.key.publicKeyBase64,
+    };
+    await expect(
+      rejectCantonPrivyOrganizationTransaction({
+        ...env.base(MALLORY),
+        ticket,
+      }),
+    ).rejects.toMatchObject({ code: 4100 });
+    const close = (userId: string, intentStatus: string) =>
+      env.backend.handle(
+        {
+          protocol: "canton-privy-cip103",
+          version: 1,
+          op: "organizationAction",
+          account,
+          params: {
+            action: "close",
+            operationId: ticket.prepared.operationId,
+            requestId: ticket.prepared.requestId,
+            bindingToken: ticket.prepared.bindingToken,
+            // The operation's own hash: only the hook stands between this caller and the claim.
+            payloadHex: ticket.prepared.payloadHex,
+            intentStatus,
+          },
+        },
+        { userId },
+      );
+    for (const intentStatus of ["rejected", "expired", "failed", "dismissed"]) {
+      const before = env.authorizeActor.mock.calls.length;
+      const refused = await close(MALLORY, intentStatus);
+      expect(refused.body).toMatchObject({
+        error: {
+          code: 4100,
+          message: "The caller may not act for this organization.",
+          data: { submitted: false },
+        },
+      });
+      expect(
+        env.authorizeActor.mock.calls
+          .slice(before)
+          .map(([call]) => [call.action, call.auth.userId, call.operationId]),
+      ).toEqual([["close", MALLORY, ticket.prepared.operationId]]);
+    }
+    // Nothing was claimed: the members' approvals execute it.
+    for (const userId of [ALICE, BOB]) {
+      await approveCantonPrivyOrganizationTransaction({
+        ...env.base(userId),
+        ticket,
+        approval: { userId, jwt: JWTS[userId] as string },
+      });
+    }
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+
+    // A second operation: once it has expired by the backend's clock, nobody can execute it, so its close asks no one.
+    const { ticket: later } = await proposeCantonPrivyOrganizationTransaction({
+      ...env.base(ALICE),
+      ttlMs: HOUR,
+      command: mintOfferCommand("00d2"),
+      commandId: "org-accept-2",
+    });
+    env.advance(HOUR + 1);
+    const before = env.authorizeActor.mock.calls.length;
+    const expired = await env.backend.handle(
+      {
+        protocol: "canton-privy-cip103",
+        version: 1,
+        op: "organizationAction",
+        account,
+        params: {
+          action: "close",
+          operationId: later.prepared.operationId,
+          requestId: later.prepared.requestId,
+          bindingToken: later.prepared.bindingToken,
+          payloadHex: later.prepared.payloadHex,
+          intentStatus: "rejected",
+        },
+      },
+      { userId: MALLORY },
+    );
+    expect(expired.body).toMatchObject({
+      result: { action: "close", operationId: later.prepared.operationId },
+    });
+    expect(env.authorizeActor.mock.calls.length).toBe(before);
+  });
+
   it("refuses a ticket built from a plain (non-organization) preparation, so the execute hook cannot be skipped", async () => {
     const env = await setup({ appKeyMember: false });
     const account = {
@@ -1589,6 +1682,25 @@ describe("approval over time (Privy intents)", () => {
     const expiresAt = (response: { readonly body: unknown }) =>
       (response.body as { result: { expiresAt: string } }).result.expiresAt;
 
+    // A deadline that has passed, or is less than a second away, is refused before the ledger is asked.
+    for (const [index, executeBefore] of [NOW - 1, NOW, NOW + 999].entries()) {
+      expect(
+        (
+          await prepare(`near-${index}`, transfer(executeBefore), {
+            ttlMs: HOUR,
+          })
+        ).body,
+      ).toMatchObject({
+        error: {
+          code: -32602,
+          message:
+            "The command's executeBefore leaves no time to sign or approve it.",
+          data: { submitted: false },
+        },
+      });
+    }
+    expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
+
     // A synchronous quorum provider sends `organization: {}`: the backend's own 5-minute lifetime, still capped.
     const soon = NOW + 60_000;
     expect(expiresAt(await prepare("sync-1", transfer(soon), {}))).toBe(
@@ -1618,6 +1730,40 @@ describe("approval over time (Privy intents)", () => {
       error: {
         code: -32602,
         message: "The command's executeBefore leaves no time to approve it.",
+        data: { submitted: false },
+      },
+    });
+  });
+
+  it("refuses an operation whose preparation used up its whole lifetime, with no executeBefore, as not submitted", async () => {
+    const env = await setup({ authorizeCommand: () => true });
+    const original = env.ledger.prepareSubmission.getMockImplementation()!;
+    env.ledger.prepareSubmission.mockImplementationOnce(async (input) => {
+      env.advance(2 * HOUR);
+      return original(input);
+    });
+    const response = await env.backend.handle(
+      {
+        protocol: "canton-privy-cip103",
+        version: 1,
+        op: "prepare",
+        account: {
+          partyId: env.partyId,
+          publicKeyBase64: env.key.publicKeyBase64,
+        },
+        params: {
+          commandId: "slow-mint",
+          command: mintOfferCommand(),
+          organization: { ttlMs: 2 * HOUR },
+        },
+      },
+      { userId: ALICE },
+    );
+    expect(response.body).toMatchObject({
+      error: {
+        code: -32603,
+        message:
+          "Preparing the transaction used up its lifetime; nothing was signed.",
         data: { submitted: false },
       },
     });
@@ -1869,5 +2015,210 @@ describe("organization backend", () => {
       store.isClaimed!({ operationId: prepared.operationId }),
     ).resolves.toBe(false);
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+});
+
+describe("organization wallets under the backend's prepared-transaction and topology checks", () => {
+  const OTHER_PARTY = `other::1220${"ab".repeat(32)}`;
+
+  it("proposes only the backend-recomputed hash: a participant's wrong hash or another party's transaction is refused before the policy and the intent", async () => {
+    for (const tamper of ["hash", "actAs", "commandId"] as const) {
+      const env = await setup();
+      const original = env.ledger.prepareSubmission.getMockImplementation()!;
+      env.ledger.prepareSubmission.mockImplementationOnce(async (input) => {
+        if (tamper === "actAs") {
+          return original({ ...input, partyId: OTHER_PARTY });
+        }
+        if (tamper === "commandId") {
+          return original({ ...input, commandId: "another-command" });
+        }
+        const prepared = await original(input);
+        return {
+          ...prepared,
+          preparedTransactionHashHex: "00".repeat(32),
+        };
+      });
+      await expect(
+        proposeCantonPrivyOrganizationTransaction({
+          ...env.base(ALICE),
+          ttlMs: HOUR,
+          command: mintOfferCommand(),
+        }),
+        tamper,
+      ).rejects.toMatchObject({ code: -32603, data: { submitted: false } });
+      expect(env.policy.authorize, tamper).not.toHaveBeenCalled();
+      expect(
+        env.privy.adapter.createRawSignIntent,
+        tamper,
+      ).not.toHaveBeenCalled();
+      expect(
+        env.ledger.executeSubmissionAndWait,
+        tamper,
+      ).not.toHaveBeenCalled();
+    }
+  });
+
+  it("proposes over exactly the participant's transaction hash, recomputed, and executes exactly those bytes", async () => {
+    const env = await setup({ appKeyMember: false });
+    const status = await proposeCantonPrivyOrganizationTransaction({
+      ...env.base(ALICE),
+      ttlMs: HOUR,
+      command: mintOfferCommand(),
+    });
+    const prepared = await env.ledger.prepareSubmission.mock.results[0]?.value;
+    expect(status.ticket.prepared.payloadHex).toBe(
+      prepared.preparedTransactionHashHex,
+    );
+    expect(env.privy.adapter.createRawSignIntent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payloadHex: prepared.preparedTransactionHashHex,
+      }),
+    );
+  });
+
+  it("signs a synchronous quorum transaction only after the backend's checks: a wrong hash never reaches the policy or Privy", async () => {
+    const env = await setup();
+    const original = env.ledger.prepareSubmission.getMockImplementation()!;
+    env.ledger.prepareSubmission.mockImplementationOnce(async (input) => ({
+      ...(await original(input)),
+      preparedTransactionHashHex: "11".repeat(32),
+    }));
+    const provider = await createCantonPrivyCip103Provider({
+      ...env.base(ALICE),
+      networkId: "canton:devnet",
+      approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
+    });
+    await expect(
+      provider.request({
+        method: "prepareExecuteAndWait",
+        params: { commands: [mintOfferCommand()], commandId: "sync-tampered" },
+      }),
+    ).rejects.toMatchObject({
+      code: -32000,
+      data: { backendCode: -32603, submitted: false },
+    });
+    expect(env.policy.authorize).not.toHaveBeenCalled();
+    expect(env.privy.adapter.rawSign).not.toHaveBeenCalled();
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("onboards a quorum wallet's party only through the recomputed topology multi-hash: a wrong hash or a foreign participant is refused before the policy and Privy", async () => {
+    for (const tamper of ["multiHash", "participant"] as const) {
+      const env = await setup();
+      env.partyLedger.findParty.mockResolvedValue({ exists: false });
+      const original =
+        env.partyLedger.generateTopology.getMockImplementation()!;
+      if (tamper === "multiHash") {
+        env.partyLedger.generateTopology.mockImplementationOnce(
+          async (input) => ({
+            ...(await original(input)),
+            multiHashHex: "22".repeat(34),
+          }),
+        );
+      } else {
+        env.partyLedger.participantId.mockResolvedValue(
+          `participant2::1220${"cd".repeat(32)}`,
+        );
+      }
+      await expect(
+        onboardCantonPrivyParty({
+          ...env.base(ALICE),
+          allowCreate: false,
+          partyHint: "acme",
+          requestId: `onboard-${tamper}`,
+          approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
+        }),
+        tamper,
+      ).rejects.toMatchObject({ code: -32603 });
+      expect(env.policy.authorize, tamper).not.toHaveBeenCalled();
+      expect(env.privy.adapter.rawSign, tamper).not.toHaveBeenCalled();
+      expect(env.partyLedger.allocate, tamper).not.toHaveBeenCalled();
+    }
+  });
+
+  it("requires a valid partyHint to onboard a quorum wallet, before Privy is asked", async () => {
+    const env = await setup();
+    for (const partyHint of [
+      undefined,
+      "",
+      "  ",
+      "a::b",
+      "trésor",
+      "acme:",
+      "x".repeat(186),
+    ]) {
+      await expect(
+        onboardCantonPrivyParty({
+          ...env.base(ALICE),
+          allowCreate: true,
+          ...(partyHint !== undefined ? { partyHint } : {}),
+          approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
+        } as Parameters<typeof onboardCantonPrivyParty<Auth>>[0]),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    }
+    expect(env.privy.adapter.findWalletByExternalId).not.toHaveBeenCalled();
+    expect(env.privy.adapter.createKeyQuorumWallet).not.toHaveBeenCalled();
+  });
+
+  it("looks the quorum wallet up by its one derived external ID and creates it without an SDK chainType", async () => {
+    const env = await setup();
+    env.privy.adapter.findWalletByExternalId.mockResolvedValueOnce(null);
+    await onboardCantonPrivyParty({
+      ...env.base(ALICE),
+      allowCreate: true,
+      partyHint: "acme",
+      approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
+    });
+    const externalId = deriveCantonPrivyStableId("canton_privy", [
+      "devnet/org/acme",
+    ]);
+    expect(env.privy.adapter.findWalletByExternalId).toHaveBeenCalledWith(
+      expect.objectContaining({ externalId }),
+    );
+    const created = env.privy.adapter.createKeyQuorumWallet.mock.calls[0]?.[0];
+    expect(created).toMatchObject({ externalId, ownerKeyQuorumId: "kq-acme" });
+    expect(created).not.toHaveProperty("chainType");
+  });
+
+  it("under hashing scheme V3, sends the proposal's expiry as maxRecordTime and clamps it to the transaction's own", async () => {
+    const env = await setup({
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+    });
+    const status = await proposeCantonPrivyOrganizationTransaction({
+      ...env.base(ALICE),
+      ttlMs: 4 * HOUR,
+      command: mintOfferCommand(),
+    });
+    expect(env.ledger.prepareSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+        maxRecordTime: new Date(NOW + 4 * HOUR).toISOString(),
+      }),
+    );
+    expect(status.ticket.prepared.expiresAt).toBe(
+      new Date(NOW + 4 * HOUR).toISOString(),
+    );
+
+    // A participant that sets an earlier maxRecordTime shortens the proposal to it.
+    const original = env.ledger.prepareSubmission.getMockImplementation()!;
+    env.ledger.prepareSubmission.mockImplementationOnce(async (input) =>
+      original({
+        ...input,
+        maxRecordTime: new Date(NOW + HOUR).toISOString(),
+      } as typeof input),
+    );
+    const clamped = await proposeCantonPrivyOrganizationTransaction({
+      ...env.base(ALICE),
+      ttlMs: 4 * HOUR,
+      command: mintOfferCommand("00d2"),
+    });
+    expect(clamped.ticket.prepared.expiresAt).toBe(
+      new Date(NOW + HOUR).toISOString(),
+    );
+    expect(env.privy.adapter.createRawSignIntent).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        expiresAt: new Date(NOW + HOUR).toISOString(),
+      }),
+    );
   });
 });

@@ -96,7 +96,6 @@ export function createFakePrivyOrganization(input: {
   const record = (externalId: string): PrivyManagedWalletRecord => ({
     walletId: "org-wallet",
     externalId,
-    chainType: "canton",
     address: key.address,
     publicKeyBase64: key.publicKeyBase64,
     ownerKeyQuorum: { ...quorum },
@@ -129,9 +128,9 @@ export function createFakePrivyOrganization(input: {
     return intent;
   };
   const adapter = {
-    findWalletByExternalIds: vi.fn<
-      PrivyManagedWalletAdapter["findWalletByExternalIds"]
-    >(async ({ externalIds }) => record(externalIds[0])),
+    findWalletByExternalId: vi.fn<
+      PrivyManagedWalletAdapter["findWalletByExternalId"]
+    >(async ({ externalId }) => record(externalId)),
     createWallet: vi.fn<PrivyManagedWalletAdapter["createWallet"]>(async () => {
       throw new Error("not a single-key wallet");
     }),
@@ -141,7 +140,6 @@ export function createFakePrivyOrganization(input: {
     >(async (input) => ({
       walletId: "org-wallet",
       externalId: input.externalId,
-      chainType: "canton",
       address: key.address,
       publicKeyBase64: key.publicKeyBase64,
       ownerKeyQuorum: { ...quorum, keyQuorumId: input.ownerKeyQuorumId },
@@ -243,10 +241,8 @@ export async function setup(
     ) => boolean;
     readonly replayStore?: CantonPrivyReplayStore;
     readonly authorizeCommand?: () => boolean;
-    /** The participant's party lookup (`findParty`); defaults to true. */
-    readonly partyLookup?: boolean;
-    /** The same topology multi-hash for every generation of the same party, as Canton's is. Defaults to false. */
-    readonly deterministicMultiHash?: boolean;
+    readonly hashingSchemeVersion?:
+      "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3";
     /** The backend's `organization.maxPartyTtlMs`. */
     readonly maxPartyTtlMs?: number;
     /** The backend's `onboarding.allocate` hook (the app's critical section around the allocation). */
@@ -273,11 +269,9 @@ export async function setup(
     quorum,
     clock: now,
   });
-  const ledger = createTestLedger();
-  const partyLedger = createTestPartyLedger({
-    lookup: options.partyLookup ?? true,
-    deterministicMultiHash: options.deterministicMultiHash ?? false,
-  });
+  const ledger = createTestLedger({ now });
+  // The real topology Canton generates, so the same multi-hash for every generation of the same party, as Canton's.
+  const partyLedger = createTestPartyLedger();
   const authorizeParty = vi.fn(() => true);
   const authorizeActor = vi.fn(
     options.authorizeActor ??
@@ -309,13 +303,15 @@ export async function setup(
           ? { maxPartyTtlMs: options.maxPartyTtlMs }
           : {}),
       },
+      ...(options.hashingSchemeVersion !== undefined
+        ? { hashingSchemeVersion: options.hashingSchemeVersion }
+        : {}),
     });
   const backend = await makeBackend(options.replayStore);
   const policy = allowAllPolicy();
   const wallet: CantonPrivyManagedWallet = {
     kind: "privy-managed",
     resourceKey: "devnet/org/acme",
-    chainType: "canton",
     displayName: "Acme treasury",
     authorizationKey: appKey,
     privy: privy.adapter,

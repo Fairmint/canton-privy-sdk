@@ -62,20 +62,14 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
     this.#authorizationKeys = authorizationKeys;
   }
 
-  async findWalletByExternalIds(input: {
-    readonly externalIds: NonEmptyStrings;
-    readonly chainType: "canton";
+  async findWalletByExternalId(input: {
+    readonly externalId: string;
   }): Promise<PrivyManagedWalletRecord | null> {
-    for (const externalId of input.externalIds) {
-      const stored = this.#walletsByExternalId.get(externalId);
-      if (stored?.wallet.chainType === input.chainType) return stored.wallet;
-    }
-    return null;
+    return this.#walletsByExternalId.get(input.externalId)?.wallet ?? null;
   }
 
   async createWallet(input: {
     readonly externalId: string;
-    readonly chainType: "canton";
     readonly displayName: string;
     readonly ownerAuthorizationPublicKeyDerBase64: string;
     readonly policyIds: NonEmptyStrings;
@@ -93,7 +87,6 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
     const existing = this.#walletsByExternalId.get(input.externalId);
     if (existing) {
       if (
-        existing.wallet.chainType !== input.chainType ||
         existing.wallet.ownerAuthorizationPublicKeyDerBase64 !==
           input.ownerAuthorizationPublicKeyDerBase64 ||
         !sameStrings(existing.wallet.policyIds, input.policyIds)
@@ -124,12 +117,13 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
         publicKeyBase64,
       ]),
       externalId: input.externalId,
-      chainType: input.chainType,
       // Privy's canton address: the key's Canton fingerprint.
       address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
       publicKeyBase64,
       ownerAuthorizationPublicKeyDerBase64:
         input.ownerAuthorizationPublicKeyDerBase64,
+      // Privy's additional_signers: a wallet this adapter creates has none.
+      additionalSignerIds: [],
       policyIds: [...input.policyIds] as NonEmptyStrings,
     };
     const stored = {

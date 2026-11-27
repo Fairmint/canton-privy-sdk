@@ -10,6 +10,7 @@ import {
   CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
   CantonPrivyCip103Error,
   bytesToBase64,
+  deriveCantonPrivyStableId,
   normalizeEd25519PublicKeyForCanton,
 } from "../src/index.js";
 import {
@@ -42,8 +43,10 @@ import {
   MALLORY,
   NOW,
   setup,
+  type Auth,
   type OrganizationEnv,
 } from "./organization-support.js";
+import { TEST_PARTICIPANT_UID, generatedTopology } from "./topology.js";
 
 const DAY = 24 * HOUR;
 
@@ -183,7 +186,7 @@ describe("organization party: approval over time", () => {
 
   it("creates the organization wallet when allowCreate is true, then proposes its party", async () => {
     const env = await setup({ appKeyMember: false });
-    env.privy.adapter.findWalletByExternalIds.mockResolvedValueOnce(null);
+    env.privy.adapter.findWalletByExternalId.mockResolvedValueOnce(null);
     const status = await proposeCantonPrivyOrganizationParty({
       ...env.partyBase(ALICE),
       allowCreate: true,
@@ -195,7 +198,7 @@ describe("organization party: approval over time", () => {
       expect.objectContaining({ ownerKeyQuorumId: "kq-acme" }),
     );
 
-    env.privy.adapter.findWalletByExternalIds.mockResolvedValueOnce(null);
+    env.privy.adapter.findWalletByExternalId.mockResolvedValueOnce(null);
     await expect(
       proposeCantonPrivyOrganizationParty({
         ...env.partyBase(ALICE),
@@ -262,26 +265,31 @@ describe("organization party: approval over time", () => {
     }
   });
 
-  it("answers a repeated resume -32002 when the backend cannot look the party up, still with no second allocation", async () => {
-    const env = await setup({ appKeyMember: false, partyLookup: false });
-    const ticket = await proposeParty(env);
-    await approve(env, ticket, ALICE);
-    await approve(env, ticket, BOB);
-    expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
-    await expect(
-      resumeCantonPrivyOrganizationParty({ ...env.partyBase("job"), ticket }),
-    ).rejects.toMatchObject({ code: -32002 });
-    expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
+  it("answers a repeated resume -32002 when the backend's lookup fails or does not find the party, still with no second allocation", async () => {
+    for (const lookup of ["fails", "not-found"] as const) {
+      const env = await setup({ appKeyMember: false });
+      const ticket = await proposeParty(env);
+      await approve(env, ticket, ALICE);
+      await approve(env, ticket, BOB);
+      expect(env.partyLedger.allocate, lookup).toHaveBeenCalledTimes(1);
+      if (lookup === "fails") {
+        env.partyLedger.findParty.mockRejectedValue(new Error("unavailable"));
+      } else {
+        env.partyLedger.findParty.mockResolvedValue({ exists: false });
+      }
+      await expect(
+        resumeCantonPrivyOrganizationParty({ ...env.partyBase("job"), ticket }),
+        lookup,
+      ).rejects.toMatchObject({ code: -32002 });
+      expect(env.partyLedger.allocate, lookup).toHaveBeenCalledTimes(1);
+    }
   });
 });
 
 describe("organization party: unsigned ends", () => {
   it("closes a rejected proposal so it can never be allocated, and lets the organization propose the same party again", async () => {
     // Canton's multi-hash is the same for every proposal of one party: closing one must not stop the next.
-    const env = await setup({
-      appKeyMember: false,
-      deterministicMultiHash: true,
-    });
+    const env = await setup({ appKeyMember: false });
     const first = await proposeParty(env);
     await approve(env, first, ALICE);
     await rejectCantonPrivyOrganizationParty({
@@ -476,8 +484,21 @@ describe("organization party: refusals", () => {
   it("refuses a tampered ticket: another intent, a swapped payload, a forged token, another party or a transaction's ticket", async () => {
     const env = await setup({ appKeyMember: false });
     const ticket = await proposeParty(env);
-    // A second proposal of the same party (another multi-hash in this fake), with its own intent.
+    // A second proposal of the same party with its own intent, over another genuine topology (Canton's v30 message, so
+    // another multi-hash; the same version would give the same one).
+    env.partyLedger.generateTopology.mockImplementationOnce(async (input) => {
+      const partyId = `${input.partyHint}::${input.publicKeyFingerprint}`;
+      return {
+        partyId,
+        ...(await generatedTopology({
+          partyId,
+          publicKeyBase64: input.publicKeyBase64,
+          protoVersion: 30,
+        })),
+      };
+    });
     const other = await proposeParty(env);
+    expect(other.prepared.payloadHex).not.toBe(ticket.prepared.payloadHex);
     const call = (tampered: unknown) =>
       approve(env, tampered as CantonPrivyOrganizationPartyTicket, ALICE);
 
@@ -707,7 +728,6 @@ describe("organization party: the app's allocation hook", () => {
   it("claims inside allocate(): a proposal already allocated never reaches the ledger again through the hook", async () => {
     const env = await setup({
       appKeyMember: false,
-      partyLookup: false,
       replayStore: claimOnlyStore(),
       onboardingAllocate: async ({ allocate }) => {
         await allocate();
@@ -719,8 +739,9 @@ describe("organization party: the app's allocation hook", () => {
       status: "allocated",
       outcome: "created",
     });
-    // The intent is executed, the store cannot tell a claim without claiming, and the backend cannot look the party
-    // up: the second allocate() is refused by the claim, before the ledger, as outcome unknown.
+    // The intent is executed, the store cannot tell a claim without claiming, and the backend's lookup does not find
+    // the party: the second allocate() is refused by the claim, before the ledger, as outcome unknown.
+    env.partyLedger.findParty.mockResolvedValue({ exists: false });
     await expect(
       resumeCantonPrivyOrganizationParty({ ...env.partyBase("job"), ticket }),
     ).rejects.toMatchObject({ code: -32002 });
@@ -783,5 +804,240 @@ describe("organization party: cancellation", () => {
       new Promise((resolve) => setTimeout(() => resolve("hung"), 500)),
     ]);
     expect(outcome).toMatchObject({ code: "SIGNING_ABORTED" });
+  });
+});
+
+describe("organization party under the backend's topology checks", () => {
+  it("requires a valid partyHint to propose, before Privy is asked", async () => {
+    const env = await setup({ appKeyMember: false });
+    for (const partyHint of [
+      undefined,
+      "",
+      "  ",
+      "a::b",
+      "trésor",
+      "acme:",
+      "x".repeat(186),
+    ]) {
+      await expect(
+        proposeCantonPrivyOrganizationParty({
+          ...env.partyBase(ALICE),
+          allowCreate: true,
+          ttlMs: DAY,
+          ...(partyHint !== undefined ? { partyHint } : {}),
+        } as Parameters<typeof proposeCantonPrivyOrganizationParty<Auth>>[0]),
+        String(partyHint),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    }
+    expect(env.privy.adapter.findWalletByExternalId).not.toHaveBeenCalled();
+    expect(env.privy.adapter.createKeyQuorumWallet).not.toHaveBeenCalled();
+    expect(env.partyLedger.findParty).not.toHaveBeenCalled();
+  });
+
+  it("looks the organization wallet up by its one derived external ID and creates it without an SDK chainType", async () => {
+    const env = await setup({ appKeyMember: false });
+    env.privy.adapter.findWalletByExternalId.mockResolvedValueOnce(null);
+    await proposeCantonPrivyOrganizationParty({
+      ...env.partyBase(ALICE),
+      allowCreate: true,
+      partyHint: "acme",
+      ttlMs: DAY,
+    });
+    const externalId = deriveCantonPrivyStableId("canton_privy", [
+      "devnet/org/acme",
+    ]);
+    expect(env.privy.adapter.findWalletByExternalId).toHaveBeenCalledWith(
+      expect.objectContaining({ externalId }),
+    );
+    const created = env.privy.adapter.createKeyQuorumWallet.mock.calls[0]?.[0];
+    expect(created).toMatchObject({ externalId, ownerKeyQuorumId: "kq-acme" });
+    expect(created).not.toHaveProperty("chainType");
+  });
+
+  it("proposes only the recomputed topology multi-hash: a participant's wrong hash or a foreign participant is refused before the policy and the intent", async () => {
+    for (const tamper of ["multiHash", "participant"] as const) {
+      const env = await setup({ appKeyMember: false });
+      const original =
+        env.partyLedger.generateTopology.getMockImplementation()!;
+      if (tamper === "multiHash") {
+        env.partyLedger.generateTopology.mockImplementationOnce(
+          async (input) => ({
+            ...(await original(input)),
+            multiHashHex: "22".repeat(34),
+          }),
+        );
+      } else {
+        env.partyLedger.participantId.mockResolvedValue(
+          `participant2::1220${"cd".repeat(32)}`,
+        );
+      }
+      await expect(
+        proposeCantonPrivyOrganizationParty({
+          ...env.partyBase(ALICE),
+          allowCreate: false,
+          partyHint: "acme",
+          ttlMs: DAY,
+        }),
+        tamper,
+      ).rejects.toMatchObject({ code: -32603, data: { submitted: false } });
+      expect(env.policy.authorize, tamper).not.toHaveBeenCalled();
+      expect(
+        env.privy.adapter.createRawSignIntent,
+        tamper,
+      ).not.toHaveBeenCalled();
+      expect(env.partyLedger.allocate, tamper).not.toHaveBeenCalled();
+    }
+  });
+
+  it("creates the intent over exactly the multi-hash recomputed from Canton's topology", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await proposeParty(env);
+    const generated =
+      await env.partyLedger.generateTopology.mock.results[0]?.value;
+    expect(ticket.prepared.payloadHex).toBe(generated.multiHashHex);
+    expect(env.privy.adapter.createRawSignIntent).toHaveBeenCalledWith(
+      expect.objectContaining({ payloadHex: generated.multiHashHex }),
+    );
+  });
+
+  it("throws a failed party lookup at the proposal, never proposing without it", async () => {
+    const env = await setup({ appKeyMember: false });
+    env.partyLedger.findParty.mockRejectedValue(new Error("unavailable"));
+    await expect(
+      proposeCantonPrivyOrganizationParty({
+        ...env.partyBase(ALICE),
+        allowCreate: false,
+        partyHint: "acme",
+        ttlMs: DAY,
+      }),
+    ).rejects.toBeInstanceOf(CantonPrivyCip103Error);
+    expect(env.partyLedger.generateTopology).not.toHaveBeenCalled();
+    expect(env.policy.authorize).not.toHaveBeenCalled();
+    expect(env.privy.adapter.createRawSignIntent).not.toHaveBeenCalled();
+  });
+
+  it("checks the topology again before the claim: a refused allocation leaves the approved proposal allocatable", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await proposeParty(env);
+    await approve(env, ticket, ALICE);
+    // The participant now names another participant: the token's topology no longer hosts the party here.
+    env.partyLedger.participantId.mockResolvedValue(
+      `participant2::1220${"cd".repeat(32)}`,
+    );
+    await expect(approve(env, ticket, BOB)).rejects.toMatchObject({
+      code: -32603,
+      message: "The prepared party operation does not match its topology.",
+      data: { submitted: false },
+    });
+    expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+    env.partyLedger.participantId.mockReset();
+    env.partyLedger.participantId.mockResolvedValue(TEST_PARTICIPANT_UID);
+    await expect(
+      resumeCantonPrivyOrganizationParty({ ...env.partyBase("job"), ticket }),
+    ).resolves.toMatchObject({ status: "allocated", outcome: "created" });
+    expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks authorizeActor for close (kind party) before a terminal intent status closes a live proposal", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await proposeParty(env);
+    const before = env.authorizeActor.mock.calls.length;
+    const refused = await env.backend.handle(
+      {
+        protocol: CANTON_PRIVY_CIP103_PROTOCOL,
+        version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+        op: "organizationAction",
+        account: {
+          partyId: env.partyId,
+          publicKeyBase64: env.key.publicKeyBase64,
+        },
+        params: {
+          action: "close",
+          kind: "party",
+          operationId: ticket.prepared.operationId,
+          requestId: ticket.prepared.requestId,
+          bindingToken: ticket.prepared.bindingToken,
+          payloadHex: ticket.prepared.payloadHex,
+          intentStatus: "rejected",
+        },
+      },
+      { userId: MALLORY },
+    );
+    expect(refused.body).toMatchObject({
+      error: { code: 4100, data: { submitted: false } },
+    });
+    expect(
+      env.authorizeActor.mock.calls
+        .slice(before)
+        .map(([call]) => [call.action, call.kind, call.auth.userId]),
+    ).toEqual([["close", "party", MALLORY]]);
+    // Nothing was claimed: the members' approvals allocate it.
+    await approve(env, ticket, ALICE);
+    await expect(approve(env, ticket, BOB)).resolves.toMatchObject({
+      status: "allocated",
+      outcome: "created",
+    });
+  });
+
+  it("refuses a 7-day proposal sent through the plain allocateParty as an organization's (verified, then refused)", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await proposeParty(env, 7 * DAY);
+    const response = await env.backend.handle(
+      {
+        protocol: CANTON_PRIVY_CIP103_PROTOCOL,
+        version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+        op: "allocateParty",
+        account: {
+          partyId: env.partyId,
+          publicKeyBase64: env.key.publicKeyBase64,
+        },
+        params: {
+          operationId: ticket.prepared.operationId,
+          requestId: ticket.prepared.requestId,
+          bindingToken: ticket.prepared.bindingToken,
+          publicKeyBase64: env.key.publicKeyBase64,
+          signatureBase64: bytesToBase64(
+            Uint8Array.from(
+              Buffer.from(
+                await env.key.signHex(ticket.prepared.payloadHex),
+                "hex",
+              ),
+            ),
+          ),
+        },
+      },
+      { userId: ALICE },
+    );
+    expect(response.body).toMatchObject({
+      error: {
+        code: -32602,
+        message:
+          "The prepared party is an organization's proposal: allocate it with organization: true.",
+        data: { submitted: false },
+      },
+    });
+    expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+  });
+
+  it("accepts a backend ttlMs of 24 hours next to a shorter organization.maxPartyTtlMs", async () => {
+    await expect(
+      createCantonPrivyCip103Backend({
+        audience: AUDIENCE,
+        secret: SECRET,
+        replayStore: createInMemoryCantonPrivyReplayStore(),
+        ledger: createTestLedger(),
+        resolveAccount: async (_auth, claimed) => claimed,
+        synchronizerId: SYNCHRONIZER,
+        ttlMs: DAY,
+        onboarding: {
+          ledger: createTestPartyLedger(),
+          authorizeParty: () => true,
+        },
+        organization: {
+          authorizeActor: () => true,
+          maxPartyTtlMs: 15 * 60_000,
+        },
+      }),
+    ).resolves.toBeDefined();
   });
 });

@@ -1,5 +1,5 @@
 /**
- * The app-facing helpers of rc.8: party hints and party choices (root), canton wallet selection (browser), decline detection, approval lines, refusal reasons and the fetch client's deadline. Several cases are
+ * The app-facing helpers: party hints and party choices (root), canton wallet selection (browser), decline detection, approval lines, refusal reasons and the fetch client's deadline. Several cases are
  * ported from apiv2's Canton Wallet playground model tests, which these helpers replace.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -39,7 +39,7 @@ const wallet = {
   partyHint: "wallet",
   hostedHere: true,
 };
-const legacy = {
+const stored = {
   partyId: `privy-0123456789abcdef::${FP}`,
   partyHint: "privy-0123456789abcdef",
   hostedHere: true,
@@ -80,10 +80,10 @@ describe("validateCantonPrivyPartyHint", () => {
 describe("party choices", () => {
   it("marks the party in use, the app's stored one, and one that cannot sign here", () => {
     const rows = cantonPrivyPartyChoices({
-      parties: [legacy, wallet, elsewhere],
+      parties: [stored, wallet, elsewhere],
       publicKeyFingerprint: FP,
       currentPartyId: wallet.partyId,
-      partyPolicy: { storedPartyId: legacy.partyId },
+      partyPolicy: { storedPartyId: stored.partyId },
     });
     expect(
       rows.map((row) => [
@@ -104,7 +104,7 @@ describe("party choices", () => {
     const rows = cantonPrivyPartyChoices({
       parties: [wallet],
       publicKeyFingerprint: FP,
-      partyPolicy: { storedPartyId: legacy.partyId },
+      partyPolicy: { storedPartyId: stored.partyId },
     });
     expect(
       rows.map((row) => [row.partyHint, row.stored, row.listed, row.blocker]),
@@ -117,11 +117,11 @@ describe("party choices", () => {
         parties: [wallet],
         publicKeyFingerprint: FP,
         rememberedHint: "wallet",
-        partyPolicy: { storedPartyId: legacy.partyId },
+        partyPolicy: { storedPartyId: stored.partyId },
       }),
     ).toEqual({
-      partyId: legacy.partyId,
-      partyHint: legacy.partyHint,
+      partyId: stored.partyId,
+      partyHint: stored.partyHint,
       hostedHere: true,
     });
   });
@@ -161,14 +161,14 @@ describe("party choices", () => {
         rememberedHint,
         partyPolicy: { storedPartyId },
       });
-    expect(pick([legacy, wallet], "wallet", legacy.partyId)).toBe(legacy);
-    expect(pick([legacy, wallet], "wallet", null)).toBe(wallet);
-    expect(pick([legacy, wallet], null, legacy.partyId)).toBe(legacy);
+    expect(pick([stored, wallet], "wallet", stored.partyId)).toBe(stored);
+    expect(pick([stored, wallet], "wallet", null)).toBe(wallet);
+    expect(pick([stored, wallet], null, stored.partyId)).toBe(stored);
     expect(pick([elsewhere], "away", elsewhere.partyId)).toBeNull();
-    expect(pick([legacy, wallet], null, null)).toBeNull();
+    expect(pick([stored, wallet], null, null)).toBeNull();
     expect(
       preferredCantonPrivyParty({
-        parties: [legacy, wallet],
+        parties: [stored, wallet],
         publicKeyFingerprint: FP,
       }),
     ).toBeNull();
@@ -176,16 +176,16 @@ describe("party choices", () => {
 
   it("says why Create waits; a stored party alone does not block another", () => {
     const choices = cantonPrivyPartyChoices({
-      parties: [legacy, wallet],
+      parties: [stored, wallet],
       publicKeyFingerprint: FP,
-      partyPolicy: { storedPartyId: legacy.partyId },
+      partyPolicy: { storedPartyId: stored.partyId },
     });
     const base = { hint: "wallet-2", choices };
     expect(cantonPrivyCreatePartyBlocker(base)).toBeNull();
     expect(
       cantonPrivyCreatePartyBlocker({
         ...base,
-        partyPolicy: { storedPartyId: legacy.partyId },
+        partyPolicy: { storedPartyId: stored.partyId },
       }),
     ).toBeNull();
     expect(cantonPrivyCreatePartyBlocker({ ...base, hint: "wallet" })).toBe(
@@ -224,7 +224,7 @@ describe("isCantonPrivyUserRejection", () => {
         new CantonPrivyError("USER_REJECTED", "browser-sign", "no"),
       ),
     ).toBe(true);
-    // A Privy prompt cancel (code 4001) on a plain error or object.
+    // An EIP-1193-style 4001 on a plain error or object.
     expect(
       isCantonPrivyUserRejection(
         Object.assign(new Error("User rejected the request."), { code: 4001 }),

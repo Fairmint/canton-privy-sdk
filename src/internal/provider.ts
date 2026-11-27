@@ -13,7 +13,6 @@ import {
   bytesToBase64,
   deriveCantonEd25519PublicKeyFingerprint,
   deriveCantonPrivyPartyId,
-  deriveCantonPrivyPartyHint,
   deriveCantonPrivyStableId,
   suggestCantonPrivyPartyHint,
   hexToBytes,
@@ -34,6 +33,10 @@ import {
   type CantonPrivyWalletKind,
 } from "../index.js";
 import { normalizeIdentifier } from "./identifier.js";
+import {
+  CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+  CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+} from "./lifetime.js";
 import { parseCantonPrivyOperationReceipt } from "./operation.js";
 import { registerCantonPrivyProvider } from "./registry.js";
 import {
@@ -112,7 +115,6 @@ const MESSAGE_CONTROL_PATTERN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/u;
 const LONE_SURROGATE_PATTERN = /\p{Cs}/u;
 const MIN_MESSAGE_BYTES = 64;
 const MAX_MESSAGE_BYTES = 8_192;
-const DEFAULT_PREPARED_TTL_MS = 5 * 60_000;
 const PREPARE_EXECUTE_KEYS = [
   "commands",
   "commandId",
@@ -178,7 +180,7 @@ export function createCip103ProviderCore<TContext>(options: {
   }
   const allowMessage = options.allowMessage;
   const maxPreparedTtlMs = validateRequestTtl(
-    options.maxPreparedTtlMs ?? DEFAULT_PREPARED_TTL_MS,
+    options.maxPreparedTtlMs ?? CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
   );
   const now = options.now ?? Date.now;
   const abortPhase: CantonPrivyErrorPhase =
@@ -910,17 +912,6 @@ const SUGGESTED_HINT_LOOKUPS = 4;
 /** How many such batches discovery asks for, at most, before it gives up confirming a free hint (16 hints). */
 const MAX_SUGGESTION_BATCHES = 4;
 /**
- * The `listParties` refusals that mean "this backend will not list" rather than a failure: -32601 (an rc.6 or older
- * server), 4200, and 4100 (an rc.6-era `resolveAccount` that allows only the ops it knew). Discovery then falls back to
- * rc.6's behaviour instead of failing every default onboarding.
- */
-const LIST_UNAVAILABLE_CODES: ReadonlySet<number> = new Set([
-  CODES.methodNotFound,
-  CODES.unsupportedMethod,
-  CODES.unauthorized,
-]);
-
-/**
  * `partyHint` as onboarding accepts it: trimmed, bounded, without `::`, and a party ID node-sdk's `buildExternalPartyId`
  * accepts (Daml-LF Party characters, no trailing `:`, at most 255 characters).
  */
@@ -938,26 +929,22 @@ function validatePartyHint(value: unknown, publicKeyBase64: string): string {
   return partyHint;
 }
 
-/** A party list and whether the backend looked up the requested hints (false: they are unchecked, none is known free). */
-interface CheckedPartyList extends CantonPrivyPartyList {
-  readonly hintsChecked: boolean;
-}
-
 /**
  * The key's parties, from the backend's `listParties`, checked: each is in the key's namespace and its hint is the part
- * before `::`. Null when the backend does not offer or refuses `listParties` ({@link LIST_UNAVAILABLE_CODES}). Any
- * other failure is thrown, marked not submitted (a listing submits nothing).
+ * before `::`, and the answer carries nothing else. Any failure (-32601, 4100 and 4200 included) is thrown, marked not
+ * submitted (a listing submits nothing).
  */
 async function readPartyList(
   client: CantonPrivyCip103Client,
   publicKeyBase64: string,
-  hints: readonly string[],
+  hints: readonly [string, ...string[]],
   signal: AbortSignal | undefined,
-): Promise<CheckedPartyList | null> {
+): Promise<CantonPrivyPartyList> {
   const fingerprint = deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64);
-  // Any party ID in the key's namespace names the account; only its key counts.
+  // Any party ID in the key's namespace names the account; only its key counts. The first requested hint is a valid
+  // suggestion, so its party ID always is.
   const account: CantonPrivyCip103Account = Object.freeze({
-    partyId: `${deriveCantonPrivyPartyHint(publicKeyBase64)}::${fingerprint}`,
+    partyId: `${hints[0]}::${fingerprint}`,
     publicKeyBase64,
   });
   let listed: unknown;
@@ -970,7 +957,6 @@ async function readPartyList(
     );
   } catch (error) {
     if (error instanceof CantonPrivyCip103Error) {
-      if (LIST_UNAVAILABLE_CODES.has(error.code)) return null;
       if (error.data?.["submitted"] === false) throw error;
       throw new CantonPrivyCip103Error(error.code, error.message, {
         ...error.data,
@@ -987,9 +973,9 @@ async function readPartyList(
     );
   if (
     !isRecord(listed) ||
+    !hasOnlyKeys(listed, ["parties", "complete"]) ||
     !Array.isArray(listed["parties"]) ||
-    typeof listed["complete"] !== "boolean" ||
-    (listed["hintsChecked"] !== undefined && listed["hintsChecked"] !== false)
+    typeof listed["complete"] !== "boolean"
   ) {
     throw invalid();
   }
@@ -1019,16 +1005,15 @@ async function readPartyList(
   return Object.freeze({
     parties: Object.freeze(parties),
     complete: listed["complete"],
-    hintsChecked: listed["hintsChecked"] !== false,
   });
 }
 
 /**
- * What discovery found: the checked list (null when the backend cannot list) and a hint confirmed free, or undefined
- * when none could be confirmed (every suggestion asked was taken).
+ * What discovery found: the checked list and a hint confirmed free, or undefined when none could be confirmed (every
+ * suggestion asked was taken).
  */
 interface PartyDiscovery {
-  readonly list: CantonPrivyPartyList | null;
+  readonly list: CantonPrivyPartyList;
   readonly suggestedHint: string | undefined;
 }
 
@@ -1037,11 +1022,8 @@ interface PartyDiscovery {
  * the next {@link SUGGESTED_HINT_LOOKUPS} suggestions (`base`, `base-2`, ...) exactly, so when the participant's list is
  * incomplete the suggestion is still one the backend checked: while every hint asked so far is taken, the next batch is
  * asked, up to {@link MAX_SUGGESTION_BATCHES}. With none confirmed free after that, `suggestedHint` is undefined and the
- * parties found so far are still returned (onboarding may recover one; listing throws `STATE_CONFLICT`). When the
- * backend says it could not check the hints (`hintsChecked: false`), the parties it found are returned with rc.6's
- * default hint, as for a backend that cannot list. A backend that cannot list answers `list: null` and rc.6's default hint (onboarding then recovers that
- * party when it exists, or creates it). Read-only: the backend's `findParty` op, which may record a party, is never
- * called here.
+ * parties found so far are still returned (onboarding may recover one; listing throws `STATE_CONFLICT`). Any listing
+ * failure is thrown. Read-only: the backend's `findParty` op, which may record a party, is never called here.
  */
 async function discoverParties(
   client: CantonPrivyCip103Client,
@@ -1058,35 +1040,17 @@ async function discoverParties(
       a.partyHint < b.partyHint ? -1 : a.partyHint > b.partyHint ? 1 : 0,
     );
   for (let batch = 0; batch < MAX_SUGGESTION_BATCHES; batch += 1) {
-    const hints = Array.from({ length: SUGGESTED_HINT_LOOKUPS }, (_, index) => {
-      const ordinal = batch * SUGGESTED_HINT_LOOKUPS + index + 1;
-      return ordinal === 1 ? base : `${base}-${ordinal}`;
-    });
+    const hintAt = (ordinal: number) =>
+      ordinal === 1 ? base : `${base}-${ordinal}`;
+    const first = batch * SUGGESTED_HINT_LOOKUPS + 1;
+    const hints: readonly [string, ...string[]] = [
+      hintAt(first),
+      ...Array.from({ length: SUGGESTED_HINT_LOOKUPS - 1 }, (_, index) =>
+        hintAt(first + index + 1),
+      ),
+    ];
     const list = await readPartyList(client, publicKeyBase64, hints, signal);
-    if (list === null) {
-      if (batch > 0) break;
-      return Object.freeze({
-        list: null,
-        suggestedHint: deriveCantonPrivyPartyHint(publicKeyBase64),
-      });
-    }
     for (const party of list.parties) found.set(party.partyId, party);
-    if (!list.hintsChecked) {
-      // The backend could not look the hints up (an incomplete list, no exact lookup): keep the parties it found, so a
-      // hosted one is still recovered, and offer only rc.6's default hint, as a backend that cannot list does, unless
-      // that hint is one of the found parties (then no hint can be confirmed free).
-      const parties = sorted();
-      const legacyHint = deriveCantonPrivyPartyHint(publicKeyBase64);
-      return Object.freeze({
-        list: Object.freeze({
-          parties: Object.freeze(parties),
-          complete: false,
-        }),
-        suggestedHint: parties.some((party) => party.partyHint === legacyHint)
-          ? undefined
-          : legacyHint,
-      });
-    }
     for (const hint of hints) asked.add(hint);
     const parties = sorted();
     const suggestedHint = suggestCantonPrivyPartyHint({
@@ -1103,7 +1067,7 @@ async function discoverParties(
       });
     }
   }
-  // Every suggestion asked was taken (or the backend stopped listing): keep what was found, confirm no hint.
+  // Every suggestion asked was taken: keep what was found, confirm no hint.
   return Object.freeze({
     list: Object.freeze({
       parties: Object.freeze(sorted()),
@@ -1116,9 +1080,7 @@ async function discoverParties(
 /**
  * Every party the key controls on this participant, and a short hint for another one that the backend confirmed free:
  * the shared core of `listCantonPrivyParties`. Read-only: nothing is approved, signed, submitted or recorded (the
- * backend's `findParty` op is never called). A backend that does not offer or refuses `listParties` (an rc.6 server,
- * or an rc.6-era `resolveAccount`) answers `{ parties: [], complete: false }` with rc.6's default hint as
- * `suggestedHint`: onboarding with it recovers that party when it exists, or creates it.
+ * backend's `findParty` op is never called). A listing failure is thrown, not submitted.
  */
 export async function listPartiesCore(options: {
   readonly client: CantonPrivyCip103Client;
@@ -1153,25 +1115,24 @@ export async function listPartiesCore(options: {
     );
   }
   return Object.freeze({
-    parties: list?.parties ?? Object.freeze([]),
-    complete: list?.complete ?? false,
+    parties: list.parties,
+    complete: list.complete,
     suggestedHint,
   });
 }
 
 /**
- * What a lookup-only `findParty` answered: `found` (this participant has the party), `not-found` (the backend answered
- * that it does not), or `unavailable` (the backend has no lookup, -32601, so nothing is known either way).
+ * What a lookup-only `findParty` answered: `found` (this participant has the party) or `not-found` (the backend answered
+ * that it does not).
  */
 export type CantonPrivyPartyLookup =
   | { readonly status: "found"; readonly partyId: string }
-  | { readonly status: "not-found" }
-  | { readonly status: "unavailable" };
+  | { readonly status: "not-found" };
 
 /**
  * Looks up the exact party `partyHint::fingerprint` with the backend's `findParty`, and only that: the lookup-only half
  * of onboarding, for a recovery or a choice that must never approve, sign, prepare or allocate. Only a positive answer
- * is `not-found`; a backend without `findParty` (-32601) is `unavailable`. Any other lookup failure is thrown.
+ * is `not-found`; any lookup failure (-32601 included) is thrown, not submitted.
  */
 export async function lookUpPartyCore(options: {
   readonly client: CantonPrivyCip103Client;
@@ -1207,10 +1168,7 @@ export async function lookUpPartyCore(options: {
   return Object.freeze({ status: answer });
 }
 
-/**
- * {@link lookUpPartyCore} as a party ID or null: null both when the backend answered not found and when it has no
- * lookup (-32601). Callers that must tell those apart use {@link lookUpPartyCore}.
- */
+/** {@link lookUpPartyCore} as a party ID, or null when the backend answered not found. */
 export async function findPartyCore(options: {
   readonly client: CantonPrivyCip103Client;
   readonly publicKeyBase64: string;
@@ -1225,14 +1183,15 @@ export async function findPartyCore(options: {
  * Creates or recovers the party whose key is the seam's wallet.
  *
  * Which party: `partyHint` when given. Otherwise the backend's `listParties` is read first: a party this participant
- * hosts is recovered (the rc.6 default `privy-<16 hex>` first, else the first by hint), and with none a new party is
- * created under a short suggested hint (`hintBase`, else `wallet`, made unique) when the list is complete. A backend
- * without `listParties`, or an incomplete list with no hosted party, keeps the rc.6 default hint.
+ * hosts is recovered (the first by hint), and with none a new party is created under a short suggested hint
+ * (`hintBase`, else `wallet`, made unique) when the list is complete. An incomplete list with no hosted party is read
+ * once more; still incomplete with none hosted, onboarding rejects with `STATE_CONFLICT` (retryable) before anything is
+ * prepared, approved or signed: list the parties and pass `partyHint`.
  *
  * Then backend `findParty` looks up the exact party `partyHint::fingerprint`: when it exists, it is returned as
  * `recovered` and nothing is approved, signed or submitted. Otherwise: backend `prepareParty`, check the prepared
- * topology, `authorize`, recheck, `sign`, recheck and verify, backend `allocateParty`. A backend without `findParty`
- * (-32601, an rc.5 server) goes straight to creation; any other lookup failure is thrown, never followed by a creation.
+ * topology, `authorize`, recheck, `sign`, recheck and verify, backend `allocateParty`. A lookup failure (-32601
+ * included) is thrown, never followed by a creation.
  * Topology signing is outside CIP-0103; this is the one call that is not a provider method.
  */
 export async function runOnboardingCore<TContext>(options: {
@@ -1273,7 +1232,7 @@ export async function runOnboardingCore<TContext>(options: {
     validateIdentifier(options.requestId, "requestId");
   }
   const maxPreparedTtlMs = validateRequestTtl(
-    options.maxPreparedTtlMs ?? DEFAULT_PREPARED_TTL_MS,
+    options.maxPreparedTtlMs ?? CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
   );
   const now = options.now ?? Date.now;
   const controller = new AbortController();
@@ -1284,20 +1243,35 @@ export async function runOnboardingCore<TContext>(options: {
     if (givenHint !== undefined) {
       partyHint = givenHint;
     } else {
-      let discovery: PartyDiscovery;
-      try {
-        discovery = await discoverParties(
-          client,
-          publicKeyBase64,
-          options.hintBase,
-          signal,
-        );
-      } catch (error) {
+      const discover = async (): Promise<PartyDiscovery> => {
+        let discovery: PartyDiscovery;
+        try {
+          discovery = await discoverParties(
+            client,
+            publicKeyBase64,
+            options.hintBase,
+            signal,
+          );
+        } catch (error) {
+          throwIfAborted(signal, abortPhase);
+          throw error;
+        }
         throwIfAborted(signal, abortPhase);
-        throw error;
+        return discovery;
+      };
+      // An incomplete list that shows no hosted party is scanned once more before onboarding gives up.
+      const chosen =
+        chooseDefaultHint(await discover()) ??
+        chooseDefaultHint(await discover());
+      if (chosen === undefined) {
+        throw new CantonPrivyError(
+          "STATE_CONFLICT",
+          "state",
+          "This participant's party list is incomplete and shows no party of this key: list the parties (listCantonPrivyParties) and pass partyHint.",
+          { retryable: true },
+        );
       }
-      throwIfAborted(signal, abortPhase);
-      partyHint = chooseDefaultHint(discovery, publicKeyBase64);
+      partyHint = chosen;
     }
     const partyId = `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`;
     const requestId = validateIdentifier(
@@ -1311,7 +1285,6 @@ export async function runOnboardingCore<TContext>(options: {
     });
     let exists: boolean;
     try {
-      // No lookup (-32601) creates the party as rc.5 did.
       exists =
         (await findExistingParty(client, account, partyHint, signal)) ===
         "found";
@@ -1419,34 +1392,32 @@ export async function runOnboardingCore<TContext>(options: {
 }
 
 /**
- * The hint onboarding uses when the app gave none: with no list (a backend that cannot list), rc.6's default; else a
- * hosted party of the key (rc.6's default first, then the first by hint, so the pick is deterministic); else, when the
- * list is complete, the short new hint discovery confirmed free. When the list is incomplete and showed no hosted party,
- * another one may exist beyond it, so onboarding never opens a new short hint then: it keeps rc.6's default, which is
- * the same party for the key every time (recovered when it exists, else created, as in rc.6). Apps that let the user choose among several parties call `listCantonPrivyParties`
- * first and pass `partyHint`.
+ * The hint onboarding uses when the app gave none: the first hosted party of the key by hint (so the pick is
+ * deterministic); else, when the list is complete, the short new hint discovery confirmed free. Undefined when the list
+ * is incomplete and shows no hosted party: another one may exist beyond it, so onboarding never creates a party then
+ * (it scans again, then refuses with `STATE_CONFLICT`). Apps that let the user choose among several parties call
+ * `listCantonPrivyParties` first and pass `partyHint`.
  */
-function chooseDefaultHint(
-  discovery: PartyDiscovery,
-  publicKeyBase64: string,
-): string {
+function chooseDefaultHint(discovery: PartyDiscovery): string | undefined {
   const { list, suggestedHint } = discovery;
-  const legacy = deriveCantonPrivyPartyHint(publicKeyBase64);
-  if (list === null) return legacy;
-  const hosted = list.parties.filter((party) => party.hostedHere);
-  const existing =
-    hosted.find((party) => party.partyHint === legacy) ?? hosted[0];
-  if (existing !== undefined) return existing.partyHint;
-  if (!list.complete || suggestedHint === undefined) return legacy;
+  const hosted = list.parties.find((party) => party.hostedHere);
+  if (hosted !== undefined) return hosted.partyHint;
+  if (!list.complete) return undefined;
+  if (suggestedHint === undefined) {
+    throw new CantonPrivyError(
+      "STATE_CONFLICT",
+      "state",
+      "No free party hint could be confirmed for this key: pass partyHint.",
+    );
+  }
   return suggestedHint;
 }
 
-type PartyLookupAnswer = "found" | "not-found" | "unavailable";
+type PartyLookupAnswer = "found" | "not-found";
 
 /**
- * Whether the backend found the exact party. A backend without the lookup (-32601) answers `unavailable` (onboarding
- * then creates the party as rc.5 did). Any other failure is thrown, marked not submitted (a lookup submits nothing), so
- * a failed lookup never leads to a creation.
+ * Whether the backend found the exact party. Any failure (-32601 included) is thrown, marked not submitted (a lookup
+ * submits nothing), so a failed lookup never leads to a creation.
  */
 async function findExistingParty(
   client: CantonPrivyCip103Client,
@@ -1464,7 +1435,6 @@ async function findExistingParty(
     );
   } catch (error) {
     if (error instanceof CantonPrivyCip103Error) {
-      if (error.code === CODES.methodNotFound) return "unavailable";
       if (error.data?.["submitted"] === false) throw error;
       throw new CantonPrivyCip103Error(error.code, error.message, {
         ...error.data,
@@ -1591,11 +1561,15 @@ function validateClient(value: unknown): CantonPrivyCip103Client {
 // Helpers the wallet seams share.
 
 export function validateRequestTtl(value: number): number {
-  if (!Number.isSafeInteger(value) || value < 1 || value > 15 * 60_000) {
+  if (
+    !Number.isSafeInteger(value) ||
+    value < 1 ||
+    value > CANTON_PRIVY_MAX_PREPARED_TTL_MS
+  ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "The Canton signing request lifetime must be between 1 ms and 15 minutes.",
+      "maxPreparedTtlMs must be a whole number of milliseconds from 1 ms to 24 hours.",
     );
   }
   return value;

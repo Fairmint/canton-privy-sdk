@@ -1,8 +1,13 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 
+import { PreparedTransaction } from "@canton-network/core-ledger-proto";
+import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
 import { describe, expect, it } from "vitest";
 
-import { deriveCantonEd25519PublicKeyFingerprint } from "@fairmint/canton-privy-sdk";
+import {
+  base64ToBytes,
+  deriveCantonEd25519PublicKeyFingerprint,
+} from "@fairmint/canton-privy-sdk";
 import {
   createCantonPrivyCip103Provider,
   createCantonPrivyFetchClient,
@@ -16,6 +21,7 @@ import {
 import { SimulationRuntime, managedPolicy } from "./runtime.js";
 import {
   SIMULATION_AUDIENCE,
+  SIMULATION_SYNCHRONIZER_ID,
   decodeSimulationPathname,
   noteCommand,
 } from "./simulationService.js";
@@ -225,7 +231,6 @@ describe("InMemoryPrivyAdapter", () => {
     const authorizationKey = authorizationKeys.get();
     const input = {
       externalId: "managed-wallet-1",
-      chainType: "canton" as const,
       displayName: "Managed wallet",
       ownerAuthorizationPublicKeyDerBase64: authorizationKey.publicKeyDerBase64,
       policyIds: ["policy-1"] as const,
@@ -260,6 +265,57 @@ describe("SimulationRuntime", () => {
     });
     expect(runtime.getState().parties[0]?.createdAt).toBe(
       "2031-04-05T06:07:08.000Z",
+    );
+  });
+
+  it("prepares on the injected clock, so the backend accepts the transaction's preparation time", async () => {
+    // Years from the real clock: a participant preparing on Date.now() would be refused outside the prepare call.
+    const now = Date.parse("2031-04-05T06:07:08.000Z");
+    const runtime = new SimulationRuntime({ now: () => now });
+    const created = await runtime.createManagedParty({
+      requestId: "managed-fixed-clock-party",
+      partyHint: "managed-party",
+    });
+    const noted = await runtime.recordManagedNote({
+      requestId: "managed-fixed-clock-note",
+      partyId: created.operation.partyId,
+      note: "Prepared on the runtime's clock.",
+    });
+    expect(noted.operation).toMatchObject({
+      kind: "transaction",
+      outcome: "executed",
+    });
+  });
+
+  it("prepares under the scheme the backend asks for, carrying its maxRecordTime under V3", async () => {
+    const now = Date.parse("2031-04-05T06:07:08.000Z");
+    const runtime = new SimulationRuntime({ now: () => now });
+    const created = await runtime.createManagedParty({
+      requestId: "managed-v3-party",
+      partyHint: "managed-party",
+    });
+    const partyId = created.operation.partyId;
+    const maxRecordTime = new Date(now + 60_000).toISOString();
+    const prepared = await runtime.ledger.transactions.prepareSubmission({
+      partyId,
+      commandId: "v3-note",
+      command: noteCommand(partyId, "Prepared under V3."),
+      disclosedContracts: [],
+      synchronizerId: SIMULATION_SYNCHRONIZER_ID,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+      maxRecordTime,
+    });
+    expect(prepared.hashingSchemeVersion).toBe("HASHING_SCHEME_VERSION_V3");
+    const bytes = base64ToBytes(prepared.preparedTransaction);
+    expect(PreparedTransaction.fromBinary(bytes).metadata?.maxRecordTime).toBe(
+      BigInt(Date.parse(maxRecordTime)) * 1_000n,
+    );
+    const hash = await computePreparedTransactionHash(
+      bytes,
+      "HASHING_SCHEME_VERSION_V3",
+    );
+    expect(prepared.preparedTransactionHashHex).toBe(
+      Buffer.from(hash).toString("hex"),
     );
   });
 

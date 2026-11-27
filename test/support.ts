@@ -1,6 +1,7 @@
 /** Test fixtures shared by the provider, onboarding and managed-wallet suites. */
-import { createHash } from "node:crypto";
 
+import { PreparedTransaction } from "@canton-network/core-ledger-proto";
+import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
 import { vi } from "vitest";
 
 import {
@@ -22,6 +23,9 @@ import {
   type PrivyManagedWalletRecord,
   type PrivyManagedWalletAdapter,
 } from "../src/server.js";
+import { TEST_PARTICIPANT_UID, generatedTopology } from "./topology.js";
+
+export { TEST_PARTICIPANT_UID } from "./topology.js";
 
 export const SECRET = "test-binding-secret-with-32-bytes!!";
 export const AUDIENCE = "explorer";
@@ -109,16 +113,147 @@ export async function createAuthorizationKey() {
   };
 }
 
-export function createTestLedger() {
+export type TestHashingScheme =
+  "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3";
+
+/**
+ * A real prepared transaction (one create node acting as `partyId`), as the JSON API returns it, with its Canton hash
+ * computed by `@canton-network/core-tx-hashing`. A different `note` or `commandId` gives a different hash, as Canton's
+ * prepared transactions differ per prepare.
+ */
+export async function buildPreparedTransaction(input: {
+  readonly partyId: string;
+  readonly commandId: string;
+  readonly note?: string;
+  readonly synchronizerId?: string;
+  readonly scheme?: TestHashingScheme;
+  /** The metadata's `actAs` (defaults to `[partyId]`). */
+  readonly actAs?: readonly string[];
+  /** The metadata's `maxRecordTime` (ISO-8601), as a participant sets it from the prepare request. */
+  readonly maxRecordTime?: string;
+  /** The metadata's `preparationTime` in milliseconds (defaults to `Date.now()`, as a participant prepares now). */
+  readonly preparationTimeMs?: number;
+}): Promise<{
+  preparedTransaction: string;
+  preparedTransactionHashHex: string;
+  hashingSchemeVersion: TestHashingScheme;
+}> {
+  const scheme = input.scheme ?? "HASHING_SCHEME_VERSION_V2";
+  const templateId = {
+    packageId: "ab".repeat(32),
+    moduleName: "Test",
+    entityName: "Note",
+  };
+  const bytes = PreparedTransaction.toBinary(
+    PreparedTransaction.create({
+      transaction: {
+        version: "2.1",
+        roots: ["0"],
+        nodes: [
+          {
+            nodeId: "0",
+            versionedNode: {
+              oneofKind: "v1",
+              v1: {
+                nodeType: {
+                  oneofKind: "create",
+                  create: {
+                    lfVersion: "2.1",
+                    contractId: `00${"cd".repeat(33)}`,
+                    packageName: "test",
+                    templateId,
+                    argument: {
+                      sum: {
+                        oneofKind: "record",
+                        record: {
+                          recordId: templateId,
+                          fields: [
+                            {
+                              label: "owner",
+                              value: {
+                                sum: {
+                                  oneofKind: "party",
+                                  party: input.partyId,
+                                },
+                              },
+                            },
+                            {
+                              label: "note",
+                              value: {
+                                sum: {
+                                  oneofKind: "text",
+                                  text: input.note ?? "",
+                                },
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    },
+                    signatories: [input.partyId],
+                    stakeholders: [input.partyId],
+                  },
+                },
+              },
+            },
+          },
+        ],
+        nodeSeeds: [{ nodeId: 0, seed: new Uint8Array(32).fill(1) }],
+      },
+      metadata: {
+        submitterInfo: {
+          actAs: [...(input.actAs ?? [input.partyId])],
+          commandId: input.commandId,
+        },
+        synchronizerId: input.synchronizerId ?? SYNCHRONIZER,
+        transactionUuid: "53a00b41-b390-4313-80eb-f3ae2f7112e1",
+        preparationTime:
+          BigInt(input.preparationTimeMs ?? Date.now()) * 1_000n + 48n,
+        inputContracts: [],
+        // Canton's timestamps are microseconds since the epoch.
+        ...(input.maxRecordTime !== undefined
+          ? { maxRecordTime: BigInt(Date.parse(input.maxRecordTime)) * 1_000n }
+          : {}),
+      },
+    }),
+  );
+  return {
+    preparedTransaction: bytesToBase64(bytes),
+    preparedTransactionHashHex: toHex(
+      await computePreparedTransactionHash(bytes, scheme),
+    ),
+    hashingSchemeVersion: scheme,
+  };
+}
+
+/**
+ * A participant in memory. Like `createNodeSdkCip103Ledger`, it prepares under the requested scheme (or `scheme`, a
+ * participant answering another) and, under V3, writes the backend's required `maxRecordTime` into the transaction's
+ * metadata. It prepares at `now()` (the backend's clock in tests with a fixed one).
+ */
+export function createTestLedger(
+  options: {
+    readonly scheme?: TestHashingScheme;
+    readonly now?: () => number;
+  } = {},
+) {
+  const now = options.now ?? Date.now;
   let hashes = 0;
   const prepareSubmission = vi.fn<CantonPrivyCip103Ledger["prepareSubmission"]>(
-    async () => {
+    async (input) => {
       hashes += 1;
-      return {
-        preparedTransaction: bytesToBase64(new TextEncoder().encode("tx")),
-        preparedTransactionHashHex: hashes.toString(16).padStart(64, "0"),
-        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
-      };
+      // A fresh transaction (and hash) per prepare, as Canton's prepared transactions differ.
+      return buildPreparedTransaction({
+        partyId: input.partyId,
+        commandId: input.commandId,
+        synchronizerId: input.synchronizerId,
+        note: String(hashes),
+        scheme: options.scheme ?? input.hashingSchemeVersion,
+        preparationTimeMs: now(),
+        ...(input.hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
+          ? { maxRecordTime: input.maxRecordTime }
+          : {}),
+      });
     },
   );
   const executeSubmissionAndWait = vi.fn<
@@ -131,39 +266,41 @@ export function createTestLedger() {
 }
 
 /**
- * A participant's party onboarding in memory. `allocate` is idempotent. The multi-hash is fresh per call unless
- * `deterministicMultiHash`, when it is the same for the same party (as Canton may give for the same key, hint and
- * synchronizer), so a repeat onboarding is the same operation. With `lookup`, it also implements `findParty` (an rc.6
- * participant port); without it, the backend answers `findParty` with -32601, as an rc.5 port.
+ * A participant's party onboarding in memory. `allocate` is idempotent. `generateTopology` returns the real topology a
+ * Canton 3.7 participant generates for the key and hint (proto v31, or v30 with `protoVersion: 30`), hosted on
+ * {@link TEST_PARTICIPANT_UID}, with the visualizer oracle's multi-hash: deterministic for a party, as Canton's is, so
+ * a repeat onboarding signs the same hash. `findParty` looks a party up exactly and `listParties` lists every known
+ * party in the key's namespace (complete unless `list.complete` is false).
  */
 export function createTestPartyLedger(
   options: {
-    readonly deterministicMultiHash?: boolean;
-    readonly lookup?: boolean;
+    readonly protoVersion?: 30 | 31;
     /** Parties the participant already has. */
     readonly existing?: readonly string[];
     /** `hostedHere` of every party found; defaults to true. */
     readonly hostedHere?: boolean;
-    /** Offer `listParties` (every known party in the key's namespace); `complete` defaults to true. */
-    readonly list?: boolean | { readonly complete: boolean };
+    /** What `listParties` answers as `complete`; defaults to true. */
+    readonly list?: { readonly complete: boolean };
     /** Parties the participant knows but does not host. */
     readonly notHosted?: readonly string[];
   } = {},
 ) {
   const parties = new Set<string>(options.existing ?? []);
-  let generated = 0;
+  const participantId = vi.fn<CantonPrivyPartyLedger["participantId"]>(
+    async () => TEST_PARTICIPANT_UID,
+  );
   const generateTopology = vi.fn<CantonPrivyPartyLedger["generateTopology"]>(
     async (input) => {
-      generated += 1;
       const partyId = `${input.partyHint}::${input.publicKeyFingerprint}`;
-      const digest = options.deterministicMultiHash
-        ? createHash("sha256").update(partyId).digest("hex")
-        : generated.toString(16).padStart(64, "0");
       return {
         partyId,
-        // Starts with 0x12 0x20, as Canton's SHA-256 topology multi-hash does.
-        multiHashHex: `1220${digest}`,
-        topologyTransactions: ["dG9wb2xvZ3k="],
+        ...(await generatedTopology({
+          partyId,
+          publicKeyBase64: input.publicKeyBase64,
+          ...(options.protoVersion !== undefined
+            ? { protoVersion: options.protoVersion }
+            : {}),
+        })),
       };
     },
   );
@@ -172,14 +309,13 @@ export function createTestPartyLedger(
     parties.add(input.partyId);
     return { outcome: existed ? "already-existed" : "created" };
   });
-  const findParty = vi.fn<NonNullable<CantonPrivyPartyLedger["findParty"]>>(
-    async (input) =>
-      parties.has(input.partyId)
-        ? { exists: true, hostedHere: options.hostedHere ?? true }
-        : { exists: false },
+  const findParty = vi.fn<CantonPrivyPartyLedger["findParty"]>(async (input) =>
+    parties.has(input.partyId)
+      ? { exists: true, hostedHere: options.hostedHere ?? true }
+      : { exists: false },
   );
   const notHosted = new Set<string>(options.notHosted ?? []);
-  const listParties = vi.fn<NonNullable<CantonPrivyPartyLedger["listParties"]>>(
+  const listParties = vi.fn<CantonPrivyPartyLedger["listParties"]>(
     async (input) => ({
       parties: [
         ...[...parties].map((partyId) => ({
@@ -190,14 +326,15 @@ export function createTestPartyLedger(
       ].filter((party) =>
         party.partyId.endsWith(`::${input.publicKeyFingerprint}`),
       ),
-      complete: typeof options.list === "object" ? options.list.complete : true,
+      complete: options.list?.complete ?? true,
     }),
   );
   return {
+    participantId,
     generateTopology,
     allocate,
-    ...(options.lookup ? { findParty } : {}),
-    ...(options.list ? { listParties } : {}),
+    findParty,
+    listParties,
     parties,
     findPartyMock: findParty,
     listPartiesMock: listParties,
@@ -226,6 +363,7 @@ export async function createTestBackend(
       typeof createCantonPrivyCip103Backend<TestAuth>
     >[0]["onError"];
     readonly ttlMs?: number;
+    readonly hashingSchemeVersion?: TestHashingScheme;
     /** Use the backend's default command policy instead of the token-wallet rules alone. */
     readonly defaultPolicy?: boolean;
     readonly tokenWallet?: Parameters<
@@ -233,7 +371,9 @@ export async function createTestBackend(
     >[0]["tokenWallet"];
   } = {},
 ) {
-  const ledger = options.ledger ?? createTestLedger();
+  const ledger =
+    options.ledger ??
+    createTestLedger(options.now !== undefined ? { now: options.now } : {});
   const partyLedger = options.partyLedger ?? createTestPartyLedger();
   const backend = await createCantonPrivyCip103Backend<TestAuth>({
     audience: AUDIENCE,
@@ -257,6 +397,9 @@ export async function createTestBackend(
       ? { tokenWallet: options.tokenWallet }
       : {}),
     ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
+    ...(options.hashingSchemeVersion !== undefined
+      ? { hashingSchemeVersion: options.hashingSchemeVersion }
+      : {}),
     synchronizerId: SYNCHRONIZER,
     onboarding: { ledger: partyLedger, authorizeParty: () => true },
   });
@@ -277,21 +420,17 @@ export function createManagedAdapter(
   const walletFor = (externalId: string): PrivyManagedWalletRecord => ({
     walletId: options.walletId ?? "wallet-1",
     externalId,
-    chainType: "canton",
     address: key.address,
     publicKeyBase64: key.publicKeyBase64,
     ownerAuthorizationPublicKeyDerBase64: authorizationKey.publicKeyDerBase64,
+    additionalSignerIds: [],
     policyIds: options.policyIds ?? ["policy-1"],
   });
-  const findWalletByExternalIds = vi.fn<
-    PrivyManagedWalletAdapter["findWalletByExternalIds"]
-  >(async ({ externalIds }) => {
-    if (options.existing) return walletFor(externalIds[0]);
-    for (const externalId of externalIds) {
-      const wallet = wallets.get(externalId);
-      if (wallet) return wallet;
-    }
-    return null;
+  const findWalletByExternalId = vi.fn<
+    PrivyManagedWalletAdapter["findWalletByExternalId"]
+  >(async ({ externalId }) => {
+    if (options.existing) return walletFor(externalId);
+    return wallets.get(externalId) ?? null;
   });
   const createWallet = vi.fn<PrivyManagedWalletAdapter["createWallet"]>(
     async (input) => {
@@ -303,7 +442,7 @@ export function createManagedAdapter(
   const rawSign = vi.fn<PrivyManagedWalletAdapter["rawSign"]>(
     async ({ payloadHex }) => ({ signatureHex: await key.signHex(payloadHex) }),
   );
-  return { findWalletByExternalIds, createWallet, rawSign };
+  return { findWalletByExternalId, createWallet, rawSign };
 }
 
 export function allowAllPolicy(
@@ -331,7 +470,6 @@ export function managedWallet(
   return {
     kind: "privy-managed",
     resourceKey: "devnet/5n/user-1",
-    chainType: "canton",
     displayName: "User 1 Canton wallet",
     authorizationKey,
     privy,

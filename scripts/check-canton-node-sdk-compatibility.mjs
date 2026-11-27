@@ -8,10 +8,21 @@ const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const compatibilityDir = mkdtempSync(
   join(tmpdir(), "canton-privy-node-sdk-compatibility-"),
 );
-/** The node-sdk this package pins (its external-party discovery is a runtime dependency), unless one is requested. */
-const pinnedNodeSdkVersion = JSON.parse(
+const packageJson = JSON.parse(
   readFileSync(join(packageRoot, "package.json"), "utf8"),
-).dependencies["@fairmint/canton-node-sdk"];
+);
+// node-sdk is an optional peer, used only by the `/node-sdk` entry; the core never imports it.
+if (
+  typeof packageJson.peerDependencies?.["@fairmint/canton-node-sdk"] !==
+  "string"
+) {
+  throw new Error(
+    "package.json must list @fairmint/canton-node-sdk in peerDependencies (optional, for the /node-sdk entry).",
+  );
+}
+/** The node-sdk the tests run against (the devDependency pin), unless one is requested. */
+const pinnedNodeSdkVersion =
+  packageJson.devDependencies["@fairmint/canton-node-sdk"];
 const requestedNodeSdkVersion =
   process.env.CANTON_NODE_SDK_VERSION?.trim() || pinnedNodeSdkVersion;
 let tarballPath;
@@ -25,7 +36,7 @@ let tarballPath;
  */
 const RUNTIME_SMOKE = `
 import assert from "node:assert/strict";
-import { generateKeyPairSync, sign as nodeSign } from "node:crypto";
+import { createHash, generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { createRequire } from "node:module";
 import {
   bytesToBase64,
@@ -39,14 +50,19 @@ import {
 import {
   createCantonPrivyCip103Backend,
   createCantonPrivyServer,
-  createNodeSdkCip103Ledger,
-  createNodeSdkPartyLedger,
   createCantonPrivyCip103Provider as createManagedProvider,
   createInMemoryCantonPrivyReplayStore,
   onboardCantonPrivyParty,
   onboardCantonPrivyParty as onboardManagedParty,
 } from "@fairmint/canton-privy-sdk/server";
+import {
+  createNodeSdkCantonPrivyServer,
+  createNodeSdkCip103Ledger,
+  createNodeSdkPartyLedger,
+} from "@fairmint/canton-privy-sdk/node-sdk";
 import { onboardCantonPrivyParty as onboardUserSignedParty } from "@fairmint/canton-privy-sdk/browser";
+import { PreparedTransaction, TopologyTransaction } from "@canton-network/core-ledger-proto";
+import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
 
 const require = createRequire(import.meta.url);
 const Wallets = require("@fairmint/canton-node-sdk/wallets");
@@ -75,6 +91,60 @@ const signRawHashWith = (privateKey, address) => async (input) => {
 const privyWallet = privyCantonWallet(publicKeyBase64);
 const signRawHash = signRawHashWith(pair.privateKey, privyWallet.address);
 
+async function preparedTransactionFor(input, note) {
+  const templateId = { packageId: "ab".repeat(32), moduleName: "Test", entityName: "Note" };
+  const field = (label, sum) => ({ label, value: { sum } });
+  const create = {
+    lfVersion: "2.1",
+    contractId: "00" + "cd".repeat(33),
+    packageName: "test",
+    templateId,
+    argument: {
+      sum: {
+        oneofKind: "record",
+        record: {
+          recordId: templateId,
+          fields: [
+            field("owner", { oneofKind: "party", party: input.partyId }),
+            field("note", { oneofKind: "text", text: note }),
+          ],
+        },
+      },
+    },
+    signatories: [input.partyId],
+    stakeholders: [input.partyId],
+  };
+  const bytes = PreparedTransaction.toBinary(
+    PreparedTransaction.create({
+      transaction: {
+        version: "2.1",
+        roots: ["0"],
+        nodes: [{ nodeId: "0", versionedNode: { oneofKind: "v1", v1: { nodeType: { oneofKind: "create", create } } } }],
+        nodeSeeds: [{ nodeId: 0, seed: new Uint8Array(32).fill(1) }],
+      },
+      metadata: {
+        submitterInfo: { actAs: [input.partyId], commandId: input.commandId },
+        synchronizerId: input.synchronizerId,
+        transactionUuid: "53a00b41-b390-4313-80eb-f3ae2f7112e1",
+        // Prepared now (the backend refuses a transaction prepared outside its prepare call), with the expiry the
+        // backend requires under V3 (V2 has none).
+        preparationTime: BigInt(Date.now()) * 1000n,
+        inputContracts: [],
+        ...(input.hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
+          ? { maxRecordTime: BigInt(Date.parse(input.maxRecordTime)) * 1000n }
+          : {}),
+      },
+    }),
+  );
+  // The backend names the scheme (V2 by default); the participant prepares under it.
+  const hash = await computePreparedTransactionHash(bytes, input.hashingSchemeVersion);
+  return {
+    preparedTransaction: bytesToBase64(bytes),
+    preparedTransactionHashHex: toHex(hash),
+    hashingSchemeVersion: input.hashingSchemeVersion,
+  };
+}
+
 let hashes = 0;
 let failNextPrepare = false;
 const submitted = [];
@@ -87,11 +157,8 @@ const ledger = {
     }
     submitted.push(input.command);
     hashes += 1;
-    return {
-      preparedTransaction: "dHg=",
-      preparedTransactionHashHex: hashes.toString(16).padStart(64, "0"),
-      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
-    };
+    // A real prepared transaction (one create node, fresh per prepare) with its Canton hash: the backend recomputes it.
+    return preparedTransactionFor(input, String(hashes));
   },
   async executeSubmissionAndWait(input) {
     // The backend's ledger-side replay guard: the default 5-minute token lifetime plus the 5-minute skew margin.
@@ -116,14 +183,60 @@ const ledger = {
   },
 };
 const parties = new Set();
-let topologies = 0;
+const participantUid = "participant1::1220" + "ab".repeat(32);
+// Canton's hash: 0x12 0x20 and SHA-256 of the 4-byte big-endian purpose and the bytes.
+const cantonHash = (purpose, bytes) => {
+  const prefix = Buffer.alloc(4);
+  prefix.writeInt32BE(purpose);
+  return Buffer.concat([Buffer.from([0x12, 0x20]), createHash("sha256").update(prefix).update(bytes).digest()]);
+};
+const varint = (value) => {
+  const out = [];
+  while (value >= 0x80) {
+    out.push((value % 0x80) | 0x80);
+    value = Math.floor(value / 0x80);
+  }
+  out.push(value);
+  return out;
+};
 const partyLedger = {
+  async participantId() {
+    return participantUid;
+  },
+  // What a Canton 3.7 participant generates on a protocol 36 synchronizer: one v30 PartyToParticipant transaction,
+  // wrapped in its UntypedVersionedMessage, and its multi-hash.
   async generateTopology(input) {
-    topologies += 1;
+    const partyId = input.partyHint + "::" + input.publicKeyFingerprint;
+    const data = TopologyTransaction.toBinary(
+      TopologyTransaction.create({
+        operation: 1,
+        serial: 1,
+        mapping: {
+          mapping: {
+            oneofKind: "partyToParticipant",
+            partyToParticipant: {
+              party: partyId,
+              threshold: 1,
+              participants: [{ participantUid, permission: 2 }],
+              partySigningKeys: {
+                keys: [{ format: 4, publicKey: Buffer.from(input.publicKeyBase64, "base64"), scheme: 0, usage: [1, 5, 4], keySpec: 1 }],
+                threshold: 1,
+              },
+            },
+          },
+        },
+      }),
+    );
+    const wrapped = Buffer.from([0x0a, ...varint(data.length), ...data, 0x10, 30]);
+    const transactionHash = cantonHash(11, wrapped);
+    const count = Buffer.alloc(4);
+    count.writeInt32BE(1);
+    const length = Buffer.alloc(4);
+    length.writeInt32BE(transactionHash.length);
     return {
-      partyId: input.partyHint + "::" + input.publicKeyFingerprint,
-      multiHashHex: "1220" + topologies.toString(16).padStart(64, "0"),
-      topologyTransactions: ["dG9wb2xvZ3k="],
+      partyId,
+      multiHashHex: toHex(cantonHash(55, Buffer.concat([count, length, transactionHash]))),
+      topologyTransactions: [wrapped.toString("base64")],
     };
   },
   async allocate(input) {
@@ -294,18 +407,17 @@ const managedKey = generateKeyPairSync("ed25519");
 const managedPublicKeyBase64 = managedKey.publicKey.export({ type: "spki", format: "der" }).toString("base64");
 const wallets = new Map();
 const privy = {
-  async findWalletByExternalIds({ externalIds }) {
-    for (const id of externalIds) if (wallets.has(id)) return wallets.get(id);
-    return null;
+  async findWalletByExternalId({ externalId }) {
+    return wallets.get(externalId) ?? null;
   },
   async createWallet(input) {
     const wallet = {
       walletId: "managed-wallet-1",
       externalId: input.externalId,
-      chainType: input.chainType,
       address: deriveCantonEd25519PublicKeyFingerprint(managedPublicKeyBase64),
       publicKeyBase64: managedPublicKeyBase64,
       ownerAuthorizationPublicKeyDerBase64: input.ownerAuthorizationPublicKeyDerBase64,
+      additionalSignerIds: [],
       policyIds: [...input.policyIds],
     };
     wallets.set(input.externalId, wallet);
@@ -318,7 +430,6 @@ const privy = {
 const managedWallet = {
   kind: "privy-managed",
   resourceKey: "compat/treasury",
-  chainType: "canton",
   displayName: "Compat treasury",
   authorizationKey: {
     keyRef: "memory://compat",
@@ -480,7 +591,7 @@ assert.deepEqual(portDiscovered, {
   complete: true,
   suggestedHint: "nick-2",
 });
-// One listing scan; the exact lookups of the rc.6 default and the requested hints follow it.
+// One listing scan; the exact lookups of the requested hints follow it.
 assert.equal(partyGets.filter((url) => url.includes("/v2/parties?")).length, 1);
 holders.add(onboarded.partyId);
 const serverProvider = await createCantonPrivyCip103Provider({
@@ -492,7 +603,65 @@ const serverProvider = await createCantonPrivyCip103Provider({
 });
 const serverMinted = await Wallets.createWallet({ provider: serverProvider, partyId: onboarded.partyId, network: "devnet", registry }).acceptMintOffer("00d1");
 assert.equal(serverMinted.updateId, "update-1");
-console.log("CIP-0103 provider runtime smoke passed for both wallet kinds and createCantonPrivyServer.");
+
+// The one-call server over node-sdk's client: constructs with the node-sdk ports, and needs a configured party when
+// it must look the synchronizer up.
+const nodeSdkClient = {
+  getApiUrl: () => "https://participant.example",
+  makeGetRequest: async () => ({}),
+  makePostRequest: async () => ({}),
+};
+const nodeSdkServer = await createNodeSdkCantonPrivyServer({
+  ledgerClient: nodeSdkClient,
+  userId: "app-user",
+  audience: "compat-node-sdk",
+  network: "canton:devnet",
+  secret: "compatibility-server-secret-32-bytes!!",
+  synchronizerId: "global-domain::1220abcd",
+  verifyRequest: async () => null,
+});
+assert.equal(typeof nodeSdkServer.handle, "function");
+await assert.rejects(
+  createNodeSdkCantonPrivyServer({
+    ledgerClient: nodeSdkClient,
+    userId: "app-user",
+    audience: "compat-node-sdk",
+    network: "canton:devnet",
+    secret: "compatibility-server-secret-32-bytes!!",
+    verifyRequest: async () => null,
+  }),
+  /synchronizerId/,
+);
+await assert.rejects(
+  createCantonPrivyServer({
+    ledgerClient: nodeSdkClient,
+    userId: "app-user",
+    audience: "compat-node-sdk",
+    network: "canton:devnet",
+    secret: "compatibility-server-secret-32-bytes!!",
+    verifyRequest: async () => null,
+  }),
+  /ledger is required/,
+);
+// Unknown port options (such as a hashing scheme, which is the backend's) are refused, not silently ignored.
+assert.throws(
+  () => createNodeSdkCip103Ledger({ ledgerClient: nodeSdkClient, userId: "app-user", hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3" }),
+  /createNodeSdkCip103Ledger takes only ledgerClient, userId and synchronizerParty/,
+);
+await assert.rejects(
+  createNodeSdkCantonPrivyServer({
+    ledgerClient: nodeSdkClient,
+    userId: "app-user",
+    audience: "compat-node-sdk",
+    network: "canton:devnet",
+    secret: "compatibility-server-secret-32-bytes!!",
+    synchronizerId: "global-domain::1220abcd",
+    verifyRequest: async () => null,
+    hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4",
+  }),
+  /hashingSchemeVersion must be/,
+);
+console.log("CIP-0103 provider runtime smoke passed for both wallet kinds, createCantonPrivyServer and createNodeSdkCantonPrivyServer.");
 `;
 
 try {
@@ -521,6 +690,8 @@ try {
       "--package-lock=false",
       tarballPath,
       `@fairmint/canton-node-sdk@${requestedNodeSdkVersion}`,
+      // The smoke's fake participant builds real prepared transactions with core-ledger-proto, which (with
+      // core-tx-hashing) comes with the tarball as a dependency.
     ],
     { cwd: compatibilityDir, stdio: "inherit" },
   );
@@ -559,10 +730,8 @@ ${
     ? `
 import type { Cip103Provider } from "@fairmint/canton-node-sdk/wallets";
 import type { createCantonPrivyCip103Provider as createUserSignedProvider } from "@fairmint/canton-privy-sdk/browser";
-import type {
-  CantonPrivyNodeSdkLedgerClient,
-  createCantonPrivyCip103Provider as createManagedProvider,
-} from "@fairmint/canton-privy-sdk/server";
+import type { createCantonPrivyCip103Provider as createManagedProvider } from "@fairmint/canton-privy-sdk/server";
+import type { CantonPrivyNodeSdkLedgerClient } from "@fairmint/canton-privy-sdk/node-sdk";
 import type { LedgerJsonApiClient } from "@fairmint/canton-node-sdk";
 
 // createNodeSdkCip103Ledger takes node-sdk's own client, with no cast.
