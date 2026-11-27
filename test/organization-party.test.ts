@@ -11,8 +11,8 @@ import {
   CantonPrivyCip103Error,
   bytesToBase64,
   deriveCantonPrivyStableId,
-  normalizeEd25519PublicKeyForCanton,
 } from "../src/index.js";
+import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-protocol/party";
 import {
   CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS,
   CantonPrivyPartyRefusedError,

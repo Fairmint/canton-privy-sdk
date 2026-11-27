@@ -11,13 +11,11 @@ import {
   CantonPrivyError,
   base64ToBytes,
   bytesToBase64,
-  deriveCantonEd25519PublicKeyFingerprint,
   deriveCantonPrivyPartyId,
   deriveCantonPrivyStableId,
   suggestCantonPrivyPartyHint,
   hexToBytes,
   isCantonPrivyCip103ErrorCode,
-  normalizeEd25519PublicKeyForCanton,
   normalizePrivySignatureBytes,
   verifyCantonEd25519Signature,
   type CantonPrivyCip103Account,
@@ -32,6 +30,10 @@ import {
   type CantonPrivySigningIntent,
   type CantonPrivyWalletKind,
 } from "../index.js";
+import {
+  canonicalCantonPublicKey,
+  cantonPublicKeyFingerprint,
+} from "./keys.js";
 import { normalizeIdentifier } from "./identifier.js";
 import {
   CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
@@ -150,10 +152,8 @@ export function createCip103ProviderCore<TContext>(options: {
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
   const { seam } = options;
-  const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
-    seam.publicKeyBase64,
-  );
-  const fingerprint = deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64);
+  const publicKeyBase64 = canonicalCantonPublicKey(seam.publicKeyBase64);
+  const fingerprint = cantonPublicKeyFingerprint(publicKeyBase64);
   const partyId = options.partyId;
   if (
     !isBoundedIdentifier(partyId) ||
@@ -940,7 +940,7 @@ async function readPartyList(
   hints: readonly [string, ...string[]],
   signal: AbortSignal | undefined,
 ): Promise<CantonPrivyPartyList> {
-  const fingerprint = deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64);
+  const fingerprint = cantonPublicKeyFingerprint(publicKeyBase64);
   // Any party ID in the key's namespace names the account; only its key counts. The first requested hint is a valid
   // suggestion, so its party ID always is.
   const account: CantonPrivyCip103Account = Object.freeze({
@@ -1090,9 +1090,7 @@ export async function listPartiesCore(options: {
 }): Promise<CantonPrivyPartyDiscovery> {
   throwIfAborted(options.signal, "transport");
   const client = validateClient(options.client);
-  const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
-    options.publicKeyBase64,
-  );
+  const publicKeyBase64 = canonicalCantonPublicKey(options.publicKeyBase64);
   if (options.hintBase !== undefined && typeof options.hintBase !== "string") {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
@@ -1142,11 +1140,9 @@ export async function lookUpPartyCore(options: {
 }): Promise<CantonPrivyPartyLookup> {
   throwIfAborted(options.signal, "transport");
   const client = validateClient(options.client);
-  const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
-    options.publicKeyBase64,
-  );
+  const publicKeyBase64 = canonicalCantonPublicKey(options.publicKeyBase64);
   const partyHint = validatePartyHint(options.partyHint, publicKeyBase64);
-  const partyId = `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`;
+  const partyId = `${partyHint}::${cantonPublicKeyFingerprint(publicKeyBase64)}`;
   const account: CantonPrivyCip103Account = Object.freeze({
     partyId,
     publicKeyBase64,
@@ -1214,9 +1210,7 @@ export async function runOnboardingCore<TContext>(options: {
   throwIfAborted(options.signal, abortPhase);
   const audience = validateIdentifier(options.audience, "audience");
   const client = validateClient(options.client);
-  const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
-    seam.publicKeyBase64,
-  );
+  const publicKeyBase64 = canonicalCantonPublicKey(seam.publicKeyBase64);
   const givenHint =
     options.partyHint === undefined
       ? undefined
@@ -1273,7 +1267,7 @@ export async function runOnboardingCore<TContext>(options: {
       }
       partyHint = chosen;
     }
-    const partyId = `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`;
+    const partyId = `${partyHint}::${cantonPublicKeyFingerprint(publicKeyBase64)}`;
     const requestId = validateIdentifier(
       options.requestId ??
         deriveCantonPrivyStableId("party", [audience, partyId]),

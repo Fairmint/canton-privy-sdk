@@ -128,11 +128,12 @@ for (const label of ["root", "browser", "internal/provider.js"]) {
   }
 }
 
-test("accepts the hashing library, zod and a string naming node-sdk", () => {
+test("accepts canton-protocol, the hashing library, zod and a string naming node-sdk", () => {
   assert.doesNotThrow(() =>
     assertSafeEntrySource(
       "root",
       [
+        'import { buildExternalPartyId } from "@fairmint/canton-protocol/party";',
         'import { sha256 } from "@noble/hashes/sha2.js";',
         'import { z } from "zod";',
         'const BRAND = Symbol.for("@fairmint/canton-node-sdk/ExternalPartyError");',
@@ -326,6 +327,7 @@ const goodPackage = () => ({
   dependencies: {
     "@canton-network/core-ledger-proto": "1.17.0",
     "@canton-network/core-tx-hashing": "1.2.0",
+    "@fairmint/canton-protocol": "0.1.0",
     "@noble/hashes": "2.4.0",
     zod: "4.6.7",
   },

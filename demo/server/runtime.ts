@@ -1,10 +1,12 @@
 import {
-  deriveCantonEd25519PublicKeyFingerprint,
-  normalizeEd25519PublicKeyForCanton,
   type CantonPrivyCip103Account,
   type CantonPrivyPartyResult,
   type CantonPrivySigningIntent,
 } from "@fairmint/canton-privy-sdk";
+import {
+  fingerprintEd25519PublicKey,
+  normalizeEd25519PublicKeyForCanton,
+} from "@fairmint/canton-protocol/party";
 import {
   createCantonPrivyCip103Provider,
   onboardCantonPrivyParty,
@@ -265,7 +267,7 @@ export class SimulationRuntime {
   #signer(publicKeyBase64: string): ManagedSigner {
     return {
       controlMode: "server",
-      address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+      address: fingerprintEd25519PublicKey(publicKeyBase64),
       publicKeyBase64,
       policyId: managedPolicy.id,
     };

@@ -2,10 +2,8 @@ import { generateKeyPairSync, sign } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
 
-import {
-  deriveCantonEd25519PublicKeyFingerprint,
-  type CantonPrivySigningIntent,
-} from "@fairmint/canton-privy-sdk";
+import { type CantonPrivySigningIntent } from "@fairmint/canton-privy-sdk";
+import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import { createCantonPrivyCip103Provider } from "@fairmint/canton-privy-sdk/browser";
 
 import { intentSummary } from "./approval";
@@ -147,7 +145,7 @@ describe("the app's confirmation", () => {
       wallet: {
         kind: "user-signed",
         privyWallet: {
-          address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+          address: fingerprintEd25519PublicKey(publicKeyBase64),
           // Privy's canton public key: 00, then the raw 32-byte key (the last 32 bytes of the SPKI DER), in hex.
           publicKey: `00${Buffer.from(publicKeyBase64, "base64").subarray(-32).toString("hex")}`,
           chainType: "canton",
@@ -165,7 +163,7 @@ describe("the app's confirmation", () => {
         },
       },
       audience: "approval-test",
-      partyId: `holder::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`,
+      partyId: `holder::${fingerprintEd25519PublicKey(publicKeyBase64)}`,
       networkId: "canton:local-simulation",
       // A message is signed without the backend.
       backend: {

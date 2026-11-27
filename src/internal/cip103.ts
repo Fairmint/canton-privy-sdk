@@ -6,13 +6,13 @@ import {
   CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
   CantonPrivyCip103Error,
   CantonPrivyError,
-  normalizeEd25519PublicKeyForCanton,
   type CantonPrivyCip103Command,
   type CantonPrivyCip103CommandKind,
   type CantonPrivyCip103DisclosedContract,
   type CantonPrivyPreparedOperation,
   type CantonSigningPurpose,
 } from "../index.js";
+import { canonicalCantonPublicKey } from "./keys.js";
 import { parseCantonPrivyPreparedOperation } from "./operation.js";
 import { validateCantonSigningRequest } from "./signing.js";
 
@@ -213,8 +213,8 @@ export function parseCip103DisclosedContracts(
   return Object.freeze(contracts);
 }
 
-/** The namespace of a `hint::namespace` party ID, or null: the same rule as node-sdk's `readPartyNamespace`. */
-export { readPartyNamespace } from "./external-parties.js";
+/** The namespace of a party ID (a Daml-LF Party `hint::namespace`), or null: canton-protocol's `readPartyNamespace`. */
+export { readPartyNamespace } from "@fairmint/canton-protocol/party";
 
 /**
  * Checks a prepared operation the backend returned before anything is signed: its audience, the signer's key, the
@@ -242,8 +242,8 @@ export function validatePreparedOperation(
     );
   }
   if (
-    normalizeEd25519PublicKeyForCanton(prepared.publicKeyBase64) !==
-    normalizeEd25519PublicKeyForCanton(expected.publicKeyBase64)
+    canonicalCantonPublicKey(prepared.publicKeyBase64) !==
+    canonicalCantonPublicKey(expected.publicKeyBase64)
   ) {
     throw new CantonPrivyError(
       "SIGNER_PARTY_MISMATCH",

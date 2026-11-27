@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   bytesToBase64,
-  deriveCantonEd25519PublicKeyFingerprint,
   type CantonPrivyPreparedOperation,
 } from "../../src/index.js";
+import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
   CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
   CANTON_PRIVY_MAX_PREPARED_TTL_MS,
@@ -36,8 +36,8 @@ async function createKey() {
     );
   return {
     publicKeyBase64,
-    address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
-    partyId: `alice::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`,
+    address: fingerprintEd25519PublicKey(publicKeyBase64),
+    partyId: `alice::${fingerprintEd25519PublicKey(publicKeyBase64)}`,
     sign,
     signHex: async (hex: string) =>
       bytesToBase64(

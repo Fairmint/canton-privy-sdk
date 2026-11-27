@@ -8,11 +8,13 @@ import {
   CantonPrivyError,
   base64ToBytes,
   bytesToBase64,
-  deriveCantonEd25519PublicKeyFingerprint,
   hexToBytes,
-  normalizeEd25519PublicKeyForCanton,
   type CantonSigningPurpose,
 } from "../index.js";
+import {
+  canonicalCantonPublicKey,
+  cantonPublicKeyFingerprint,
+} from "./keys.js";
 import {
   boundedIdentifierSchema,
   contextValueSchema,
@@ -128,13 +130,13 @@ export function validateCantonSigningRequest(
     );
   }
 
-  const expectedPublicKeyBase64 = normalizeEd25519PublicKeyForCanton(
+  const expectedPublicKeyBase64 = canonicalCantonPublicKey(
     options.publicKeyBase64,
   );
-  const requestPublicKeyBase64 = normalizeEd25519PublicKeyForCanton(
+  const requestPublicKeyBase64 = canonicalCantonPublicKey(
     parsed.publicKeyBase64,
   );
-  const expectedFingerprint = deriveCantonEd25519PublicKeyFingerprint(
+  const expectedFingerprint = cantonPublicKeyFingerprint(
     expectedPublicKeyBase64,
   );
   const partyFingerprint = readPartyFingerprint(parsed.partyId);

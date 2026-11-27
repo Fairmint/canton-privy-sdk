@@ -5,11 +5,11 @@ import {
   type KeyObject,
 } from "node:crypto";
 
+import { deriveCantonPrivyStableId } from "@fairmint/canton-privy-sdk";
 import {
-  deriveCantonEd25519PublicKeyFingerprint,
-  deriveCantonPrivyStableId,
+  fingerprintEd25519PublicKey,
   normalizeEd25519PublicKeyForCanton,
-} from "@fairmint/canton-privy-sdk";
+} from "@fairmint/canton-protocol/party";
 import type {
   NonEmptyStrings,
   PrivyManagedAuthorizationKeyRef,
@@ -118,7 +118,7 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
       ]),
       externalId: input.externalId,
       // Privy's canton address: the key's Canton fingerprint.
-      address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+      address: fingerprintEd25519PublicKey(publicKeyBase64),
       publicKeyBase64,
       ownerAuthorizationPublicKeyDerBase64:
         input.ownerAuthorizationPublicKeyDerBase64,

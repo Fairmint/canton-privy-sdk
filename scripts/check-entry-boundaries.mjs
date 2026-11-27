@@ -17,12 +17,13 @@ const forbiddenPatterns = [
 ];
 
 /**
- * The packages the core (root, `/browser`, `/server`) may depend on at runtime: hashing libraries, the prepared
- * transaction's protobuf schema and zod.
+ * The packages the core (root, `/browser`, `/server`) may depend on at runtime: `@fairmint/canton-protocol` (Canton's
+ * formats and cryptography), hashing libraries, the prepared transaction's protobuf schema and zod.
  */
 export const ALLOWED_CORE_DEPENDENCIES = Object.freeze([
   "@canton-network/core-ledger-proto",
   "@canton-network/core-tx-hashing",
+  "@fairmint/canton-protocol",
   "@noble/hashes",
   "zod",
 ]);
@@ -72,7 +73,7 @@ export const CORE_ENTRIES = Object.freeze(["index", "browser", "server"]);
 /**
  * Import specifiers the core must not name: an optional entry (`./node-sdk.js`, anything under `node-sdk/`) and its
  * peer package (`@fairmint/canton-node-sdk` and its subpaths). Matched on specifiers only, so a doc comment or a string
- * naming node-sdk (the shared error brand) is fine.
+ * naming node-sdk is fine.
  */
 function forbiddenSpecifier(specifier) {
   if (specifier.startsWith(".")) {

@@ -1,12 +1,15 @@
 import { sha256 } from "@noble/hashes/sha2.js";
+import { buildExternalPartyId } from "@fairmint/canton-protocol/party";
 import {
-  DEFAULT_EXTERNAL_PARTY_HINT,
-  buildExternalPartyId,
-  decodeEd25519PublicKey as decodeCantonEd25519PublicKey,
-  fingerprintRawEd25519PublicKey,
-  isExternalPartyError,
-  suggestExternalPartyHint,
-} from "./internal/external-parties.js";
+  asInputError,
+  canonicalCantonPublicKey,
+  cantonPublicKeyFingerprint,
+  decodeCantonPublicKey,
+} from "./internal/keys.js";
+import {
+  DEFAULT_PARTY_HINT,
+  suggestPartyHint,
+} from "./internal/party-hints.js";
 
 import { normalizeIdentifier } from "./internal/identifier.js";
 import { INVISIBLE_CHARACTERS } from "./internal/token-wallet.js";
@@ -195,15 +198,6 @@ export {
   CANTON_PRIVY_MAX_PREPARED_TTL_MS,
 } from "./internal/lifetime.js";
 
-/** The Canton fingerprint of an Ed25519 key: node-sdk's `deriveCantonEd25519PublicKeyFingerprint` (`ExternalParties`). */
-export function deriveCantonEd25519PublicKeyFingerprint(
-  publicKeyBase64: string,
-): string {
-  return fingerprintRawEd25519PublicKey(
-    decodeEd25519PublicKey(publicKeyBase64),
-  );
-}
-
 /**
  * The canonical DER base64 of a Privy `canton` wallet's Ed25519 public key, as Privy reports it (`public_key` from
  * `@privy-io/node`, `publicKey` on a linked account in `@privy-io/react-auth`): hex, with or without `0x`, either Privy's
@@ -221,14 +215,14 @@ export function privyCantonPublicKeyToBase64(publicKey: string): string {
   const hex = publicKey.trim().replace(/^0x/iu, "");
   if (!/^(?:00)?[0-9a-f]{64}$/iu.test(hex)) throw invalid();
   const raw = hexToBytes(hex.length === 66 ? hex.slice(2) : hex);
-  return normalizeEd25519PublicKeyForCanton(bytesToBase64(raw));
+  return canonicalCantonPublicKey(bytesToBase64(raw));
 }
 
 /**
  * A Privy `canton` wallet's Ed25519 key (canonical DER base64), checked against its address: Privy's `canton` address is
- * the key's Canton fingerprint (`1220` and a 32-byte SHA-256 digest, lowercase hex), so the address must equal
- * `deriveCantonEd25519PublicKeyFingerprint(key)` exactly. A missing key is `INVALID_SIGNING_REQUEST`; a key whose
- * fingerprint is not the address is `WALLET_PUBLIC_KEY_MISMATCH`.
+ * the key's Canton fingerprint (`1220` and a 32-byte SHA-256 digest, lowercase hex), so the address must equal the
+ * key's fingerprint (`fingerprintEd25519PublicKey` in `@fairmint/canton-protocol/party`) exactly. A missing key is
+ * `INVALID_SIGNING_REQUEST`; a key whose fingerprint is not the address is `WALLET_PUBLIC_KEY_MISMATCH`.
  */
 export function privyCantonWalletPublicKeyBase64(wallet: {
   readonly address: string;
@@ -249,9 +243,7 @@ export function privyCantonWalletPublicKeyBase64(wallet: {
     );
   }
   const publicKeyBase64 = privyCantonPublicKeyToBase64(wallet.publicKey);
-  if (
-    deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64) !== wallet.address
-  ) {
+  if (cantonPublicKeyFingerprint(publicKeyBase64) !== wallet.address) {
     throw new CantonPrivyError(
       "WALLET_PUBLIC_KEY_MISMATCH",
       "wallet",
@@ -261,22 +253,12 @@ export function privyCantonWalletPublicKeyBase64(wallet: {
   return publicKeyBase64;
 }
 
-/** Returns the canonical Canton DER/X.509 encoding for a raw or DER Ed25519 public key. */
-export function normalizeEd25519PublicKeyForCanton(value: string): string {
-  const raw = decodeEd25519PublicKey(value);
-  const derPrefix = hexToBytes("302a300506032b6570032100");
-  const der = new Uint8Array(derPrefix.length + raw.length);
-  der.set(derPrefix);
-  der.set(raw, derPrefix.length);
-  return bytesToBase64(der);
-}
-
 export async function verifyCantonEd25519Signature(input: {
   readonly publicKeyBase64: string;
   readonly payloadHex: string;
   readonly signatureBase64: string;
 }): Promise<boolean> {
-  const publicKey = decodeEd25519PublicKey(input.publicKeyBase64);
+  const publicKey = decodeCantonPublicKey(input.publicKeyBase64);
   const payload = hexToBytes(input.payloadHex);
   const signature = base64ToBytes(input.signatureBase64);
   if (signature.length !== 64) return false;
@@ -437,29 +419,6 @@ export function hexToBytes(value: string): Uint8Array {
   return Uint8Array.from({ length: parsed.data.length / 2 }, (_, index) =>
     Number.parseInt(parsed.data.slice(index * 2, index * 2 + 2), 16),
   );
-}
-
-/**
- * The raw 32-byte key of a raw or DER Ed25519 public key, refusing small-order and non-canonical keys: node-sdk's
- * `decodeEd25519PublicKey`, its refusal as this package's `INVALID_SIGNING_REQUEST`. The base64 is read here first, so a
- * malformed value keeps this package's message.
- */
-function decodeEd25519PublicKey(value: string): Uint8Array {
-  const bytes = base64ToBytes(value);
-  try {
-    return decodeCantonEd25519PublicKey(bytesToBase64(bytes));
-  } catch (error) {
-    throw asInputError(error);
-  }
-}
-
-/** node-sdk's `INVALID_INPUT` refusal as this package's `INVALID_SIGNING_REQUEST`; anything else as it is. */
-function asInputError(error: unknown): unknown {
-  return isExternalPartyError(error, "INVALID_INPUT")
-    ? new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", error.message, {
-        cause: error,
-      })
-    : error;
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -896,15 +855,14 @@ export interface CantonPrivyPartyDiscovery extends CantonPrivyPartyList {
   readonly suggestedHint: string;
 }
 
-/** The hint `suggestCantonPrivyPartyHint` uses when the app gives no base name: node-sdk's `DEFAULT_EXTERNAL_PARTY_HINT`. */
-export const CANTON_PRIVY_DEFAULT_PARTY_HINT: string =
-  DEFAULT_EXTERNAL_PARTY_HINT;
+/** The hint `suggestCantonPrivyPartyHint` uses when the app gives no base name. */
+export const CANTON_PRIVY_DEFAULT_PARTY_HINT: string = DEFAULT_PARTY_HINT;
 
 /**
  * A short, readable party hint, unique among the key's parties: `base` reduced to lowercase letters, digits and dashes
  * (at most 24 characters), or `wallet`, then `-2`, `-3`, ... until it is not one of `taken` (the hints `listParties`
- * found). node-sdk's `suggestExternalPartyHint`. A party ID already carries the key's fingerprint, so the hint only has
- * to be unique within that key's own parties. The hint is public and permanent on the Canton ledger (every
+ * found). A party ID already carries the key's fingerprint, so the hint only has to be unique within that key's own
+ * parties. The hint is public and permanent on the Canton ledger (every
  * counterparty, Scan and explorers see the party ID): pass an app label or a nickname the user picks as `base`, never a
  * name, email or other personal data.
  */
@@ -914,7 +872,7 @@ export function suggestCantonPrivyPartyHint(
     readonly taken?: Iterable<string>;
   } = {},
 ): string {
-  return suggestExternalPartyHint({
+  return suggestPartyHint({
     ...(typeof options.base === "string" ? { base: options.base } : {}),
     ...(options.taken !== undefined ? { taken: options.taken } : {}),
   });
@@ -946,7 +904,7 @@ export function deriveCantonPrivyPartyId(
   try {
     return buildExternalPartyId(
       hint,
-      deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+      cantonPublicKeyFingerprint(publicKeyBase64),
     );
   } catch (error) {
     throw asInputError(error);

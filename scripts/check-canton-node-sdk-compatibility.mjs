@@ -38,10 +38,8 @@ const RUNTIME_SMOKE = `
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { createRequire } from "node:module";
-import {
-  bytesToBase64,
-  deriveCantonEd25519PublicKeyFingerprint,
-} from "@fairmint/canton-privy-sdk";
+import { bytesToBase64 } from "@fairmint/canton-privy-sdk";
+import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
   createCantonPrivyFetchClient,
   createCantonPrivyCip103Provider,
@@ -70,7 +68,7 @@ const { verifyWalletOwnership } = require("@fairmint/canton-node-sdk");
 
 const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
 const publicKeyBase64 = bytesToBase64(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
-const partyId = "alice::" + deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64);
+const partyId = "alice::" + fingerprintEd25519PublicKey(publicKeyBase64);
 // A Privy canton embedded wallet as usePrivy().user.linkedAccounts lists it: its address is the key's fingerprint and
 // its public key is hex, 00 then the 32-byte key. signRawHash is shaped like useSignRawHash() (extended-chains).
 const toHex = (bytes) => Buffer.from(bytes).toString("hex");
@@ -78,7 +76,7 @@ const privyCantonWallet = (rawKeyBase64) => ({
   type: "wallet",
   chainType: "canton",
   walletClientType: "privy",
-  address: deriveCantonEd25519PublicKeyFingerprint(rawKeyBase64),
+  address: fingerprintEd25519PublicKey(rawKeyBase64),
   publicKey: "00" + toHex(Buffer.from(rawKeyBase64, "base64")),
 });
 const signRawHashWith = (privateKey, address) => async (input) => {
@@ -414,7 +412,7 @@ const privy = {
     const wallet = {
       walletId: "managed-wallet-1",
       externalId: input.externalId,
-      address: deriveCantonEd25519PublicKeyFingerprint(managedPublicKeyBase64),
+      address: fingerprintEd25519PublicKey(managedPublicKeyBase64),
       publicKeyBase64: managedPublicKeyBase64,
       ownerAuthorizationPublicKeyDerBase64: input.ownerAuthorizationPublicKeyDerBase64,
       additionalSignerIds: [],
@@ -531,7 +529,7 @@ const serverWallet = {
 };
 const onboarded = await onboardUserSignedParty({ wallet: serverWallet, audience: "compat-server", backend: serverBackend });
 assert.equal(onboarded.outcome, "created");
-assert.equal(onboarded.partyId, "wallet::" + deriveCantonEd25519PublicKeyFingerprint(serverKey));
+assert.equal(onboarded.partyId, "wallet::" + fingerprintEd25519PublicKey(serverKey));
 // Default onboarding lists the key's parties first, then looks the chosen one up exactly.
 assert.deepEqual(serverOps, ["listParties", "findParty", "prepareParty", "allocateParty"]);
 serverOps.length = 0;
@@ -546,7 +544,7 @@ assert.deepEqual(discovered.parties.map((party) => party.partyId), [onboarded.pa
 assert.equal(discovered.suggestedHint, "wallet-2");
 
 // The node-sdk party port lists the key's parties over GET /v2/parties, through the published server.
-const serverFingerprint = deriveCantonEd25519PublicKeyFingerprint(serverKey);
+const serverFingerprint = fingerprintEd25519PublicKey(serverKey);
 const partyGets = [];
 const portServer = await createCantonPrivyServer({
   ledger,
@@ -691,7 +689,8 @@ try {
       tarballPath,
       `@fairmint/canton-node-sdk@${requestedNodeSdkVersion}`,
       // The smoke's fake participant builds real prepared transactions with core-ledger-proto, which (with
-      // core-tx-hashing) comes with the tarball as a dependency.
+      // core-tx-hashing) comes with the tarball as a dependency, and derives fingerprints with
+      // @fairmint/canton-protocol, another of the tarball's dependencies.
     ],
     { cwd: compatibilityDir, stdio: "inherit" },
   );

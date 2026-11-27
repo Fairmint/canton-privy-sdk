@@ -4,13 +4,15 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CantonPrivyCip103Error,
   bytesToBase64,
-  deriveCantonEd25519PublicKeyFingerprint,
   deriveCantonPrivyPartyId,
   deriveCantonPrivyStableId,
-  normalizeEd25519PublicKeyForCanton,
   type CantonPrivyCip103Account,
   type CantonPrivyCip103Client,
 } from "../src/index.js";
+import {
+  fingerprintEd25519PublicKey,
+  normalizeEd25519PublicKeyForCanton,
+} from "@fairmint/canton-protocol/party";
 import {
   createCantonPrivyFetchClient,
   onboardCantonPrivyParty as onboardUserSignedParty,
@@ -699,7 +701,7 @@ describe("party hint helpers", () => {
     const partyId = deriveCantonPrivyPartyId(key.publicKeyBase64, "alice");
     expect(partyId).toBe(`alice::${key.fingerprint}`);
     expect(readPartyNamespace(partyId)).toBe(
-      deriveCantonEd25519PublicKeyFingerprint(key.publicKeyBase64),
+      fingerprintEd25519PublicKey(key.publicKeyBase64),
     );
     // DER or raw, the same key gives the same ID.
     expect(
@@ -723,9 +725,18 @@ describe("party hint helpers", () => {
     expect(deriveCantonPrivyPartyId(key.publicKeyBase64, " alice\t")).toBe(
       key.partyId,
     );
+    // Canton's hint limit: 185 characters, so the party ID fits in 255.
+    expect(
+      deriveCantonPrivyPartyId(key.publicKeyBase64, "a".repeat(185)),
+    ).toHaveLength(255);
     expect(() =>
       deriveCantonPrivyPartyId(key.publicKeyBase64, "a".repeat(186)),
-    ).toThrow(/255/u);
+    ).toThrowError(
+      expect.objectContaining({
+        code: "INVALID_SIGNING_REQUEST",
+        message: "partyHint is too long: at most 185 characters",
+      }),
+    );
   });
 });
 

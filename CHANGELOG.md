@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.1.0-rc.17
+
+Canton's formats and cryptography now come from `@fairmint/canton-protocol` 0.1.0, a new runtime dependency, instead of
+this package's own copy of node-sdk's external-party code (`src/internal/external-parties.ts`, deleted with the
+differential test that kept it identical to node-sdk's). Fairmint's naming policy for new hints (40 characters,
+URL-safe, the suggestion), which canton-protocol leaves out because it is not Canton's, stays in this package.
+
+### Breaking
+
+- **`deriveCantonEd25519PublicKeyFingerprint` and `normalizeEd25519PublicKeyForCanton` are no longer exported from the
+  root.** Use `fingerprintEd25519PublicKey` and `normalizeEd25519PublicKeyForCanton` from
+  `@fairmint/canton-protocol/party`, which take the key as base64 or bytes and throw `CantonProtocolError`
+  `INVALID_INPUT` (not `CantonPrivyError` `INVALID_SIGNING_REQUEST`) for a key they refuse. Inside this package every
+  key refusal is still `INVALID_SIGNING_REQUEST`, with canton-protocol's message.
+- **An Ed25519 key whose y is not on the curve is refused** (`INVALID_SIGNING_REQUEST`, "not a point on the curve"),
+  as small-order and non-canonical keys already were: by `privyCantonPublicKeyToBase64`,
+  `privyCantonWalletPublicKeyBase64`, `deriveCantonPrivyPartyId`, both providers, onboarding and the backend. No
+  private key can sign for such a key.
+- **A party ID must be a Daml-LF Party to have a namespace.** The provider's and backend's account checks read the
+  namespace with canton-protocol's `readPartyNamespace`, which answers null for a party ID over 255 characters or with
+  characters outside `[A-Za-z0-9:_ -]`, so such an account is refused as one whose party is not its key's.
+- **A party hint over 185 characters is refused with a new message.** `deriveCantonPrivyPartyId` and a managed
+  onboarding's `partyHint` say "partyHint is too long: at most 185 characters" (was "the party id would exceed 255
+  characters"); the same hints are accepted. `listParties` refuses a hint over 185 characters with its first
+  `badParams` message (-32602, as before), not the one naming the party ID's 255 characters.
+- **Error causes carry canton-protocol's error.** An `INVALID_SIGNING_REQUEST` from a key or hint check has a
+  `CantonProtocolError` (brand `Symbol.for("@fairmint/canton-protocol/CantonProtocolError")`) as its `cause`, not
+  node-sdk's `ExternalPartyError`: code matching `isExternalPartyError(error.cause)` stops matching; use
+  `isCantonProtocolError`.
+- **An app's own party port that throws node-sdk's `ExternalPartyError`** `ABORTED` or `INVALID_RESPONSE` from
+  `listParties` or `findParty` no longer passes through discovery as that code: discovery recognises only
+  `CantonProtocolError`, so the backend answers it as the port's failure (-32603 "The ledger could not list the
+  parties." or "... look up the party.", `submitted: false`, as before), not as an invalid answer. Throw
+  `CantonProtocolError` (or this package's `CantonPrivyError`) instead. `createNodeSdkPartyLedger` is not affected: it
+  already turns node-sdk's errors into this package's.
+
 ## 0.1.0-rc.16
 
 Everything below applies to the organization (key-quorum) wallets of 0.1.0-rc.14 and the organization parties of

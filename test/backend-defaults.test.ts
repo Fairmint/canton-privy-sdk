@@ -3,10 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   bytesToBase64,
-  normalizeEd25519PublicKeyForCanton,
   type CantonPrivyCip103Account,
   type CantonPrivyCip103Command,
 } from "../src/index.js";
+import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-protocol/party";
 import {
   createCantonPrivyCip103Backend,
   type CantonPrivyCip103ErrorEvent,

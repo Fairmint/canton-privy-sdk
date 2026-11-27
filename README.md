@@ -27,6 +27,7 @@ The package has three core entry points and two optional ones:
   [organization wallets](#organization-wallets-key-quorums) (it refuses a quorum-owned wallet).
 
 The browser entry never imports server code; a managed provider is server-only. The core entries depend only on
+`@fairmint/canton-protocol` (Canton's formats and cryptography: keys, fingerprints, party IDs and discovery),
 `@noble/hashes`, `zod` and (the server entry only) `@canton-network/core-tx-hashing` and
 `@canton-network/core-ledger-proto`: no Canton client. See [`package.json`](package.json)
 and [`src/index.ts`](src/index.ts) for the exact public surface.
@@ -570,7 +571,8 @@ await tokenWallet.acceptMintOffer(mintOfferCid);
 - `privyWallet` is the user's Privy `canton` embedded wallet as `usePrivy().user.linkedAccounts` lists it
   (`privyCantonEmbeddedWallets(user)`; Privy has no wallet-list hook for extended chains). It must carry `publicKey`
   (Privy's `00` and the 32-byte key, hex; `0x`-prefixed or the raw 32 bytes are read too): the address is only the
-  key's fingerprint. The address must equal `deriveCantonEd25519PublicKeyFingerprint(key)` exactly
+  key's fingerprint. The address must equal the key's fingerprint (`fingerprintEd25519PublicKey(key)` from
+  `@fairmint/canton-protocol/party`) exactly
   (`WALLET_PUBLIC_KEY_MISMATCH` otherwise), and a wallet whose `chainType` is not `canton` or whose `walletClientType`
   is not `privy` is refused (`INVALID_SIGNING_REQUEST`). `privyCantonWalletPublicKeyBase64(wallet)` (root) is that
   check.
@@ -620,11 +622,13 @@ calls `findParty`, which records the party on a server with `onAllocated`. Show 
 ones can be used here), and offer "create another" with `suggestedHint`: short and readable (`hintBase` reduced to
 `a-z0-9-`, at most 24 characters, else `wallet`), with `-2`, `-3`, ... appended to avoid the hints found. A party ID
 already carries the key's fingerprint, so the hint only has to be unique among that key's parties.
-`suggestCantonPrivyPartyHint({ base, taken })` (root) is the same rule: node-sdk's `suggestExternalPartyHint`.
+`suggestCantonPrivyPartyHint({ base, taken })` (root) is the same rule. This naming policy (and the 40-character,
+URL-safe check below) is this package's, ported from node-sdk's `hints.ts`, not Canton's: Canton itself accepts any
+hint of at most 185 Daml-LF Party characters without `::` (`isPartyHint` in `@fairmint/canton-protocol/party`).
 
 For an app's own party picker, the root entry has pure helpers that return codes, never UI text:
 
-- `validateCantonPrivyPartyHint(hint, taken?)` (node-sdk's `validateExternalPartyHint`) checks a hint the user typed
+- `validateCantonPrivyPartyHint(hint, taken?)` checks a hint the user typed
   for a **new** party: `null`, or `"empty"`,
   `"too-long"` (over 40), `"charset"` (a letter or digit, then letters, digits, `-` and `_`) or `"taken"`. Existing
   parties may have longer hints (made by other tools): recover those by their own hint, unchecked.
@@ -645,10 +649,9 @@ The hint is part of the party ID, which is **public and permanent** on the Canto
 explorers see it, and it can never be changed or removed. Use an app label (`"my-app"`) or a nickname the user picks
 for `hintBase` and `partyHint`, never a display name, an email (or its local part) or other personal data.
 
-Party discovery itself is node-sdk's rule (`@fairmint/canton-node-sdk/external-parties`, browser-safe), built into the
-core as a port of node-sdk 0.0.297's code (the fingerprint, party IDs, hints, errors and `discoverExternalParties`;
-a differential test keeps it identical to node-sdk's), so the core needs no Canton client. Nothing in it is
-Privy-specific, so this package only turns the Privy wallet into its Ed25519 key. The backend's `listParties` runs `discoverExternalParties` over the port, and the node-sdk port
+Party discovery itself is `@fairmint/canton-protocol`'s (`/party`, browser-safe: the fingerprint, party IDs,
+`discoverExternalParties` over callbacks and its `CantonProtocolError`), so the core needs no Canton client. Nothing in
+it is Privy-specific, so this package only turns the Privy wallet into its Ed25519 key. The backend's `listParties` runs `discoverExternalParties` over the port, and the node-sdk port
 (`createNodeSdkPartyLedger`, `/node-sdk`) is an adapter over node-sdk's `createExternalPartyDirectory`: it pages `GET /v2/parties`
 and keeps the `::<fingerprint>` parties. The
 participant API has no namespace filter, so this reads the participant's whole party store: one complete scan answers
@@ -976,7 +979,8 @@ await createWallet({ provider, partyId, network: "devnet" }).acceptMintOffer(
 ```
 
 - The wallet is a Privy `canton` wallet: its `address` must equal
-  `deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)` exactly (`WALLET_PUBLIC_KEY_MISMATCH`), so a Solana or
+  the key's fingerprint (`fingerprintEd25519PublicKey(publicKeyBase64)`, `@fairmint/canton-protocol/party`) exactly
+  (`WALLET_PUBLIC_KEY_MISMATCH`), so a Solana or
   Stellar wallet is refused before the policy or Privy is asked to sign anything (and the `/privy-node` adapter refuses
   a wallet Privy reports with another chain type).
 - Onboarding finds the wallet by the one external ID derived from `resourceKey` (`deriveCantonPrivyStableId(
@@ -1514,7 +1518,8 @@ Fairmint publishes a static GitHub Pages build of the in-browser simulation on e
 npm install @fairmint/canton-privy-sdk
 ```
 
-Its runtime dependencies are `@noble/hashes`, `zod`, `@canton-network/core-tx-hashing` (Apache-2.0, the hashing
+Its runtime dependencies are `@fairmint/canton-protocol` (MIT, Canton's formats and cryptography), `@noble/hashes`,
+`zod`, `@canton-network/core-tx-hashing` (Apache-2.0, the hashing
 `@canton-network/wallet-sdk` ships, which the server entry loads to recompute every prepared-transaction hash itself)
 and `@canton-network/core-ledger-proto` (Apache-2.0, the same exact version core-tx-hashing pins, which the server entry
 loads to read the prepared transaction's metadata).

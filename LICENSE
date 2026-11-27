@@ -24,9 +24,9 @@ SOFTWARE.
 
 Third-party notice
 
-src/internal/external-parties.ts (dist/internal/external-parties.js) is ported from
-@fairmint/canton-node-sdk 0.0.297 (src/external-parties), which is distributed under
-the following license:
+src/internal/party-hints.ts (dist/internal/party-hints.js) is ported from
+@fairmint/canton-node-sdk 0.0.297 (src/external-parties/hints.ts), which is
+distributed under the following license:
 
 MIT License
 

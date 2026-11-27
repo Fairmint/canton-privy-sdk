@@ -6,11 +6,9 @@ import {
   CantonPrivyError,
   base64ToBytes,
   bytesToBase64,
-  deriveCantonEd25519PublicKeyFingerprint,
   deriveCantonPrivyStableId,
   isCantonPrivyUserRejection,
   describeCantonPrivySigningIntent,
-  normalizeEd25519PublicKeyForCanton,
   normalizePrivySignatureBytes,
   privyCantonPublicKeyToBase64,
   privyCantonWalletPublicKeyBase64,
@@ -20,6 +18,10 @@ import {
   type CantonPrivyPreparedOperation,
   type CantonPrivySigningIntent,
 } from "../src/index.js";
+import {
+  canonicalCantonPublicKey,
+  cantonPublicKeyFingerprint,
+} from "../src/internal/keys.js";
 import {
   validateCantonSigningRequest,
   type CantonEd25519SigningRequest,
@@ -133,7 +135,7 @@ async function createKey(): Promise<TestEd25519Key> {
   const publicKeyBase64 = bytesToBase64(raw);
   return {
     publicKeyBase64,
-    address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+    address: cantonPublicKeyFingerprint(publicKeyBase64),
     async sign(payloadHex) {
       const payload = Uint8Array.from(
         { length: payloadHex.length / 2 },
@@ -151,15 +153,13 @@ function requestFor(
   key: TestEd25519Key,
   overrides: Partial<CantonEd25519SigningRequest> = {},
 ): CantonEd25519SigningRequest {
-  const fingerprint = deriveCantonEd25519PublicKeyFingerprint(
-    key.publicKeyBase64,
-  );
+  const fingerprint = cantonPublicKeyFingerprint(key.publicKeyBase64);
   const payloadHex = "1220" + "ab".repeat(32);
   return {
     operationId: "operation-1",
     purpose: "external-party-topology",
     partyId: `alice::${fingerprint}`,
-    publicKeyBase64: normalizeEd25519PublicKeyForCanton(key.publicKeyBase64),
+    publicKeyBase64: canonicalCantonPublicKey(key.publicKeyBase64),
     publicKeyFingerprint: fingerprint,
     synchronizerId: "global-domain::1220synchronizer",
     payloadHex,
@@ -197,9 +197,9 @@ describe("root protocol", () => {
 
   it("derives stable fingerprints and collision-resistant IDs", async () => {
     const key = await createKey();
-    expect(
-      deriveCantonEd25519PublicKeyFingerprint(key.publicKeyBase64),
-    ).toMatch(/^1220[0-9a-f]{64}$/u);
+    expect(cantonPublicKeyFingerprint(key.publicKeyBase64)).toMatch(
+      /^1220[0-9a-f]{64}$/u,
+    );
     expect(deriveCantonPrivyStableId("test", ["ab", "c"])).not.toBe(
       deriveCantonPrivyStableId("test", ["a", "bc"]),
     );
@@ -278,14 +278,12 @@ describe("root protocol", () => {
         ...raw,
       ]);
       for (const publicKeyBase64 of [bytesToBase64(raw), bytesToBase64(der)]) {
-        expect(() =>
-          deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
-        ).toThrowError(
+        expect(() => cantonPublicKeyFingerprint(publicKeyBase64)).toThrowError(
           expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }),
         );
-        expect(() =>
-          deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
-        ).toThrowError(CantonPrivyError);
+        expect(() => cantonPublicKeyFingerprint(publicKeyBase64)).toThrowError(
+          CantonPrivyError,
+        );
         await expect(
           verifyCantonEd25519Signature({
             publicKeyBase64,
@@ -304,9 +302,9 @@ describe("root protocol", () => {
     trivialSignature[0] = 1;
     const publicKeyBase64 = bytesToBase64(identityKey);
 
-    expect(() =>
-      deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
-    ).toThrowError(/not safe/u);
+    expect(() => cantonPublicKeyFingerprint(publicKeyBase64)).toThrowError(
+      /not safe/u,
+    );
     await expect(
       verifyCantonEd25519Signature({
         publicKeyBase64,
@@ -450,7 +448,7 @@ describe("user-signed onboarding", () => {
     expect(result).toMatchObject({
       walletKind: "user-signed",
       partyId: key.partyId,
-      publicKeyBase64: normalizeEd25519PublicKeyForCanton(key.publicKeyBase64),
+      publicKeyBase64: canonicalCantonPublicKey(key.publicKeyBase64),
       outcome: "created",
       receipt: { partyId: key.partyId, outcome: "created" },
     });
@@ -827,9 +825,7 @@ describe("server identity", () => {
       wallet_client_type: "privy",
       address: key.address,
     };
-    expect(key.address).toBe(
-      deriveCantonEd25519PublicKeyFingerprint(key.publicKeyBase64),
-    );
+    expect(key.address).toBe(cantonPublicKeyFingerprint(key.publicKeyBase64));
     expect(
       findPrivyIdentityLinkedCantonKey({
         verifiedIdentity: { linked_accounts: JSON.stringify([account]) },
@@ -903,7 +899,7 @@ describe("Privy canton wallet keys", () => {
   it("reads Privy's 00-prefixed hex key, with or without 0x, and the raw 32 bytes", async () => {
     const key = await createKey();
     const hex = toHex(base64ToBytes(key.publicKeyBase64));
-    const der = normalizeEd25519PublicKeyForCanton(key.publicKeyBase64);
+    const der = canonicalCantonPublicKey(key.publicKeyBase64);
     for (const value of [
       `00${hex}`,
       `0x00${hex}`,
@@ -1082,9 +1078,9 @@ describe("privy-managed wallet resolution and onboarding", () => {
     for (const chain of ["solana", "stellar"] as const) {
       const { key, adapter, policy, partyLedger, onboard } =
         await managedSetup();
-      // normalizeEd25519PublicKeyForCanton gives DER SPKI: the raw key is its last 32 bytes.
+      // canonicalCantonPublicKey gives DER SPKI: the raw key is its last 32 bytes.
       const raw = base64ToBytes(
-        normalizeEd25519PublicKeyForCanton(key.publicKeyBase64),
+        canonicalCantonPublicKey(key.publicKeyBase64),
       ).slice(-32);
       expect(raw).toHaveLength(32);
       const address =
@@ -1367,7 +1363,7 @@ describe("privy-managed wallet resolution and onboarding", () => {
     const again = await onboard({ allowCreate: false });
     expect(again.outcome).toBe("recovered");
     expect(again.publicKeyBase64).toBe(
-      normalizeEd25519PublicKeyForCanton(key.publicKeyBase64),
+      canonicalCantonPublicKey(key.publicKeyBase64),
     );
     expect(adapter.rawSign).toHaveBeenCalledTimes(1);
     expect(partyLedger.allocate).toHaveBeenCalledTimes(1);

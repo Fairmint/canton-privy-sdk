@@ -4,10 +4,8 @@ import { PreparedTransaction } from "@canton-network/core-ledger-proto";
 import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
 import { describe, expect, it } from "vitest";
 
-import {
-  base64ToBytes,
-  deriveCantonEd25519PublicKeyFingerprint,
-} from "@fairmint/canton-privy-sdk";
+import { base64ToBytes } from "@fairmint/canton-privy-sdk";
+import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
   createCantonPrivyCip103Provider,
   createCantonPrivyFetchClient,
@@ -35,7 +33,7 @@ function userSigned(runtime: SimulationRuntime) {
   const wallet = {
     kind: "user-signed" as const,
     privyWallet: {
-      address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+      address: fingerprintEd25519PublicKey(publicKeyBase64),
       publicKey: `00${Buffer.from(publicKeyBase64, "base64").subarray(-32).toString("hex")}`,
       chainType: "canton",
       walletClientType: "privy",
