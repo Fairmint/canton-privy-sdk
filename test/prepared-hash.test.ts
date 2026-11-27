@@ -1,5 +1,10 @@
 /** The backend recomputes the prepared-transaction hash and never signs the participant's word for it. */
+import { PreparedTransaction } from "@canton-network/core-ledger-proto";
 import { TxHashingError } from "@canton-network/core-tx-hashing";
+import {
+  isCantonProtocolError,
+  type PreparedTransactionMetadata,
+} from "@fairmint/canton-protocol/transaction";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -22,12 +27,9 @@ import {
 } from "../src/server.js";
 import { createCantonPrivyOperationIssuer } from "../src/internal/issuer.js";
 import {
-  checkPreparedTransactionHash,
+  checkPreparedTransaction,
   checkPreparedTransactionTimes,
-  isSameSynchronizer,
   microsOf,
-  preparedSubjectMismatch,
-  type PreparedTransactionMetadata,
 } from "../src/server/prepared-hash.js";
 import { CAPTURED_PREPARED_TRANSACTIONS } from "./fixtures/prepared-transactions.js";
 import {
@@ -88,6 +90,26 @@ function envelope(op: string, key: TestKey, params: unknown) {
     account: { partyId: key.partyId, publicKeyBase64: key.publicKeyBase64 },
     params,
   };
+}
+
+/** The command ID a captured transaction names, read with the proto schema alone (not through the code under test). */
+function capturedCommandId(preparedTransaction: string): string {
+  const commandId = PreparedTransaction.fromBinary(
+    Uint8Array.from(atob(preparedTransaction), (char) => char.charCodeAt(0)),
+  ).metadata?.submitterInfo?.commandId;
+  if (commandId === undefined || commandId === "") {
+    throw new Error("The captured transaction names no command ID.");
+  }
+  return commandId;
+}
+
+/** A refusal's cause is canton-protocol's error with this code and field (never a value). */
+function expectProtocolCause(cause: unknown, code: string, field?: string) {
+  expect(isCantonProtocolError(cause)).toBe(true);
+  expect(cause).toMatchObject({
+    code,
+    ...(field !== undefined ? { field } : {}),
+  });
 }
 
 /** The last hex digit flipped: a hash one bit away from the right one. */
@@ -168,17 +190,24 @@ describe("prepared hash recomputation", () => {
   it.each(CAPTURED_PREPARED_TRANSACTIONS)(
     "recomputes a real participant's $scheme hash and reads the transaction's metadata",
     async (fixture) => {
-      const checked = await checkPreparedTransactionHash(
+      const commandId = capturedCommandId(fixture.preparedTransaction);
+      // Requested on the logical synchronizer; the participant named its physical form.
+      const checked = await checkPreparedTransaction(
         fixture.preparedTransaction,
         fixture.scheme,
         fixture.expected.hash,
+        {
+          partyId: VECTORS_PARTY,
+          commandId,
+          synchronizerId: VECTORS_SYNCHRONIZER,
+        },
       );
       expect(checked).toEqual({
         ok: true,
         hashHex: fixture.expected.hash,
         metadata: {
           actAs: [VECTORS_PARTY],
-          commandId: expect.any(String),
+          commandId,
           synchronizerId: `${VECTORS_SYNCHRONIZER}::35-0`,
           preparationTimeMicros: expect.any(BigInt),
           // The captured transactions were prepared without a maxRecordTime.
@@ -186,12 +215,20 @@ describe("prepared hash recomputation", () => {
       });
       if (checked.ok) {
         expect(checked.metadata.preparationTimeMicros > 0n).toBe(true);
-        expect(
-          isSameSynchronizer(
-            VECTORS_SYNCHRONIZER,
-            checked.metadata.synchronizerId,
+      }
+      // The same transaction requested for its physical synchronizer, in upper-case hex, and with whitespace around.
+      for (const [hash, synchronizerId] of [
+        [fixture.expected.hash.toUpperCase(), VECTORS_SYNCHRONIZER],
+        [` ${fixture.expected.hash}\n`, `${VECTORS_SYNCHRONIZER}::35-0`],
+      ] as const) {
+        await expect(
+          checkPreparedTransaction(
+            fixture.preparedTransaction,
+            fixture.scheme,
+            hash,
+            { partyId: VECTORS_PARTY, commandId, synchronizerId },
           ),
-        ).toBe(true);
+        ).resolves.toMatchObject({ ok: true, hashHex: fixture.expected.hash });
       }
     },
   );
@@ -310,9 +347,23 @@ describe("prepared hash recomputation", () => {
     });
   }
 
-  it("names the same synchronizer only for the id itself or its physical form", () => {
-    expect(isSameSynchronizer("a::1220", "a::1220")).toBe(true);
-    expect(isSameSynchronizer("a::1220", "a::1220::35-0")).toBe(true);
+  it("names the same synchronizer only for the id itself or its physical form", async () => {
+    const key = await createEd25519Key();
+    const check = async (prepared: string) => {
+      const built = await buildPreparedTransaction({
+        partyId: key.partyId,
+        commandId: "cmd-1",
+        synchronizerId: prepared,
+      });
+      return checkPreparedTransaction(
+        built.preparedTransaction,
+        built.hashingSchemeVersion,
+        built.preparedTransactionHashHex,
+        { partyId: key.partyId, commandId: "cmd-1", synchronizerId: "a::1220" },
+      );
+    };
+    await expect(check("a::1220")).resolves.toMatchObject({ ok: true });
+    await expect(check("a::1220::35-0")).resolves.toMatchObject({ ok: true });
     for (const other of [
       "a::12201",
       "a::1220::35",
@@ -321,7 +372,15 @@ describe("prepared hash recomputation", () => {
       "b::1220::35-0",
       "",
     ]) {
-      expect(isSameSynchronizer("a::1220", other)).toBe(false);
+      const checked = await check(other);
+      expect(checked).toMatchObject({
+        ok: false,
+        reason: "subject",
+        field: "synchronizerId",
+      });
+      if (!checked.ok) {
+        expectProtocolCause(checked.cause, "UNEXPECTED", "synchronizerId");
+      }
     }
   });
 
@@ -337,11 +396,12 @@ describe("prepared hash recomputation", () => {
         fixture.scheme,
       );
       const cause = await expectRefusedBeforeSigning(setup);
-      expect(cause).toBeInstanceOf(Error);
-      expect((cause as Error).message).toMatch(
-        /does not match the recomputed/u,
+      expectProtocolCause(cause, "HASH_MISMATCH", "hash");
+      // Neither hash is in the cause: it names the field, never a value.
+      expect((cause as Error).message).not.toContain(fixture.expected.hash);
+      expect((cause as Error).message).not.toContain(
+        flipLast(fixture.expected.hash),
       );
-      expect((cause as Error).message).toContain(fixture.expected.hash);
     },
   );
 
@@ -360,7 +420,7 @@ describe("prepared hash recomputation", () => {
       "HASHING_SCHEME_VERSION_V3",
     );
     const cause = await expectRefusedBeforeSigning(setup);
-    expect((cause as Error).message).toMatch(/does not match the recomputed/u);
+    expectProtocolCause(cause, "HASH_MISMATCH", "hash");
   });
 
   it("refuses a participant's hash of another transaction (a substituted transaction)", async () => {
@@ -452,10 +512,15 @@ describe("prepared hash recomputation", () => {
   it("refuses a transaction longer than a binding token without hashing it", async () => {
     const oversized = "A".repeat(CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH + 4);
     await expect(
-      checkPreparedTransactionHash(
+      checkPreparedTransaction(
         oversized,
         "HASHING_SCHEME_VERSION_V2",
         "ab".repeat(32),
+        {
+          partyId: VECTORS_PARTY,
+          commandId: "cmd-1",
+          synchronizerId: SYNCHRONIZER,
+        },
       ),
     ).resolves.toMatchObject({ ok: false, reason: "too-large" });
     const setup = await userSigned(() => ({
@@ -576,9 +641,7 @@ describe("prepared hash recomputation", () => {
     // Refused before the replay claim, so a repeat is refused the same way, never read as already submitted.
     expect(await execute()).toMatchObject(refused);
     expect(ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
-    expect((errors[0]?.cause as Error).message).toMatch(
-      /does not match the recomputed/u,
-    );
+    expectProtocolCause(errors[0]?.cause, "HASH_MISMATCH", "hash");
   });
 });
 
@@ -607,31 +670,131 @@ describe("binding the prepared transaction's subject and times", () => {
   });
   const micros = (ms: number) => BigInt(ms) * 1_000n;
 
-  it("names the first field of the subject that is not the request's", () => {
+  it("names the first field of the subject that is not the request's", async () => {
     const subject = {
       partyId: PARTY,
       commandId: "cmd-1",
       synchronizerId: SYNCHRONIZER,
     };
-    expect(preparedSubjectMismatch(metadata(), subject)).toBeUndefined();
-    expect(
-      preparedSubjectMismatch(metadata({ actAs: [PARTY, PARTY] }), subject),
-    ).toBe("actAs");
-    expect(
-      preparedSubjectMismatch(
-        metadata({ actAs: ["bob::1220"], commandId: "other" }),
+    const check = async (
+      fields: Partial<Parameters<typeof buildPreparedTransaction>[0]>,
+      expected: Partial<typeof subject> = {},
+    ) => {
+      const built = await buildPreparedTransaction({
+        partyId: PARTY,
+        commandId: "cmd-1",
+        synchronizerId: `${SYNCHRONIZER}::35-0`,
+        ...fields,
+      });
+      return checkPreparedTransaction(
+        built.preparedTransaction,
+        built.hashingSchemeVersion,
+        built.preparedTransactionHashHex,
+        { ...subject, ...expected },
+      );
+    };
+    await expect(check({})).resolves.toMatchObject({ ok: true });
+    for (const [fields, field] of [
+      [{ actAs: [PARTY, PARTY] }, "actAs"],
+      [{ actAs: [] }, "actAs"],
+      [{ actAs: ["bob::1220"], commandId: "other" }, "actAs"],
+      [{ commandId: "other", synchronizerId: "x" }, "commandId"],
+      [{ synchronizerId: "x" }, "synchronizerId"],
+    ] as const) {
+      const checked = await check(fields);
+      expect(checked).toMatchObject({ ok: false, reason: "subject", field });
+      if (!checked.ok) expectProtocolCause(checked.cause, "UNEXPECTED", field);
+    }
+  });
+
+  it("refuses a request that no transaction can match as a subject refusal (a forged token's)", async () => {
+    // At execute the subject comes from the binding token: one that is not a party ID, or an empty command or
+    // synchronizer ID, is refused like a subject that differs, even when the transaction names the same value.
+    for (const [fields, expected, field] of [
+      [{ partyId: "alice" }, { partyId: "alice" }, "actAs"],
+      [{ commandId: "" }, { commandId: "" }, "commandId"],
+      [{ synchronizerId: "" }, { synchronizerId: "" }, "synchronizerId"],
+    ] as const) {
+      const built = await buildPreparedTransaction({
+        partyId: PARTY,
+        commandId: "cmd-1",
+        synchronizerId: SYNCHRONIZER,
+        ...fields,
+      });
+      const checked = await checkPreparedTransaction(
+        built.preparedTransaction,
+        built.hashingSchemeVersion,
+        built.preparedTransactionHashHex,
+        {
+          partyId: PARTY,
+          commandId: "cmd-1",
+          synchronizerId: SYNCHRONIZER,
+          ...expected,
+        },
+      );
+      expect(checked).toMatchObject({ ok: false, reason: "subject", field });
+      if (!checked.ok) {
+        expect(checked.cause).toMatchObject({ code: "INVALID_INPUT" });
+      }
+    }
+  });
+
+  it("refuses a participant hash that is not 64 hex characters as a mismatch, after reading the transaction", async () => {
+    const built = await buildPreparedTransaction({
+      partyId: PARTY,
+      commandId: "cmd-1",
+    });
+    const subject = {
+      partyId: PARTY,
+      commandId: "cmd-1",
+      synchronizerId: SYNCHRONIZER,
+    };
+    const hashBase64 = bytesToBase64(fromHex(built.preparedTransactionHashHex));
+    // The right hash as base64 (canton-protocol would read it) is still not the hex the backend issues and signs.
+    for (const hash of [
+      hashBase64,
+      `0x${built.preparedTransactionHashHex}`,
+      built.preparedTransactionHashHex.slice(2),
+      "",
+    ]) {
+      await expect(
+        checkPreparedTransaction(
+          built.preparedTransaction,
+          built.hashingSchemeVersion,
+          hash,
+          subject,
+        ),
+      ).resolves.toMatchObject({ ok: false, reason: "mismatch" });
+    }
+    // An undecodable transaction is still refused as such, whatever the hash.
+    await expect(
+      checkPreparedTransaction(
+        "dHg=",
+        "HASHING_SCHEME_VERSION_V2",
+        hashBase64,
         subject,
       ),
-    ).toBe("actAs");
-    expect(
-      preparedSubjectMismatch(
-        metadata({ commandId: "other", synchronizerId: "x" }),
-        subject,
-      ),
-    ).toBe("commandId");
-    expect(
-      preparedSubjectMismatch(metadata({ synchronizerId: "x" }), subject),
-    ).toBe("synchronizerId");
+    ).resolves.toMatchObject({ ok: false, reason: "unverifiable" });
+  });
+
+  it("fails closed when the platform cannot hash: unverifiable, never verified", async () => {
+    const built = await buildPreparedTransaction({
+      partyId: PARTY,
+      commandId: "cmd-1",
+    });
+    vi.stubGlobal("crypto", {});
+    try {
+      const checked = await checkPreparedTransaction(
+        built.preparedTransaction,
+        built.hashingSchemeVersion,
+        built.preparedTransactionHashHex,
+        { partyId: PARTY, commandId: "cmd-1", synchronizerId: SYNCHRONIZER },
+      );
+      expect(checked).toMatchObject({ ok: false, reason: "unverifiable" });
+      if (!checked.ok) expectProtocolCause(checked.cause, "UNSUPPORTED");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("accepts a preparationTime anywhere in the prepare call widened by the skew allowance, and nothing outside", () => {
@@ -1118,6 +1281,65 @@ describe("binding the prepared transaction's subject and times", () => {
       expect((errors[0]?.cause as Error).message).toBe(cause);
     });
   }
+
+  it("refuses to execute a forged binding token with an empty command ID as not submitted, even over a matching transaction", async () => {
+    const key = await createEd25519Key();
+    // The transaction names the same (empty) command ID the token carries.
+    const built = await buildPreparedTransaction({
+      partyId: key.partyId,
+      commandId: "",
+    });
+    const errors: CantonPrivyCip103ErrorEvent[] = [];
+    const { backend, ledger } = await createTestBackend({
+      onError: (event) => errors.push(event),
+    });
+    const forger = await createCantonPrivyOperationIssuer({
+      audience: AUDIENCE,
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+    });
+    const forged = await forger.issue({
+      requestId: "cmd-1",
+      purpose: "interactive-submission",
+      partyId: key.partyId,
+      publicKeyBase64: key.publicKeyBase64,
+      synchronizerId: SYNCHRONIZER,
+      payloadHex: built.preparedTransactionHashHex,
+      context: {
+        commandId: "",
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+      },
+      state: {
+        preparedTransaction: built.preparedTransaction,
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+        commandId: "",
+      },
+    });
+    const response = await backend.handle(
+      envelope("execute", key, {
+        operationId: forged.operationId,
+        requestId: forged.requestId,
+        bindingToken: forged.bindingToken,
+        publicKeyBase64: key.publicKeyBase64,
+        signatureBase64: bytesToBase64(
+          await key.sign(fromHex(built.preparedTransactionHashHex)),
+        ),
+      }),
+      { type: "session" },
+    );
+    expect(response).toMatchObject({
+      status: 500,
+      body: {
+        error: {
+          code: -32603,
+          message: "The prepared operation does not match its transaction.",
+          data: { submitted: false },
+        },
+      },
+    });
+    expect(ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    expect((errors[0]?.cause as Error).message).toBe(differs("commandId"));
+  });
 
   it("answers every prepare failure as not submitted, a ledger port failure included", async () => {
     const key = await createEd25519Key();

@@ -18,30 +18,34 @@ const forbiddenPatterns = [
 
 /**
  * The packages the core (root, `/browser`, `/server`) may depend on at runtime: `@fairmint/canton-protocol` (Canton's
- * formats and cryptography), hashing libraries, the prepared transaction's protobuf schema and zod.
+ * formats, hashes and cryptography), `@noble/hashes` (synchronous SHA-256) and zod. The `@canton-network` packages
+ * come only through canton-protocol's `/transaction` entry, never as a direct import.
  */
 export const ALLOWED_CORE_DEPENDENCIES = Object.freeze([
-  "@canton-network/core-ledger-proto",
-  "@canton-network/core-tx-hashing",
   "@fairmint/canton-protocol",
   "@noble/hashes",
   "zod",
 ]);
 
 /**
- * Core dependencies only `./server` (and an optional entry built on it) may load: the prepared-transaction hashing and
- * its protobuf runtime. The root and `/browser` never do.
+ * Import specifiers only `./server` (and an optional entry built on it) may name: canton-protocol's prepared-transaction
+ * entry, which loads `@canton-network/core-tx-hashing` and its protobuf runtime. The root, `/browser` and the
+ * type-only `/privy-node` never do; canton-protocol's root never re-exports it.
  */
-export const SERVER_ONLY_DEPENDENCIES = Object.freeze([
-  "@canton-network/core-ledger-proto",
-  "@canton-network/core-tx-hashing",
+export const SERVER_ONLY_SPECIFIERS = Object.freeze([
+  "@fairmint/canton-protocol/transaction",
 ]);
 
-/** The packages a core entry's import graph may reach: `index` and `browser` never a server-only dependency. */
-export function allowedPackagesFor(entry, core) {
-  return entry === "server"
-    ? [...core]
-    : core.filter((name) => !SERVER_ONLY_DEPENDENCIES.includes(name));
+/** Whether `specifier` is (or is under) a {@link SERVER_ONLY_SPECIFIERS} entry. */
+export function isServerOnlySpecifier(specifier) {
+  return SERVER_ONLY_SPECIFIERS.some(
+    (name) => specifier === name || specifier.startsWith(`${name}/`),
+  );
+}
+
+/** The specifiers an entry's import graph must not name: every entry but `server` refuses the server-only ones. */
+export function forbiddenSpecifiersFor(entry) {
+  return entry === "server" ? [] : [...SERVER_ONLY_SPECIFIERS];
 }
 
 /**
@@ -100,6 +104,16 @@ export function assertSafeEntrySource(label, source) {
       );
     }
   }
+  // Specifiers only: the prepared-transaction hashing stays on the server, and no `@canton-network` package is imported
+  // directly (canton-protocol wraps them).
+  for (const specifier of collectSpecifiers(source)) {
+    if (
+      isServerOnlySpecifier(specifier) ||
+      specifier.startsWith("@canton-network/")
+    ) {
+      throw new Error(`${label} entry imports server-only code: ${specifier}`);
+    }
+  }
   assertNoOptionalEntryImport(label, source);
 }
 
@@ -149,14 +163,16 @@ function isOptionalEntryFile(distDir, file, optionalEntries) {
 
 /**
  * Walks the relative imports of `dist/<entry>.js` and `dist/<entry>.d.ts` transitively (the `.js` graph alone with
- * `declarations: false`). Fails when a reached file belongs to an optional entry other than `entry` itself, or when a
- * bare import names a package outside `allowedPackages`. `node:` builtins are allowed unless `allowNodeBuiltins` is
- * false (the browser-safety patterns check the browser-safe entries separately).
+ * `declarations: false`). Fails when a reached file belongs to an optional entry other than `entry` itself, when a
+ * bare import names a package outside `allowedPackages`, or when it is (or is under) one of `forbiddenSpecifiers`.
+ * `node:` builtins are allowed unless `allowNodeBuiltins` is false (the browser-safety patterns check the browser-safe
+ * entries separately).
  */
 export function checkEntryImportGraph({
   distDir,
   entry,
   allowedPackages,
+  forbiddenSpecifiers = [],
   optionalEntries = Object.keys(OPTIONAL_ENTRY_PEERS),
   declarations = true,
   allowNodeBuiltins = true,
@@ -167,6 +183,7 @@ export function checkEntryImportGraph({
   ).map((name) => join(distDir, name));
   const seen = new Set();
   const packages = new Set();
+  const specifiers = new Set();
   while (queue.length > 0) {
     const file = queue.shift();
     if (seen.has(file)) continue;
@@ -203,12 +220,24 @@ export function checkEntryImportGraph({
           `${entry} entry imports ${specifier} (${relative(distDir, file)}), outside its allowed packages: ${allowedPackages.join(", ")}.`,
         );
       }
+      if (
+        forbiddenSpecifiers.some(
+          (forbidden) =>
+            specifier === forbidden || specifier.startsWith(`${forbidden}/`),
+        )
+      ) {
+        throw new Error(
+          `${entry} entry imports ${specifier} (${relative(distDir, file)}), which only the server entry may import.`,
+        );
+      }
       packages.add(name);
+      specifiers.add(specifier);
     }
   }
   return {
     files: seen.size,
     packages: [...packages].sort(),
+    specifiers: [...specifiers].sort(),
     modules: [...seen]
       .map((file) => relative(distDir, file).split(sep).join("/"))
       .sort(),
@@ -219,11 +248,17 @@ export function checkEntryImportGraph({
  * A type-only optional entry's built JavaScript: no runtime import of its peer, no `node:` builtin, and never the
  * browser entry.
  */
-export function checkTypeOnlyEntry({ distDir, entry, allowedPackages }) {
+export function checkTypeOnlyEntry({
+  distDir,
+  entry,
+  allowedPackages,
+  forbiddenSpecifiers = [],
+}) {
   const result = checkEntryImportGraph({
     distDir,
     entry,
     allowedPackages,
+    forbiddenSpecifiers,
     declarations: false,
     allowNodeBuiltins: false,
   });
@@ -321,7 +356,8 @@ export function checkBuiltEntryBoundaries() {
     results[entry] = checkEntryImportGraph({
       distDir,
       entry,
-      allowedPackages: allowedPackagesFor(entry, core),
+      allowedPackages: core,
+      forbiddenSpecifiers: forbiddenSpecifiersFor(entry),
     });
   }
   for (const [entry, peers] of Object.entries(OPTIONAL_ENTRY_PEERS)) {
@@ -336,7 +372,8 @@ export function checkBuiltEntryBoundaries() {
     checkTypeOnlyEntry({
       distDir,
       entry,
-      allowedPackages: allowedPackagesFor(entry, core),
+      allowedPackages: core,
+      forbiddenSpecifiers: forbiddenSpecifiersFor(entry),
     });
   }
   return results;

@@ -689,8 +689,8 @@ try {
       tarballPath,
       `@fairmint/canton-node-sdk@${requestedNodeSdkVersion}`,
       // The smoke's fake participant builds real prepared transactions with core-ledger-proto, which (with
-      // core-tx-hashing) comes with the tarball as a dependency, and derives fingerprints with
-      // @fairmint/canton-protocol, another of the tarball's dependencies.
+      // core-tx-hashing) comes with the tarball through @fairmint/canton-protocol, the tarball's dependency it also
+      // derives fingerprints with.
     ],
     { cwd: compatibilityDir, stdio: "inherit" },
   );

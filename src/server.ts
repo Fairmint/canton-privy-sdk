@@ -81,17 +81,16 @@ import {
   type ExternalPartyListAnswer,
   type ExternalPartyLookupAnswer,
 } from "@fairmint/canton-protocol/party";
+import type { PreparedTransactionMetadata } from "@fairmint/canton-protocol/transaction";
 import { classifyLedgerFailure } from "./internal/ledger-errors.js";
 import {
   CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
   CANTON_PRIVY_MAX_PREPARED_TTL_MS,
 } from "./internal/lifetime.js";
 import {
-  checkPreparedTransactionHash,
+  checkPreparedTransaction,
   checkPreparedTransactionTimes,
   microsOf,
-  preparedSubjectMismatch,
-  type PreparedTransactionMetadata,
 } from "./server/prepared-hash.js";
 import { checkPartyTopology } from "./server/party-topology.js";
 import {
@@ -3511,8 +3510,8 @@ export interface CantonPrivyCip103Ledger {
    * `hashingSchemeVersion` as given. Return the participant's `preparedTransaction` unchanged, Canton's own 32-byte hash
    * of it as hex, and the scheme it was hashed under. Before anything is signed, the backend refuses with -32603
    * `submitted: false`: another scheme than requested; a hash it cannot recompute from the transaction (with
-   * `@canton-network/core-tx-hashing`) or that differs; a transaction whose metadata acts as anyone but the party, names
-   * another command ID or synchronizer, was not prepared during this call (its `preparationTime`, within
+   * `@fairmint/canton-protocol/transaction`) or that differs; a transaction whose metadata acts as anyone but the
+   * party, names another command ID or synchronizer, was not prepared during this call (its `preparationTime`, within
    * {@link CANTON_PRIVY_CIP103_CLOCK_SKEW_MS} of clock skew), or, under V3, carries no `maxRecordTime` or a later one
    * than requested.
    */
@@ -4888,13 +4887,28 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       );
     }
     // Never the participant's word for what the party signs: the backend recomputes the hash from the transaction
-    // bytes, refuses a mismatch before any signature (user-signed or managed), and issues its own hash.
-    const checked = await checkPreparedTransactionHash(
+    // bytes, refuses a mismatch before any signature (user-signed or managed), and issues its own hash. The hash only
+    // proves the participant hashed the bytes it returned. The bytes must also be this request's: acting as this party
+    // only, under this command id, on this synchronizer (checked with the hash), prepared during this call, and (under
+    // V3) expiring no later than the operation. The transaction's nodes are not compared with the approved command; the
+    // participant is trusted for its ledger effects (see the README). The subject is checked before the times.
+    const checked = await checkPreparedTransaction(
       prepared.preparedTransaction,
       hashingSchemeVersion,
       prepared.preparedTransactionHashHex,
+      { partyId: account.partyId, commandId, synchronizerId },
     );
     if (!checked.ok) {
+      if (checked.reason === "subject") {
+        throw fail(
+          CODES.internalError,
+          "The prepared transaction is not the requested command's; nothing was signed.",
+          { submitted: false },
+          new Error(
+            `The prepared transaction's ${checked.field} differs from the request's.`,
+          ),
+        );
+      }
       throw fail(
         CODES.internalError,
         "The prepared transaction hash could not be verified against the transaction; nothing was signed.",
@@ -4902,26 +4916,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         checked.cause,
       );
     }
-    // The hash only proves the participant hashed the bytes it returned. The bytes must also be this request's: acting
-    // as this party only, under this command id, on this synchronizer, prepared during this call, and (under V3)
-    // expiring no later than the operation. The transaction's nodes are not compared with the approved command; the
-    // participant is trusted for its ledger effects (see the README). The subject is checked before the times.
     const { metadata } = checked;
-    const mismatch = preparedSubjectMismatch(metadata, {
-      partyId: account.partyId,
-      commandId,
-      synchronizerId,
-    });
-    if (mismatch !== undefined) {
-      throw fail(
-        CODES.internalError,
-        "The prepared transaction is not the requested command's; nothing was signed.",
-        { submitted: false },
-        new Error(
-          `The prepared transaction's ${mismatch} differs from the request's.`,
-        ),
-      );
-    }
     const times = checkPreparedTransactionTimes(metadata, {
       scheme: hashingSchemeVersion,
       requestedNotAfterMs: notAfterMs,
@@ -5421,13 +5416,20 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         ),
       );
     }
-    // The transaction executed is the one whose hash the party signed.
-    const checked = await checkPreparedTransactionHash(
+    // The transaction executed is the one whose hash the party signed, and what it says is the operation's: this party
+    // only, this command, the operation's synchronizer (checked with the hash), a preparationTime the operation's own
+    // times allow, and a ledger bound no later than the operation's expiry (required under V3, as at prepare).
+    const checked = await checkPreparedTransaction(
       state.preparedTransaction,
       state.hashingSchemeVersion,
       operation.payloadHex,
+      {
+        partyId: operation.partyId,
+        commandId,
+        synchronizerId: operation.synchronizerId,
+      },
     );
-    if (!checked.ok) {
+    if (!checked.ok && checked.reason !== "subject") {
       return fail(
         CODES.internalError,
         "The prepared operation does not match its transaction.",
@@ -5435,15 +5437,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         checked.cause,
       );
     }
-    // The same for what the transaction says: this party only, this command, the operation's synchronizer, a
-    // preparationTime the operation's own times allow, and a ledger bound no later than the operation's expiry
-    // (required under V3, as at prepare).
-    const mismatch =
-      preparedSubjectMismatch(checked.metadata, {
-        partyId: operation.partyId,
-        commandId,
-        synchronizerId: operation.synchronizerId,
-      }) ?? preparedOperationTimesMismatch(checked.metadata, operation);
+    const mismatch = checked.ok
+      ? preparedOperationTimesMismatch(checked.metadata, operation)
+      : checked.field;
     if (mismatch !== undefined) {
       return fail(
         CODES.internalError,

@@ -64,8 +64,6 @@
     "validate": "npm run format && npm run typecheck && npm run test"
   },
   "dependencies": {
-    "@canton-network/core-ledger-proto": "1.17.0",
-    "@canton-network/core-tx-hashing": "1.2.0",
     "@fairmint/canton-protocol": "0.1.0",
     "@noble/hashes": "2.4.0",
     "zod": "4.6.7"
@@ -87,6 +85,8 @@
     }
   },
   "devDependencies": {
+    "@canton-network/core-ledger-proto": "1.17.0",
+    "@canton-network/core-tx-hashing": "1.2.0",
     "@canton-network/core-tx-visualizer": "1.18.0",
     "@fairmint/canton-node-sdk": "0.0.298",
     "@privy-io/api-base": "2.1.1",
