@@ -545,7 +545,7 @@ describe("backend listParties", () => {
     });
   });
 
-  it("answers a port's canton-protocol ABORTED as a transport failure, and node-sdk's ExternalPartyError as the port's failure", async () => {
+  it("answers a port's canton-protocol ABORTED as a transport failure, and its other codes as the port's failure", async () => {
     const key = await createEd25519Key();
     const aborted = createTestPartyLedger();
     aborted.listPartiesMock.mockRejectedValueOnce(
@@ -560,24 +560,22 @@ describe("backend listParties", () => {
     ).toMatchObject({
       error: { code: -32603, data: { submitted: false } },
     });
-    // node-sdk's own error type carries another brand: discovery wraps it as the port's failure (LIST_FAILED), and
-    // the backend classifies it like any other port error, still not submitted.
-    for (const code of ["ABORTED", "INVALID_RESPONSE"]) {
-      const nodeSdk = createTestPartyLedger();
-      nodeSdk.listPartiesMock.mockRejectedValueOnce(
-        Object.defineProperty(
-          Object.assign(new Error(`node-sdk ${code}`), {
-            name: "ExternalPartyError",
-            code,
-          }),
-          Symbol.for("@fairmint/canton-node-sdk/ExternalPartyError"),
-          { value: true },
-        ),
+    // Discovery passes only ABORTED and INVALID_RESPONSE through. Any other canton-protocol code a port throws (node-sdk's
+    // directory throws CantonProtocolError) is wrapped as the port's failure (LIST_FAILED), and the backend classifies
+    // it like any other port error, still not submitted: a port's INVALID_INPUT is never the caller's bad params.
+    for (const code of [
+      "INVALID_INPUT",
+      "LIST_FAILED",
+      "LOOKUP_FAILED",
+    ] as const) {
+      const port = createTestPartyLedger();
+      port.listPartiesMock.mockRejectedValueOnce(
+        new CantonProtocolError(code, `port ${code}`),
       );
       expect(
         (
           await (
-            await backendWith(nodeSdk)
+            await backendWith(port)
           ).handle(envelope("listParties", accountOf(key), {}), "s")
         ).body,
         code,

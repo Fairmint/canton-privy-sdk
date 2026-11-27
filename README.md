@@ -19,7 +19,7 @@ The package has three core entry points and two optional ones:
   onboarding), [organization wallets](#organization-wallets-key-quorums) and linked-identity checks
 - `@fairmint/canton-privy-sdk/node-sdk` (optional, server only): the ledger and party ports over
   `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, and `createNodeSdkCantonPrivyServer`. It needs the optional peer
-  dependency `@fairmint/canton-node-sdk` (>= 0.0.297); the three core entries never import it.
+  dependency `@fairmint/canton-node-sdk` (>= 0.0.301); the three core entries never import it.
 - `@fairmint/canton-privy-sdk/privy-node` (optional, server only): a ready-made `PrivyManagedWalletAdapter` over
   `@privy-io/node`'s `PrivyClient`, for the `privy-managed` kind (see [Privy-managed (server)](#privy-managed-server)).
   It uses the optional peer dependency `@privy-io/node` (tested range `>=0.42.0 <0.43.0`) for its types only: the app
@@ -1457,8 +1457,8 @@ before.
 The examples import `createWallet` from `@fairmint/canton-node-sdk/wallets`, node-sdk's browser-safe wallets entry,
 which needs `@fairmint/canton-node-sdk` >= 0.0.288 (earlier versions have no `./wallets` export). The token-wallet
 rules match the commands node-sdk builds from 0.0.286 on. The `/node-sdk` entry needs `@fairmint/canton-node-sdk`
-0.0.297 or later (the first release with `./external-parties`, which `createNodeSdkPartyLedger` uses); the peer range
-is `>=0.0.297 <0.1.0`. `npm run check:node-sdk-compat` defaults to the pinned node-sdk and imports it only through its
+0.0.301 or later (the first release whose `./external-parties` directory, which `createNodeSdkPartyLedger` uses, throws
+canton-protocol's `CantonProtocolError`); the peer range is `>=0.0.301 <0.1.0`. `npm run check:node-sdk-compat` defaults to the pinned node-sdk and imports it only through its
 public entry points (never its `build/` files); it checks that node-sdk's `LedgerJsonApiClient` fits
 `createNodeSdkCip103Ledger`, constructs `createNodeSdkCantonPrivyServer`, and runs both wallet kinds through the real
 wallets (set `CANTON_NODE_SDK_VERSION` to check another version).
