@@ -4,6 +4,10 @@
  * Browser-safe; re-exported from the root entry.
  */
 import {
+  parsePartyId,
+  readPartyNamespace,
+} from "@fairmint/canton-protocol/party";
+import {
   MAX_NEW_PARTY_HINT_LENGTH,
   validateNewPartyHint,
   type NewPartyHintError,
@@ -76,9 +80,7 @@ function storedPartyOfKey(
 ): string | null {
   const stored = partyPolicy?.storedPartyId;
   if (typeof stored !== "string" || publicKeyFingerprint === "") return null;
-  const separator = stored.indexOf("::");
-  if (separator <= 0) return null;
-  return stored.slice(separator + 2) === publicKeyFingerprint ? stored : null;
+  return readPartyNamespace(stored) === publicKeyFingerprint ? stored : null;
 }
 
 /** The stored party as a known party when the list left it out, else null. */
@@ -92,10 +94,11 @@ function unlistedStoredParty(
   ) {
     return null;
   }
-  const separator = storedPartyId.indexOf("::");
+  const parsed = parsePartyId(storedPartyId);
+  if (parsed === null) return null;
   return {
     partyId: storedPartyId,
-    partyHint: storedPartyId.slice(0, separator),
+    partyHint: parsed.partyHint,
     hostedHere: true,
   };
 }

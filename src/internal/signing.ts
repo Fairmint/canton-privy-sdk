@@ -3,6 +3,7 @@
  * against. Not a package entry point. Browser-safe: nothing here may import server code.
  */
 import { z } from "zod";
+import { readPartyNamespace } from "@fairmint/canton-protocol/party";
 
 import {
   CantonPrivyError,
@@ -175,13 +176,13 @@ export function validateCantonSigningRequest(
 }
 
 function readPartyFingerprint(partyId: string): string {
-  const parts = partyId.split("::");
-  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+  const namespace = readPartyNamespace(partyId);
+  if (namespace === null) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
       "Expected a Canton party ID with one fingerprint suffix.",
     );
   }
-  return parts[1];
+  return namespace;
 }

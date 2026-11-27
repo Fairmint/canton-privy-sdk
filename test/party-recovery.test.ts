@@ -10,8 +10,11 @@ import {
   type CantonPrivyCip103Client,
 } from "../src/index.js";
 import {
+  buildExternalPartyId,
   fingerprintEd25519PublicKey,
+  isCantonProtocolError,
   normalizeEd25519PublicKeyForCanton,
+  readPartyNamespace,
 } from "@fairmint/canton-protocol/party";
 import {
   createCantonPrivyFetchClient,
@@ -28,7 +31,6 @@ import {
   createNodeSdkPartyLedger,
   type CantonPrivyNodeSdkLedgerClient,
 } from "../src/node-sdk.js";
-import { readPartyNamespace } from "../src/internal/cip103.js";
 import {
   AUDIENCE,
   SECRET,
@@ -692,6 +694,85 @@ describe("onboarding with recovery", () => {
       expect(partyLedger.generateTopology).not.toHaveBeenCalled();
       expect(partyLedger.allocate).not.toHaveBeenCalled();
     }
+  });
+  it("privy-managed: refuses a hint, before any Privy call, exactly as canton-protocol's buildExternalPartyId refuses it, with its refusal as the cause", async () => {
+    const key = await createEd25519Key();
+    const authorizationKey = await createAuthorizationKey();
+    const adapter = createManagedAdapter(key, authorizationKey);
+    const policy = allowAllPolicy();
+    const { backend } = await backendWith({
+      partyLedger: createTestPartyLedger(),
+    });
+    let refused = 0;
+    for (const partyHint of [
+      "acme:",
+      "trésor",
+      "x".repeat(186),
+      ` ${"x".repeat(186)} `,
+      "x".repeat(256),
+      "a:",
+      "tab\there",
+      "zero\u0000width",
+    ]) {
+      let expected: unknown;
+      try {
+        buildExternalPartyId(partyHint, key.fingerprint);
+      } catch (error) {
+        expected = error;
+      }
+      expect(
+        isCantonProtocolError(expected, "INVALID_INPUT"),
+        JSON.stringify(partyHint),
+      ).toBe(true);
+      const result = await onboardManagedParty({
+        wallet: managedWallet(authorizationKey, adapter, { policy }),
+        allowCreate: true,
+        audience: AUDIENCE,
+        backend,
+        auth: "session",
+        partyHint,
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(result, JSON.stringify(partyHint)).toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        phase: "input",
+        message: (expected as Error).message,
+      });
+      const cause = (result as Error).cause;
+      expect(isCantonProtocolError(cause, "INVALID_INPUT")).toBe(true);
+      expect((cause as Error).message).toBe((expected as Error).message);
+      refused += 1;
+    }
+    expect(refused).toBe(8);
+    expect(adapter.findWalletByExternalId).not.toHaveBeenCalled();
+    expect(adapter.createWallet).not.toHaveBeenCalled();
+    // The hints it accepts reach the wallet lookup: the placeholder key refuses nothing the real one would accept.
+    for (const partyHint of [
+      "x".repeat(185),
+      ` ${"x".repeat(185)} `,
+      "a:b",
+      "with space",
+    ]) {
+      expect(() =>
+        buildExternalPartyId(partyHint, key.fingerprint),
+      ).not.toThrow();
+      await expect(
+        onboardManagedParty({
+          wallet: managedWallet(authorizationKey, adapter, { policy }),
+          allowCreate: true,
+          audience: AUDIENCE,
+          backend,
+          auth: "session",
+          partyHint,
+        }),
+        partyHint,
+      ).resolves.toMatchObject({
+        partyId: `${partyHint.trim()}::${key.fingerprint}`,
+      });
+    }
+    expect(adapter.findWalletByExternalId).toHaveBeenCalled();
   });
 });
 

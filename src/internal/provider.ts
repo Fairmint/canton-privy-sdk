@@ -48,9 +48,12 @@ import {
   isRecord,
   parseCip103Command,
   parseCip103DisclosedContracts,
-  readPartyNamespace,
   validatePreparedOperation,
 } from "./cip103.js";
+import {
+  parsePartyId,
+  readPartyNamespace,
+} from "@fairmint/canton-protocol/party";
 
 /** A CIP-0103 provider (EIP-1193 style). Assignable to `@fairmint/canton-node-sdk`'s `Cip103Provider`. */
 export interface CantonPrivyCip103Provider {
@@ -155,15 +158,17 @@ export function createCip103ProviderCore<TContext>(options: {
   const publicKeyBase64 = canonicalCantonPublicKey(seam.publicKeyBase64);
   const fingerprint = cantonPublicKeyFingerprint(publicKeyBase64);
   const partyId = options.partyId;
+  const parsed = parsePartyId(partyId);
   if (
     !isBoundedIdentifier(partyId) ||
-    readPartyNamespace(partyId) !== fingerprint
+    parsed === null ||
+    parsed.namespace !== fingerprint
   ) {
     throw invalid(
       "partyId must be hint::namespace, where namespace is the wallet key's Canton fingerprint.",
     );
   }
-  const hint = partyId.slice(0, partyId.indexOf("::"));
+  const hint = parsed.partyHint;
   const networkId = options.networkId;
   if (typeof networkId !== "string" || !NETWORK_ID_PATTERN.test(networkId)) {
     throw invalid(
@@ -912,8 +917,8 @@ const SUGGESTED_HINT_LOOKUPS = 4;
 /** How many such batches discovery asks for, at most, before it gives up confirming a free hint (16 hints). */
 const MAX_SUGGESTION_BATCHES = 4;
 /**
- * `partyHint` as onboarding accepts it: trimmed, bounded, without `::`, and a party ID node-sdk's `buildExternalPartyId`
- * accepts (Daml-LF Party characters, no trailing `:`, at most 255 characters).
+ * `partyHint` as onboarding accepts it: trimmed, bounded, without `::`, and a hint canton-protocol's
+ * `buildExternalPartyId` accepts (Daml-LF Party characters, no trailing `:`, at most 185 characters).
  */
 function validatePartyHint(value: unknown, publicKeyBase64: string): string {
   const partyHint = validateIdentifier(value, "partyHint");
@@ -924,7 +929,7 @@ function validatePartyHint(value: unknown, publicKeyBase64: string): string {
       "partyHint must not contain the Canton party separator (::).",
     );
   }
-  // The same checks, messages and 255-character limit as deriveCantonPrivyPartyId (node-sdk's buildExternalPartyId).
+  // The same checks, messages and 185-character limit as deriveCantonPrivyPartyId (canton-protocol's buildExternalPartyId).
   deriveCantonPrivyPartyId(publicKeyBase64, partyHint);
   return partyHint;
 }

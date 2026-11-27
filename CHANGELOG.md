@@ -20,7 +20,11 @@ URL-safe, the suggestion), which canton-protocol leaves out because it is not Ca
   private key can sign for such a key.
 - **A party ID must be a Daml-LF Party to have a namespace.** The provider's and backend's account checks read the
   namespace with canton-protocol's `readPartyNamespace`, which answers null for a party ID over 255 characters or with
-  characters outside `[A-Za-z0-9:_ -]`, so such an account is refused as one whose party is not its key's.
+  characters outside `[A-Za-z0-9:_ -]`, so such an account is refused as one whose party is not its key's. The same
+  reading (canton-protocol's `parsePartyId`) replaces this package's own `::` splitting everywhere else: a signing
+  request's `partyId` that is not a Daml-LF Party is refused (`INVALID_SIGNING_REQUEST`, same message), the party
+  picker treats a stored party that is not one as not the key's, and an organization party proposal's lost answer
+  (-32002) is not looked up for such a party.
 - **A party hint over 185 characters is refused with a new message.** `deriveCantonPrivyPartyId` and a managed
   onboarding's `partyHint` say "partyHint is too long: at most 185 characters" (was "the party id would exceed 255
   characters"); the same hints are accepted. `listParties` refuses a hint over 185 characters with its first

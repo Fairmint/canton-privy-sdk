@@ -33,6 +33,7 @@ import {
 import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,
+  withInputErrors,
 } from "./internal/keys.js";
 import { verifyHashSignature } from "./internal/signature.js";
 import {
@@ -45,7 +46,6 @@ import {
   isRecord,
   parseCip103Command,
   parseCip103DisclosedContracts,
-  readPartyNamespace,
   validatePreparedOperation,
 } from "./internal/cip103.js";
 import {
@@ -73,10 +73,12 @@ import {
 } from "./internal/provider.js";
 
 import {
+  buildExternalPartyId,
   discoverExternalParties,
   isCantonProtocolError,
   isPartyHint,
-  MAX_PARTY_HINT_LENGTH,
+  parsePartyId,
+  readPartyNamespace,
   type ExternalPartyDiscovery,
   type ExternalPartyListAnswer,
   type ExternalPartyLookupAnswer,
@@ -594,6 +596,9 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
   });
 }
 
+/** A canonical Canton hash that stands in for a key not looked up yet, so `buildExternalPartyId` checks only the hint. */
+const HINT_CHECK_PLACEHOLDER_FINGERPRINT = `1220${"0".repeat(64)}`;
+
 /**
  * A managed party's required hint, checked against every rule the party ID will be held to (characters, no `::`, no
  * trailing `:`, length), none of which needs the key: a hint the party ID would refuse must not first find or create a
@@ -615,24 +620,11 @@ function readManagedPartyHint(value: unknown): string {
       "partyHint must not contain the Canton party separator (::).",
     );
   }
-  // Canton's rules for a hint (`isPartyHint`), in `buildExternalPartyId`'s order and with its messages.
-  const invalid = (message: string) =>
-    new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
-  if (partyHint.length > MAX_PARTY_HINT_LENGTH) {
-    throw invalid(
-      `partyHint is too long: at most ${MAX_PARTY_HINT_LENGTH} characters`,
-    );
-  }
-  if (partyHint.endsWith(":")) {
-    throw invalid(
-      'partyHint cannot include the reserved "::" separator or end with ":"',
-    );
-  }
-  if (!isPartyHint(partyHint)) {
-    throw invalid(
-      'partyHint may hold only ASCII letters, digits, spaces, ":", "-" and "_"',
-    );
-  }
+  // canton-protocol's own hint rules and messages, run with a placeholder fingerprint since there is no key yet: its
+  // refusal is the one the party ID would get, carried as the cause.
+  withInputErrors(() =>
+    buildExternalPartyId(partyHint, HINT_CHECK_PLACEHOLDER_FINGERPRINT),
+  );
   return partyHint;
 }
 
@@ -1517,13 +1509,11 @@ async function recoverOrganizationParty(
     ) {
       throw error;
     }
+    const partyHint = parsePartyId(ticket.prepared.partyId)?.partyHint;
+    if (partyHint === undefined) throw error;
     let found: "found" | "not-found";
     try {
-      found = await lookupOrganizationParty(
-        org,
-        ticket.prepared.partyId.split("::", 1)[0] as string,
-        signal,
-      );
+      found = await lookupOrganizationParty(org, partyHint, signal);
     } catch {
       throw error;
     }

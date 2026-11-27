@@ -213,9 +213,6 @@ export function parseCip103DisclosedContracts(
   return Object.freeze(contracts);
 }
 
-/** The namespace of a party ID (a Daml-LF Party `hint::namespace`), or null: canton-protocol's `readPartyNamespace`. */
-export { readPartyNamespace } from "@fairmint/canton-protocol/party";
-
 /**
  * Checks a prepared operation the backend returned before anything is signed: its audience, the signer's key, the
  * expected purpose, request and party, and that the signing request itself is valid and unexpired.
