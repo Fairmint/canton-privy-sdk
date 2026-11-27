@@ -5367,7 +5367,11 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         ? "maxRecordTime"
         : undefined;
     }
-    return maxRecordTime > microsOf(expiresAtMs) + 999n
+    // Prepare's own bounds (`checkPreparedTransactionTimes`): no later than the expiry, and after the transaction's
+    // preparation. The second also refuses a time at or above 2^63 microseconds, which reads as a signed 64-bit value,
+    // so before 1970.
+    return maxRecordTime > microsOf(expiresAtMs) + 999n ||
+      maxRecordTime <= preparation
       ? "maxRecordTime"
       : undefined;
   }

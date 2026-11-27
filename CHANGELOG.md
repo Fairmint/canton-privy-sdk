@@ -76,7 +76,9 @@ URL-safe, the suggestion), which canton-protocol leaves out because it is not Ca
   (`execute` keeps its `commandId`) and, but for one case, the same message. That case is a time at or above 2^63
   microseconds, which canton-protocol reads as a signed 64-bit value, so before 1970: a V3 `maxRecordTime` there is
   refused as leaving no time to sign rather than as later than requested, and a `preparationTime` there is printed as
-  that negative value. What changes is the `onError` cause: a hash mismatch is a
+  that negative value. `execute`'s re-check of a forged binding token's transaction (a leaked secret, or a bug) now
+  also refuses a V3 `maxRecordTime` at or before its `preparationTime`, as `prepare` does, so it still refuses one at
+  or above 2^63 microseconds. What changes is the `onError` cause: a hash mismatch is a
   `CantonProtocolError` `HASH_MISMATCH` (field `hash`) whose message no longer prints either hash, and a transaction
   the hashing library cannot read still carries that library's `TxHashingError`.
 

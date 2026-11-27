@@ -131,6 +131,8 @@ export async function buildPreparedTransaction(input: {
   readonly actAs?: readonly string[];
   /** The metadata's `maxRecordTime` (ISO-8601), as a participant sets it from the prepare request. */
   readonly maxRecordTime?: string;
+  /** The metadata's raw `maxRecordTime` in microseconds (an unsigned 64-bit value on the wire), instead of `maxRecordTime`. */
+  readonly maxRecordTimeMicros?: bigint;
   /** The metadata's `preparationTime` in milliseconds (defaults to `Date.now()`, as a participant prepares now). */
   readonly preparationTimeMs?: number;
 }): Promise<{
@@ -211,9 +213,13 @@ export async function buildPreparedTransaction(input: {
           BigInt(input.preparationTimeMs ?? Date.now()) * 1_000n + 48n,
         inputContracts: [],
         // Canton's timestamps are microseconds since the epoch.
-        ...(input.maxRecordTime !== undefined
-          ? { maxRecordTime: BigInt(Date.parse(input.maxRecordTime)) * 1_000n }
-          : {}),
+        ...(input.maxRecordTimeMicros !== undefined
+          ? { maxRecordTime: input.maxRecordTimeMicros }
+          : input.maxRecordTime !== undefined
+            ? {
+                maxRecordTime: BigInt(Date.parse(input.maxRecordTime)) * 1_000n,
+              }
+            : {}),
       },
     }),
   );

@@ -1207,6 +1207,25 @@ describe("binding the prepared transaction's subject and times", () => {
       }),
     },
     {
+      // Read as a signed 64-bit value: before 1970, so before the transaction's preparation.
+      name: "whose maxRecordTime has the high bit set",
+      cause: differs("maxRecordTime"),
+      scheme: "HASHING_SCHEME_VERSION_V3",
+      build: () => ({ maxRecordTimeMicros: 2n ** 64n - 1n }),
+    },
+    {
+      name: "whose maxRecordTime is at its own preparationTime",
+      cause: differs("maxRecordTime"),
+      scheme: "HASHING_SCHEME_VERSION_V3",
+      build: () => {
+        const preparationTimeMs = Date.now() - MINUTE;
+        return {
+          preparationTimeMs,
+          maxRecordTimeMicros: BigInt(preparationTimeMs) * 1_000n + 48n,
+        };
+      },
+    },
+    {
       name: "under V3 without a maxRecordTime",
       cause: differs("maxRecordTime"),
       scheme: "HASHING_SCHEME_VERSION_V3",
