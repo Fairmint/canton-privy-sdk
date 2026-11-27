@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-privy-sdk";
+import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-protocol/party";
 import {
   createCantonPrivyCip103Provider,
   onboardCantonPrivyParty,

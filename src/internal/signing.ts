@@ -3,16 +3,19 @@
  * against. Not a package entry point. Browser-safe: nothing here may import server code.
  */
 import { z } from "zod";
+import { readPartyNamespace } from "@fairmint/canton-protocol/party";
 
 import {
   CantonPrivyError,
   base64ToBytes,
   bytesToBase64,
-  deriveCantonEd25519PublicKeyFingerprint,
   hexToBytes,
-  normalizeEd25519PublicKeyForCanton,
   type CantonSigningPurpose,
 } from "../index.js";
+import {
+  canonicalCantonPublicKey,
+  cantonPublicKeyFingerprint,
+} from "./keys.js";
 import {
   boundedIdentifierSchema,
   contextValueSchema,
@@ -128,13 +131,13 @@ export function validateCantonSigningRequest(
     );
   }
 
-  const expectedPublicKeyBase64 = normalizeEd25519PublicKeyForCanton(
+  const expectedPublicKeyBase64 = canonicalCantonPublicKey(
     options.publicKeyBase64,
   );
-  const requestPublicKeyBase64 = normalizeEd25519PublicKeyForCanton(
+  const requestPublicKeyBase64 = canonicalCantonPublicKey(
     parsed.publicKeyBase64,
   );
-  const expectedFingerprint = deriveCantonEd25519PublicKeyFingerprint(
+  const expectedFingerprint = cantonPublicKeyFingerprint(
     expectedPublicKeyBase64,
   );
   const partyFingerprint = readPartyFingerprint(parsed.partyId);
@@ -173,13 +176,13 @@ export function validateCantonSigningRequest(
 }
 
 function readPartyFingerprint(partyId: string): string {
-  const parts = partyId.split("::");
-  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+  const namespace = readPartyNamespace(partyId);
+  if (namespace === null) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
       "Expected a Canton party ID with one fingerprint suffix.",
     );
   }
-  return parts[1];
+  return namespace;
 }

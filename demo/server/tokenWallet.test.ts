@@ -7,10 +7,8 @@ import { generateKeyPairSync, sign } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
 
-import {
-  deriveCantonEd25519PublicKeyFingerprint,
-  type CantonPrivySigningIntent,
-} from "@fairmint/canton-privy-sdk";
+import { type CantonPrivySigningIntent } from "@fairmint/canton-privy-sdk";
+import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
   createCantonPrivyCip103Provider,
   createCantonPrivyFetchClient,
@@ -63,7 +61,7 @@ function user(runtime: SimulationRuntime) {
     kind: "user-signed" as const,
     // As usePrivy().user.linkedAccounts lists Privy's canton embedded wallet.
     privyWallet: {
-      address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+      address: fingerprintEd25519PublicKey(publicKeyBase64),
       publicKey: `00${Buffer.from(publicKeyBase64, "base64").subarray(-32).toString("hex")}`,
       chainType: "canton",
       walletClientType: "privy",

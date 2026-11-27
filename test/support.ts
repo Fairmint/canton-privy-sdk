@@ -7,9 +7,9 @@ import { vi } from "vitest";
 import {
   bytesToBase64,
   base64ToBytes,
-  deriveCantonEd25519PublicKeyFingerprint,
   type CantonPrivyCip103Account,
 } from "../src/index.js";
+import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
   CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
   allowCantonPrivyCip103Choices,
@@ -62,11 +62,11 @@ export async function createEd25519Key(hint = "alice") {
   return {
     publicKeyBase64,
     /** Privy's `canton` address: the key's Canton fingerprint. */
-    address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+    address: fingerprintEd25519PublicKey(publicKeyBase64),
     /** Privy's `canton` public key: hex, `00` and the 32-byte key. */
     privyPublicKey: `00${toHex(base64ToBytes(publicKeyBase64))}`,
-    fingerprint: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
-    partyId: `${hint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`,
+    fingerprint: fingerprintEd25519PublicKey(publicKeyBase64),
+    partyId: `${hint}::${fingerprintEd25519PublicKey(publicKeyBase64)}`,
     sign,
     signHex: async (payloadHex: string) =>
       toHex(await sign(fromHex(payloadHex))),
@@ -131,6 +131,8 @@ export async function buildPreparedTransaction(input: {
   readonly actAs?: readonly string[];
   /** The metadata's `maxRecordTime` (ISO-8601), as a participant sets it from the prepare request. */
   readonly maxRecordTime?: string;
+  /** The metadata's raw `maxRecordTime` in microseconds (an unsigned 64-bit value on the wire), instead of `maxRecordTime`. */
+  readonly maxRecordTimeMicros?: bigint;
   /** The metadata's `preparationTime` in milliseconds (defaults to `Date.now()`, as a participant prepares now). */
   readonly preparationTimeMs?: number;
 }): Promise<{
@@ -211,9 +213,13 @@ export async function buildPreparedTransaction(input: {
           BigInt(input.preparationTimeMs ?? Date.now()) * 1_000n + 48n,
         inputContracts: [],
         // Canton's timestamps are microseconds since the epoch.
-        ...(input.maxRecordTime !== undefined
-          ? { maxRecordTime: BigInt(Date.parse(input.maxRecordTime)) * 1_000n }
-          : {}),
+        ...(input.maxRecordTimeMicros !== undefined
+          ? { maxRecordTime: input.maxRecordTimeMicros }
+          : input.maxRecordTime !== undefined
+            ? {
+                maxRecordTime: BigInt(Date.parse(input.maxRecordTime)) * 1_000n,
+              }
+            : {}),
       },
     }),
   );

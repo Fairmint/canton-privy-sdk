@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  bytesToBase64,
-  deriveCantonEd25519PublicKeyFingerprint,
-} from "@fairmint/canton-privy-sdk";
+import { bytesToBase64 } from "@fairmint/canton-privy-sdk";
+import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
   buildWalletOwnershipMessage,
   type WalletOwnershipChallenge,
@@ -22,7 +20,7 @@ async function signer() {
   const publicKey = bytesToBase64(
     new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)),
   );
-  const partyId = `holder::${deriveCantonEd25519PublicKeyFingerprint(publicKey)}`;
+  const partyId = `holder::${fingerprintEd25519PublicKey(publicKey)}`;
   const prove = async (
     challenge: WalletOwnershipChallenge,
     party = partyId,

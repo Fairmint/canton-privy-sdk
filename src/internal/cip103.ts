@@ -6,13 +6,14 @@ import {
   CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
   CantonPrivyCip103Error,
   CantonPrivyError,
-  normalizeEd25519PublicKeyForCanton,
   type CantonPrivyCip103Command,
   type CantonPrivyCip103CommandKind,
   type CantonPrivyCip103DisclosedContract,
   type CantonPrivyPreparedOperation,
   type CantonSigningPurpose,
 } from "../index.js";
+import { parsePartyId } from "@fairmint/canton-protocol/party";
+import { canonicalCantonPublicKey } from "./keys.js";
 import { parseCantonPrivyPreparedOperation } from "./operation.js";
 import { validateCantonSigningRequest } from "./signing.js";
 
@@ -213,9 +214,6 @@ export function parseCip103DisclosedContracts(
   return Object.freeze(contracts);
 }
 
-/** The namespace of a `hint::namespace` party ID, or null: the same rule as node-sdk's `readPartyNamespace`. */
-export { readPartyNamespace } from "./external-parties.js";
-
 /**
  * Checks a prepared operation the backend returned before anything is signed: its audience, the signer's key, the
  * expected purpose, request and party, and that the signing request itself is valid and unexpired.
@@ -242,8 +240,8 @@ export function validatePreparedOperation(
     );
   }
   if (
-    normalizeEd25519PublicKeyForCanton(prepared.publicKeyBase64) !==
-    normalizeEd25519PublicKeyForCanton(expected.publicKeyBase64)
+    canonicalCantonPublicKey(prepared.publicKeyBase64) !==
+    canonicalCantonPublicKey(expected.publicKeyBase64)
   ) {
     throw new CantonPrivyError(
       "SIGNER_PARTY_MISMATCH",
@@ -257,7 +255,7 @@ export function validatePreparedOperation(
       prepared.requestId !== expected.requestId) ||
     (expected.partyId !== undefined && prepared.partyId !== expected.partyId) ||
     (expected.partyHint !== undefined &&
-      prepared.partyId.split("::", 1)[0] !== expected.partyHint)
+      parsePartyId(prepared.partyId)?.partyHint !== expected.partyHint)
   ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",

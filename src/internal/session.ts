@@ -7,7 +7,6 @@
 import {
   cantonPrivyCreatePartyBlocker,
   cantonPrivyPartyChoices,
-  deriveCantonEd25519PublicKeyFingerprint,
   preferredCantonPrivyParty,
   privyCantonWalletPublicKeyBase64,
   type CantonPrivyCip103Client,
@@ -18,6 +17,7 @@ import {
   type CantonPrivyPartyPolicy,
   type CantonPrivyPartyResult,
 } from "../index.js";
+import { cantonPublicKeyFingerprint } from "./keys.js";
 import {
   createCantonPrivyCip103Provider,
   createCantonPrivyUserSignedWallet,
@@ -749,7 +749,7 @@ export function createCantonPrivySessionCore<
       const publicKeyBase64 = privyCantonWalletPublicKeyBase64(wallet);
       return {
         publicKeyBase64,
-        fingerprint: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+        fingerprint: cantonPublicKeyFingerprint(publicKeyBase64),
       };
     } catch {
       return null;

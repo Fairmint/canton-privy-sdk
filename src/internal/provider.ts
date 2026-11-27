@@ -11,15 +11,12 @@ import {
   CantonPrivyError,
   base64ToBytes,
   bytesToBase64,
-  deriveCantonEd25519PublicKeyFingerprint,
   deriveCantonPrivyPartyId,
   deriveCantonPrivyStableId,
   suggestCantonPrivyPartyHint,
   hexToBytes,
   isCantonPrivyCip103ErrorCode,
-  normalizeEd25519PublicKeyForCanton,
   normalizePrivySignatureBytes,
-  verifyCantonEd25519Signature,
   type CantonPrivyCip103Account,
   type CantonPrivyCip103Client,
   type CantonPrivyCip103ErrorCategory,
@@ -32,6 +29,11 @@ import {
   type CantonPrivySigningIntent,
   type CantonPrivyWalletKind,
 } from "../index.js";
+import {
+  canonicalCantonPublicKey,
+  cantonPublicKeyFingerprint,
+} from "./keys.js";
+import { verifyHashSignature, verifyMessageSignature } from "./signature.js";
 import { normalizeIdentifier } from "./identifier.js";
 import {
   CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
@@ -46,9 +48,12 @@ import {
   isRecord,
   parseCip103Command,
   parseCip103DisclosedContracts,
-  readPartyNamespace,
   validatePreparedOperation,
 } from "./cip103.js";
+import {
+  parsePartyId,
+  readPartyNamespace,
+} from "@fairmint/canton-protocol/party";
 
 /** A CIP-0103 provider (EIP-1193 style). Assignable to `@fairmint/canton-node-sdk`'s `Cip103Provider`. */
 export interface CantonPrivyCip103Provider {
@@ -150,20 +155,20 @@ export function createCip103ProviderCore<TContext>(options: {
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
   const { seam } = options;
-  const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
-    seam.publicKeyBase64,
-  );
-  const fingerprint = deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64);
+  const publicKeyBase64 = canonicalCantonPublicKey(seam.publicKeyBase64);
+  const fingerprint = cantonPublicKeyFingerprint(publicKeyBase64);
   const partyId = options.partyId;
+  const parsed = parsePartyId(partyId);
   if (
     !isBoundedIdentifier(partyId) ||
-    readPartyNamespace(partyId) !== fingerprint
+    parsed === null ||
+    parsed.namespace !== fingerprint
   ) {
     throw invalid(
       "partyId must be hint::namespace, where namespace is the wallet key's Canton fingerprint.",
     );
   }
-  const hint = partyId.slice(0, partyId.indexOf("::"));
+  const hint = parsed.partyHint;
   const networkId = options.networkId;
   if (typeof networkId !== "string" || !NETWORK_ID_PATTERN.test(networkId)) {
     throw invalid(
@@ -912,8 +917,8 @@ const SUGGESTED_HINT_LOOKUPS = 4;
 /** How many such batches discovery asks for, at most, before it gives up confirming a free hint (16 hints). */
 const MAX_SUGGESTION_BATCHES = 4;
 /**
- * `partyHint` as onboarding accepts it: trimmed, bounded, without `::`, and a party ID node-sdk's `buildExternalPartyId`
- * accepts (Daml-LF Party characters, no trailing `:`, at most 255 characters).
+ * `partyHint` as onboarding accepts it: trimmed, bounded, without `::`, and a hint canton-protocol's
+ * `buildExternalPartyId` accepts (Daml-LF Party characters, no trailing `:`, at most 185 characters).
  */
 function validatePartyHint(value: unknown, publicKeyBase64: string): string {
   const partyHint = validateIdentifier(value, "partyHint");
@@ -924,7 +929,7 @@ function validatePartyHint(value: unknown, publicKeyBase64: string): string {
       "partyHint must not contain the Canton party separator (::).",
     );
   }
-  // The same checks, messages and 255-character limit as deriveCantonPrivyPartyId (node-sdk's buildExternalPartyId).
+  // The same checks, messages and 185-character limit as deriveCantonPrivyPartyId (canton-protocol's buildExternalPartyId).
   deriveCantonPrivyPartyId(publicKeyBase64, partyHint);
   return partyHint;
 }
@@ -940,7 +945,7 @@ async function readPartyList(
   hints: readonly [string, ...string[]],
   signal: AbortSignal | undefined,
 ): Promise<CantonPrivyPartyList> {
-  const fingerprint = deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64);
+  const fingerprint = cantonPublicKeyFingerprint(publicKeyBase64);
   // Any party ID in the key's namespace names the account; only its key counts. The first requested hint is a valid
   // suggestion, so its party ID always is.
   const account: CantonPrivyCip103Account = Object.freeze({
@@ -1090,9 +1095,7 @@ export async function listPartiesCore(options: {
 }): Promise<CantonPrivyPartyDiscovery> {
   throwIfAborted(options.signal, "transport");
   const client = validateClient(options.client);
-  const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
-    options.publicKeyBase64,
-  );
+  const publicKeyBase64 = canonicalCantonPublicKey(options.publicKeyBase64);
   if (options.hintBase !== undefined && typeof options.hintBase !== "string") {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
@@ -1142,11 +1145,9 @@ export async function lookUpPartyCore(options: {
 }): Promise<CantonPrivyPartyLookup> {
   throwIfAborted(options.signal, "transport");
   const client = validateClient(options.client);
-  const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
-    options.publicKeyBase64,
-  );
+  const publicKeyBase64 = canonicalCantonPublicKey(options.publicKeyBase64);
   const partyHint = validatePartyHint(options.partyHint, publicKeyBase64);
-  const partyId = `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`;
+  const partyId = `${partyHint}::${cantonPublicKeyFingerprint(publicKeyBase64)}`;
   const account: CantonPrivyCip103Account = Object.freeze({
     partyId,
     publicKeyBase64,
@@ -1214,9 +1215,7 @@ export async function runOnboardingCore<TContext>(options: {
   throwIfAborted(options.signal, abortPhase);
   const audience = validateIdentifier(options.audience, "audience");
   const client = validateClient(options.client);
-  const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
-    seam.publicKeyBase64,
-  );
+  const publicKeyBase64 = canonicalCantonPublicKey(seam.publicKeyBase64);
   const givenHint =
     options.partyHint === undefined
       ? undefined
@@ -1273,7 +1272,7 @@ export async function runOnboardingCore<TContext>(options: {
       }
       partyHint = chosen;
     }
-    const partyId = `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`;
+    const partyId = `${partyHint}::${cantonPublicKeyFingerprint(publicKeyBase64)}`;
     const requestId = validateIdentifier(
       options.requestId ??
         deriveCantonPrivyStableId("party", [audience, partyId]),
@@ -1521,13 +1520,20 @@ async function signVerified<TContext>(
     );
   }
   const signatureBase64 = bytesToBase64(signature);
-  if (
-    !(await verifyCantonEd25519Signature({
-      publicKeyBase64: seam.publicKeyBase64,
-      payloadHex: bytesToHex(input.bytes),
-      signatureBase64,
-    }))
-  ) {
+  // A message is its UTF-8 text, not a Canton hash; a transaction or party payload is the hash the backend prepared.
+  const verified =
+    input.intent.kind === "message"
+      ? await verifyMessageSignature({
+          publicKeyBase64: seam.publicKeyBase64,
+          message: input.bytes,
+          signatureBase64,
+        })
+      : await verifyHashSignature({
+          publicKeyBase64: seam.publicKeyBase64,
+          payloadHex: bytesToHex(input.bytes),
+          signatureBase64,
+        });
+  if (!verified) {
     throw new CantonPrivyError(
       "PRIVY_SIGNATURE_INVALID",
       "verify",

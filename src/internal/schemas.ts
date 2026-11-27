@@ -2,6 +2,7 @@
  * Zod schemas the root entry and the internal validators share. Not a package entry point.
  * Browser-safe: nothing here may import server code.
  */
+import { isCantonHash } from "@fairmint/canton-protocol/party";
 import { z } from "zod";
 
 export const CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH = 1_048_576;
@@ -22,7 +23,7 @@ export const publicKeySchema = z.string().trim().min(1).max(256);
 export const fingerprintSchema = z
   .string()
   .trim()
-  .regex(/^1220[0-9a-f]{64}$/u, "Expected a Canton SHA-256 fingerprint.");
+  .refine(isCantonHash, "Expected a Canton SHA-256 fingerprint.");
 export const payloadHexSchema = z
   .string()
   .trim()

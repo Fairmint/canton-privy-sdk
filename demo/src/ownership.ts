@@ -8,10 +8,8 @@
  * expired, the key's Canton fingerprint must be the party's namespace, and the Ed25519 signature must verify over the
  * message's UTF-8 bytes.
  */
-import {
-  base64ToBytes,
-  deriveCantonEd25519PublicKeyFingerprint,
-} from "@fairmint/canton-privy-sdk";
+import { base64ToBytes } from "@fairmint/canton-privy-sdk";
+import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
   buildWalletOwnershipMessage,
   type WalletOwnershipChallenge,
@@ -49,7 +47,7 @@ export async function verifyOwnershipInPage(
   let rawKey: Uint8Array;
   let signature: Uint8Array;
   try {
-    fingerprint = deriveCantonEd25519PublicKeyFingerprint(proof.publicKey);
+    fingerprint = fingerprintEd25519PublicKey(proof.publicKey);
     rawKey = base64ToBytes(proof.publicKey).slice(-32);
     signature = base64ToBytes(proof.signature);
   } catch {

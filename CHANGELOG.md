@@ -1,5 +1,107 @@
 # Changelog
 
+## 0.1.0-rc.17
+
+Canton's formats and cryptography now come from `@fairmint/canton-protocol` 0.1.0, a new runtime dependency, instead of
+this package's own copy of node-sdk's external-party code (`src/internal/external-parties.ts`, deleted with the
+differential test that kept it identical to node-sdk's). Fairmint's naming policy for new hints (40 characters,
+URL-safe, the suggestion), which canton-protocol leaves out because it is not Canton's, stays in this package.
+
+### Breaking
+
+- **`deriveCantonEd25519PublicKeyFingerprint` and `normalizeEd25519PublicKeyForCanton` are no longer exported from the
+  root.** Use `fingerprintEd25519PublicKey` and `normalizeEd25519PublicKeyForCanton` from
+  `@fairmint/canton-protocol/party`, which take the key as base64 or bytes and throw `CantonProtocolError`
+  `INVALID_INPUT` (not `CantonPrivyError` `INVALID_SIGNING_REQUEST`) for a key they refuse. Inside this package every
+  key refusal is still `INVALID_SIGNING_REQUEST`, with canton-protocol's message.
+- **An Ed25519 key whose y is not on the curve is refused** (`INVALID_SIGNING_REQUEST`, "not a point on the curve"),
+  as small-order and non-canonical keys already were: by `privyCantonPublicKeyToBase64`,
+  `privyCantonWalletPublicKeyBase64`, `deriveCantonPrivyPartyId`, both providers, onboarding and the backend. No
+  private key can sign for such a key.
+- **A party ID must be a Daml-LF Party to have a namespace.** The provider's and backend's account checks read the
+  namespace with canton-protocol's `readPartyNamespace`, which answers null for a party ID over 255 characters or with
+  characters outside `[A-Za-z0-9:_ -]`, so such an account is refused as one whose party is not its key's. The same
+  reading (canton-protocol's `parsePartyId`) replaces this package's own `::` splitting everywhere else: a signing
+  request's `partyId` that is not a Daml-LF Party is refused (`INVALID_SIGNING_REQUEST`, same message), the party
+  picker treats a stored party that is not one as not the key's, discovery (`listParties`) leaves out a listed party
+  whose ID is not one, and an organization party proposal's lost answer (-32002) is not looked up for such a party.
+- **A party hint over 185 characters is refused with a new message.** `deriveCantonPrivyPartyId` and a managed
+  onboarding's `partyHint` say "partyHint is too long: at most 185 characters" (was "the party id would exceed 255
+  characters"); the same hints are accepted. `listParties` refuses a hint over 185 characters with its first
+  `badParams` message (-32602, as before), not the one naming the party ID's 255 characters.
+- **Error causes carry canton-protocol's error.** An `INVALID_SIGNING_REQUEST` from a key or hint check has a
+  `CantonProtocolError` (brand `Symbol.for("@fairmint/canton-protocol/CantonProtocolError")`) as its `cause`, not
+  node-sdk's `ExternalPartyError`: code matching `isExternalPartyError(error.cause)` stops matching; use
+  `isCantonProtocolError`.
+- **An app's own party port that throws node-sdk's `ExternalPartyError`** `ABORTED` or `INVALID_RESPONSE` from
+  `listParties` or `findParty` no longer passes through discovery as that code: discovery recognises only
+  `CantonProtocolError`, so the backend answers it as the port's failure (-32603 "The ledger could not list the
+  parties." or "... look up the party.", `submitted: false`, as before), not as an invalid answer. Throw
+  `CantonProtocolError` (or this package's `CantonPrivyError`) instead. `createNodeSdkPartyLedger` is not affected: it
+  already turns node-sdk's errors into this package's.
+- **`verifyCantonEd25519Signature` is no longer exported from the root.** Use `verifyCantonHashSignature` from
+  `@fairmint/canton-protocol/signature` (browser-safe), which takes `{ hash, signature, publicKey }`. It takes only a
+  32-byte prepared-transaction hash or a 34-byte Canton hash (`1220` and a SHA-256 digest), and rejects with
+  `CantonProtocolError` `INVALID_INPUT` for malformed input (a hash of another length, a signature that is not 64 bytes,
+  a bad encoding or key) and `UNSUPPORTED` on a platform without Ed25519, where the old function threw
+  `INVALID_SIGNING_REQUEST` for a bad encoding or key and resolved `false` for the rest. Treat a rejection as a refused
+  signature.
+- **A signature over a transaction or party payload that is not a Canton hash never verifies.** Both providers, the
+  backend's `execute` and `allocateParty` and the organization flows check the signature over a prepared operation's
+  payload with canton-protocol's `verifyCantonHashSignature`, so a payload that is not a 32-byte prepared-transaction
+  hash or a 34-byte Canton hash is refused as `PRIVY_SIGNATURE_INVALID` (the backend answers -32602 "The signature does
+  not cover the prepared operation.", as for any signature that does not verify). This package's backend issues only
+  those two; a custom backend issuing another payload is refused after the signature. Every other outcome is
+  unchanged: a malformed key, hex payload or base64 signature is still `INVALID_SIGNING_REQUEST`, a signature that is
+  not 64 bytes or that the platform cannot check still does not verify, and nothing unverified is submitted. A
+  `signMessage` signature, over the message's UTF-8 bytes rather than a hash, is still checked with WebCrypto.
+- **The party topology check is canton-protocol's, under this package's policy.** `prepareParty` and `allocateParty`
+  check the participant's topology with `verifyPartyOnboardingTopology` from `@fairmint/canton-protocol/topology`,
+  given the same expectation as before (exactly one transaction of at most 4096 base64 characters, `ADD_REPLACE` serial
+  1, party threshold 1, hosted only by the port's participant with `CONFIRMATION`, the caller's key alone with
+  `NAMESPACE`, `PROTOCOL` and `PROOF_OF_OWNERSHIP`, the multi-hash in lowercase hex). Every refusal is still -32603 with
+  the same message and `submitted: false`; what changes is the `onError` cause: a `CantonProtocolError`
+  (`UNDECODABLE`, `UNEXPECTED` with `field` naming the first field that differs, such as `party` or
+  `participants[0].participantUid`, `HASH_MISMATCH`, or `INVALID_INPUT` for an inconsistent request) instead of an
+  `Error` whose message described the field, except for this package's own checks (the transaction count, the length
+  cap, the hash's form). A party or participant that is not printable ASCII (a byte order mark, any other character,
+  a control) is now refused as undecodable rather than as another party or participant.
+- **The prepared-transaction check is canton-protocol's, under this package's policy.** `prepare` and `execute`
+  recompute the participant's hash and bind the transaction to the request with `verifyPreparedTransaction` from
+  `@fairmint/canton-protocol/transaction` (loaded by `./server` only), given the same expectation as before (`actAs`
+  exactly the party, the requested command ID, the requested synchronizer or its physical form). This package keeps
+  its own policy: the binding-token length cap before anything is decoded, the participant's hash only as 64 hex
+  characters, the answered scheme equal to the requested one, and the time checks (preparation time within the clock
+  skew, a V3 `maxRecordTime` no later than the expiry). Every refusal is still -32603 with `submitted: false`
+  (`execute` keeps its `commandId`) and, but for one case, the same message. That case is a time at or above 2^63
+  microseconds, which canton-protocol reads as a signed 64-bit value, so before 1970: a V3 `maxRecordTime` there is
+  refused as leaving no time to sign rather than as later than requested, and a `preparationTime` there is printed as
+  that negative value. `execute`'s re-check of a forged binding token's transaction (a leaked secret, or a bug) now
+  also refuses a V3 `maxRecordTime` at or before its `preparationTime`, as `prepare` does, so it still refuses one at
+  or above 2^63 microseconds. What changes is the `onError` cause: a hash mismatch is a
+  `CantonProtocolError` `HASH_MISMATCH` (field `hash`) whose message no longer prints either hash, and a transaction
+  the hashing library cannot read still carries that library's `TxHashingError`.
+
+### Dependencies
+
+- Added `@fairmint/canton-protocol` 0.1.0 (MIT) as an exact runtime dependency. It brings `@noble/hashes` 2.4.0 and,
+  for its `/transaction` entry only, `@canton-network/core-tx-hashing` 1.2.0 and `@canton-network/core-ledger-proto`
+  1.17.0 (with `@protobuf-ts/runtime` and `@protobuf-ts/runtime-rpc`). The root and `/browser` import only
+  canton-protocol's `/party` and `/signature` entries; `./server` (and `/node-sdk`, built on it) also imports
+  `/topology` and `/transaction`.
+  `npm run check:boundaries` enforces it: `dependencies` hold only `@fairmint/canton-protocol`, `@noble/hashes` and
+  `zod`; only the server entry (and `/node-sdk`, built on it) may name `@fairmint/canton-protocol/transaction`; and no
+  source imports an `@canton-network` package directly.
+- `@canton-network/core-tx-hashing` 1.2.0 and `@canton-network/core-ledger-proto` 1.17.0 are no longer direct
+  dependencies: they moved to devDependencies, at the versions canton-protocol pins, for the tests' independent
+  transactions and hashes (`core-tx-visualizer` 1.18.0 stays the test oracle).
+- `@noble/hashes` stays a direct dependency at 2.4.0, the version canton-protocol pins, so one copy installs: this
+  package still uses its synchronous SHA-256 for `deriveCantonPrivyStableId`. `npm run smoke:package` checks that the
+  installed production tree holds only canton-protocol, its dependencies, `@noble/hashes` (once, at that version) and
+  `zod`.
+- `LICENSE`'s third-party notice for `@fairmint/canton-node-sdk` now names `src/internal/party-hints.ts`, the hint
+  naming policy ported from node-sdk's `src/external-parties/hints.ts`, the only node-sdk code left in this package.
+
 ## 0.1.0-rc.16
 
 Everything below applies to the organization (key-quorum) wallets of 0.1.0-rc.14 and the organization parties of

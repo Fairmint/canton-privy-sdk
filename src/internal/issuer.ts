@@ -7,15 +7,17 @@ import {
   CantonPrivyError,
   base64ToBytes,
   bytesToBase64,
-  deriveCantonEd25519PublicKeyFingerprint,
   deriveCantonPrivyStableId,
   hexToBytes,
-  normalizeEd25519PublicKeyForCanton,
-  verifyCantonEd25519Signature,
   type CantonPrivyPreparedOperation,
   type CantonPrivySignedSubmission,
   type CantonSigningPurpose,
 } from "../index.js";
+import {
+  canonicalCantonPublicKey,
+  cantonPublicKeyFingerprint,
+} from "./keys.js";
+import { verifyHashSignature } from "./signature.js";
 import { parseCantonPrivyPreparedOperation } from "./operation.js";
 import { isRecord } from "./cip103.js";
 import {
@@ -310,9 +312,7 @@ export async function createCantonPrivyOperationIssuer(options: {
     claimKeyOf,
     async issue(input) {
       const requestId = validateRequiredString(input.requestId, "requestId");
-      const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
-        input.publicKeyBase64,
-      );
+      const publicKeyBase64 = canonicalCantonPublicKey(input.publicKeyBase64);
       // Normalized as the request validation below does, so every spelling of one operation hashes to one ID.
       const partyId = validateRequiredString(input.partyId, "partyId");
       const payloadHex = input.payloadHex.trim().toLowerCase();
@@ -362,8 +362,7 @@ export async function createCantonPrivyOperationIssuer(options: {
           purpose: input.purpose,
           partyId,
           publicKeyBase64,
-          publicKeyFingerprint:
-            deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+          publicKeyFingerprint: cantonPublicKeyFingerprint(publicKeyBase64),
           synchronizerId: input.synchronizerId,
           payloadHex,
           payloadBase64: bytesToBase64(hexToBytes(payloadHex)),
@@ -516,9 +515,7 @@ export async function createCantonPrivyOperationIssuer(options: {
     const { operation, decoded } = await decodeToken(submission);
     let submittedKey: string;
     try {
-      submittedKey = normalizeEd25519PublicKeyForCanton(
-        submission.publicKeyBase64,
-      );
+      submittedKey = canonicalCantonPublicKey(submission.publicKeyBase64);
     } catch {
       throw invalid("The submitted public key is invalid.");
     }
@@ -539,7 +536,7 @@ export async function createCantonPrivyOperationIssuer(options: {
         ? submission.signatureBase64.trim()
         : "";
     if (
-      !(await verifyCantonEd25519Signature({
+      !(await verifyHashSignature({
         publicKeyBase64: operation.publicKeyBase64,
         payloadHex: operation.payloadHex,
         signatureBase64,
@@ -729,7 +726,7 @@ function validateRequiredString(value: unknown, label: string): string {
 export function sameKey(left: unknown, right: string): boolean {
   if (typeof left !== "string") return false;
   try {
-    return normalizeEd25519PublicKeyForCanton(left) === right;
+    return canonicalCantonPublicKey(left) === right;
   } catch {
     return false;
   }

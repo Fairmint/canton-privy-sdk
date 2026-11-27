@@ -2,6 +2,7 @@
  * Party discovery before onboarding (`listParties`, `listCantonPrivyParties`, the short default hint) and the
  * onboarding `allocate` hook with its typed refusal.
  */
+import { CantonProtocolError } from "@fairmint/canton-protocol/party";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -455,6 +456,139 @@ describe("backend listParties", () => {
         complete: true,
       },
     });
+  });
+
+  it("fails the listing when an exact lookup fails and the list is incomplete, as not submitted", async () => {
+    const key = await createEd25519Key();
+    const partyLedger = createTestPartyLedger({ list: { complete: false } });
+    partyLedger.findPartyMock.mockRejectedValue({ status: 503 });
+    const backend = await backendWith(partyLedger);
+    expect(
+      (
+        await backend.handle(
+          envelope("listParties", accountOf(key), { hints: ["wallet"] }),
+          "s",
+        )
+      ).body,
+    ).toMatchObject({
+      error: {
+        code: -32603,
+        message: expect.stringMatching(
+          /^The ledger could not look up the party\./u,
+        ),
+        data: { submitted: false },
+      },
+    });
+  });
+
+  it("answers a port's canton-protocol INVALID_RESPONSE, thrown or returned, as an invalid answer", async () => {
+    const key = await createEd25519Key();
+    // Thrown by the list port: passed through discovery as it is.
+    const listing = createTestPartyLedger();
+    listing.listPartiesMock.mockRejectedValueOnce(
+      new CantonProtocolError("INVALID_RESPONSE", "unreadable page"),
+    );
+    expect(
+      (
+        await (
+          await backendWith(listing)
+        ).handle(envelope("listParties", accountOf(key), {}), "s")
+      ).body,
+    ).toMatchObject({
+      error: {
+        code: -32603,
+        message: "The ledger returned an invalid party list.",
+        data: { submitted: false },
+      },
+    });
+    // Thrown by a lookup, even with a complete list (an unreadable answer is never skipped).
+    const lookup = createTestPartyLedger();
+    lookup.findPartyMock.mockRejectedValueOnce(
+      new CantonProtocolError("INVALID_RESPONSE", "unreadable", {
+        partyId: `wallet::${key.fingerprint}`,
+      }),
+    );
+    expect(
+      (
+        await (
+          await backendWith(lookup)
+        ).handle(
+          envelope("listParties", accountOf(key), { hints: ["wallet"] }),
+          "s",
+        )
+      ).body,
+    ).toMatchObject({
+      error: {
+        code: -32603,
+        message: "The ledger returned an invalid party lookup.",
+        data: { submitted: false },
+      },
+    });
+    // Returned by a lookup.
+    const returned = createTestPartyLedger();
+    returned.findPartyMock.mockResolvedValueOnce({ exists: "yes" } as never);
+    expect(
+      (
+        await (
+          await backendWith(returned)
+        ).handle(
+          envelope("listParties", accountOf(key), { hints: ["wallet"] }),
+          "s",
+        )
+      ).body,
+    ).toMatchObject({
+      error: {
+        code: -32603,
+        message: "The ledger returned an invalid party lookup.",
+        data: { submitted: false },
+      },
+    });
+  });
+
+  it("answers a port's canton-protocol ABORTED as a transport failure, and node-sdk's ExternalPartyError as the port's failure", async () => {
+    const key = await createEd25519Key();
+    const aborted = createTestPartyLedger();
+    aborted.listPartiesMock.mockRejectedValueOnce(
+      new CantonProtocolError("ABORTED", "The party listing was aborted."),
+    );
+    expect(
+      (
+        await (
+          await backendWith(aborted)
+        ).handle(envelope("listParties", accountOf(key), {}), "s")
+      ).body,
+    ).toMatchObject({
+      error: { code: -32603, data: { submitted: false } },
+    });
+    // node-sdk's own error type carries another brand: discovery wraps it as the port's failure (LIST_FAILED), and
+    // the backend classifies it like any other port error, still not submitted.
+    for (const code of ["ABORTED", "INVALID_RESPONSE"]) {
+      const nodeSdk = createTestPartyLedger();
+      nodeSdk.listPartiesMock.mockRejectedValueOnce(
+        Object.defineProperty(
+          Object.assign(new Error(`node-sdk ${code}`), {
+            name: "ExternalPartyError",
+            code,
+          }),
+          Symbol.for("@fairmint/canton-node-sdk/ExternalPartyError"),
+          { value: true },
+        ),
+      );
+      expect(
+        (
+          await (
+            await backendWith(nodeSdk)
+          ).handle(envelope("listParties", accountOf(key), {}), "s")
+        ).body,
+        code,
+      ).toMatchObject({
+        error: {
+          code: -32603,
+          message: "The ledger could not list the parties.",
+          data: { submitted: false },
+        },
+      });
+    }
   });
 
   it("does not wait on a listParties port that ignores the request's signal", async () => {

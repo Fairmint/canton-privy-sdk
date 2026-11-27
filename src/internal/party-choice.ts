@@ -4,30 +4,33 @@
  * Browser-safe; re-exported from the root entry.
  */
 import {
-  MAX_NEW_EXTERNAL_PARTY_HINT_LENGTH,
-  validateExternalPartyHint,
-  type ExternalPartyHintError,
-} from "./external-parties.js";
+  parsePartyId,
+  readPartyNamespace,
+} from "@fairmint/canton-protocol/party";
+import {
+  MAX_NEW_PARTY_HINT_LENGTH,
+  validateNewPartyHint,
+  type NewPartyHintError,
+} from "./party-hints.js";
 import type { CantonPrivyKnownParty } from "../index.js";
 
-/** The longest new party hint {@link validateCantonPrivyPartyHint} accepts (node-sdk's `MAX_NEW_EXTERNAL_PARTY_HINT_LENGTH`). */
+/** The longest new party hint {@link validateCantonPrivyPartyHint} accepts. */
 export const CANTON_PRIVY_MAX_NEW_PARTY_HINT_LENGTH: number =
-  MAX_NEW_EXTERNAL_PARTY_HINT_LENGTH;
+  MAX_NEW_PARTY_HINT_LENGTH;
 
 /**
- * Why a new party hint is refused (node-sdk's `ExternalPartyHintError`):
+ * Why a new party hint is refused:
  *
  * - `empty`: nothing but whitespace.
  * - `too-long`: more than {@link CANTON_PRIVY_MAX_NEW_PARTY_HINT_LENGTH} characters.
  * - `charset`: not a letter or digit followed by letters, digits, `-` and `_`.
  * - `taken`: one of the key's parties already has it (use that party instead).
  */
-export type CantonPrivyPartyHintError = ExternalPartyHintError;
+export type CantonPrivyPartyHintError = NewPartyHintError;
 
 /**
  * Checks a hint the user typed for a **new** party, after trimming it: null when it is fine, else why not. `taken` is
  * the hints the key's parties already have (`listParties`' `partyHint`s, or {@link cantonPrivyPartyChoices}' rows).
- * node-sdk's `validateExternalPartyHint`.
  *
  * Only for new names: an existing party keeps its hint, which may be longer or use other characters (for example one
  * made by another tool), so check `taken` first and recover an existing
@@ -38,7 +41,7 @@ export function validateCantonPrivyPartyHint(
   hint: string,
   taken: readonly string[] = [],
 ): CantonPrivyPartyHintError | null {
-  return validateExternalPartyHint(hint, taken);
+  return validateNewPartyHint(hint, taken);
 }
 
 /**
@@ -77,9 +80,7 @@ function storedPartyOfKey(
 ): string | null {
   const stored = partyPolicy?.storedPartyId;
   if (typeof stored !== "string" || publicKeyFingerprint === "") return null;
-  const separator = stored.indexOf("::");
-  if (separator <= 0) return null;
-  return stored.slice(separator + 2) === publicKeyFingerprint ? stored : null;
+  return readPartyNamespace(stored) === publicKeyFingerprint ? stored : null;
 }
 
 /** The stored party as a known party when the list left it out, else null. */
@@ -93,17 +94,18 @@ function unlistedStoredParty(
   ) {
     return null;
   }
-  const separator = storedPartyId.indexOf("::");
+  const parsed = parsePartyId(storedPartyId);
+  if (parsed === null) return null;
   return {
     partyId: storedPartyId,
-    partyHint: storedPartyId.slice(0, separator),
+    partyHint: parsed.partyHint,
     hostedHere: true,
   };
 }
 
 /**
  * The party step's rows: `parties` in the order given (`listParties` sorts by hint), then the app's stored party when
- * the list left it out. `publicKeyFingerprint` is the wallet key's fingerprint (`deriveCantonEd25519PublicKeyFingerprint`),
+ * the list left it out. `publicKeyFingerprint` is the wallet key's fingerprint (`fingerprintEd25519PublicKey`),
  * which keeps another key's stored party out.
  */
 export function cantonPrivyPartyChoices(input: {

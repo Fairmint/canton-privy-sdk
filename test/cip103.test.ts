@@ -5,15 +5,17 @@ import {
   CantonPrivyCip103Error,
   base64ToBytes,
   bytesToBase64,
-  deriveCantonEd25519PublicKeyFingerprint,
   isCantonPrivyProvider,
-  normalizeEd25519PublicKeyForCanton,
   toSafeCantonPrivyError,
   type CantonPrivyCip103Account,
   type CantonPrivyCip103Client,
   type CantonPrivyCip103Command,
   type CantonPrivySigningIntent,
 } from "../src/index.js";
+import {
+  fingerprintEd25519PublicKey,
+  normalizeEd25519PublicKeyForCanton,
+} from "@fairmint/canton-protocol/party";
 import {
   createCantonPrivyFetchClient,
   createCantonPrivyCip103Provider,
@@ -101,10 +103,10 @@ async function createKey(hint = "alice") {
     pair,
     publicKeyBase64,
     /** Privy's `canton` address: the key's Canton fingerprint. */
-    address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+    address: fingerprintEd25519PublicKey(publicKeyBase64),
     /** Privy's `canton` public key: `00` and the 32-byte key, hex. */
     privyPublicKey: `00${Buffer.from(raw).toString("hex")}`,
-    partyId: `${hint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`,
+    partyId: `${hint}::${fingerprintEd25519PublicKey(publicKeyBase64)}`,
     sign: async (message: Uint8Array) =>
       new Uint8Array(
         await crypto.subtle.sign(
@@ -390,9 +392,7 @@ function withPreparedTransaction(
 describe("CIP-0103 provider", () => {
   it("reports one local account and its network without calling the backend", async () => {
     const { key, provider, ledger } = await setup();
-    const fingerprint = deriveCantonEd25519PublicKeyFingerprint(
-      key.publicKeyBase64,
-    );
+    const fingerprint = fingerprintEd25519PublicKey(key.publicKeyBase64);
     const account = await provider.request({ method: "getPrimaryAccount" });
     expect(account).toEqual({
       primary: true,
@@ -496,7 +496,7 @@ describe("CIP-0103 provider", () => {
     expect(events[1]).toMatchObject({
       commandId: "cmd-1",
       payload: {
-        signedBy: deriveCantonEd25519PublicKeyFingerprint(key.publicKeyBase64),
+        signedBy: fingerprintEd25519PublicKey(key.publicKeyBase64),
         party: key.partyId,
       },
     });
@@ -513,9 +513,7 @@ describe("CIP-0103 provider", () => {
       expect.objectContaining({
         partyId: key.partyId,
         hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
-        publicKeyFingerprint: deriveCantonEd25519PublicKeyFingerprint(
-          key.publicKeyBase64,
-        ),
+        publicKeyFingerprint: fingerprintEd25519PublicKey(key.publicKeyBase64),
       }),
     );
     // The prepared transaction hash itself, as 0x hex, for the canton wallet: no rehash, no prefix.
@@ -3320,9 +3318,7 @@ describe("CIP-0103 backend onboarding", () => {
       publicKeyBase64: normalizeEd25519PublicKeyForCanton(
         alice.publicKeyBase64,
       ),
-      publicKeyFingerprint: deriveCantonEd25519PublicKeyFingerprint(
-        alice.publicKeyBase64,
-      ),
+      publicKeyFingerprint: fingerprintEd25519PublicKey(alice.publicKeyBase64),
       synchronizerId: SYNCHRONIZER,
     });
     const op = (prepared.body as { result: { payloadHex: string } }).result as {

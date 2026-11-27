@@ -6,11 +6,11 @@ import {
   createExternalPartyDirectory,
   isExternalPartyError,
 } from "@fairmint/canton-node-sdk/external-parties";
+import { isParticipantUid } from "@fairmint/canton-protocol/topology";
 import { CantonPrivyError, base64ToBytes } from "../index.js";
 import { isRecord } from "../internal/cip103.js";
 import { classifyLedgerFailure } from "../internal/ledger-errors.js";
 import { bytesToHex } from "../internal/provider.js";
-import { isCantonParticipantUid } from "../server/party-topology.js";
 import type { CantonPrivyPartyLedger } from "../server.js";
 import type {
   CantonPrivyNodeSdkLedgerClient,
@@ -209,7 +209,7 @@ export function createNodeSdkPartyLedger(options: {
         const participantId = isRecord(response)
           ? response["participantId"]
           : undefined;
-        if (!isCantonParticipantUid(participantId)) {
+        if (!isParticipantUid(participantId)) {
           throw invalidResponse(
             "The participant returned an invalid participant id.",
           );

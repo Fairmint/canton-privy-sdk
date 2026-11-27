@@ -12,11 +12,8 @@ import {
   CantonPrivyError,
   base64ToBytes,
   bytesToBase64,
-  deriveCantonEd25519PublicKeyFingerprint,
   deriveCantonPrivyStableId,
   isCantonPrivyCip103ErrorCode,
-  normalizeEd25519PublicKeyForCanton,
-  verifyCantonEd25519Signature,
   type CantonPrivyCip103Account,
   type CantonPrivyCip103Client,
   type CantonPrivyCip103Command,
@@ -34,6 +31,12 @@ import {
   parseCantonPrivyTokenWalletCommand,
 } from "./index.js";
 import {
+  canonicalCantonPublicKey,
+  cantonPublicKeyFingerprint,
+  withInputErrors,
+} from "./internal/keys.js";
+import { verifyHashSignature } from "./internal/signature.js";
+import {
   boundedText,
   cip103CommandParts,
   decodeCip103Response,
@@ -43,7 +46,6 @@ import {
   isRecord,
   parseCip103Command,
   parseCip103DisclosedContracts,
-  readPartyNamespace,
   validatePreparedOperation,
 } from "./internal/cip103.js";
 import {
@@ -71,26 +73,26 @@ import {
 } from "./internal/provider.js";
 
 import {
+  buildExternalPartyId,
   discoverExternalParties,
-  isExternalPartyError,
-  isExternalPartyHint,
-  MAX_EXTERNAL_PARTY_ID_LENGTH,
-  checkPartyIdHint,
+  isCantonProtocolError,
+  isPartyHint,
+  parsePartyId,
+  readPartyNamespace,
   type ExternalPartyDiscovery,
   type ExternalPartyListAnswer,
   type ExternalPartyLookupAnswer,
-} from "./internal/external-parties.js";
+} from "@fairmint/canton-protocol/party";
+import type { PreparedTransactionMetadata } from "@fairmint/canton-protocol/transaction";
 import { classifyLedgerFailure } from "./internal/ledger-errors.js";
 import {
   CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
   CANTON_PRIVY_MAX_PREPARED_TTL_MS,
 } from "./internal/lifetime.js";
 import {
-  checkPreparedTransactionHash,
+  checkPreparedTransaction,
   checkPreparedTransactionTimes,
   microsOf,
-  preparedSubjectMismatch,
-  type PreparedTransactionMetadata,
 } from "./server/prepared-hash.js";
 import { checkPartyTopology } from "./server/party-topology.js";
 import {
@@ -119,15 +121,13 @@ export interface PrivyLinkedCantonWallet {
  * The verified identity's linked Privy `canton` embedded wallet whose address is the key's Canton fingerprint, or null:
  * a linked account of type `wallet`, chain type `canton` and wallet client `privy` (snake or camel case, as
  * `@privy-io/node` and `@privy-io/server-auth` return them) whose address is exactly
- * `deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)`.
+ * `fingerprintEd25519PublicKey(publicKeyBase64)` (`@fairmint/canton-protocol/party`).
  */
 export function findPrivyIdentityLinkedCantonKey(input: {
   readonly verifiedIdentity: unknown;
   readonly publicKeyBase64: string;
 }): PrivyLinkedCantonWallet | null {
-  const expectedAddress = deriveCantonEd25519PublicKeyFingerprint(
-    input.publicKeyBase64,
-  );
+  const expectedAddress = cantonPublicKeyFingerprint(input.publicKeyBase64);
   for (const account of readLinkedAccounts(input.verifiedIdentity)) {
     if (!isRecord(account)) continue;
     const type = readString(account, "type")?.toLowerCase();
@@ -464,13 +464,11 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
     ...(options.signal ? { signal: options.signal } : {}),
   });
   const { wallet, authorizationKeyRef } = resolved;
-  const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
-    wallet.publicKeyBase64,
-  );
+  const publicKeyBase64 = canonicalCantonPublicKey(wallet.publicKeyBase64);
   if (
     typeof options.partyId !== "string" ||
     readPartyNamespace(options.partyId) !==
-      deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)
+      cantonPublicKeyFingerprint(publicKeyBase64)
   ) {
     throw new CantonPrivyError(
       "WALLET_PUBLIC_KEY_MISMATCH",
@@ -571,11 +569,9 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
     ...(options.signal ? { signal: options.signal } : {}),
   });
   const { wallet, authorizationKeyRef } = resolved;
-  const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
-    wallet.publicKeyBase64,
-  );
+  const publicKeyBase64 = canonicalCantonPublicKey(wallet.publicKeyBase64);
   const auth = resolveManagedAuth(options.auth, {
-    partyId: `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)}`,
+    partyId: `${partyHint}::${cantonPublicKeyFingerprint(publicKeyBase64)}`,
     publicKeyBase64,
   });
   return runOnboardingCore({
@@ -600,6 +596,9 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
   });
 }
 
+/** A canonical Canton hash that stands in for a key not looked up yet, so `buildExternalPartyId` checks only the hint. */
+const HINT_CHECK_PLACEHOLDER_FINGERPRINT = `1220${"0".repeat(64)}`;
+
 /**
  * A managed party's required hint, checked against every rule the party ID will be held to (characters, no `::`, no
  * trailing `:`, length), none of which needs the key: a hint the party ID would refuse must not first find or create a
@@ -621,19 +620,11 @@ function readManagedPartyHint(value: unknown): string {
       "partyHint must not contain the Canton party separator (::).",
     );
   }
-  try {
-    checkPartyIdHint(partyHint);
-  } catch (error) {
-    if (!isExternalPartyError(error, "INVALID_INPUT")) throw error;
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      error.message,
-      {
-        cause: error,
-      },
-    );
-  }
+  // canton-protocol's own hint rules and messages, run with a placeholder fingerprint since there is no key yet: its
+  // refusal is the one the party ID would get, carried as the cause.
+  withInputErrors(() =>
+    buildExternalPartyId(partyHint, HINT_CHECK_PLACEHOLDER_FINGERPRINT),
+  );
   return partyHint;
 }
 
@@ -1192,7 +1183,7 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
   );
   const org = organizationContext(
     opened,
-    `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(opened.publicKeyBase64)}`,
+    `${partyHint}::${cantonPublicKeyFingerprint(opened.publicKeyBase64)}`,
     options.auth,
   );
   const { partyId, publicKeyBase64 } = org.account;
@@ -1518,13 +1509,11 @@ async function recoverOrganizationParty(
     ) {
       throw error;
     }
+    const partyHint = parsePartyId(ticket.prepared.partyId)?.partyHint;
+    if (partyHint === undefined) throw error;
     let found: "found" | "not-found";
     try {
-      found = await lookupOrganizationParty(
-        org,
-        ticket.prepared.partyId.split("::", 1)[0] as string,
-        signal,
-      );
+      found = await lookupOrganizationParty(org, partyHint, signal);
     } catch {
       throw error;
     }
@@ -1606,7 +1595,7 @@ async function organizationPartyStatus(
   );
   // Verified here against the wallet's key over the exact multi-hash, and again by the backend.
   if (
-    !(await verifyCantonEd25519Signature({
+    !(await verifyHashSignature({
       publicKeyBase64: org.account.publicKeyBase64,
       payloadHex: prepared.payloadHex,
       signatureBase64,
@@ -1768,7 +1757,7 @@ async function openOrganizationWallet<TAuth>(
     wallet,
     authorizationKeyRef,
     appKeyIsQuorumMember,
-    publicKeyBase64: normalizeEd25519PublicKeyForCanton(wallet.publicKeyBase64),
+    publicKeyBase64: canonicalCantonPublicKey(wallet.publicKeyBase64),
     backend,
     audience,
     now,
@@ -1785,7 +1774,7 @@ function organizationContext<TAuth>(
     typeof partyId !== "string" ||
     !isBoundedIdentifier(partyId) ||
     readPartyNamespace(partyId) !==
-      deriveCantonEd25519PublicKeyFingerprint(opened.publicKeyBase64)
+      cantonPublicKeyFingerprint(opened.publicKeyBase64)
   ) {
     throw new CantonPrivyError(
       "WALLET_PUBLIC_KEY_MISMATCH",
@@ -2233,7 +2222,7 @@ async function organizationStatus(
   );
   // Verified here against the party's key over the exact prepared hash, and again by the backend.
   if (
-    !(await verifyCantonEd25519Signature({
+    !(await verifyHashSignature({
       publicKeyBase64: org.account.publicKeyBase64,
       payloadHex: prepared.payloadHex,
       signatureBase64,
@@ -2787,9 +2776,7 @@ function createManagedSeam(
   now: () => number,
   quorumApprovals?: QuorumApprovals,
 ): Cip103SigningSeam<PrivyManagedPolicyDecision> {
-  const publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
-    wallet.publicKeyBase64,
-  );
+  const publicKeyBase64 = canonicalCantonPublicKey(wallet.publicKeyBase64);
   return {
     kind: "privy-managed",
     publicKeyBase64,
@@ -3011,7 +2998,7 @@ function assertManagedWallet(
   validateRequiredString(wallet.publicKeyBase64, "wallet.publicKeyBase64");
   // Force exact Ed25519 validation before a wallet can become reusable state.
   try {
-    deriveCantonEd25519PublicKeyFingerprint(wallet.publicKeyBase64);
+    cantonPublicKeyFingerprint(wallet.publicKeyBase64);
   } catch (cause) {
     throw new CantonPrivyError(
       "WALLET_PUBLIC_KEY_MISMATCH",
@@ -3021,9 +3008,7 @@ function assertManagedWallet(
     );
   }
   // Privy's canton address is the key's Canton fingerprint: exactly, so the wallet's key is the party's.
-  if (
-    address !== deriveCantonEd25519PublicKeyFingerprint(wallet.publicKeyBase64)
-  ) {
+  if (address !== cantonPublicKeyFingerprint(wallet.publicKeyBase64)) {
     throw new CantonPrivyError(
       "WALLET_PUBLIC_KEY_MISMATCH",
       "wallet",
@@ -3515,8 +3500,8 @@ export interface CantonPrivyCip103Ledger {
    * `hashingSchemeVersion` as given. Return the participant's `preparedTransaction` unchanged, Canton's own 32-byte hash
    * of it as hex, and the scheme it was hashed under. Before anything is signed, the backend refuses with -32603
    * `submitted: false`: another scheme than requested; a hash it cannot recompute from the transaction (with
-   * `@canton-network/core-tx-hashing`) or that differs; a transaction whose metadata acts as anyone but the party, names
-   * another command ID or synchronizer, was not prepared during this call (its `preparationTime`, within
+   * `@fairmint/canton-protocol/transaction`) or that differs; a transaction whose metadata acts as anyone but the
+   * party, names another command ID or synchronizer, was not prepared during this call (its `preparationTime`, within
    * {@link CANTON_PRIVY_CIP103_CLOCK_SKEW_MS} of clock skew), or, under V3, carries no `maxRecordTime` or a later one
    * than requested.
    */
@@ -4623,15 +4608,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     const partyId = value["partyId"];
     let publicKeyBase64: string;
     try {
-      publicKeyBase64 = normalizeEd25519PublicKeyForCanton(
-        value["publicKeyBase64"],
-      );
+      publicKeyBase64 = canonicalCantonPublicKey(value["publicKeyBase64"]);
     } catch {
       throw unauthorized("The account key is invalid.");
     }
     if (
       readPartyNamespace(partyId) !==
-      deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64)
+      cantonPublicKeyFingerprint(publicKeyBase64)
     ) {
       throw unauthorized(
         "The account's party namespace is not its key's fingerprint.",
@@ -4894,13 +4877,28 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       );
     }
     // Never the participant's word for what the party signs: the backend recomputes the hash from the transaction
-    // bytes, refuses a mismatch before any signature (user-signed or managed), and issues its own hash.
-    const checked = await checkPreparedTransactionHash(
+    // bytes, refuses a mismatch before any signature (user-signed or managed), and issues its own hash. The hash only
+    // proves the participant hashed the bytes it returned. The bytes must also be this request's: acting as this party
+    // only, under this command id, on this synchronizer (checked with the hash), prepared during this call, and (under
+    // V3) expiring no later than the operation. The transaction's nodes are not compared with the approved command; the
+    // participant is trusted for its ledger effects (see the README). The subject is checked before the times.
+    const checked = await checkPreparedTransaction(
       prepared.preparedTransaction,
       hashingSchemeVersion,
       prepared.preparedTransactionHashHex,
+      { partyId: account.partyId, commandId, synchronizerId },
     );
     if (!checked.ok) {
+      if (checked.reason === "subject") {
+        throw fail(
+          CODES.internalError,
+          "The prepared transaction is not the requested command's; nothing was signed.",
+          { submitted: false },
+          new Error(
+            `The prepared transaction's ${checked.field} differs from the request's.`,
+          ),
+        );
+      }
       throw fail(
         CODES.internalError,
         "The prepared transaction hash could not be verified against the transaction; nothing was signed.",
@@ -4908,26 +4906,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         checked.cause,
       );
     }
-    // The hash only proves the participant hashed the bytes it returned. The bytes must also be this request's: acting
-    // as this party only, under this command id, on this synchronizer, prepared during this call, and (under V3)
-    // expiring no later than the operation. The transaction's nodes are not compared with the approved command; the
-    // participant is trusted for its ledger effects (see the README). The subject is checked before the times.
     const { metadata } = checked;
-    const mismatch = preparedSubjectMismatch(metadata, {
-      partyId: account.partyId,
-      commandId,
-      synchronizerId,
-    });
-    if (mismatch !== undefined) {
-      throw fail(
-        CODES.internalError,
-        "The prepared transaction is not the requested command's; nothing was signed.",
-        { submitted: false },
-        new Error(
-          `The prepared transaction's ${mismatch} differs from the request's.`,
-        ),
-      );
-    }
     const times = checkPreparedTransactionTimes(metadata, {
       scheme: hashingSchemeVersion,
       requestedNotAfterMs: notAfterMs,
@@ -5388,7 +5367,11 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         ? "maxRecordTime"
         : undefined;
     }
-    return maxRecordTime > microsOf(expiresAtMs) + 999n
+    // Prepare's own bounds (`checkPreparedTransactionTimes`): no later than the expiry, and after the transaction's
+    // preparation. The second also refuses a time at or above 2^63 microseconds, which reads as a signed 64-bit value,
+    // so before 1970.
+    return maxRecordTime > microsOf(expiresAtMs) + 999n ||
+      maxRecordTime <= preparation
       ? "maxRecordTime"
       : undefined;
   }
@@ -5427,13 +5410,20 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         ),
       );
     }
-    // The transaction executed is the one whose hash the party signed.
-    const checked = await checkPreparedTransactionHash(
+    // The transaction executed is the one whose hash the party signed, and what it says is the operation's: this party
+    // only, this command, the operation's synchronizer (checked with the hash), a preparationTime the operation's own
+    // times allow, and a ledger bound no later than the operation's expiry (required under V3, as at prepare).
+    const checked = await checkPreparedTransaction(
       state.preparedTransaction,
       state.hashingSchemeVersion,
       operation.payloadHex,
+      {
+        partyId: operation.partyId,
+        commandId,
+        synchronizerId: operation.synchronizerId,
+      },
     );
-    if (!checked.ok) {
+    if (!checked.ok && checked.reason !== "subject") {
       return fail(
         CODES.internalError,
         "The prepared operation does not match its transaction.",
@@ -5441,15 +5431,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         checked.cause,
       );
     }
-    // The same for what the transaction says: this party only, this command, the operation's synchronizer, a
-    // preparationTime the operation's own times allow, and a ledger bound no later than the operation's expiry
-    // (required under V3, as at prepare).
-    const mismatch =
-      preparedSubjectMismatch(checked.metadata, {
-        partyId: operation.partyId,
-        commandId,
-        synchronizerId: operation.synchronizerId,
-      }) ?? preparedOperationTimesMismatch(checked.metadata, operation);
+    const mismatch = checked.ok
+      ? preparedOperationTimesMismatch(checked.metadata, operation)
+      : checked.field;
     if (mismatch !== undefined) {
       return fail(
         CODES.internalError,
@@ -5693,7 +5677,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     if (
       partyHint.includes("::") ||
       account.partyId !==
-        `${partyHint}::${deriveCantonEd25519PublicKeyFingerprint(account.publicKeyBase64)}`
+        `${partyHint}::${cantonPublicKeyFingerprint(account.publicKeyBase64)}`
     ) {
       throw badParams("partyHint must be the account's party hint.");
     }
@@ -5759,7 +5743,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       topology = await party.ledger.generateTopology({
         partyHint,
         publicKeyBase64: account.publicKeyBase64,
-        publicKeyFingerprint: deriveCantonEd25519PublicKeyFingerprint(
+        publicKeyFingerprint: cantonPublicKeyFingerprint(
           account.publicKeyBase64,
         ),
         synchronizerId,
@@ -5849,7 +5833,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       throw badParams("findParty takes { partyHint }.");
     }
     const partyHint = params["partyHint"];
-    const publicKeyFingerprint = deriveCantonEd25519PublicKeyFingerprint(
+    const publicKeyFingerprint = cantonPublicKeyFingerprint(
       account.publicKeyBase64,
     );
     if (
@@ -5932,8 +5916,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         (!Array.isArray(hintsParam) ||
           hintsParam.length > MAX_LISTED_HINTS ||
           !hintsParam.every(
-            // Daml-LF Party characters, no `::` and no trailing `:` (node-sdk's rule for a hint).
-            (hint) => isBoundedIdentifier(hint) && isExternalPartyHint(hint),
+            // Canton's rule for a hint: at most 185 Daml-LF Party characters, no `::` and no trailing `:`.
+            (hint) => isBoundedIdentifier(hint) && isPartyHint(hint),
           )))
     ) {
       throw badParams(
@@ -5941,23 +5925,12 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       );
     }
     const publicKeyBase64 = account.publicKeyBase64;
-    const publicKeyFingerprint =
-      deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64);
+    const publicKeyFingerprint = cantonPublicKeyFingerprint(publicKeyBase64);
+    // A hint of at most 185 characters always gives a party ID of at most 255 (a fingerprint has 68): no hint passed
+    // above names a party that cannot exist.
     const requestedHints = (hintsParam as string[] | undefined) ?? [];
-    // A hint whose party ID would pass Canton's 255 characters names no party: refused, never skipped as if free.
-    if (
-      requestedHints.some(
-        (hint) =>
-          `${hint}::${publicKeyFingerprint}`.length >
-          MAX_EXTERNAL_PARTY_ID_LENGTH,
-      )
-    ) {
-      throw badParams(
-        `listParties takes { hints? } with at most ${MAX_LISTED_HINTS} party hints, each giving a party ID of at most ${MAX_EXTERNAL_PARTY_ID_LENGTH} characters.`,
-      );
-    }
     const ledger = party.ledger;
-    // node-sdk's discovery: the port's list, filtered to the key's namespace, plus exact lookups of the requested hints
+    // canton-protocol's discovery: the port's list, filtered to the key's namespace, plus exact lookups of the requested hints
     // the list did not show, even when it says complete (a cached scan can predate a party another server instance
     // allocated since). Each port call gets the request's signal and is raced against it.
     let discovered: ExternalPartyDiscovery;
@@ -5981,10 +5954,10 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           })) as ExternalPartyLookupAnswer,
       });
     } catch (error) {
-      if (!isExternalPartyError(error)) throw error;
+      if (!isCantonProtocolError(error)) throw error;
       switch (error.code) {
         case "INVALID_INPUT":
-          // A requested hint node-sdk refuses (for example one over 255 characters as a party ID): the caller's params.
+          // A requested hint discovery refuses: the caller's params.
           throw badParams(
             `listParties takes { hints? } with at most ${MAX_LISTED_HINTS} party hints.`,
           );
@@ -6174,7 +6147,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     if (
       state.partyHint.includes("::") ||
       operation.partyId !==
-        `${state.partyHint}::${deriveCantonEd25519PublicKeyFingerprint(operation.publicKeyBase64)}`
+        `${state.partyHint}::${cantonPublicKeyFingerprint(operation.publicKeyBase64)}`
     ) {
       throw fail(
         CODES.internalError,

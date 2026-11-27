@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   bytesToBase64,
-  deriveCantonEd25519PublicKeyFingerprint,
   type CantonPrivySigningIntent,
 } from "@fairmint/canton-privy-sdk";
+import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import type {
   CantonPrivyUserSignedWallet,
   PrivyCantonBrowserWallet,
@@ -121,7 +121,7 @@ export function useSimulatedPrivyWallet(options: {
     setWallet({
       keyPair,
       publicKeyBase64,
-      address: deriveCantonEd25519PublicKeyFingerprint(publicKeyBase64),
+      address: fingerprintEd25519PublicKey(publicKeyBase64),
       publicKey: `00${toHex(rawPublicKey)}`,
     });
     setLoading(false);

@@ -23,6 +23,18 @@ const OPTIONAL_PEERS = [
   ...Object.values(OPTIONAL_ENTRY_PEERS).flat(),
   ...STRUCTURAL_PEERS,
 ];
+/**
+ * Every package the installed production tree may hold: the core dependencies and what `@fairmint/canton-protocol`
+ * depends on (`@canton-network/core-tx-hashing` and `core-ledger-proto` for its server-only `/transaction` entry, and
+ * their protobuf runtime).
+ */
+const PRODUCTION_TREE_PACKAGES = Object.freeze([
+  ...ALLOWED_CORE_DEPENDENCIES,
+  "@canton-network/core-ledger-proto",
+  "@canton-network/core-tx-hashing",
+  "@protobuf-ts/runtime",
+  "@protobuf-ts/runtime-rpc",
+]);
 /** What each optional entry exports, checked once its peer is installed. */
 const OPTIONAL_ENTRY_EXPORTS = {
   "node-sdk": [
@@ -77,6 +89,37 @@ try {
       throw new Error(`${name} is not an allowed core dependency.`);
     }
   }
+  // The whole production tree: canton-protocol, what it depends on, @noble/hashes and zod, nothing else; and one
+  // version of @noble/hashes, canton-protocol's pin (this package pins the same for its synchronous SHA-256). Walk the
+  // whole tree, not the SDK's subtree: npm lists a package's dependencies once, under its first occurrence.
+  const productionPackages = new Set([...walkTree(tree)].map(([name]) => name));
+  const unexpected = [...productionPackages].filter(
+    (name) =>
+      name !== pkg.name &&
+      !OPTIONAL_PEERS.includes(name) &&
+      !PRODUCTION_TREE_PACKAGES.includes(name),
+  );
+  if (unexpected.length > 0) {
+    throw new Error(
+      `The production tree holds ${unexpected.sort().join(", ")}, outside ${PRODUCTION_TREE_PACKAGES.join(", ")}.`,
+    );
+  }
+  const nobleVersions = new Set(
+    [...walkTree(tree)]
+      .filter(
+        ([name, node]) =>
+          name === "@noble/hashes" && typeof node.version === "string",
+      )
+      .map(([, node]) => node.version),
+  );
+  if (
+    nobleVersions.size !== 1 ||
+    !nobleVersions.has(pkg.dependencies["@noble/hashes"])
+  ) {
+    throw new Error(
+      `Expected one @noble/hashes at ${pkg.dependencies["@noble/hashes"]}; found ${[...nobleVersions].join(", ") || "none"}.`,
+    );
+  }
   const installedPeers = [...walkTree(tree)].filter(
     ([name, node]) =>
       OPTIONAL_PEERS.includes(name) && typeof node.version === "string",
@@ -101,11 +144,9 @@ try {
       '    "CANTON_PRIVY_MAX_PREPARED_TTL_MS",',
       '    "CantonPrivyCip103Error",',
       '    "CantonPrivyError",',
-      '    "deriveCantonEd25519PublicKeyFingerprint",',
       '    "describeCantonPrivySigningIntent",',
       '    "parseCantonPrivyTokenWalletCommand",',
       '    "CANTON_PRIVY_TOKEN_WALLET_ACTIONS",',
-      '    "verifyCantonEd25519Signature",',
       '    "isCantonPrivyProvider",',
       '    "deriveCantonPrivyPartyId",',
       '    "validateCantonPrivyPartyHint",',
@@ -171,6 +212,11 @@ try {
       '    "ed25519PublicKeyBase64ToSolanaAddress",',
       '    "ed25519PublicKeyBase64ToStellarAddress",',
       '    "deriveCantonPrivyPartyHint",',
+      "    // @fairmint/canton-protocol/party's fingerprintEd25519PublicKey and normalizeEd25519PublicKeyForCanton.",
+      '    "deriveCantonEd25519PublicKeyFingerprint",',
+      '    "normalizeEd25519PublicKeyForCanton",',
+      "    // @fairmint/canton-protocol/signature's verifyCantonHashSignature.",
+      '    "verifyCantonEd25519Signature",',
       "  ],",
       "  browser: [",
       '    "createPrivyBrowserCantonSigner",',
