@@ -62,6 +62,36 @@ URL-safe, the suggestion), which canton-protocol leaves out because it is not Ca
   `Error` whose message described the field, except for this package's own checks (the transaction count, the length
   cap, the hash's form). A party or participant that is not printable ASCII (a byte order mark, any other character,
   a control) is now refused as undecodable rather than as another party or participant.
+- **The prepared-transaction check is canton-protocol's, under this package's policy.** `prepare` and `execute`
+  recompute the participant's hash and bind the transaction to the request with `verifyPreparedTransaction` from
+  `@fairmint/canton-protocol/transaction` (loaded by `./server` only), given the same expectation as before (`actAs`
+  exactly the party, the requested command ID, the requested synchronizer or its physical form). This package keeps
+  its own policy: the binding-token length cap before anything is decoded, the participant's hash only as 64 hex
+  characters, the answered scheme equal to the requested one, and the time checks (preparation time within the clock
+  skew, a V3 `maxRecordTime` no later than the expiry). Every refusal is still -32603 with the same message and
+  `submitted: false` (`execute` keeps its `commandId`). What changes is the `onError` cause: a hash mismatch is a
+  `CantonProtocolError` `HASH_MISMATCH` (field `hash`) whose message no longer prints either hash, and a transaction
+  the hashing library cannot read still carries that library's `TxHashingError`.
+
+### Dependencies
+
+- Added `@fairmint/canton-protocol` 0.1.0 (MIT) as an exact runtime dependency. It brings `@noble/hashes` 2.4.0 and,
+  for its `/transaction` entry only, `@canton-network/core-tx-hashing` 1.2.0 and `@canton-network/core-ledger-proto`
+  1.17.0 (with `@protobuf-ts/runtime` and `@protobuf-ts/runtime-rpc`). The root and `/browser` import only
+  canton-protocol's `/party` and `/signature` entries; `./server` (and `/node-sdk`, built on it) also imports
+  `/topology` and `/transaction`.
+  `npm run check:boundaries` enforces it: `dependencies` hold only `@fairmint/canton-protocol`, `@noble/hashes` and
+  `zod`; only the server entry (and `/node-sdk`, built on it) may name `@fairmint/canton-protocol/transaction`; and no
+  source imports an `@canton-network` package directly.
+- `@canton-network/core-tx-hashing` 1.2.0 and `@canton-network/core-ledger-proto` 1.17.0 are no longer direct
+  dependencies: they moved to devDependencies, at the versions canton-protocol pins, for the tests' independent
+  transactions and hashes (`core-tx-visualizer` 1.18.0 stays the test oracle).
+- `@noble/hashes` stays a direct dependency at 2.4.0, the version canton-protocol pins, so one copy installs: this
+  package still uses its synchronous SHA-256 for `deriveCantonPrivyStableId`. `npm run smoke:package` checks that the
+  installed production tree holds only canton-protocol, its dependencies, `@noble/hashes` (once, at that version) and
+  `zod`.
+- `LICENSE`'s third-party notice for `@fairmint/canton-node-sdk` now names `src/internal/party-hints.ts`, the hint
+  naming policy ported from node-sdk's `src/external-parties/hints.ts`, the only node-sdk code left in this package.
 
 ## 0.1.0-rc.16
 
