@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+Organization wallets take CNTN token actions without the app naming a template: one declared action list feeds both
+content checks, node-sdk builds each action, and a proposal can be stored before its Privy intent exists.
+
+### Added
+
+- **`cantonPrivyOrganizationActions(rules)`** (`/server`): declares the CNTN token actions an organization may take
+  (every node-sdk wallet action but `releaseExpiredLock`), each `true` or a rule of `{ partyId, command }`, and builds
+  the wallet's `walletPolicy({ id, privyPolicyIds, partyHint, partyId })` and the backend's
+  `commandPolicy({ ledger, burn?, now? })` (`cantonPrivyTokenWalletPolicy` narrowed to the list) from it. Also
+  `CANTON_PRIVY_ORGANIZATION_TOKEN_ACTIONS` and the types `CantonPrivyOrganizationTokenAction`,
+  `CantonPrivyOrganizationActionRule`, `CantonPrivyOrganizationActions` and `CantonPrivyTokenWalletCommandOf`.
+- **`prepareCantonPrivyOrganizationTransaction`** (no Privy write; returns a `CantonPrivyOrganizationDraft` to persist)
+  and **`openCantonPrivyOrganizationIntent({ ..., draft })`** (checks the draft, then creates the Privy intent).
+  `proposeCantonPrivyOrganizationTransaction` is now exactly the two. `CantonPrivyOrganizationTransactionOptions` names
+  their options.
+- **`createNodeSdkCantonPrivyOrganizationWallet`** (`/node-sdk`): an organization's node-sdk wallet whose
+  `propose(action)` runs the node-sdk action, catches its one submission before anything is signed, checks it is
+  exactly the action asked for, and prepares it, returning the draft, the parsed command, lock keys and a summary.
+  Approval windows follow the offer's deadline; transfers and burns get a deadline past the approval window
+  (`CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS`).
+
+### Breaking
+
+- **An organization operation's execute asks the command policy again.** Its binding token now carries the command,
+  the disclosed contracts and the caller's synchronizer and package preference, and the backend's `execute` asks
+  `authorize` and `authorizeCommand` again after `organization.authorizeActor`, before the replay claim, with the
+  executing caller's `auth`. A denial is 4100 (`category: "not-allowed"`, `submitted: false`), a throw -32603
+  (`submitted: false`). A proposal whose action was removed from the policy no longer executes; an organization
+  operation's binding token is larger (still within the 1 MiB cap).
+- **`proposeCantonPrivyOrganizationTransaction` checks the wallet against Privy twice** (once to prepare, once to open)
+  and asks the backend to authenticate the prepared operation (`organizationAction` `inspect`) before the intent is
+  created.
+
 ## 0.1.0-rc.17
 
 Canton's formats and cryptography now come from `@fairmint/canton-protocol` 0.1.0, a new runtime dependency, instead of

@@ -732,10 +732,14 @@ type IsAssignable<From, To> = [From] extends [To] ? true : false;
 ${
   hasWallets
     ? `
-import type { Cip103Provider } from "@fairmint/canton-node-sdk/wallets";
+import type { Cip103Provider, DaRegistryOptions, WalletState } from "@fairmint/canton-node-sdk/wallets";
 import type { createCantonPrivyCip103Provider as createUserSignedProvider } from "@fairmint/canton-privy-sdk/browser";
 import type { createCantonPrivyCip103Provider as createManagedProvider } from "@fairmint/canton-privy-sdk/server";
-import type { CantonPrivyNodeSdkLedgerClient } from "@fairmint/canton-privy-sdk/node-sdk";
+import type {
+  CantonPrivyNodeSdkLedgerClient,
+  CantonPrivyNodeSdkOrganizationWalletOptions,
+  CantonPrivyOrganizationTokenWallet,
+} from "@fairmint/canton-privy-sdk/node-sdk";
 import type { LedgerJsonApiClient } from "@fairmint/canton-node-sdk";
 
 // createNodeSdkCip103Ledger takes node-sdk's own client, with no cast.
@@ -746,6 +750,14 @@ type UserSignedProviderImplementsNodeSdkProvider = Assert<
 >;
 type ManagedProviderImplementsNodeSdkProvider = Assert<
   IsAssignable<Awaited<ReturnType<typeof createManagedProvider>>, Cip103Provider>
+>;
+
+// The organization wallet reads node-sdk's own wallet state and takes its registry options.
+type OrganizationStateIsNodeSdkState = Assert<
+  IsAssignable<Awaited<ReturnType<CantonPrivyOrganizationTokenWallet<"acceptMintOffer">["loadState"]>>, WalletState>
+>;
+type OrganizationTakesNodeSdkRegistry = Assert<
+  IsAssignable<DaRegistryOptions, NonNullable<CantonPrivyNodeSdkOrganizationWalletOptions<"acceptMintOffer", unknown>["registry"]>>
 >;
 `
     : ""

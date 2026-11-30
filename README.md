@@ -18,7 +18,8 @@ The package has three core entry points and two optional ones:
 - `@fairmint/canton-privy-sdk/server`: the CIP-0103 backend, the `privy-managed` wallet kind (the provider and party
   onboarding), [organization wallets](#organization-wallets-key-quorums) and linked-identity checks
 - `@fairmint/canton-privy-sdk/node-sdk` (optional, server only): the ledger and party ports over
-  `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, and `createNodeSdkCantonPrivyServer`. It needs the optional peer
+  `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, `createNodeSdkCantonPrivyServer`, and
+  `createNodeSdkCantonPrivyOrganizationWallet` (an organization's CNTN token actions as proposals). It needs the optional peer
   dependency `@fairmint/canton-node-sdk` (>= 0.0.297); the three core entries never import it.
 - `@fairmint/canton-privy-sdk/privy-node` (optional, server only): a ready-made `PrivyManagedWalletAdapter` over
   `@privy-io/node`'s `PrivyClient`, for the `privy-managed` kind (see [Privy-managed (server)](#privy-managed-server)).
@@ -1224,6 +1225,122 @@ await rejectCantonPrivyOrganizationTransaction({
   closed operation, for example) and no approval is recorded; without it, such an answer stays `pending` until the
   operation's own close or execute, which decide either way.
 - **Not supported.** Nested key quorums; intents for messages.
+
+**Prepare, then open.** `proposeCantonPrivyOrganizationTransaction` is two steps, which an app can call itself to store
+the proposal (and take its own locks) before any Privy intent exists:
+
+```ts
+// 1. No Privy write: backend prepare, the command policy, the wallet's policy. A draft never opened never executes.
+const draft = await prepareCantonPrivyOrganizationTransaction({
+  ...org,
+  command,
+  ttlMs,
+});
+await db.insertProposal({ status: "drafted", draft }); // with the app's lock rows, in one transaction
+
+// 2. Opens the Privy intent (any instance, for example a refresh job): pending, with the ticket to store.
+const { ticket } = await openCantonPrivyOrganizationIntent({ ...org, draft });
+await db.markPending(ticket);
+```
+
+`openCantonPrivyOrganizationIntent` checks the stored draft as a ticket is checked (wallet, party, key, audience, and
+the backend authenticates its binding token: a swapped payload is `SIGNER_PARTY_MISMATCH`), refuses an expired one
+(`SIGNING_REQUEST_EXPIRED`) and one already closed or submitted (-32002), all before Privy is asked; it asks
+`authorizeActor` nothing (the proposal was authorized at `prepare`). Privy has no idempotency key for intents, so
+opening one draft twice opens two intents over the same hash: both sign the one operation, which executes at most
+once, but approvals may be split. Open a draft once and store the ticket.
+
+**Checked again at execute.** An organization operation's binding token keeps its command and disclosed contracts,
+and the backend's execute asks `authorize` and `authorizeCommand` again (after `authorizeActor`, before the replay
+claim). The policy in force at execute decides: removing an action fails proposals still pending (4100,
+`category: "not-allowed"`, `submitted: false`; a throwing policy is -32603, `submitted: false`), and the operation stays
+unclaimed, so allowing the action again lets a later resume execute it.
+
+**The organization's token actions.** `cantonPrivyOrganizationActions` (from `/server`) declares the CNTN token
+actions an organization may take, each `true` or a rule, and builds both content checks from that one list:
+
+```ts
+import { cantonPrivyOrganizationActions } from "@fairmint/canton-privy-sdk/server";
+
+const ORG_ACTIONS = cantonPrivyOrganizationActions({
+  acceptTransferOffer: true,
+  acceptMintOffer: true,
+  createTransferPreapproval: ({ partyId, command }) =>
+    command.receiver === partyId && command.instrumentAdmin === ISSUER,
+});
+
+const wallet = {
+  // ...as above
+  policy: ORG_ACTIONS.walletPolicy({
+    id,
+    privyPolicyIds: [policyId],
+    partyHint: org.partyHint,
+    partyId: org.partyId,
+  }),
+};
+const backend = await createCantonPrivyCip103Backend({
+  // ...as above
+  authorizeCommand: ORG_ACTIONS.commandPolicy({ ledger }), // the backend's own ledger (its preapproval coverage read)
+});
+```
+
+- The actions are every CNTN action of node-sdk's wallet: `acceptTransferOffer`, `rejectTransferOffer`,
+  `withdrawTransferOffer`, `acceptMintOffer`, `rejectMintOffer`, `createTransferPreapproval`,
+  `removeTransferPreapproval`, `transfer`, `requestBurn`, `cancelBurnRequest` (`releaseExpiredLock`, Canton Coin's own
+  lock release, is not one). An empty list, an unknown action or a rule that is neither `true` nor a function throws
+  `INVALID_SIGNING_REQUEST`. Each rule receives the organization's party and the command, read back and typed for its
+  action; only exactly `true` allows, and a throw denies.
+- `walletPolicy` allows the organization's party topology (exactly `partyHint`, and `partyId` once known), and a
+  transaction only for `partyId` (never while it is null), with no package preference, of a declared action its rule
+  allows. Every message is denied.
+- `commandPolicy` is `cantonPrivyTokenWalletPolicy` narrowed to the declared actions (the published argument checks:
+  the organization's own party, node-sdk's exact shapes), with each rule. It is what the execute re-check above asks.
+
+`createNodeSdkCantonPrivyOrganizationWallet` (from `/node-sdk`) runs each action through node-sdk's own wallet, so an
+app never names a template:
+
+```ts
+import { createNodeSdkCantonPrivyOrganizationWallet } from "@fairmint/canton-privy-sdk/node-sdk";
+
+const orgWallet = await createNodeSdkCantonPrivyOrganizationWallet({
+  ...org, // wallet, audience, partyId, backend, auth (the member proposing)
+  actions: ORG_ACTIONS,
+  network: "devnet",
+  networkId: "canton:devnet",
+  // maxTtlMs: 24 * 60 * 60_000, // the longest approval window; keep it at most organization.maxTtlMs
+});
+const { draft, command, locks, summary } = await orgWallet.propose({
+  type: "acceptMintOffer",
+  mintOfferCid,
+});
+// Store the draft, its summary and one lock row per key (unique per organization), then open the intent.
+```
+
+- `propose(action)` takes one of the declared actions (`{ type: "acceptMintOffer", mintOfferCid }`,
+  `{ type: "transfer", receiver, instrumentId, amount, memo?, executeBefore? }`, ...; checked at runtime too). It
+  reads the party's state, runs node-sdk's method on a fresh wallet whose provider catches the one submission before
+  anything is signed (exactly one command acting as the party only; every method but reads is refused), checks that the
+  command is exactly the action asked for (the contract; for a preapproval the party as receiver and the admin and
+  instruments asked for; for a transfer or burn the party as sender or holder, the receiver, amount, instrument and
+  deadline), then prepares it: `prepareCantonPrivyOrganizationTransaction`, so both policies run and no intent exists
+  yet.
+- It returns the draft, the parsed `command`, `locks` (`contract:<cid>` for the offer, burn request or preapproval an
+  action consumes, so accepting and rejecting one offer collide; `holding:<cid>` for each holding a transfer or burn
+  spends; `preapproval:<admin>` for a preapproval create), and `summary`: the describer's `title`, `description` and
+  `lines`, and the facts an app's own view needs (`contractId`, `amount`, `instrumentId`, `sender`, `receiver`,
+  `executeBefore`, `reference`, `memo`, a preapproval's `instrumentAdmin` and `instrumentIds`, a transfer's
+  `transferKind`).
+- Approval windows. Accepting a transfer or mint offer: `maxTtlMs`, ending a minute before the offer's deadline (less
+  than a minute left is `SIGNING_REQUEST_EXPIRED`; an expired offer is `STATE_CONFLICT`). A transfer or burn request:
+  its `executeBefore` defaults to the end of the approval window plus node-sdk's own window (24 hours for a transfer,
+  7 days for a burn), so the receiver (or the registrar) keeps that time after the members approve; a given
+  `executeBefore` shortens the approval window to keep `CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS` (1 hour) after it,
+  and one that cannot, after a minute of approval, is `INVALID_SIGNING_REQUEST`. Mind a backend `tokenWallet.burn`
+  window: a burn's default deadline is up to 8 days out. Everything else: `maxTtlMs`.
+- A contract the action names that is not in the party's state is `STATE_CONFLICT`. node-sdk's own refusals
+  (`WalletError` `already-exists`, `insufficient-balance`, `kind-changed`, ...) and DA registry errors pass through
+  unchanged; a submission that is not exactly the action asked for is `INVALID_SIGNING_REQUEST`, and nothing is
+  prepared. `loadState()` is node-sdk's wallet state of the party, read as the party through the managed provider.
 
 **The organization's party, approved over time.** Creating the organization's party works the same way: the server
 proposes it, each member approves it whenever they sign in, and the approval that meets the threshold gets Privy's
