@@ -9,15 +9,19 @@ import {
   parseCantonTokenCommand,
   type Cip103Account,
   type Cip103Command,
+  type Cip103DisclosedContract,
   type CantonPrivySigningIntent,
 } from "../../../src/index.js";
 import {
   TOKEN_WALLET_ACTIONS,
   allowChoices,
   tokenStandardPolicy,
-  type CantonPrivyBackendErrorEvent,
+  type CantonLedgerReader,
+  type CantonPrivyCommandPolicy,
+  type CantonPrivyServerErrorEvent,
   type CantonLedgerRead,
 } from "../../../src/server.js";
+import { ruleCheck } from "../../../src/internal/rules.js";
 import { classifyLedgerFailure } from "../../../src/internal/ledger-errors.js";
 import { MINT_OFFER_REJECT_REASON } from "../../../src/internal/token-wallet.js";
 import {
@@ -25,6 +29,7 @@ import {
   buildPreparedTransaction,
   createTestBackend,
   createTestLedger,
+  decide,
   createTestPartyLedger,
   fromHex,
   type TestKey,
@@ -210,7 +215,39 @@ const nodeSdk = {
   }),
 };
 
-const allow = allowChoices(Object.values(TOKEN_WALLET_ACTIONS), {
+/** A ledger with no preapproval: what a coverage read finds when the party holds none. */
+const EMPTY_LEDGER: CantonLedgerReader = {
+  read: async (input) =>
+    input.resource === "/v2/state/ledger-end" ? { offset: 1 } : [],
+};
+
+/** A command policy as a predicate of one command, for the rule tests. */
+function asFn(
+  policy: CantonPrivyCommandPolicy,
+  ledger: CantonLedgerReader = EMPTY_LEDGER,
+) {
+  return async (input: {
+    readonly command: Cip103Command;
+    readonly account: Cip103Account;
+    readonly disclosedContracts?: readonly Cip103DisclosedContract[];
+    readonly packageIdSelectionPreference?: readonly string[];
+  }): Promise<boolean> =>
+    (
+      await policy.check({
+        operation: "prepare",
+        caller: undefined,
+        account: input.account,
+        commands: [input.command],
+        disclosedContracts: input.disclosedContracts ?? [],
+        ledger,
+        ...(input.packageIdSelectionPreference !== undefined
+          ? { packageIdSelectionPreference: input.packageIdSelectionPreference }
+          : {}),
+      })
+    ).allow;
+}
+
+const allow = ruleCheck(Object.values(TOKEN_WALLET_ACTIONS), {
   now: () => NOW,
 });
 const allowed = (command: Cip103Command) =>
@@ -334,7 +371,7 @@ describe("token-wallet rules", () => {
   it("refuse a transfer whose requestedAt leaves no approval window before Splice's 24-hour limit", () => {
     const margin = 5 * 60_000;
     // Without a clock the rules read the real one: pin it to NOW for the boundary.
-    const policy = tokenStandardPolicy({ now: () => NOW });
+    const policy = asFn(tokenStandardPolicy({ now: () => NOW }));
     const check = (requestedAt: string) =>
       policy({
         command: nodeSdk.transfer({
@@ -652,7 +689,7 @@ describe("token-wallet rules", () => {
         packageIdSelectionPreference: ["pkg"],
       }),
     ).toBe(false);
-    const throwing = allowChoices([
+    const throwing = ruleCheck([
       {
         templateId: MINT_OFFER,
         choice: "MintOffer_Accept",
@@ -717,26 +754,30 @@ describe("token-wallet policy", () => {
     };
     expect(() => tokenStandardPolicy({ rules: [own] })).not.toThrow();
     expect(() =>
-      tokenStandardPolicy({
-        actions: ["mintOffer.accept"],
-        rules: [{ templateId: own.templateId, choice: "MintOffer_Reject" }],
-      }),
+      asFn(
+        tokenStandardPolicy({
+          actions: ["mintOffer.accept"],
+          rules: [{ templateId: own.templateId, choice: "MintOffer_Reject" }],
+        }),
+      ),
     ).not.toThrow();
   });
 
   it("narrows to some actions, adds the app's rules and runs its async check last", async () => {
-    const policy = tokenStandardPolicy({
-      actions: ["mintOffer.accept"],
-      rules: [
-        {
-          templateId: "#my-app:My.Module:Note",
-          create: true,
-          allows: ({ argument, account }) =>
-            (argument as { owner?: unknown }).owner === account.partyId,
-        },
-      ],
-      now: () => NOW,
-    });
+    const policy = asFn(
+      tokenStandardPolicy({
+        actions: ["mintOffer.accept"],
+        rules: [
+          {
+            templateId: "#my-app:My.Module:Note",
+            create: true,
+            allows: ({ argument, account }) =>
+              (argument as { owner?: unknown }).owner === account.partyId,
+          },
+        ],
+        now: () => NOW,
+      }),
+    );
     await expect(
       policy({ command: nodeSdk.acceptMintOffer(), account: ACCOUNT }),
     ).resolves.toBe(true);
@@ -754,13 +795,9 @@ describe("token-wallet policy", () => {
         account: ACCOUNT,
       }),
     ).resolves.toBe(true);
-    // No account, no write.
-    await expect(policy({ command: nodeSdk.acceptMintOffer() })).resolves.toBe(
-      false,
-    );
 
     const authorize = vi.fn(async () => false);
-    const gated = tokenStandardPolicy({ authorize, now: () => NOW });
+    const gated = asFn(tokenStandardPolicy({ authorize, now: () => NOW }));
     await expect(
       gated({ command: nodeSdk.transfer(), account: ACCOUNT }),
     ).resolves.toBe(false);
@@ -771,17 +808,19 @@ describe("token-wallet policy", () => {
       }),
     );
     expect(() =>
-      tokenStandardPolicy({
-        actions: ["mintEverything" as "transfer"],
-      }),
+      asFn(
+        tokenStandardPolicy({
+          actions: ["mintEverything" as "transfer"],
+        }),
+      ),
     ).toThrow(/Unknown token-wallet action/u);
   });
 
   it("narrows burn requests to a deadline window and UTC instants when the app asks", async () => {
     // apiv2's rule: node-sdk's 7-day default plus a day of slack, UTC instants only.
     const burn = { maxExecuteBeforeMs: 8 * DAY, requireUtcInstant: true };
-    const policy = tokenStandardPolicy({ burn, now: () => NOW });
-    const loose = tokenStandardPolicy({ now: () => NOW });
+    const policy = asFn(tokenStandardPolicy({ burn, now: () => NOW }));
+    const loose = asFn(tokenStandardPolicy({ now: () => NOW }));
     const allowed = [
       nodeSdk.requestBurn(),
       nodeSdk.requestBurn({ burn: { executeBefore: iso(8 * DAY) } }),
@@ -818,19 +857,23 @@ describe("token-wallet policy", () => {
     ).resolves.toBe(true);
     // Each option alone.
     await expect(
-      tokenStandardPolicy({
-        burn: { requireUtcInstant: true },
-        now: () => NOW,
-      })({
+      asFn(
+        tokenStandardPolicy({
+          burn: { requireUtcInstant: true },
+          now: () => NOW,
+        }),
+      )({
         command: narrowed[1] as Cip103Command,
         account: ACCOUNT,
       }),
     ).resolves.toBe(true);
     await expect(
-      tokenStandardPolicy({
-        burn: { maxExecuteBeforeMs: 8 * DAY },
-        now: () => NOW,
-      })({
+      asFn(
+        tokenStandardPolicy({
+          burn: { maxExecuteBeforeMs: 8 * DAY },
+          now: () => NOW,
+        }),
+      )({
         command: narrowed[2] as Cip103Command,
         account: ACCOUNT,
       }),
@@ -857,12 +900,16 @@ describe("token-wallet policy", () => {
     }
   });
 
-  it("the backend's tokenWallet.burn narrows its default policy", async () => {
+  it("the server's command policy narrows burns with tokenStandardPolicy({ burn })", async () => {
     const key = await createEd25519Key();
     const { backend } = await createTestBackend({
-      defaultPolicy: true,
       now: () => NOW,
-      tokenWallet: { burn: { maxExecuteBeforeMs: 8 * DAY } },
+      policy: {
+        commands: tokenStandardPolicy({
+          burn: { maxExecuteBeforeMs: 8 * DAY },
+          now: () => NOW,
+        }),
+      },
     });
     const prepare = (commandId: string, executeBefore: string) =>
       backend.handle(
@@ -880,39 +927,6 @@ describe("token-wallet policy", () => {
     });
     const ok = await prepare("burn-2", iso(7 * DAY));
     expect(ok.status).toBe(200);
-  });
-
-  it("the backend refuses tokenWallet with authorizeCommand, and a tokenWallet that is not an object of burn", async () => {
-    for (const tokenWallet of [{ burn: { maxExecuteBeforeMs: 8 * DAY } }, {}]) {
-      // createTestBackend passes the token-wallet rules as authorizeCommand unless defaultPolicy is set.
-      await expect(createTestBackend({ tokenWallet })).rejects.toMatchObject({
-        code: "INVALID_SIGNING_REQUEST",
-        message: expect.stringMatching(/authorizeCommand/u),
-      });
-    }
-    for (const tokenWallet of [
-      "narrow",
-      null,
-      [],
-      { burns: { maxExecuteBeforeMs: 8 * DAY } },
-    ]) {
-      await expect(
-        createTestBackend({
-          defaultPolicy: true,
-          tokenWallet: tokenWallet as never,
-        }),
-      ).rejects.toMatchObject({
-        code: "INVALID_SIGNING_REQUEST",
-        message: expect.stringMatching(/tokenWallet/u),
-      });
-    }
-    // The burn window itself is checked at construction too.
-    await expect(
-      createTestBackend({
-        defaultPolicy: true,
-        tokenWallet: { burn: { maxExecuteBeforeMs: 0 } },
-      }),
-    ).rejects.toThrow(/burn/u);
   });
 
   it("refuses a preapproval the party already holds, and refuses when the read fails", async () => {
@@ -944,7 +958,7 @@ describe("token-wallet policy", () => {
           : existing;
       }),
     };
-    const policy = tokenStandardPolicy({ ledger, now: () => NOW });
+    const policy = asFn(tokenStandardPolicy({ now: () => NOW }), ledger);
     const create = (ids: readonly string[]) =>
       policy({
         command: nodeSdk.createPreapproval({
@@ -1208,7 +1222,7 @@ describe("error causes", () => {
     const key = await createEd25519Key();
     const ledger = createTestLedger();
     ledger.prepareSubmission.mockRejectedValueOnce(error);
-    const events: CantonPrivyBackendErrorEvent[] = [];
+    const events: CantonPrivyServerErrorEvent[] = [];
     const { backend } = await createTestBackend({
       ledger,
       onError: (event) => events.push(event),
@@ -1297,7 +1311,7 @@ describe("error causes", () => {
     try {
       const key = await createEd25519Key();
       const { backend } = await createTestBackend({
-        authorizeCommand: () => false,
+        policy: { commands: decide(() => false) },
         onError: async () => {
           throw new Error("async logger down");
         },
@@ -1373,11 +1387,13 @@ describe("error causes", () => {
 
   it("reports why to onError for refusals too, and ignores a throwing hook", async () => {
     const key = await createEd25519Key();
-    const events: CantonPrivyBackendErrorEvent[] = [];
+    const events: CantonPrivyServerErrorEvent[] = [];
     const policyError = new Error("feature flag store down");
     const { backend } = await createTestBackend({
-      authorizeCommand: () => {
-        throw policyError;
+      policy: {
+        commands: decide(() => {
+          throw policyError;
+        }),
       },
       onError: (event) => {
         events.push(event);
@@ -3092,7 +3108,7 @@ describe("prepared-operation lifetime", () => {
 
   it("under V2 (the default), sends no maxRecordTime into the transaction, and refuses a V2 transaction that carries one", async () => {
     const key = await createEd25519Key();
-    const errors: CantonPrivyBackendErrorEvent[] = [];
+    const errors: CantonPrivyServerErrorEvent[] = [];
     const ledger = createTestLedger({ now: () => NOW });
     const { backend } = await createTestBackend({
       ledger,
@@ -3130,7 +3146,7 @@ describe("prepared-operation lifetime", () => {
       ttlMs: HOUR,
       hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
       now: () => NOW,
-      authorizeCommand: async () => true,
+      policy: { commands: decide(async () => true) },
     });
     const transfer = resultOf(
       await prepareWith(
@@ -3177,7 +3193,7 @@ describe("prepared-operation lifetime", () => {
       ttlMs: DAY,
       hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
       now: () => NOW,
-      authorizeCommand: async () => true,
+      policy: { commands: decide(async () => true) },
     });
     // node-sdk stamps requestedAt at now - 60 s: a full 24-hour window would end 1 minute after the limit.
     const transfer = resultOf(
@@ -3239,7 +3255,7 @@ describe("prepared-operation lifetime", () => {
     const { backend, ledger } = await createTestBackend({
       ttlMs: DAY,
       now: () => NOW,
-      authorizeCommand: async () => true,
+      policy: { commands: decide(async () => true) },
     });
     // Inside the safety margin of the 24-hour limit, or past it.
     for (const requestedAt of [iso(-DAY + 5 * 60_000), iso(-DAY - 1)]) {
@@ -3270,7 +3286,7 @@ describe("prepared-operation lifetime", () => {
     const key = await createEd25519Key();
     const { backend, ledger } = await createTestBackend({
       now: () => NOW,
-      authorizeCommand: async () => true,
+      policy: { commands: decide(async () => true) },
     });
     for (const executeBefore of [iso(-1), iso(0), iso(999)]) {
       await expect(

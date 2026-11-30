@@ -8,10 +8,12 @@ import { vi } from "vitest";
 import {
   allowChoices,
   TOKEN_WALLET_ACTIONS,
-  createCantonPrivyBackend,
+  createCantonPrivyServer,
   createInMemoryCantonPrivyReplayStore,
-  type CantonPrivyServerWalletSpec,
+  type CantonPrivyCommandPolicy,
   type CantonPrivyOrganizationActorInput,
+  type CantonPrivyPartyAllocateInput,
+  type CantonPrivyPolicy,
   type CantonPrivyReplayStore,
   type PrivyIntentRecord,
   type PrivyKeyQuorumOwner,
@@ -20,11 +22,14 @@ import {
   type PrivyServerWalletRecord,
 } from "../../src/server.js";
 import type { Cip103Account } from "../../src/index.js";
+import type { ServerWalletConfig } from "../../src/server/managed/types.js";
 import {
   AUDIENCE,
+  NETWORK_ID,
   SECRET,
   SYNCHRONIZER,
   allowAllPolicy,
+  backendOf,
   createAuthorizationKey,
   createEd25519Key,
   createTestLedger,
@@ -46,8 +51,6 @@ export const JWTS: Readonly<Record<string, string>> = {
 };
 
 export type Auth = { readonly userId: string };
-
-type BackendOptions = Parameters<typeof createCantonPrivyBackend<Auth>>[0];
 
 /** One intent as the fake Privy keeps it. */
 export interface StoredIntent {
@@ -369,27 +372,20 @@ export async function setup(
       input: CantonPrivyOrganizationActorInput<Auth>,
     ) => boolean;
     readonly replayStore?: CantonPrivyReplayStore;
-    readonly authorizeCommand?: BackendOptions["authorizeCommand"];
-    /** The backend's `authorize` hook. */
-    readonly authorize?: BackendOptions["authorize"];
-    /** The backend's command policy over its ledger (instead of `authorizeCommand`). */
-    readonly commandPolicy?: (
-      ledger: ReturnType<typeof createTestLedger>,
-    ) => NonNullable<BackendOptions["authorizeCommand"]>;
+    /** The server's `policy.commands`; defaults to the token-wallet rules. */
+    readonly commands?: CantonPrivyCommandPolicy<Auth>;
     /** The wallet's policy for the organization's party; defaults to one that allows everything. */
     readonly policy?: (partyId: string) => PrivyServerWalletPolicy;
     readonly hashingSchemeVersion?:
       "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3";
     /** The backend's `organization.maxPartyTtlMs`. */
     readonly maxPartyTtlMs?: number;
-    /** The backend's `resolveAccount`; defaults to admitting the claimed account, unmarked. */
-    readonly resolveAccount?: Parameters<
-      typeof createCantonPrivyBackend<Auth>
-    >[0]["resolveAccount"];
-    /** The backend's `onboarding.allocate` hook (the app's critical section around the allocation). */
-    readonly onboardingAllocate?: NonNullable<
-      Parameters<typeof createCantonPrivyBackend<Auth>>[0]["onboarding"]
-    >["allocate"];
+    /** The server's `policy.account`; defaults to admitting the claimed account, unmarked. */
+    readonly resolveAccount?: CantonPrivyPolicy<Auth>["account"];
+    /** The server's `policy.party.allocate` hook (the app's critical section around the allocation). */
+    readonly onboardingAllocate?: (
+      input: CantonPrivyPartyAllocateInput<Auth>,
+    ) => Promise<void> | void;
   } = {},
 ) {
   let clock = NOW;
@@ -421,38 +417,38 @@ export async function setup(
   const authorizeActor = vi.fn(
     options.authorizeActor ??
       ((input: CantonPrivyOrganizationActorInput<Auth>) =>
-        users.includes(input.auth.userId) || input.auth.userId === "job"),
+        users.includes(input.caller.userId) || input.caller.userId === "job"),
   );
   /** The app's declaration of the signers, as the backend's `organization.keyQuorum` reads it: Privy's, by default. */
   let declared: PrivyKeyQuorumOwner | undefined;
   const keyQuorum = vi.fn(
     (): PrivyKeyQuorumOwner => declared ?? privy.quorum(),
   );
-  const makeBackend = (replayStore?: CantonPrivyReplayStore) =>
-    createCantonPrivyBackend<Auth>({
+  const makeServer = (replayStore?: CantonPrivyReplayStore) =>
+    createCantonPrivyServer<Auth>({
       audience: AUDIENCE,
+      networkId: NETWORK_ID,
       secret: SECRET,
       replayStore: replayStore ?? createInMemoryCantonPrivyReplayStore(),
       now,
       ledger,
-      resolveAccount,
-      authorizeCommand:
-        options.commandPolicy?.(ledger) ??
-        options.authorizeCommand ??
-        allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
-      ...(options.authorize !== undefined
-        ? { authorize: options.authorize }
-        : {}),
-      synchronizerId: SYNCHRONIZER,
-      onboarding: {
-        ledger: partyLedger,
-        authorizeParty,
-        ...(options.onboardingAllocate !== undefined
-          ? { allocate: options.onboardingAllocate }
-          : {}),
+      parties: partyLedger,
+      privy: privy.adapter,
+      policy: {
+        writes: () => true,
+        account: resolveAccount,
+        commands:
+          options.commands ?? allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
+        party: {
+          allow: authorizeParty,
+          ...(options.onboardingAllocate !== undefined
+            ? { allocate: options.onboardingAllocate }
+            : {}),
+        },
+        organization: { actor: authorizeActor },
       },
+      synchronizerId: SYNCHRONIZER,
       organization: {
-        authorizeActor,
         keyQuorum,
         ...(options.maxPartyTtlMs !== undefined
           ? { maxPartyTtlMs: options.maxPartyTtlMs }
@@ -462,10 +458,13 @@ export async function setup(
         ? { hashingSchemeVersion: options.hashingSchemeVersion }
         : {}),
     });
-  const backend = await makeBackend(options.replayStore);
+  const makeBackend = async (replayStore?: CantonPrivyReplayStore) =>
+    backendOf(await makeServer(replayStore));
+  const server = await makeServer(options.replayStore);
+  const backend = backendOf(server);
   const partyId = `acme::${key.fingerprint}`;
   const policy = options.policy?.(partyId) ?? allowAllPolicy();
-  const wallet: CantonPrivyServerWalletSpec = {
+  const wallet: ServerWalletConfig = {
     kind: "server",
     resourceKey: "devnet/org/acme",
     displayName: "Acme treasury",
@@ -479,6 +478,16 @@ export async function setup(
     audience: AUDIENCE,
     partyId,
     backend: backendOverride,
+    auth: { userId },
+    now,
+  });
+  /** The spec the server's facades take: the wallet without its adapter (the server's `privy` option supplies it). */
+  const { privy: _adapter, ...spec } = wallet;
+  /** What the `/node-sdk` organization token wallet takes: the server and the spec instead of a backend. */
+  const serverBase = (userId: string) => ({
+    server,
+    wallet: spec,
+    partyId,
     auth: { userId },
     now,
   });
@@ -498,7 +507,11 @@ export async function setup(
     ledger,
     partyLedger,
     backend,
+    server,
+    spec,
+    serverBase,
     makeBackend,
+    makeServer,
     authorizeActor,
     authorizeParty,
     resolveAccount,

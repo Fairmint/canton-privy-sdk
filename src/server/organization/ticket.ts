@@ -9,10 +9,8 @@ import type { CantonPrivyPreparedOperation } from "../../core/wire.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { sameKey } from "../../internal/issuer.js";
 import { parseCantonPrivyPreparedOperation } from "../../internal/operation.js";
-import {
-  ORGANIZATION_MAX_TTL_MS,
-  type CantonPrivyOrganizationOperationKind,
-} from "../backend/options.js";
+import { ORGANIZATION_MAX_TTL_MS } from "../backend/options.js";
+import type { CantonPrivyOrganizationOperationKind } from "../../core/policy-types.js";
 import { validateRequiredString } from "../ledger-shared.js";
 import type { CantonPrivyOrganizationDraft } from "./transaction.js";
 import type { OrganizationContext } from "./wallet.js";

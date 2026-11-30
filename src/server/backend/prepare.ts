@@ -2,9 +2,11 @@
 
 import type {
   Cip103Account,
+  Cip103Command,
   Cip103DisclosedContract,
 } from "../../core/cip103-types.js";
 import { CantonPrivyError } from "../../core/errors.js";
+import type { CantonPrivyCommandCheckInput } from "../../core/policy-types.js";
 import {
   CantonProviderError,
   CIP103_ERROR_CODES as CODES,
@@ -19,6 +21,7 @@ import {
   parseCip103DisclosedContracts,
 } from "../../internal/cip103.js";
 import type { CantonPrivyJsonValue } from "../../internal/issuer.js";
+import { readCip103Reason } from "../../internal/reason.js";
 import { cantonPrivyPolicyRefusalCause } from "../../internal/rules.js";
 import {
   type CantonTokenCommand,
@@ -33,7 +36,7 @@ import {
 } from "../prepared-hash.js";
 import type { BackendContext, Cip103SubmissionState } from "./context.js";
 import { ledgerFailure } from "./errors.js";
-import { CLOCK_SKEW_MS, type CantonPrivyAuthorizeInput } from "./options.js";
+import { CLOCK_SKEW_MS } from "./options.js";
 import { assertActor, currentSignersDigest } from "./organization-op.js";
 import type { CantonLedgerPort } from "./ports.js";
 
@@ -126,7 +129,7 @@ export async function prepare<TAuth>(
     requestedTtlMs = organizationParam["ttlMs"] as number | undefined;
     // Deny by default, before the command policy and its reads.
     await assertActor(ctx, organization, {
-      auth,
+      caller: auth,
       account,
       action: "propose",
       kind: "transaction",
@@ -151,27 +154,30 @@ export async function prepare<TAuth>(
         }
       : {}),
   };
-  // Read once: the app's `authorize` sees it, and a transfer's or burn request's `executeBefore` bounds the lifetime.
+  // A transfer's or burn request's `executeBefore` bounds the lifetime.
   let action: CantonTokenCommand | null;
   try {
     action = parseCantonTokenCommand(command);
   } catch {
     action = null;
   }
-  await assertCommandAllowed(ctx, {
-    auth,
+  const replaced = await assertCommandAllowed(ctx, {
+    operation: "prepare",
+    caller: auth,
     account,
+    organization: organizationParam !== undefined,
     command,
     disclosedContracts,
     ...synchronizerAndPreference,
-    action,
-    organization: organizationParam !== undefined,
   });
+  // What the ledger is handed: the policy's replacement when it gave one. The binding token keeps the caller's list,
+  // which an organization's execute asks the policy about again.
+  const forwardedContracts = replaced ?? disclosedContracts;
 
   const synchronizerId = await resolveSynchronizer(
     ctx,
     requested,
-    disclosedContracts,
+    forwardedContracts,
   );
   // Lifetime: min(ttlMs (or an organization operation's own `ttlMs`), the command's executeBefore, the maxRecordTime
   // the prepared transaction carries), never more than MAX_PREPARED_TTL_MS. Under hashing scheme V3 the
@@ -207,7 +213,7 @@ export async function prepare<TAuth>(
     }
   }
   // The issuer's own floor: an operation must stay signable for at least a second. The default token-wallet policy
-  // already refuses a past executeBefore; this guards a custom `authorizeCommand`.
+  // already refuses a past executeBefore; this guards a custom command policy.
   if (notAfterMs < preparedAtMs + 1_000) {
     throw fail(
       CODES.invalidParams,
@@ -223,7 +229,7 @@ export async function prepare<TAuth>(
       partyId: account.partyId,
       commandId,
       command,
-      disclosedContracts,
+      disclosedContracts: forwardedContracts,
       synchronizerId,
       ...(preference !== undefined
         ? { packageIdSelectionPreference: preference as string[] }
@@ -267,7 +273,7 @@ export async function prepare<TAuth>(
     throw fail(
       CODES.internalError,
       "The prepared transaction is not the requested command's; nothing was signed.",
-      { submitted: false },
+      { submitted: false, category: "integrity" },
       new Error(
         "The prepared transaction's hashingSchemeVersion differs from the request's.",
       ),
@@ -290,7 +296,7 @@ export async function prepare<TAuth>(
       throw fail(
         CODES.internalError,
         "The prepared transaction is not the requested command's; nothing was signed.",
-        { submitted: false },
+        { submitted: false, category: "integrity" },
         new Error(
           `The prepared transaction's ${checked.field} differs from the request's.`,
         ),
@@ -299,7 +305,7 @@ export async function prepare<TAuth>(
     throw fail(
       CODES.internalError,
       "The prepared transaction hash could not be verified against the transaction; nothing was signed.",
-      { submitted: false },
+      { submitted: false, category: "integrity" },
       checked.cause,
     );
   }
@@ -316,7 +322,7 @@ export async function prepare<TAuth>(
       throw fail(
         CODES.internalError,
         "The prepared transaction's maxRecordTime is later than requested; nothing was signed.",
-        { submitted: false },
+        { submitted: false, category: "integrity" },
       );
     }
     if (times.reason === "no-time") {
@@ -335,7 +341,7 @@ export async function prepare<TAuth>(
     throw fail(
       CODES.internalError,
       "The prepared transaction is not the requested command's; nothing was signed.",
-      { submitted: false },
+      { submitted: false, category: "integrity" },
       new Error(
         `The prepared transaction's ${times.field} differs from the request's.${detail}`,
       ),
@@ -411,43 +417,58 @@ export async function prepare<TAuth>(
   }
 }
 
+/** One command check: what the command policy is asked, before the backend builds its frozen input. */
+export interface CommandCheck<TAuth> {
+  readonly operation: CantonPrivyCommandCheckInput["operation"];
+  readonly caller: TAuth;
+  readonly account: Cip103Account;
+  /** True for an organization operation. */
+  readonly organization: boolean;
+  readonly command: Cip103Command;
+  readonly disclosedContracts: readonly Cip103DisclosedContract[];
+  readonly synchronizerId?: string;
+  readonly packageIdSelectionPreference?: readonly string[];
+  readonly signal?: AbortSignal;
+}
+
 /**
- * The app's `authorize` hook (when given), then the command policy: both must return exactly true. A denial is -32000
- * (`category: "not-allowed"`), a throw -32603, each with `submitted: false`. `refusal` replaces the denial's error (an
- * organization's execute answers 4100).
+ * The command policy (`policy.commands`, else the default): only `{ allow: true }` allows. A denial is -32000
+ * (`category: "not-allowed"`, with the policy's `code` as `backendCode` and its `reason`), a throw -32603, each with
+ * `submitted: false`. `refusal` replaces the denial's error (an organization's execute answers 4100). Returns the
+ * disclosed contracts the policy put in place of the caller's, checked, when it replaced them.
  */
 export async function assertCommandAllowed<TAuth>(
   ctx: BackendContext<TAuth>,
-  input: CantonPrivyAuthorizeInput<TAuth>,
+  check: CommandCheck<TAuth>,
   refusal?: () => CantonProviderError,
-): Promise<void> {
-  const { authorizeCommand, fail, options } = ctx;
-  const denied = (cause?: unknown) =>
-    refusal?.() ??
-    fail(
-      CODES.invalidInput,
-      "Command not allowed.",
-      { category: "not-allowed", submitted: false },
-      cause,
-    );
-  let allowed: unknown;
-  if (options.authorize) {
-    try {
-      allowed = await options.authorize(Object.freeze({ ...input }));
-    } catch (error) {
-      throw fail(
-        CODES.internalError,
-        "The command policy failed.",
-        { submitted: false },
-        error,
-      );
-    }
-    // Deny wins: the command policy (and its coverage read) runs only once the app's check said exactly true.
-    if (allowed !== true) throw denied();
-  }
-  const { action: _action, ...policyInput } = input;
+): Promise<readonly Cip103DisclosedContract[] | undefined> {
+  const { commandPolicy, ledger, fail } = ctx;
+  const input: CantonPrivyCommandCheckInput<TAuth> = Object.freeze({
+    operation: check.operation,
+    caller: check.caller,
+    account: Object.freeze({
+      partyId: check.account.partyId,
+      publicKeyDer: check.account.publicKeyDer,
+      organization: check.organization,
+    }),
+    commands: Object.freeze([check.command]),
+    disclosedContracts: check.disclosedContracts,
+    // Read-only: the policy reaches the ledger port's reads only.
+    ledger: Object.freeze({
+      read: (request: Parameters<CantonLedgerPort["read"]>[0]) =>
+        ledger.read(request),
+    }),
+    ...(check.synchronizerId !== undefined
+      ? { synchronizerId: check.synchronizerId }
+      : {}),
+    ...(check.packageIdSelectionPreference !== undefined
+      ? { packageIdSelectionPreference: check.packageIdSelectionPreference }
+      : {}),
+    ...(check.signal !== undefined ? { signal: check.signal } : {}),
+  });
+  let decision: unknown;
   try {
-    allowed = await authorizeCommand(policyInput);
+    decision = await commandPolicy.check(input);
   } catch (error) {
     throw fail(
       CODES.internalError,
@@ -456,10 +477,38 @@ export async function assertCommandAllowed<TAuth>(
       error,
     );
   }
-  if (allowed !== true) {
-    // The default policy's reason when it refused for lack of an answer (a failed coverage read).
-    throw denied(cantonPrivyPolicyRefusalCause(policyInput));
+  // Deny wins: anything but exactly `{ allow: true }` refuses.
+  if (!isRecord(decision) || decision["allow"] !== true) {
+    if (refusal) throw refusal();
+    const denial = isRecord(decision) ? decision : {};
+    const code = denial["code"];
+    const reason = readCip103Reason(denial["reason"]);
+    throw fail(
+      CODES.invalidInput,
+      "Command not allowed.",
+      {
+        category: "not-allowed",
+        submitted: false,
+        ...(code === "DISCLOSED_CONTRACT_REFUSED" || code === "POLICY_DENIED"
+          ? { backendCode: code }
+          : {}),
+        ...(reason !== undefined ? { reason } : {}),
+      },
+      // The default policy's reason when it refused for lack of an answer (a failed coverage read).
+      cantonPrivyPolicyRefusalCause(input),
+    );
   }
+  const replaced = decision["replaceDisclosedContracts"];
+  if (replaced === undefined) return undefined;
+  const parsed = parseCip103DisclosedContracts(replaced);
+  if (!parsed) {
+    throw fail(
+      CODES.internalError,
+      "The command policy's disclosed contracts are invalid.",
+      { submitted: false },
+    );
+  }
+  return parsed;
 }
 
 export async function resolveSynchronizer<TAuth>(

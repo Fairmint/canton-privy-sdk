@@ -13,7 +13,7 @@ export interface OrganizationActionWire {
   readonly params: {
     /**
      * `close`: the operation's Privy intent ended unsigned, so the backend claims the operation in its replay store.
-     * Before it claims an operation that has not expired by its clock, it asks `organization.authorizeActor` for
+     * Before it claims an operation that has not expired by its clock, it asks `policy.organization.actor` for
      * `close` (the backend cannot see Privy's end, only the caller's word); an expired operation closes without
      * asking. Answered only when that claim was the first; -32002 when the operation was already claimed.
      * `inspect`: returns the authenticated operation, expired or not (no hook asked, nothing decided), for a resume.

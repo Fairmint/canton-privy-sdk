@@ -15,9 +15,17 @@ export {
   type CantonPrivyTransport,
 } from "./core/wire.js";
 export {
+  CANTON_PRIVY_ERROR_PHASES,
   type CantonPrivyErrorPhase,
+  CANTON_PRIVY_ERROR_CODES,
   type CantonPrivyErrorCode,
+  CANTON_PRIVY_ERROR_CATEGORIES,
+  type CantonPrivyErrorCategory,
+  CANTON_PRIVY_ERROR_OUTCOMES,
+  type CantonPrivyErrorOutcome,
   type CantonPrivySafeContext,
+  type CantonPrivyErrorOptions,
+  type CantonPrivySafeError,
   CantonPrivyError,
   isCantonPrivyError,
   toSafeCantonPrivyError,
@@ -25,7 +33,6 @@ export {
 export {
   CIP103_ERROR_CODES,
   isCip103ErrorCode,
-  type CantonPrivyErrorCategory,
   CantonProviderError,
   isCantonPrivyUserRejection,
 } from "./core/rpc-errors.js";

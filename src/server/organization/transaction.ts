@@ -24,15 +24,15 @@ import { throwIfAborted } from "../../provider/seam.js";
 import {
   ORGANIZATION_MAX_TTL_MS,
   type CantonPrivyBackend,
-  type CantonPrivyOrganizationOperationKind,
 } from "../backend/options.js";
+import type { CantonPrivyOrganizationOperationKind } from "../../core/policy-types.js";
 import {
   authorizeManagedIntent,
   validateQuorumApprovalUsers,
 } from "../managed/seam.js";
 import type {
   CantonPrivyServerWalletAuth,
-  CantonPrivyServerWalletSpec,
+  ServerWalletConfig,
   PrivyRawSignIntentRecord,
 } from "../managed/types.js";
 import {
@@ -57,14 +57,14 @@ import { openOrganization, type OrganizationContext } from "./wallet.js";
 /** What every organization call takes: the wallet (with `keyQuorum`), the party and the backend, and the caller. */
 export interface CantonPrivyOrganizationOptions<TAuth> {
   /** A `server` wallet with `keyQuorum`, and an adapter with the intent methods. */
-  readonly wallet: CantonPrivyServerWalletSpec;
+  readonly wallet: ServerWalletConfig;
   readonly audience: string;
   /** The organization's party: its namespace must be the wallet key's fingerprint. */
   readonly partyId: string;
   readonly backend: CantonPrivyBackend<TAuth>;
   /**
    * The caller acting now (the proposer, the approving member or delegate, or the job that resumes), as the backend's
-   * `resolveAccount` and `organization.authorizeActor` see it. Never derive it from request input.
+   * `policy.account` and `policy.organization.actor` see it. Never derive it from request input.
    */
   readonly auth: CantonPrivyServerWalletAuth<TAuth>;
   readonly now?: () => number;
@@ -116,7 +116,7 @@ export async function proposeCantonPrivyOrganizationTransaction<TAuth>(
 
 /**
  * Prepares a transaction for an organization wallet's party, with no Privy write (Privy is only read, to check the wallet): backend
- * `prepare` (as an organization operation, asking `organization.authorizeActor` for `propose`, with the command policy
+ * `prepare` (as an organization operation, asking `policy.organization.actor` for `propose`, with the command policy
  * as always) with a lifetime of `ttlMs`, then the wallet's policy over the exact prepared operation. Server only.
  *
  * Returns the draft to persist before {@link openCantonPrivyOrganizationIntent}. `ttlMs` is required (from 1 minute to
@@ -311,7 +311,7 @@ export type ResumeCantonPrivyOrganizationTransactionOptions<TAuth> =
 /**
  * Reads the organization's transaction from Privy and, once the quorum approved it and Privy signed it, executes it:
  * the signature is verified against the party's key over the exact prepared hash, then backend `execute` (asking
- * `organization.authorizeActor` for `execute`) submits the prepared transaction the binding token carries, once. The
+ * `policy.organization.actor` for `execute`) submits the prepared transaction the binding token carries, once. The
  * execute names the operation an organization's, so a ticket built from a plain `prepare` is refused (-32602,
  * `submitted: false`) and never skips the hook; a ticket whose payload was swapped executes nothing, since the backend
  * verifies Privy's signature against the payload its binding token authenticates.
@@ -352,7 +352,7 @@ export type ApproveCantonPrivyOrganizationTransactionOptions<TAuth> =
 
 /**
  * One member's approval of a proposed transaction, then {@link resumeCantonPrivyOrganizationTransaction}'s answer (so
- * the approval that meets the threshold also executes it). The backend's `organization.authorizeActor` must allow
+ * the approval that meets the threshold also executes it). The backend's `policy.organization.actor` must allow
  * `approve` for `auth` first, and returns the operation the ticket's binding token authenticates: the ticket must hold
  * exactly that operation (`SIGNER_PARTY_MISMATCH` otherwise), and the intent is read and checked against it (wallet and
  * exact hash) before Privy is asked to count the approval. An intent that ended unsigned closes the operation, which
@@ -449,7 +449,7 @@ export type RejectCantonPrivyOrganizationTransactionOptions<TAuth> =
 /**
  * Rejects a proposed transaction at Privy, so it can never be signed, and closes the operation at the backend, so it can
  * never be executed either. -32002 (outcome unknown) when the intent was already signed, or the operation was already
- * closed or submitted; a dangling `pending` intent of such an operation is still rejected at Privy first. The backend's `organization.authorizeActor` must
+ * closed or submitted; a dangling `pending` intent of such an operation is still rejected at Privy first. The backend's `policy.organization.actor` must
  * allow `reject` for `auth` first (and `close`, to close the operation once Privy rejected the intent), the ticket must hold exactly the operation its binding token authenticates, and the
  * intent must be that operation's (wallet and exact hash). Server only.
  */

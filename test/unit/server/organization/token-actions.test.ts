@@ -43,6 +43,7 @@ import {
   HOUR,
   NOW,
   setup,
+  type Auth,
   type OrganizationEnv,
 } from "../../../support/privy-organization.js";
 import { CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS } from "../../../../src/node-sdk/organization-wallet.js";
@@ -262,10 +263,12 @@ async function organization(
 ) {
   let narrowed = false;
   const env = await setup({
-    commandPolicy: (ledger) => {
-      const every = EVERY_ACTION.commandPolicy({ ledger, now: () => NOW });
-      const offers = OFFERS_ONLY.commandPolicy({ ledger, now: () => NOW });
-      return (input) => (narrowed ? offers(input) : every(input));
+    commands: {
+      check: (input) => {
+        const every = EVERY_ACTION.commandPolicy<Auth>({ now: () => NOW });
+        const offers = OFFERS_ONLY.commandPolicy<Auth>({ now: () => NOW });
+        return (narrowed ? offers : every).check(input);
+      },
     },
     policy: (partyId) =>
       EVERY_ACTION.walletPolicy({
@@ -288,10 +291,9 @@ async function organization(
   );
   const da = registry();
   const wallet = await createNodeSdkCantonPrivyOrganizationTokenWallet({
-    ...env.base(ALICE),
+    ...env.serverBase(ALICE),
     actions: EVERY_ACTION,
     network: "devnet",
-    networkId: "canton:devnet",
     registry: da.options,
     ...(options.maxTtlMs !== undefined ? { maxTtlMs: options.maxTtlMs } : {}),
   });

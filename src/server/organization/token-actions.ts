@@ -6,11 +6,13 @@
  */
 import { CantonPrivyError } from "../../core/errors.js";
 import { isRecord } from "../../internal/cip103.js";
+import type {
+  CantonPrivyCommandCheckInput,
+  CantonPrivyCommandPolicy,
+} from "../../core/policy-types.js";
 import {
   tokenStandardPolicy,
   type CantonBurnPolicy,
-  type CantonCommandCheckInput,
-  type CantonLedgerReader,
 } from "../../internal/rules.js";
 import {
   parseCantonTokenCommand,
@@ -91,34 +93,26 @@ export interface CantonPrivyOrganizationTokenActions<
     readonly partyId: string | null;
   }): PrivyServerWalletPolicy;
   /**
-   * The backend's `authorizeCommand`: for an organization operation (`organization: true` in the backend's input),
-   * {@link tokenStandardPolicy} narrowed to the declared actions, with each action's rule. The backend asks it
+   * The server's `policy.commands`: for an organization operation (`account.organization: true` in the policy's
+   * input), {@link tokenStandardPolicy} narrowed to the declared actions, with each action's rule. The server asks it
    * at `prepare` and again at an organization's `execute`, so removing an action from the list (or a rule that now
-   * denies) fails proposals still pending. Every other account's command (a personal wallet's, on a backend that serves
+   * denies) fails proposals still pending. Every other account's command (a personal wallet's, on a server that serves
    * both) goes to `personal`, and is denied without it:
    *
    * ```ts
-   * authorizeCommand: ORG_ACTIONS.commandPolicy({
-   *   ledger,
-   *   personal: tokenStandardPolicy({ ledger }),
-   * }),
+   * policy: { ..., commands: ORG_ACTIONS.commandPolicy({ personal: tokenStandardPolicy() }) },
    * ```
    */
-  commandPolicy(input: {
-    /** The preapproval coverage read (a duplicate `TransferPreapproval` create is refused); the backend's ledger. */
-    readonly ledger: CantonLedgerReader;
-    /** Narrows burn requests, as the default policy's `tokenWallet.burn`. */
+  commandPolicy<TCaller = unknown>(input?: {
+    /** Narrows burn requests, as `tokenStandardPolicy({ burn })`. */
     readonly burn?: CantonBurnPolicy;
     readonly now?: () => number;
     /**
-     * The policy for every command that is not an organization operation's, for a backend that also serves personal
-     * accounts (for example `tokenStandardPolicy({ ledger })`, the backend's default). Without it, they are
-     * denied. Only exactly true allows.
+     * The policy for every command that is not an organization operation's, for a server that also serves personal
+     * accounts (for example `tokenStandardPolicy()`, the server's default). Without it, they are denied.
      */
-    readonly personal?: (
-      input: CantonCommandCheckInput,
-    ) => boolean | Promise<boolean>;
-  }): (input: CantonCommandCheckInput) => Promise<boolean>;
+    readonly personal?: CantonPrivyCommandPolicy<TCaller>;
+  }): CantonPrivyCommandPolicy<TCaller>;
 }
 
 /** The options of {@link cantonPrivyOrganizationTokenActions}: one rule (`true` or a function) per declared action. */
@@ -263,33 +257,39 @@ export function cantonPrivyOrganizationTokenActions<
       };
       return Object.freeze(policy);
     },
-    commandPolicy(input) {
-      if (
-        !isRecord(input as unknown) ||
-        !isRecord(input.ledger as unknown) ||
-        typeof input.ledger.read !== "function"
-      ) {
-        throw invalid(
-          "commandPolicy takes { ledger, burn?, now?, personal? }, with the backend's ledger (it has read).",
-        );
+    commandPolicy<TCaller = unknown>(
+      input: {
+        readonly burn?: CantonBurnPolicy;
+        readonly now?: () => number;
+        readonly personal?: CantonPrivyCommandPolicy<TCaller>;
+      } = {},
+    ): CantonPrivyCommandPolicy<TCaller> {
+      if (!isRecord(input as unknown)) {
+        throw invalid("commandPolicy takes { burn?, now?, personal? }.");
       }
       const { personal } = input;
-      if (personal !== undefined && typeof personal !== "function") {
-        throw invalid("commandPolicy's personal must be a policy function.");
+      if (
+        personal !== undefined &&
+        (!isRecord(personal as unknown) || typeof personal.check !== "function")
+      ) {
+        throw invalid("commandPolicy's personal must be a command policy.");
       }
-      const organizationPolicy = tokenStandardPolicy({
+      const organizationPolicy = tokenStandardPolicy<TCaller>({
         actions,
-        ledger: input.ledger,
         ...(input.burn !== undefined ? { burn: input.burn } : {}),
         ...(input.now !== undefined ? { now: input.now } : {}),
         authorize: ({ account, action }) => allows(account.partyId, action),
       });
-      return async (check) => {
-        if (check.organization === true) return organizationPolicy(check);
-        // Not an organization operation: the app's own policy for its other accounts, or denied.
-        if (personal === undefined) return false;
-        return (await personal(check)) === true;
-      };
+      return Object.freeze({
+        check: async (check: CantonPrivyCommandCheckInput<TCaller>) => {
+          if (check.account.organization === true) {
+            return organizationPolicy.check(check);
+          }
+          // Not an organization operation: the app's own policy for its other accounts, or denied.
+          if (personal === undefined) return { allow: false } as const;
+          return personal.check(check);
+        },
+      });
     },
   };
   return Object.freeze(built);

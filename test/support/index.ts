@@ -4,21 +4,32 @@ import { PreparedTransaction } from "@canton-network/core-ledger-proto";
 import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
 import { vi } from "vitest";
 
-import { type Cip103Account } from "../../src/index.js";
+import {
+  type Cip103Account,
+  type Cip103Command,
+  type Cip103DisclosedContract,
+} from "../../src/index.js";
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
   TOKEN_WALLET_ACTIONS,
   allowChoices,
-  createCantonPrivyBackend,
+  createCantonPrivyServer,
   createInMemoryCantonPrivyReplayStore,
   type CantonLedgerPort,
-  type CantonPrivyOperation,
-  type CantonPrivyServerWalletSpec,
+  type CantonPrivyCommandCheckInput,
+  type CantonPrivyCommandPolicy,
+  type CantonPrivyPolicy,
+  type CantonPrivyServer,
+  type CantonPrivyServerOptions,
   type CantonPartyPort,
   type PrivyServerWalletPolicy,
   type PrivyServerWalletRecord,
   type CantonPrivyServerWalletAdapter,
 } from "../../src/server.js";
+import { serverContextOf } from "../../src/server/backend/create.js";
+import type { CantonPrivyBackend } from "../../src/server/backend/options.js";
+import { inProcessBackend } from "../../src/server/managed/facade.js";
+import type { ServerWalletConfig } from "../../src/server/managed/types.js";
 import { TEST_PARTICIPANT_UID, generatedTopology } from "./topology.js";
 import { bytesToBase64, base64ToBytes } from "../../src/core/encoding.js";
 
@@ -27,6 +38,7 @@ export { TEST_PARTICIPANT_UID } from "./topology.js";
 export const SECRET = "test-binding-secret-with-32-bytes!!";
 export const AUDIENCE = "explorer";
 export const SYNCHRONIZER = "global-domain::1220abcd";
+export const NETWORK_ID = "canton:devnet";
 
 export function toHex(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
@@ -346,63 +358,128 @@ export type TestAuth =
   | { readonly type: "session"; readonly publicKeyDer?: string }
   | { readonly type: "managed"; readonly publicKeyDer: string };
 
-/** A backend whose callers are trusted for any account (the tests check the SDK, not the app's identity rules). */
+/** What {@link decide}'s answer judges: one command of the submission, with its context flattened. */
+export interface DecideInput<TCaller> {
+  readonly operation: CantonPrivyCommandCheckInput["operation"];
+  readonly caller: TCaller;
+  readonly account: Cip103Account;
+  /** True for an organization operation. */
+  readonly organization: boolean;
+  readonly command: Cip103Command;
+  readonly disclosedContracts: readonly Cip103DisclosedContract[];
+  readonly synchronizerId?: string;
+  readonly packageIdSelectionPreference?: readonly string[];
+}
+
+/**
+ * A command policy that asks `answer` about each command and allows exactly when every answer is (or resolves to)
+ * true; a throw stays a throw.
+ */
+export function decide<TCaller = unknown>(
+  answer: (input: DecideInput<TCaller>) => unknown,
+): CantonPrivyCommandPolicy<TCaller> {
+  return {
+    check: async (input) => {
+      for (const command of input.commands) {
+        const allowed: unknown = await answer({
+          operation: input.operation,
+          caller: input.caller,
+          account: {
+            partyId: input.account.partyId,
+            publicKeyDer: input.account.publicKeyDer,
+          },
+          organization: input.account.organization === true,
+          command,
+          disclosedContracts: input.disclosedContracts,
+          ...(input.synchronizerId !== undefined
+            ? { synchronizerId: input.synchronizerId }
+            : {}),
+          ...(input.packageIdSelectionPreference !== undefined
+            ? {
+                packageIdSelectionPreference:
+                  input.packageIdSelectionPreference,
+              }
+            : {}),
+        });
+        if (allowed !== true) return { allow: false };
+      }
+      return input.commands.length > 0 ? { allow: true } : { allow: false };
+    },
+  };
+}
+
+/** The server's RPC in process, without the `writes` gate: what the server-wallet and organization facades call. */
+export function backendOf<TCaller>(
+  server: CantonPrivyServer<TCaller>,
+): CantonPrivyBackend<TCaller> {
+  return inProcessBackend(serverContextOf(server));
+}
+
+/** {@link createCantonPrivyServer}, and its in-process backend ({@link backendOf}). */
+export async function createTestServer<TCaller>(
+  options: CantonPrivyServerOptions<TCaller>,
+): Promise<{
+  readonly server: CantonPrivyServer<TCaller>;
+  readonly backend: CantonPrivyBackend<TCaller>;
+}> {
+  const server = await createCantonPrivyServer(options);
+  return { server, backend: backendOf(server) };
+}
+
+/** {@link createTestServer}'s in-process backend alone. */
+export async function backendFor<TCaller>(
+  options: CantonPrivyServerOptions<TCaller>,
+): Promise<CantonPrivyBackend<TCaller>> {
+  return (await createTestServer(options)).backend;
+}
+
+/**
+ * A server whose callers are trusted for any account (the tests check the SDK, not the app's identity rules). `policy`
+ * overrides the trusting defaults (`writes` and `account` allow everything; `commands` is the token-wallet rules, or
+ * the server's default with `defaultPolicy`).
+ */
 export async function createTestBackend(
   options: {
     readonly now?: () => number;
     readonly ledger?: ReturnType<typeof createTestLedger>;
     readonly partyLedger?: ReturnType<typeof createTestPartyLedger>;
-    readonly resolveAccount?: (
-      auth: TestAuth,
-      claimed: Cip103Account,
-      context: { readonly op: CantonPrivyOperation },
-    ) => Promise<Cip103Account | null>;
-    readonly authorizeCommand?: Parameters<
-      typeof createCantonPrivyBackend<TestAuth>
-    >[0]["authorizeCommand"];
-    readonly onError?: Parameters<
-      typeof createCantonPrivyBackend<TestAuth>
-    >[0]["onError"];
+    readonly policy?: Partial<CantonPrivyPolicy<TestAuth>>;
+    readonly onError?: CantonPrivyServerOptions<TestAuth>["onError"];
     readonly ttlMs?: number;
     readonly hashingSchemeVersion?: TestHashingScheme;
-    /** Use the backend's default command policy instead of the token-wallet rules alone. */
+    /** Use the server's default command policy instead of the token-wallet rules alone. */
     readonly defaultPolicy?: boolean;
-    readonly tokenWallet?: Parameters<
-      typeof createCantonPrivyBackend<TestAuth>
-    >[0]["tokenWallet"];
   } = {},
 ) {
   const ledger =
     options.ledger ??
     createTestLedger(options.now !== undefined ? { now: options.now } : {});
   const partyLedger = options.partyLedger ?? createTestPartyLedger();
-  const backend = await createCantonPrivyBackend<TestAuth>({
+  const policy: CantonPrivyPolicy<TestAuth> = {
+    writes: () => true,
+    account: async (_auth, claimed) => claimed,
+    ...(options.defaultPolicy
+      ? {}
+      : { commands: allowChoices(Object.values(TOKEN_WALLET_ACTIONS)) }),
+    ...options.policy,
+  };
+  const { server, backend } = await createTestServer<TestAuth>({
     audience: AUDIENCE,
+    networkId: NETWORK_ID,
     secret: SECRET,
     replayStore: createInMemoryCantonPrivyReplayStore(),
     ...(options.now ? { now: options.now } : {}),
     ledger,
-    resolveAccount:
-      options.resolveAccount ?? (async (_auth, claimed) => claimed),
-    ...(options.defaultPolicy
-      ? {}
-      : {
-          authorizeCommand:
-            options.authorizeCommand ??
-            allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
-        }),
+    parties: partyLedger,
+    policy,
     ...(options.onError ? { onError: options.onError } : {}),
-    ...(options.tokenWallet !== undefined
-      ? { tokenWallet: options.tokenWallet }
-      : {}),
     ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
     ...(options.hashingSchemeVersion !== undefined
       ? { hashingSchemeVersion: options.hashingSchemeVersion }
       : {}),
     synchronizerId: SYNCHRONIZER,
-    onboarding: { ledger: partyLedger, authorizeParty: () => true },
   });
-  return { backend, ledger, partyLedger };
+  return { server, backend, ledger, partyLedger };
 }
 
 /** Privy's managed-wallet API in memory: one wallet per external ID, keyed by `key`. */
@@ -464,8 +541,8 @@ export function managedWallet(
     readonly publicKeyDer: string;
   },
   privy: CantonPrivyServerWalletAdapter,
-  overrides: Partial<CantonPrivyServerWalletSpec> = {},
-): CantonPrivyServerWalletSpec {
+  overrides: Partial<ServerWalletConfig> = {},
+): ServerWalletConfig {
   return {
     kind: "server",
     resourceKey: "devnet/5n/user-1",

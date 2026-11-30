@@ -18,10 +18,6 @@ import {
 } from "../../internal/cip103.js";
 import type { VerifiedCantonPrivySubmission } from "../../internal/issuer.js";
 import { MAX_PREPARED_TTL_MS } from "../../internal/lifetime.js";
-import {
-  type CantonTokenCommand,
-  parseCantonTokenCommand,
-} from "../../internal/token-wallet.js";
 import { HASHING_SCHEMES } from "../ledger-shared.js";
 import { checkPreparedTransaction, microsOf } from "../prepared-hash.js";
 import { readSubmission } from "./authenticate.js";
@@ -31,14 +27,14 @@ import {
   outcomeUnknown,
   verificationFailure,
 } from "./errors.js";
-import { CLOCK_SKEW_MS, type CantonPrivyAuthorizeInput } from "./options.js";
+import { CLOCK_SKEW_MS } from "./options.js";
 import {
   assertActor,
   organizationTarget,
   signersChanged,
   supersededOperation,
 } from "./organization-op.js";
-import { assertCommandAllowed } from "./prepare.js";
+import { assertCommandAllowed, type CommandCheck } from "./prepare.js";
 
 /**
  * Execute's check of the transaction's times against the operation (a forged or buggy token), the first field that
@@ -112,7 +108,7 @@ export async function transactionMismatch<TAuth>(
     return fail(
       CODES.internalError,
       "The prepared operation does not match its transaction.",
-      { commandId, submitted: false },
+      { commandId, submitted: false, category: "integrity" },
       new Error(
         "The prepared operation's hashingSchemeVersion differs from the backend's.",
       ),
@@ -135,7 +131,7 @@ export async function transactionMismatch<TAuth>(
     return fail(
       CODES.internalError,
       "The prepared operation does not match its transaction.",
-      { commandId, submitted: false },
+      { commandId, submitted: false, category: "integrity" },
       checked.cause,
     );
   }
@@ -146,7 +142,7 @@ export async function transactionMismatch<TAuth>(
     return fail(
       CODES.internalError,
       "The prepared operation does not match its transaction.",
-      { commandId, submitted: false },
+      { commandId, submitted: false, category: "integrity" },
       new Error(
         `The prepared transaction's ${mismatch} differs from the operation's.`,
       ),
@@ -165,8 +161,8 @@ export function organizationCommandInput<TAuth>(
   auth: TAuth,
   account: Cip103Account,
   state: Cip103SubmissionState,
-): CantonPrivyAuthorizeInput<TAuth> {
-  const { organization, fail } = ctx;
+): CommandCheck<TAuth> {
+  const { fail } = ctx;
   const command = parseCip103Command(state["command"]);
   const disclosedContracts = parseCip103DisclosedContracts(
     state["disclosedContracts"],
@@ -186,15 +182,11 @@ export function organizationCommandInput<TAuth>(
       { submitted: false },
     );
   }
-  let action: CantonTokenCommand | null;
-  try {
-    action = parseCantonTokenCommand(command);
-  } catch {
-    action = null;
-  }
   return {
-    auth,
+    operation: "organization.execute",
+    caller: auth,
     account,
+    organization: true,
     command,
     disclosedContracts,
     ...(requested !== undefined ? { synchronizerId: requested as string } : {}),
@@ -205,8 +197,6 @@ export function organizationCommandInput<TAuth>(
           ]),
         }
       : {}),
-    action,
-    organization: true,
   };
 }
 
@@ -216,7 +206,7 @@ export async function execute<TAuth>(
   params: unknown,
   progress: { handedToLedger: boolean },
   auth: TAuth,
-  /** `resolveAccount` said the account is an organization's: only an organization operation's token is executed. */
+  /** `policy.account` said the account is an organization's: only an organization operation's token is executed. */
   organizationAccount: boolean,
 ): Promise<CantonPrivyRpcOps["execute"]["result"]> {
   const {
@@ -300,7 +290,7 @@ export async function execute<TAuth>(
           }
           try {
             await assertActor(ctx, organization, {
-              auth,
+              caller: auth,
               account,
               action: "execute",
               kind: "transaction",

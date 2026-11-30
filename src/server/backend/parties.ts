@@ -127,7 +127,7 @@ export async function prepareParty<TAuth>(
     }
     requestedTtlMs = organizationParam["ttlMs"] as number | undefined;
     await assertActor(ctx, organization, {
-      auth,
+      caller: auth,
       account,
       action: "propose",
       kind: "party",
@@ -143,7 +143,7 @@ export async function prepareParty<TAuth>(
   }
   let allowed: unknown;
   try {
-    allowed = await party.authorizeParty({ auth, account, partyHint });
+    allowed = await party.allow({ caller: auth, account, partyHint });
   } catch (error) {
     if (error instanceof CantonPrivyPartyRefusedError) {
       throw fail(
@@ -208,7 +208,7 @@ export async function prepareParty<TAuth>(
     throw fail(
       CODES.internalError,
       "The party topology could not be verified against the request; nothing was signed.",
-      { submitted: false },
+      { submitted: false, category: "integrity" },
       checked.cause,
     );
   }
@@ -241,7 +241,7 @@ export async function prepareParty<TAuth>(
 
 /**
  * The exact party `partyHint::fingerprint` of the caller's key. Its existence proves the key: the namespace is the
- * key's fingerprint, already checked against the claimed key, which `resolveAccount` tied to the caller.
+ * key's fingerprint, already checked against the claimed key, which `policy.account` tied to the caller.
  */
 export async function findParty<TAuth>(
   ctx: BackendContext<TAuth>,
@@ -304,7 +304,7 @@ export async function findParty<TAuth>(
   try {
     await party.onAllocated?.(
       Object.freeze({
-        auth,
+        caller: auth,
         account,
         partyId: account.partyId,
         partyHint,

@@ -37,27 +37,30 @@ vi.mock("@fairmint/canton-node-sdk/wallets", async (importOriginal) => {
 });
 
 import {
+  CantonPrivyError,
   CantonProviderError,
   parseCantonTokenCommand,
   type Cip103Command,
 } from "../../../src/index.js";
 import {
-  approveCantonPrivyOrganizationTransaction,
   cantonPrivyOrganizationTokenActions,
+  type CantonLedgerRead,
+  type CantonPrivyOrganizationDraft,
+} from "../../../src/server.js";
+import {
+  approveCantonPrivyOrganizationTransaction,
   openCantonPrivyOrganizationIntent,
   prepareCantonPrivyOrganizationTransaction,
   proposeCantonPrivyOrganizationTransaction,
   resumeCantonPrivyOrganizationTransaction,
-  type CantonLedgerRead,
-  type CantonPrivyOrganizationDraft,
-} from "../../../src/server.js";
+} from "../../../src/server/organization/transaction.js";
 import {
   createNodeSdkCantonPrivyOrganizationTokenWallet,
   type CantonPrivyOrganizationProposal,
   type CantonPrivyOrganizationTokenWalletAction,
 } from "../../../src/node-sdk.js";
 import { createCapturingProvider } from "../../../src/node-sdk/organization-wallet.js";
-import { SYNCHRONIZER } from "../../support/index.js";
+import { SYNCHRONIZER, decide, type DecideInput } from "../../support/index.js";
 import {
   ALICE,
   BOB,
@@ -66,6 +69,7 @@ import {
   JWTS,
   NOW,
   setup,
+  type Auth,
   type OrganizationEnv,
 } from "../../support/privy-organization.js";
 
@@ -283,10 +287,12 @@ async function organization(
 ) {
   let narrowed = false;
   const env = await setup({
-    commandPolicy: (ledger) => {
-      const every = EVERY_ACTION.commandPolicy({ ledger, now: () => NOW });
-      const offers = OFFERS_ONLY.commandPolicy({ ledger, now: () => NOW });
-      return (input) => (narrowed ? offers(input) : every(input));
+    commands: {
+      check: (input) => {
+        const every = EVERY_ACTION.commandPolicy<Auth>({ now: () => NOW });
+        const offers = OFFERS_ONLY.commandPolicy<Auth>({ now: () => NOW });
+        return (narrowed ? offers : every).check(input);
+      },
     },
     policy: (partyId) =>
       EVERY_ACTION.walletPolicy({
@@ -309,10 +315,9 @@ async function organization(
   );
   const da = registry();
   const wallet = await createNodeSdkCantonPrivyOrganizationTokenWallet({
-    ...env.base(ALICE),
+    ...env.serverBase(ALICE),
     actions: EVERY_ACTION,
     network: "devnet",
-    networkId: "canton:devnet",
     registry: da.options,
     ...(options.maxTtlMs !== undefined ? { maxTtlMs: options.maxTtlMs } : {}),
   });
@@ -500,10 +505,9 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
   it("refuses an undeclared or malformed action before anything is read or prepared", async () => {
     const env = await setup();
     const wallet = await createNodeSdkCantonPrivyOrganizationTokenWallet({
-      ...env.base(ALICE),
+      ...env.serverBase(ALICE),
       actions: OFFERS_ONLY,
       network: "devnet",
-      networkId: "canton:devnet",
       registry: registry().options,
     });
     expect(wallet.actions).toEqual(["transfer.accept", "transfer.reject"]);
@@ -619,10 +623,9 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
     env.privy.setQuorum({ ...env.quorum, threshold: 1 });
     await expect(
       createNodeSdkCantonPrivyOrganizationTokenWallet({
-        ...env.base(ALICE),
+        ...env.serverBase(ALICE),
         actions: EVERY_ACTION,
         network: "devnet",
-        networkId: "canton:devnet",
       }),
     ).rejects.toMatchObject({ code: "WALLET_OWNERSHIP_MISMATCH" });
     for (const bad of [
@@ -630,14 +633,13 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
       { maxTtlMs: 25 * HOUR },
       { network: "testnet" },
       { actions: { actions: [] } },
-      { wallet: { ...env.wallet, keyQuorum: undefined } },
+      { wallet: { ...env.spec, keyQuorum: undefined } },
     ]) {
       await expect(
         createNodeSdkCantonPrivyOrganizationTokenWallet({
-          ...env.base(ALICE),
+          ...env.serverBase(ALICE),
           actions: EVERY_ACTION,
           network: "devnet",
-          networkId: "canton:devnet",
           ...(bad as object),
         }),
       ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
@@ -657,31 +659,31 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
   it("the policies run on the proposal: the wallet's and the backend's, both from the one list", async () => {
     // The backend's list is narrower than the wallet's: the backend refuses at prepare.
     const env = await setup({
-      commandPolicy: (ledger) =>
-        OFFERS_ONLY.commandPolicy({ ledger, now: () => NOW }),
+      commands: OFFERS_ONLY.commandPolicy({ now: () => NOW }),
     });
     serveReads(env, () => Object.values(contractsOf(env.partyId)));
     const wallet = await createNodeSdkCantonPrivyOrganizationTokenWallet({
-      ...env.base(ALICE),
+      ...env.serverBase(ALICE),
       actions: EVERY_ACTION,
       network: "devnet",
-      networkId: "canton:devnet",
       registry: registry().options,
     });
     const refused = await wallet
       .propose({ type: "mintOffer.accept", mintOfferCid: "00d1" })
       .catch((error: unknown) => error);
-    expect(refused).toBeInstanceOf(CantonProviderError);
+    expect(refused).toBeInstanceOf(CantonPrivyError);
     expect(refused).toMatchObject({
-      code: -32000,
-      data: { category: "not-allowed", submitted: false },
+      code: "POLICY_DENIED",
+      rpcCode: -32000,
+      category: "not-allowed",
+      outcome: "not-submitted",
+      safeContext: { category: "not-allowed", submitted: false },
     });
     expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
 
     // The wallet's list is narrower than the backend's: the wallet's policy refuses after prepare.
     const walletOnly = await setup({
-      commandPolicy: (ledger) =>
-        EVERY_ACTION.commandPolicy({ ledger, now: () => NOW }),
+      commands: EVERY_ACTION.commandPolicy({ now: () => NOW }),
       policy: (partyId) =>
         OFFERS_ONLY.walletPolicy({
           id: "org-policy",
@@ -694,10 +696,9 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
       Object.values(contractsOf(walletOnly.partyId)),
     );
     const narrow = await createNodeSdkCantonPrivyOrganizationTokenWallet({
-      ...walletOnly.base(ALICE),
+      ...walletOnly.serverBase(ALICE),
       actions: EVERY_ACTION,
       network: "devnet",
-      networkId: "canton:devnet",
       registry: registry().options,
     });
     await expect(
@@ -908,10 +909,10 @@ describe("the execute re-check", () => {
     expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
   });
 
-  it("asks the backend's authorize hook again at execute", async () => {
+  it("asks the server's command policy again at execute", async () => {
     let allowed = true;
-    const authorize = vi.fn(() => allowed);
-    const env = await setup({ authorize });
+    const authorize = vi.fn((_input: DecideInput<Auth>) => allowed);
+    const env = await setup({ commands: decide(authorize) });
     const status = await proposeCantonPrivyOrganizationTransaction({
       ...env.base(ALICE),
       command: mintOfferAccept(),
@@ -933,10 +934,11 @@ describe("the execute re-check", () => {
     ).rejects.toMatchObject({ code: 4100, data: { submitted: false } });
     expect(authorize).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        auth: { userId: CAROL },
+        operation: "organization.execute",
+        caller: { userId: CAROL },
+        organization: true,
         command: mintOfferAccept(),
         disclosedContracts: [],
-        action: expect.objectContaining({ action: "mintOffer.accept" }),
       }),
     );
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
@@ -945,10 +947,10 @@ describe("the execute re-check", () => {
   it("answers a policy that throws at execute with submitted: false", async () => {
     let fail = false;
     const env = await setup({
-      authorizeCommand: () => {
+      commands: decide(() => {
         if (fail) throw new Error("policy store down");
         return true;
-      },
+      }),
     });
     const status = await proposeCantonPrivyOrganizationTransaction({
       ...env.base(ALICE),

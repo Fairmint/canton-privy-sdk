@@ -3,6 +3,7 @@
  * counts quorum approvals exactly as its API does for `rawSign` with an authorization context, and runs raw-sign
  * intents through pending, executed (with the wallet's signature), rejected and expired.
  */
+import type { ServerWalletConfig } from "../../../../src/server/managed/types.js";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -14,23 +15,24 @@ import {
   type Cip103Command,
 } from "../../../../src/index.js";
 import {
-  approveCantonPrivyOrganizationTransaction,
-  createCantonPrivyBackend,
-  createCantonPrivyProvider,
-  createCantonPrivyOrganizationWallet,
   createInMemoryCantonPrivyReplayStore,
-  onboardCantonPrivyParty,
-  proposeCantonPrivyOrganizationParty,
-  proposeCantonPrivyOrganizationTransaction,
-  rejectCantonPrivyOrganizationTransaction,
-  resumeCantonPrivyOrganizationTransaction,
   type CantonPrivyAccount,
-  type CantonPrivyServerWalletSpec,
+  type CantonPrivyCommandCheckInput,
   type CantonPrivyOrganizationTicket,
   type PrivyKeyQuorumOwner,
   type CantonPrivyServerWalletAdapter,
   type PrivyServerWalletRecord,
 } from "../../../../src/server.js";
+import {
+  approveCantonPrivyOrganizationTransaction,
+  proposeCantonPrivyOrganizationTransaction,
+  rejectCantonPrivyOrganizationTransaction,
+  resumeCantonPrivyOrganizationTransaction,
+} from "../../../../src/server/organization/transaction.js";
+import { createCantonPrivyProvider } from "../../../../src/server/managed/provider.js";
+import { createCantonPrivyOrganizationWallet } from "../../../../src/server/organization/wallet.js";
+import { onboardCantonPrivyParty } from "../../../../src/server/managed/onboarding.js";
+import { proposeCantonPrivyOrganizationParty } from "../../../../src/server/organization/party.js";
 import {
   AUDIENCE,
   SECRET,
@@ -39,6 +41,9 @@ import {
   createEd25519Key,
   createManagedAdapter,
   managedWallet,
+  backendFor,
+  decide,
+  NETWORK_ID,
 } from "../../../support/index.js";
 import { createCantonPrivyOperationIssuer } from "../../../../src/internal/issuer.js";
 import {
@@ -217,7 +222,7 @@ describe("organization wallet checks", () => {
 describe("organization wallet creation", () => {
   const create = (
     env: Awaited<ReturnType<typeof setup>>,
-    wallet: CantonPrivyServerWalletSpec = env.wallet,
+    wallet: ServerWalletConfig = env.wallet,
     signal?: AbortSignal,
   ) =>
     createCantonPrivyOrganizationWallet({
@@ -704,7 +709,7 @@ describe("synchronous quorum onboarding asks the organization's actor hook", () 
       env.authorizeActor.mock.calls.map(([call]) => [
         call.action,
         call.kind,
-        call.auth.userId,
+        call.caller.userId,
         call.account.partyId,
       ]),
     ).toEqual([
@@ -753,8 +758,10 @@ describe("synchronous quorum onboarding asks the organization's actor hook", () 
       authorizeActor: (input) => input.action !== "propose",
     });
     await expect(onboard(env)).rejects.toMatchObject({
-      code: 4100,
-      data: { submitted: false },
+      code: "POLICY_DENIED",
+      rpcCode: 4100,
+      outcome: "not-submitted",
+      safeContext: { submitted: false },
     });
     expect(env.authorizeParty).not.toHaveBeenCalled();
     expect(env.partyLedger.generateTopology).not.toHaveBeenCalled();
@@ -769,8 +776,10 @@ describe("synchronous quorum onboarding asks the organization's actor hook", () 
       authorizeActor: (input) => input.action !== "execute" || allowExecute,
     });
     await expect(onboard(env)).rejects.toMatchObject({
-      code: 4100,
-      data: { submitted: false },
+      code: "POLICY_DENIED",
+      rpcCode: 4100,
+      outcome: "not-submitted",
+      safeContext: { submitted: false },
     });
     expect(env.privy.adapter.rawSign).toHaveBeenCalledTimes(1);
     expect(env.partyLedger.allocate).not.toHaveBeenCalled();
@@ -784,22 +793,27 @@ describe("synchronous quorum onboarding asks the organization's actor hook", () 
 
   it("needs a backend with organization: -32602 before any signature", async () => {
     const env = await setup();
-    const plain = await createCantonPrivyBackend<Auth>({
+    const plain = await backendFor<Auth>({
+      networkId: NETWORK_ID,
       audience: AUDIENCE,
       secret: SECRET,
       now: env.now,
       ledger: env.ledger,
-      resolveAccount: async (_auth, claimed) => claimed,
-      authorizeCommand: () => true,
       synchronizerId: SYNCHRONIZER,
-      onboarding: {
-        ledger: env.partyLedger,
-        authorizeParty: env.authorizeParty,
+      parties: env.partyLedger,
+      policy: {
+        writes: () => true,
+        account: async (_auth, claimed) => claimed,
+        commands: decide(() => true),
+        party: {
+          allow: env.authorizeParty,
+        },
       },
     });
     await expect(onboard(env, { backend: plain })).rejects.toMatchObject({
-      code: -32602,
-      data: { submitted: false },
+      code: "INVALID_SIGNING_REQUEST",
+      rpcCode: -32602,
+      safeContext: { submitted: false },
     });
     expect(env.authorizeParty).not.toHaveBeenCalled();
     expect(env.partyLedger.generateTopology).not.toHaveBeenCalled();
@@ -851,7 +865,7 @@ describe("organization party lookups are gated by resolveAccount alone", () => {
       }),
     ).resolves.toMatchObject({ outcome: "recovered" });
     expect(env.authorizeActor).not.toHaveBeenCalled();
-    expect(env.resolveAccount.mock.calls.map((call) => call[2]?.op)).toEqual([
+    expect(env.resolveAccount.mock.calls.map((call) => call[2])).toEqual([
       "findParty",
       "findParty",
     ]);
@@ -859,7 +873,7 @@ describe("organization party lookups are gated by resolveAccount alone", () => {
 
   it("stops a proposal when resolveAccount refuses its lookup, before the party policy and the intent", async () => {
     const env = await setup({
-      resolveAccount: async (_auth, claimed, { op }) =>
+      resolveAccount: async (_auth, claimed, op) =>
         op === "findParty" ? null : claimed,
     });
     await expect(
@@ -1024,7 +1038,7 @@ describe("approval over time (Privy intents)", () => {
     expect(
       env.authorizeActor.mock.calls.map(([call]) => [
         call.action,
-        call.auth.userId,
+        call.caller.userId,
       ]),
     ).toEqual([
       ["propose", ALICE],
@@ -1877,7 +1891,7 @@ describe("approval over time (Privy intents)", () => {
       expect(
         env.authorizeActor.mock.calls
           .slice(before)
-          .map(([call]) => [call.action, call.auth.userId, call.operationId]),
+          .map(([call]) => [call.action, call.caller.userId, call.operationId]),
       ).toEqual([["close", MALLORY, ticket.prepared.operationId]]);
     }
     // Nothing was claimed: the members' approvals execute it.
@@ -1980,7 +1994,7 @@ describe("approval over time (Privy intents)", () => {
   });
 
   it("caps an organization operation's lifetime at executeBefore right before issuance, with or without ttlMs", async () => {
-    const env = await setup({ authorizeCommand: () => true });
+    const env = await setup({ commands: decide(() => true) });
     const account = {
       partyId: env.partyId,
       publicKeyDer: env.key.publicKeyDer,
@@ -2079,7 +2093,7 @@ describe("approval over time (Privy intents)", () => {
   });
 
   it("refuses an operation whose preparation used up its whole lifetime, with no executeBefore, as not submitted", async () => {
-    const env = await setup({ authorizeCommand: () => true });
+    const env = await setup({ commands: decide(() => true) });
     const original = env.ledger.prepareSubmission.getMockImplementation()!;
     env.ledger.prepareSubmission.mockImplementationOnce(async (input) => {
       env.advance(2 * HOUR);
@@ -2113,7 +2127,7 @@ describe("approval over time (Privy intents)", () => {
   });
 
   it("bounds the lifetime: by the backend's maximum, and by the command's own executeBefore", async () => {
-    const env = await setup({ authorizeCommand: () => true });
+    const env = await setup({ commands: decide(() => true) });
     await expect(
       proposeCantonPrivyOrganizationTransaction({
         ...env.base(ALICE),
@@ -2152,7 +2166,7 @@ describe("approval over time (Privy intents)", () => {
   });
 
   it("expires a transfer's proposal before Splice 0.10.x's 24-hour requestedAt limit, even with a 24-hour ttlMs", async () => {
-    const env = await setup({ authorizeCommand: () => true });
+    const env = await setup({ commands: decide(() => true) });
     const party = (digit: string) => `p::1220${digit.repeat(64)}`;
     const transfer = (requestedAt: number): Cip103Command => ({
       ExerciseCommand: {
@@ -2200,14 +2214,18 @@ describe("approval over time (Privy intents)", () => {
 
   it("is refused by a backend without organization support", async () => {
     const env = await setup();
-    const plain = await createCantonPrivyBackend<Auth>({
+    const plain = await backendFor<Auth>({
+      networkId: NETWORK_ID,
       audience: AUDIENCE,
       secret: SECRET,
       now: env.now,
       ledger: env.ledger,
-      resolveAccount: async (_auth, claimed) => claimed,
-      authorizeCommand: () => true,
       synchronizerId: SYNCHRONIZER,
+      policy: {
+        writes: () => true,
+        account: async (_auth, claimed) => claimed,
+        commands: decide(() => true),
+      },
     });
     await expect(
       proposeCantonPrivyOrganizationTransaction({
@@ -2294,14 +2312,18 @@ describe("organization backend", () => {
       error: { code: -32602 },
     });
 
-    const plainBackend = await createCantonPrivyBackend<Auth>({
+    const plainBackend = await backendFor<Auth>({
+      networkId: NETWORK_ID,
       audience: AUDIENCE,
       secret: SECRET,
       now: env.now,
       ledger: env.ledger,
-      resolveAccount: async (_auth, claimed) => claimed,
-      authorizeCommand: () => true,
       synchronizerId: SYNCHRONIZER,
+      policy: {
+        writes: () => true,
+        account: async (_auth, claimed) => claimed,
+        commands: decide(() => true),
+      },
     });
     expect(
       (
@@ -2321,46 +2343,68 @@ describe("organization backend", () => {
   it("needs an explicit replay store with organization: unsigned outcomes rest on its claim", async () => {
     const env = await setup();
     await expect(
-      createCantonPrivyBackend<Auth>({
+      backendFor<Auth>({
+        networkId: NETWORK_ID,
         audience: AUDIENCE,
         secret: SECRET,
         ledger: env.ledger,
-        resolveAccount: async (_auth, claimed) => claimed,
         synchronizerId: SYNCHRONIZER,
-        organization: { authorizeActor: () => true, keyQuorum: env.keyQuorum },
+        organization: {
+          keyQuorum: env.keyQuorum,
+        },
+        policy: {
+          writes: () => true,
+          account: async (_auth, claimed) => claimed,
+          organization: {
+            actor: () => true,
+          },
+        },
       }),
     ).rejects.toThrowError(/organization needs replayStore/u);
   });
 
   it("refuses an invalid organization option at construction", async () => {
     const env = await setup();
+    const server = (
+      organization: unknown,
+      organizationPolicy: unknown = { actor: () => true },
+    ) =>
+      backendFor<Auth>({
+        networkId: NETWORK_ID,
+        audience: AUDIENCE,
+        secret: SECRET,
+        replayStore: createInMemoryCantonPrivyReplayStore(),
+        ledger: env.ledger,
+        synchronizerId: SYNCHRONIZER,
+        organization: organization as never,
+        policy: {
+          writes: () => true,
+          account: async (_auth, claimed) => claimed,
+          organization: organizationPolicy as never,
+        },
+      });
     for (const organization of [
-      { authorizeActor: "yes", keyQuorum: env.keyQuorum },
       // The app's declaration of the signers is required: the backend's own check of whose approval executes.
-      { authorizeActor: () => true },
-      { authorizeActor: () => true, keyQuorum: env.quorum },
-      {
-        authorizeActor: () => true,
-        keyQuorum: env.keyQuorum,
-        maxTtlMs: 25 * HOUR,
-      },
-      {
-        authorizeActor: () => true,
-        keyQuorum: env.keyQuorum,
-        maxTtlMs: 60_000,
-      },
-      { authorizeActor: () => true, keyQuorum: env.keyQuorum, extra: true },
+      {},
+      { keyQuorum: env.quorum },
+      { keyQuorum: env.keyQuorum, maxTtlMs: 25 * HOUR },
+      { keyQuorum: env.keyQuorum, maxTtlMs: 60_000 },
+      { keyQuorum: env.keyQuorum, extra: true },
+      // Who may act moved to the policy: the organization option no longer takes it.
+      { keyQuorum: env.keyQuorum, authorizeActor: () => true },
     ]) {
+      await expect(server(organization)).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+      });
+    }
+    // policy.organization.actor is required with organization.
+    for (const organizationPolicy of [{}, { actor: "yes" }]) {
       await expect(
-        createCantonPrivyBackend<Auth>({
-          audience: AUDIENCE,
-          secret: SECRET,
-          ledger: env.ledger,
-          resolveAccount: async (_auth, claimed) => claimed,
-          synchronizerId: SYNCHRONIZER,
-          organization: organization as never,
-        }),
-      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+        server({ keyQuorum: env.keyQuorum }, organizationPolicy),
+      ).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message: expect.stringContaining("policy.organization") as unknown,
+      });
     }
   });
 
@@ -2528,7 +2572,12 @@ describe("organization wallets under the backend's prepared-transaction and topo
           approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
         }),
         tamper,
-      ).rejects.toMatchObject({ code: -32603 });
+      ).rejects.toMatchObject({
+        code: "HASH_MISMATCH",
+        rpcCode: -32603,
+        category: "integrity",
+        outcome: "not-submitted",
+      });
       expect(env.policy.authorize, tamper).not.toHaveBeenCalled();
       expect(env.privy.adapter.rawSign, tamper).not.toHaveBeenCalled();
       expect(env.partyLedger.allocate, tamper).not.toHaveBeenCalled();
@@ -2777,15 +2826,15 @@ describe("organization accounts that resolveAccount marks (an organization backe
   });
 
   it("tells the command policy an organization operation from another account's command", async () => {
-    const authorize = vi.fn(
-      (_input: { readonly organization: boolean }) => true,
-    );
     const authorizeCommand = vi.fn(
       (_input: { readonly organization: boolean }) => true,
     );
+    const commands = decide(authorizeCommand);
+    const check = vi.fn((input: CantonPrivyCommandCheckInput<Auth>) =>
+      commands.check(input),
+    );
     const { call, signed } = await markedSetup(undefined, {
-      authorize,
-      authorizeCommand,
+      commands: { check },
     });
     const prepared = await call("prepare", {
       commandId: "cmd-org",
@@ -2799,18 +2848,22 @@ describe("organization accounts that resolveAccount marks (an organization backe
       }),
     ).toMatchObject({ result: { commandId: "cmd-org" } });
     // Asked at prepare and again at execute, each time as an organization operation.
-    expect(authorize.mock.calls.map(([input]) => input.organization)).toEqual([
-      true,
-      true,
+    expect(
+      check.mock.calls.map(([input]) => [
+        input.operation,
+        input.account.organization,
+      ]),
+    ).toEqual([
+      ["prepare", true],
+      ["organization.execute", true],
     ]);
     expect(
       authorizeCommand.mock.calls.map(([input]) => input.organization),
     ).toEqual([true, true]);
     const personal = await markedSetup((claimed) => ({ ...claimed }), {
-      authorize,
-      authorizeCommand,
+      commands: { check },
     });
-    authorize.mockClear();
+    check.mockClear();
     authorizeCommand.mockClear();
     expect(
       await personal.call("prepare", {
@@ -2818,8 +2871,11 @@ describe("organization accounts that resolveAccount marks (an organization backe
         command: mintOfferCommand(),
       }),
     ).toMatchObject({ result: { operationId: expect.any(String) } });
-    expect(authorize).toHaveBeenCalledWith(
-      expect.objectContaining({ organization: false }),
+    expect(check).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: "prepare",
+        account: expect.objectContaining({ organization: false }) as unknown,
+      }),
     );
     expect(authorizeCommand).toHaveBeenCalledWith(
       expect.objectContaining({ organization: false }),
@@ -2887,7 +2943,7 @@ describe("organization accounts that resolveAccount marks (an organization backe
         }),
       ).toMatchObject({ result: { commandId: "cmd-same-signers" } });
       expect(env.keyQuorum).toHaveBeenCalledWith({
-        auth: { userId: ALICE },
+        caller: { userId: ALICE },
         account: expect.objectContaining({ partyId: env.partyId }) as unknown,
         kind: "transaction",
       });
@@ -2991,7 +3047,10 @@ describe("organization accounts that resolveAccount marks (an organization backe
         error: { code: 4100 },
       });
       expect(env.authorizeActor).toHaveBeenLastCalledWith(
-        expect.objectContaining({ action: "close", auth: { userId: MALLORY } }),
+        expect.objectContaining({
+          action: "close",
+          caller: { userId: MALLORY },
+        }),
       );
       expect(await close(first.result!, ALICE)).toMatchObject({
         result: { action: "close" },
@@ -3086,5 +3145,89 @@ describe("organization accounts that resolveAccount marks (an organization backe
       }),
     ).resolves.toMatchObject({ tx: { status: "executed" } });
     expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("server.organization(spec)", () => {
+  it("binds the organization to the server: its privy adapter, audience and backend", async () => {
+    const env = await setup();
+    const org = env.server.organization({
+      wallet: env.spec,
+      partyId: env.partyId,
+    });
+    const status = await org.proposeTransaction({
+      caller: { userId: ALICE },
+      now: env.now,
+      ttlMs: HOUR,
+      command: mintOfferCommand(),
+    });
+    expect(status.status).toBe("pending");
+    if (status.status !== "pending") return;
+    await expect(
+      org.resumeTransaction({
+        caller: { userId: "job" },
+        now: env.now,
+        ticket: status.ticket,
+      }),
+    ).resolves.toMatchObject({ status: "pending" });
+    expect(env.authorizeActor).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "propose", caller: { userId: ALICE } }),
+    );
+  });
+
+  it("throws only CantonPrivyError, a backend refusal wrapped with its rpcCode", async () => {
+    const env = await setup({
+      authorizeActor: (input) => input.action !== "propose",
+    });
+    const org = env.server.organization({
+      wallet: env.spec,
+      partyId: env.partyId,
+    });
+    const refused = await org
+      .proposeTransaction({
+        caller: { userId: ALICE },
+        now: env.now,
+        ttlMs: HOUR,
+        command: mintOfferCommand(),
+      })
+      .catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(CantonPrivyError);
+    expect(refused).toMatchObject({
+      code: "POLICY_DENIED",
+      rpcCode: 4100,
+      outcome: "not-submitted",
+      safeContext: { submitted: false },
+    });
+  });
+
+  it("refuses a transaction call without the spec's partyId, and a spec that is not { wallet, partyId? }", async () => {
+    const env = await setup();
+    const org = env.server.organization({ wallet: env.spec });
+    await expect(
+      org.proposeTransaction({
+        caller: { userId: ALICE },
+        now: env.now,
+        ttlMs: HOUR,
+        command: mintOfferCommand(),
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      message: expect.stringContaining("partyId") as unknown,
+    });
+    expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
+    expect(() =>
+      env.server.organization({
+        wallet: env.spec,
+        extra: true,
+      } as never),
+    ).toThrow(
+      expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }) as Error,
+    );
+    // The adapter is the server's: a spec that names its own is refused.
+    expect(() =>
+      env.server.organization({ wallet: env.wallet as never }),
+    ).toThrow(
+      expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }) as Error,
+    );
   });
 });

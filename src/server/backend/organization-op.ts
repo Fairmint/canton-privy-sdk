@@ -20,9 +20,9 @@ import { outcomeUnknown, verificationFailure } from "./errors.js";
 import type {
   CantonPrivyOrganizationActorInput,
   CantonPrivyOrganizationOperationKind,
-} from "./options.js";
+} from "../../core/policy-types.js";
 
-/** The `organization.authorizeActor` hook: exactly true, or 4100 with `submitted: false`. */
+/** The `policy.organization.actor` hook: exactly true, or 4100 with `submitted: false`. */
 export async function assertActor<TAuth>(
   ctx: BackendContext<TAuth>,
   org: NonNullable<BackendContext<TAuth>["organization"]>,
@@ -31,7 +31,7 @@ export async function assertActor<TAuth>(
   const { fail } = ctx;
   let allowed: unknown;
   try {
-    allowed = await org.authorizeActor(Object.freeze({ ...input }));
+    allowed = await org.actor(Object.freeze({ ...input }));
   } catch (error) {
     throw fail(
       CODES.unauthorized,
@@ -63,7 +63,9 @@ export async function currentSignersDigest<TAuth>(
   const { fail } = ctx;
   let declared: unknown;
   try {
-    declared = await org.keyQuorum(Object.freeze({ auth, account, kind }));
+    declared = await org.keyQuorum(
+      Object.freeze({ caller: auth, account, kind }),
+    );
   } catch (error) {
     throw fail(
       CODES.internalError,
@@ -158,7 +160,7 @@ export async function supersededOperation<TAuth>(
 
 /**
  * May the caller approve or reject this organization operation? The binding token must be this backend's, this
- * account's, unexpired and an organization operation's; then `authorizeActor` decides. Nothing is claimed or signed.
+ * account's, unexpired and an organization operation's; then `policy.organization.actor` decides. Nothing is claimed or signed.
  */
 export async function organizationAction<TAuth>(
   ctx: BackendContext<TAuth>,
@@ -240,7 +242,7 @@ export async function organizationAction<TAuth>(
   }
   if (action !== "inspect") {
     await assertActor(ctx, org, {
-      auth,
+      caller: auth,
       account,
       action,
       kind,
@@ -309,7 +311,7 @@ export async function alreadyClaimed<TAuth>(
  * the only answer that says nothing was submitted. Already claimed (an execute through another signature, or an
  * earlier close: the store cannot tell which), or a claim the store failed to answer, is -32002. The backend cannot
  * see that Privy reached the end the caller reports, so a close of an operation that has not expired by this
- * backend's clock (a `rejected`, `expired`, `failed` or `dismissed` intent) asks `authorizeActor` for `close` before
+ * backend's clock (a `rejected`, `expired`, `failed` or `dismissed` intent) asks `policy.organization.actor` for `close` before
  * the claim: a refused caller leaves the operation open for the members. An expired operation closes without asking:
  * it can no longer be executed by anyone.
  */
@@ -398,7 +400,7 @@ export async function closeOrganizationOperation<TAuth>(
           // deny-by-default hook decides, before anything is claimed.
           try {
             await assertActor(ctx, org, {
-              auth,
+              caller: auth,
               account,
               action: "close",
               kind: target.kind,

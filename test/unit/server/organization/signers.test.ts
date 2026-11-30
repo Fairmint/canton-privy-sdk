@@ -3,6 +3,7 @@
  * key-quorum update intent the current signers approve. Privy is the in-memory fake of the organization tests, which
  * applies an executed update to the wallet's owner quorum.
  */
+import type { ServerWalletConfig } from "../../../../src/server/managed/types.js";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -11,18 +12,7 @@ import {
   type Cip103Command,
 } from "../../../../src/index.js";
 import {
-  approveCantonPrivyOrganizationSigners,
-  approveCantonPrivyOrganizationTransaction,
-  proposeCantonPrivyOrganizationSigners,
-  proposeCantonPrivyOrganizationTransaction,
-  recoverCantonPrivyOrganizationSigners,
-  rejectCantonPrivyOrganizationSigners,
-  resumeCantonPrivyOrganizationSigners,
-  resumeCantonPrivyOrganizationTransaction,
   createInMemoryCantonPrivyReplayStore,
-  proposeCantonPrivyOrganizationParty,
-  resumeCantonPrivyOrganizationParty,
-  type CantonPrivyServerWalletSpec,
   type CantonPrivyOrganizationPartyTicket,
   type CantonPrivyReplayStore,
   type PrivyIntentRecord,
@@ -32,6 +22,22 @@ import {
   type CantonPrivyOrganizationTicket,
   type PrivyKeyQuorumOwner,
 } from "../../../../src/server.js";
+import {
+  approveCantonPrivyOrganizationSigners,
+  proposeCantonPrivyOrganizationSigners,
+  recoverCantonPrivyOrganizationSigners,
+  rejectCantonPrivyOrganizationSigners,
+  resumeCantonPrivyOrganizationSigners,
+} from "../../../../src/server/organization/signers.js";
+import {
+  approveCantonPrivyOrganizationTransaction,
+  proposeCantonPrivyOrganizationTransaction,
+  resumeCantonPrivyOrganizationTransaction,
+} from "../../../../src/server/organization/transaction.js";
+import {
+  proposeCantonPrivyOrganizationParty,
+  resumeCantonPrivyOrganizationParty,
+} from "../../../../src/server/organization/party.js";
 import { createAuthorizationKey } from "../../../support/index.js";
 import {
   ALICE,
@@ -147,7 +153,7 @@ function privyWrites(env: OrganizationEnv): number {
 
 async function proposeTransaction(
   env: SignersEnv,
-  wallet: CantonPrivyServerWalletSpec = env.wallet,
+  wallet: ServerWalletConfig = env.wallet,
   commandId = "org-cmd-1",
 ): Promise<CantonPrivyOrganizationTicket> {
   const status = await proposeCantonPrivyOrganizationTransaction({

@@ -1,66 +1,29 @@
 /**
- * `createCantonPrivyServer`: the CIP-0103 backend and party onboarding behind one fetch-style handler, with request
- * authentication, deny-by-default writes, per-identity rate limits and body limits. Server only; re-exported by
- * `@fairmint/canton-privy-sdk/server`.
+ * The server's RPC: `handle` (one fetch-style route, with request authentication, per-caller rate limits and body
+ * limits) and `call` (the same RPC in process), both behind `policy.writes`. Internal; `createCantonPrivyServer`
+ * returns them.
  */
-import type { Cip103Account } from "../core/cip103-types.js";
-import { CantonPrivyError } from "../core/errors.js";
-import { CIP103_ERROR_CODES as CODES } from "../core/rpc-errors.js";
-import { RPC_PROTOCOL, PROTOCOL_VERSION } from "../core/wire.js";
-import { isBoundedIdentifier, isRecord } from "../internal/cip103.js";
-import { createCantonPrivyBackend } from "./backend/create.js";
-import { cantonPrivyRpcHttpStatus } from "./backend/errors.js";
-import type {
-  CantonPrivyBackendOptions,
-  CantonPrivyBackendErrorEvent,
-  CantonPrivyOperation,
-  CantonPrivyPartyAllocatedEvent,
-  CantonPrivyPartyAllocateInput,
-} from "./backend/options.js";
-import type {
-  CantonHashingScheme,
-  CantonLedgerPort,
-  CantonPartyPort,
-} from "./backend/ports.js";
-import type { CantonPrivyReplayStore } from "./backend/replay-store.js";
-import { assertPrivyIdentityLinkedCantonKey } from "./identity.js";
 import {
-  createInMemoryCantonPrivyRateLimiter,
-  type CantonPrivyRateLimiter,
-} from "./rate-limit.js";
+  CantonPrivyError,
+  isCantonPrivyErrorCategory,
+} from "../core/errors.js";
+import type { CantonPrivyOperation } from "../core/policy-types.js";
+import { CIP103_ERROR_CODES as CODES } from "../core/rpc-errors.js";
+import {
+  PROTOCOL_VERSION,
+  RPC_PROTOCOL,
+  type CantonPrivyRpcRequest,
+} from "../core/wire.js";
+import { isBoundedIdentifier, isRecord } from "../internal/cip103.js";
+import type { BackendContext } from "./backend/context.js";
+import { createHandle } from "./backend/dispatch.js";
+import type {
+  CantonPrivyRpcResponse,
+  CantonPrivyServer,
+} from "./backend/options.js";
+import { createInMemoryCantonPrivyRateLimiter } from "./rate-limit.js";
 
-/** The caller `verifyRequest` authenticated. */
-export interface CantonPrivyServerCaller<TApp = unknown> {
-  /** A stable per-person ID (for example the Privy DID): the rate-limit key and the `onError` subject. Never a token. */
-  readonly subject: string;
-  /** The verified Privy identity (its linked accounts), for the default key check (`assertPrivyIdentityLinkedCantonKey`). */
-  readonly identity: unknown;
-  /** The app's own data, handed to every hook. */
-  readonly app?: TApp;
-}
-
-/** What the server's `onError` receives: the backend's event, plus the caller's subject and the HTTP status answered. */
-export interface CantonPrivyServerErrorEvent extends CantonPrivyBackendErrorEvent {
-  readonly subject?: string;
-  readonly status: number;
-}
-
-/**
- * What `createCantonPrivyServer`'s `onboarding.allocate` hook receives: the backend's
- * {@link CantonPrivyPartyAllocateInput}, with the caller `verifyRequest` returned.
- */
-export interface CantonPrivyServerAllocateInput<TApp = unknown> extends Omit<
-  CantonPrivyPartyAllocateInput<CantonPrivyServerCaller<TApp>>,
-  "auth"
-> {
-  readonly caller: CantonPrivyServerCaller<TApp>;
-}
-
-/** A fetch-style handler: mount `handle` on one route for GET and POST. */
-export interface CantonPrivyServer {
-  handle(request: Request): Promise<Response>;
-}
-
+/** The operations a caller may send: every op but `organizationAction`, which only the organization facade calls. */
 const OPS: ReadonlySet<string> = new Set<CantonPrivyOperation>([
   "prepare",
   "execute",
@@ -71,8 +34,8 @@ const OPS: ReadonlySet<string> = new Set<CantonPrivyOperation>([
   "allocateParty",
 ]);
 /**
- * Everything that prepares, signs toward or changes the ledger. `findParty` joins them when `onboarding.onAllocated` is
- * set, because a hit then writes the app's own record.
+ * Everything that prepares, signs toward or changes the ledger. `findParty` joins them when `policy.party.onAllocated`
+ * is set, because a hit then writes the app's own record.
  */
 const WRITE_OPS: ReadonlySet<string> = new Set<CantonPrivyOperation>([
   "prepare",
@@ -80,7 +43,6 @@ const WRITE_OPS: ReadonlySet<string> = new Set<CantonPrivyOperation>([
   "prepareParty",
   "allocateParty",
 ]);
-const NETWORK_ID_PATTERN = /^canton:[A-Za-z0-9_-]{1,32}$/u;
 const SUBJECT_PATTERN = /^[^\u0000-\u001F\u007F]{1,256}$/u;
 const WINDOW_MS = 60_000;
 const DEFAULT_READS_PER_MINUTE = 120;
@@ -89,161 +51,26 @@ const DEFAULT_WRITES_PER_MINUTE = 10;
 const DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
-/** {@link createCantonPrivyServer}'s options. */
-export interface CantonPrivyServerOptions<TApp = unknown> {
-  /**
-   * The backend's {@link CantonLedgerPort} port. Over `@fairmint/canton-node-sdk`, use
-   * `createNodeSdkCantonPrivyServer` (or `createNodeSdkLedgerPort`) from `@fairmint/canton-privy-sdk/node-sdk`.
-   */
-  readonly ledger: CantonLedgerPort;
-  /** The binding audience; the browser's providers pass the same value. */
-  readonly audience: string;
-  /** `canton:<name>`, for example `canton:devnet`: the browser provider's `networkId`, which `GET` answers as `networkId`. */
-  readonly networkId: string;
-  /** At least 32 bytes of secret key material, shared by every instance. */
-  readonly secret: string | Uint8Array;
-  /**
-   * Authenticates the request (for example the Privy access token in its `authorization` header) and returns the
-   * caller, or null to refuse it (401). The body is already read when it is called: read headers only. What it throws
-   * reaches `onError` unchanged as `cause`, so make sure it never throws an error that quotes the token.
-   */
-  readonly verifyRequest: (
-    request: Request,
-  ) => Promise<CantonPrivyServerCaller<TApp> | null>;
-  /**
-   * Deny by default: `prepare`, `execute`, `prepareParty` and `allocateParty` run only when this returns exactly true.
-   * `() => true` allows every authenticated caller to write (each write still passes the command policy).
-   */
-  readonly writes?: (
-    caller: CantonPrivyServerCaller<TApp>,
-    context: { readonly op: CantonPrivyOperation },
-  ) => boolean | Promise<boolean>;
-  /** Defaults to the linked-key check: the claimed key must be a Privy canton embedded wallet linked to `caller.identity`. */
-  readonly resolveAccount?: CantonPrivyBackendOptions<
-    CantonPrivyServerCaller<TApp>
-  >["resolveAccount"];
-  readonly authorize?: CantonPrivyBackendOptions<
-    CantonPrivyServerCaller<TApp>
-  >["authorize"];
-  readonly authorizeCommand?: CantonPrivyBackendOptions<
-    CantonPrivyServerCaller<TApp>
-  >["authorizeCommand"];
-  /**
-   * Options of the default token-wallet policy: `burn` narrows burn requests, for example
-   * `{ maxExecuteBeforeMs: 8 * 24 * 60 * 60_000, requireUtcInstant: true }`. Combining it with `authorizeCommand`, or
-   * a value that is not an object with only `burn`, rejects construction with `INVALID_SIGNING_REQUEST`.
-   */
-  readonly tokenWallet?: CantonPrivyBackendOptions<
-    CantonPrivyServerCaller<TApp>
-  >["tokenWallet"];
-  readonly limits?: {
-    /** Reads (`ledgerApi`, `listParties`, and `findParty` without `onAllocated`) per caller per minute. Defaults to 120. */
-    readonly readsPerMinute?: number;
-    /** Writes per caller per minute. Defaults to 10. */
-    readonly writesPerMinute?: number;
-    /** The largest body accepted. Defaults to 4 MiB (a 1 MiB binding token, 2 MiB of disclosed contracts and the signed envelope); at most 16 MiB. */
-    readonly maxBodyBytes?: number;
-    /** Defaults to {@link createInMemoryCantonPrivyRateLimiter} (one instance). */
-    readonly limiter?: CantonPrivyRateLimiter;
-  };
-  /**
-   * Party onboarding (`listParties`, `findParty`, `prepareParty`, `allocateParty`). On by default, over
-   * `onboarding.ledger` (required unless onboarding is off; `createNodeSdkCantonPrivyServer` defaults it to the node-sdk
-   * party port). `false` turns it off (-32601).
-   *
-   * `listParties` is a read: every authenticated caller may list its own key's parties, with no `writes` gate.
-   * Creating a party (`prepareParty`, `allocateParty`) is a write: it needs `writes` to return true, then any such
-   * caller may create its own key's party (the backend checks the party is the key's; `authorizeParty` can narrow).
-   * Recovery (`findParty`) needs no `writes` unless `onAllocated` is set: it then records the party in the app, so it
-   * is gated and budgeted as a write.
-   */
-  readonly onboarding?:
-    | false
-    | {
-        readonly ledger?: CantonPartyPort;
-        readonly authorizeParty?: NonNullable<
-          CantonPrivyBackendOptions<CantonPrivyServerCaller<TApp>>["onboarding"]
-        >["authorizeParty"];
-        /**
-         * The app's critical section around the ledger allocation (lock, recheck, `await input.allocate()`, persist).
-         * Throw `CantonPrivyPartyRefusedError` before `allocate()` to refuse the party (-32000 "Party not allowed.",
-         * `submitted: false`, and its `reason` as `data.reason`); once `allocate()` was called, a failure is "outcome unknown" (-32002).
-         */
-        readonly allocate?: (
-          input: CantonPrivyServerAllocateInput<TApp>,
-        ) => Promise<void> | void;
-        readonly onAllocated?: (
-          event: CantonPrivyPartyAllocatedEvent<CantonPrivyServerCaller<TApp>>,
-        ) => void | Promise<void>;
-      };
-  /** For the app's server logs. A throwing or async hook is ignored. */
-  readonly onError?: (event: CantonPrivyServerErrorEvent) => void;
-  readonly synchronizerId?: string | (() => Promise<string>);
-  readonly replayStore?: CantonPrivyReplayStore;
-  /** The backend's prepared-operation lifetime: defaults to 5 minutes, at most 24 hours (`MAX_PREPARED_TTL_MS`). */
-  readonly ttlMs?: number;
-  /**
-   * The hashing scheme every transaction is prepared and signed under (the backend's `hashingSchemeVersion`): defaults
-   * to `HASHING_SCHEME_VERSION_V2`; under `HASHING_SCHEME_VERSION_V3` the signed transaction carries the operation's
-   * expiry as its `maxRecordTime`.
-   */
-  readonly hashingSchemeVersion?: CantonHashingScheme;
-  readonly maxPageSize?: number;
-  readonly now?: () => number;
+interface Context {
+  op?: CantonPrivyOperation;
+  partyId?: string;
+  subject?: string;
 }
 
-/**
- * The app's server in a few lines: the CIP-0103 backend every user provider reaches and the party onboarding
- * ops (`listParties`, `findParty`, `prepareParty`, `allocateParty`), behind one fetch-style `handle(request)` for one
- * route.
- *
- * - `GET` answers the configuration a browser needs (`protocol`, `version`, `audience`, `networkId`, `onboarding`)
- *   to an authenticated caller. `POST` takes one wire call. Any other method is 405.
- * - Every POST is checked in this order: body size (413), JSON content type (415), JSON (400), a known operation (404,
- *   before authentication), `verifyRequest` (401), the caller's rate limit (429), the `writes` gate, then the backend.
- *   A refused write therefore still spends the caller's write budget. The limits apply to authenticated POSTs only:
- *   unauthenticated floods (and GETs) need rate limiting at the edge.
- * - Deny by default: `prepare`, `execute`, `prepareParty` and `allocateParty` run only when `writes(caller, { op })`
- *   returns exactly true; without `writes`, the server serves reads and lookups only. With `onboarding.onAllocated`
- *   set, `findParty` is a write too (a hit records the party in the app), so recovery then also needs `writes`. The
- *   command policy is the token-wallet allowlist, which `authorize` can only narrow.
- * - Every refusal the server itself answers carries `data.submitted: false`. The SDK never logs: `onError` gets the
- *   op, party, subject, code, message, category, Canton error ID, status and cause, never the request, its headers,
- *   its body, a binding token, a signature or the secret.
- *
- * The defaults are per instance: the replay store and the rate limiter live in this process's memory. On several
- * instances, pass a shared `replayStore` (or rely on the ledger's deduplication, which the node-sdk port forwards) and a
- * shared `limits.limiter`. The in-memory limiter also forgets the least recently used callers past 10,000, so a shared
- * limiter is the real control.
- */
-export async function createCantonPrivyServer<TApp = unknown>(
-  options: CantonPrivyServerOptions<TApp>,
-): Promise<CantonPrivyServer> {
-  type Caller = CantonPrivyServerCaller<TApp>;
+/** A refusal the server answers itself: never submitted. HTTP headers go only to `handle`'s response. */
+interface Refusal extends CantonPrivyRpcResponse {
+  readonly headers?: Readonly<Record<string, string>>;
+}
+
+/** `handle` and `call` over one backend context. Validates `limits` (construction throws on a bad one). */
+export function createServerRpc<TCaller>(
+  ctx: BackendContext<TCaller>,
+): Pick<CantonPrivyServer<TCaller>, "handle" | "call"> {
+  const { options } = ctx;
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
-
-  if (options.ledger === undefined) {
-    throw invalid(
-      "ledger is required: pass a CantonLedgerPort, or use createNodeSdkCantonPrivyServer from @fairmint/canton-privy-sdk/node-sdk.",
-    );
-  }
-  const networkId = options.networkId;
-  if (typeof networkId !== "string" || !NETWORK_ID_PATTERN.test(networkId)) {
-    throw invalid(
-      "networkId must be canton:<name>, for example canton:devnet.",
-    );
-  }
-  if (typeof options.verifyRequest !== "function") {
-    throw invalid("verifyRequest must be a function.");
-  }
-  if (options.writes !== undefined && typeof options.writes !== "function") {
-    throw invalid("writes must be a function.");
-  }
-  if (options.onError !== undefined && typeof options.onError !== "function") {
-    throw invalid("onError must be a function.");
-  }
   const limits = options.limits ?? {};
+  if (!isRecord(limits)) throw invalid("limits must be an object.");
   const positive = (
     value: number | undefined,
     fallback: number,
@@ -281,107 +108,10 @@ export async function createCantonPrivyServer<TApp = unknown>(
   if (!isRecord(limiter) || typeof limiter.consume !== "function") {
     throw invalid("limits.limiter must be a CantonPrivyRateLimiter.");
   }
-
-  const ledger = options.ledger;
-  let onboarding: CantonPrivyBackendOptions<Caller>["onboarding"];
-  let recordsParties = false;
-  if (options.onboarding !== false) {
-    const settings = options.onboarding ?? {};
-    if (!isRecord(settings)) {
-      throw invalid("onboarding must be false or an object.");
-    }
-    const partyLedger = settings.ledger;
-    if (partyLedger === undefined) {
-      throw invalid(
-        "Party onboarding needs onboarding.ledger with a custom ledger; pass onboarding: false to turn it off.",
-      );
-    }
-    if (
-      settings.allocate !== undefined &&
-      typeof settings.allocate !== "function"
-    ) {
-      throw invalid("onboarding.allocate must be a function.");
-    }
-    recordsParties = settings.onAllocated !== undefined;
-    const allocateHook = settings.allocate;
-    onboarding = {
-      ledger: partyLedger,
-      // The backend already holds the party to the caller's own key (its namespace is the key's fingerprint, and
-      // resolveAccount tied the key to the caller), so by default any authenticated caller may create its own party.
-      authorizeParty: settings.authorizeParty ?? (() => true),
-      ...(allocateHook !== undefined
-        ? {
-            allocate: ({ auth, ...rest }) =>
-              allocateHook(Object.freeze({ ...rest, caller: auth })),
-          }
-        : {}),
-      ...(settings.onAllocated !== undefined
-        ? { onAllocated: settings.onAllocated }
-        : {}),
-    };
-  }
-
-  const emit = (event: CantonPrivyServerErrorEvent) => {
-    const { onError } = options;
-    if (!onError) return;
-    try {
-      const returned: unknown = onError(Object.freeze(event));
-      // An async hook's rejection must not become an unhandled rejection, and the answer does not wait for it.
-      if (isRecord(returned) && typeof returned["then"] === "function") {
-        Promise.resolve(returned).catch(() => undefined);
-      }
-    } catch {
-      // The app's logging must not change the answer.
-    }
-  };
-
-  const backend = await createCantonPrivyBackend<Caller>({
-    audience: options.audience,
-    secret: options.secret,
-    ledger,
-    resolveAccount:
-      options.resolveAccount ??
-      (async (caller, claimed): Promise<Cip103Account> => {
-        assertPrivyIdentityLinkedCantonKey({
-          verifiedIdentity: caller.identity,
-          publicKeyDer: claimed.publicKeyDer,
-        });
-        return claimed;
-      }),
-    ...(options.authorize !== undefined
-      ? { authorize: options.authorize }
-      : {}),
-    ...(options.authorizeCommand !== undefined
-      ? { authorizeCommand: options.authorizeCommand }
-      : {}),
-    ...(options.tokenWallet !== undefined
-      ? { tokenWallet: options.tokenWallet }
-      : {}),
-    ...(options.synchronizerId !== undefined
-      ? { synchronizerId: options.synchronizerId }
-      : {}),
-    ...(options.replayStore !== undefined
-      ? { replayStore: options.replayStore }
-      : {}),
-    ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
-    ...(options.hashingSchemeVersion !== undefined
-      ? { hashingSchemeVersion: options.hashingSchemeVersion }
-      : {}),
-    ...(options.maxPageSize !== undefined
-      ? { maxPageSize: options.maxPageSize }
-      : {}),
-    ...(options.now !== undefined ? { now: options.now } : {}),
-    ...(onboarding !== undefined ? { onboarding } : {}),
-    subjectOf: (caller) => caller.subject,
-    onError: (event) =>
-      emit({ ...event, status: cantonPrivyRpcHttpStatus(event.code) }),
-  });
-
-  interface Context {
-    op?: CantonPrivyOperation;
-    partyId?: string;
-    subject?: string;
-  }
+  const backend = createHandle(ctx);
+  const recordsParties = ctx.onboarding?.onAllocated !== undefined;
+  const isWrite = (op: string) =>
+    WRITE_OPS.has(op) || (op === "findParty" && recordsParties);
 
   /** A refusal the server answers itself: never submitted, never cached, reported to `onError`. */
   const refuse = (
@@ -394,87 +124,142 @@ export async function createCantonPrivyServer<TApp = unknown>(
       readonly cause?: unknown;
       readonly headers?: Readonly<Record<string, string>>;
     } = {},
-  ): Response => {
+  ): Refusal => {
     const category = extra.data?.["category"];
-    emit({
+    ctx.emit({
       ...(context.op !== undefined ? { op: context.op } : {}),
       ...(context.partyId !== undefined ? { partyId: context.partyId } : {}),
       ...(context.subject !== undefined ? { subject: context.subject } : {}),
       code,
       message,
-      ...(category === "not-allowed" || category === "rate-limited"
-        ? { category }
-        : {}),
       status,
+      ...(isCantonPrivyErrorCategory(category) ? { category } : {}),
       ...(extra.cause !== undefined ? { cause: extra.cause } : {}),
     });
-    return json(
+    const refusal: Refusal = {
       status,
-      { error: { code, message, data: { ...extra.data, submitted: false } } },
-      extra.headers,
+      body: {
+        error: { code, message, data: { ...extra.data, submitted: false } },
+      },
+      ...(extra.headers !== undefined ? { headers: extra.headers } : {}),
+    };
+    refusals.add(refusal);
+    return refusal;
+  };
+
+  /** The op and party a body names, for the trace; a refusal when the op is not one a caller may send. */
+  const readOp = (body: unknown, context: Context): Refusal | undefined => {
+    const op = isRecord(body) ? body["op"] : undefined;
+    if (typeof op !== "string" || !OPS.has(op)) {
+      return refuse(context, 404, CODES.methodNotFound, "Unknown operation.");
+    }
+    context.op = op as CantonPrivyOperation;
+    const account = isRecord(body) ? body["account"] : undefined;
+    if (isRecord(account) && isBoundedIdentifier(account["partyId"])) {
+      context.partyId = account["partyId"];
+    }
+    return undefined;
+  };
+
+  /** `policy.writes`, deny by default: a refusal unless it answered exactly true. */
+  const gateWrites = async (
+    caller: TCaller,
+    op: CantonPrivyOperation,
+    context: Context,
+  ): Promise<Refusal | undefined> => {
+    let allowed: unknown;
+    try {
+      allowed = await options.policy.writes(caller, op);
+    } catch (cause) {
+      return refuse(
+        context,
+        500,
+        CODES.internalError,
+        "The write policy failed.",
+        { cause },
+      );
+    }
+    if (allowed === true) return undefined;
+    return refuse(
+      context,
+      400,
+      CODES.invalidInput,
+      "Writes are not allowed for this caller.",
+      { data: { category: "not-allowed" } },
     );
   };
 
-  const authenticate = async (
+  /** The caller `handle` was given, else `authenticate`'s; and its subject, which the rate limit needs. */
+  const identify = async (
     request: Request,
+    given: { readonly caller?: TCaller } | undefined,
     context: Context,
-  ): Promise<Caller | Response> => {
-    let caller: unknown;
-    try {
-      caller = await options.verifyRequest(request);
-    } catch (cause) {
+  ): Promise<TCaller | Refusal> => {
+    let caller: TCaller | null | undefined = given?.caller;
+    if (caller === undefined) {
+      if (options.authenticate === undefined) {
+        return refuse(context, 401, CODES.unauthorized, "Unauthorized.", {
+          cause: new Error(
+            "No caller: pass authenticate, or handle(request, { caller }).",
+          ),
+        });
+      }
+      try {
+        caller = await options.authenticate(request);
+      } catch (cause) {
+        return refuse(context, 401, CODES.unauthorized, "Unauthorized.", {
+          cause,
+        });
+      }
+      if (caller === null || caller === undefined) {
+        return refuse(context, 401, CODES.unauthorized, "Unauthorized.");
+      }
+    }
+    const subject = ctx.subjectOf(caller);
+    if (subject === undefined || !SUBJECT_PATTERN.test(subject)) {
       return refuse(context, 401, CODES.unauthorized, "Unauthorized.", {
-        cause,
+        cause: new Error("The caller has no valid subject."),
       });
     }
-    if (caller === null || caller === undefined) {
-      return refuse(context, 401, CODES.unauthorized, "Unauthorized.");
-    }
-    if (
-      !isRecord(caller) ||
-      typeof caller["subject"] !== "string" ||
-      !SUBJECT_PATTERN.test(caller["subject"])
-    ) {
-      return refuse(context, 401, CODES.unauthorized, "Unauthorized.", {
-        cause: new Error("verifyRequest returned no valid subject."),
-      });
-    }
-    context.subject = caller["subject"];
-    return Object.freeze({
-      subject: caller["subject"],
-      identity: caller["identity"],
-      ...("app" in caller ? { app: caller["app"] as TApp } : {}),
-    });
+    context.subject = subject;
+    return caller;
   };
 
-  async function handle(request: Request): Promise<Response> {
+  async function handle(
+    request: Request,
+    given?: { readonly caller?: TCaller },
+  ): Promise<Response> {
     const context: Context = {};
     let dispatched = false;
     try {
       const method = request.method.toUpperCase();
       if (method === "GET") {
-        const caller = await authenticate(request, context);
-        if (caller instanceof Response) return caller;
-        return json(200, {
+        const caller = await identify(request, given, context);
+        if (isRefusal(caller)) return json(caller);
+        return send(200, {
           protocol: RPC_PROTOCOL,
           version: PROTOCOL_VERSION,
           audience: options.audience,
-          networkId,
-          onboarding: onboarding !== undefined,
+          networkId: options.networkId,
+          onboarding: ctx.onboarding !== undefined,
         });
       }
       if (method !== "POST") {
-        return refuse(context, 405, CODES.invalidRequest, "Use GET or POST.", {
-          headers: { allow: "GET, POST" },
-        });
+        return json(
+          refuse(context, 405, CODES.invalidRequest, "Use GET or POST.", {
+            headers: { allow: "GET, POST" },
+          }),
+        );
       }
 
       const tooLarge = () =>
-        refuse(
-          context,
-          413,
-          CODES.invalidRequest,
-          "The request body is too large.",
+        json(
+          refuse(
+            context,
+            413,
+            CODES.invalidRequest,
+            "The request body is too large.",
+          ),
         );
       const declared = request.headers.get("content-length");
       if (declared !== null && Number(declared) > maxBodyBytes) {
@@ -482,11 +267,13 @@ export async function createCantonPrivyServer<TApp = unknown>(
       }
       const contentType = request.headers.get("content-type") ?? "";
       if (!/^application\/json\s*(?:;|$)/iu.test(contentType)) {
-        return refuse(
-          context,
-          415,
-          CODES.invalidRequest,
-          "The request body must be application/json.",
+        return json(
+          refuse(
+            context,
+            415,
+            CODES.invalidRequest,
+            "The request body must be application/json.",
+          ),
         );
       }
       const text = await readText(request, maxBodyBytes);
@@ -495,100 +282,76 @@ export async function createCantonPrivyServer<TApp = unknown>(
       try {
         body = JSON.parse(text);
       } catch {
-        return refuse(
-          context,
-          400,
-          CODES.parseError,
-          "The request body is not JSON.",
+        return json(
+          refuse(
+            context,
+            400,
+            CODES.parseError,
+            "The request body is not JSON.",
+          ),
         );
       }
+      const unknownOp = readOp(body, context);
+      if (unknownOp !== undefined) return json(unknownOp);
+      const op = context.op as CantonPrivyOperation;
 
-      const op = isRecord(body) ? body["op"] : undefined;
-      if (typeof op !== "string" || !OPS.has(op)) {
-        return refuse(context, 404, CODES.methodNotFound, "Unknown operation.");
-      }
-      context.op = op as CantonPrivyOperation;
-      const account = isRecord(body) ? body["account"] : undefined;
-      if (isRecord(account) && isBoundedIdentifier(account["partyId"])) {
-        context.partyId = account["partyId"];
-      }
-
-      const caller = await authenticate(request, context);
-      if (caller instanceof Response) return caller;
+      const caller = await identify(request, given, context);
+      if (isRefusal(caller)) return json(caller);
 
       // Charged before the writes gate, so a refused write still spends the caller's write budget.
-      const write = WRITE_OPS.has(op) || (op === "findParty" && recordsParties);
+      const write = isWrite(op);
       let withinBudget: unknown;
       try {
         withinBudget = await limiter.consume({
-          key: caller.subject,
+          key: context.subject as string,
           kind: write ? "write" : "read",
           limit: write ? writesPerMinute : readsPerMinute,
           windowMs: WINDOW_MS,
         });
       } catch (cause) {
         // Fail closed: a budget that cannot be checked is not granted.
-        return refuse(
-          context,
-          503,
-          CODES.internalError,
-          "The rate limit could not be checked.",
-          { cause },
+        return json(
+          refuse(
+            context,
+            503,
+            CODES.internalError,
+            "The rate limit could not be checked.",
+            { cause },
+          ),
         );
       }
       if (withinBudget !== true) {
-        return refuse(
-          context,
-          429,
-          CODES.limitExceeded,
-          "Too many requests; try again in a minute.",
-          {
-            data: { category: "rate-limited" },
-            headers: { "retry-after": String(WINDOW_MS / 1_000) },
-          },
+        return json(
+          refuse(
+            context,
+            429,
+            CODES.limitExceeded,
+            "Too many requests; try again in a minute.",
+            {
+              data: { category: "rate-limited", retryAfterMs: WINDOW_MS },
+              headers: { "retry-after": String(WINDOW_MS / 1_000) },
+            },
+          ),
         );
       }
-
       if (write) {
-        let allowed: unknown;
-        try {
-          allowed = await options.writes?.(caller, { op: context.op });
-        } catch (cause) {
-          return refuse(
-            context,
-            500,
-            CODES.internalError,
-            "The write policy failed.",
-            { cause },
-          );
-        }
-        if (allowed !== true) {
-          return refuse(
-            context,
-            400,
-            CODES.invalidInput,
-            "Writes are not allowed for this caller.",
-            { data: { category: "not-allowed" } },
-          );
-        }
+        const refused = await gateWrites(caller, op, context);
+        if (refused !== undefined) return json(refused);
       }
 
       dispatched = true;
-      const response = await backend.handle(body, caller, {
-        signal: request.signal,
-      });
-      return json(response.status, response.body);
+      return json(await backend(body, caller, { signal: request.signal }));
     } catch (cause) {
       // The backend answers its own errors, so this is the server's own failure. After hand-off the outcome is not
       // the server's to call, so `submitted` is left out there.
-      emit({
+      ctx.emit({
         ...context,
         code: CODES.internalError,
         message: "Internal error.",
         status: 500,
         cause,
       });
-      return json(500, {
+      return send(500, {
         error: {
           code: CODES.internalError,
           message: "Internal error.",
@@ -598,10 +361,51 @@ export async function createCantonPrivyServer<TApp = unknown>(
     }
   }
 
-  return { handle };
+  async function call(
+    body: CantonPrivyRpcRequest,
+    caller: TCaller,
+    callOptions?: { readonly signal?: AbortSignal },
+  ): Promise<CantonPrivyRpcResponse> {
+    const context: Context = {};
+    const unknownOp = readOp(body, context);
+    if (unknownOp !== undefined) return withoutHeaders(unknownOp);
+    const op = context.op as CantonPrivyOperation;
+    const subject = ctx.subjectOf(caller);
+    if (subject !== undefined) context.subject = subject;
+    if (isWrite(op)) {
+      const refused = await gateWrites(caller, op, context);
+      if (refused !== undefined) return withoutHeaders(refused);
+    }
+    return backend(
+      body,
+      caller,
+      callOptions?.signal !== undefined ? { signal: callOptions.signal } : {},
+    );
+  }
+
+  return { handle, call };
 }
 
-function json(
+/** Every refusal object, so `identify`'s answer can be told from any caller value. */
+const refusals = new WeakSet<object>();
+
+function isRefusal<TCaller>(value: TCaller | Refusal): value is Refusal {
+  return typeof value === "object" && value !== null && refusals.has(value);
+}
+
+function withoutHeaders(refusal: Refusal): CantonPrivyRpcResponse {
+  return { status: refusal.status, body: refusal.body };
+}
+
+function json(response: Refusal | CantonPrivyRpcResponse): Response {
+  return send(
+    response.status,
+    response.body,
+    "headers" in response ? response.headers : undefined,
+  );
+}
+
+function send(
   status: number,
   body: unknown,
   headers: Readonly<Record<string, string>> = {},

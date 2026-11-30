@@ -9,10 +9,10 @@
 import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-protocol/party";
 import {
   cantonPrivyOrganizationTokenActions,
-  createCantonPrivyBackend,
-  createCantonPrivyOrganizationWallet,
+  createCantonPrivyServer,
   createInMemoryCantonPrivyReplayStore,
-  type CantonPrivyBackend,
+  type CantonPrivyOrganization,
+  type CantonPrivyServer,
   type CantonPrivyServerWalletSpec,
   type CantonPrivyOrganizationActorInput,
   type CantonPrivyOrganizationSignersActorInput,
@@ -22,12 +22,13 @@ import {
 import { InMemoryAuthorizationKeyStore } from "../inMemoryPrivy.js";
 import {
   SIMULATION_AUDIENCE,
+  SIMULATION_NETWORK_ID,
   SIMULATION_SYNCHRONIZER_ID,
   SimulationLedger,
 } from "../simulationService.js";
 import { InMemoryPrivyOrganizations } from "./inMemoryPrivyOrganizations.js";
 
-/** Who calls the backend: a signed-in person (their Privy user ID, from the app's verified session), or the app's job. */
+/** Who calls the server: a signed-in person (their Privy user ID, from the app's verified session), or the app's job. */
 export interface OrgAuth {
   readonly userId: string;
 }
@@ -37,7 +38,7 @@ export const RESUME_JOB: OrgAuth = { userId: "app:resume-job" };
 
 /**
  * The CNTN token actions an organization may take, each `true` or a rule. One list builds both content checks: the
- * wallet's policy and the backend's command policy. The app never names a template.
+ * wallet's policy and the server's command policy. The app never names a template.
  */
 export const ORG_ACTIONS = cantonPrivyOrganizationTokenActions({
   "mintOffer.accept": true,
@@ -66,8 +67,7 @@ export interface OrganizationRecord {
 export class OrganizationApp {
   readonly privy: InMemoryPrivyOrganizations;
   readonly ledger: SimulationLedger;
-  readonly backend: CantonPrivyBackend<OrgAuth>;
-  readonly audience = SIMULATION_AUDIENCE;
+  readonly server: CantonPrivyServer<OrgAuth>;
   /** The app's authorization key. It is not a member of these organizations' quorums, so it approves nothing. */
   readonly #authorizationKey = new InMemoryAuthorizationKeyStore().get();
   readonly #organizations: Map<string, OrganizationRecord>;
@@ -75,12 +75,12 @@ export class OrganizationApp {
   private constructor(input: {
     readonly privy: InMemoryPrivyOrganizations;
     readonly ledger: SimulationLedger;
-    readonly backend: CantonPrivyBackend<OrgAuth>;
+    readonly server: CantonPrivyServer<OrgAuth>;
     readonly organizations: Map<string, OrganizationRecord>;
   }) {
     this.privy = input.privy;
     this.ledger = input.ledger;
-    this.backend = input.backend;
+    this.server = input.server;
     this.#organizations = input.organizations;
   }
 
@@ -96,8 +96,9 @@ export class OrganizationApp {
     const isMember = (org: OrganizationRecord, auth: OrgAuth) =>
       org.keyQuorum.userIds.includes(auth.userId);
 
-    const backend = await createCantonPrivyBackend<OrgAuth>({
+    const server = await createCantonPrivyServer<OrgAuth>({
       audience: SIMULATION_AUDIENCE,
+      networkId: SIMULATION_NETWORK_ID,
       // 32+ random bytes, the same on every instance. Rotating it voids pending proposals.
       secret: globalThis.crypto.getRandomValues(new Uint8Array(32)),
       // Required with `organization`. In memory fits one process only: a real app with several instances (or
@@ -105,45 +106,51 @@ export class OrganizationApp {
       replayStore: createInMemoryCantonPrivyReplayStore(),
       ...(now ? { now } : {}),
       ledger: ledger.transactions,
+      parties: ledger.parties,
       synchronizerId: SIMULATION_SYNCHRONIZER_ID,
-      // The organization's party, marked `organization: true`: the backend then refuses its writes unless they are an
-      // organization's, so `authorizeActor` is always asked, even if this backend's `handle` is also mounted on an
-      // HTTP route. This backend serves organizations only: any other account is refused.
-      resolveAccount: async (auth, claimed) => {
-        const org = byParty(claimed.partyId);
-        if (
-          !org ||
-          normalizeEd25519PublicKeyForCanton(claimed.publicKeyDer) !==
-            normalizeEd25519PublicKeyForCanton(org.publicKeyDer) ||
-          (auth.userId !== RESUME_JOB.userId && !isMember(org, auth))
-        ) {
-          return null;
-        }
-        return { ...claimed, organization: true };
-      },
-      // The command policy built from the declared actions. Asked at prepare and again at execute.
-      authorizeCommand: ORG_ACTIONS.commandPolicy({
-        ledger: ledger.transactions,
-      }),
-      onboarding: {
-        ledger: ledger.parties,
-        authorizeParty: ({ account, partyHint }) =>
-          byParty(account.partyId)?.partyHint === partyHint,
+      // Privy's server-wallet API (in memory here): `server.organization(...)` reaches it.
+      privy,
+      policy: {
+        // The demo serves its organizations in process only; no HTTP route writes.
+        writes: () => false,
+        // The organization's party, marked `organization: true`: the server then refuses its writes unless they are
+        // an organization's, so `policy.organization.actor` is always asked, even if `handle` is also mounted on an
+        // HTTP route. This server serves organizations only: any other account is refused.
+        account: async (auth, claimed) => {
+          const org = byParty(claimed.partyId);
+          if (
+            !org ||
+            normalizeEd25519PublicKeyForCanton(claimed.publicKeyDer) !==
+              normalizeEd25519PublicKeyForCanton(org.publicKeyDer) ||
+            (auth.userId !== RESUME_JOB.userId && !isMember(org, auth))
+          ) {
+            return null;
+          }
+          return { ...claimed, organization: true };
+        },
+        // The command policy built from the declared actions. Asked at prepare and again at execute.
+        commands: ORG_ACTIONS.commandPolicy(),
+        party: {
+          allow: ({ account, partyHint }) =>
+            byParty(account.partyId)?.partyHint === partyHint,
+        },
+        organization: {
+          // Deny by default. The members propose, approve and reject; the job only executes and closes.
+          actor: ({
+            caller,
+            account,
+            action,
+          }: CantonPrivyOrganizationActorInput<OrgAuth>) => {
+            const org = byParty(account.partyId);
+            if (!org) return false;
+            if (caller.userId === RESUME_JOB.userId) {
+              return action === "execute" || action === "close";
+            }
+            return isMember(org, caller);
+          },
+        },
       },
       organization: {
-        // Deny by default. The members propose, approve and reject; the job only executes and closes.
-        authorizeActor: ({
-          auth,
-          account,
-          action,
-        }: CantonPrivyOrganizationActorInput<OrgAuth>) => {
-          const org = byParty(account.partyId);
-          if (!org) return false;
-          if (auth.userId === RESUME_JOB.userId) {
-            return action === "execute" || action === "close";
-          }
-          return isMember(org, auth);
-        },
         // The app's current declaration of the signers: an operation prepared under other signers never executes.
         keyQuorum: ({ account }) => {
           const org = byParty(account.partyId);
@@ -152,7 +159,7 @@ export class OrganizationApp {
         },
       },
     });
-    return new OrganizationApp({ privy, ledger, backend, organizations });
+    return new OrganizationApp({ privy, ledger, server, organizations });
   }
 
   /**
@@ -176,10 +183,9 @@ export class OrganizationApp {
       policyId,
     };
     // Finds or creates the quorum-owned wallet and checks it exactly. Safe to repeat.
-    const { walletId, publicKeyDer, publicKeyFingerprint } =
-      await createCantonPrivyOrganizationWallet({
-        wallet: this.#wallet({ ...draft, partyId: null }),
-      });
+    const { walletId, publicKeyDer, publicKeyFingerprint } = await this.server
+      .organization({ wallet: this.#wallet({ ...draft, partyId: null }) })
+      .createWallet();
     const record: OrganizationRecord = {
       ...draft,
       walletId,
@@ -195,25 +201,12 @@ export class OrganizationApp {
     return this.#wallet(org);
   }
 
-  /** What every organization call takes, for the person (or job) acting now. */
-  organizationOptions(org: OrganizationRecord, auth: OrgAuth) {
-    return {
+  /** The organization, bound to the server: every organization call goes through it. */
+  organization(org: OrganizationRecord): CantonPrivyOrganization<OrgAuth> {
+    return this.server.organization({
       wallet: this.wallet(org),
-      audience: this.audience,
       partyId: org.partyId,
-      backend: this.backend,
-      auth,
-    };
-  }
-
-  /** What every organization party call takes (the ticket names the party). */
-  partyOptions(org: OrganizationRecord, auth: OrgAuth) {
-    return {
-      wallet: this.wallet(org),
-      audience: this.audience,
-      backend: this.backend,
-      auth,
-    };
+    });
   }
 
   /**
@@ -222,9 +215,8 @@ export class OrganizationApp {
    * every member must meet, loses the wallet, its party and its holdings with one lost login. The SDK enforces none
    * of this.
    */
-  signersOptions(org: OrganizationRecord, auth: OrgAuth) {
+  signersOptions(auth: OrgAuth) {
     return {
-      wallet: this.wallet(org),
       authorizeActor: ({
         from,
         to,
@@ -257,7 +249,6 @@ export class OrganizationApp {
       resourceKey: `demo/org/${org.organizationId}`,
       displayName: org.displayName,
       authorizationKey: this.#authorizationKey,
-      privy: this.privy,
       keyQuorum: org.keyQuorum,
       // The content check: the organization's party topology, then only the declared token actions for its party.
       policy: ORG_ACTIONS.walletPolicy({

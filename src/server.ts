@@ -15,28 +15,29 @@ export type {
   CantonLedgerPort,
   CantonPartyPort,
 } from "./server/backend/ports.js";
-export {
-  type CantonPrivyAuthorizeInput,
-  type CantonPrivyRpcResponse,
-  type CantonPrivyBackend,
-  type CantonPrivyOrganizationAction,
-  type CantonPrivyOrganizationOperationKind,
-  type CantonPrivyOrganizationActorInput,
-  type CantonPrivyOperation,
-  type CantonPrivyAccount,
-  type CantonPrivyPartyAllocateInput,
-  type CantonPrivyPartyAllocatedEvent,
-  type CantonPrivyBackendErrorEvent,
-  type CantonPrivyBackendOptions,
+export { createCantonPrivyServer } from "./server/backend/create.js";
+export type {
+  CantonPrivyRpcResponse,
+  CantonPrivyServer,
+  CantonPrivyServerOptions,
+  CantonPrivyServerOrganizationOptions,
+  CantonPrivyServerErrorEvent,
 } from "./server/backend/options.js";
-export {
-  createCantonPrivyServer,
-  type CantonPrivyServer,
-  type CantonPrivyServerAllocateInput,
-  type CantonPrivyServerCaller,
-  type CantonPrivyServerOptions,
-  type CantonPrivyServerErrorEvent,
-} from "./server/handler.js";
+export type {
+  CantonPrivyPolicy,
+  CantonPrivyCommandPolicy,
+  CantonPrivyCommandCheckInput,
+  CantonPrivyCommandDecision,
+  CantonPrivyAccount,
+  CantonPrivyAccountClaim,
+  CantonPrivyOperation,
+  CantonPrivyOrganizationAction,
+  CantonPrivyOrganizationOperationKind,
+  CantonPrivyOrganizationActorInput,
+  CantonPrivyPartyAllowInput,
+  CantonPrivyPartyAllocateInput,
+  CantonPrivyPartyAllocatedEvent,
+} from "./core/policy-types.js";
 export {
   createInMemoryCantonPrivyRateLimiter,
   type InMemoryCantonPrivyRateLimiterOptions,
@@ -46,7 +47,6 @@ export {
   cantonPrivyRpcHttpStatus,
   CantonPrivyPartyRefusedError,
 } from "./server/backend/errors.js";
-export { createCantonPrivyBackend } from "./server/backend/create.js";
 
 // ---- H2: protocol ----
 export {
@@ -55,7 +55,6 @@ export {
   type AllowChoicesOptions,
   tokenStandardPolicy,
   type TokenStandardPolicyOptions,
-  type CantonCommandCheckInput,
   type CantonRule,
   type CantonLedgerReader,
   type CantonLedgerRead,
@@ -89,67 +88,34 @@ export type {
   CantonPrivyServerWalletSpec,
   CantonPrivyServerWalletAuth,
 } from "./server/managed/types.js";
-export {
-  createCantonPrivyProvider,
-  type CantonPrivyServerProviderOptions,
-} from "./server/managed/provider.js";
-export {
-  onboardCantonPrivyParty,
-  type OnboardCantonPrivyServerPartyOptions,
-} from "./server/managed/onboarding.js";
-export {
-  type CantonPrivyOrganizationWallet,
-  createCantonPrivyOrganizationWallet,
-  type CantonPrivyOrganizationWalletOptions,
-} from "./server/organization/wallet.js";
+export type {
+  CantonPrivyServerWallet,
+  CantonPrivyServerWalletOnboardOptions,
+  CantonPrivyServerWalletProviderOptions,
+} from "./server/managed/facade.js";
+export type {
+  CantonPrivyOrganization,
+  CantonPrivyOrganizationSpec,
+  CantonPrivyOrganizationCallOptions,
+  CantonPrivyOrganizationSignersCallOptions,
+} from "./server/organization/facade.js";
+export type { CantonPrivyOrganizationWallet } from "./server/organization/wallet.js";
 export type { CantonPrivyOrganizationTicket } from "./server/organization/ticket.js";
 export type { CantonPrivyOrganizationStatus } from "./server/organization/status.js";
-export {
-  type CantonPrivyOrganizationOptions,
-  type CantonPrivyOrganizationDraft,
-  type CantonPrivyOrganizationTransactionOptions,
-  proposeCantonPrivyOrganizationTransaction,
-  prepareCantonPrivyOrganizationTransaction,
-  openCantonPrivyOrganizationIntent,
-  type OpenCantonPrivyOrganizationIntentOptions,
-  resumeCantonPrivyOrganizationTransaction,
-  type ResumeCantonPrivyOrganizationTransactionOptions,
-  approveCantonPrivyOrganizationTransaction,
-  type ApproveCantonPrivyOrganizationTransactionOptions,
-  type CantonPrivyOrganizationApproval,
-  rejectCantonPrivyOrganizationTransaction,
-  type RejectCantonPrivyOrganizationTransactionOptions,
+export type {
+  CantonPrivyOrganizationDraft,
+  CantonPrivyOrganizationApproval,
 } from "./server/organization/transaction.js";
-export {
-  type CantonPrivyOrganizationPartyTicket,
-  type CantonPrivyOrganizationPartyStatus,
-  type CantonPrivyOrganizationPartyOptions,
-  proposeCantonPrivyOrganizationParty,
-  type ProposeCantonPrivyOrganizationPartyOptions,
-  resumeCantonPrivyOrganizationParty,
-  type ResumeCantonPrivyOrganizationPartyOptions,
-  approveCantonPrivyOrganizationParty,
-  type ApproveCantonPrivyOrganizationPartyOptions,
-  rejectCantonPrivyOrganizationParty,
-  type RejectCantonPrivyOrganizationPartyOptions,
+export type {
+  CantonPrivyOrganizationPartyTicket,
+  CantonPrivyOrganizationPartyStatus,
 } from "./server/organization/party.js";
-export {
-  type CantonPrivyOrganizationSigners,
-  type CantonPrivyOrganizationSignersTicket,
-  type CantonPrivyOrganizationSignersStatus,
-  type CantonPrivyOrganizationSignersAction,
-  type CantonPrivyOrganizationSignersActorInput,
-  type CantonPrivyOrganizationSignersOptions,
-  proposeCantonPrivyOrganizationSigners,
-  type ProposeCantonPrivyOrganizationSignersOptions,
-  approveCantonPrivyOrganizationSigners,
-  type ApproveCantonPrivyOrganizationSignersOptions,
-  resumeCantonPrivyOrganizationSigners,
-  type ResumeCantonPrivyOrganizationSignersOptions,
-  rejectCantonPrivyOrganizationSigners,
-  type RejectCantonPrivyOrganizationSignersOptions,
-  recoverCantonPrivyOrganizationSigners,
-  type RecoverCantonPrivyOrganizationSignersOptions,
+export type {
+  CantonPrivyOrganizationSigners,
+  CantonPrivyOrganizationSignersTicket,
+  CantonPrivyOrganizationSignersStatus,
+  CantonPrivyOrganizationSignersAction,
+  CantonPrivyOrganizationSignersActorInput,
 } from "./server/organization/signers.js";
 export {
   CNTN_TOKEN_ACTIONS,

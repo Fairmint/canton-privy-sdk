@@ -1,6 +1,10 @@
-/** The CIP-0103 backend: what the browser provider's `prepare`, `execute` and `ledgerApi` calls reach. */
+/**
+ * `createCantonPrivyServer`: the one server constructor. It validates the options, builds the backend context, and
+ * returns the RPC (`handle`, `call`) and the server-side wallet facades.
+ */
 
 import { CantonPrivyError } from "../../core/errors.js";
+import type { CantonPrivyPolicy } from "../../core/policy-types.js";
 import { deriveCantonPrivyStableId } from "../../core/privy-keys.js";
 import {
   CantonProviderError,
@@ -18,39 +22,57 @@ import {
 import { DEFAULT_PREPARED_TTL_MS } from "../../internal/lifetime.js";
 import { tokenStandardPolicy } from "../../internal/rules.js";
 import { HASHING_SCHEMES } from "../ledger-shared.js";
-import type { BackendContext } from "./context.js";
-import { createHandle } from "./dispatch.js";
+import { createServerWalletFacade } from "../managed/facade.js";
+import { createOrganizationFacade } from "../organization/facade.js";
+import { createServerRpc } from "../handler.js";
+import type {
+  BackendContext,
+  OrganizationSupport,
+  PartyOnboarding,
+} from "./context.js";
 import { DEFAULT_MAX_PAGE_SIZE, MIN_MAX_PAGE_SIZE } from "./ledger-api.js";
 import {
-  type CantonPrivyBackendOptions,
+  type CantonPrivyServer,
+  type CantonPrivyServerErrorEvent,
+  type CantonPrivyServerOptions,
   DEDUPLICATION_MARGIN_MS,
   ORGANIZATION_MAX_TTL_MS,
   ORGANIZATION_PARTY_MAX_TTL_MS,
-  type CantonPrivyBackend,
 } from "./options.js";
 import type { CantonHashingScheme } from "./ports.js";
 import { createInMemoryCantonPrivyReplayStore } from "./replay-store.js";
 
+const NETWORK_ID_PATTERN = /^canton:[A-Za-z0-9_-]{1,32}$/u;
+
 /**
- * The server half of every provider, for both wallet kinds: mount `handle` on one POST route, after authenticating
- * the caller (a `user` provider reaches it over HTTP); a `server` provider calls it in-process with its
- * own `auth`, so both kinds pass the same checks.
+ * The app's server: the CIP-0103 backend every provider reaches, party onboarding, and the server-side wallets, behind
+ * one policy (`policy`: writes → account → party / organization → commands, deny by default).
  *
- * Every call is pinned to the account the caller claimed and `resolveAccount` confirmed: `prepare` acts as that party
+ * - `handle(request, { caller? })` serves one route: `GET` answers the configuration a browser needs (`protocol`,
+ *   `version`, `audience`, `networkId`, `onboarding`) to an authenticated caller; `POST` takes one wire call, checked
+ *   in this order: body size (413), JSON content type (415), JSON (400), a known operation (404, before
+ *   authentication), `authenticate` or the given `caller` (401), the caller's rate limit (429), `policy.writes`, then
+ *   the backend. Every refusal it answers itself carries `data.submitted: false`.
+ * - `call(body, caller)` is the same RPC for an app that runs its own transport: `policy.writes` and the rest of the
+ *   policy apply; the HTTP checks and the rate limit do not.
+ * - `serverWallet(spec)` and `organization(spec)` act in process for the app's own code (the server's `privy` option
+ *   supplies Privy's API); `policy.writes` is not asked, the rest of the policy is.
+ *
+ * Every call is pinned to the account the caller claimed and `policy.account` confirmed: `prepare` acts as that party
  * only, `execute` accepts only that party's own prepared operations (once, through the replay store), `ledgerApi`
  * forwards only ledger-end and active-contract reads filtered to that party, and `prepareParty` / `allocateParty`
- * (with `onboarding`) create only that party. `allocateParty` is not claimed in the replay store: a repeat of the same
- * signed topology reaches `allocate` again, which must report the existing party as `already-existed`. The exception
- * is an organization's party proposal (`organization: true`), claimed once per proposal, so a rejected or expired
- * proposal is never allocated and an approved one is allocated at most once.
+ * (with `parties`) create only that party. Prepared operations are bound with an HMAC-SHA256 token over `secret`, so
+ * any instance holding it can verify a submission. The SDK never logs: `onError` gets the op, party, subject, code,
+ * message, category, Canton error ID, status and cause, never the request, a binding token, a signature or the secret.
  *
- * Prepared operations are bound with an HMAC-SHA256 token over `secret`, so any instance holding it can verify a
- * submission.
+ * The defaults are per instance: the replay store and the rate limiter live in this process's memory. On several
+ * instances, pass a shared `replayStore` (or rely on the ledger's deduplication, which the ledger port forwards) and a
+ * shared `limits.limiter`.
  */
-export async function createCantonPrivyBackend<TAuth>(
-  options: CantonPrivyBackendOptions<TAuth>,
-): Promise<CantonPrivyBackend<TAuth>> {
-  const invalidOption = (message: string) =>
+export async function createCantonPrivyServer<TCaller>(
+  options: CantonPrivyServerOptions<TCaller>,
+): Promise<CantonPrivyServer<TCaller>> {
+  const invalidOption = (message: string): CantonPrivyError =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
   const replayStore =
     options.replayStore ?? createInMemoryCantonPrivyReplayStore();
@@ -70,8 +92,21 @@ export async function createCantonPrivyBackend<TAuth>(
   ) {
     throw invalidOption("ledger must implement CantonLedgerPort.");
   }
-  if (typeof options.resolveAccount !== "function") {
-    throw invalidOption("resolveAccount is required.");
+  const policy = validatePolicy(options.policy, invalidOption);
+  const networkId = options.networkId;
+  if (typeof networkId !== "string" || !NETWORK_ID_PATTERN.test(networkId)) {
+    throw invalidOption(
+      "networkId must be canton:<name>, for example canton:devnet.",
+    );
+  }
+  if (
+    options.authenticate !== undefined &&
+    typeof options.authenticate !== "function"
+  ) {
+    throw invalidOption("authenticate must be a function.");
+  }
+  if (options.privy !== undefined && !isRecord(options.privy)) {
+    throw invalidOption("privy must be a CantonPrivyServerWalletAdapter.");
   }
   // Only an absent option takes the default: null (or any other non-scheme) is refused, never read as V2.
   const hashingSchemeVersion: CantonHashingScheme =
@@ -82,33 +117,6 @@ export async function createCantonPrivyBackend<TAuth>(
     throw invalidOption(
       "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2 or HASHING_SCHEME_VERSION_V3.",
     );
-  }
-  if (
-    options.authorizeCommand !== undefined &&
-    typeof options.authorizeCommand !== "function"
-  ) {
-    throw invalidOption("authorizeCommand must be a function.");
-  }
-  if (options.tokenWallet !== undefined) {
-    // `tokenWallet` configures the default policy only: with `authorizeCommand` it would be silently unused, so an
-    // app that set both to narrow burns would get the wider rule without knowing.
-    if (options.authorizeCommand !== undefined) {
-      throw invalidOption(
-        "tokenWallet configures the default token-wallet policy and cannot be combined with authorizeCommand.",
-      );
-    }
-    if (
-      !isRecord(options.tokenWallet) ||
-      !hasOnlyKeys(options.tokenWallet, ["burn"])
-    ) {
-      throw invalidOption("tokenWallet must be an object with only burn.");
-    }
-  }
-  if (
-    options.authorize !== undefined &&
-    typeof options.authorize !== "function"
-  ) {
-    throw invalidOption("authorize must be a function.");
   }
   if (options.onError !== undefined && typeof options.onError !== "function") {
     throw invalidOption("onError must be a function.");
@@ -131,43 +139,82 @@ export async function createCantonPrivyBackend<TAuth>(
   ) {
     throw invalidOption("synchronizerId is invalid.");
   }
-  const onboarding = options.onboarding;
+  const parties = options.parties;
   if (
-    onboarding !== undefined &&
-    (!isRecord(onboarding) ||
-      !isRecord(onboarding.ledger) ||
-      typeof onboarding.ledger.participantId !== "function" ||
-      typeof onboarding.ledger.generateTopology !== "function" ||
-      typeof onboarding.ledger.allocate !== "function" ||
-      typeof onboarding.ledger.findParty !== "function" ||
-      typeof onboarding.ledger.listParties !== "function" ||
-      typeof onboarding.authorizeParty !== "function" ||
-      (onboarding.allocate !== undefined &&
-        typeof onboarding.allocate !== "function") ||
-      (onboarding.onAllocated !== undefined &&
-        typeof onboarding.onAllocated !== "function"))
+    parties !== undefined &&
+    (!isRecord(parties) ||
+      typeof parties.participantId !== "function" ||
+      typeof parties.generateTopology !== "function" ||
+      typeof parties.allocate !== "function" ||
+      typeof parties.findParty !== "function" ||
+      typeof parties.listParties !== "function")
   ) {
-    throw invalidOption(
-      "onboarding must be { ledger: CantonPartyPort, authorizeParty, allocate?, onAllocated? }.",
-    );
+    throw invalidOption("parties must implement CantonPartyPort.");
   }
-  const organization = options.organization;
+  const partyPolicy = policy.party;
+  const onboarding: PartyOnboarding<TCaller> | undefined =
+    parties === undefined
+      ? undefined
+      : {
+          ledger: parties,
+          // The backend already holds the party to the caller's own key (its namespace is the key's fingerprint, and
+          // policy.account tied the key to the caller), so by default any caller may create its own party.
+          allow: (input) =>
+            partyPolicy?.allow === undefined ? true : partyPolicy.allow(input),
+          ...(partyPolicy?.allocate !== undefined
+            ? {
+                allocate: (
+                  input: Parameters<
+                    NonNullable<PartyOnboarding<TCaller>["allocate"]>
+                  >[0],
+                ) => partyPolicy.allocate?.(input),
+              }
+            : {}),
+          ...(partyPolicy?.onAllocated !== undefined
+            ? {
+                onAllocated: (
+                  event: Parameters<
+                    NonNullable<PartyOnboarding<TCaller>["onAllocated"]>
+                  >[0],
+                ) => partyPolicy.onAllocated?.(event),
+              }
+            : {}),
+        };
+  const organizationOptions = options.organization;
   if (
-    organization !== undefined &&
-    (!isRecord(organization) ||
-      !hasOnlyKeys(organization, [
-        "authorizeActor",
+    organizationOptions !== undefined &&
+    (!isRecord(organizationOptions) ||
+      !hasOnlyKeys(organizationOptions, [
         "keyQuorum",
         "maxTtlMs",
         "maxPartyTtlMs",
       ]) ||
-      typeof organization.authorizeActor !== "function" ||
-      typeof organization.keyQuorum !== "function")
+      typeof organizationOptions.keyQuorum !== "function")
   ) {
     throw invalidOption(
-      "organization must be { authorizeActor, keyQuorum, maxTtlMs?, maxPartyTtlMs? }.",
+      "organization must be { keyQuorum, maxTtlMs?, maxPartyTtlMs? }.",
     );
   }
+  const organizationPolicy = policy.organization;
+  if (
+    organizationOptions !== undefined &&
+    typeof organizationPolicy?.actor !== "function"
+  ) {
+    throw invalidOption(
+      "organization needs policy.organization.actor: who may act for an organization.",
+    );
+  }
+  const organization: OrganizationSupport<TCaller> | undefined =
+    organizationOptions === undefined
+      ? undefined
+      : {
+          ...organizationOptions,
+          keyQuorum: (input) => organizationOptions.keyQuorum(input),
+          actor: (input) =>
+            organizationPolicy?.actor === undefined
+              ? false
+              : organizationPolicy.actor(input),
+        };
   if (organization !== undefined && options.replayStore === undefined) {
     // An organization's unsigned outcomes rest on the replay claim, so the store must be the one every instance uses.
     throw invalidOption(
@@ -277,15 +324,47 @@ export async function createCantonPrivyBackend<TAuth>(
       DEDUPLICATION_MARGIN_MS
     );
   };
-  const authorizeCommand =
-    options.authorizeCommand ??
-    tokenStandardPolicy({
-      ledger,
-      ...(options.tokenWallet?.burn !== undefined
-        ? { burn: options.tokenWallet.burn }
-        : {}),
-      ...(options.now !== undefined ? { now: options.now } : {}),
-    });
+  const commandPolicy =
+    policy.commands ??
+    tokenStandardPolicy<TCaller>(
+      options.now !== undefined ? { now: options.now } : {},
+    );
+  const subjectOf = (caller: TCaller): string | undefined => {
+    let value: unknown;
+    try {
+      value =
+        options.subjectOf !== undefined
+          ? options.subjectOf(caller)
+          : isRecord(caller)
+            ? caller["subject"]
+            : undefined;
+    } catch {
+      value = undefined;
+    }
+    return typeof value === "string" ? value : undefined;
+  };
+  const emit = (event: CantonPrivyServerErrorEvent): void => {
+    const { onError } = options;
+    if (!onError) return;
+    try {
+      const returned: unknown = onError(Object.freeze({ ...event }));
+      // An async hook's rejection must not become an unhandled rejection, and the answer does not wait for it.
+      if (isRecord(returned) || typeof returned === "function") {
+        const then = (returned as { then?: unknown }).then;
+        if (typeof then === "function") {
+          try {
+            (
+              then as (a: unknown, b: (reason: unknown) => void) => unknown
+            ).call(returned, undefined, () => undefined);
+          } catch {
+            // A thenable that throws is the app's problem, not the answer's.
+          }
+        }
+      }
+    } catch {
+      // The app's logging must not change the answer.
+    }
+  };
   /** What threw behind an error the backend answers, for `onError`. */
   const causes = new WeakMap<CantonProviderError, unknown>();
   const fail = (
@@ -303,7 +382,7 @@ export async function createCantonPrivyBackend<TAuth>(
     message = "The caller does not own this account.",
     cause?: unknown,
   ) => fail(CODES.unauthorized, message, undefined, cause);
-  const ctx: BackendContext<TAuth> = {
+  const ctx: BackendContext<TCaller> = {
     replayStore,
     hashingSchemeVersion,
     onboarding,
@@ -318,7 +397,9 @@ export async function createCantonPrivyBackend<TAuth>(
     now,
     ttlMs,
     deduplicationPeriodFor,
-    authorizeCommand,
+    commandPolicy,
+    subjectOf,
+    emit,
     causes,
     fail,
     badParams,
@@ -326,5 +407,87 @@ export async function createCantonPrivyBackend<TAuth>(
     options,
     synchronizerCache: { connected: undefined },
   };
-  return { handle: createHandle(ctx) };
+  const rpc = createServerRpc(ctx);
+  const server: CantonPrivyServer<TCaller> = {
+    handle: rpc.handle,
+    call: rpc.call,
+    serverWallet: (spec) => createServerWalletFacade(ctx, spec),
+    organization: (spec) => createOrganizationFacade(ctx, spec),
+  };
+  const frozen = Object.freeze(server);
+  serverContexts.set(frozen, ctx);
+  return frozen;
+}
+
+/** Each server's context, for the SDK's own in-process helpers (the `/node-sdk` organization token wallet). */
+const serverContexts = new WeakMap<object, object>();
+
+/** The context of a server `createCantonPrivyServer` made, or `INVALID_SIGNING_REQUEST`. */
+export function serverContextOf<TCaller>(
+  server: CantonPrivyServer<TCaller>,
+): BackendContext<TCaller> {
+  const ctx =
+    typeof server === "object" && server !== null
+      ? serverContexts.get(server)
+      : undefined;
+  if (ctx === undefined) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "server must be a server createCantonPrivyServer made.",
+    );
+  }
+  return ctx as BackendContext<TCaller>;
+}
+
+/** `policy`, checked: `writes` and `account` functions, and the optional groups with only their own hooks. */
+function validatePolicy<TCaller>(
+  policy: CantonPrivyPolicy<TCaller>,
+  invalid: (message: string) => CantonPrivyError,
+): CantonPrivyPolicy<TCaller> {
+  if (
+    !isRecord(policy) ||
+    !hasOnlyKeys(policy, [
+      "writes",
+      "account",
+      "commands",
+      "party",
+      "organization",
+    ])
+  ) {
+    throw invalid(
+      "policy must be { writes, account, commands?, party?, organization? }.",
+    );
+  }
+  if (typeof policy.writes !== "function") {
+    throw invalid("policy.writes must be a function (deny by default).");
+  }
+  if (typeof policy.account !== "function") {
+    throw invalid("policy.account must be a function.");
+  }
+  if (
+    policy.commands !== undefined &&
+    (!isRecord(policy.commands) || typeof policy.commands.check !== "function")
+  ) {
+    throw invalid("policy.commands must be a CantonPrivyCommandPolicy.");
+  }
+  const hooks = (
+    group: unknown,
+    keys: readonly string[],
+    label: string,
+  ): void => {
+    if (group === undefined) return;
+    if (
+      !isRecord(group) ||
+      !hasOnlyKeys(group, keys) ||
+      keys.some(
+        (key) => group[key] !== undefined && typeof group[key] !== "function",
+      )
+    ) {
+      throw invalid(`${label} takes only the functions ${keys.join(", ")}.`);
+    }
+  };
+  hooks(policy.party, ["allow", "allocate", "onAllocated"], "policy.party");
+  hooks(policy.organization, ["actor"], "policy.organization");
+  return policy;
 }

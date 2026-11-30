@@ -117,7 +117,7 @@ export async function allocateParty<TAuth>(
               }
               try {
                 await assertActor(ctx, organization!, {
-                  auth,
+                  caller: auth,
                   account,
                   action: "execute",
                   kind: "party",
@@ -203,7 +203,7 @@ export async function allocateParty<TAuth>(
     throw fail(
       CODES.internalError,
       "The prepared party operation does not match its topology.",
-      { submitted: false },
+      { submitted: false, category: "integrity" },
       checked.cause,
     );
   }
@@ -217,7 +217,7 @@ export async function allocateParty<TAuth>(
     throw fail(
       CODES.internalError,
       "The prepared party operation does not match its topology.",
-      { submitted: false },
+      { submitted: false, category: "integrity" },
       new Error("The party hint is not the hint of the party."),
     );
   }
@@ -281,7 +281,7 @@ export async function allocateParty<TAuth>(
   try {
     await party.onAllocated?.(
       Object.freeze({
-        auth,
+        caller: auth,
         account,
         partyId: operation.partyId,
         partyHint: state.partyHint,
@@ -357,7 +357,7 @@ export async function allocateThroughHook<TAuth>(
   try {
     await hook(
       Object.freeze({
-        auth: input.auth,
+        caller: input.auth,
         account: input.account,
         partyId: input.partyId,
         partyHint: input.partyHint,

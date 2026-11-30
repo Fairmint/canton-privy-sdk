@@ -19,7 +19,7 @@ import {
 } from "./seam.js";
 import type {
   CantonPrivyServerWalletAuth,
-  CantonPrivyServerWalletSpec,
+  ServerWalletConfig,
   PrivyKeyQuorumApprovals,
 } from "./types.js";
 import {
@@ -31,7 +31,7 @@ import {
 
 /** The options of {@link onboardCantonPrivyParty}. */
 export interface OnboardCantonPrivyServerPartyOptions<TAuth> {
-  readonly wallet: CantonPrivyServerWalletSpec;
+  readonly wallet: ServerWalletConfig;
   /**
    * Required. True only for a new lifecycle: a wallet that is not found is created. False for an existing or uncertain
    * resource: a missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY`, never replaced. Always false for a `keyQuorum`
@@ -69,7 +69,7 @@ export interface OnboardCantonPrivyServerPartyOptions<TAuth> {
  *
  * A `keyQuorum` (organization) wallet's party, when every approval is at hand in this one call, is onboarded as an
  * organization's: `prepareParty` and `allocateParty` are marked `organization`, so the backend (which needs
- * `organization`, and so an explicit replay store) asks `organization.authorizeActor` for `propose` and then `execute`
+ * `organization`, and so an explicit replay store) asks `policy.organization.actor` for `propose` and then `execute`
  * (kind `party`) exactly as for {@link proposeCantonPrivyOrganizationParty}, and claims the allocation once: a lost
  * allocation answer is -32002, and onboarding again recovers the party. Such a wallet is never created here
  * (`allowCreate: true` with `keyQuorum` is `INVALID_SIGNING_REQUEST` before Privy is asked): create it with

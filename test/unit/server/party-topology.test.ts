@@ -13,9 +13,8 @@ import { describe, expect, it, vi } from "vitest";
 import { PROTOCOL_VERSION } from "../../../src/index.js";
 import { createCantonPrivyOperationIssuer } from "../../../src/internal/issuer.js";
 import {
-  createCantonPrivyBackend,
   createInMemoryCantonPrivyReplayStore,
-  type CantonPrivyBackendErrorEvent,
+  type CantonPrivyServerErrorEvent,
   type CantonPartyPort,
 } from "../../../src/server.js";
 import {
@@ -39,6 +38,8 @@ import {
   createTestPartyLedger,
   fromHex,
   type TestKey,
+  backendFor,
+  NETWORK_ID,
 } from "../../support/index.js";
 import {
   derKey,
@@ -1080,19 +1081,23 @@ describe("the backend's party onboarding", () => {
         await input.allocate();
       },
     );
-    const errors: CantonPrivyBackendErrorEvent[] = [];
-    const backend = await createCantonPrivyBackend<string>({
+    const errors: CantonPrivyServerErrorEvent[] = [];
+    const backend = await backendFor<string>({
+      networkId: NETWORK_ID,
       audience: AUDIENCE,
       secret: SECRET,
       replayStore: createInMemoryCantonPrivyReplayStore(),
       ledger: createTestLedger(),
-      resolveAccount: async (_auth, claimed) => claimed,
       synchronizerId: SYNCHRONIZER,
       onError: (event) => errors.push(event),
-      onboarding: {
-        ledger: partyLedger,
-        authorizeParty,
-        allocate: allocateHook,
+      parties: partyLedger,
+      policy: {
+        writes: () => true,
+        account: async (_auth, claimed) => claimed,
+        party: {
+          allow: authorizeParty,
+          allocate: allocateHook,
+        },
       },
     });
     const prepare = (requestId = "party-1") =>
@@ -1435,17 +1440,21 @@ describe("the backend's party onboarding", () => {
   it("refuses a party port without participantId at construction", async () => {
     const { participantId: _omitted, ...partyLedger } = createTestPartyLedger();
     await expect(
-      createCantonPrivyBackend<string>({
+      backendFor<string>({
+        networkId: NETWORK_ID,
         audience: AUDIENCE,
         secret: SECRET,
         ledger: createTestLedger(),
-        resolveAccount: async (_auth, claimed) => claimed,
         synchronizerId: SYNCHRONIZER,
-        onboarding: {
-          ledger: partyLedger as unknown as CantonPartyPort,
-          authorizeParty: () => true,
+        parties: partyLedger as unknown as CantonPartyPort,
+        policy: {
+          writes: () => true,
+          account: async (_auth, claimed) => claimed,
+          party: {
+            allow: () => true,
+          },
         },
       }),
-    ).rejects.toThrow(/onboarding must be/u);
+    ).rejects.toThrow(/parties must implement CantonPartyPort/u);
   });
 });

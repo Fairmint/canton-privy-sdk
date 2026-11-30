@@ -5,13 +5,6 @@
  *
  * Run it with `npm run org:one-signer`.
  */
-import {
-  approveCantonPrivyOrganizationParty,
-  approveCantonPrivyOrganizationSigners,
-  approveCantonPrivyOrganizationTransaction,
-  proposeCantonPrivyOrganizationParty,
-  proposeCantonPrivyOrganizationSigners,
-} from "@fairmint/canton-privy-sdk/server";
 
 import type { SimulationState } from "../simulationService.js";
 import { proposeAcceptMintOffer } from "./acceptMintOffer.js";
@@ -47,8 +40,8 @@ export async function runOneSignerOrganization(
   log(`Created wallet ${org.walletId}, owned by a 1-of-1 key quorum.`);
 
   // 2. Propose the organization's party. Nothing is signed yet.
-  const proposal = await proposeCantonPrivyOrganizationParty({
-    ...app.partyOptions(org, ALICE),
+  const proposal = await app.organization(org).proposeParty({
+    caller: ALICE,
     partyHint: org.partyHint,
     ttlMs: 24 * HOUR,
   });
@@ -63,8 +56,8 @@ export async function runOneSignerOrganization(
     ticket: proposal.ticket,
   });
   log(`Alice's browser checked: ${checked.description.title}.`);
-  const party = await approveCantonPrivyOrganizationParty({
-    ...app.partyOptions(org, ALICE),
+  const party = await app.organization(org).approveParty({
+    caller: ALICE,
     ticket: proposal.ticket,
     approval: { userId: ALICE.userId, jwt: aliceToken },
   });
@@ -74,8 +67,8 @@ export async function runOneSignerOrganization(
   // 4. The registrar offers the organization 100 tokens; Alice proposes accepting it and approves it.
   app.offerMint(org, 100);
   const mint = await proposeAcceptMintOffer({ app, org, proposer: ALICE });
-  const accepted = await approveCantonPrivyOrganizationTransaction({
-    ...app.organizationOptions(org, ALICE),
+  const accepted = await app.organization(org).approveTransaction({
+    caller: ALICE,
     ticket: mint.ticket,
     approval: { userId: ALICE.userId, jwt: aliceToken },
   });
@@ -84,8 +77,8 @@ export async function runOneSignerOrganization(
 
   // 5. Add a backup signer (Bob), so one lost login no longer loses the organization. Alice approves it at Privy;
   //    the app stores the new signers only once the SDK reports the change executed.
-  const change = await proposeCantonPrivyOrganizationSigners({
-    ...app.signersOptions(org, ALICE),
+  const change = await app.organization(org).proposeSigners({
+    ...app.signersOptions(ALICE),
     to: {
       threshold: 1,
       userIds: [ALICE.userId, BOB.userId],
@@ -93,8 +86,8 @@ export async function runOneSignerOrganization(
     },
     ttlMs: 72 * HOUR,
   });
-  const changed = await approveCantonPrivyOrganizationSigners({
-    ...app.signersOptions(org, ALICE),
+  const changed = await app.organization(org).approveSigners({
+    ...app.signersOptions(ALICE),
     ticket: change.ticket,
     approval: { userId: ALICE.userId, jwt: aliceToken },
   });

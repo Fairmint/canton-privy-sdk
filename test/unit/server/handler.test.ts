@@ -1,7 +1,13 @@
 /** createCantonPrivyServer: the fetch-style handler over the backend, with Node's own Request and Response. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { PROTOCOL_VERSION, type Cip103Account } from "../../../src/index.js";
+import {
+  CantonPrivyError,
+  PROTOCOL_VERSION,
+  type CantonPrivyRpcRequest,
+  type Cip103Account,
+  type Cip103Command,
+} from "../../../src/index.js";
 import {
   createCantonPrivyProvider,
   createCantonPrivyFetchTransport,
@@ -10,10 +16,13 @@ import {
 import {
   TOKEN_WALLET_ACTIONS,
   allowChoices,
+  assertPrivyIdentityLinkedCantonKey,
   createCantonPrivyServer,
   createInMemoryCantonPrivyRateLimiter,
+  tokenStandardPolicy,
+  type CantonPartyPort,
+  type CantonPrivyPolicy,
   type CantonPrivyRateLimiter,
-  type CantonPrivyServerCaller,
   type CantonPrivyServerErrorEvent,
 } from "../../../src/server.js";
 import {
@@ -24,7 +33,10 @@ import {
   AUDIENCE,
   SECRET,
   SYNCHRONIZER,
+  allowAllPolicy,
   buildPreparedTransaction,
+  createAuthorizationKey,
+  createManagedAdapter,
   createEd25519Key,
   createTestLedger,
   createTestPartyLedger,
@@ -87,14 +99,30 @@ function post(
   });
 }
 
+/** The caller this suite's `authenticate` returns. */
+interface Caller {
+  readonly subject: string;
+  readonly identity: unknown;
+  readonly app: { readonly tier: string };
+}
+
+type ServerOptions = Parameters<typeof createCantonPrivyServer<Caller>>[0];
+
 async function setup(
-  options: Partial<
-    Parameters<typeof createCantonPrivyServer<{ readonly tier: string }>>[0]
-  > & {
+  options: Partial<Omit<ServerOptions, "policy" | "parties">> & {
     readonly keys?: TestKey[];
     /** With a node-sdk client, the server is createNodeSdkCantonPrivyServer's, over the node-sdk ports. */
     readonly ledgerClient?: CantonPrivyNodeSdkLedgerClient;
     readonly userId?: string;
+    /** `policy.writes`; denies by default. */
+    readonly writes?: CantonPrivyPolicy<Caller>["writes"];
+    /** `policy.account`; the linked-key check by default. */
+    readonly account?: CantonPrivyPolicy<Caller>["account"];
+    /** `policy.commands`; the token-wallet rules by default. */
+    readonly commands?: CantonPrivyPolicy<Caller>["commands"];
+    readonly party?: CantonPrivyPolicy<Caller>["party"];
+    /** The party port: the test party ledger by default, `false` for none. */
+    readonly parties?: CantonPartyPort | false;
   } = {},
 ) {
   const key = options.keys?.[0] ?? (await createEd25519Key());
@@ -103,10 +131,8 @@ async function setup(
   );
   const partyLedger = createTestPartyLedger();
   const events: CantonPrivyServerErrorEvent[] = [];
-  const verifyRequest = vi.fn(
-    async (
-      request: Request,
-    ): Promise<CantonPrivyServerCaller<{ readonly tier: string }> | null> => {
+  const authenticate = vi.fn(
+    async (request: Request): Promise<Caller | null> => {
       const token = request.headers
         .get("authorization")
         ?.replace(/^Bearer /u, "");
@@ -118,30 +144,55 @@ async function setup(
       };
     },
   );
-  const { keys: _keys, ledgerClient, userId, ...rest } = options;
+  const {
+    keys: _keys,
+    ledgerClient,
+    userId,
+    writes,
+    account,
+    commands,
+    party,
+    parties,
+    ...rest
+  } = options;
+  const policy: CantonPrivyPolicy<Caller> = {
+    writes: writes ?? (() => false),
+    account:
+      account ??
+      (async (caller, claimed) => {
+        assertPrivyIdentityLinkedCantonKey({
+          verifiedIdentity: caller.identity,
+          publicKeyDer: claimed.publicKeyDer,
+        });
+        return claimed;
+      }),
+    commands: commands ?? allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
+    ...(party !== undefined ? { party } : {}),
+  };
   const common = {
     audience: AUDIENCE,
     networkId: "canton:devnet",
     secret: SECRET,
     synchronizerId: SYNCHRONIZER,
-    verifyRequest,
-    authorizeCommand: allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
-    onboarding: { ledger: partyLedger },
+    authenticate,
+    policy,
     onError: (event: CantonPrivyServerErrorEvent) => events.push(event),
     ...rest,
   };
   const server =
     ledgerClient === undefined
-      ? await createCantonPrivyServer<{ readonly tier: string }>({
+      ? await createCantonPrivyServer<Caller>({
           ledger,
+          ...(parties === false ? {} : { parties: parties ?? partyLedger }),
           ...common,
         })
-      : await createNodeSdkCantonPrivyServer<{ readonly tier: string }>({
+      : await createNodeSdkCantonPrivyServer<Caller>({
           ...common,
+          ...(parties !== undefined ? { parties } : {}),
           ledgerClient,
           userId: userId ?? "",
         });
-  return { key, ledger, partyLedger, server, events, verifyRequest };
+  return { key, ledger, partyLedger, server, events, authenticate };
 }
 
 async function bodyOf(response: Response): Promise<Record<string, unknown>> {
@@ -195,7 +246,7 @@ describe("createCantonPrivyServer request pipeline", () => {
   });
 
   it("refuses other methods, oversize, non-JSON and unparseable bodies, each not submitted", async () => {
-    const { server, verifyRequest } = await setup({
+    const { server, authenticate } = await setup({
       limits: { maxBodyBytes: 64 },
     });
     const put = await server.handle(new Request(URL_, { method: "PUT" }));
@@ -248,12 +299,12 @@ describe("createCantonPrivyServer request pipeline", () => {
     expect(await bodyOf(charset)).toMatchObject({
       error: { code: -32700, data: { submitted: false } },
     });
-    expect(verifyRequest).not.toHaveBeenCalled();
+    expect(authenticate).not.toHaveBeenCalled();
   });
 
   it("refuses an unknown operation before authentication and budgets", async () => {
     const consume = vi.fn(() => true);
-    const { server, verifyRequest, key } = await setup({
+    const { server, authenticate, key } = await setup({
       limits: { limiter: { consume } },
     });
     for (const body of [
@@ -272,18 +323,18 @@ describe("createCantonPrivyServer request pipeline", () => {
         },
       });
     }
-    expect(verifyRequest).not.toHaveBeenCalled();
+    expect(authenticate).not.toHaveBeenCalled();
     expect(consume).not.toHaveBeenCalled();
   });
 
-  it("answers 401 / 4100 when verifyRequest refuses or throws, with the cause to onError only", async () => {
+  it("answers 401 / 4100 when authenticate refuses or throws, with the cause to onError only", async () => {
     const failure = new Error("token expired");
     const { server, key, events } = await setup({
-      verifyRequest: async (request) => {
+      authenticate: async (request) => {
         if (request.headers.get("authorization") === "Bearer boom")
           throw failure;
         if (request.headers.get("authorization") === "Bearer blank") {
-          return { subject: "", identity: null };
+          return { subject: "", identity: null, app: { tier: "gold" } };
         }
         return null;
       },
@@ -356,7 +407,7 @@ describe("createCantonPrivyServer writes gate", () => {
     expect(response.status).toBe(200);
     expect(writes).toHaveBeenCalledWith(
       expect.objectContaining({ subject: "user-1", app: { tier: "gold" } }),
-      { op: "prepare" },
+      "prepare",
     );
     const throwing = await setup({
       writes: () => {
@@ -389,12 +440,8 @@ describe("createCantonPrivyServer party records", () => {
     const readOnly = await setup({
       keys: [key],
       limits: { limiter: { consume } },
-      onboarding: {
-        ledger: createTestPartyLedger({
-          existing: [key.partyId],
-        }),
-        onAllocated: denied,
-      },
+      parties: createTestPartyLedger({ existing: [key.partyId] }),
+      party: { onAllocated: denied },
     });
     const refused = await readOnly.server.handle(post(lookup));
     expect(refused.status).toBe(400);
@@ -411,18 +458,14 @@ describe("createCantonPrivyServer party records", () => {
     const allowed = await setup({
       keys: [key],
       writes,
-      onboarding: {
-        ledger: createTestPartyLedger({
-          existing: [key.partyId],
-        }),
-        onAllocated: recorded,
-      },
+      parties: createTestPartyLedger({ existing: [key.partyId] }),
+      party: { onAllocated: recorded },
     });
     const found = await allowed.server.handle(post(lookup));
     expect(await bodyOf(found)).toEqual({
       result: { partyId: key.partyId, exists: true },
     });
-    expect(writes).toHaveBeenCalledWith(expect.anything(), { op: "findParty" });
+    expect(writes).toHaveBeenCalledWith(expect.anything(), "findParty");
     expect(recorded).toHaveBeenCalledWith(
       expect.objectContaining({ outcome: "recovered", recovered: true }),
     );
@@ -438,7 +481,7 @@ describe("createCantonPrivyServer party records", () => {
   });
 });
 
-describe("createCantonPrivyServer tokenWallet", () => {
+describe("createCantonPrivyServer command policy", () => {
   const NOW = Date.parse("2026-11-20T12:00:00.000Z");
   const DAY = 24 * 60 * 60_000;
   const iso = (offsetMs: number) => new Date(NOW + offsetMs).toISOString();
@@ -470,10 +513,12 @@ describe("createCantonPrivyServer tokenWallet", () => {
       },
     });
 
-  it("narrows the default policy's burns with tokenWallet.burn", async () => {
+  it("narrows the default policy's burns with tokenStandardPolicy({ burn })", async () => {
     const { server, key } = await setup({
-      authorizeCommand: undefined as never,
-      tokenWallet: { burn: { maxExecuteBeforeMs: 8 * DAY } },
+      commands: tokenStandardPolicy({
+        burn: { maxExecuteBeforeMs: 8 * DAY },
+        now: () => NOW,
+      }),
       writes: () => true,
       now: () => NOW,
     });
@@ -488,24 +533,29 @@ describe("createCantonPrivyServer tokenWallet", () => {
     expect(ok.status).toBe(200);
   });
 
-  it("refuses tokenWallet with authorizeCommand, and a tokenWallet that is not an object of burn", async () => {
-    // setup passes the token-wallet rules as authorizeCommand.
-    await expect(
-      setup({ tokenWallet: { burn: { maxExecuteBeforeMs: 8 * DAY } } }),
-    ).rejects.toMatchObject({
-      code: "INVALID_SIGNING_REQUEST",
-      message: expect.stringMatching(/authorizeCommand/u),
-    });
-    for (const tokenWallet of ["narrow", null, [], { burns: {} }]) {
+  it("refuses a policy that is not { writes, account, commands?, party?, organization? }", async () => {
+    for (const policy of [
+      null,
+      {},
+      { writes: () => true },
+      { writes: () => true, account: async () => null, tokenWallet: {} },
+      { writes: () => true, account: async () => null, commands: () => true },
+      {
+        writes: () => true,
+        account: async () => null,
+        party: { authorizeParty: () => true },
+      },
+    ]) {
       await expect(
-        setup({
-          authorizeCommand: undefined as never,
-          tokenWallet: tokenWallet as never,
+        createCantonPrivyServer({
+          ledger: createTestLedger(),
+          audience: AUDIENCE,
+          networkId: "canton:devnet",
+          secret: SECRET,
+          synchronizerId: SYNCHRONIZER,
+          policy: policy as never,
         }),
-      ).rejects.toMatchObject({
-        code: "INVALID_SIGNING_REQUEST",
-        message: expect.stringMatching(/tokenWallet/u),
-      });
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     }
   });
 });
@@ -583,14 +633,15 @@ describe("createCantonPrivyServer rate limits", () => {
 });
 
 describe("createCantonPrivyServer end to end", () => {
-  it("onboards, recovers and transacts through the default linked-key check", async () => {
+  it("onboards, recovers and transacts through the linked-key check", async () => {
     const key = await createEd25519Key();
     const onAllocated = vi.fn();
     const partyLedger = createTestPartyLedger();
     const { server, ledger } = await setup({
       keys: [key],
       writes: () => true,
-      onboarding: { ledger: partyLedger, onAllocated },
+      parties: partyLedger,
+      party: { onAllocated },
     });
     const ops: string[] = [];
     const backend = createCantonPrivyFetchTransport({
@@ -621,7 +672,7 @@ describe("createCantonPrivyServer end to end", () => {
     ]);
     expect(onAllocated).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        auth: expect.objectContaining({ subject: "user-1" }) as unknown,
+        caller: expect.objectContaining({ subject: "user-1" }) as unknown,
         outcome: "created",
         recovered: false,
       }),
@@ -704,7 +755,6 @@ describe("createCantonPrivyServer end to end", () => {
       writes: () => true,
       ledgerClient,
       userId: "app-user",
-      onboarding: {},
     });
     const backend = createCantonPrivyFetchTransport({
       url: URL_,
@@ -748,13 +798,14 @@ describe("createCantonPrivyServer end to end", () => {
     ]) {
       const { server } = await setup({
         keys: [key],
-        verifyRequest: async () => ({
+        authenticate: async () => ({
           subject: "user-1",
           identity: {
             linked_accounts: [
               { type: "wallet", address: key.address, ...account },
             ],
           },
+          app: { tier: "gold" },
         }),
       });
       const response = await server.handle(post(ledgerEndBody(key)));
@@ -763,9 +814,9 @@ describe("createCantonPrivyServer end to end", () => {
     }
   });
 
-  it("turns onboarding off with onboarding: false", async () => {
+  it("offers no party onboarding without a party port", async () => {
     const { server, key } = await setup({
-      onboarding: false,
+      parties: false,
       writes: () => true,
     });
     for (const body of [
@@ -800,10 +851,14 @@ describe("createCantonPrivyServer secrets", () => {
       keys: [key],
       secret,
       writes: () => true,
-      verifyRequest: async (request) => {
+      authenticate: async (request) => {
         const header = request.headers.get("authorization");
         if (header === `Bearer ${token}`) {
-          return { subject: "user-1", identity: identityFor(key) };
+          return {
+            subject: "user-1",
+            identity: identityFor(key),
+            app: { tier: "gold" },
+          };
         }
         throw new Error("bad token");
       },
@@ -1010,7 +1065,8 @@ describe("createCantonPrivyServer construction", () => {
     networkId: "canton:devnet",
     secret: SECRET,
     synchronizerId: SYNCHRONIZER,
-    verifyRequest: async () => null,
+    authenticate: async () => null,
+    policy: { writes: () => false, account: async () => null },
   };
   const ledgerClient = {
     getApiUrl: () => "https://participant.example",
@@ -1020,7 +1076,7 @@ describe("createCantonPrivyServer construction", () => {
 
   it("requires ledger", async () => {
     await expect(createCantonPrivyServer(base as never)).rejects.toThrowError(
-      /ledger is required/u,
+      /ledger must implement CantonLedgerPort/u,
     );
     // node-sdk's client and user are not options here: without ledger, they are refused as a missing ledger.
     for (const withoutLedger of [
@@ -1032,7 +1088,9 @@ describe("createCantonPrivyServer construction", () => {
         createCantonPrivyServer({ ...base, ...withoutLedger } as never),
       ).rejects.toMatchObject({
         code: "INVALID_SIGNING_REQUEST",
-        message: expect.stringMatching(/ledger is required/u),
+        message: expect.stringMatching(
+          /ledger must implement CantonLedgerPort/u,
+        ),
       });
     }
   });
@@ -1048,7 +1106,6 @@ describe("createCantonPrivyServer construction", () => {
         createCantonPrivyServer({
           ...base,
           ledger: createTestLedger(),
-          onboarding: false,
           hashingSchemeVersion: hashingSchemeVersion as never,
         }),
       ).rejects.toMatchObject({
@@ -1124,14 +1181,14 @@ describe("createCantonPrivyServer construction", () => {
     expect(typeof server.handle).toBe("function");
   });
 
-  it("createNodeSdkCantonPrivyServer keeps onboarding off, or an onboarding.ledger the app passes", async () => {
-    const caller = { subject: "s", identity: {}, app: undefined };
+  it("createNodeSdkCantonPrivyServer keeps onboarding off, or a party port the app passes", async () => {
+    const caller = { subject: "s" };
     const off = await createNodeSdkCantonPrivyServer({
       ...base,
-      verifyRequest: async () => caller,
+      authenticate: async () => caller,
       ledgerClient,
       userId: "app-user",
-      onboarding: false,
+      parties: false,
     });
     const get = new Request(URL_, {
       method: "GET",
@@ -1155,11 +1212,13 @@ describe("createCantonPrivyServer construction", () => {
         throw new Error("unexpected POST");
       },
     };
-    const { server, partyLedger } = await setup({
+    const partyLedger = createTestPartyLedger();
+    const { server } = await setup({
       keys: [key],
       writes: () => true,
       ledgerClient: untouched,
       userId: "app-user",
+      parties: partyLedger,
     });
     const backend = createCantonPrivyFetchTransport({
       url: URL_,
@@ -1182,12 +1241,12 @@ describe("createCantonPrivyServer construction", () => {
     expect(calls).toEqual([]);
   });
 
-  it("refuses a bad network, verifyRequest, limits, ttlMs, and onboarding without a party ledger", async () => {
+  it("refuses a bad network, authenticate, limits, ttlMs, and a party port that is not one", async () => {
     const ledger = createTestLedger();
-    const withLedger = { ...base, ledger, onboarding: false as const };
+    const withLedger = { ...base, ledger };
     for (const options of [
       { ...withLedger, networkId: "devnet" },
-      { ...withLedger, verifyRequest: undefined as never },
+      { ...withLedger, authenticate: "nope" as never },
       { ...withLedger, limits: { readsPerMinute: 0 } },
       { ...withLedger, limits: { writesPerMinute: 1.5 } },
       { ...withLedger, limits: { maxBodyBytes: 17 * 1024 * 1024 } },
@@ -1196,7 +1255,7 @@ describe("createCantonPrivyServer construction", () => {
       { ...withLedger, ttlMs: 25 * 60 * 60_000 },
       { ...withLedger, ttlMs: 24 * 60 * 60_000 + 1 },
       { ...withLedger, ttlMs: 0 },
-      { ...base, ledger },
+      { ...withLedger, parties: {} as never },
     ]) {
       await expect(createCantonPrivyServer(options)).rejects.toMatchObject({
         code: "INVALID_SIGNING_REQUEST",
@@ -1213,5 +1272,197 @@ describe("createCantonPrivyServer construction", () => {
     await expect(
       createCantonPrivyServer({ ...withLedger, ttlMs: 24 * 60 * 60_000 }),
     ).resolves.toBeDefined();
+  });
+});
+
+describe("createCantonPrivyServer caller, call and serverWallet", () => {
+  const callerOf = (key: TestKey): Caller => ({
+    subject: "user-1",
+    identity: identityFor(key),
+    app: { tier: "gold" },
+  });
+
+  it("skips authenticate when handle is given a caller, and refuses a caller it cannot name", async () => {
+    const { server, authenticate, key } = await setup();
+    const answered = await server.handle(
+      post(ledgerEndBody(key), { token: "nobody" }),
+      { caller: callerOf(key) },
+    );
+    expect(answered.status).toBe(200);
+    expect(authenticate).not.toHaveBeenCalled();
+    const unnamed = await server.handle(post(ledgerEndBody(key)), {
+      caller: { ...callerOf(key), subject: "" },
+    });
+    expect(unnamed.status).toBe(401);
+    expect(await bodyOf(unnamed)).toMatchObject({
+      error: { code: 4100, data: { submitted: false } },
+    });
+  });
+
+  it("answers 401 without authenticate, unless handle is given a caller", async () => {
+    const key = await createEd25519Key();
+    const server = await createCantonPrivyServer<Caller>({
+      ledger: createTestLedger(),
+      audience: AUDIENCE,
+      networkId: "canton:devnet",
+      secret: SECRET,
+      synchronizerId: SYNCHRONIZER,
+      policy: {
+        writes: () => false,
+        account: async (_caller, claimed) => claimed,
+      },
+    });
+    expect((await server.handle(post(ledgerEndBody(key)))).status).toBe(401);
+    expect(
+      (
+        await server.handle(post(ledgerEndBody(key)), {
+          caller: callerOf(key),
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  it("answers a rate limit with retryAfterMs", async () => {
+    const { server, key } = await setup({
+      limits: { limiter: { consume: () => false } },
+    });
+    const response = await server.handle(post(ledgerEndBody(key)));
+    expect(response.status).toBe(429);
+    expect(await bodyOf(response)).toMatchObject({
+      error: {
+        code: -32005,
+        data: {
+          category: "rate-limited",
+          retryAfterMs: 60_000,
+          submitted: false,
+        },
+      },
+    });
+  });
+
+  it("call runs the same RPC without HTTP: the writes gate, the operations a caller may send, then the backend", async () => {
+    const writes = vi.fn(() => false);
+    const { server, key, ledger } = await setup({ writes });
+    const caller = callerOf(key);
+    const asBody = (body: unknown) => body as CantonPrivyRpcRequest;
+    await expect(
+      server.call(asBody(ledgerEndBody(key)), caller),
+    ).resolves.toEqual({ status: 200, body: { result: { offset: 5 } } });
+    await expect(
+      server.call(asBody(prepareBody(key)), caller),
+    ).resolves.toMatchObject({
+      status: 400,
+      body: {
+        error: {
+          code: -32000,
+          data: { category: "not-allowed", submitted: false },
+        },
+      },
+    });
+    expect(writes).toHaveBeenCalledWith(caller, "prepare");
+    expect(ledger.prepareSubmission).not.toHaveBeenCalled();
+    // organizationAction is the organization facade's alone.
+    await expect(
+      server.call(
+        asBody(envelope("organizationAction", accountOf(key), {})),
+        caller,
+      ),
+    ).resolves.toMatchObject({
+      status: 404,
+      body: { error: { code: -32601, data: { submitted: false } } },
+    });
+  });
+
+  it("serverWallet needs the privy option and takes the spec without an adapter", async () => {
+    const { server } = await setup();
+    const authorizationKey = await createAuthorizationKey();
+    const spec = {
+      kind: "server" as const,
+      resourceKey: "devnet/5n/user-1",
+      displayName: "User 1 Canton wallet",
+      authorizationKey,
+      policy: allowAllPolicy(),
+    };
+    expect(() => server.serverWallet(spec)).toThrow(
+      expect.objectContaining({
+        code: "INVALID_SIGNING_REQUEST",
+        message: expect.stringContaining("privy") as unknown,
+      }) as Error,
+    );
+  });
+
+  it("serverWallet onboards and transacts in process, asking the policy but not writes, and throws only CantonPrivyError", async () => {
+    const key = await createEd25519Key("treasury");
+    const authorizationKey = await createAuthorizationKey();
+    const adapter = createManagedAdapter(key, authorizationKey, {
+      existing: false,
+    });
+    const writes = vi.fn(() => false);
+    const account = vi.fn(async (caller: Caller, claimed: Cip103Account) =>
+      caller.subject === "treasury-job" ? claimed : null,
+    );
+    const { server, ledger } = await setup({
+      keys: [key],
+      writes,
+      account,
+      privy: adapter,
+    });
+    const wallet = server.serverWallet({
+      kind: "server",
+      resourceKey: "devnet/5n/treasury",
+      displayName: "Treasury",
+      authorizationKey,
+      policy: allowAllPolicy(),
+    });
+    const job: Caller = {
+      subject: "treasury-job",
+      identity: null,
+      app: { tier: "gold" },
+    };
+    const onboarded = await wallet.onboard({
+      caller: job,
+      allowCreate: true,
+      partyHint: "treasury",
+    });
+    expect(onboarded).toMatchObject({
+      partyId: key.partyId.replace(/^[^:]+/u, "treasury"),
+      outcome: "created",
+    });
+    const provider = await wallet.provider({
+      caller: job,
+      partyId: onboarded.partyId,
+    });
+    await expect(
+      provider.request({
+        method: "prepareExecuteAndWait",
+        params: {
+          commands: [
+            (prepareBody(key).params as { command: Cip103Command }).command,
+          ],
+        },
+      }),
+    ).resolves.toMatchObject({ tx: { status: "executed" } });
+    expect(ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    expect(writes).not.toHaveBeenCalled();
+    expect(account).toHaveBeenCalledWith(
+      job,
+      expect.objectContaining({ partyId: onboarded.partyId }),
+      "prepare",
+    );
+
+    // A backend refusal reaches the app as the SDK's error.
+    const refused = await wallet
+      .onboard({
+        caller: { ...job, subject: "someone-else" },
+        allowCreate: false,
+        partyHint: "treasury",
+      })
+      .catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(CantonPrivyError);
+    expect(refused).toMatchObject({
+      code: "POLICY_DENIED",
+      rpcCode: 4100,
+      outcome: "not-submitted",
+    });
   });
 });

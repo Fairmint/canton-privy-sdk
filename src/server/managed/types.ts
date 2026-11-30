@@ -331,7 +331,6 @@ export interface CantonPrivyServerWalletSpec {
   readonly displayName: string;
   /** A pre-resolved application authorization key, normally shared by one deployment stage. */
   readonly authorizationKey: PrivyAuthorizationKeyRef;
-  readonly privy: CantonPrivyServerWalletAdapter;
   readonly policy: PrivyServerWalletPolicy;
   /**
    * An organization wallet: owned by this Privy key quorum instead of `authorizationKey` alone, and checked against it
@@ -341,6 +340,11 @@ export interface CantonPrivyServerWalletSpec {
   readonly keyQuorum?: PrivyKeyQuorumOwner;
   /** The wallet's additional signers (Privy key quorum IDs), exactly. Defaults to none. */
   readonly additionalSignerIds?: readonly string[];
+}
+
+/** A server wallet's spec with the Privy adapter it uses (the server's `privy` option). Internal. */
+export interface ServerWalletConfig extends CantonPrivyServerWalletSpec {
+  readonly privy: CantonPrivyServerWalletAdapter;
 }
 
 /**

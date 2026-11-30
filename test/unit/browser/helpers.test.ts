@@ -231,11 +231,18 @@ describe("isCantonPrivyUserRejection", () => {
   });
 
   it("treats everything else as a failure", () => {
+    // A server wallet's policy denial is its own code, never 4001.
     expect(
       isCantonPrivyUserRejection(
-        new CantonProviderError(4001, "denied", {
+        new CantonProviderError(-32000, "denied", {
+          category: "not-allowed",
           backendCode: "MANAGED_POLICY_DENIED",
         }),
+      ),
+    ).toBe(false);
+    expect(
+      isCantonPrivyUserRejection(
+        new CantonPrivyError("MANAGED_POLICY_DENIED", "policy", "denied"),
       ),
     ).toBe(false);
     expect(

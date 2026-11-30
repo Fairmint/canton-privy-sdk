@@ -24,11 +24,11 @@ import {
 } from "../../../../src/index.js";
 import { readPreparedCommand } from "../../../../src/internal/prepared-command.js";
 import {
-  proposeCantonPrivyOrganizationParty,
-  proposeCantonPrivyOrganizationTransaction,
   type CantonPrivyOrganizationPartyTicket,
   type CantonPrivyOrganizationTicket,
 } from "../../../../src/server.js";
+import { proposeCantonPrivyOrganizationParty } from "../../../../src/server/organization/party.js";
+import { proposeCantonPrivyOrganizationTransaction } from "../../../../src/server/organization/transaction.js";
 import {
   ALICE,
   HOUR,

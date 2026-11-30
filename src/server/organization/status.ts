@@ -17,7 +17,7 @@ import {
   wasAbortedBeforeDispatch,
 } from "../../provider/seam.js";
 import { verifyHashSignature } from "../../internal/signature.js";
-import type { CantonPrivyOrganizationOperationKind } from "../backend/options.js";
+import type { CantonPrivyOrganizationOperationKind } from "../../core/policy-types.js";
 import { signatureHexToBytes } from "../managed/seam.js";
 import type {
   PrivyIntentRecord,
@@ -151,7 +151,7 @@ export async function organizationPartyStatus(
         bindingToken: prepared.bindingToken,
         publicKeyDer: org.account.publicKeyDer,
         signatureBase64,
-        // Only an organization's proposal, so the backend asks `organization.authorizeActor` and claims it once.
+        // Only an organization's proposal, so the backend asks `policy.organization.actor` and claims it once.
         organization: true,
       },
       signal ? { signal } : {},
@@ -419,7 +419,7 @@ export async function organizationStatus(
         bindingToken: prepared.bindingToken,
         publicKeyDer: org.account.publicKeyDer,
         signatureBase64,
-        // Only an organization operation's token, so the backend asks `organization.authorizeActor` for `execute`.
+        // Only an organization operation's token, so the backend asks `policy.organization.actor` for `execute`.
         organization: true,
       },
       signal ? { signal } : {},

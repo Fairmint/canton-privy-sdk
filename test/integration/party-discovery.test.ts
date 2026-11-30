@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   PROTOCOL_VERSION,
+  CantonPrivyError,
   CantonProviderError,
   suggestCantonPrivyPartyHint,
   type Cip103Account,
@@ -19,10 +20,9 @@ import {
 } from "../../src/browser.js";
 import {
   CantonPrivyPartyRefusedError,
-  createCantonPrivyBackend,
+  assertPrivyIdentityLinkedCantonKey,
   createCantonPrivyServer,
   type CantonPrivyPartyAllocateInput,
-  type CantonPrivyServerAllocateInput,
 } from "../../src/server.js";
 import {
   createNodeSdkPartyPort,
@@ -39,6 +39,9 @@ import {
   type TestKey,
   privyCantonWallet,
   signRawHashWith,
+  backendFor,
+  decide,
+  NETWORK_ID,
 } from "../support/index.js";
 import { RPC_PROTOCOL } from "../../src/core/wire.js";
 import { bytesToBase64 } from "../../src/core/encoding.js";
@@ -68,28 +71,46 @@ function accountOf(key: TestKey, partyHint = "alice"): Cip103Account {
   };
 }
 
+/** A caller the server's `authenticate` returns in these suites. */
+interface Caller {
+  readonly subject: string;
+  readonly identity: unknown;
+  readonly app?: { readonly tier: string };
+}
+
+/** The linked-key check: the claimed key must be a Privy canton embedded wallet linked to the caller's identity. */
+async function linkedKeyAccount(
+  caller: Caller,
+  claimed: Cip103Account,
+): Promise<Cip103Account> {
+  assertPrivyIdentityLinkedCantonKey({
+    verifiedIdentity: caller.identity,
+    publicKeyDer: claimed.publicKeyDer,
+  });
+  return claimed;
+}
+
 async function backendWith(
   partyLedger: PartyLedger | null,
   allocate?: (input: CantonPrivyPartyAllocateInput<string>) => Promise<void>,
   onAllocated?: () => void,
 ) {
-  return createCantonPrivyBackend<string>({
+  return backendFor<string>({
+    networkId: NETWORK_ID,
     audience: AUDIENCE,
     secret: SECRET,
     ledger: createTestLedger(),
     synchronizerId: SYNCHRONIZER,
-    resolveAccount: async (_auth, claimed) => claimed,
-    authorizeCommand: () => true,
-    ...(partyLedger
-      ? {
-          onboarding: {
-            ledger: partyLedger,
-            authorizeParty: () => true,
-            ...(allocate ? { allocate } : {}),
-            ...(onAllocated ? { onAllocated } : {}),
-          },
-        }
-      : {}),
+    ...(partyLedger ? { parties: partyLedger } : {}),
+    policy: {
+      writes: () => true,
+      account: async (_auth, claimed) => claimed,
+      commands: decide(() => true),
+      party: {
+        ...(allocate ? { allocate } : {}),
+        ...(onAllocated ? { onAllocated } : {}),
+      },
+    },
   });
 }
 
@@ -839,7 +860,12 @@ describe("listCantonPrivyParties and the default onboarding", () => {
       await expect(
         listCantonPrivyParties({ wallet: walletOf(key), transport: refusing }),
         String(code),
-      ).rejects.toMatchObject({ code, data: { submitted: false } });
+      ).rejects.toMatchObject({
+        name: "CantonPrivyError",
+        rpcCode: code,
+        outcome: "not-submitted",
+        safeContext: { submitted: false },
+      });
       const wallet = walletOf(key);
       await expect(
         onboardCantonPrivyParty({
@@ -848,7 +874,12 @@ describe("listCantonPrivyParties and the default onboarding", () => {
           transport: refusing,
         }),
         String(code),
-      ).rejects.toMatchObject({ code, data: { submitted: false } });
+      ).rejects.toMatchObject({
+        name: "CantonPrivyError",
+        rpcCode: code,
+        outcome: "not-submitted",
+        safeContext: { submitted: false },
+      });
       // Nothing looked up, prepared, approved or signed.
       expect(ops, String(code)).toEqual(["listParties", "listParties"]);
       expect(partyLedger.findPartyMock).not.toHaveBeenCalled();
@@ -873,7 +904,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
         networkId: "canton:devnet",
         secret: SECRET,
         synchronizerId: SYNCHRONIZER,
-        verifyRequest: async () => ({
+        authenticate: async () => ({
           subject: "user-1",
           identity: {
             linked_accounts: [
@@ -886,8 +917,12 @@ describe("listCantonPrivyParties and the default onboarding", () => {
             ],
           },
         }),
-        writes,
-        onboarding: { ledger: partyLedger, onAllocated },
+        parties: partyLedger,
+        policy: {
+          writes,
+          account: linkedKeyAccount,
+          party: { onAllocated },
+        },
       });
       const ops: string[] = [];
       const backend = createCantonPrivyFetchTransport({
@@ -916,23 +951,35 @@ describe("listCantonPrivyParties and the default onboarding", () => {
       existing: [`wallet::${key.fingerprint}`],
     });
     // A resolveAccount that allows only some ops.
-    const backend = await createCantonPrivyBackend<string>({
+    const backend = await backendFor<string>({
+      networkId: NETWORK_ID,
       audience: AUDIENCE,
       secret: SECRET,
       ledger: createTestLedger(),
       synchronizerId: SYNCHRONIZER,
-      resolveAccount: async (_auth, claimed, context) =>
-        ["findParty", "prepareParty", "allocateParty"].includes(context.op)
-          ? claimed
-          : null,
-      authorizeCommand: () => true,
-      onboarding: { ledger: partyLedger, authorizeParty: () => true },
+      parties: partyLedger,
+      policy: {
+        writes: () => true,
+        account: async (_auth, claimed, context) =>
+          ["findParty", "prepareParty", "allocateParty"].includes(context)
+            ? claimed
+            : null,
+        commands: decide(() => true),
+        party: {
+          allow: () => true,
+        },
+      },
     });
     const ops: string[] = [];
     const client = clientFor(backend, ops);
     await expect(
       listCantonPrivyParties({ wallet: walletOf(key), transport: client }),
-    ).rejects.toMatchObject({ code: 4100, data: { submitted: false } });
+    ).rejects.toMatchObject({
+      code: "POLICY_DENIED",
+      rpcCode: 4100,
+      outcome: "not-submitted",
+      safeContext: { submitted: false },
+    });
     const wallet = walletOf(key);
     await expect(
       onboardCantonPrivyParty({
@@ -940,7 +987,12 @@ describe("listCantonPrivyParties and the default onboarding", () => {
         audience: AUDIENCE,
         transport: client,
       }),
-    ).rejects.toMatchObject({ code: 4100, data: { submitted: false } });
+    ).rejects.toMatchObject({
+      code: "POLICY_DENIED",
+      rpcCode: 4100,
+      outcome: "not-submitted",
+      safeContext: { submitted: false },
+    });
     expect(ops).toEqual(["listParties", "listParties"]);
     expect(partyLedger.listPartiesMock).not.toHaveBeenCalled();
     expect(partyLedger.findPartyMock).not.toHaveBeenCalled();
@@ -1173,7 +1225,7 @@ describe("onboarding allocate hook", () => {
     });
     expect(partyLedger.allocate).toHaveBeenCalledTimes(1);
     expect(hook.mock.calls[0]?.[0]).toMatchObject({
-      auth: "session",
+      caller: "session",
       partyId: `alice::${key.fingerprint}`,
       partyHint: "alice",
       account: { partyId: `alice::${key.fingerprint}` },
@@ -1225,8 +1277,13 @@ describe("onboarding allocate hook", () => {
       transport: clientFor(backend),
       partyHint: "alice",
     }).catch((error: unknown) => error);
-    expect(refused).toBeInstanceOf(CantonProviderError);
-    expect(refused).toMatchObject({ code: -32000, reason });
+    expect(refused).toBeInstanceOf(CantonPrivyError);
+    expect(refused).toMatchObject({
+      code: "POLICY_DENIED",
+      rpcCode: -32000,
+      category: "not-allowed",
+      reason,
+    });
     expect(partyLedger.allocate).not.toHaveBeenCalled();
   });
 
@@ -1262,19 +1319,23 @@ describe("onboarding allocate hook", () => {
   it("answers authorizeParty's refusal with its reason before anything is prepared", async () => {
     const key = await createEd25519Key();
     const partyLedger = createTestPartyLedger();
-    const backend = await createCantonPrivyBackend<string>({
+    const backend = await backendFor<string>({
+      networkId: NETWORK_ID,
       audience: AUDIENCE,
       secret: SECRET,
       ledger: createTestLedger(),
       synchronizerId: SYNCHRONIZER,
-      resolveAccount: async (_auth, claimed) => claimed,
-      authorizeCommand: () => true,
-      onboarding: {
-        ledger: partyLedger,
-        authorizeParty: () => {
-          throw new CantonPrivyPartyRefusedError("held", {
-            reason: "stored-elsewhere",
-          });
+      parties: partyLedger,
+      policy: {
+        writes: () => true,
+        account: async (_auth, claimed) => claimed,
+        commands: decide(() => true),
+        party: {
+          allow: () => {
+            throw new CantonPrivyPartyRefusedError("held", {
+              reason: "stored-elsewhere",
+            });
+          },
         },
       },
     });
@@ -1392,24 +1453,20 @@ describe("onboarding allocate hook", () => {
   it("createCantonPrivyServer hands the hook the verified caller, and lists parties without the writes gate", async () => {
     const key = await createEd25519Key();
     const partyLedger = createTestPartyLedger();
-    const hook = vi.fn(
-      async (
-        input: CantonPrivyServerAllocateInput<{ readonly tier: string }>,
-      ) => {
-        if (input.caller.app?.tier !== "gold") {
-          throw new CantonPrivyPartyRefusedError();
-        }
-        await input.allocate();
-      },
-    );
+    const hook = vi.fn(async (input: CantonPrivyPartyAllocateInput<Caller>) => {
+      if (input.caller.app?.tier !== "gold") {
+        throw new CantonPrivyPartyRefusedError();
+      }
+      await input.allocate();
+    });
     const writes = vi.fn(() => true);
-    const server = await createCantonPrivyServer<{ readonly tier: string }>({
+    const server = await createCantonPrivyServer<Caller>({
       ledger: createTestLedger(),
       audience: AUDIENCE,
       networkId: "canton:devnet",
       secret: SECRET,
       synchronizerId: SYNCHRONIZER,
-      verifyRequest: async () => ({
+      authenticate: async () => ({
         subject: "user-1",
         identity: {
           linked_accounts: [
@@ -1423,8 +1480,8 @@ describe("onboarding allocate hook", () => {
         },
         app: { tier: "gold" },
       }),
-      writes,
-      onboarding: { ledger: partyLedger, allocate: hook },
+      parties: partyLedger,
+      policy: { writes, account: linkedKeyAccount, party: { allocate: hook } },
     });
     const backend = createCantonPrivyFetchTransport({
       url: "https://app.example/api/canton",

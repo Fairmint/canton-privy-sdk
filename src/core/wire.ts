@@ -71,10 +71,10 @@ export interface CantonPrivyRpcOps {
       readonly synchronizerId?: string;
       readonly packageIdSelectionPreference?: readonly string[];
       /**
-       * An organization (key-quorum) wallet's operation: the backend asks its `organization.authorizeActor` hook
+       * An organization (key-quorum) wallet's operation: the backend asks its `policy.organization.actor` hook
        * (`propose`, and `execute` later), and `ttlMs` (for approval that waits on several people) may be longer than the
        * backend's own `ttlMs`, up to its `organization.maxTtlMs`. Refused by a backend without `organization`, and
-       * required for an account the backend's `resolveAccount` marks an organization's.
+       * required for an account the backend's `policy.account` marks an organization's.
        */
       readonly organization?: { readonly ttlMs?: number };
     };
@@ -85,7 +85,7 @@ export interface CantonPrivyRpcOps {
     readonly params: CantonPrivySignedSubmission & {
       /**
        * Set (true) by the organization functions: the binding token must be an organization operation's (prepared with
-       * `organization`), so the backend's `organization.authorizeActor` hook is asked for `execute`. Refused (-32602,
+       * `organization`), so the backend's `policy.organization.actor` hook is asked for `execute`. Refused (-32602,
        * `submitted: false`) otherwise, before the replay claim.
        */
       readonly organization?: true;
@@ -114,9 +114,9 @@ export interface CantonPrivyRpcOps {
       readonly partyHint: string;
       /**
        * An organization's party proposal (a key-quorum wallet's party, approved over time): the backend asks its
-       * `organization.authorizeActor` hook (`propose`, kind `party`), and `ttlMs` may be up to its
+       * `policy.organization.actor` hook (`propose`, kind `party`), and `ttlMs` may be up to its
        * `organization.maxPartyTtlMs` (7 days at most). Refused by a backend without `organization`, and required for
-       * an account the backend's `resolveAccount` marks an organization's.
+       * an account the backend's `policy.account` marks an organization's.
        */
       readonly organization?: { readonly ttlMs?: number };
     };
@@ -127,9 +127,9 @@ export interface CantonPrivyRpcOps {
     readonly params: CantonPrivySignedSubmission & {
       /**
        * Set (true) by the organization party functions: the binding token must be an organization's party proposal, so
-       * the backend asks `organization.authorizeActor` (`execute`, kind `party`) and claims the proposal in its replay
+       * the backend asks `policy.organization.actor` (`execute`, kind `party`) and claims the proposal in its replay
        * store, allocating it at most once. An organization's proposal sent without it is refused (-32602), and so is
-       * any allocation without it for an account the backend's `resolveAccount` marks an organization's.
+       * any allocation without it for an account the backend's `policy.account` marks an organization's.
        */
       readonly organization?: true;
     };
@@ -147,7 +147,7 @@ export interface CantonPrivyRpcOps {
   /**
    * Asks the backend whether the caller may approve, reject or close an organization operation it prepared: it checks the
    * binding token (this backend's, this account's, unexpired, an organization operation) and then its
-   * `organization.authorizeActor` hook. Nothing is signed or submitted. Server only: the organization functions call it
+   * `policy.organization.actor` hook. Nothing is signed or submitted. Server only: the organization functions call it
    * in-process, and `createCantonPrivyServer` does not serve it. The result carries the operation as the binding token
    * authenticates it, so the caller acts only on that operation's payload, never on fields it was handed alongside.
    */
@@ -156,7 +156,7 @@ export interface CantonPrivyRpcOps {
    * Every party of the account's key that this participant knows: the parties whose namespace is the key's
    * fingerprint (parties of the key on other participants are not visible). The account is any party ID in that
    * namespace (the browser sends its first requested hint's party ID, `hints[0]::fingerprint`); only its key counts,
-   * so `resolveAccount` must not require the app's own party record for it. `hints` (at most 8) are looked up exactly
+   * so `policy.account` must not require the app's own party record for it. `hints` (at most 8) are looked up exactly
    * as well when the participant's list does not show them, so a hint the app is about to suggest or recover is never
    * missed. A read: it creates and records nothing.
    */

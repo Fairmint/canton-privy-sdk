@@ -22,6 +22,7 @@ import { describeCantonPrivySigningIntent } from "../core/intent.js";
 import {
   CantonProviderError,
   CIP103_ERROR_CODES as CODES,
+  withCantonPrivyErrors,
 } from "../core/rpc-errors.js";
 import {
   type CantonInstrumentId,
@@ -40,8 +41,17 @@ import {
   SPLICE_REQUESTED_AT_MAX_AGE_MS,
   SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS,
 } from "../internal/token-wallet.js";
-import { ORGANIZATION_MAX_TTL_MS } from "../server/backend/options.js";
+import { serverContextOf } from "../server/backend/create.js";
+import {
+  type CantonPrivyServer,
+  ORGANIZATION_MAX_TTL_MS,
+} from "../server/backend/options.js";
+import {
+  bindServerWallet,
+  inProcessBackend,
+} from "../server/managed/facade.js";
 import { createCantonPrivyProvider } from "../server/managed/provider.js";
+import type { CantonPrivyServerWalletSpec } from "../server/managed/types.js";
 import type {
   CantonPrivyOrganizationTokenAction,
   CantonPrivyOrganizationTokenActions,
@@ -193,13 +203,18 @@ export interface CantonPrivyOrganizationTokenWallet<
 export type CantonPrivyNodeSdkOrganizationTokenWalletOptions<
   A extends CantonPrivyOrganizationTokenAction,
   TAuth,
-> = Omit<CantonPrivyOrganizationOptions<TAuth>, "signal"> & {
+> = Omit<
+  CantonPrivyOrganizationOptions<TAuth>,
+  "signal" | "wallet" | "audience" | "backend"
+> & {
+  /** The server the proposals are prepared on (its audience, network and `privy` adapter). */
+  readonly server: CantonPrivyServer<TAuth>;
+  /** The organization's wallet, with `keyQuorum`. */
+  readonly wallet: CantonPrivyServerWalletSpec;
   /** The declared actions (`cantonPrivyOrganizationTokenActions`): the only ones `propose` takes. */
   readonly actions: CantonPrivyOrganizationTokenActions<A>;
   /** The DA network the participant is on. */
   readonly network: WalletOptions["network"];
-  /** `canton:<name>`, for example `canton:devnet`. */
-  readonly networkId: string;
   /**
    * The longest approval window a proposal asks for: from 1 minute to 24 hours, 24 hours by default. Keep it at most
    * the backend's `organization.maxTtlMs`. An offer's own deadline and a transfer's or burn's settlement window shorten
@@ -291,14 +306,18 @@ export async function createNodeSdkCantonPrivyOrganizationTokenWallet<
   }
   const now = options.now ?? Date.now;
   const { partyId, network } = options;
+  const server = serverContextOf(options.server);
+  const organizationWallet = bindServerWallet(server, options.wallet, "wallet");
+  const backend = inProcessBackend(server);
+  const { audience, networkId } = server.options;
   // Checks the wallet against Privy now; reads go through it as the party. It never signs here: every submission is
   // caught by the capturing provider below.
   const managed = await createCantonPrivyProvider({
-    wallet: options.wallet,
-    audience: options.audience,
+    wallet: organizationWallet,
+    audience,
     partyId,
-    networkId: options.networkId,
-    backend: options.backend,
+    networkId,
+    backend,
     auth: options.auth,
     ...(options.now !== undefined ? { now: options.now } : {}),
   });
@@ -525,10 +544,10 @@ export async function createNodeSdkCantonPrivyOrganizationTokenWallet<
       ttlMs = transferTtl(command.requestedAt, at, ttlMs);
     }
     const draft = await prepareCantonPrivyOrganizationTransaction({
-      wallet: options.wallet,
-      audience: options.audience,
+      wallet: organizationWallet,
+      audience,
       partyId,
-      backend: options.backend,
+      backend,
       auth: options.auth,
       ...(options.now !== undefined ? { now: options.now } : {}),
       ...call,
@@ -571,7 +590,11 @@ export async function createNodeSdkCantonPrivyOrganizationTokenWallet<
       reader.loadState(
         callOptions.signal ? { signal: callOptions.signal } : {},
       ),
-    propose,
+    // Every SDK call but a provider's request throws only CantonPrivyError.
+    propose: (
+      action: CantonPrivyOrganizationTokenWalletAction<A>,
+      callOptions?: { readonly signal?: AbortSignal },
+    ) => withCantonPrivyErrors(() => propose(action, callOptions)),
   });
 }
 

@@ -60,30 +60,32 @@ const proof = await proveWalletOwnership({ provider, partyId, network: "devnet" 
 
 const SERVER_CODE = `import {
   tokenStandardPolicy,
-  createCantonPrivyBackend,
+  createCantonPrivyServer,
   createInMemoryCantonPrivyReplayStore,
 } from "@fairmint/canton-privy-sdk/server";
 import { createNodeSdkLedgerPort } from "@fairmint/canton-privy-sdk/node-sdk"; // needs @fairmint/canton-node-sdk
 
-const ledger = createNodeSdkLedgerPort({ ledgerClient, userId }); // forwards the replay-guarding deduplication period
-const backend = await createCantonPrivyBackend({
+const server = await createCantonPrivyServer({
+  ledger: createNodeSdkLedgerPort({ ledgerClient, userId }), // forwards the replay-guarding deduplication period
+  parties: partyLedger,
   audience,
+  networkId: "canton:devnet",
   secret, // 32+ bytes, shared by every instance
   replayStore: createInMemoryCantonPrivyReplayStore(), // first line; the ledger refuses replays across instances
-  ledger,
-  // The verified Privy identity's linked key (assertPrivyIdentityLinkedCantonKey) and your key-to-party record.
-  resolveAccount: async (auth, claimed) => accountOf(auth, claimed),
-  // Omit it for the token wallet alone; here the app adds its note.
-  authorizeCommand: tokenStandardPolicy({ ledger, rules: [noteRule] }),
+  authenticate, // the verified Privy session: { subject, identity }
+  policy: {
+    writes: (caller) => caller.signedIn, // deny by default
+    // The verified Privy identity's linked key (assertPrivyIdentityLinkedCantonKey) and your key-to-party record.
+    account: async (caller, claimed) => accountOf(caller, claimed),
+    // Omit it for the token wallet alone; here the app adds its note.
+    commands: tokenStandardPolicy({ rules: [noteRule] }),
+    party: { allow: allowParty },
+  },
   synchronizerId,
-  onboarding: { ledger: partyLedger, authorizeParty },
-  onError: (event) => log.warn("canton backend", event), // the real cause, server-side only
+  onError: (event) => log.warn("canton server", event), // the real cause, server-side only
 });
-// One POST route, after authenticating the caller:
-app.post("/api/canton", async (req, res) => {
-  const reply = await backend.handle(req.body, await authenticate(req));
-  res.status(reply.status).json(reply.body);
-});`;
+// One route for GET and POST:
+app.all("/api/canton", (req) => server.handle(req));`;
 
 /** The exact integrator code behind the panels above, for a real app (not the simulation). */
 export function CodePanel() {

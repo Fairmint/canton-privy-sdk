@@ -34,11 +34,11 @@ import {
 import {
   assertPrivyIdentityLinkedCantonKey,
   findPrivyIdentityLinkedCantonKey,
-  onboardCantonPrivyParty as onboardManagedParty,
   type PrivyServerWalletRecord,
   type CantonPrivyServerWalletAdapter,
   type CantonPartyPort,
 } from "../../src/server.js";
+import { onboardCantonPrivyParty as onboardManagedParty } from "../../src/server/managed/onboarding.js";
 import {
   AUDIENCE,
   allowAllPolicy,
@@ -812,8 +812,11 @@ describe("user onboarding", () => {
       }),
     });
     await expect(onboard()).rejects.toMatchObject({
-      code: -32002,
-      data: { partyId: key.partyId },
+      name: "CantonPrivyError",
+      code: "LEDGER_OUTCOME_UNKNOWN",
+      rpcCode: -32002,
+      outcome: "unknown",
+      safeContext: { partyId: key.partyId },
     });
     expect(partyLedger.allocate).toHaveBeenCalledTimes(1);
     // The retry's lookup finds the allocated party: recovered, nothing signed again.
@@ -848,7 +851,15 @@ describe("user onboarding", () => {
         },
       }),
     });
-    await expect(onboard()).rejects.toBe(refusal);
+    // Thrown as the SDK's error, wrapping the backend's refusal unchanged.
+    await expect(onboard()).rejects.toMatchObject({
+      name: "CantonPrivyError",
+      code: "INVALID_SIGNING_REQUEST",
+      rpcCode: -32602,
+      outcome: "not-submitted",
+      message: "Bad signature.",
+      cause: refusal,
+    });
     expect(partyLedger.allocate).not.toHaveBeenCalled();
   });
 
@@ -1425,8 +1436,10 @@ describe("server wallet resolution and onboarding", () => {
     await started;
     controller.abort();
     await expect(result).rejects.toMatchObject({
-      code: -32002,
-      data: { partyId: `treasury::${key.fingerprint}` },
+      code: "LEDGER_OUTCOME_UNKNOWN",
+      rpcCode: -32002,
+      outcome: "unknown",
+      safeContext: { partyId: `treasury::${key.fingerprint}` },
     });
   });
 

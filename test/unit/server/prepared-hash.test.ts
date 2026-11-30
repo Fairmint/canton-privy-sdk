@@ -13,11 +13,11 @@ import {
   createCantonPrivyFetchTransport,
 } from "../../../src/browser.js";
 import {
-  createCantonPrivyProvider as createManagedProvider,
   createInMemoryCantonPrivyReplayStore,
-  type CantonPrivyBackendErrorEvent,
+  type CantonPrivyServerErrorEvent,
   type CantonLedgerPort,
 } from "../../../src/server.js";
+import { createCantonPrivyProvider as createManagedProvider } from "../../../src/server/managed/provider.js";
 import { createCantonPrivyOperationIssuer } from "../../../src/internal/issuer.js";
 import {
   checkPreparedTransaction,
@@ -126,7 +126,7 @@ async function userSigned(
   const key = await createEd25519Key();
   const ledger = createTestLedger();
   ledger.prepareSubmission.mockImplementation(async (input) => answer(input));
-  const errors: CantonPrivyBackendErrorEvent[] = [];
+  const errors: CantonPrivyServerErrorEvent[] = [];
   const { backend } = await createTestBackend({
     ledger,
     hashingSchemeVersion,
@@ -582,7 +582,7 @@ describe("prepared hash recomputation", () => {
       commandId: "cmd-1",
       note: "other",
     });
-    const errors: CantonPrivyBackendErrorEvent[] = [];
+    const errors: CantonPrivyServerErrorEvent[] = [];
     const { backend, ledger } = await createTestBackend({
       onError: (event) => errors.push(event),
     });
@@ -628,7 +628,7 @@ describe("prepared hash recomputation", () => {
         error: {
           code: -32603,
           message: "The prepared operation does not match its transaction.",
-          data: { commandId: "cmd-1", submitted: false },
+          data: { commandId: "cmd-1", submitted: false, category: "integrity" },
         },
       },
     };
@@ -946,7 +946,7 @@ describe("binding the prepared transaction's subject and times", () => {
       "HASHING_SCHEME_VERSION_V3",
     ] as const) {
       const key = await createEd25519Key();
-      const errors: CantonPrivyBackendErrorEvent[] = [];
+      const errors: CantonPrivyServerErrorEvent[] = [];
       // The participant prepares on the whole-millisecond clock; the backend reads half a millisecond later.
       const { backend, ledger } = await createTestBackend({
         now: () => Date.now() + 0.5,
@@ -1074,6 +1074,8 @@ describe("binding the prepared transaction's subject and times", () => {
       expect(setup.errors[0]?.message).toBe(
         "The prepared transaction is not the requested command's; nothing was signed.",
       );
+      // A content refusal has its own category on the wire (known gap 3).
+      expect(setup.errors[0]?.category).toBe("integrity");
     });
   }
 
@@ -1255,7 +1257,7 @@ describe("binding the prepared transaction's subject and times", () => {
         scheme,
         ...build(),
       });
-      const errors: CantonPrivyBackendErrorEvent[] = [];
+      const errors: CantonPrivyServerErrorEvent[] = [];
       const { backend, ledger } = await createTestBackend({
         hashingSchemeVersion: backendScheme ?? scheme,
         onError: (event) => errors.push(event),
@@ -1313,7 +1315,7 @@ describe("binding the prepared transaction's subject and times", () => {
       partyId: key.partyId,
       commandId: "",
     });
-    const errors: CantonPrivyBackendErrorEvent[] = [];
+    const errors: CantonPrivyServerErrorEvent[] = [];
     const { backend, ledger } = await createTestBackend({
       onError: (event) => errors.push(event),
     });

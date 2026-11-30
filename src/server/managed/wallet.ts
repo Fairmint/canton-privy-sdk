@@ -20,7 +20,7 @@ import {
 } from "./records.js";
 import type {
   CantonPrivyServerWalletAuth,
-  CantonPrivyServerWalletSpec,
+  ServerWalletConfig,
   ManagedSpec,
   PrivyKeyQuorumOwner,
   PrivyAuthorizationKeyRef,
@@ -43,9 +43,7 @@ const MANAGED_WALLET_KEYS = [
   "additionalSignerIds",
 ] as const;
 
-export function validateManagedSpec(
-  wallet: CantonPrivyServerWalletSpec,
-): ManagedSpec {
+export function validateManagedSpec(wallet: ServerWalletConfig): ManagedSpec {
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
   // Unknown fields are refused, not ignored: a field that no longer exists (or a misspelt one) must not quietly

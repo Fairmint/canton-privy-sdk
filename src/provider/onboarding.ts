@@ -18,6 +18,7 @@ import { deriveCantonPrivyStableId } from "../core/privy-keys.js";
 import {
   CantonProviderError,
   CIP103_ERROR_CODES as CODES,
+  withCantonPrivyErrors,
 } from "../core/rpc-errors.js";
 import type {
   CantonPrivyTransport,
@@ -225,7 +226,7 @@ async function discoverParties(
  * the shared core of `listCantonPrivyParties`. Read-only: nothing is approved, signed, submitted or recorded (the
  * backend's `findParty` op is never called). A listing failure is thrown, not submitted.
  */
-export async function listPartiesCore(options: {
+async function listParties(options: {
   readonly client: CantonPrivyTransport;
   readonly publicKeyDer: string;
   readonly hintBase?: string;
@@ -275,7 +276,7 @@ export type CantonPrivyPartyLookup =
  * of onboarding, for a recovery or a choice that must never approve, sign, prepare or allocate. Only a positive answer
  * is `not-found`; any lookup failure (-32601 included) is thrown, not submitted.
  */
-export async function lookUpPartyCore(options: {
+async function lookUpParty(options: {
   readonly client: CantonPrivyTransport;
   readonly publicKeyDer: string;
   readonly partyHint: string;
@@ -314,7 +315,7 @@ export async function findPartyCore(options: {
   readonly partyHint: string;
   readonly signal?: AbortSignal;
 }): Promise<string | null> {
-  const found = await lookUpPartyCore(options);
+  const found = await lookUpParty(options);
   return found.status === "found" ? found.partyId : null;
 }
 
@@ -333,7 +334,7 @@ export async function findPartyCore(options: {
  * included) is thrown, never followed by a creation.
  * Topology signing is outside CIP-0103; this is the one call that is not a provider method.
  */
-export async function runOnboardingCore<TContext>(options: {
+async function runOnboarding<TContext>(options: {
   readonly seam: Cip103SigningSeam<TContext>;
   readonly audience: string;
   readonly client: CantonPrivyTransport;
@@ -621,4 +622,22 @@ function allocationFailure(error: unknown, partyId: string): unknown {
           : {}),
     },
   );
+}
+
+/**
+ * The public onboarding calls throw only `CantonPrivyError`: a backend failure is wrapped with its CIP-0103 code as
+ * `rpcCode` (`toCantonPrivyError`). `CantonProviderError` stays inside the SDK until a provider's `request`.
+ */
+export const listPartiesCore: typeof listParties = (options) =>
+  withCantonPrivyErrors(() => listParties(options));
+
+/** {@link lookUpParty}, throwing only `CantonPrivyError`. */
+export const lookUpPartyCore: typeof lookUpParty = (options) =>
+  withCantonPrivyErrors(() => lookUpParty(options));
+
+/** {@link runOnboarding}, throwing only `CantonPrivyError`. */
+export function runOnboardingCore<TContext>(
+  options: Parameters<typeof runOnboarding<TContext>>[0],
+): Promise<CantonPrivyPartyResult> {
+  return withCantonPrivyErrors(() => runOnboarding(options));
 }

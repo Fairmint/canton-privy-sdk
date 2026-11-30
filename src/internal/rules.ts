@@ -9,6 +9,11 @@ import type {
   Cip103DisclosedContract,
 } from "../core/cip103-types.js";
 import { CantonPrivyError } from "../core/errors.js";
+import type {
+  CantonPrivyCommandCheckInput,
+  CantonPrivyCommandDecision,
+  CantonPrivyCommandPolicy,
+} from "../core/policy-types.js";
 import { cip103CommandParts, isRecord } from "./cip103.js";
 import {
   AMULET_LOCKED_AMULET_TEMPLATE,
@@ -71,15 +76,16 @@ export interface CantonRule {
   readonly allows?: (input: CantonRuleInput) => boolean;
 }
 
-/** What {@link allowChoices} and {@link tokenStandardPolicy} judge: the backend's input. */
-export interface CantonCommandCheckInput {
+/** What one rule check judges: one command of a submission. */
+export interface RuleCheckInput {
   readonly account?: Cip103Account;
   readonly command: Cip103Command;
   readonly disclosedContracts?: readonly Cip103DisclosedContract[];
   readonly packageIdSelectionPreference?: readonly string[];
-  /** True for an organization operation (the backend's input always says; see `CantonPrivyAuthorizeInput`). */
-  readonly organization?: boolean;
 }
+
+const ALLOW: CantonPrivyCommandDecision = Object.freeze({ allow: true });
+const DENY: CantonPrivyCommandDecision = Object.freeze({ allow: false });
 
 /** How far a `requestedAt` may be ahead of the backend's clock (node-sdk writes now - 60 s). */
 const REQUESTED_AT_SKEW_MS = 5 * 60_000;
@@ -266,16 +272,48 @@ export interface AllowChoicesOptions {
 }
 
 /**
- * A deny-by-default command check that allows only the listed commands. It matches the exact package-name reference
- * (`#pkg:Module:Entity`) and choice, so the package-ID form of a template is refused, then runs the rule's `allows`
- * predicate when it has one (which needs `account`: without it such a rule refuses). It also refuses any non-empty
+ * A deny-by-default command policy that allows only the listed commands: every command of the submission must match a
+ * rule. It matches the exact package-name reference (`#pkg:Module:Entity`) and choice, so the package-ID form of a
+ * template is refused, then runs the rule's `allows` predicate when it has one. It also refuses any non-empty
  * `packageIdSelectionPreference`: a preference can pin which vetted package version the reference runs, which a rule
  * naming only the reference cannot judge (canton-node-sdk wallets never send one).
  */
 export function allowChoices(
   rules: readonly CantonRule[],
   options: AllowChoicesOptions = {},
-): (input: CantonCommandCheckInput) => boolean {
+): CantonPrivyCommandPolicy {
+  const allows = ruleCheck(rules, options);
+  return Object.freeze({
+    check: async (input: CantonPrivyCommandCheckInput) =>
+      everyCommand(input, allows) ? ALLOW : DENY,
+  });
+}
+
+/** Whether `allows` accepts each of the submission's commands (at least one). */
+function everyCommand(
+  input: CantonPrivyCommandCheckInput,
+  allows: (input: RuleCheckInput) => boolean,
+): boolean {
+  return (
+    input.commands.length > 0 &&
+    input.commands.every((command) =>
+      allows({
+        account: input.account,
+        command,
+        disclosedContracts: input.disclosedContracts,
+        ...(input.packageIdSelectionPreference !== undefined
+          ? { packageIdSelectionPreference: input.packageIdSelectionPreference }
+          : {}),
+      }),
+    )
+  );
+}
+
+/** {@link allowChoices}'s check of one command, synchronous. Internal (not re-exported by an entry). */
+export function ruleCheck(
+  rules: readonly CantonRule[],
+  options: AllowChoicesOptions = {},
+): (input: RuleCheckInput) => boolean {
   const now = options.now ?? Date.now;
   assertNoLooseDuplicates(rules);
   const checked = rules.map((rule) => {
@@ -417,14 +455,14 @@ export interface CantonLedgerReader {
 }
 
 /** The options of {@link tokenStandardPolicy}. */
-export interface TokenStandardPolicyOptions {
+export interface TokenStandardPolicyOptions<TCaller = unknown> {
   readonly actions?: readonly CantonTokenAction[];
   readonly rules?: readonly CantonRule[];
-  readonly ledger?: CantonLedgerReader;
   readonly burn?: CantonBurnPolicy;
+  /** The app's last check of each command; only exactly true (returned or resolved) allows. */
   readonly authorize?: (
-    input: CantonCommandCheckInput & {
-      readonly account: Cip103Account;
+    input: CantonPrivyCommandCheckInput<TCaller> & {
+      readonly command: Cip103Command;
       /** The token-wallet action, when the command is one. */
       readonly action: CantonTokenCommand | null;
     },
@@ -434,21 +472,22 @@ export interface TokenStandardPolicyOptions {
 
 /**
  * The opinionated default command policy: exactly `@fairmint/canton-node-sdk`'s token-wallet actions, each with its
- * argument check, deny by default. The backend uses it when `authorizeCommand` is left out.
+ * argument check, deny by default. The server uses it when `policy.commands` is left out. Every command of a
+ * submission must pass, in order.
  *
  * - `actions` narrows it to some actions (all by default).
  * - `rules` adds the app's own rules (with their own `allows`).
- * - `ledger` adds a read before a `TransferPreapproval` create: refused while the party already holds a preapproval
- *   covering it (as node-sdk's wallet checks in the browser), and refused when the read fails. The backend passes its
- *   own ledger.
+ * - Before a `TransferPreapproval` create it reads the server's ledger (`input.ledger`): refused while the party
+ *   already holds a preapproval covering it (as node-sdk's wallet checks in the browser), and refused when the read
+ *   fails.
  * - `burn` narrows burn requests (`burn.request`): a shorter deadline window, and UTC instants only (see
  *   {@link CantonBurnPolicy}).
- * - `authorize` is a last async check for the app (for example its own ledger read or a feature flag); the command is
- *   allowed only when it resolves true.
+ * - `authorize` is a last async check for the app (for example by `input.caller`, its own ledger read or a feature
+ *   flag); a command is allowed only when it resolves true.
  */
-export function tokenStandardPolicy(
-  options: TokenStandardPolicyOptions = {},
-): (input: CantonCommandCheckInput) => Promise<boolean> {
+export function tokenStandardPolicy<TCaller = unknown>(
+  options: TokenStandardPolicyOptions<TCaller> = {},
+): CantonPrivyCommandPolicy<TCaller> {
   const actions = options.actions ?? DEFAULT_TOKEN_ACTIONS;
   for (const action of actions) {
     if (!DEFAULT_TOKEN_ACTIONS.includes(action)) {
@@ -460,38 +499,50 @@ export function tokenStandardPolicy(
     }
   }
   if (
-    options.ledger !== undefined &&
-    (!isRecord(options.ledger) || typeof options.ledger.read !== "function")
+    options.authorize !== undefined &&
+    typeof options.authorize !== "function"
   ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "ledger must have a read function.",
+      "authorize must be a function.",
     );
   }
   const burnAllowed = burnPolicyCheck(options.burn);
   const now = options.now ?? Date.now;
-  const allow = allowChoices(
+  const allow = ruleCheck(
     [
       ...actions.map((action) => TOKEN_WALLET_ACTIONS[action]),
       ...(options.rules ?? []),
     ],
     options.now ? { now: options.now } : {},
   );
-  const { ledger, authorize } = options;
-  return async (input) => {
-    const { account } = input;
-    if (!account || !allow(input)) return false;
-    const action = parseCantonTokenCommand(input.command);
+  const { authorize } = options;
+  const allowsOne = async (
+    input: CantonPrivyCommandCheckInput<TCaller>,
+    command: Cip103Command,
+  ): Promise<boolean> => {
+    if (
+      !allow({
+        account: input.account,
+        command,
+        disclosedContracts: input.disclosedContracts,
+        ...(input.packageIdSelectionPreference !== undefined
+          ? { packageIdSelectionPreference: input.packageIdSelectionPreference }
+          : {}),
+      })
+    ) {
+      return false;
+    }
+    const action = parseCantonTokenCommand(command);
     if (action?.action === "burn.request" && !burnAllowed(action, now())) {
       return false;
     }
     if (
-      ledger !== undefined &&
       action?.action === "preapproval.create" &&
       (await transferPreapprovalCovered(
-        ledger,
-        account.partyId,
+        input.ledger,
+        input.account.partyId,
         action,
         (error) => policyRefusalCauses.set(input, error),
       ))
@@ -499,8 +550,17 @@ export function tokenStandardPolicy(
       return false;
     }
     if (authorize === undefined) return true;
-    return (await authorize({ ...input, account, action })) === true;
+    return (await authorize({ ...input, command, action })) === true;
   };
+  return Object.freeze({
+    check: async (input: CantonPrivyCommandCheckInput<TCaller>) => {
+      if (!isRecord(input) || input.commands.length === 0) return DENY;
+      for (const command of input.commands) {
+        if (!(await allowsOne(input, command))) return DENY;
+      }
+      return ALLOW;
+    },
+  });
 }
 
 /**

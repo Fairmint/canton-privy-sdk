@@ -1,7 +1,14 @@
-/** CIP-0103 provider errors: the numeric codes, their categories and `CantonProviderError`. */
+/** CIP-0103 provider errors: the numeric codes and `CantonProviderError`, which only `provider.request` throws. */
 
 import { readCip103Reason } from "../internal/reason.js";
-import { CantonPrivyError } from "./errors.js";
+import {
+  CantonPrivyError,
+  type CantonPrivyErrorCategory,
+  type CantonPrivyErrorCode,
+  type CantonPrivyErrorOutcome,
+  type CantonPrivySafeContext,
+  isCantonPrivyErrorCategory,
+} from "./errors.js";
 
 /** CIP-0103 error codes (EIP-1193 and EIP-1474), as `ProviderRpcError.code`. */
 export const CIP103_ERROR_CODES = {
@@ -23,51 +30,110 @@ export const CIP103_ERROR_CODES = {
   limitExceeded: -32005,
 } as const;
 
-const CIP103_CODES: ReadonlySet<number> = new Set(
-  Object.values(CIP103_ERROR_CODES),
-);
+const CODES = CIP103_ERROR_CODES;
+
+const CIP103_CODES: ReadonlySet<number> = new Set(Object.values(CODES));
 
 /** Whether `value` is one of the CIP-0103 error codes. */
 export function isCip103ErrorCode(value: unknown): value is number {
   return typeof value === "number" && CIP103_CODES.has(value);
 }
 
-/**
- * Why the backend failed, in `error.data.category` (a bounded, safe value; the real error reaches only the backend's
- * `onError` hook):
- *
- * - `not-allowed`: the command policy refused the command or its arguments.
- * - `invalid-command`: the ledger found the command malformed (Canton `INVALID_ARGUMENT`).
- * - `ledger-rejected`: the ledger refused it (a contract not found, a Daml error, an unvetted package, permissions).
- * - `duplicate`: the ledger already has this command (`DUPLICATE_COMMAND`): it was submitted before.
- * - `rate-limited`, `timeout`, `unavailable`: the participant throttled, did not answer in time, or was unreachable.
- * - `schema`: the ledger client refused the request or the answer it got (`@fairmint/canton-node-sdk`'s
- *   `ValidationError`): usually a version mismatch between the client and the participant.
- * - `unknown`: anything else.
- */
-export type CantonPrivyErrorCategory =
-  | "not-allowed"
-  | "invalid-command"
-  | "ledger-rejected"
-  | "duplicate"
-  | "rate-limited"
-  | "timeout"
-  | "unavailable"
-  | "schema"
-  | "unknown";
+/** Codes that say the request was not taken on, so nothing was submitted. */
+const NOT_SUBMITTED_CODES: ReadonlySet<number> = new Set([
+  CODES.userRejected,
+  CODES.unauthorized,
+  CODES.unsupportedMethod,
+  CODES.disconnected,
+  CODES.chainDisconnected,
+  CODES.parseError,
+  CODES.invalidRequest,
+  CODES.methodNotFound,
+  CODES.invalidParams,
+  CODES.invalidInput,
+  CODES.resourceNotFound,
+  CODES.methodNotSupported,
+  CODES.limitExceeded,
+]);
+
+/** What a CIP-0103 failure did to the operation: `data.submitted: false` and the code say, else it is unknown. */
+function rpcOutcome(
+  code: number,
+  data: Readonly<Record<string, unknown>> | undefined,
+): CantonPrivyErrorOutcome {
+  if (code === CODES.transactionRejected) return "rejected";
+  if (code === CODES.resourceUnavailable) return "unknown";
+  if (data?.["submitted"] === false || NOT_SUBMITTED_CODES.has(code)) {
+    return "not-submitted";
+  }
+  return "unknown";
+}
+
+/** The category the backend named in `data.category`, else the code's. */
+function rpcCategory(
+  code: number,
+  data: Readonly<Record<string, unknown>> | undefined,
+): CantonPrivyErrorCategory {
+  const named = data?.["category"];
+  if (isCantonPrivyErrorCategory(named)) return named;
+  switch (code) {
+    case CODES.userRejected:
+      return "user-rejected";
+    case CODES.unauthorized:
+      return "not-allowed";
+    case CODES.disconnected:
+    case CODES.chainDisconnected:
+      return "aborted";
+    case CODES.parseError:
+    case CODES.invalidRequest:
+    case CODES.methodNotFound:
+    case CODES.invalidParams:
+    case CODES.invalidInput:
+    case CODES.unsupportedMethod:
+    case CODES.methodNotSupported:
+      return "invalid-input";
+    case CODES.limitExceeded:
+      return "rate-limited";
+    case CODES.transactionRejected:
+      return "ledger-rejected";
+    default:
+      return "unknown";
+  }
+}
+
+const CANTON_ERROR_ID = /^[A-Z][A-Z0-9_]{2,79}$/u;
+const MAX_RETRY_AFTER_MS = 24 * 60 * 60_000;
+
+function readRetryAfterMs(value: unknown): number | undefined {
+  return typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value <= MAX_RETRY_AFTER_MS
+    ? value
+    : undefined;
+}
 
 /**
- * A CIP-0103 provider error (`ProviderRpcError`): what every rejected `request` and every backend error carries.
+ * A CIP-0103 provider error (`ProviderRpcError`): what a rejected `provider.request` carries. No other SDK function
+ * throws it (they throw {@link CantonPrivyError}, with the backend's code as `rpcCode`).
  *
- * `reason` is the app's own reason for a refusal, when the backend sent one in `data.reason` (for example the server's
- * `CantonPrivyPartyRefusedError` with a `reason`): a non-empty single-line string of at most
- * {@link MAX_REASON_LENGTH} characters, else left out. It is the app's value (a code or a
- * sentence), shown or mapped by the app; the SDK never writes one.
+ * - `outcome`: `not-submitted` (nothing reached the ledger), `unknown` (-32002: never resubmit automatically) or
+ *   `rejected` (-32003: the ledger refused it).
+ * - `category`: the backend's `data.category` when it sent one, else the code's.
+ * - `cantonErrorId`: the Canton error ID the ledger answered (`data.cantonErrorId`), when there is one.
+ * - `reason`: the app's own reason for a refusal, when the backend sent one in `data.reason` (for example the server's
+ *   `CantonPrivyPartyRefusedError` with a `reason`): a non-empty single-line string of at most 300 characters, else
+ *   left out. It is the app's value (a code or a sentence), shown or mapped by the app; the SDK never writes one.
+ * - `retryAfterMs`: how long to wait before retrying (`data.retryAfterMs`, for example on a rate limit).
  */
 export class CantonProviderError extends Error {
   readonly code: number;
+  readonly outcome: CantonPrivyErrorOutcome;
+  readonly category: CantonPrivyErrorCategory;
   declare readonly data?: Readonly<Record<string, unknown>>;
+  declare readonly cantonErrorId?: string;
   declare readonly reason?: string;
+  declare readonly retryAfterMs?: number;
 
   constructor(
     code: number,
@@ -77,20 +143,27 @@ export class CantonProviderError extends Error {
     super(message);
     this.name = "CantonProviderError";
     this.code = code;
-    if (data !== undefined) {
-      Object.defineProperty(this, "data", {
+    this.outcome = rpcOutcome(code, data);
+    this.category = rpcCategory(code, data);
+    if (data === undefined) return;
+    const frozen = Object.freeze({ ...data });
+    const cantonErrorId = frozen["cantonErrorId"];
+    const optional = {
+      data: frozen,
+      cantonErrorId:
+        typeof cantonErrorId === "string" && CANTON_ERROR_ID.test(cantonErrorId)
+          ? cantonErrorId
+          : undefined,
+      reason: readCip103Reason(frozen["reason"]),
+      retryAfterMs: readRetryAfterMs(frozen["retryAfterMs"]),
+    };
+    for (const [key, value] of Object.entries(optional)) {
+      if (value === undefined) continue;
+      Object.defineProperty(this, key, {
         configurable: true,
         enumerable: true,
-        value: Object.freeze({ ...data }),
+        value,
       });
-      const reason = readCip103Reason(data["reason"]);
-      if (reason !== undefined) {
-        Object.defineProperty(this, "reason", {
-          configurable: true,
-          enumerable: true,
-          value: reason,
-        });
-      }
     }
   }
 }
@@ -98,20 +171,93 @@ export class CantonProviderError extends Error {
 /**
  * Whether `error` is the user declining a signature, a normal outcome rather than a failure: a
  * {@link CantonProviderError} (or any error object) with code 4001 (the provider's decline: the app's `appConfirm`
- * resolving false, or the user cancelling Privy's MFA step), or a {@link CantonPrivyError} `USER_REJECTED` (onboarding's decline). A managed
- * policy denial (4001 with `data.backendCode: "MANAGED_POLICY_DENIED"`) is not the user, so it is false; so is any
- * other code, a string code `"4001"`, or a message that only reads like a decline.
+ * resolving false, or the user cancelling Privy's MFA step), or a {@link CantonPrivyError} `USER_REJECTED`. Any other
+ * code, a string code `"4001"`, or a message that only reads like a decline is false; so is a server wallet's policy
+ * denial (`MANAGED_POLICY_DENIED`, -32000 from a provider), which is not the user.
  */
 export function isCantonPrivyUserRejection(error: unknown): boolean {
   if (error instanceof CantonPrivyError) return error.code === "USER_REJECTED";
   if (typeof error !== "object" || error === null) return false;
-  if (Reflect.get(error, "code") !== CIP103_ERROR_CODES.userRejected) {
-    return false;
+  return Reflect.get(error, "code") === CODES.userRejected;
+}
+
+/** The SDK code a wrapped backend failure gets. */
+function codeForRpc(error: CantonProviderError): CantonPrivyErrorCode {
+  if (error.code === CODES.userRejected) return "USER_REJECTED";
+  if (error.code === CODES.resourceUnavailable) return "LEDGER_OUTCOME_UNKNOWN";
+  if (error.code === CODES.transactionRejected) return "LEDGER_REJECTED";
+  if (error.code === CODES.disconnected) return "SIGNING_ABORTED";
+  const backendCode = error.data?.["backendCode"];
+  if (backendCode === "MANAGED_POLICY_DENIED") return "MANAGED_POLICY_DENIED";
+  if (backendCode === "QUORUM_APPROVALS_INSUFFICIENT") {
+    return "QUORUM_APPROVALS_INSUFFICIENT";
   }
-  const data: unknown = Reflect.get(error, "data");
-  return !(
-    typeof data === "object" &&
-    data !== null &&
-    Reflect.get(data, "backendCode") === "MANAGED_POLICY_DENIED"
-  );
+  switch (error.category) {
+    case "not-allowed":
+      return "POLICY_DENIED";
+    case "rate-limited":
+      return "RATE_LIMITED";
+    case "integrity":
+      return "HASH_MISMATCH";
+    default:
+      return error.code === CODES.invalidParams
+        ? "INVALID_SIGNING_REQUEST"
+        : "BACKEND_REFUSED";
+  }
+}
+
+/** The wire `data` fields a wrapped error keeps in `safeContext`: primitives only, bounded. */
+function safeData(
+  data: Readonly<Record<string, unknown>> | undefined,
+): CantonPrivySafeContext {
+  const context: Record<string, string | number | boolean> = {};
+  for (const [key, value] of Object.entries(data ?? {})) {
+    if (
+      typeof value === "boolean" ||
+      (typeof value === "number" && Number.isFinite(value)) ||
+      (typeof value === "string" && value.length <= 300)
+    ) {
+      context[key] = value;
+    }
+  }
+  return context;
+}
+
+/**
+ * A backend (CIP-0103) failure as the {@link CantonPrivyError} every SDK function but `provider.request` throws: its
+ * code is the SDK's reading of the failure, `rpcCode` the backend's code, `outcome`, `category`, `cantonErrorId`,
+ * `reason` and `retryAfterMs` the backend's, and `safeContext` the primitive fields of its `data` (`submitted`,
+ * `partyId`, `superseded`, ...). Anything else passes through unchanged.
+ */
+export function toCantonPrivyError(error: unknown): unknown {
+  if (!(error instanceof CantonProviderError)) return error;
+  return new CantonPrivyError(codeForRpc(error), "backend", error.message, {
+    rpcCode: error.code,
+    outcome: error.outcome,
+    category: error.category,
+    safeContext: safeData(error.data),
+    ...(error.cantonErrorId !== undefined
+      ? { cantonErrorId: error.cantonErrorId }
+      : {}),
+    ...(error.reason !== undefined ? { reason: error.reason } : {}),
+    ...(error.retryAfterMs !== undefined
+      ? { retryAfterMs: error.retryAfterMs }
+      : {}),
+    retryable:
+      error.category === "rate-limited" ||
+      error.category === "timeout" ||
+      error.category === "unavailable",
+    cause: error,
+  });
+}
+
+/** Runs `operation`, rethrowing a backend failure as a {@link CantonPrivyError} ({@link toCantonPrivyError}). */
+export async function withCantonPrivyErrors<T>(
+  operation: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    throw toCantonPrivyError(error);
+  }
 }

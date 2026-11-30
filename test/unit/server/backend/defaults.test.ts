@@ -7,8 +7,11 @@ import {
 } from "../../../../src/index.js";
 import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-protocol/party";
 import {
-  createCantonPrivyBackend,
-  type CantonPrivyBackendErrorEvent,
+  tokenStandardPolicy,
+  type CantonPrivyCommandDecision,
+  type CantonPrivyPolicy,
+  type CantonPrivyServerErrorEvent,
+  type CantonPrivyServerOptions,
 } from "../../../../src/server.js";
 import {
   createNodeSdkLedgerPort,
@@ -22,6 +25,9 @@ import {
   createTestPartyLedger,
   fromHex,
   type TestKey,
+  backendFor,
+  decide,
+  NETWORK_ID,
 } from "../../../support/index.js";
 import { bytesToBase64 } from "../../../../src/core/encoding.js";
 
@@ -53,18 +59,26 @@ function accountOf(key: TestKey): Cip103Account {
 }
 
 async function backendWith(
-  options: Partial<Parameters<typeof createCantonPrivyBackend<string>>[0]> = {},
+  options: Partial<Omit<CantonPrivyServerOptions<string>, "policy">> & {
+    readonly policy?: Partial<CantonPrivyPolicy<string>>;
+  } = {},
 ) {
   const ledger = createTestLedger();
   const partyLedger = createTestPartyLedger();
-  const backend = await createCantonPrivyBackend<string>({
+  const { policy, ...rest } = options;
+  const backend = await backendFor<string>({
+    networkId: NETWORK_ID,
     audience: AUDIENCE,
     secret: SECRET,
     ledger,
-    resolveAccount: async (_auth, claimed) => claimed,
-    authorizeCommand: () => true,
-    onboarding: { ledger: partyLedger, authorizeParty: () => true },
-    ...options,
+    parties: partyLedger,
+    ...rest,
+    policy: {
+      writes: () => true,
+      account: async (_auth, claimed) => claimed,
+      commands: decide(() => true),
+      ...policy,
+    },
   });
   return { backend, ledger, partyLedger };
 }
@@ -130,7 +144,7 @@ describe("backend synchronizer default", () => {
   it("refuses none or several connected synchronizers with -32603, not submitted, and reports why", async () => {
     const key = await createEd25519Key();
     for (const ids of [[], ["a", "b"]]) {
-      const events: CantonPrivyBackendErrorEvent[] = [];
+      const events: CantonPrivyServerErrorEvent[] = [];
       const ledger = createTestLedger();
       const connectedSynchronizers = vi.fn(async () => ids);
       const { backend } = await backendWith({
@@ -154,7 +168,7 @@ describe("backend synchronizer default", () => {
       expect(connectedSynchronizers).toHaveBeenCalledTimes(2);
     }
     // A throwing lookup is the same refusal, with its error as the cause.
-    const events: CantonPrivyBackendErrorEvent[] = [];
+    const events: CantonPrivyServerErrorEvent[] = [];
     const failure = new Error("participant down");
     const { backend } = await backendWith({
       ledger: {
@@ -181,11 +195,15 @@ describe("backend synchronizer default", () => {
 
   it("requires synchronizerId when the ledger cannot list its synchronizers", async () => {
     await expect(
-      createCantonPrivyBackend<string>({
+      backendFor<string>({
+        networkId: NETWORK_ID,
         audience: AUDIENCE,
         secret: SECRET,
         ledger: createTestLedger(),
-        resolveAccount: async (_auth, claimed) => claimed,
+        policy: {
+          writes: () => true,
+          account: async (_auth, claimed) => claimed,
+        },
       }),
     ).rejects.toThrowError(/connectedSynchronizers/u);
     await expect(backendWith({ synchronizerId: "" })).rejects.toMatchObject({
@@ -254,7 +272,7 @@ describe("backend replay store default", () => {
   });
 });
 
-describe("backend authorize hook", () => {
+describe("backend command policy", () => {
   /** node-sdk's `requestBurn` command for `holder`. */
   const burn = (holder: string): Cip103Command => ({
     ExerciseCommand: {
@@ -278,14 +296,16 @@ describe("backend authorize hook", () => {
     },
   });
 
-  it("runs before the command policy, and a denial skips the policy", async () => {
+  it("asks policy.commands once with the frozen input, and a denial reaches the ledger never", async () => {
     const key = await createEd25519Key();
-    const authorizeCommand = vi.fn(() => true);
-    const authorize = vi.fn(() => false);
+    const check = vi.fn(async (): Promise<CantonPrivyCommandDecision> => ({
+      allow: false,
+      code: "DISCLOSED_CONTRACT_REFUSED",
+      reason: "Not one of ours.",
+    }));
     const { backend, ledger } = await backendWith({
       synchronizerId: "s1",
-      authorize,
-      authorizeCommand,
+      policy: { commands: { check } },
     });
     await expect(prepareFor(backend, key)).resolves.toMatchObject({
       status: 400,
@@ -293,51 +313,65 @@ describe("backend authorize hook", () => {
         error: {
           code: -32000,
           message: "Command not allowed.",
-          data: { category: "not-allowed", submitted: false },
+          data: {
+            category: "not-allowed",
+            submitted: false,
+            backendCode: "DISCLOSED_CONTRACT_REFUSED",
+            reason: "Not one of ours.",
+          },
         },
       },
     });
-    expect(authorizeCommand).not.toHaveBeenCalled();
     expect(ledger.prepareSubmission).not.toHaveBeenCalled();
-    expect(authorize).toHaveBeenCalledWith(
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check).toHaveBeenCalledWith(
       expect.objectContaining({
-        auth: "session",
+        operation: "prepare",
+        caller: "session",
         account: {
           partyId: key.partyId,
           publicKeyDer: normalizeEd25519PublicKeyForCanton(key.publicKeyDer),
+          organization: false,
         },
-        command: mintAccept(),
+        commands: [mintAccept()],
         disclosedContracts: [],
-        action: expect.objectContaining({
-          action: "mintOffer.accept",
+        ledger: expect.objectContaining({
+          read: expect.any(Function),
         }) as unknown,
       }),
     );
   });
 
-  it("needs both to say exactly true: deny wins, and a throw refuses", async () => {
+  it("allows only exactly { allow: true }: deny wins, and a throw refuses", async () => {
     const key = await createEd25519Key();
-    const denied = await backendWith({
-      synchronizerId: "s1",
-      authorize: () => true,
-      authorizeCommand: () => false,
-    });
-    await expect(prepareFor(denied.backend, key)).resolves.toMatchObject({
-      body: { error: { code: -32000, data: { submitted: false } } },
-    });
-    const truthy = await backendWith({
-      synchronizerId: "s1",
-      authorize: (() => "yes") as unknown as () => boolean,
-    });
-    await expect(prepareFor(truthy.backend, key)).resolves.toMatchObject({
-      body: { error: { code: -32000 } },
-    });
-    const events: CantonPrivyBackendErrorEvent[] = [];
+    for (const answer of [
+      { allow: false },
+      { allow: "yes" },
+      true,
+      null,
+      undefined,
+    ]) {
+      const denied = await backendWith({
+        synchronizerId: "s1",
+        policy: { commands: { check: async () => answer as never } },
+      });
+      await expect(
+        prepareFor(denied.backend, key),
+        JSON.stringify(answer),
+      ).resolves.toMatchObject({
+        body: { error: { code: -32000, data: { submitted: false } } },
+      });
+    }
+    const events: CantonPrivyServerErrorEvent[] = [];
     const failure = new Error("policy service down");
     const throwing = await backendWith({
       synchronizerId: "s1",
-      authorize: () => {
-        throw failure;
+      policy: {
+        commands: {
+          check: async () => {
+            throw failure;
+          },
+        },
       },
       onError: (event) => events.push(event),
     });
@@ -354,40 +388,80 @@ describe("backend authorize hook", () => {
     expect(events[0]?.cause).toBe(failure);
     const allowed = await backendWith({
       synchronizerId: "s1",
-      authorize: async () => true,
+      policy: { commands: { check: async () => ({ allow: true }) } },
     });
     await expect(prepareFor(allowed.backend, key)).resolves.toMatchObject({
       status: 200,
     });
-    await expect(
-      backendWith({ authorize: "yes" as never, synchronizerId: "s1" }),
-    ).rejects.toThrowError(/authorize must be a function/u);
   });
 
-  it("parses the token-wallet action, and runs in front of the default policy too", async () => {
+  it("hands the ledger the disclosed contracts the policy put in place of the caller's", async () => {
+    const key = await createEd25519Key();
+    const replacement = {
+      templateId: "#pkg:Mod:Rules",
+      contractId: "00ff",
+      createdEventBlob: "AAAA",
+      synchronizerId: "s1",
+    };
+    const { backend, ledger } = await backendWith({
+      synchronizerId: "s1",
+      policy: {
+        commands: {
+          check: async () => ({
+            allow: true,
+            replaceDisclosedContracts: [replacement],
+          }),
+        },
+      },
+    });
+    await expect(prepareFor(backend, key)).resolves.toMatchObject({
+      status: 200,
+    });
+    expect(ledger.prepareSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({ disclosedContracts: [replacement] }),
+    );
+    // A replacement that is not a list of disclosed contracts refuses the prepare.
+    const broken = await backendWith({
+      synchronizerId: "s1",
+      policy: {
+        commands: {
+          check: async () =>
+            ({ allow: true, replaceDisclosedContracts: [{}] }) as never,
+        },
+      },
+    });
+    await expect(prepareFor(broken.backend, key)).resolves.toMatchObject({
+      status: 500,
+      body: { error: { code: -32603, data: { submitted: false } } },
+    });
+    expect(broken.ledger.prepareSubmission).not.toHaveBeenCalled();
+  });
+
+  it("tokenStandardPolicy's authorize sees the parsed token-wallet action and the caller, after the rules", async () => {
     const key = await createEd25519Key();
     const seen: unknown[] = [];
-    const ledger = createTestLedger();
-    const backend = await createCantonPrivyBackend<string>({
-      audience: AUDIENCE,
-      secret: SECRET,
-      ledger,
+    const { backend, ledger } = await backendWith({
       synchronizerId: "s1",
-      resolveAccount: async (_auth, claimed) => claimed,
-      // No authorizeCommand: the default token-wallet policy runs after the hook.
-      authorize: ({ action }) => {
-        seen.push(action);
-        return action?.action !== "burn.request";
+      policy: {
+        commands: tokenStandardPolicy<string>({
+          authorize: ({ action, caller }) => {
+            seen.push([caller, action]);
+            return action?.action !== "burn.request";
+          },
+        }),
       },
     });
     await expect(
       prepareFor(backend, key, { command: burn(key.partyId) }),
     ).resolves.toMatchObject({ body: { error: { code: -32000 } } });
     expect(seen).toEqual([
-      expect.objectContaining({ action: "burn.request", amount: "3.0" }),
+      [
+        "session",
+        expect.objectContaining({ action: "burn.request", amount: "3.0" }),
+      ],
     ]);
     expect(ledger.prepareSubmission).not.toHaveBeenCalled();
-    // A command that is no token-wallet action reaches the hook as null, and the default policy still refuses it.
+    // A command that is no token-wallet action is refused by the rules before the app's check.
     const other: Cip103Command = {
       ExerciseCommand: {
         templateId: "#other:Mod:Tmpl",
@@ -399,8 +473,8 @@ describe("backend authorize hook", () => {
     await expect(
       prepareFor(backend, key, { command: other, commandId: "cmd-2" }),
     ).resolves.toMatchObject({ body: { error: { code: -32000 } } });
-    expect(seen.at(-1)).toBeNull();
-    // An allowed action passes the hook and the default policy.
+    expect(seen).toHaveLength(1);
+    // An allowed action passes the rules and the app's check.
     await expect(
       prepareFor(backend, key, { commandId: "cmd-3" }),
     ).resolves.toMatchObject({ status: 200 });
@@ -497,12 +571,16 @@ describe("createNodeSdkLedgerPort connectedSynchronizers", () => {
       () => "operator::1220ab",
     );
     const nodeSdk = createNodeSdkLedgerPort({ ledgerClient, userId: "u" });
-    const backend = await createCantonPrivyBackend<string>({
+    const backend = await backendFor<string>({
+      networkId: NETWORK_ID,
       audience: AUDIENCE,
       secret: SECRET,
       ledger: nodeSdk,
-      resolveAccount: async (_auth, claimed) => claimed,
-      authorizeCommand: () => true,
+      policy: {
+        writes: () => true,
+        account: async (_auth, claimed) => claimed,
+        commands: decide(() => true),
+      },
     });
     await expect(
       backend.handle(
@@ -527,8 +605,8 @@ describe("backend onError subject", () => {
     };
     const named = await backendWith({
       synchronizerId: "s1",
-      resolveAccount: async () => null,
-      onError: record as (event: CantonPrivyBackendErrorEvent) => void,
+      policy: { account: async () => null },
+      onError: record as (event: CantonPrivyServerErrorEvent) => void,
       subjectOf: (auth) => `user:${auth.length}`,
     });
     await prepareFor(named.backend, key);
@@ -539,8 +617,8 @@ describe("backend onError subject", () => {
     calls.length = 0;
     const throwing = await backendWith({
       synchronizerId: "s1",
-      resolveAccount: async () => null,
-      onError: record as (event: CantonPrivyBackendErrorEvent) => void,
+      policy: { account: async () => null },
+      onError: record as (event: CantonPrivyServerErrorEvent) => void,
       subjectOf: () => {
         throw new Error("no subject");
       },

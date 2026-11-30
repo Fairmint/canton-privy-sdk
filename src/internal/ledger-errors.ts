@@ -2,7 +2,7 @@
  * Reads a ledger port's failure into a bounded, safe category for `error.data`, without its message (which may name
  * contracts or parties). Server only in practice; pure. Not a package entry point.
  */
-import type { CantonPrivyErrorCategory } from "../core/rpc-errors.js";
+import type { CantonPrivyErrorCategory } from "../core/errors.js";
 import { isRecord } from "./cip103.js";
 
 export interface LedgerFailureCause {

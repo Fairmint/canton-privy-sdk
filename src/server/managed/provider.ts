@@ -23,10 +23,8 @@ import {
 } from "../../provider/seam.js";
 import { allocateParty } from "../backend/allocate-party.js";
 import { execute } from "../backend/execute.js";
-import type {
-  CantonPrivyBackend,
-  CantonPrivyOperation,
-} from "../backend/options.js";
+import type { CantonPrivyOperation } from "../../core/policy-types.js";
+import type { CantonPrivyBackend } from "../backend/options.js";
 import { prepareParty } from "../backend/parties.js";
 import { prepare } from "../backend/prepare.js";
 import {
@@ -36,7 +34,7 @@ import {
 } from "./seam.js";
 import type {
   CantonPrivyServerWalletAuth,
-  CantonPrivyServerWalletSpec,
+  ServerWalletConfig,
   PrivyKeyQuorumApprovals,
 } from "./types.js";
 import {
@@ -49,7 +47,7 @@ import {
 
 /** The options of {@link createCantonPrivyProvider}. */
 export interface CantonPrivyServerProviderOptions<TAuth> {
-  readonly wallet: CantonPrivyServerWalletSpec;
+  readonly wallet: ServerWalletConfig;
   /** The backend's binding audience. */
   readonly audience: string;
   readonly partyId: string;
@@ -82,8 +80,9 @@ export interface CantonPrivyServerProviderOptions<TAuth> {
  * policy's approval of the prepared operation, Privy raw signing (verified here), backend `execute`.
  *
  * It never creates a wallet (a missing one is `MANAGED_WALLET_REQUIRES_RECOVERY`: onboard first), and `partyId`'s
- * namespace must be the wallet key's fingerprint (`WALLET_PUBLIC_KEY_MISMATCH` otherwise). A policy denial is 4001
- * with `data.backendCode: "MANAGED_POLICY_DENIED"`; a policy failure is -32000.
+ * namespace must be the wallet key's fingerprint (`WALLET_PUBLIC_KEY_MISMATCH` otherwise). A policy denial is
+ * -32000 with `data.category: "not-allowed"` and `data.backendCode: "MANAGED_POLICY_DENIED"`; a policy failure is
+ * -32000 too.
  */
 export async function createCantonPrivyProvider<TAuth>(
   options: CantonPrivyServerProviderOptions<TAuth>,
@@ -160,7 +159,7 @@ export function createInProcessTransport<TAuth>(
   /**
    * Marks every write as an organization's (a key-quorum wallet's), unless the call already names `organization`:
    * `prepare` gets `organization` as given, `prepareParty` gets `organization: {}` (the backend's own `ttlMs`), and
-   * `execute` and `allocateParty` get `organization: true`. So the backend asks `organization.authorizeActor` for
+   * `execute` and `allocateParty` get `organization: true`. So the backend asks `policy.organization.actor` for
    * `propose` and `execute` and claims a party allocation once, as for a proposal approved over time.
    */
   organization?: { readonly ttlMs?: number },

@@ -5,14 +5,6 @@
  *
  * Run it with `npm run org:m-of-n`.
  */
-import {
-  approveCantonPrivyOrganizationParty,
-  approveCantonPrivyOrganizationSigners,
-  approveCantonPrivyOrganizationTransaction,
-  proposeCantonPrivyOrganizationParty,
-  proposeCantonPrivyOrganizationSigners,
-  resumeCantonPrivyOrganizationTransaction,
-} from "@fairmint/canton-privy-sdk/server";
 
 import type { SimulationState } from "../simulationService.js";
 import { proposeAcceptMintOffer } from "./acceptMintOffer.js";
@@ -64,8 +56,8 @@ export async function runMultiSignerOrganization(
   log(`Created wallet ${org.walletId}, owned by a 2-of-3 key quorum.`);
 
   // 2. Alice proposes the organization's party. Store the ticket: it is plain JSON with no secret.
-  const proposal = await proposeCantonPrivyOrganizationParty({
-    ...app.partyOptions(org, ALICE),
+  const proposal = await app.organization(org).proposeParty({
+    caller: ALICE,
     partyHint: org.partyHint,
     ttlMs: 72 * HOUR,
   });
@@ -78,8 +70,8 @@ export async function runMultiSignerOrganization(
     org,
     ticket: partyTicket,
   });
-  const first = await approveCantonPrivyOrganizationParty({
-    ...app.partyOptions(org, ALICE),
+  const first = await app.organization(org).approveParty({
+    caller: ALICE,
     ticket: partyTicket,
     approval: { userId: ALICE.userId, jwt: accessTokens.alice },
   });
@@ -96,8 +88,8 @@ export async function runMultiSignerOrganization(
     org,
     ticket: partyTicket,
   });
-  const party = await approveCantonPrivyOrganizationParty({
-    ...app.partyOptions(org, BOB),
+  const party = await app.organization(org).approveParty({
+    caller: BOB,
     ticket: partyTicket,
     approval: { userId: BOB.userId, jwt: accessTokens.bob },
   });
@@ -106,8 +98,8 @@ export async function runMultiSignerOrganization(
 
   // 5. Carol leaves: Alice proposes Dave in her place (the whole end state), and two current signers approve. The
   //    wallet, its key and its party stay the same; the app adopts the new signers only once the change executed.
-  const change = await proposeCantonPrivyOrganizationSigners({
-    ...app.signersOptions(org, ALICE),
+  const change = await app.organization(org).proposeSigners({
+    ...app.signersOptions(ALICE),
     to: {
       threshold: 2,
       userIds: [ALICE.userId, BOB.userId, DAVE.userId],
@@ -115,13 +107,13 @@ export async function runMultiSignerOrganization(
     },
     ttlMs: 72 * HOUR,
   });
-  await approveCantonPrivyOrganizationSigners({
-    ...app.signersOptions(org, ALICE),
+  await app.organization(org).approveSigners({
+    ...app.signersOptions(ALICE),
     ticket: change.ticket,
     approval: { userId: ALICE.userId, jwt: accessTokens.alice },
   });
-  const changed = await approveCantonPrivyOrganizationSigners({
-    ...app.signersOptions(org, BOB),
+  const changed = await app.organization(org).approveSigners({
+    ...app.signersOptions(BOB),
     ticket: change.ticket,
     approval: { userId: BOB.userId, jwt: accessTokens.bob },
   });
@@ -138,18 +130,18 @@ export async function runMultiSignerOrganization(
   log(
     `Dave proposed: ${mint.summary.title} (locks: ${mint.locks.join(", ")}).`,
   );
-  await approveCantonPrivyOrganizationTransaction({
-    ...app.organizationOptions(org, ALICE),
+  await app.organization(org).approveTransaction({
+    caller: ALICE,
     ticket: mint.ticket,
     approval: { userId: ALICE.userId, jwt: accessTokens.alice },
   });
-  const waiting = await resumeCantonPrivyOrganizationTransaction({
-    ...app.organizationOptions(org, RESUME_JOB),
+  const waiting = await app.organization(org).resumeTransaction({
+    caller: RESUME_JOB,
     ticket: mint.ticket,
   });
   log(`The resume job sees it ${waiting.status}.`);
-  const accepted = await approveCantonPrivyOrganizationTransaction({
-    ...app.organizationOptions(org, DAVE),
+  const accepted = await app.organization(org).approveTransaction({
+    caller: DAVE,
     ticket: mint.ticket,
     approval: { userId: DAVE.userId, jwt: accessTokens.dave },
   });

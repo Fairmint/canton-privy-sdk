@@ -20,11 +20,11 @@ import {
   type CantonPrivyAppConfirm,
   type PrivyCantonSignRawHashInput,
 } from "../../src/browser.js";
+import { ruleCheck } from "../../src/internal/rules.js";
 import {
   TOKEN_WALLET_ACTIONS,
   allowChoices,
   cantonPrivyRpcHttpStatus,
-  createCantonPrivyBackend,
   createInMemoryCantonPrivyReplayStore,
   type CantonLedgerPort,
   type CantonPrivyOperation,
@@ -42,10 +42,8 @@ import {
   mfaEnrollmentCanceled,
   reactAuthMfaCanceled,
 } from "../support/privy-errors.js";
-import {
-  createCantonPrivyProvider as createManagedProvider,
-  onboardCantonPrivyParty as onboardManagedParty,
-} from "../../src/server.js";
+import { createCantonPrivyProvider as createManagedProvider } from "../../src/server/managed/provider.js";
+import { onboardCantonPrivyParty as onboardManagedParty } from "../../src/server/managed/onboarding.js";
 import { onboardCantonPrivyParty as onboardUserSignedParty } from "../../src/browser.js";
 import {
   allowAllPolicy,
@@ -58,6 +56,10 @@ import {
   createTestPartyLedger as createPartyLedger,
   managedWallet,
   type TestAuth,
+  backendFor,
+  decide,
+  type DecideInput,
+  NETWORK_ID,
 } from "../support/index.js";
 import { MAX_PREPARED_TTL_MS } from "../../src/internal/lifetime.js";
 import { base64ToBytes, bytesToBase64 } from "../../src/core/encoding.js";
@@ -168,13 +170,11 @@ async function createBackend(
   options: {
     readonly audience?: string;
     readonly ledger?: ReturnType<typeof createLedger>;
-    readonly authorizeCommand?: Parameters<
-      typeof createCantonPrivyBackend<string>
-    >[0]["authorizeCommand"];
+    readonly authorizeCommand?: (input: DecideInput<string>) => unknown;
     readonly resolveAccount?: (
       auth: string,
       claimed: Cip103Account,
-      context: { readonly op: CantonPrivyOperation },
+      op: CantonPrivyOperation,
     ) => Promise<Cip103Account | null>;
     readonly now?: () => number;
     readonly replayStore?: CantonPrivyReplayStore;
@@ -188,28 +188,26 @@ async function createBackend(
     options.partyLedger === undefined
       ? createPartyLedger()
       : options.partyLedger;
-  const backend = await createCantonPrivyBackend<string>({
+  const backend = await backendFor<string>({
+    networkId: NETWORK_ID,
     audience: options.audience ?? AUDIENCE,
     secret: SECRET,
     replayStore: options.replayStore ?? createInMemoryCantonPrivyReplayStore(),
     ...(options.now ? { now: options.now } : {}),
     ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
     ledger,
-    resolveAccount:
-      options.resolveAccount ??
-      (async (auth, claimed) => (auth === SESSION ? claimed : null)),
-    authorizeCommand:
-      options.authorizeCommand ??
-      allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
     synchronizerId: SYNCHRONIZER,
-    ...(partyLedger
-      ? {
-          onboarding: {
-            ledger: partyLedger,
-            authorizeParty: options.authorizeParty ?? (() => true),
-          },
-        }
-      : {}),
+    ...(partyLedger ? { parties: partyLedger } : {}),
+    policy: {
+      writes: () => true,
+      account:
+        options.resolveAccount ??
+        (async (auth, claimed) => (auth === SESSION ? claimed : null)),
+      commands: options.authorizeCommand
+        ? decide(options.authorizeCommand)
+        : allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
+      party: { allow: options.authorizeParty ?? (() => true) },
+    },
   });
   return { backend, ledger, partyLedger };
 }
@@ -329,7 +327,7 @@ async function setup(
 
 /** The token-wallet rules, except that one exact package preference is allowed too. */
 function acceptPreference(expected: readonly string[]) {
-  const rules = allowChoices(Object.values(TOKEN_WALLET_ACTIONS));
+  const rules = ruleCheck(Object.values(TOKEN_WALLET_ACTIONS));
   return (input: {
     readonly account: Cip103Account;
     readonly command: Cip103Command;
@@ -1768,7 +1766,7 @@ describe("CIP-0103 backend", () => {
   });
 
   it("allows only listed package-name commands", () => {
-    const rules = allowChoices(Object.values(TOKEN_WALLET_ACTIONS));
+    const rules = ruleCheck(Object.values(TOKEN_WALLET_ACTIONS));
     const account = {
       partyId: `alice::1220${"a".repeat(64)}`,
       publicKeyDer: "unused",
@@ -2544,11 +2542,7 @@ describe("server provider", () => {
       readonly partyId?: (
         key: Awaited<ReturnType<typeof createEd25519Key>>,
       ) => string;
-      readonly authorizeCommand?: (input: {
-        readonly account: Cip103Account;
-        readonly command: Cip103Command;
-        readonly packageIdSelectionPreference?: readonly string[];
-      }) => boolean;
+      readonly authorizeCommand?: (input: DecideInput<TestAuth>) => boolean;
     } = {},
   ) {
     const key = await createEd25519Key("treasury");
@@ -2562,7 +2556,7 @@ describe("server provider", () => {
       async (
         auth: TestAuth,
         claimed: Cip103Account,
-        _context: { readonly op: CantonPrivyOperation },
+        _op: CantonPrivyOperation,
       ) =>
         auth.type === "managed" &&
         normalizeEd25519PublicKeyForCanton(auth.publicKeyDer) ===
@@ -2572,14 +2566,13 @@ describe("server provider", () => {
     );
     const authorizeCommand = vi.fn(
       options.authorizeCommand ??
-        allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
+        ruleCheck(Object.values(TOKEN_WALLET_ACTIONS)),
     );
     const { backend, ledger } = await createTestBackend({
       ...(options.ledger ? { ledger: options.ledger } : {}),
       ...(options.now ? { now: options.now } : {}),
       ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
-      resolveAccount,
-      authorizeCommand,
+      policy: { account: resolveAccount, commands: decide(authorizeCommand) },
     });
     const wallet = managedWallet(authorizationKey, adapter, { policy });
     const create = () =>
@@ -2656,13 +2649,13 @@ describe("server provider", () => {
       }),
     );
     // The same backend checks as a user caller: the account per op, the command rule with the caller's auth.
-    expect(setup.resolveAccount.mock.calls.map((call) => call[2].op)).toEqual([
+    expect(setup.resolveAccount.mock.calls.map((call) => call[2])).toEqual([
       "prepare",
       "execute",
     ]);
     expect(setup.authorizeCommand).toHaveBeenCalledWith(
       expect.objectContaining({
-        auth: { type: "managed", publicKeyDer: setup.key.publicKeyDer },
+        caller: { type: "managed", publicKeyDer: setup.key.publicKeyDer },
         command: mintOfferCommand(),
       }),
     );
@@ -2692,8 +2685,14 @@ describe("server provider", () => {
         }),
       ),
     ).rejects.toMatchObject({
-      code: 4001,
-      data: { commandId: "cmd-pref", submitted: false },
+      code: -32000,
+      category: "not-allowed",
+      outcome: "not-submitted",
+      data: {
+        commandId: "cmd-pref",
+        submitted: false,
+        backendCode: "MANAGED_POLICY_DENIED",
+      },
     });
     expect(setup.policy.authorize).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2755,7 +2754,7 @@ describe("server provider", () => {
     expect(setup.resolveAccount).toHaveBeenCalledWith(
       { type: "managed", publicKeyDer: setup.key.publicKeyDer },
       expect.objectContaining({ partyId: setup.key.partyId }),
-      { op: "ledgerApi" },
+      "ledgerApi",
     );
 
     // A filter naming another party is refused, and nothing reaches the ledger.
@@ -2802,7 +2801,7 @@ describe("server provider", () => {
     await expect(pending).rejects.toMatchObject({ code: 4900 });
   });
 
-  it("reports a policy denial as 4001 and a policy failure as -32000, signing nothing", async () => {
+  it("reports a policy denial as -32000 not-allowed (never 4001) and a policy failure as -32000, signing nothing", async () => {
     const denied = await managedSetup({
       policy: { authorize: async () => ({ allow: false, reason: "no" }) },
     });
@@ -2810,10 +2809,12 @@ describe("server provider", () => {
     await expect(
       provider.request(prepareExecute({ commandId: "cmd-d" })),
     ).rejects.toMatchObject({
-      code: 4001,
+      code: -32000,
+      category: "not-allowed",
       data: {
         commandId: "cmd-d",
         submitted: false,
+        category: "not-allowed",
         backendCode: "MANAGED_POLICY_DENIED",
       },
     });
@@ -3009,7 +3010,8 @@ describe("server provider", () => {
         params: { message },
       }),
     ).rejects.toMatchObject({
-      code: 4001,
+      code: -32000,
+      category: "not-allowed",
       data: { backendCode: "MANAGED_POLICY_DENIED" },
     });
     expect(policyDenies.adapter.rawSign).not.toHaveBeenCalled();
@@ -3102,7 +3104,7 @@ describe("server provider", () => {
       code: 4900,
       data: { commandId: "cmd-d", submitted: false },
     });
-    expect(setup.resolveAccount.mock.calls.map((call) => call[2].op)).toEqual([
+    expect(setup.resolveAccount.mock.calls.map((call) => call[2])).toEqual([
       "prepare",
     ]);
     expect(setup.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
@@ -3271,7 +3273,7 @@ describe("CIP-0103 backend onboarding", () => {
       async (
         _auth: string,
         claimed: Cip103Account,
-        _context: { readonly op: CantonPrivyOperation },
+        _op: CantonPrivyOperation,
       ) => claimed,
     );
     const store = createInMemoryCantonPrivyReplayStore();
@@ -3342,7 +3344,7 @@ describe("CIP-0103 backend onboarding", () => {
     });
     expect(partyLedger.allocate).toHaveBeenCalledTimes(2);
     expect(replayStore.claim).not.toHaveBeenCalled();
-    expect(resolveAccount.mock.calls.map((call) => call[2].op)).toEqual([
+    expect(resolveAccount.mock.calls.map((call) => call[2])).toEqual([
       "prepareParty",
       "allocateParty",
       "allocateParty",

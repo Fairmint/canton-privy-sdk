@@ -13,17 +13,18 @@ import {
 import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-protocol/party";
 import {
   CantonPrivyPartyRefusedError,
-  approveCantonPrivyOrganizationParty,
-  createCantonPrivyBackend,
-  createCantonPrivyOrganizationWallet,
   createInMemoryCantonPrivyReplayStore,
-  proposeCantonPrivyOrganizationParty,
-  proposeCantonPrivyOrganizationTransaction,
-  rejectCantonPrivyOrganizationParty,
-  resumeCantonPrivyOrganizationParty,
   type CantonPrivyOrganizationPartyTicket,
   type CantonPrivyReplayStore,
 } from "../../../../src/server.js";
+import {
+  approveCantonPrivyOrganizationParty,
+  proposeCantonPrivyOrganizationParty,
+  rejectCantonPrivyOrganizationParty,
+  resumeCantonPrivyOrganizationParty,
+} from "../../../../src/server/organization/party.js";
+import { createCantonPrivyOrganizationWallet } from "../../../../src/server/organization/wallet.js";
+import { proposeCantonPrivyOrganizationTransaction } from "../../../../src/server/organization/transaction.js";
 import {
   AUDIENCE,
   SECRET,
@@ -31,6 +32,9 @@ import {
   createEd25519Key,
   createTestLedger,
   createTestPartyLedger,
+  backendFor,
+  decide,
+  NETWORK_ID,
 } from "../../../support/index.js";
 import {
   ALICE,
@@ -182,7 +186,7 @@ describe("organization party: approval over time", () => {
       env.authorizeActor.mock.calls.map(([call]) => [
         call.action,
         call.kind,
-        call.auth.userId,
+        call.caller.userId,
       ]),
     ).toEqual([
       ["propose", "party", ALICE],
@@ -341,7 +345,7 @@ describe("organization party: unsigned ends", () => {
     expect(
       env.authorizeActor.mock.calls
         .filter(([call]) => call.action === "reject")
-        .map(([call]) => [call.kind, call.auth.userId]),
+        .map(([call]) => [call.kind, call.caller.userId]),
     ).toEqual([["party", BOB]]);
   });
 
@@ -402,17 +406,23 @@ describe("organization party: unsigned ends", () => {
       ORGANIZATION_PARTY_MAX_TTL_MS + 1,
     ]) {
       await expect(
-        createCantonPrivyBackend({
+        backendFor({
+          networkId: NETWORK_ID,
           audience: AUDIENCE,
           secret: SECRET,
           replayStore: createInMemoryCantonPrivyReplayStore(),
           ledger: createTestLedger(),
-          resolveAccount: async (_auth, claimed) => claimed,
           synchronizerId: SYNCHRONIZER,
           organization: {
-            authorizeActor: () => true,
             keyQuorum: () => DECLARED,
             maxPartyTtlMs,
+          },
+          policy: {
+            writes: () => true,
+            account: async (_auth, claimed) => claimed,
+            organization: {
+              actor: () => true,
+            },
           },
         }),
       ).rejects.toThrow(/maxPartyTtlMs/u);
@@ -424,7 +434,7 @@ describe("organization party: refusals", () => {
   it("refuses a caller who is not a member to propose, approve or allocate", async () => {
     const env = await setup({
       appKeyMember: false,
-      authorizeActor: ({ auth, action }) =>
+      authorizeActor: ({ caller: auth, action }) =>
         [ALICE, BOB, CAROL].includes(auth.userId) ||
         (auth.userId === "job" && action !== "execute"),
     });
@@ -640,15 +650,19 @@ describe("organization party: refusals", () => {
 
   it("is refused by a backend without organization or onboarding", async () => {
     const env = await setup({ appKeyMember: false });
-    const withoutOrganization = await createCantonPrivyBackend({
+    const withoutOrganization = await backendFor({
+      networkId: NETWORK_ID,
       audience: AUDIENCE,
       secret: SECRET,
       ledger: createTestLedger(),
-      resolveAccount: async (_auth, claimed) => claimed,
       synchronizerId: SYNCHRONIZER,
-      onboarding: {
-        ledger: createTestPartyLedger(),
-        authorizeParty: () => true,
+      parties: createTestPartyLedger(),
+      policy: {
+        writes: () => true,
+        account: async (_auth, claimed) => claimed,
+        party: {
+          allow: () => true,
+        },
       },
     });
     await expect(
@@ -660,14 +674,23 @@ describe("organization party: refusals", () => {
     ).rejects.toMatchObject({ code: -32602 });
 
     const ticket = await proposeParty(env);
-    const withoutOnboarding = await createCantonPrivyBackend({
+    const withoutOnboarding = await backendFor({
+      networkId: NETWORK_ID,
       audience: AUDIENCE,
       secret: SECRET,
       replayStore: createInMemoryCantonPrivyReplayStore(),
       ledger: createTestLedger(),
-      resolveAccount: async (_auth, claimed) => claimed,
       synchronizerId: SYNCHRONIZER,
-      organization: { authorizeActor: () => true, keyQuorum: env.keyQuorum },
+      organization: {
+        keyQuorum: env.keyQuorum,
+      },
+      policy: {
+        writes: () => true,
+        account: async (_auth, claimed) => claimed,
+        organization: {
+          actor: () => true,
+        },
+      },
     });
     await expect(
       resumeCantonPrivyOrganizationParty({
@@ -975,7 +998,7 @@ describe("organization party under the backend's topology checks", () => {
     expect(
       env.authorizeActor.mock.calls
         .slice(before)
-        .map(([call]) => [call.action, call.kind, call.auth.userId]),
+        .map(([call]) => [call.action, call.kind, call.caller.userId]),
     ).toEqual([["close", "party", MALLORY]]);
     // Nothing was claimed: the members' approvals allocate it.
     await approve(env, ticket, ALICE);
@@ -1027,22 +1050,28 @@ describe("organization party under the backend's topology checks", () => {
 
   it("accepts a backend ttlMs of 24 hours next to a shorter organization.maxPartyTtlMs", async () => {
     await expect(
-      createCantonPrivyBackend({
+      backendFor({
+        networkId: NETWORK_ID,
         audience: AUDIENCE,
         secret: SECRET,
         replayStore: createInMemoryCantonPrivyReplayStore(),
         ledger: createTestLedger(),
-        resolveAccount: async (_auth, claimed) => claimed,
         synchronizerId: SYNCHRONIZER,
         ttlMs: DAY,
-        onboarding: {
-          ledger: createTestPartyLedger(),
-          authorizeParty: () => true,
-        },
+        parties: createTestPartyLedger(),
         organization: {
-          authorizeActor: () => true,
           keyQuorum: () => DECLARED,
           maxPartyTtlMs: 15 * 60_000,
+        },
+        policy: {
+          writes: () => true,
+          account: async (_auth, claimed) => claimed,
+          party: {
+            allow: () => true,
+          },
+          organization: {
+            actor: () => true,
+          },
         },
       }),
     ).resolves.toBeDefined();

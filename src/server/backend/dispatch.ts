@@ -1,8 +1,8 @@
 /** One request: the envelope, the op's dispatch, and the error answer with its `onError` report. */
 
+import { isCantonPrivyErrorCategory } from "../../core/errors.js";
 import {
   CantonProviderError,
-  type CantonPrivyErrorCategory,
   CIP103_ERROR_CODES as CODES,
 } from "../../core/rpc-errors.js";
 import { RPC_PROTOCOL, PROTOCOL_VERSION } from "../../core/wire.js";
@@ -76,51 +76,21 @@ export function report<TAuth>(
   trace: Trace,
   auth: TAuth,
 ): void {
-  const { causes, options } = ctx;
-  const { onError } = options;
-  if (!onError) return;
   const category = failure.data?.["category"];
   const cantonErrorId = failure.data?.["cantonErrorId"];
-  const cause = causes.get(failure);
-  let subject: unknown;
-  try {
-    subject = options.subjectOf?.(auth);
-  } catch {
-    subject = undefined;
-  }
-  try {
-    const returned: unknown = onError(
-      Object.freeze({
-        ...(trace.op !== undefined ? { op: trace.op } : {}),
-        ...(trace.partyId !== undefined ? { partyId: trace.partyId } : {}),
-        code: failure.code,
-        message: failure.message,
-        ...(typeof category === "string"
-          ? { category: category as CantonPrivyErrorCategory }
-          : {}),
-        ...(typeof cantonErrorId === "string" ? { cantonErrorId } : {}),
-        ...(typeof subject === "string" ? { subject } : {}),
-        ...(cause !== undefined ? { cause } : {}),
-      }),
-    );
-    // An async hook's rejection must not become an unhandled rejection, and the answer does not wait for it.
-    if (isRecord(returned) || typeof returned === "function") {
-      const then = (returned as { then?: unknown }).then;
-      if (typeof then === "function") {
-        try {
-          (then as (a: unknown, b: (reason: unknown) => void) => unknown).call(
-            returned,
-            undefined,
-            () => undefined,
-          );
-        } catch {
-          // A thenable that throws is the app's problem, not the answer's.
-        }
-      }
-    }
-  } catch {
-    // The app's logging must not change the answer.
-  }
+  const cause = ctx.causes.get(failure);
+  const subject = ctx.subjectOf(auth);
+  ctx.emit({
+    ...(trace.op !== undefined ? { op: trace.op } : {}),
+    ...(trace.partyId !== undefined ? { partyId: trace.partyId } : {}),
+    code: failure.code,
+    message: failure.message,
+    status: cantonPrivyRpcHttpStatus(failure.code),
+    ...(isCantonPrivyErrorCategory(category) ? { category } : {}),
+    ...(typeof cantonErrorId === "string" ? { cantonErrorId } : {}),
+    ...(subject !== undefined ? { subject } : {}),
+    ...(cause !== undefined ? { cause } : {}),
+  });
 }
 
 export async function dispatch<TAuth>(

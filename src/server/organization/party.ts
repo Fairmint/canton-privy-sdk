@@ -32,7 +32,7 @@ import { readManagedPartyHint } from "../managed/onboarding.js";
 import { authorizeManagedIntent } from "../managed/seam.js";
 import type {
   CantonPrivyServerWalletAuth,
-  CantonPrivyServerWalletSpec,
+  ServerWalletConfig,
 } from "../managed/types.js";
 import {
   callIntentAdapter,
@@ -107,13 +107,13 @@ export type CantonPrivyOrganizationPartyStatus =
 /** What every organization party call takes: the wallet (with `keyQuorum`), the backend, and the caller. */
 export interface CantonPrivyOrganizationPartyOptions<TAuth> {
   /** A `server` wallet with `keyQuorum`, and an adapter with the intent methods. */
-  readonly wallet: CantonPrivyServerWalletSpec;
+  readonly wallet: ServerWalletConfig;
   readonly audience: string;
-  /** A backend with `onboarding` and `organization`. */
+  /** A server with `parties` and `organization`. */
   readonly backend: CantonPrivyBackend<TAuth>;
   /**
    * The caller acting now (the proposer, the approving member or delegate, or the job that resumes), as the backend's
-   * `resolveAccount`, `onboarding.authorizeParty` and `organization.authorizeActor` see it. Never derive it from request
+   * `policy.account`, `policy.party.allow` and `policy.organization.actor` see it. Never derive it from request
    * input.
    */
   readonly auth: CantonPrivyServerWalletAuth<TAuth>;
@@ -138,8 +138,8 @@ export type ProposeCantonPrivyOrganizationPartyOptions<TAuth> =
 /**
  * Proposes the organization wallet's party for its members' approval over time: backend `findParty` first (a party the
  * participant already has is returned `allocated` with outcome `recovered`, and nothing is proposed), then backend
- * `prepareParty` as an organization's proposal (asking `organization.authorizeActor` for `propose`, kind `party`, and
- * `onboarding.authorizeParty`) with a lifetime of `ttlMs`, the wallet's policy (a `party` intent), and a Privy raw-sign
+ * `prepareParty` as an organization's proposal (asking `policy.organization.actor` for `propose`, kind `party`, and
+ * `policy.party.allow`) with a lifetime of `ttlMs`, the wallet's policy (a `party` intent), and a Privy raw-sign
  * intent for the topology's exact multi-hash. Members approve it in their own time
  * ({@link approveCantonPrivyOrganizationParty}, or Privy's dashboard); the approval that meets the threshold also
  * allocates the party. Server only.
@@ -273,7 +273,7 @@ export type ResumeCantonPrivyOrganizationPartyOptions<TAuth> =
 /**
  * Reads the organization's party proposal from Privy and, once the quorum approved it and Privy signed it, allocates
  * the party: the signature is verified against the wallet's key over the exact topology multi-hash, then backend
- * `allocateParty` (asking `organization.authorizeActor` for `execute`, kind `party`) allocates it, claiming the
+ * `allocateParty` (asking `policy.organization.actor` for `execute`, kind `party`) allocates it, claiming the
  * proposal in the replay store so it is allocated at most once. Server only; any instance holding the backend's
  * secret can resume any ticket.
  *
@@ -312,7 +312,7 @@ export type ApproveCantonPrivyOrganizationPartyOptions<TAuth> =
 
 /**
  * One member's approval of a party proposal, then {@link resumeCantonPrivyOrganizationParty}'s answer (so the
- * approval that meets the threshold also allocates the party). The backend's `organization.authorizeActor` must allow
+ * approval that meets the threshold also allocates the party). The backend's `policy.organization.actor` must allow
  * `approve` (kind `party`) for `auth` first, and returns the topology the ticket's binding token authenticates: the
  * ticket must hold exactly that operation (`SIGNER_PARTY_MISMATCH` otherwise), and the intent is read and checked
  * against it (wallet and exact multi-hash) before Privy is asked to count the approval. Server only.
@@ -358,7 +358,7 @@ export type RejectCantonPrivyOrganizationPartyOptions<TAuth> =
  * Rejects a party proposal at Privy, so it can never be signed, and closes it at the backend, so it can never be
  * allocated either. As {@link rejectCantonPrivyOrganizationTransaction}: -32002 when the intent was already signed or
  * the proposal was already closed or allocated (a dangling `pending` intent is still rejected at Privy first). The
- * backend's `organization.authorizeActor` must allow `reject` (kind `party`) for `auth` first. Server only.
+ * backend's `policy.organization.actor` must allow `reject` (kind `party`) for `auth` first. Server only.
  */
 export async function rejectCantonPrivyOrganizationParty<TAuth>(
   options: RejectCantonPrivyOrganizationPartyOptions<TAuth>,

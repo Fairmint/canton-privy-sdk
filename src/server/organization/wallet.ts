@@ -14,7 +14,7 @@ import type { CantonPrivyBackend } from "../backend/options.js";
 import { createInProcessTransport } from "../managed/provider.js";
 import type {
   CantonPrivyServerWalletAuth,
-  CantonPrivyServerWalletSpec,
+  ServerWalletConfig,
   ManagedSpec,
   PrivyKeyQuorumOwner,
   CantonPrivyServerWalletAdapter,
@@ -43,7 +43,7 @@ export interface CantonPrivyOrganizationWallet {
 /** The options of {@link createCantonPrivyOrganizationWallet}. */
 export interface CantonPrivyOrganizationWalletOptions {
   /** A `server` wallet with `keyQuorum`, and an adapter with `createKeyQuorumWallet`. */
-  readonly wallet: CantonPrivyServerWalletSpec;
+  readonly wallet: ServerWalletConfig;
   readonly signal?: AbortSignal;
 }
 
@@ -125,7 +125,7 @@ interface OrganizationWallet<TAuth> {
  */
 export async function openOrganizationWallet<TAuth>(
   options: {
-    readonly wallet: CantonPrivyServerWalletSpec;
+    readonly wallet: ServerWalletConfig;
     readonly audience: string;
     readonly backend: CantonPrivyBackend<TAuth>;
     readonly now?: () => number;

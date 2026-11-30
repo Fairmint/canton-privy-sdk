@@ -4,12 +4,6 @@
  */
 import { describe, expect, it, vi } from "vitest";
 
-import {
-  approveCantonPrivyOrganizationParty,
-  proposeCantonPrivyOrganizationParty,
-  proposeCantonPrivyOrganizationSigners,
-} from "@fairmint/canton-privy-sdk/server";
-
 import { runMultiSignerOrganization } from "./multiSigner.js";
 import { runOneSignerOrganization } from "./oneSigner.js";
 import { OrganizationApp } from "./organizationApp.js";
@@ -60,8 +54,8 @@ describe("the example app's checks", () => {
       userIds: [ALICE.userId, BOB.userId],
       threshold: 2,
     });
-    const proposal = await proposeCantonPrivyOrganizationParty({
-      ...app.partyOptions(org, ALICE),
+    const proposal = await app.organization(org).proposeParty({
+      caller: ALICE,
       partyHint: org.partyHint,
       ttlMs: 24 * HOUR,
     });
@@ -74,8 +68,8 @@ describe("the example app's checks", () => {
     const authorize = vi.spyOn(app.privy, "authorizeIntent");
 
     await expect(
-      approveCantonPrivyOrganizationParty({
-        ...app.partyOptions(org, MALLORY),
+      app.organization(org).approveParty({
+        caller: MALLORY,
         ticket,
         approval: {
           userId: MALLORY.userId,
@@ -92,12 +86,12 @@ describe("the example app's checks", () => {
     const authorize = vi.spyOn(app.privy, "authorizeIntent");
 
     await expect(
-      approveCantonPrivyOrganizationParty({
-        ...app.partyOptions(org, MALLORY),
+      app.organization(org).approveParty({
+        caller: MALLORY,
         ticket,
         approval: { userId: BOB.userId, jwt: app.privy.signIn(BOB.userId) },
       }),
-    ).rejects.toMatchObject({ code: 4100 });
+    ).rejects.toMatchObject({ code: "POLICY_DENIED", rpcCode: 4100 });
     expect(authorize).not.toHaveBeenCalled();
     expect(app.ledger.getState().parties).toHaveLength(0);
   });
@@ -107,8 +101,8 @@ describe("the example app's checks", () => {
     const open = vi.spyOn(app.privy, "createKeyQuorumUpdateIntent");
 
     await expect(
-      proposeCantonPrivyOrganizationSigners({
-        ...app.signersOptions(org, ALICE),
+      app.organization(org).proposeSigners({
+        ...app.signersOptions(ALICE),
         to: {
           threshold: 1,
           userIds: [ALICE.userId],

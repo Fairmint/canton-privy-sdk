@@ -3,6 +3,7 @@
  * `@privy-io/node` whose `fetch` is the fake, so the requests, the authorization signatures and Privy's own error
  * handling are the real ones. The adapter itself is not mocked.
  */
+import type { ServerWalletConfig } from "../../../src/server/managed/types.js";
 import { createPublicKey, verify } from "node:crypto";
 
 import { Chacha20Poly1305 } from "@hpke/chacha20poly1305";
@@ -33,26 +34,30 @@ import {
 import {
   TOKEN_WALLET_ACTIONS,
   allowChoices,
-  approveCantonPrivyOrganizationParty,
-  approveCantonPrivyOrganizationTransaction,
-  createCantonPrivyBackend,
-  createCantonPrivyProvider,
   createInMemoryCantonPrivyReplayStore,
-  onboardCantonPrivyParty,
-  proposeCantonPrivyOrganizationParty,
-  createCantonPrivyOrganizationWallet,
-  proposeCantonPrivyOrganizationTransaction,
-  rejectCantonPrivyOrganizationTransaction,
-  resumeCantonPrivyOrganizationTransaction,
-  approveCantonPrivyOrganizationSigners,
-  proposeCantonPrivyOrganizationSigners,
-  resumeCantonPrivyOrganizationSigners,
-  type CantonPrivyBackendErrorEvent,
-  type CantonPrivyServerWalletSpec,
+  type CantonPrivyServerErrorEvent,
   type CantonPrivyOrganizationStatus,
   type CantonPrivyOrganizationTicket,
   type CantonPrivyServerWalletAdapter,
 } from "../../../src/server.js";
+import {
+  approveCantonPrivyOrganizationParty,
+  proposeCantonPrivyOrganizationParty,
+} from "../../../src/server/organization/party.js";
+import {
+  approveCantonPrivyOrganizationTransaction,
+  proposeCantonPrivyOrganizationTransaction,
+  rejectCantonPrivyOrganizationTransaction,
+  resumeCantonPrivyOrganizationTransaction,
+} from "../../../src/server/organization/transaction.js";
+import { createCantonPrivyProvider } from "../../../src/server/managed/provider.js";
+import { onboardCantonPrivyParty } from "../../../src/server/managed/onboarding.js";
+import { createCantonPrivyOrganizationWallet } from "../../../src/server/organization/wallet.js";
+import {
+  approveCantonPrivyOrganizationSigners,
+  proposeCantonPrivyOrganizationSigners,
+  resumeCantonPrivyOrganizationSigners,
+} from "../../../src/server/organization/signers.js";
 import {
   AUDIENCE,
   SECRET,
@@ -67,6 +72,8 @@ import {
   toHex,
   type TestAuth,
   type TestKey,
+  backendFor,
+  NETWORK_ID,
 } from "../../support/index.js";
 import { privyCantonPublicKeyToDer } from "../../../src/core/privy-keys.js";
 
@@ -770,8 +777,8 @@ const managedAuth = (account: Cip103Account): TestAuth => ({
 
 async function setup(
   options: {
-    readonly onError?: (event: CantonPrivyBackendErrorEvent) => void;
-    readonly wallet?: Partial<CantonPrivyServerWalletSpec>;
+    readonly onError?: (event: CantonPrivyServerErrorEvent) => void;
+    readonly wallet?: Partial<ServerWalletConfig>;
     readonly authorizationContext?: Parameters<
       typeof createPrivyNodeServerWalletAdapter
     >[0]["authorizationContext"];
@@ -1509,7 +1516,7 @@ describe("createPrivyNodeServerWalletAdapter over a fake Privy API", () => {
     });
 
     it("the backend's onError and the provider's error data carry no secret", async () => {
-      const events: CantonPrivyBackendErrorEvent[] = [];
+      const events: CantonPrivyServerErrorEvent[] = [];
       const s = await setup({ onError: (event) => events.push(event) });
       await s.onboard();
       s.api.state.override = (request) =>
@@ -1613,19 +1620,30 @@ async function orgSetup(
   }
   const ledger = createTestLedger();
   const partyLedger = createTestPartyLedger();
-  const backend = await createCantonPrivyBackend<OrgAuth>({
+  const backend = await backendFor<OrgAuth>({
+    networkId: NETWORK_ID,
     audience: AUDIENCE,
     secret: SECRET,
     replayStore: createInMemoryCantonPrivyReplayStore(),
     ledger,
-    resolveAccount: async (_auth, claimed) => claimed,
-    authorizeCommand: allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
     synchronizerId: SYNCHRONIZER,
-    onboarding: { ledger: partyLedger, authorizeParty: () => true },
-    // The app's declaration of the signers: the wallet's, as the SDK calls are given it.
-    organization: { authorizeActor: () => true, keyQuorum: () => keyQuorum },
+    parties: partyLedger,
+    organization: {
+      keyQuorum: () => keyQuorum,
+    },
+    policy: {
+      writes: () => true,
+      account: async (_auth, claimed) => claimed,
+      commands: allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
+      party: {
+        allow: () => true,
+      },
+      organization: {
+        actor: () => true,
+      },
+    },
   });
-  const wallet: CantonPrivyServerWalletSpec = {
+  const wallet: ServerWalletConfig = {
     kind: "server",
     resourceKey: "devnet/org/acme",
     displayName: "Acme treasury",

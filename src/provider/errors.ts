@@ -1,9 +1,12 @@
 /** The provider's error answers: CIP-0103 codes for failures before and after the backend executes. */
 
-import { CantonPrivyError } from "../core/errors.js";
+import {
+  CantonPrivyError,
+  type CantonPrivyErrorCategory,
+  isCantonPrivyErrorCategory,
+} from "../core/errors.js";
 import {
   CantonProviderError,
-  type CantonPrivyErrorCategory,
   CIP103_ERROR_CODES as CODES,
 } from "../core/rpc-errors.js";
 import type { ProviderContext } from "./core.js";
@@ -24,9 +27,9 @@ const NOT_SUBMITTED_CODES: ReadonlySet<number> = new Set([
 ]);
 
 /**
- * A failure before the signature reached the backend: nothing was submitted. 4001 (declined, or the managed policy
- * denied it), 4900 (disconnected) and the request/params codes pass through; anything else (a backend, policy, Privy
- * or network failure, a rate limit) becomes -32000 with its message, so the dApp knows it may prepare again.
+ * A failure before the signature reached the backend: nothing was submitted. 4001 (declined), 4900 (disconnected) and the request/params codes pass through; anything else (a backend, policy, Privy
+ * or network failure, a rate limit) becomes -32000 with its message, so the dApp knows it may prepare again. A server
+ * wallet's policy denial is -32000 with `category: "not-allowed"` and `backendCode: "MANAGED_POLICY_DENIED"`.
  */
 export function beforeSubmitError<TContext>(
   ctx: ProviderContext<TContext>,
@@ -64,8 +67,9 @@ export function beforeSubmitError<TContext>(
       case "USER_REJECTED":
         return fail(CODES.userRejected, error.message, unsubmitted);
       case "MANAGED_POLICY_DENIED":
-        return fail(CODES.userRejected, error.message, {
+        return fail(CODES.invalidInput, error.message, {
           ...unsubmitted,
+          category: "not-allowed",
           backendCode: error.code,
         });
       case "SIGNING_ABORTED":
@@ -149,7 +153,8 @@ export function signingError<TContext>(
       case "USER_REJECTED":
         return fail(CODES.userRejected, error.message);
       case "MANAGED_POLICY_DENIED":
-        return fail(CODES.userRejected, error.message, {
+        return fail(CODES.invalidInput, error.message, {
+          category: "not-allowed",
           backendCode: error.code,
         });
       case "MANAGED_POLICY_INVALID":
@@ -169,18 +174,6 @@ export function signingError<TContext>(
   return fail(CODES.internalError, "The message was not signed.");
 }
 
-const LEDGER_ERROR_CATEGORIES: ReadonlySet<string> = new Set([
-  "not-allowed",
-  "invalid-command",
-  "ledger-rejected",
-  "duplicate",
-  "rate-limited",
-  "timeout",
-  "unavailable",
-  "schema",
-  "unknown",
-]);
-
 /**
  * The backend's explanation of a ledger failure (`category`, `cantonErrorId`, `status`), copied only when each field has
  * the expected type and value, so the provider never forwards anything else the backend put in `data`.
@@ -195,9 +188,7 @@ function ledgerFacts(
   if (data === undefined) return {};
   const { category, cantonErrorId, status } = data;
   return {
-    ...(typeof category === "string" && LEDGER_ERROR_CATEGORIES.has(category)
-      ? { category: category as CantonPrivyErrorCategory }
-      : {}),
+    ...(isCantonPrivyErrorCategory(category) ? { category } : {}),
     ...(typeof cantonErrorId === "string" &&
     /^[A-Z][A-Z0-9_]{2,79}$/u.test(cantonErrorId)
       ? { cantonErrorId }

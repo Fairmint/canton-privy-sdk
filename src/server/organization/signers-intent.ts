@@ -11,7 +11,7 @@ import { validateRequiredString } from "../ledger-shared.js";
 import { assertManagedWallet, sameStrings } from "../managed/records.js";
 import { validateQuorumApprovalUsers } from "../managed/seam.js";
 import type {
-  CantonPrivyServerWalletSpec,
+  ServerWalletConfig,
   ManagedSpec,
   PrivyIntentRecord,
   PrivyKeyQuorumOwner,
@@ -48,7 +48,7 @@ interface SignersContext {
 
 /** The wallet (it must have `keyQuorum`) and the adapter's methods, checked before Privy is asked anything. */
 export function organizationSpec(
-  wallet: CantonPrivyServerWalletSpec,
+  wallet: ServerWalletConfig,
   methods: readonly IntentAdapterMethod[],
 ): SignersContext["spec"] {
   const spec = validateManagedSpec(wallet);

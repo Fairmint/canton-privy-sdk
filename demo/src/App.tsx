@@ -545,7 +545,7 @@ export function App() {
                   />
                   <p className="quiet-copy">
                     A managed wallet has no approval UI; the Privy policy plus
-                    your authorizeCommand are the consent.
+                    your command policy are the consent.
                   </p>
                   {managedParty ? null : (
                     <div className="empty-callout">

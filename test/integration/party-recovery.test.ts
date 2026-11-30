@@ -19,12 +19,11 @@ import {
   onboardCantonPrivyParty as onboardUserSignedParty,
 } from "../../src/browser.js";
 import {
-  createCantonPrivyBackend,
-  onboardCantonPrivyParty as onboardManagedParty,
   type CantonPrivyOperation,
   type CantonPrivyPartyAllocatedEvent,
   type CantonPartyPort,
 } from "../../src/server.js";
+import { onboardCantonPrivyParty as onboardManagedParty } from "../../src/server/managed/onboarding.js";
 import {
   createNodeSdkPartyPort,
   type CantonPrivyNodeSdkLedgerClient,
@@ -44,6 +43,9 @@ import {
   type TestKey,
   privyCantonWallet,
   signRawHashWith,
+  backendFor,
+  decide,
+  NETWORK_ID,
 } from "../support/index.js";
 import { bytesToBase64 } from "../../src/core/encoding.js";
 import { deriveCantonPrivyPartyId } from "../../src/core/party.js";
@@ -65,7 +67,7 @@ async function backendWith(
     readonly resolveAccount?: (
       auth: string,
       claimed: Cip103Account,
-      context: { readonly op: CantonPrivyOperation },
+      op: CantonPrivyOperation,
     ) => Promise<Cip103Account | null>;
     readonly authorizeParty?: () => boolean;
   } = {},
@@ -74,25 +76,22 @@ async function backendWith(
     options.partyLedger === undefined
       ? createTestPartyLedger()
       : options.partyLedger;
-  const backend = await createCantonPrivyBackend<string>({
+  const backend = await backendFor<string>({
+    networkId: NETWORK_ID,
     audience: AUDIENCE,
     secret: SECRET,
     ledger: createTestLedger(),
     synchronizerId: SYNCHRONIZER,
-    resolveAccount:
-      options.resolveAccount ?? (async (_auth, claimed) => claimed),
-    authorizeCommand: () => true,
-    ...(partyLedger
-      ? {
-          onboarding: {
-            ledger: partyLedger,
-            authorizeParty: options.authorizeParty ?? (() => true),
-            ...(options.onAllocated
-              ? { onAllocated: options.onAllocated }
-              : {}),
-          },
-        }
-      : {}),
+    ...(partyLedger ? { parties: partyLedger } : {}),
+    policy: {
+      writes: () => true,
+      account: options.resolveAccount ?? (async (_auth, claimed) => claimed),
+      commands: decide(() => true),
+      party: {
+        allow: options.authorizeParty ?? (() => true),
+        ...(options.onAllocated ? { onAllocated: options.onAllocated } : {}),
+      },
+    },
   });
   return { backend, partyLedger };
 }
@@ -146,7 +145,7 @@ describe("backend findParty", () => {
       async (
         _auth: string,
         claimed: Cip103Account,
-        _context: { readonly op: CantonPrivyOperation },
+        _op: CantonPrivyOperation,
       ) => claimed,
     );
     const { backend, partyLedger } = await backendWith({
@@ -166,7 +165,7 @@ describe("backend findParty", () => {
       publicKeyFingerprint: key.fingerprint,
     });
     expect(onAllocated).toHaveBeenCalledWith({
-      auth: "session",
+      caller: "session",
       account: {
         partyId: key.partyId,
         publicKeyDer: normalizeEd25519PublicKeyForCanton(key.publicKeyDer),
@@ -176,7 +175,7 @@ describe("backend findParty", () => {
       outcome: "recovered",
       recovered: true,
     });
-    expect(resolveAccount.mock.calls[0]?.[2]).toEqual({ op: "findParty" });
+    expect(resolveAccount.mock.calls[0]?.[2]).toEqual("findParty");
     // A lookup creates nothing.
     expect(partyLedger?.generateTopology).not.toHaveBeenCalled();
   });
@@ -252,21 +251,27 @@ describe("backend findParty", () => {
       };
       delete partyLedger[missing];
       await expect(
-        createCantonPrivyBackend<string>({
+        backendFor<string>({
+          networkId: NETWORK_ID,
           audience: AUDIENCE,
           secret: SECRET,
           ledger: createTestLedger(),
           synchronizerId: SYNCHRONIZER,
-          resolveAccount: async (_auth, claimed) => claimed,
-          onboarding: {
-            ledger: partyLedger as unknown as CantonPartyPort,
-            authorizeParty: () => true,
+          parties: partyLedger as unknown as CantonPartyPort,
+          policy: {
+            writes: () => true,
+            account: async (_auth, claimed) => claimed,
+            party: {
+              allow: () => true,
+            },
           },
         }),
         missing,
       ).rejects.toMatchObject({
         code: "INVALID_SIGNING_REQUEST",
-        message: expect.stringMatching(/onboarding must be/u),
+        message: expect.stringMatching(
+          /parties must implement CantonPartyPort/u,
+        ),
       });
     }
   });
@@ -305,7 +310,7 @@ describe("backend findParty", () => {
     });
     expect(onAllocated.mock.calls.map(([event]) => event)).toEqual([
       expect.objectContaining({
-        auth: "session",
+        caller: "session",
         partyId: key.partyId,
         partyHint: "alice",
         outcome: "created",
@@ -440,8 +445,11 @@ describe("onboarding with recovery", () => {
     await expect(
       noLookup.onboard({ partyHint: "alice" }),
     ).rejects.toMatchObject({
-      code: -32601,
-      data: { submitted: false },
+      name: "CantonPrivyError",
+      code: "BACKEND_REFUSED",
+      rpcCode: -32601,
+      outcome: "not-submitted",
+      safeContext: { submitted: false },
     });
     expect(noLookup.ops).toEqual([]);
     expect(noLookup.appConfirm).not.toHaveBeenCalled();
@@ -453,8 +461,11 @@ describe("onboarding with recovery", () => {
     failing.partyLedger.findPartyMock.mockRejectedValueOnce({ status: 503 });
     await expect(failing.onboard({ partyHint: "alice" })).rejects.toMatchObject(
       {
-        code: -32603,
-        data: { submitted: false },
+        code: "BACKEND_REFUSED",
+        rpcCode: -32603,
+        category: "unavailable",
+        outcome: "not-submitted",
+        safeContext: { submitted: false },
       },
     );
     expect(failing.ops).toEqual(["findParty"]);
@@ -475,8 +486,10 @@ describe("onboarding with recovery", () => {
     await expect(
       unreachable.onboard({ partyHint: "alice" }),
     ).rejects.toMatchObject({
-      code: -32603,
-      data: { transport: "network", submitted: false },
+      code: "BACKEND_REFUSED",
+      rpcCode: -32603,
+      outcome: "not-submitted",
+      safeContext: { transport: "network", submitted: false },
     });
     expect(unreachable.ops).toEqual([]);
     expect(unreachable.signRawHash).not.toHaveBeenCalled();

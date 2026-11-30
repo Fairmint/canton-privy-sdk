@@ -31,7 +31,7 @@ export function cantonPrivyRpcHttpStatus(code: number): number {
 }
 
 /**
- * Thrown by the onboarding's `authorizeParty` hook, or by its `allocate` hook before it calls `allocate()`, to refuse
+ * Thrown by `policy.party.allow`, or by `policy.party.allocate` before it calls `allocate()`, to refuse
  * the party: the answer is -32000 "Party not allowed." with `submitted: false` and `data.category: "not-allowed"`.
  * Thrown after `allocate()` was called, it is "outcome unknown" like any other failure.
  *

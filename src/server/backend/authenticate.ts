@@ -1,4 +1,4 @@
-/** The caller's account, as `resolveAccount` admits it, and the signed submission. */
+/** The caller's account, as `policy.account` admits it, and the signed submission. */
 
 import { readPartyNamespace } from "@fairmint/canton-protocol/party";
 import type { Cip103Account } from "../../core/cip103-types.js";
@@ -16,7 +16,7 @@ import {
 } from "../../internal/keys.js";
 import { MAX_BINDING_TOKEN_LENGTH } from "../../internal/schemas.js";
 import type { BackendContext } from "./context.js";
-import type { CantonPrivyOperation } from "./options.js";
+import type { CantonPrivyOperation } from "../../core/policy-types.js";
 
 export async function authenticate<TAuth>(
   ctx: BackendContext<TAuth>,
@@ -28,7 +28,7 @@ export async function authenticate<TAuth>(
 }
 
 /**
- * The account `resolveAccount` admitted, and whether it said the account is an organization's: such an account's
+ * The account `policy.account` admitted, and whether it said the account is an organization's: such an account's
  * writes must be marked an organization's (see {@link requireOrganizationMark}).
  */
 export async function authenticateAccount<TAuth>(
@@ -66,7 +66,7 @@ export async function authenticateAccount<TAuth>(
   const claimed = Object.freeze({ partyId, publicKeyDer });
   let resolved: Cip103Account | null;
   try {
-    resolved = await options.resolveAccount(auth, claimed, { op });
+    resolved = await options.policy.account(auth, claimed, op);
   } catch (error) {
     throw unauthorized(undefined, error);
   }
@@ -86,7 +86,7 @@ export async function authenticateAccount<TAuth>(
 }
 
 /**
- * An organization's account (`resolveAccount` said so) writes only as an organization: `op` must carry its
+ * An organization's account (`policy.account` said so) writes only as an organization: `op` must carry its
  * `organization` flag, so the actor hook is asked. Refused before any hook, ledger call or claim (-32602).
  */
 export function requireOrganizationMark<TAuth>(

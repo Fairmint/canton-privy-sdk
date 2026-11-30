@@ -1,4 +1,5 @@
 import {
+  type CantonPrivyRpcRequest,
   type Cip103Account,
   type CantonPrivyPartyResult,
   type CantonPrivySigningIntent,
@@ -8,8 +9,6 @@ import {
   normalizeEd25519PublicKeyForCanton,
 } from "@fairmint/canton-protocol/party";
 import {
-  createCantonPrivyProvider,
-  onboardCantonPrivyParty,
   type CantonPrivyRpcResponse,
   type CantonPrivyServerWalletSpec,
   type PrivyServerWalletPolicy,
@@ -24,9 +23,9 @@ import {
   InMemoryPrivyAdapter,
 } from "./inMemoryPrivy.js";
 import {
-  createSimulationBackend,
+  createSimulationServer,
   type SimulationAuth,
-  type SimulationBackend,
+  type SimulationServer,
 } from "./simulationBackend.js";
 import {
   OWNERSHIP_DOMAIN,
@@ -102,7 +101,7 @@ export class SimulationRuntime {
   readonly #authorizationKeys = new InMemoryAuthorizationKeyStore();
   readonly #privy = new InMemoryPrivyAdapter(this.#authorizationKeys);
   readonly #now: () => number;
-  readonly #backend: Promise<SimulationBackend>;
+  readonly #server: Promise<SimulationServer>;
   readonly #challenges: OwnershipChallenges;
 
   constructor(options: { readonly now?: () => number } = {}) {
@@ -112,28 +111,34 @@ export class SimulationRuntime {
       now: this.#now,
       isManagedKey: (publicKeyDer) => this.#privy.hasWalletKey(publicKeyDer),
     });
-    this.#backend = createSimulationBackend(this.ledger, { now: this.#now });
+    this.#server = createSimulationServer(this.ledger, {
+      now: this.#now,
+      privy: this.#privy,
+    });
   }
 
   /** The HTTP route the browser's fetch client posts to: session auth only. */
   async handleCanton(body: unknown): Promise<CantonPrivyRpcResponse> {
-    return (await this.#backend).handle(body, { type: "session" });
+    return (await this.#server).call(body as CantonPrivyRpcRequest, {
+      type: "session",
+    });
   }
 
   async createManagedParty(input: {
     readonly requestId: string;
     readonly partyHint: string;
   }): Promise<ManagedOperationResult> {
-    const party: CantonPrivyPartyResult = await onboardCantonPrivyParty({
-      wallet: this.#managedWallet(),
-      allowCreate: true,
-      audience: SIMULATION_AUDIENCE,
-      backend: await this.#backend,
-      auth: managedAuth,
-      requestId: input.requestId,
-      partyHint: input.partyHint,
-      now: this.#now,
-    });
+    const party: CantonPrivyPartyResult = await (
+      await this.#server
+    )
+      .serverWallet(this.#managedWallet())
+      .onboard({
+        allowCreate: true,
+        caller: managedAuth,
+        requestId: input.requestId,
+        partyHint: input.partyHint,
+        now: this.#now,
+      });
     return {
       operation: {
         kind: "party",
@@ -151,15 +156,15 @@ export class SimulationRuntime {
     readonly partyId: string;
     readonly note: string;
   }): Promise<ManagedOperationResult> {
-    const provider = await createCantonPrivyProvider({
-      wallet: this.#managedWallet(),
-      audience: SIMULATION_AUDIENCE,
-      partyId: input.partyId,
-      networkId: SIMULATION_NETWORK_ID,
-      backend: await this.#backend,
-      auth: managedAuth,
-      now: this.#now,
-    });
+    const provider = await (
+      await this.#server
+    )
+      .serverWallet(this.#managedWallet())
+      .provider({
+        partyId: input.partyId,
+        caller: managedAuth,
+        now: this.#now,
+      });
     const result = (await provider.request({
       method: "prepareExecuteAndWait",
       params: {
@@ -258,7 +263,6 @@ export class SimulationRuntime {
       resourceKey: "local-demo-managed-party",
       displayName: "Local demo managed wallet",
       authorizationKey: this.#authorizationKeys.get(),
-      privy: this.#privy,
       policy: managedPolicy,
     };
   }
