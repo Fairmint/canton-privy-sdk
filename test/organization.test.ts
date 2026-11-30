@@ -1810,6 +1810,55 @@ describe("approval over time (Privy intents)", () => {
     );
   });
 
+  it("expires a transfer's proposal before Splice 0.10.x's 24-hour requestedAt limit, even with a 24-hour ttlMs", async () => {
+    const env = await setup({ authorizeCommand: () => true });
+    const party = (digit: string) => `p::1220${digit.repeat(64)}`;
+    const transfer = (requestedAt: number): CantonPrivyCip103Command => ({
+      ExerciseCommand: {
+        templateId: TRANSFER_FACTORY,
+        contractId: "00fac",
+        choice: "TransferFactory_Transfer",
+        choiceArgument: {
+          expectedAdmin: party("1"),
+          transfer: {
+            sender: env.partyId,
+            receiver: party("3"),
+            amount: "12.5",
+            instrumentId: { admin: party("1"), id: "CNTN" },
+            requestedAt: new Date(requestedAt).toISOString(),
+            executeBefore: new Date(NOW + 2 * 24 * HOUR).toISOString(),
+            inputHoldingCids: ["00c1"],
+            meta: { values: {} },
+          },
+          extraArgs: { context: { values: {} }, meta: { values: {} } },
+        },
+      },
+    });
+    // node-sdk's requestedAt is now - 60 s: the window ends 5 minutes before requestedAt turns 24 hours old.
+    const status = await proposeCantonPrivyOrganizationTransaction({
+      ...env.base(ALICE),
+      ttlMs: 24 * HOUR,
+      command: transfer(NOW - 60_000),
+    });
+    const limit = NOW - 60_000 + 24 * HOUR - 5 * 60_000;
+    expect(status.status === "pending" && status.expiresAt).toBe(
+      new Date(limit).toISOString(),
+    );
+
+    // A requestedAt already inside the margin is refused before anything is issued.
+    await expect(
+      proposeCantonPrivyOrganizationTransaction({
+        ...env.base(ALICE),
+        ttlMs: 24 * HOUR,
+        commandId: "stale-transfer",
+        command: transfer(NOW - 24 * HOUR + 5 * 60_000),
+      }),
+    ).rejects.toMatchObject({
+      code: -32602,
+      data: { submitted: false },
+    });
+  });
+
   it("is refused by a backend without organization support", async () => {
     const env = await setup();
     const plain = await createCantonPrivyCip103Backend<Auth>({
