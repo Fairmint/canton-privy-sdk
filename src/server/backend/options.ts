@@ -11,7 +11,6 @@ import { CANTON_PRIVY_MAX_PREPARED_TTL_MS } from "../../internal/lifetime.js";
 import type { CantonPrivyBurnPolicy } from "../../internal/rules.js";
 import type { CantonPrivyTokenWalletCommand } from "../../internal/token-wallet.js";
 import type { PrivyKeyQuorumOwner } from "../managed/types.js";
-import { handle } from "./dispatch.js";
 import type {
   CantonPrivyCip103HashingScheme,
   CantonPrivyCip103Ledger,

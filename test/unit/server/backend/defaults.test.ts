@@ -90,6 +90,16 @@ async function prepareFor(
   );
 }
 
+describe("backend handle", () => {
+  it("is an async function named handle that takes three parameters", async () => {
+    const { backend } = await backendWith({ synchronizerId: "s1" });
+    const AsyncFunction = (async () => undefined).constructor;
+    expect(backend.handle).toBeInstanceOf(AsyncFunction);
+    expect(backend.handle.name).toBe("handle");
+    expect(backend.handle.length).toBe(3);
+  });
+});
+
 describe("backend synchronizer default", () => {
   it("uses the ledger's one connected synchronizer for prepare and prepareParty, cached for 60 seconds", async () => {
     let time = 1_000_000;

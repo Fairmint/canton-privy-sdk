@@ -29,37 +29,48 @@ import { organizationAction } from "./organization-op.js";
 import { findParty, listParties, prepareParty } from "./parties.js";
 import { prepare } from "./prepare.js";
 
-export async function handle<TAuth>(
+/**
+ * The backend's `handle` for one backend context: an async function named `handle` of length 3, the function the
+ * backend returns as it is.
+ */
+export function createHandle<TAuth>(
   ctx: BackendContext<TAuth>,
+): (
   body: unknown,
   auth: TAuth,
   handleOptions?: { readonly signal?: AbortSignal },
-): Promise<CantonPrivyCip103Response> {
-  const { fail } = ctx;
-  const trace: Trace = {};
-  const signal = handleOptions?.signal;
-  try {
-    return {
-      status: 200,
-      body: { result: await dispatch(ctx, body, auth, trace, signal) },
-    };
-  } catch (error) {
-    const failure =
-      error instanceof CantonPrivyCip103Error
-        ? error
-        : fail(CODES.internalError, "Internal error.", undefined, error);
-    report(ctx, failure, trace, auth);
-    return {
-      status: cantonPrivyCip103HttpStatus(failure.code),
-      body: {
-        error: {
-          code: failure.code,
-          message: failure.message,
-          ...(failure.data !== undefined ? { data: failure.data } : {}),
+) => Promise<CantonPrivyCip103Response> {
+  return async function handle(
+    body: unknown,
+    auth: TAuth,
+    handleOptions?: { readonly signal?: AbortSignal },
+  ): Promise<CantonPrivyCip103Response> {
+    const { fail } = ctx;
+    const trace: Trace = {};
+    const signal = handleOptions?.signal;
+    try {
+      return {
+        status: 200,
+        body: { result: await dispatch(ctx, body, auth, trace, signal) },
+      };
+    } catch (error) {
+      const failure =
+        error instanceof CantonPrivyCip103Error
+          ? error
+          : fail(CODES.internalError, "Internal error.", undefined, error);
+      report(ctx, failure, trace, auth);
+      return {
+        status: cantonPrivyCip103HttpStatus(failure.code),
+        body: {
+          error: {
+            code: failure.code,
+            message: failure.message,
+            ...(failure.data !== undefined ? { data: failure.data } : {}),
+          },
         },
-      },
-    };
-  }
+      };
+    }
+  };
 }
 
 export function report<TAuth>(

@@ -213,8 +213,8 @@ export function createCantonPrivySessionCore<
     createWallet: (...args) => createWallet(session, ...args),
     load: (...args) => load(session, ...args),
     refreshParties: (...args) => refreshParties(session, ...args),
-    choose: (...args) => choose(session, ...args),
-    create: (...args) => create(session, ...args),
+    choose: (hint) => choose(session, hint),
+    create: (hint) => create(session, hint),
     retry() {
       if (session.disposed) return refused("disposed");
       if (!session.buildFailed || session.buildIdentity === null) {
@@ -229,7 +229,7 @@ export function createCantonPrivySessionCore<
       session.error = null;
       publish(session);
     },
-    createBlocker: (...args) => createBlocker(session, ...args),
+    createBlocker: (hint) => createBlocker(session, hint),
     asWalletOption(options = {}) {
       const available = Object.freeze({ available: true as const });
       return Object.freeze({

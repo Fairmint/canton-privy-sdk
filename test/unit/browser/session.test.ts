@@ -1048,6 +1048,36 @@ describe("wallet selection", () => {
   });
 });
 
+describe("session controller", () => {
+  it("keeps each method's name and declared parameter count", async () => {
+    const t = await setup();
+    const shape = Object.fromEntries(
+      Object.entries(t.session).map(([key, value]: [string, unknown]) => [
+        key,
+        typeof value === "function"
+          ? { name: value.name, length: value.length }
+          : typeof value,
+      ]),
+    );
+    expect(shape).toEqual({
+      subscribe: { name: "subscribe", length: 1 },
+      getSnapshot: { name: "getSnapshot", length: 0 },
+      update: { name: "update", length: 1 },
+      setWallet: { name: "setWallet", length: 1 },
+      createWallet: { name: "createWallet", length: 0 },
+      load: { name: "load", length: 0 },
+      refreshParties: { name: "refreshParties", length: 0 },
+      choose: { name: "choose", length: 1 },
+      create: { name: "create", length: 1 },
+      retry: { name: "retry", length: 0 },
+      clearError: { name: "clearError", length: 0 },
+      createBlocker: { name: "createBlocker", length: 1 },
+      asWalletOption: { name: "asWalletOption", length: 0 },
+      dispose: { name: "dispose", length: 0 },
+    });
+  });
+});
+
 describe("load and the returning visit", () => {
   it("loads the context and lists the key's parties", async () => {
     const t = await setup({

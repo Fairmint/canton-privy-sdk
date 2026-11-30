@@ -19,7 +19,7 @@ import { CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS } from "../../internal/lifetime.js
 import { cantonPrivyTokenWalletPolicy } from "../../internal/rules.js";
 import { HASHING_SCHEMES } from "../ledger-shared.js";
 import type { BackendContext } from "./context.js";
-import { handle } from "./dispatch.js";
+import { createHandle } from "./dispatch.js";
 import { DEFAULT_MAX_PAGE_SIZE, MIN_MAX_PAGE_SIZE } from "./ledger-api.js";
 import {
   type BackendOptions,
@@ -310,8 +310,5 @@ export async function createCantonPrivyCip103Backend<TAuth>(
     options,
     synchronizerCache: { connected: undefined },
   };
-  return {
-    handle: (body, auth, handleOptions) =>
-      handle(ctx, body, auth, handleOptions),
-  };
+  return { handle: createHandle(ctx) };
 }
