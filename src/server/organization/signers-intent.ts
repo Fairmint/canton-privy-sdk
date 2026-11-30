@@ -8,7 +8,6 @@ import {
   throwIfAborted,
 } from "../../provider/seam.js";
 import { validateRequiredString } from "../ledger-shared.js";
-import { canonicalPrivyUserId } from "../../core/privy-keys.js";
 import {
   assertManagedWallet,
   sameStrings,
@@ -292,8 +291,11 @@ export function updateTarget(
 }
 
 /**
- * A key quorum's digest (SHA-256 hex over its ID, threshold and members, user IDs without `did:privy:`, keys canonical
- * and members sorted): what an organization operation's binding token keeps of the signers it was prepared under.
+ * A key quorum's digest (SHA-256 hex over its ID, threshold and members, keys canonical and members sorted): what an
+ * organization operation's binding token keeps of the signers it was prepared under. User IDs go in exactly as
+ * declared: both digests an operation compares come from the app's own declaration (`organization.keyQuorum`), never
+ * from a Privy read, and a declaration naming one user in both forms is refused, so the raw IDs are unambiguous. Keeping
+ * them raw keeps the digest of every operation prepared before the `did:privy:` fix (an operation's state records it).
  */
 export async function keyQuorumDigest(
   quorum: PrivyKeyQuorumOwner,
@@ -301,8 +303,7 @@ export async function keyQuorumDigest(
   const canonical = JSON.stringify([
     quorum.keyQuorumId,
     quorum.threshold,
-    // User IDs without `did:privy:`, so a quorum read back from Privy and the app's declaration digest alike.
-    quorum.userIds.map(canonicalPrivyUserId).sort(),
+    [...quorum.userIds].sort(),
     quorum.authorizationPublicKeysDer
       .map((key) => canonicalP256Spki(key) ?? key)
       .sort(),

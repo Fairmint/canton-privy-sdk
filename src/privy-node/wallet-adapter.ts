@@ -14,7 +14,10 @@ import type {
   CantonPrivyServerWalletAdapter,
   PrivyServerWalletRecord,
 } from "../server/managed/types.js";
-import { PRIVY_INTENT_MAX_TTL_MS } from "../core/privy-limits.js";
+import {
+  PRIVY_INTENT_EXPIRY_SKEW_MS,
+  PRIVY_INTENT_MAX_TTL_MS,
+} from "../core/privy-limits.js";
 import type { PrivyNodeClient } from "./client.js";
 import {
   isRecord,
@@ -81,8 +84,9 @@ export interface PrivyNodeServerWalletAdapterOptions {
  *   other fields) to an `OTHER` record, which never matches a ticket. Approvals name who signed: user IDs and key
  *   members' public keys. Anything else is `PRIVY_INVALID_RESPONSE`, never a closed intent.
  * - Intent expiries: `createRawSignIntent` and `createKeyQuorumUpdateIntent` refuse an `expiresAtMs` more than 72 hours
- *   away (`INVALID_SIGNING_REQUEST`, before any request): Privy honoured 72 hours and refused 7 days on DevNet. A 400
- *   on an intent's creation is `INVALID_SIGNING_REQUEST` too (nothing was created), never transient.
+ *   away, beyond 30 seconds of clock skew (`INVALID_SIGNING_REQUEST`, before any request): Privy honoured 72 hours
+ *   and refused 7 days on DevNet. A 400 on an intent's creation is `INVALID_SIGNING_REQUEST` too (nothing was
+ *   created), never transient.
  * - `rejectIntent` sends an empty JSON body: without one Privy answers 415, which `@privy-io/node` 0.42's
  *   `intents.reject` provokes by default.
  * - A synchronous `rawSign` Privy refuses with 400 is `PRIVY_POLICY_DENIED` (Privy enforces the wallet's `policy_ids` on
@@ -270,7 +274,10 @@ export function createPrivyNodeServerWalletAdapter(
     return toIntentRecord(raw);
   }
 
-  /** The intent's `request_expiry`: whole Unix milliseconds, at most {@link PRIVY_INTENT_MAX_TTL_MS} from now. */
+  /**
+   * The intent's `request_expiry`: whole Unix milliseconds, at most {@link PRIVY_INTENT_MAX_TTL_MS} from now, with
+   * {@link PRIVY_INTENT_EXPIRY_SKEW_MS} allowed for an expiry set on a clock ahead of this one.
+   */
   function intentExpiry(expiresAtMs: unknown): number {
     if (typeof expiresAtMs !== "number" || !Number.isSafeInteger(expiresAtMs)) {
       throw new CantonPrivyError(
@@ -279,7 +286,10 @@ export function createPrivyNodeServerWalletAdapter(
         "expiresAtMs must be a whole number of Unix milliseconds.",
       );
     }
-    if (expiresAtMs > Date.now() + PRIVY_INTENT_MAX_TTL_MS) {
+    if (
+      expiresAtMs >
+      Date.now() + PRIVY_INTENT_MAX_TTL_MS + PRIVY_INTENT_EXPIRY_SKEW_MS
+    ) {
       throw new CantonPrivyError(
         "INVALID_SIGNING_REQUEST",
         "input",

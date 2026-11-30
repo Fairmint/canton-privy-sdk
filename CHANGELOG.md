@@ -12,9 +12,11 @@ README's organization section lists what was verified ("Verified on DevNet").
   intent's members without `did:privy:` (`authorization_details[].members[].user_id`) while the key quorum's
   `user_ids` carry it, and the SDK compared them exactly, counting no approval. Privy user IDs are now compared with and
   without that exact prefix as one wherever members or approvers meet the quorum: the approval count before a signed
-  intent executes, the signers-change quorum comparison and its binding digest, the wallet-open owner check, the
+  intent executes, the signers-change quorum comparison, the wallet-open owner check, the
   approval users and `createPrivyNodeOrganizationQuorum`'s resume. A signer who is not a current member still never
-  counts, and a quorum naming one user in both forms is refused (`INVALID_SIGNING_REQUEST`).
+  counts, and a quorum naming one user in both forms is refused (`INVALID_SIGNING_REQUEST`). The signers digest an
+  organization operation keeps is unchanged (over the IDs as the app declares them), so an operation prepared before
+  this fix is not closed as superseded on upgrade.
 - **Approvals are read in Privy's live shape**: one entry `{ threshold, members, display_name }` with no
   `threshold_met` and no `key_quorum_id`, members `{ type: "user", user_id, signed_at }`. A `signed_at` that is `null`
   or absent is unsigned alike, and the owner quorum's approvals are counted from `signed_at` only, never from a
@@ -30,8 +32,10 @@ README's organization section lists what was verified ("Verified on DevNet").
   `backendCode: "PRIVY_POLICY_DENIED"` and `category: "not-allowed"`.
 - **No intent expiry beyond 72 hours.** Privy honoured 24 and 72 hours exactly and refused 7 and 30 days with 400.
   `organization.maxPartyTtlMs` and a party proposal's `ttlMs` (was up to 7 days) and a signers proposal's `ttlMs` (was
-  up to 7 days) are now at most 72 hours. The `/privy-node` adapter refuses an intent expiry more than 72 hours away
-  before any request, and reports a 400 on an intent's creation as `INVALID_SIGNING_REQUEST` (nothing was created).
+  up to 7 days) are now at most 72 hours. The `/privy-node` adapter refuses an intent expiry more than 72 hours and 30
+  seconds away before any request (the 30 seconds absorb a proposal's expiry set on a clock a little ahead of the
+  adapter's: the backend's for a party proposal, or the app's `now`), and reports a 400 on an intent's creation as
+  `INVALID_SIGNING_REQUEST` (nothing was created).
 - **`createPrivyNodeOrganizationQuorum` failed for a `policyName` of 51 to 100 characters**: it reused the name for the
   policy's rule, which Privy caps at 50. The rule name is now `policyName` shortened to 50 characters, or the new
   optional `policyRuleName` (at most 50).

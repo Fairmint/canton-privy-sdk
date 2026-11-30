@@ -1520,11 +1520,8 @@ describe("Privy user IDs with and without did:privy:", () => {
   } as const;
   const bare = { ...prefixed, userIds: ["bob", "alice"] } as const;
 
-  it("compares quorums and their binding digests as one, but never two different users", async () => {
+  it("compares quorums as one, but never two different users", () => {
     expect(sameQuorum(prefixed, bare)).toBe(true);
-    await expect(keyQuorumDigest(bare)).resolves.toBe(
-      await keyQuorumDigest(prefixed),
-    );
     const other = { ...prefixed, userIds: ["did:privy:alice", "carol"] };
     expect(sameQuorum(prefixed, other)).toBe(false);
     // Only the exact prefix is removed.
@@ -1534,6 +1531,24 @@ describe("Privy user IDs with and without did:privy:", () => {
         userIds: ["DID:PRIVY:alice", "did:privy:bob"],
       }),
     ).toBe(false);
+  });
+
+  it("keeps the binding digest over the declared IDs, as operations prepared before the fix recorded it", async () => {
+    // SHA-256 hex of JSON ["kq-acme", 2, ["did:privy:alice", "did:privy:bob"], []]: the digest an operation prepared
+    // before the did:privy: fix carries in its state. A different value would close every such operation as superseded.
+    await expect(keyQuorumDigest(prefixed)).resolves.toBe(
+      "41d298b3b954f20be64a82405db7351430f60315e38970c8286f07d411baebeb",
+    );
+    await expect(
+      keyQuorumDigest({
+        ...prefixed,
+        userIds: ["did:privy:bob", "did:privy:alice"],
+      }),
+    ).resolves.toBe(await keyQuorumDigest(prefixed));
+    // Both digests come from the app's declaration, so a declaration that switches forms reads as changed signers.
+    await expect(keyQuorumDigest(bare)).resolves.not.toBe(
+      await keyQuorumDigest(prefixed),
+    );
   });
 
   it("refuses a declared quorum naming one user in both forms", () => {

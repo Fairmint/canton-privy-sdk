@@ -141,9 +141,12 @@ function createFakePrivyApi(key: TestKey) {
   } = { signWith: key, pageSize: 100 };
   let ids = 0;
 
-  /** Privy honoured 72 hours and refused 7 days on DevNet; the fake refuses anything past 72 hours from now. */
+  /**
+   * Privy honoured 72 hours and refused 7 days on DevNet, so its cap lies above 72 hours; the fake refuses anything
+   * more than a minute past 72 hours from now.
+   */
   const expiryBeyondCap = (expiry: string | null) =>
-    expiry !== null && Number(expiry) > Date.now() + 72 * 60 * 60_000;
+    expiry !== null && Number(expiry) > Date.now() + 72 * 60 * 60_000 + 60_000;
   const memberKeys = (quorum: KeyQuorum) => [
     ...quorum.authorization_keys.map(({ public_key }) => ({
       member: `key:${public_key}`,
@@ -1621,6 +1624,8 @@ async function orgSetup(
     readonly appKeyMember?: boolean;
     /** The quorum's threshold; every member by default. */
     readonly threshold?: number;
+    /** How far the backend's clock runs ahead of the app server's; none by default. */
+    readonly backendClockAheadMs?: number;
   } = {},
 ) {
   const key = await createEd25519Key("acme");
@@ -1685,6 +1690,9 @@ async function orgSetup(
     organization: {
       keyQuorum: () => keyQuorum,
     },
+    ...(options.backendClockAheadMs !== undefined
+      ? { now: () => Date.now() + options.backendClockAheadMs! }
+      : {}),
     policy: {
       writes: () => true,
       account: async (_auth, claimed) => claimed,
@@ -2412,6 +2420,69 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
     ).resolves.toMatchObject({ status: "pending", approvals: expected });
   });
 
+  it("counts a nested quorum that lists its members against its threshold, one when it names none", async () => {
+    const s = await orgSetup({ users: 1 });
+    await s.onboard();
+    const ticket = await pendingTicket(s.propose("org-cmd-n"));
+    s.api.state.transformIntent = (intent) => ({
+      ...intent,
+      authorization_details: [
+        {
+          threshold: 3,
+          members: [
+            // No threshold: one signed member is enough.
+            {
+              type: "key_quorum",
+              key_quorum_id: "kq-d",
+              members: [
+                { type: "user", user_id: "did:privy:d1", signed_at: 1 },
+                { type: "user", user_id: "did:privy:d2", signed_at: null },
+              ],
+            },
+            // Threshold 2 with one signature: not met.
+            {
+              type: "key_quorum",
+              key_quorum_id: "kq-e",
+              threshold: 2,
+              members: [
+                { type: "user", user_id: "did:privy:e1", signed_at: 2 },
+                { type: "key", public_key: "pk-e", signed_at: null },
+              ],
+            },
+            // Threshold 2 with two signatures: met.
+            {
+              type: "key_quorum",
+              key_quorum_id: "kq-f",
+              threshold: 2,
+              members: [
+                { type: "user", user_id: "did:privy:f1", signed_at: 3 },
+                { type: "key", public_key: "pk-f", signed_at: 4 },
+              ],
+            },
+            // No threshold and nobody signed: not met.
+            {
+              type: "key_quorum",
+              key_quorum_id: "kq-g",
+              members: [
+                { type: "user", user_id: "did:privy:g1", signed_at: null },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const record = await s.privy.getIntent!({ intentId: ticket.intentId });
+    // A nested quorum names nobody: its members are not the wallet's.
+    expect(record.intentType === "RAW_SIGN" && record.approvals).toEqual([
+      {
+        threshold: 3,
+        approved: 2,
+        signedUserIds: [],
+        signedAuthorizationPublicKeysDer: [],
+      },
+    ]);
+  });
+
   it("reads a quorum of exactly one authorization key as a single-key owner, so a keyQuorum wallet refuses it (fail-safe)", async () => {
     const s = await orgSetup({ users: 1 });
     await s.onboard();
@@ -3068,7 +3139,7 @@ describe("Privy refusals as seen on DevNet", () => {
       }),
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     expect(s.api.requests).toHaveLength(before);
-    // 72 hours exactly is what Privy honoured on DevNet.
+    // 72 hours exactly is what Privy honoured on DevNet; an expiry set on a clock up to 30 seconds ahead passes too.
     const longest = Date.now() + 72 * HOUR - 1_000;
     await expect(
       s.privy.createRawSignIntent!({
@@ -3078,6 +3149,24 @@ describe("Privy refusals as seen on DevNet", () => {
         expiresAtMs: longest,
       }),
     ).resolves.toMatchObject({ status: "pending", expiresAtMs: longest });
+    const skewed = Date.now() + 72 * HOUR + 20_000;
+    await expect(
+      s.privy.createRawSignIntent!({
+        walletId: "wallet-3",
+        payloadHex: "ab".repeat(34),
+        idempotencyKey: "idem-expiry-skewed",
+        expiresAtMs: skewed,
+      }),
+    ).resolves.toMatchObject({ status: "pending", expiresAtMs: skewed });
+    await expect(
+      s.privy.createKeyQuorumUpdateIntent!({
+        keyQuorumId: "kq-1",
+        threshold: 1,
+        userIds: [s.members[0]!.userId],
+        authorizationPublicKeysDer: [],
+        expiresAtMs: skewed,
+      }),
+    ).resolves.toMatchObject({ status: "pending", expiresAtMs: skewed });
 
     s.api.state.override = (request) =>
       request.path.startsWith("/v1/intents/wallets/")
@@ -3097,6 +3186,30 @@ describe("Privy refusals as seen on DevNet", () => {
       safeContext: { privyStatus: 400 },
     });
   });
+
+  it("opens a party proposal at the full 72 hours when the backend's clock runs a few seconds ahead", async () => {
+    const s = await orgSetup({ users: 1, backendClockAheadMs: 5_000 });
+    const [alice] = s.members as [FakeUser];
+    await createCantonPrivyOrganizationWallet({ wallet: s.wallet });
+    const before = Date.now();
+    const party = await proposeCantonPrivyOrganizationParty({
+      wallet: s.wallet,
+      audience: AUDIENCE,
+      backend: s.backend,
+      auth: { userId: alice.userId },
+      ttlMs: 72 * HOUR,
+      partyHint: "acme",
+    });
+    expect(party).toMatchObject({
+      status: "pending",
+      approvals: [{ threshold: 1, approved: 0 }],
+    });
+    const [intent] = s.api.calls("POST", /^\/v1\/intents\/wallets\//u);
+    // The expiry was set on the backend's clock, past 72 hours from the app server's.
+    expect(Number(intent?.headers.get("privy-request-expiry"))).toBeGreaterThan(
+      before + 72 * HOUR,
+    );
+  });
 });
 
 describe("organization signers over a fake Privy API", () => {
@@ -3113,6 +3226,26 @@ describe("organization signers over a fake Privy API", () => {
     });
     return { ...s, carol, at, signers };
   }
+
+  it("proposes a signers change at the full 72 hours when the app's clock runs a few seconds ahead of the adapter's", async () => {
+    const s = await signersSetup();
+    const [alice, bob] = s.members as [FakeUser, FakeUser];
+    const ahead = Date.now() + 5_000;
+    const proposed = await proposeCantonPrivyOrganizationSigners({
+      ...s.signers(),
+      now: () => ahead,
+      to: {
+        threshold: 2,
+        userIds: [alice.userId, bob.userId, s.carol.userId],
+        authorizationPublicKeysDer: [],
+      },
+      ttlMs: 72 * HOUR,
+    });
+    expect(proposed).toMatchObject({
+      status: "pending",
+      expiresAtMs: ahead + 72 * HOUR,
+    });
+  });
 
   it("2-of-2 to 2-of-3: proposes the whole end state, both members approve with their tokens, and the wallet reads back as the new quorum", async () => {
     const s = await signersSetup();
@@ -3662,6 +3795,40 @@ describe("createPrivyNodeOrganizationQuorum", () => {
     expect(firstKey).toMatch(/^privy_org_policy_/u);
     expect(secondKey).toBe(firstKey);
     expect(s.api.calls("POST", /^\/v1\/key_quorums$/u)).toHaveLength(1);
+  });
+
+  it("resumes with the users named with or without did:privy:, but never with a different user", async () => {
+    const s = await quorumSetup();
+    await s.create();
+    const policies = () => s.api.calls("POST", /^\/v1\/policies$/u).length;
+    // Privy's quorum carries did:privy:; the app names the same users bare, in another order.
+    await expect(
+      s.create({ userIds: ["bob", "alice"], keyQuorumId: "kq-1" }),
+    ).resolves.toMatchObject({
+      keyQuorum: {
+        keyQuorumId: "kq-1",
+        threshold: 2,
+        userIds: ["did:privy:alice", "did:privy:bob"],
+      },
+    });
+    await expect(
+      s.create({ userIds: ["did:privy:bob", "alice"], keyQuorumId: "kq-1" }),
+    ).resolves.toMatchObject({ keyQuorum: { keyQuorumId: "kq-1" } });
+    const before = policies();
+    for (const alice of [
+      "did:privy:did:privy:alice",
+      "xdid:privy:alice",
+      "DID:PRIVY:alice",
+      "alicex",
+    ]) {
+      await expect(
+        s.create({ userIds: [alice, "did:privy:bob"], keyQuorumId: "kq-1" }),
+      ).rejects.toMatchObject({
+        code: "WALLET_OWNERSHIP_MISMATCH",
+        safeContext: { keyQuorumId: "kq-1" },
+      });
+    }
+    expect(policies()).toBe(before);
   });
 
   it("refuses to resume with a quorum of other users or another threshold", async () => {
