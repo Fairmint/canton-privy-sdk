@@ -49,6 +49,8 @@
     "LICENSE"
   ],
   "scripts": {
+    "api:check": "npm run build && node scripts/api-snapshot.mjs check",
+    "api:update": "npm run build && node scripts/api-snapshot.mjs update",
     "build": "tsc",
     "check:boundaries": "npm run clean && npm run build && node scripts/check-entry-boundaries.mjs",
     "check:node-sdk-compat": "node scripts/check-canton-node-sdk-compatibility.mjs",
