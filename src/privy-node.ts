@@ -1,6 +1,6 @@
 /**
- * `@fairmint/canton-privy-sdk/privy-node`: a ready-made {@link PrivyManagedWalletAdapter} over `@privy-io/node`'s
- * `PrivyClient`, for the `privy-managed` wallet kind, single-key and organization (key-quorum) wallets alike, and
+ * `@fairmint/canton-privy-sdk/privy-node`: a ready-made {@link CantonPrivyServerWalletAdapter} over `@privy-io/node`'s
+ * `PrivyClient`, for the `server` wallet kind, single-key and organization (key-quorum) wallets alike, and
  * {@link createPrivyNodeOrganizationQuorum}, which creates an organization's key quorum and the policy it owns. Server
  * only.
  *
@@ -8,7 +8,7 @@
  * package. `@privy-io/node` (>= 0.42.0, the first release with the `canton` chain type) is an optional peer dependency;
  * the root, `/browser` and `/server` entries never import it.
  *
- * The adapter is thin: it maps Privy's wallets and intents onto {@link PrivyManagedWalletRecord} and
+ * The adapter is thin: it maps Privy's wallets and intents onto {@link PrivyServerWalletRecord} and
  * {@link PrivyIntentRecord}, refuses answers it cannot read, and leaves every other check (key, chain, address,
  * external ID, owner key or quorum and its members, additional signers, policy set, intent resource, hash and update) to
  * the core.
@@ -23,8 +23,8 @@
 // ---- H3: privy ----
 export type { PrivyNodeClient } from "./privy-node/client.js";
 export {
-  type PrivyNodeManagedWalletAdapterOptions,
-  createPrivyNodeManagedWalletAdapter,
+  type PrivyNodeServerWalletAdapterOptions,
+  createPrivyNodeServerWalletAdapter,
 } from "./privy-node/wallet-adapter.js";
 export {
   type PrivyNodeOrganizationQuorum,

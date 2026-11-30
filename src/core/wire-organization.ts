@@ -1,14 +1,14 @@
 /**
- * The `organizationAction` op of the browser→server wire protocol ({@link CantonPrivyCip103Wire}), kept apart from
+ * The `organizationAction` op of the browser→server wire protocol ({@link CantonPrivyRpcOps}), kept apart from
  * `wire.ts` so the organization's op can grow without touching the other ops.
  */
 
 import type {
-  CantonPrivyCip103Wire,
+  CantonPrivyRpcOps,
   CantonPrivyPreparedOperation,
 } from "./wire.js";
 
-/** `organizationAction`'s params and result: what `CantonPrivyCip103Wire.organizationAction` documents. */
+/** `organizationAction`'s params and result: what `CantonPrivyRpcOps.organizationAction` documents. */
 export interface OrganizationActionWire {
   readonly params: {
     /**

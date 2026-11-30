@@ -3,7 +3,7 @@
  * with `settle(request.id, approved)`. Browser-safe; re-exported from `@fairmint/canton-privy-sdk/browser`.
  */
 import {
-  type CantonPrivyKnownContracts,
+  type CantonKnownContracts,
   describeCantonPrivySigningIntent,
 } from "../core/intent.js";
 import type { CantonPrivyAppConfirm } from "./user-wallet.js";
@@ -68,8 +68,7 @@ export interface CantonPrivyConfirmQueue {
  */
 export function createCantonPrivyConfirmQueue(
   options: {
-    readonly knownContracts?: () =>
-      CantonPrivyKnownContracts | null | undefined;
+    readonly knownContracts?: () => CantonKnownContracts | null | undefined;
   } = {},
 ): CantonPrivyConfirmQueue {
   const listeners = new Set<() => void>();
@@ -120,7 +119,7 @@ export function createCantonPrivyConfirmQueue(
   const confirm: CantonPrivyAppConfirm = (intent, { signal }) => {
     let content: Omit<CantonPrivyConfirmRequest, "id">;
     try {
-      let knownContracts: CantonPrivyKnownContracts | null | undefined;
+      let knownContracts: CantonKnownContracts | null | undefined;
       try {
         knownContracts = options.knownContracts?.();
       } catch {

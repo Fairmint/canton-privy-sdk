@@ -32,7 +32,7 @@ vi.mock("@fairmint/canton-node-sdk/wallets", async (importOriginal) => {
 });
 import {
   cantonPrivyOrganizationTokenActions,
-  type CantonPrivyCip103Read,
+  type CantonLedgerRead,
   type CantonPrivyOrganizationDraft,
 } from "../../../../src/server.js";
 import {
@@ -62,19 +62,19 @@ const FACTORY_CID = "00fa";
 
 const EVERY_ACTION = cantonPrivyOrganizationTokenActions({
   transfer: true,
-  acceptTransferOffer: true,
-  rejectTransferOffer: true,
-  withdrawTransferOffer: true,
-  acceptMintOffer: true,
-  rejectMintOffer: true,
-  requestBurn: true,
-  cancelBurnRequest: true,
-  createTransferPreapproval: true,
-  removeTransferPreapproval: true,
+  "transfer.accept": true,
+  "transfer.reject": true,
+  "transfer.withdraw": true,
+  "mintOffer.accept": true,
+  "mintOffer.reject": true,
+  "burn.request": true,
+  "burn.cancel": true,
+  "preapproval.create": true,
+  "preapproval.remove": true,
 });
 const OFFERS_ONLY = cantonPrivyOrganizationTokenActions({
-  acceptTransferOffer: true,
-  rejectTransferOffer: true,
+  "transfer.accept": true,
+  "transfer.reject": true,
 });
 
 function active(
@@ -196,7 +196,7 @@ type Entry = ReturnType<typeof active>;
 
 /** The participant's reads: each ACS read gets the entries whose template its filter names. */
 function serveReads(env: OrganizationEnv, entries: () => readonly Entry[]) {
-  env.ledger.read.mockImplementation(async (input: CantonPrivyCip103Read) => {
+  env.ledger.read.mockImplementation(async (input: CantonLedgerRead) => {
     if (input.resource === "/v2/state/ledger-end") return { offset: 5 };
     const filter = JSON.stringify("body" in input ? input.body : {});
     return entries().filter((entry) => {
@@ -329,25 +329,28 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
   it("keeps the offer's deadline: a minute short of it, and refuses an offer too close to it", async () => {
     const soon = await organization({ offerDeadline: NOW + 2 * HOUR });
     const accept = await soon.wallet.propose({
-      type: "acceptMintOffer",
+      type: "mintOffer.accept",
       mintOfferCid: "00d1",
     });
     expect(lifetimeOf(accept.draft)).toBe(2 * HOUR - MINUTE);
     expect(accept.summary.executeBefore).toBe(iso(NOW + 2 * HOUR));
     // A reject does not depend on the deadline.
     const reject = await soon.wallet.propose({
-      type: "rejectMintOffer",
+      type: "mintOffer.reject",
       mintOfferCid: "00d1",
     });
     expect(lifetimeOf(reject.draft)).toBe(DAY);
 
     const tooSoon = await organization({ offerDeadline: NOW + 90_000 });
     await expect(
-      tooSoon.wallet.propose({ type: "acceptMintOffer", mintOfferCid: "00d1" }),
+      tooSoon.wallet.propose({
+        type: "mintOffer.accept",
+        mintOfferCid: "00d1",
+      }),
     ).rejects.toMatchObject({ code: "SIGNING_REQUEST_EXPIRED" });
     await expect(
       tooSoon.wallet.propose({
-        type: "acceptTransferOffer",
+        type: "transfer.accept",
         transferOfferCid: "00e1",
       }),
     ).rejects.toMatchObject({ code: "SIGNING_REQUEST_EXPIRED" });
@@ -356,7 +359,7 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
     const expired = await organization({ offerDeadline: NOW - MINUTE });
     await expect(
       expired.wallet.propose({
-        type: "acceptTransferOffer",
+        type: "transfer.accept",
         transferOfferCid: "00e1",
       }),
     ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
@@ -378,7 +381,7 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
     // node-sdk's 24 hours, counted from the end of the approval window.
     expect(transfer.summary.executeBefore).toBe(iso(NOW + 4 * HOUR + DAY));
     const burn = await wallet.propose({
-      type: "requestBurn",
+      type: "burn.request",
       instrumentId: CNTN,
       amount: "1",
     });
@@ -409,7 +412,7 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
         executeBefore: new Date(NOW + HOUR + 30_000),
       },
       {
-        type: "requestBurn",
+        type: "burn.request",
         instrumentId: CNTN,
         amount: "1",
         executeBefore: new Date(NOW + HOUR),
@@ -442,7 +445,7 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
     );
     // A burn request is not a Splice transfer: its window is the full maxTtlMs.
     const burn = await wallet.propose({
-      type: "requestBurn",
+      type: "burn.request",
       instrumentId: CNTN,
       amount: "1",
     });
@@ -509,14 +512,14 @@ describe("the capture", () => {
       bindingMatches({ ...transfer, memo: "x" }, asked, party, deadline),
     ).toBe(false);
     const accept = {
-      action: "acceptMintOffer",
+      action: "mintOffer.accept",
       contractId: "00d1",
       choiceContext: {},
     } as const;
     expect(
       bindingMatches(
         accept,
-        { type: "acceptMintOffer", mintOfferCid: "00d1" },
+        { type: "mintOffer.accept", mintOfferCid: "00d1" },
         party,
         undefined,
       ),
@@ -524,7 +527,7 @@ describe("the capture", () => {
     expect(
       bindingMatches(
         accept,
-        { type: "acceptMintOffer", mintOfferCid: "00d2" },
+        { type: "mintOffer.accept", mintOfferCid: "00d2" },
         party,
         undefined,
       ),
@@ -532,20 +535,20 @@ describe("the capture", () => {
     expect(
       bindingMatches(
         accept,
-        { type: "rejectMintOffer", mintOfferCid: "00d1" },
+        { type: "mintOffer.reject", mintOfferCid: "00d1" },
         party,
         undefined,
       ),
     ).toBe(false);
     const preapproval = {
-      action: "createTransferPreapproval",
+      action: "preapproval.create",
       operator: OPERATOR,
       receiver: party,
       instrumentAdmin: REGISTRAR,
       instrumentIds: ["CNTN"],
     } as const;
     const askedPreapproval = {
-      type: "createTransferPreapproval",
+      type: "preapproval.create",
       instrumentAdmin: REGISTRAR,
       instrumentIds: ["CNTN"],
     } as const;

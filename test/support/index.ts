@@ -7,21 +7,21 @@ import { vi } from "vitest";
 import {
   bytesToBase64,
   base64ToBytes,
-  type CantonPrivyCip103Account,
+  type Cip103Account,
 } from "../../src/index.js";
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
-  CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
-  allowCantonPrivyCip103Choices,
-  createCantonPrivyCip103Backend,
+  TOKEN_WALLET_ACTIONS,
+  allowChoices,
+  createCantonPrivyBackend,
   createInMemoryCantonPrivyReplayStore,
-  type CantonPrivyCip103Ledger,
-  type CantonPrivyCip103Op,
-  type CantonPrivyManagedWallet,
-  type CantonPrivyPartyLedger,
-  type PrivyManagedCantonPolicy,
-  type PrivyManagedWalletRecord,
-  type PrivyManagedWalletAdapter,
+  type CantonLedgerPort,
+  type CantonPrivyOperation,
+  type CantonPrivyServerWalletSpec,
+  type CantonPartyPort,
+  type PrivyServerWalletPolicy,
+  type PrivyServerWalletRecord,
+  type CantonPrivyServerWalletAdapter,
 } from "../../src/server.js";
 import { TEST_PARTICIPANT_UID, generatedTopology } from "./topology.js";
 
@@ -48,7 +48,7 @@ export async function createEd25519Key(hint = "alice") {
     "sign",
     "verify",
   ])) as CryptoKeyPair;
-  const publicKeyBase64 = bytesToBase64(
+  const publicKeyDer = bytesToBase64(
     new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)),
   );
   const sign = async (message: Uint8Array) =>
@@ -60,13 +60,13 @@ export async function createEd25519Key(hint = "alice") {
       ),
     );
   return {
-    publicKeyBase64,
+    publicKeyDer,
     /** Privy's `canton` address: the key's Canton fingerprint. */
-    address: fingerprintEd25519PublicKey(publicKeyBase64),
+    address: fingerprintEd25519PublicKey(publicKeyDer),
     /** Privy's `canton` public key: hex, `00` and the 32-byte key. */
-    privyPublicKey: `00${toHex(base64ToBytes(publicKeyBase64))}`,
-    fingerprint: fingerprintEd25519PublicKey(publicKeyBase64),
-    partyId: `${hint}::${fingerprintEd25519PublicKey(publicKeyBase64)}`,
+    privyPublicKey: `00${toHex(base64ToBytes(publicKeyDer))}`,
+    fingerprint: fingerprintEd25519PublicKey(publicKeyDer),
+    partyId: `${hint}::${fingerprintEd25519PublicKey(publicKeyDer)}`,
     sign,
     signHex: async (payloadHex: string) =>
       toHex(await sign(fromHex(payloadHex))),
@@ -107,7 +107,7 @@ export async function createAuthorizationKey() {
   )) as CryptoKeyPair;
   return {
     keyRef: "ssm://stage/canton-key",
-    publicKeyDerBase64: bytesToBase64(
+    publicKeyDer: bytesToBase64(
       new Uint8Array(await crypto.subtle.exportKey("spki", pair.publicKey)),
     ),
   };
@@ -233,7 +233,7 @@ export async function buildPreparedTransaction(input: {
 }
 
 /**
- * A participant in memory. Like `createNodeSdkCip103Ledger`, it prepares under the requested scheme (or `scheme`, a
+ * A participant in memory. Like `createNodeSdkLedgerPort`, it prepares under the requested scheme (or `scheme`, a
  * participant answering another) and, under V3, writes the backend's required `maxRecordTime` into the transaction's
  * metadata. It prepares at `now()` (the backend's clock in tests with a fixed one).
  */
@@ -245,7 +245,7 @@ export function createTestLedger(
 ) {
   const now = options.now ?? Date.now;
   let hashes = 0;
-  const prepareSubmission = vi.fn<CantonPrivyCip103Ledger["prepareSubmission"]>(
+  const prepareSubmission = vi.fn<CantonLedgerPort["prepareSubmission"]>(
     async (input) => {
       hashes += 1;
       // A fresh transaction (and hash) per prepare, as Canton's prepared transactions differ.
@@ -263,9 +263,9 @@ export function createTestLedger(
     },
   );
   const executeSubmissionAndWait = vi.fn<
-    CantonPrivyCip103Ledger["executeSubmissionAndWait"]
+    CantonLedgerPort["executeSubmissionAndWait"]
   >(async () => ({ updateId: "update-1", completionOffset: 42 }));
-  const read = vi.fn<CantonPrivyCip103Ledger["read"]>(async () => ({
+  const read = vi.fn<CantonLedgerPort["read"]>(async () => ({
     offset: 5,
   }));
   return { prepareSubmission, executeSubmissionAndWait, read };
@@ -292,17 +292,17 @@ export function createTestPartyLedger(
   } = {},
 ) {
   const parties = new Set<string>(options.existing ?? []);
-  const participantId = vi.fn<CantonPrivyPartyLedger["participantId"]>(
+  const participantId = vi.fn<CantonPartyPort["participantId"]>(
     async () => TEST_PARTICIPANT_UID,
   );
-  const generateTopology = vi.fn<CantonPrivyPartyLedger["generateTopology"]>(
+  const generateTopology = vi.fn<CantonPartyPort["generateTopology"]>(
     async (input) => {
       const partyId = `${input.partyHint}::${input.publicKeyFingerprint}`;
       return {
         partyId,
         ...(await generatedTopology({
           partyId,
-          publicKeyBase64: input.publicKeyBase64,
+          publicKeyDer: input.publicKeyDer,
           ...(options.protoVersion !== undefined
             ? { protoVersion: options.protoVersion }
             : {}),
@@ -310,31 +310,29 @@ export function createTestPartyLedger(
       };
     },
   );
-  const allocate = vi.fn<CantonPrivyPartyLedger["allocate"]>(async (input) => {
+  const allocate = vi.fn<CantonPartyPort["allocate"]>(async (input) => {
     const existed = parties.has(input.partyId);
     parties.add(input.partyId);
     return { outcome: existed ? "already-existed" : "created" };
   });
-  const findParty = vi.fn<CantonPrivyPartyLedger["findParty"]>(async (input) =>
+  const findParty = vi.fn<CantonPartyPort["findParty"]>(async (input) =>
     parties.has(input.partyId)
       ? { exists: true, hostedHere: options.hostedHere ?? true }
       : { exists: false },
   );
   const notHosted = new Set<string>(options.notHosted ?? []);
-  const listParties = vi.fn<CantonPrivyPartyLedger["listParties"]>(
-    async (input) => ({
-      parties: [
-        ...[...parties].map((partyId) => ({
-          partyId,
-          hostedHere: options.hostedHere ?? true,
-        })),
-        ...[...notHosted].map((partyId) => ({ partyId, hostedHere: false })),
-      ].filter((party) =>
-        party.partyId.endsWith(`::${input.publicKeyFingerprint}`),
-      ),
-      complete: options.list?.complete ?? true,
-    }),
-  );
+  const listParties = vi.fn<CantonPartyPort["listParties"]>(async (input) => ({
+    parties: [
+      ...[...parties].map((partyId) => ({
+        partyId,
+        hostedHere: options.hostedHere ?? true,
+      })),
+      ...[...notHosted].map((partyId) => ({ partyId, hostedHere: false })),
+    ].filter((party) =>
+      party.partyId.endsWith(`::${input.publicKeyFingerprint}`),
+    ),
+    complete: options.list?.complete ?? true,
+  }));
   return {
     participantId,
     generateTopology,
@@ -348,8 +346,8 @@ export function createTestPartyLedger(
 }
 
 export type TestAuth =
-  | { readonly type: "session"; readonly publicKeyBase64?: string }
-  | { readonly type: "managed"; readonly publicKeyBase64: string };
+  | { readonly type: "session"; readonly publicKeyDer?: string }
+  | { readonly type: "managed"; readonly publicKeyDer: string };
 
 /** A backend whose callers are trusted for any account (the tests check the SDK, not the app's identity rules). */
 export async function createTestBackend(
@@ -359,21 +357,21 @@ export async function createTestBackend(
     readonly partyLedger?: ReturnType<typeof createTestPartyLedger>;
     readonly resolveAccount?: (
       auth: TestAuth,
-      claimed: CantonPrivyCip103Account,
-      context: { readonly op: CantonPrivyCip103Op },
-    ) => Promise<CantonPrivyCip103Account | null>;
+      claimed: Cip103Account,
+      context: { readonly op: CantonPrivyOperation },
+    ) => Promise<Cip103Account | null>;
     readonly authorizeCommand?: Parameters<
-      typeof createCantonPrivyCip103Backend<TestAuth>
+      typeof createCantonPrivyBackend<TestAuth>
     >[0]["authorizeCommand"];
     readonly onError?: Parameters<
-      typeof createCantonPrivyCip103Backend<TestAuth>
+      typeof createCantonPrivyBackend<TestAuth>
     >[0]["onError"];
     readonly ttlMs?: number;
     readonly hashingSchemeVersion?: TestHashingScheme;
     /** Use the backend's default command policy instead of the token-wallet rules alone. */
     readonly defaultPolicy?: boolean;
     readonly tokenWallet?: Parameters<
-      typeof createCantonPrivyCip103Backend<TestAuth>
+      typeof createCantonPrivyBackend<TestAuth>
     >[0]["tokenWallet"];
   } = {},
 ) {
@@ -381,7 +379,7 @@ export async function createTestBackend(
     options.ledger ??
     createTestLedger(options.now !== undefined ? { now: options.now } : {});
   const partyLedger = options.partyLedger ?? createTestPartyLedger();
-  const backend = await createCantonPrivyCip103Backend<TestAuth>({
+  const backend = await createCantonPrivyBackend<TestAuth>({
     audience: AUDIENCE,
     secret: SECRET,
     replayStore: createInMemoryCantonPrivyReplayStore(),
@@ -394,9 +392,7 @@ export async function createTestBackend(
       : {
           authorizeCommand:
             options.authorizeCommand ??
-            allowCantonPrivyCip103Choices(
-              CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
-            ),
+            allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
         }),
     ...(options.onError ? { onError: options.onError } : {}),
     ...(options.tokenWallet !== undefined
@@ -415,49 +411,49 @@ export async function createTestBackend(
 /** Privy's managed-wallet API in memory: one wallet per external ID, keyed by `key`. */
 export function createManagedAdapter(
   key: TestKey,
-  authorizationKey: { readonly publicKeyDerBase64: string },
+  authorizationKey: { readonly publicKeyDer: string },
   options: {
     readonly walletId?: string;
     readonly existing?: boolean;
     readonly policyIds?: readonly [string, ...string[]];
   } = {},
 ) {
-  const wallets = new Map<string, PrivyManagedWalletRecord>();
-  const walletFor = (externalId: string): PrivyManagedWalletRecord => ({
+  const wallets = new Map<string, PrivyServerWalletRecord>();
+  const walletFor = (externalId: string): PrivyServerWalletRecord => ({
     walletId: options.walletId ?? "wallet-1",
     externalId,
     address: key.address,
-    publicKeyBase64: key.publicKeyBase64,
-    ownerAuthorizationPublicKeyDerBase64: authorizationKey.publicKeyDerBase64,
+    publicKeyDer: key.publicKeyDer,
+    ownerAuthorizationPublicKeyDer: authorizationKey.publicKeyDer,
     additionalSignerIds: [],
     policyIds: options.policyIds ?? ["policy-1"],
   });
   const findWalletByExternalId = vi.fn<
-    PrivyManagedWalletAdapter["findWalletByExternalId"]
+    CantonPrivyServerWalletAdapter["findWalletByExternalId"]
   >(async ({ externalId }) => {
     if (options.existing) return walletFor(externalId);
     return wallets.get(externalId) ?? null;
   });
-  const createWallet = vi.fn<PrivyManagedWalletAdapter["createWallet"]>(
+  const createWallet = vi.fn<CantonPrivyServerWalletAdapter["createWallet"]>(
     async (input) => {
       const wallet = walletFor(input.externalId);
       wallets.set(input.externalId, wallet);
       return wallet;
     },
   );
-  const rawSign = vi.fn<PrivyManagedWalletAdapter["rawSign"]>(
+  const rawSign = vi.fn<CantonPrivyServerWalletAdapter["rawSign"]>(
     async ({ payloadHex }) => ({ signatureHex: await key.signHex(payloadHex) }),
   );
   return { findWalletByExternalId, createWallet, rawSign };
 }
 
 export function allowAllPolicy(
-  overrides: Partial<PrivyManagedCantonPolicy> = {},
-): PrivyManagedCantonPolicy {
+  overrides: Partial<PrivyServerWalletPolicy> = {},
+): PrivyServerWalletPolicy {
   return {
     id: "managed-canton",
     privyPolicyIds: ["policy-1"],
-    authorize: vi.fn<PrivyManagedCantonPolicy["authorize"]>(async () => ({
+    authorize: vi.fn<PrivyServerWalletPolicy["authorize"]>(async () => ({
       allow: true,
       decisionId: "decision-1",
     })),
@@ -468,13 +464,13 @@ export function allowAllPolicy(
 export function managedWallet(
   authorizationKey: {
     readonly keyRef: string;
-    readonly publicKeyDerBase64: string;
+    readonly publicKeyDer: string;
   },
-  privy: PrivyManagedWalletAdapter,
-  overrides: Partial<CantonPrivyManagedWallet> = {},
-): CantonPrivyManagedWallet {
+  privy: CantonPrivyServerWalletAdapter,
+  overrides: Partial<CantonPrivyServerWalletSpec> = {},
+): CantonPrivyServerWalletSpec {
   return {
-    kind: "privy-managed",
+    kind: "server",
     resourceKey: "devnet/5n/user-1",
     displayName: "User 1 Canton wallet",
     authorizationKey,

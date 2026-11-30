@@ -89,7 +89,7 @@ export async function runOneSignerOrganization(
     to: {
       threshold: 1,
       userIds: [ALICE.userId, BOB.userId],
-      authorizationPublicKeysDerBase64: [],
+      authorizationPublicKeysDer: [],
     },
     ttlMs: 72 * HOUR,
   });

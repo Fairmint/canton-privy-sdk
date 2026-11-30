@@ -1,13 +1,13 @@
 /** The session's public types: what the page pushes in, the snapshot it renders and the results of each step. */
 
-import type { CantonPrivyCip103Client } from "../../core/wire.js";
-import type { StorageLike } from "../../internal/observable.js";
+import type { CantonPrivyTransport } from "../../core/wire.js";
+import type { CantonPrivyStorageLike } from "../../internal/observable.js";
 import type {
   CantonPrivyPartyChoice,
   CantonPrivyPartyHintError,
   CantonPrivyPartyPolicy,
 } from "../../internal/party-choice.js";
-import type { CantonPrivyCip103Provider } from "../../provider/core.js";
+import type { Cip103Provider } from "../../provider/core.js";
 import type { PrivyIdentityTokenReader } from "../identity-token.js";
 import type {
   CantonPrivyAppConfirm,
@@ -81,7 +81,7 @@ export interface CantonPrivySessionContext {
  * Why the session asks for a backend client, so the app can vary its headers per call (for example, a header that lets
  * the server store the party the user chose, on `choose-party` and `create-party` only).
  */
-export type CantonPrivyBackendPurpose =
+export type CantonPrivyTransportPurpose =
   | "list-parties"
   | "recover-party"
   | "choose-party"
@@ -113,11 +113,11 @@ export interface CantonPrivyWriteLatch {
 
 /** What {@link createCantonPrivySession} takes. */
 export interface CantonPrivySessionInput {
-  /** A backend client per call purpose. `signal` aborts when the wallet, party or session changes. */
-  readonly backend: (input: {
-    readonly purpose: CantonPrivyBackendPurpose;
+  /** A transport per call purpose. `signal` aborts when the wallet, party or session changes. */
+  readonly transport: (input: {
+    readonly purpose: CantonPrivyTransportPurpose;
     readonly signal: AbortSignal;
-  }) => CantonPrivyCip103Client;
+  }) => CantonPrivyTransport;
   /** Loads the app's context (its session route, a connected-synchronizer check). Throwing fails `load`. */
   readonly loadContext: (
     signal: AbortSignal,
@@ -140,7 +140,7 @@ export interface CantonPrivySessionInput {
    * Where the hint last used per wallet address is remembered (a JSON map under `${storageKey}.party-prefix`; public
    * data). Defaults to `globalThis.localStorage`; null disables it. A storage that throws behaves as empty.
    */
-  readonly storage?: StorageLike | null;
+  readonly storage?: CantonPrivyStorageLike | null;
   /** Defaults to `canton-privy`. */
   readonly storageKey?: string;
   /** Shared with the page's other writers. Defaults to a latch of the session's own steps. */
@@ -271,7 +271,7 @@ export interface CantonPrivySessionSnapshot<
   /** The party in use, or null. Always the selected key's (it ends in `::keyFingerprint`). */
   readonly partyId: string | null;
   /** The built provider (phase `ready`), else null. */
-  readonly provider: CantonPrivyCip103Provider | null;
+  readonly provider: Cip103Provider | null;
   /** The last choice or creation, for the app's notice. */
   readonly lastChoice: CantonPrivySessionChoice | null;
   /**
@@ -358,7 +358,7 @@ export interface CantonPrivyWalletOption {
   readonly live: {
     subscribe(listener: () => void): () => void;
     /** `snapshot.provider` (phase `ready`), else null. */
-    getProvider(): CantonPrivyCip103Provider | null;
+    getProvider(): Cip103Provider | null;
     /** `snapshot.partyId`: a rebuilt provider for the same party keeps the page's connection. */
     getRetainKey(): string | null;
     /**

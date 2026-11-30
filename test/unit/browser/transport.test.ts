@@ -1,22 +1,22 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-  CANTON_PRIVY_CIP103_PROTOCOL,
-  CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
-  type CantonPrivyCip103Account,
+  RPC_PROTOCOL,
+  PROTOCOL_VERSION,
+  type Cip103Account,
 } from "../../../src/index.js";
-import { createCantonPrivyFetchClient } from "../../../src/browser.js";
+import { createCantonPrivyFetchTransport } from "../../../src/browser.js";
 import { createEd25519Key } from "../../support/index.js";
 
-async function account(): Promise<CantonPrivyCip103Account> {
+async function account(): Promise<Cip103Account> {
   const key = await createEd25519Key();
-  return { partyId: key.partyId, publicKeyBase64: key.publicKeyBase64 };
+  return { partyId: key.partyId, publicKeyDer: key.publicKeyDer };
 }
 
 describe("fetch client onboarding ops", () => {
   it("posts prepareParty and allocateParty on the one route, with the account", async () => {
     const sent: unknown[] = [];
-    const client = createCantonPrivyFetchClient({
+    const client = createCantonPrivyFetchTransport({
       url: "/api/canton",
       getHeaders: () => ({ authorization: "Bearer session" }),
       fetch: async (url, init) => {
@@ -43,7 +43,7 @@ describe("fetch client onboarding ops", () => {
       operationId: "op",
       requestId: "r-1",
       bindingToken: "token",
-      publicKeyBase64: alice.publicKeyBase64,
+      publicKeyDer: alice.publicKeyDer,
       signatureBase64: "c2ln",
     };
     await client.call("allocateParty", alice, submission, {});
@@ -55,8 +55,8 @@ describe("fetch client onboarding ops", () => {
           authorization: "Bearer session",
         },
         body: {
-          protocol: CANTON_PRIVY_CIP103_PROTOCOL,
-          version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+          protocol: RPC_PROTOCOL,
+          version: PROTOCOL_VERSION,
           op: "prepareParty",
           account: alice,
           params: { requestId: "r-1", partyHint: "alice" },
@@ -74,7 +74,7 @@ describe("fetch client onboarding ops", () => {
   it("surfaces the backend's CIP-0103 error, and maps HTTP failures without one", async () => {
     const alice = await account();
     const reply = (status: number, body: unknown) =>
-      createCantonPrivyFetchClient({
+      createCantonPrivyFetchTransport({
         url: "/api/canton",
         fetch: async () => new Response(JSON.stringify(body), { status }),
       });
@@ -108,7 +108,7 @@ describe("fetch client onboarding ops", () => {
       ),
     ).rejects.toMatchObject({ code: -32603 });
     await expect(
-      createCantonPrivyFetchClient({
+      createCantonPrivyFetchTransport({
         url: "/api/canton",
         fetch: async () => {
           throw new TypeError("Failed to fetch");
@@ -134,7 +134,7 @@ describe("fetch client default fetch", () => {
         status: 200,
       });
     } as typeof fetch;
-    const client = createCantonPrivyFetchClient({ url: "/api/canton" });
+    const client = createCantonPrivyFetchTransport({ url: "/api/canton" });
     const alice = await account();
     await expect(
       client.call(
@@ -152,7 +152,7 @@ describe("fetch client default fetch", () => {
           operationId: "op",
           requestId: "r-1",
           bindingToken: "token",
-          publicKeyBase64: alice.publicKeyBase64,
+          publicKeyDer: alice.publicKeyDer,
           signatureBase64: "c2ln",
         },
         {},

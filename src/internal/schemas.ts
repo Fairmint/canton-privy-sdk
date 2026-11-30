@@ -5,7 +5,7 @@
 import { isCantonHash } from "@fairmint/canton-protocol/party";
 import { z } from "zod";
 
-export const CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH = 1_048_576;
+export const MAX_BINDING_TOKEN_LENGTH = 1_048_576;
 /**
  * The binding token's first part: `cpb1.<base64url JSON of { operation, state }>.<HMAC>`. The issuer writes it; the
  * browser's organization-ticket check reads the body (it cannot check the HMAC, which only the backend can).

@@ -48,7 +48,7 @@ const sub = (field: number, value: Uint8Array): ProtoField => [field, 2, value];
 export interface TopologyKey {
   readonly format?: number;
   /** DER SPKI (or raw) key bytes, base64. */
-  readonly publicKeyBase64: string;
+  readonly publicKeyDer: string;
   readonly usage?: readonly number[];
   readonly keySpec?: number;
 }
@@ -90,8 +90,8 @@ const ED25519_SPKI_PREFIX = Uint8Array.of(
 );
 
 /** An Ed25519 key, raw or DER, as DER SPKI base64. */
-export function derKey(publicKeyBase64: string): string {
-  const bytes = base64ToBytes(publicKeyBase64);
+export function derKey(publicKeyDer: string): string {
+  const bytes = base64ToBytes(publicKeyDer);
   return bytesToBase64(
     bytes.length === 32
       ? Uint8Array.from([...ED25519_SPKI_PREFIX, ...bytes])
@@ -102,7 +102,7 @@ export function derKey(publicKeyBase64: string): string {
 function encodeKey(key: TopologyKey): Uint8Array {
   return message([
     ...num(2, key.format ?? 4),
-    [3, 2, base64ToBytes(key.publicKeyBase64)],
+    [3, 2, base64ToBytes(key.publicKeyDer)],
     [5, 2, Uint8Array.from((key.usage ?? [1, 5, 4]).flatMap(varint))],
     ...num(6, key.keySpec ?? 1),
   ]);
@@ -187,7 +187,7 @@ export const TEST_PARTICIPANT_UID = `participant1::1220${"ab".repeat(32)}`;
 /** What generate-topology returns for this party and key on {@link TEST_PARTICIPANT_UID}. */
 export async function generatedTopology(input: {
   readonly partyId: string;
-  readonly publicKeyBase64: string;
+  readonly publicKeyDer: string;
   readonly participantUid?: string;
   readonly protoVersion?: 30 | 31;
 }): Promise<{
@@ -200,7 +200,7 @@ export async function generatedTopology(input: {
     participants: [
       { participantUid: input.participantUid ?? TEST_PARTICIPANT_UID },
     ],
-    keys: [{ publicKeyBase64: derKey(input.publicKeyBase64) }],
+    keys: [{ publicKeyDer: derKey(input.publicKeyDer) }],
   });
   return {
     topologyTransactions: [transaction],

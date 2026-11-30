@@ -1,14 +1,11 @@
 /** One request: the envelope, the op's dispatch, and the error answer with its `onError` report. */
 
 import {
-  CantonPrivyCip103Error,
-  type CantonPrivyCip103ErrorCategory,
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+  CantonProviderError,
+  type CantonPrivyErrorCategory,
+  CIP103_ERROR_CODES as CODES,
 } from "../../core/rpc-errors.js";
-import {
-  CANTON_PRIVY_CIP103_PROTOCOL,
-  CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
-} from "../../core/wire.js";
+import { RPC_PROTOCOL, PROTOCOL_VERSION } from "../../core/wire.js";
 import {
   hasOnlyKeys,
   isBoundedIdentifier,
@@ -21,10 +18,10 @@ import {
   requireOrganizationMark,
 } from "./authenticate.js";
 import type { BackendContext, Trace } from "./context.js";
-import { cantonPrivyCip103HttpStatus, notSubmitted } from "./errors.js";
+import { cantonPrivyRpcHttpStatus, notSubmitted } from "./errors.js";
 import { execute } from "./execute.js";
 import { ledgerApi } from "./ledger-api.js";
-import type { CantonPrivyCip103Response } from "./options.js";
+import type { CantonPrivyRpcResponse } from "./options.js";
 import { organizationAction } from "./organization-op.js";
 import { findParty, listParties, prepareParty } from "./parties.js";
 import { prepare } from "./prepare.js";
@@ -39,12 +36,12 @@ export function createHandle<TAuth>(
   body: unknown,
   auth: TAuth,
   handleOptions?: { readonly signal?: AbortSignal },
-) => Promise<CantonPrivyCip103Response> {
+) => Promise<CantonPrivyRpcResponse> {
   return async function handle(
     body: unknown,
     auth: TAuth,
     handleOptions?: { readonly signal?: AbortSignal },
-  ): Promise<CantonPrivyCip103Response> {
+  ): Promise<CantonPrivyRpcResponse> {
     const { fail } = ctx;
     const trace: Trace = {};
     const signal = handleOptions?.signal;
@@ -55,12 +52,12 @@ export function createHandle<TAuth>(
       };
     } catch (error) {
       const failure =
-        error instanceof CantonPrivyCip103Error
+        error instanceof CantonProviderError
           ? error
           : fail(CODES.internalError, "Internal error.", undefined, error);
       report(ctx, failure, trace, auth);
       return {
-        status: cantonPrivyCip103HttpStatus(failure.code),
+        status: cantonPrivyRpcHttpStatus(failure.code),
         body: {
           error: {
             code: failure.code,
@@ -75,7 +72,7 @@ export function createHandle<TAuth>(
 
 export function report<TAuth>(
   ctx: BackendContext<TAuth>,
-  failure: CantonPrivyCip103Error,
+  failure: CantonProviderError,
   trace: Trace,
   auth: TAuth,
 ): void {
@@ -99,7 +96,7 @@ export function report<TAuth>(
         code: failure.code,
         message: failure.message,
         ...(typeof category === "string"
-          ? { category: category as CantonPrivyCip103ErrorCategory }
+          ? { category: category as CantonPrivyErrorCategory }
           : {}),
         ...(typeof cantonErrorId === "string" ? { cantonErrorId } : {}),
         ...(typeof subject === "string" ? { subject } : {}),
@@ -137,8 +134,8 @@ export async function dispatch<TAuth>(
   if (
     !isRecord(body) ||
     !hasOnlyKeys(body, ["protocol", "version", "op", "account", "params"]) ||
-    body["protocol"] !== CANTON_PRIVY_CIP103_PROTOCOL ||
-    body["version"] !== CANTON_PRIVY_CIP103_PROTOCOL_VERSION ||
+    body["protocol"] !== RPC_PROTOCOL ||
+    body["version"] !== PROTOCOL_VERSION ||
     typeof body["op"] !== "string"
   ) {
     throw fail(CODES.invalidRequest, "Invalid request.");

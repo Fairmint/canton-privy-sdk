@@ -1,13 +1,13 @@
 /** The approval prompt's description of a token-wallet command. */
 
 import type {
-  CantonPrivyInstrumentId,
-  CantonPrivyTokenWalletCommand,
+  CantonInstrumentId,
+  CantonTokenCommand,
 } from "../internal/token-wallet.js";
 import type { Show } from "./intent-text.js";
 import {
   type CantonPrivyApprovalDetail,
-  type CantonPrivyKnownContracts,
+  type CantonKnownContracts,
   contextLines,
 } from "./intent.js";
 
@@ -19,9 +19,9 @@ interface DescribedCommand {
 }
 
 export function describeTokenWalletCommand(
-  command: CantonPrivyTokenWalletCommand | null,
+  command: CantonTokenCommand | null,
   partyId: string,
-  known: CantonPrivyKnownContracts | undefined,
+  known: CantonKnownContracts | undefined,
   show: Show,
 ): DescribedCommand | null {
   if (!command) return null;
@@ -60,18 +60,18 @@ export function describeTokenWalletCommand(
         ],
       };
     }
-    case "acceptTransferOffer":
-    case "rejectTransferOffer":
-    case "withdrawTransferOffer": {
+    case "transfer.accept":
+    case "transfer.reject":
+    case "transfer.withdraw": {
       const verb =
-        command.action === "acceptTransferOffer"
+        command.action === "transfer.accept"
           ? "Accept"
-          : command.action === "rejectTransferOffer"
+          : command.action === "transfer.reject"
             ? "Reject"
             : "Withdraw";
       // An offer is described only in the direction the action takes: the receiver accepts or rejects an incoming offer,
       // the sender withdraws an outgoing one. Any other match reads as an unknown offer.
-      const withdraw = command.action === "withdrawTransferOffer";
+      const withdraw = command.action === "transfer.withdraw";
       const offer = (
         withdraw
           ? known?.transferOffers?.outgoing
@@ -87,7 +87,7 @@ export function describeTokenWalletCommand(
       return {
         title: `${verb} transfer offer`,
         summary:
-          command.action === "withdrawTransferOffer"
+          command.action === "transfer.withdraw"
             ? offer
               ? `Withdraw your offer of ${what} to ${party(offer.receiver)}; the tokens come back to you.`
               : "Withdraw your transfer offer; the tokens come back to you."
@@ -111,9 +111,9 @@ export function describeTokenWalletCommand(
             ],
       };
     }
-    case "acceptMintOffer":
-    case "rejectMintOffer": {
-      const accept = command.action === "acceptMintOffer";
+    case "mintOffer.accept":
+    case "mintOffer.reject": {
+      const accept = command.action === "mintOffer.accept";
       const offer = known?.mintOffers?.find(
         (candidate) => candidate.contractId === command.contractId,
       );
@@ -134,17 +134,17 @@ export function describeTokenWalletCommand(
                   : []),
               ]
             : []),
-          ...(command.action === "rejectMintOffer"
+          ...(command.action === "mintOffer.reject"
             ? [{ label: "Reason", value: show(command.reason) }]
             : []),
           { label: "Mint offer", value: show(command.contractId) },
-          ...(command.action === "acceptMintOffer"
+          ...(command.action === "mintOffer.accept"
             ? contextLines(show, command.choiceContext)
             : []),
         ],
       };
     }
-    case "requestBurn":
+    case "burn.request":
       if (command.expectedAdmin !== command.instrumentId.admin) return null;
       return {
         title: "Request a burn",
@@ -162,7 +162,7 @@ export function describeTokenWalletCommand(
           ...contextLines(show, command.choiceContext),
         ],
       };
-    case "cancelBurnRequest": {
+    case "burn.cancel": {
       const request = known?.burnRequests?.find(
         (candidate) => candidate.contractId === command.contractId,
       );
@@ -184,7 +184,7 @@ export function describeTokenWalletCommand(
         ],
       };
     }
-    case "createTransferPreapproval":
+    case "preapproval.create":
       return {
         title: "Create transfer preapproval",
         summary: `Let transfers of ${instrumentCount(command.instrumentIds)} from ${show(command.instrumentAdmin)} complete without asking you each time.`,
@@ -199,7 +199,7 @@ export function describeTokenWalletCommand(
           { label: "Operator", value: show(command.operator) },
         ],
       };
-    case "removeTransferPreapproval": {
+    case "preapproval.remove": {
       const preapproval = known?.transferPreapprovals?.find(
         (candidate) => candidate.contractId === command.contractId,
       );
@@ -223,7 +223,7 @@ export function describeTokenWalletCommand(
         ],
       };
     }
-    case "releaseExpiredLock": {
+    case "lock.release": {
       // Only the signer's own locked holding is described by its amount; the ledger refuses anyone else's.
       const holding = known?.holdings?.find(
         (candidate) =>
@@ -262,7 +262,7 @@ export function describeTokenWalletCommand(
 function amountOf(
   show: Show,
   amount: string,
-  instrumentId: CantonPrivyInstrumentId,
+  instrumentId: CantonInstrumentId,
 ) {
   // The id may hold spaces, digits and any punctuation, so it is quoted (a quote in it escaped): "1" of "000 USDC" never
   // reads as 1000 USDC, and an id cannot continue the sentence ("USDC to you. Fee").
@@ -271,7 +271,7 @@ function amountOf(
 
 function instrumentLines(
   show: Show,
-  instrumentId: CantonPrivyInstrumentId,
+  instrumentId: CantonInstrumentId,
 ): CantonPrivyApprovalDetail[] {
   return [
     { label: "Instrument", value: show(instrumentId.id, { ascii: true }) },

@@ -4,12 +4,12 @@
 
 ## Runtime exports (3)
 
-- `createPrivyNodeManagedWalletAdapter` (function)
 - `createPrivyNodeOrganizationQuorum` (function)
+- `createPrivyNodeServerWalletAdapter` (function)
 - `privyNodeAuthorizationKey` (function)
 
 ## Type exports (3)
 
 - `PrivyNodeClient`
-- `PrivyNodeManagedWalletAdapterOptions`
 - `PrivyNodeOrganizationQuorum`
+- `PrivyNodeServerWalletAdapterOptions`

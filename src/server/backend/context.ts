@@ -1,20 +1,17 @@
 /** What one backend's operations share. */
 
-import { CantonPrivyCip103Error } from "../../core/rpc-errors.js";
+import { CantonProviderError } from "../../core/rpc-errors.js";
 import type {
   CantonPrivyJsonValue,
   CantonPrivyOperationIssuer,
 } from "../../internal/issuer.js";
-import type { BackendOptions, CantonPrivyCip103Op } from "./options.js";
-import type {
-  CantonPrivyCip103HashingScheme,
-  CantonPrivyCip103Ledger,
-} from "./ports.js";
+import type { BackendOptions, CantonPrivyOperation } from "./options.js";
+import type { CantonHashingScheme, CantonLedgerPort } from "./ports.js";
 import type { CantonPrivyReplayStore } from "./replay-store.js";
 
 export interface Cip103SubmissionState {
   readonly preparedTransaction: string;
-  readonly hashingSchemeVersion: CantonPrivyCip103HashingScheme;
+  readonly hashingSchemeVersion: CantonHashingScheme;
   readonly commandId: string;
   /**
    * Set for an organization (key-quorum) wallet's operation: `organization: true` (its execute asks
@@ -26,13 +23,13 @@ export interface Cip103SubmissionState {
 }
 
 /**
- * Everything one backend's operations share, built once by {@link createCantonPrivyCip103Backend} from its options: the
+ * Everything one backend's operations share, built once by {@link createCantonPrivyBackend} from its options: the
  * validated options and their defaults, the operation issuers, the error helpers and the synchronizer cache.
  */
 export interface BackendContext<TAuth> {
   readonly options: BackendOptions<TAuth>;
   readonly replayStore: CantonPrivyReplayStore;
-  readonly hashingSchemeVersion: CantonPrivyCip103HashingScheme;
+  readonly hashingSchemeVersion: CantonHashingScheme;
   readonly onboarding: BackendOptions<TAuth>["onboarding"];
   readonly organization: BackendOptions<TAuth>["organization"];
   readonly organizationMaxTtlMs: number;
@@ -41,10 +38,10 @@ export interface BackendContext<TAuth> {
   readonly issuer: CantonPrivyOperationIssuer;
   readonly topologyIssuer: CantonPrivyOperationIssuer;
   readonly organizationPartyIssuer: CantonPrivyOperationIssuer;
-  readonly ledger: CantonPrivyCip103Ledger;
+  readonly ledger: CantonLedgerPort;
   readonly now: () => number;
   readonly ttlMs: number;
-  /** The deduplication period of one execute (see `createCantonPrivyCip103Backend`). */
+  /** The deduplication period of one execute (see `createCantonPrivyBackend`). */
   readonly deduplicationPeriodFor: (operation: {
     readonly issuedAt: string;
     readonly expiresAt: string;
@@ -53,18 +50,18 @@ export interface BackendContext<TAuth> {
     BackendOptions<TAuth>["authorizeCommand"]
   >;
   /** What threw behind an error the backend answers, for `onError`. */
-  readonly causes: WeakMap<CantonPrivyCip103Error, unknown>;
+  readonly causes: WeakMap<CantonProviderError, unknown>;
   readonly fail: (
     code: number,
     message: string,
     data?: Readonly<Record<string, unknown>>,
     cause?: unknown,
-  ) => CantonPrivyCip103Error;
-  readonly badParams: (message: string) => CantonPrivyCip103Error;
+  ) => CantonProviderError;
+  readonly badParams: (message: string) => CantonProviderError;
   readonly unauthorized: (
     message?: string,
     cause?: unknown,
-  ) => CantonPrivyCip103Error;
+  ) => CantonProviderError;
   /** The configured synchronizer, else the ledger's one connected synchronizer (a success is cached for 60 seconds). */
   readonly synchronizerCache: {
     connected: { readonly id: string; readonly at: number } | undefined;
@@ -72,6 +69,6 @@ export interface BackendContext<TAuth> {
 }
 
 export interface Trace {
-  op?: CantonPrivyCip103Op;
+  op?: CantonPrivyOperation;
   partyId?: string;
 }

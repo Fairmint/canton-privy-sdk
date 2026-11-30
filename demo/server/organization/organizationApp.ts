@@ -9,11 +9,11 @@
 import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-protocol/party";
 import {
   cantonPrivyOrganizationTokenActions,
-  createCantonPrivyCip103Backend,
+  createCantonPrivyBackend,
   createCantonPrivyOrganizationWallet,
   createInMemoryCantonPrivyReplayStore,
-  type CantonPrivyCip103Backend,
-  type CantonPrivyManagedWallet,
+  type CantonPrivyBackend,
+  type CantonPrivyServerWalletSpec,
   type CantonPrivyOrganizationActorInput,
   type CantonPrivyOrganizationSignersActorInput,
   type PrivyKeyQuorumOwner,
@@ -40,10 +40,10 @@ export const RESUME_JOB: OrgAuth = { userId: "app:resume-job" };
  * wallet's policy and the backend's command policy. The app never names a template.
  */
 export const ORG_ACTIONS = cantonPrivyOrganizationTokenActions({
-  acceptMintOffer: true,
-  rejectMintOffer: true,
-  acceptTransferOffer: true,
-  rejectTransferOffer: true,
+  "mintOffer.accept": true,
+  "mintOffer.reject": true,
+  "transfer.accept": true,
+  "transfer.reject": true,
 });
 
 /** The app's own record of one organization (a database row in a real app). */
@@ -58,7 +58,7 @@ export interface OrganizationRecord {
   readonly policyId: string;
   readonly walletId: string;
   /** The wallet's Ed25519 key, base64: the party's only key, for the organization's whole life. */
-  readonly publicKeyBase64: string;
+  readonly publicKeyDer: string;
   /** `partyHint::fingerprint`: known from the wallet's key before the party exists. */
   readonly partyId: string;
 }
@@ -66,7 +66,7 @@ export interface OrganizationRecord {
 export class OrganizationApp {
   readonly privy: InMemoryPrivyOrganizations;
   readonly ledger: SimulationLedger;
-  readonly backend: CantonPrivyCip103Backend<OrgAuth>;
+  readonly backend: CantonPrivyBackend<OrgAuth>;
   readonly audience = SIMULATION_AUDIENCE;
   /** The app's authorization key. It is not a member of these organizations' quorums, so it approves nothing. */
   readonly #authorizationKey = new InMemoryAuthorizationKeyStore().get();
@@ -75,7 +75,7 @@ export class OrganizationApp {
   private constructor(input: {
     readonly privy: InMemoryPrivyOrganizations;
     readonly ledger: SimulationLedger;
-    readonly backend: CantonPrivyCip103Backend<OrgAuth>;
+    readonly backend: CantonPrivyBackend<OrgAuth>;
     readonly organizations: Map<string, OrganizationRecord>;
   }) {
     this.privy = input.privy;
@@ -96,7 +96,7 @@ export class OrganizationApp {
     const isMember = (org: OrganizationRecord, auth: OrgAuth) =>
       org.keyQuorum.userIds.includes(auth.userId);
 
-    const backend = await createCantonPrivyCip103Backend<OrgAuth>({
+    const backend = await createCantonPrivyBackend<OrgAuth>({
       audience: SIMULATION_AUDIENCE,
       // 32+ random bytes, the same on every instance. Rotating it voids pending proposals.
       secret: globalThis.crypto.getRandomValues(new Uint8Array(32)),
@@ -113,8 +113,8 @@ export class OrganizationApp {
         const org = byParty(claimed.partyId);
         if (
           !org ||
-          normalizeEd25519PublicKeyForCanton(claimed.publicKeyBase64) !==
-            normalizeEd25519PublicKeyForCanton(org.publicKeyBase64) ||
+          normalizeEd25519PublicKeyForCanton(claimed.publicKeyDer) !==
+            normalizeEd25519PublicKeyForCanton(org.publicKeyDer) ||
           (auth.userId !== RESUME_JOB.userId && !isMember(org, auth))
         ) {
           return null;
@@ -176,22 +176,22 @@ export class OrganizationApp {
       policyId,
     };
     // Finds or creates the quorum-owned wallet and checks it exactly. Safe to repeat.
-    const { walletId, publicKeyBase64, publicKeyFingerprint } =
+    const { walletId, publicKeyDer, publicKeyFingerprint } =
       await createCantonPrivyOrganizationWallet({
         wallet: this.#wallet({ ...draft, partyId: null }),
       });
     const record: OrganizationRecord = {
       ...draft,
       walletId,
-      publicKeyBase64,
+      publicKeyDer,
       partyId: `${input.partyHint}::${publicKeyFingerprint}`,
     };
     this.#organizations.set(record.organizationId, record);
     return record;
   }
 
-  /** The organization's `privy-managed` wallet, with the signers the app declares now. */
-  wallet(org: OrganizationRecord): CantonPrivyManagedWallet {
+  /** The organization's `server` wallet, with the signers the app declares now. */
+  wallet(org: OrganizationRecord): CantonPrivyServerWalletSpec {
     return this.#wallet(org);
   }
 
@@ -230,8 +230,7 @@ export class OrganizationApp {
         to,
       }: CantonPrivyOrganizationSignersActorInput) =>
         from.userIds.includes(auth.userId) &&
-        to.userIds.length + to.authorizationPublicKeysDerBase64.length >
-          to.threshold,
+        to.userIds.length + to.authorizationPublicKeysDer.length > to.threshold,
     };
   }
 
@@ -252,9 +251,9 @@ export class OrganizationApp {
     readonly keyQuorum: PrivyKeyQuorumOwner;
     readonly policyId: string;
     readonly partyId: string | null;
-  }): CantonPrivyManagedWallet {
+  }): CantonPrivyServerWalletSpec {
     return {
-      kind: "privy-managed",
+      kind: "server",
       resourceKey: `demo/org/${org.organizationId}`,
       displayName: org.displayName,
       authorizationKey: this.#authorizationKey,

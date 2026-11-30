@@ -2,9 +2,9 @@
 
 import { CantonPrivyError } from "../core/errors.js";
 import {
-  CantonPrivyCip103Error,
-  type CantonPrivyCip103ErrorCategory,
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+  CantonProviderError,
+  type CantonPrivyErrorCategory,
+  CIP103_ERROR_CODES as CODES,
 } from "../core/rpc-errors.js";
 import type { ProviderContext } from "./core.js";
 
@@ -33,7 +33,7 @@ export function beforeSubmitError<TContext>(
   error: unknown,
   commandId: string,
   signal: AbortSignal,
-): CantonPrivyCip103Error {
+): CantonProviderError {
   const { fail } = ctx;
   const unsubmitted = { commandId, submitted: false };
   if (signal.aborted) {
@@ -43,7 +43,7 @@ export function beforeSubmitError<TContext>(
       unsubmitted,
     );
   }
-  if (error instanceof CantonPrivyCip103Error) {
+  if (error instanceof CantonProviderError) {
     if (
       error.code === CODES.userRejected ||
       NOT_SUBMITTED_CODES.has(error.code)
@@ -98,9 +98,9 @@ export function afterSubmitError<TContext>(
   ctx: ProviderContext<TContext>,
   error: unknown,
   commandId: string,
-): CantonPrivyCip103Error {
+): CantonProviderError {
   const { fail } = ctx;
-  if (error instanceof CantonPrivyCip103Error) {
+  if (error instanceof CantonProviderError) {
     const facts = ledgerFacts(error.data);
     if (error.code === CODES.transactionRejected) {
       return fail(CODES.transactionRejected, error.message, {
@@ -139,7 +139,7 @@ export function signingError<TContext>(
   ctx: ProviderContext<TContext>,
   error: unknown,
   signal: AbortSignal,
-): CantonPrivyCip103Error {
+): CantonProviderError {
   const { fail } = ctx;
   if (signal.aborted) {
     return fail(CODES.disconnected, "The Privy Canton provider disconnected.");
@@ -188,7 +188,7 @@ const LEDGER_ERROR_CATEGORIES: ReadonlySet<string> = new Set([
 function ledgerFacts(
   data: Readonly<Record<string, unknown>> | undefined,
 ): Readonly<{
-  category?: CantonPrivyCip103ErrorCategory;
+  category?: CantonPrivyErrorCategory;
   cantonErrorId?: string;
   status?: number;
 }> {
@@ -196,7 +196,7 @@ function ledgerFacts(
   const { category, cantonErrorId, status } = data;
   return {
     ...(typeof category === "string" && LEDGER_ERROR_CATEGORIES.has(category)
-      ? { category: category as CantonPrivyCip103ErrorCategory }
+      ? { category: category as CantonPrivyErrorCategory }
       : {}),
     ...(typeof cantonErrorId === "string" &&
     /^[A-Z][A-Z0-9_]{2,79}$/u.test(cantonErrorId)

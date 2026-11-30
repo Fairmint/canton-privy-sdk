@@ -7,55 +7,54 @@
 import { CantonPrivyError } from "../../core/errors.js";
 import { isRecord } from "../../internal/cip103.js";
 import {
-  cantonPrivyTokenWalletPolicy,
-  type CantonPrivyBurnPolicy,
-  type CantonPrivyCip103CommandCheckInput,
-  type CantonPrivyCip103LedgerReader,
+  tokenStandardPolicy,
+  type CantonBurnPolicy,
+  type CantonCommandCheckInput,
+  type CantonLedgerReader,
 } from "../../internal/rules.js";
 import {
-  parseCantonPrivyTokenWalletCommand,
-  type CantonPrivyTokenWalletAction,
-  type CantonPrivyTokenWalletCommand,
+  parseCantonTokenCommand,
+  type CantonTokenAction,
+  type CantonTokenCommand,
 } from "../../internal/token-wallet.js";
 import type {
   NonEmptyStrings,
-  PrivyManagedCantonPolicy,
+  PrivyServerWalletPolicy,
 } from "../managed/types.js";
 
 /**
  * The token-wallet actions an organization may take: every CNTN action of `@fairmint/canton-node-sdk`'s wallet (offers,
- * mint offers, preapprovals, transfers and burns). `releaseExpiredLock` (Canton Coin's own lock release) is not one.
+ * mint offers, preapprovals, transfers and burns). `lock.release` (Canton Coin's own lock release) is not one.
  */
 export type CantonPrivyOrganizationTokenAction = Exclude<
-  CantonPrivyTokenWalletAction,
-  "releaseExpiredLock"
+  CantonTokenAction,
+  "lock.release"
 >;
 
 /** Every {@link CantonPrivyOrganizationTokenAction}, in node-sdk's order. */
-export const CANTON_PRIVY_ORGANIZATION_TOKEN_ACTIONS: readonly CantonPrivyOrganizationTokenAction[] =
+export const CNTN_TOKEN_ACTIONS: readonly CantonPrivyOrganizationTokenAction[] =
   Object.freeze([
     "transfer",
-    "acceptTransferOffer",
-    "rejectTransferOffer",
-    "withdrawTransferOffer",
-    "acceptMintOffer",
-    "rejectMintOffer",
-    "requestBurn",
-    "cancelBurnRequest",
-    "createTransferPreapproval",
-    "removeTransferPreapproval",
+    "transfer.accept",
+    "transfer.reject",
+    "transfer.withdraw",
+    "mintOffer.accept",
+    "mintOffer.reject",
+    "burn.request",
+    "burn.cancel",
+    "preapproval.create",
+    "preapproval.remove",
   ]);
 
-/** The token-wallet command of one action, read back (`parseCantonPrivyTokenWalletCommand`), narrowed to `A`. */
-export type CantonPrivyTokenWalletCommandOf<
-  A extends CantonPrivyTokenWalletAction,
-> = CantonPrivyTokenWalletCommand extends infer C
-  ? C extends { readonly action: infer K }
-    ? A extends K
-      ? Omit<C, "action"> & { readonly action: A }
+/** The token-wallet command of one action, read back (`parseCantonTokenCommand`), narrowed to `A`. */
+export type CantonTokenCommandOf<A extends CantonTokenAction> =
+  CantonTokenCommand extends infer C
+    ? C extends { readonly action: infer K }
+      ? A extends K
+        ? Omit<C, "action"> & { readonly action: A }
+        : never
       : never
-    : never
-  : never;
+    : never;
 
 /**
  * One declared action's rule: `true` allows every command of the action that the published argument check accepts (the
@@ -69,7 +68,7 @@ export type CantonPrivyOrganizationTokenActionRule<
   | ((input: {
       /** The organization's party, which the command acts as. */
       readonly partyId: string;
-      readonly command: CantonPrivyTokenWalletCommandOf<A>;
+      readonly command: CantonTokenCommandOf<A>;
     }) => boolean | Promise<boolean>);
 
 /** {@link cantonPrivyOrganizationTokenActions}'s answer: the declared list, and the two policies built from it. */
@@ -90,10 +89,10 @@ export interface CantonPrivyOrganizationTokenActions<
     readonly partyHint: string;
     /** The organization's party, or null before it was allocated (every transaction is then denied). */
     readonly partyId: string | null;
-  }): PrivyManagedCantonPolicy;
+  }): PrivyServerWalletPolicy;
   /**
    * The backend's `authorizeCommand`: for an organization operation (`organization: true` in the backend's input),
-   * {@link cantonPrivyTokenWalletPolicy} narrowed to the declared actions, with each action's rule. The backend asks it
+   * {@link tokenStandardPolicy} narrowed to the declared actions, with each action's rule. The backend asks it
    * at `prepare` and again at an organization's `execute`, so removing an action from the list (or a rule that now
    * denies) fails proposals still pending. Every other account's command (a personal wallet's, on a backend that serves
    * both) goes to `personal`, and is denied without it:
@@ -101,31 +100,31 @@ export interface CantonPrivyOrganizationTokenActions<
    * ```ts
    * authorizeCommand: ORG_ACTIONS.commandPolicy({
    *   ledger,
-   *   personal: cantonPrivyTokenWalletPolicy({ ledger }),
+   *   personal: tokenStandardPolicy({ ledger }),
    * }),
    * ```
    */
   commandPolicy(input: {
     /** The preapproval coverage read (a duplicate `TransferPreapproval` create is refused); the backend's ledger. */
-    readonly ledger: CantonPrivyCip103LedgerReader;
+    readonly ledger: CantonLedgerReader;
     /** Narrows burn requests, as the default policy's `tokenWallet.burn`. */
-    readonly burn?: CantonPrivyBurnPolicy;
+    readonly burn?: CantonBurnPolicy;
     readonly now?: () => number;
     /**
      * The policy for every command that is not an organization operation's, for a backend that also serves personal
-     * accounts (for example `cantonPrivyTokenWalletPolicy({ ledger })`, the backend's default). Without it, they are
+     * accounts (for example `tokenStandardPolicy({ ledger })`, the backend's default). Without it, they are
      * denied. Only exactly true allows.
      */
     readonly personal?: (
-      input: CantonPrivyCip103CommandCheckInput,
+      input: CantonCommandCheckInput,
     ) => boolean | Promise<boolean>;
-  }): (input: CantonPrivyCip103CommandCheckInput) => Promise<boolean>;
+  }): (input: CantonCommandCheckInput) => Promise<boolean>;
 }
 
 /**
  * Declares the token actions an organization wallet may take, each `true` or a rule (see
  * {@link CantonPrivyOrganizationTokenActionRule}), and builds the wallet's policy and the backend's command policy from that
- * one list. An empty list, an unknown action (`releaseExpiredLock` included) or a rule that is neither `true` nor a
+ * one list. An empty list, an unknown action (`lock.release` included) or a rule that is neither `true` nor a
  * function throws `INVALID_SIGNING_REQUEST`.
  *
  * ```ts
@@ -156,11 +155,7 @@ export function cantonPrivyOrganizationTokenActions<
     CantonPrivyOrganizationTokenActionRule<CantonPrivyOrganizationTokenAction>
   >();
   for (const key of declared) {
-    if (
-      !(CANTON_PRIVY_ORGANIZATION_TOKEN_ACTIONS as readonly string[]).includes(
-        key,
-      )
-    ) {
+    if (!(CNTN_TOKEN_ACTIONS as readonly string[]).includes(key)) {
       throw invalid(`Unknown organization action: ${key}.`);
     }
     const rule: unknown = (rules as Record<string, unknown>)[key];
@@ -176,15 +171,13 @@ export function cantonPrivyOrganizationTokenActions<
   }
   // node-sdk's order, whatever the object's.
   const actions = Object.freeze(
-    CANTON_PRIVY_ORGANIZATION_TOKEN_ACTIONS.filter((action) =>
-      table.has(action),
-    ),
+    CNTN_TOKEN_ACTIONS.filter((action) => table.has(action)),
   ) as readonly A[];
 
   /** Whether the command is a declared action that its rule allows for `partyId`. Never throws. */
   const allows = async (
     partyId: string,
-    command: CantonPrivyTokenWalletCommand | null,
+    command: CantonTokenCommand | null,
   ): Promise<boolean> => {
     if (command === null) return false;
     const rule = table.get(
@@ -197,7 +190,7 @@ export function cantonPrivyOrganizationTokenActions<
         (await rule({
           partyId,
           command:
-            command as CantonPrivyTokenWalletCommandOf<CantonPrivyOrganizationTokenAction>,
+            command as CantonTokenCommandOf<CantonPrivyOrganizationTokenAction>,
         })) === true
       );
     } catch {
@@ -228,7 +221,7 @@ export function cantonPrivyOrganizationTokenActions<
         });
       const deny = (reason: string) =>
         Object.freeze({ allow: false as const, reason });
-      const policy: PrivyManagedCantonPolicy = {
+      const policy: PrivyServerWalletPolicy = {
         id: input.id,
         privyPolicyIds: input.privyPolicyIds,
         authorize: async (intent) => {
@@ -250,9 +243,9 @@ export function cantonPrivyOrganizationTokenActions<
           ) {
             return deny("A package preference is not allowed.");
           }
-          let command: CantonPrivyTokenWalletCommand | null;
+          let command: CantonTokenCommand | null;
           try {
-            command = parseCantonPrivyTokenWalletCommand(intent.command);
+            command = parseCantonTokenCommand(intent.command);
           } catch {
             command = null;
           }
@@ -277,7 +270,7 @@ export function cantonPrivyOrganizationTokenActions<
       if (personal !== undefined && typeof personal !== "function") {
         throw invalid("commandPolicy's personal must be a policy function.");
       }
-      const organizationPolicy = cantonPrivyTokenWalletPolicy({
+      const organizationPolicy = tokenStandardPolicy({
         actions,
         ledger: input.ledger,
         ...(input.burn !== undefined ? { burn: input.burn } : {}),

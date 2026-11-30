@@ -37,9 +37,9 @@ vi.mock("@fairmint/canton-node-sdk/wallets", async (importOriginal) => {
 });
 
 import {
-  CantonPrivyCip103Error,
-  parseCantonPrivyTokenWalletCommand,
-  type CantonPrivyCip103Command,
+  CantonProviderError,
+  parseCantonTokenCommand,
+  type Cip103Command,
 } from "../../../src/index.js";
 import {
   approveCantonPrivyOrganizationTransaction,
@@ -48,7 +48,7 @@ import {
   prepareCantonPrivyOrganizationTransaction,
   proposeCantonPrivyOrganizationTransaction,
   resumeCantonPrivyOrganizationTransaction,
-  type CantonPrivyCip103Read,
+  type CantonLedgerRead,
   type CantonPrivyOrganizationDraft,
 } from "../../../src/server.js";
 import {
@@ -81,19 +81,19 @@ const FACTORY_CID = "00fa";
 
 const EVERY_ACTION = cantonPrivyOrganizationTokenActions({
   transfer: true,
-  acceptTransferOffer: true,
-  rejectTransferOffer: true,
-  withdrawTransferOffer: true,
-  acceptMintOffer: true,
-  rejectMintOffer: true,
-  requestBurn: true,
-  cancelBurnRequest: true,
-  createTransferPreapproval: true,
-  removeTransferPreapproval: true,
+  "transfer.accept": true,
+  "transfer.reject": true,
+  "transfer.withdraw": true,
+  "mintOffer.accept": true,
+  "mintOffer.reject": true,
+  "burn.request": true,
+  "burn.cancel": true,
+  "preapproval.create": true,
+  "preapproval.remove": true,
 });
 const OFFERS_ONLY = cantonPrivyOrganizationTokenActions({
-  acceptTransferOffer: true,
-  rejectTransferOffer: true,
+  "transfer.accept": true,
+  "transfer.reject": true,
 });
 
 function active(
@@ -215,7 +215,7 @@ type Entry = ReturnType<typeof active>;
 
 /** The participant's reads: each ACS read gets the entries whose template its filter names. */
 function serveReads(env: OrganizationEnv, entries: () => readonly Entry[]) {
-  env.ledger.read.mockImplementation(async (input: CantonPrivyCip103Read) => {
+  env.ledger.read.mockImplementation(async (input: CantonLedgerRead) => {
     if (input.resource === "/v2/state/ledger-end") return { offset: 5 };
     const filter = JSON.stringify("body" in input ? input.body : {});
     return entries().filter((entry) => {
@@ -369,36 +369,36 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
     (party: string) => Record<string, unknown>,
   ][] = [
     [
-      { type: "acceptMintOffer", mintOfferCid: "00d1" },
+      { type: "mintOffer.accept", mintOfferCid: "00d1" },
       () => ({ contractId: "00d1", amount: "5.0", reference: "mint-1" }),
     ],
     [
-      { type: "rejectMintOffer", mintOfferCid: "00d1" },
+      { type: "mintOffer.reject", mintOfferCid: "00d1" },
       () => ({ contractId: "00d1", amount: "5.0" }),
     ],
     [
-      { type: "acceptTransferOffer", transferOfferCid: "00e1" },
+      { type: "transfer.accept", transferOfferCid: "00e1" },
       () => ({ contractId: "00e1", amount: "3.0", sender: SENDER }),
     ],
     [
-      { type: "rejectTransferOffer", transferOfferCid: "00e1" },
+      { type: "transfer.reject", transferOfferCid: "00e1" },
       () => ({ contractId: "00e1", sender: SENDER }),
     ],
     [
-      { type: "withdrawTransferOffer", transferOfferCid: "00e2" },
+      { type: "transfer.withdraw", transferOfferCid: "00e2" },
       () => ({ contractId: "00e2", receiver: RECEIVER }),
     ],
     [
-      { type: "cancelBurnRequest", burnRequestCid: "00b1" },
+      { type: "burn.cancel", burnRequestCid: "00b1" },
       () => ({ contractId: "00b1", reference: "burn-1" }),
     ],
     [
-      { type: "removeTransferPreapproval", preapprovalCid: "00c1" },
+      { type: "preapproval.remove", preapprovalCid: "00c1" },
       () => ({ contractId: "00c1", instrumentAdmin: REGISTRAR }),
     ],
     [
       {
-        type: "createTransferPreapproval",
+        type: "preapproval.create",
         instrumentAdmin: REGISTRAR,
         instrumentIds: ["OTHER"],
       },
@@ -421,7 +421,7 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
     ],
     [
       {
-        type: "requestBurn",
+        type: "burn.request",
         instrumentId: CNTN,
         amount: "4",
         reference: "org-burn-1",
@@ -444,7 +444,7 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
       expect(proposal.locks.length).toBeGreaterThan(0);
       expect(env.ledger.prepareSubmission).toHaveBeenCalledTimes(1);
       const prepared = env.ledger.prepareSubmission.mock.calls[0]?.[0];
-      expect(parseCantonPrivyTokenWalletCommand(prepared?.command)).toEqual(
+      expect(parseCantonTokenCommand(prepared?.command)).toEqual(
         proposal.command,
       );
       expect(prepared?.commandId).toBe(proposal.draft.prepared.requestId);
@@ -467,11 +467,11 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
   it("locks what each proposal consumes, so accepting and rejecting one offer collide", async () => {
     const { wallet } = await organization();
     const accept = await wallet.propose({
-      type: "acceptTransferOffer",
+      type: "transfer.accept",
       transferOfferCid: "00e1",
     });
     const reject = await wallet.propose({
-      type: "rejectTransferOffer",
+      type: "transfer.reject",
       transferOfferCid: "00e1",
     });
     expect(accept.locks).toEqual(["contract:00e1"]);
@@ -483,14 +483,14 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
       amount: "1",
     });
     const burn = await wallet.propose({
-      type: "requestBurn",
+      type: "burn.request",
       instrumentId: CNTN,
       amount: "1",
     });
     expect(transfer.locks).toEqual(["holding:00a1"]);
     expect(burn.locks).toEqual(transfer.locks);
     const preapproval = await wallet.propose({
-      type: "createTransferPreapproval",
+      type: "preapproval.create",
       instrumentAdmin: REGISTRAR,
       instrumentIds: ["OTHER"],
     });
@@ -506,40 +506,37 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
       networkId: "canton:devnet",
       registry: registry().options,
     });
-    expect(wallet.actions).toEqual([
-      "acceptTransferOffer",
-      "rejectTransferOffer",
-    ]);
+    expect(wallet.actions).toEqual(["transfer.accept", "transfer.reject"]);
     const reads = env.ledger.read.mock.calls.length;
     for (const action of [
-      { type: "acceptMintOffer", mintOfferCid: "00d1" },
-      { type: "releaseExpiredLock", lockedHoldingCid: "00c1" },
-      { type: "acceptTransferOffer" },
-      { type: "acceptTransferOffer", transferOfferCid: " 00e1" },
-      { type: "acceptTransferOffer", transferOfferCid: "00e1", extra: 1 },
-      { type: "acceptTransferOffer", mintOfferCid: "00e1" },
+      { type: "mintOffer.accept", mintOfferCid: "00d1" },
+      { type: "lock.release", lockedHoldingCid: "00c1" },
+      { type: "transfer.accept" },
+      { type: "transfer.accept", transferOfferCid: " 00e1" },
+      { type: "transfer.accept", transferOfferCid: "00e1", extra: 1 },
+      { type: "transfer.accept", mintOfferCid: "00e1" },
       null,
-      "acceptTransferOffer",
+      "transfer.accept",
     ]) {
       await expect(
         wallet.propose(
-          action as unknown as CantonPrivyOrganizationTokenWalletAction<"acceptTransferOffer">,
+          action as unknown as CantonPrivyOrganizationTokenWalletAction<"transfer.accept">,
         ),
       ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     }
     const undeclared = () => {
       // @ts-expect-error acceptMintOffer is not declared.
-      return wallet.propose({ type: "acceptMintOffer", mintOfferCid: "00d1" });
+      return wallet.propose({ type: "mintOffer.accept", mintOfferCid: "00d1" });
     };
     await expect(undeclared()).rejects.toMatchObject({
       code: "INVALID_SIGNING_REQUEST",
     });
     // A declared action type-checks.
     const declaredAction: Parameters<typeof wallet.propose>[0] = {
-      type: "rejectTransferOffer",
+      type: "transfer.reject",
       transferOfferCid: "00e9",
     };
-    expect(declaredAction.type).toBe("rejectTransferOffer");
+    expect(declaredAction.type).toBe("transfer.reject");
     expect(env.ledger.read).toHaveBeenCalledTimes(reads);
     expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
     expect(env.privy.adapter.createRawSignIntent).not.toHaveBeenCalled();
@@ -560,13 +557,13 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
         amount: "1",
       },
       {
-        type: "requestBurn",
+        type: "burn.request",
         instrumentId: CNTN,
         amount: "1",
         executeBefore: "2026-12-01T00:00:00Z",
       },
       {
-        type: "createTransferPreapproval",
+        type: "preapproval.create",
         instrumentAdmin: REGISTRAR,
         instrumentIds: ["A", "A"],
       },
@@ -583,11 +580,11 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
   it("refuses a contract that is not in the party's state, and passes node-sdk's own refusals through", async () => {
     const { env, wallet } = await organization();
     for (const action of [
-      { type: "acceptMintOffer", mintOfferCid: "00ff" },
-      { type: "acceptTransferOffer", transferOfferCid: "00e2" },
-      { type: "withdrawTransferOffer", transferOfferCid: "00e1" },
-      { type: "cancelBurnRequest", burnRequestCid: "00ff" },
-      { type: "removeTransferPreapproval", preapprovalCid: "00ff" },
+      { type: "mintOffer.accept", mintOfferCid: "00ff" },
+      { type: "transfer.accept", transferOfferCid: "00e2" },
+      { type: "transfer.withdraw", transferOfferCid: "00e1" },
+      { type: "burn.cancel", burnRequestCid: "00ff" },
+      { type: "preapproval.remove", preapprovalCid: "00ff" },
     ] as const) {
       await expect(wallet.propose(action)).rejects.toMatchObject({
         code: "STATE_CONFLICT",
@@ -596,7 +593,7 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
     // node-sdk refuses a preapproval that one of the party's preapprovals already covers.
     const covered = await wallet
       .propose({
-        type: "createTransferPreapproval",
+        type: "preapproval.create",
         instrumentAdmin: REGISTRAR,
         instrumentIds: ["CNTN"],
       })
@@ -672,9 +669,9 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
       registry: registry().options,
     });
     const refused = await wallet
-      .propose({ type: "acceptMintOffer", mintOfferCid: "00d1" })
+      .propose({ type: "mintOffer.accept", mintOfferCid: "00d1" })
       .catch((error: unknown) => error);
-    expect(refused).toBeInstanceOf(CantonPrivyCip103Error);
+    expect(refused).toBeInstanceOf(CantonProviderError);
     expect(refused).toMatchObject({
       code: -32000,
       data: { category: "not-allowed", submitted: false },
@@ -704,7 +701,7 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
       registry: registry().options,
     });
     await expect(
-      narrow.propose({ type: "acceptMintOffer", mintOfferCid: "00d1" }),
+      narrow.propose({ type: "mintOffer.accept", mintOfferCid: "00d1" }),
     ).rejects.toMatchObject({ code: "MANAGED_POLICY_DENIED" });
     expect(walletOnly.privy.adapter.createRawSignIntent).not.toHaveBeenCalled();
   });
@@ -764,7 +761,7 @@ describe("what node-sdk built, checked before anything is prepared", () => {
   for (const [label, action, from, to] of [
     [
       "accept X but the command is for Y",
-      { type: "acceptMintOffer", mintOfferCid: "00d1" },
+      { type: "mintOffer.accept", mintOfferCid: "00d1" },
       '"00d1"',
       '"00e1"',
     ],
@@ -805,7 +802,7 @@ describe("what node-sdk built, checked before anything is prepared", () => {
     [
       "a preapproval for other instruments",
       {
-        type: "createTransferPreapproval",
+        type: "preapproval.create",
         instrumentAdmin: REGISTRAR,
         instrumentIds: ["OTHER"],
       },
@@ -832,7 +829,7 @@ describe("what node-sdk built, checked before anything is prepared", () => {
       throw later;
     });
     await expect(
-      wallet.propose({ type: "acceptMintOffer", mintOfferCid: "00d1" }),
+      wallet.propose({ type: "mintOffer.accept", mintOfferCid: "00d1" }),
     ).rejects.toBe(later);
     expectNothingPrepared(env);
   });
@@ -847,7 +844,7 @@ describe("what node-sdk built, checked before anything is prepared", () => {
       throw elsewhere;
     });
     await expect(
-      wallet.propose({ type: "acceptMintOffer", mintOfferCid: "00d1" }),
+      wallet.propose({ type: "mintOffer.accept", mintOfferCid: "00d1" }),
     ).rejects.toBe(elsewhere);
     expectNothingPrepared(env);
   });
@@ -859,7 +856,7 @@ describe("what node-sdk built, checked before anything is prepared", () => {
       synchronizerId: SYNCHRONIZER,
     }));
     const error = await wallet
-      .propose({ type: "acceptMintOffer", mintOfferCid: "00d1" })
+      .propose({ type: "mintOffer.accept", mintOfferCid: "00d1" })
       .catch((caught: unknown) => caught);
     expect(error).toMatchObject({
       code: "INVALID_SIGNING_REQUEST",
@@ -876,7 +873,7 @@ describe("the execute re-check", () => {
   it("fails a pending proposal once its action leaves the list, and executes it once it is back", async () => {
     const { env, wallet, narrow, widen } = await organization();
     const proposal = await wallet.propose({
-      type: "acceptMintOffer",
+      type: "mintOffer.accept",
       mintOfferCid: "00d1",
     });
     const opened = await openCantonPrivyOrganizationIntent({
@@ -894,7 +891,7 @@ describe("the execute re-check", () => {
       ticket: opened.ticket,
       approval: { userId: BOB, jwt: JWTS[BOB] as string },
     }).catch((error: unknown) => error);
-    expect(refused).toBeInstanceOf(CantonPrivyCip103Error);
+    expect(refused).toBeInstanceOf(CantonProviderError);
     expect(refused).toMatchObject({
       code: 4100,
       data: { category: "not-allowed", submitted: false },
@@ -939,7 +936,7 @@ describe("the execute re-check", () => {
         auth: { userId: CAROL },
         command: mintOfferAccept(),
         disclosedContracts: [],
-        action: expect.objectContaining({ action: "acceptMintOffer" }),
+        action: expect.objectContaining({ action: "mintOffer.accept" }),
       }),
     );
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
@@ -975,7 +972,7 @@ describe("the execute re-check", () => {
   });
 });
 
-function mintOfferAccept(contractId = "00d1"): CantonPrivyCip103Command {
+function mintOfferAccept(contractId = "00d1"): Cip103Command {
   return {
     ExerciseCommand: {
       templateId:
@@ -1020,7 +1017,7 @@ describe("prepare, then open", () => {
       expect.objectContaining({
         walletId: "org-wallet",
         payloadHex: draft.prepared.payloadHex,
-        expiresAt: draft.prepared.expiresAt,
+        expiresAtMs: Date.parse(draft.prepared.expiresAt),
       }),
     );
     // Opening asks no one: the proposal was authorized at prepare.

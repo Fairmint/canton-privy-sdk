@@ -2,13 +2,13 @@
 
 import { CantonPrivyError } from "../core/errors.js";
 import {
-  CantonPrivyCip103Error,
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+  CantonProviderError,
+  CIP103_ERROR_CODES as CODES,
 } from "../core/rpc-errors.js";
 import {
-  CANTON_PRIVY_CIP103_PROTOCOL,
-  CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
-  type CantonPrivyCip103Client,
+  RPC_PROTOCOL,
+  PROTOCOL_VERSION,
+  type CantonPrivyTransport,
 } from "../core/wire.js";
 import { decodeCip103Response } from "../internal/cip103.js";
 import {
@@ -51,8 +51,8 @@ function raceAbort<T>(
 }
 
 /**
- * A {@link CantonPrivyCip103Client} that POSTs every call (the CIP-0103 ops and the onboarding ops) to the backend's
- * one route. Errors are `CantonPrivyCip103Error`s: the code in the response body when there is one, else -32005 for
+ * A {@link CantonPrivyTransport} that POSTs every call (the CIP-0103 ops and the onboarding ops) to the backend's
+ * one route. Errors are `CantonProviderError`s: the code in the response body when there is one, else -32005 for
  * HTTP 429 and -32603 otherwise. A refusal's app reason (`error.data.reason`) is the error's `reason`.
  *
  * - `timeoutMs` bounds each call from the moment it is sent until its answer is read. A call that runs out is aborted
@@ -60,7 +60,7 @@ function raceAbort<T>(
  * - `signal` aborts every call of this client (for example when the app rebuilds its wallet), on top of each call's own
  *   signal. An abort before a call is sent rejects it as not submitted, like a call's own signal.
  */
-export function createCantonPrivyFetchClient(options: {
+export function createCantonPrivyFetchTransport(options: {
   readonly url: string;
   readonly getHeaders?: HeaderSource;
   readonly fetch?: typeof fetch;
@@ -68,7 +68,7 @@ export function createCantonPrivyFetchClient(options: {
   readonly timeoutMs?: number;
   /** Aborts every call of this client. */
   readonly signal?: AbortSignal;
-}): CantonPrivyCip103Client {
+}): CantonPrivyTransport {
   const fetchImplementation = resolveFetch(options.fetch);
   const url = validateIdentifier(options.url, "url");
   const timeoutMs = options.timeoutMs;
@@ -94,7 +94,7 @@ export function createCantonPrivyFetchClient(options: {
       let timer: ReturnType<typeof setTimeout> | undefined;
       let timedOut = false;
       const timeoutError = () =>
-        new CantonPrivyCip103Error(
+        new CantonProviderError(
           CODES.internalError,
           "The Canton backend did not answer in time.",
           { transport: "timeout" },
@@ -114,7 +114,7 @@ export function createCantonPrivyFetchClient(options: {
         } catch {
           // fetch was never called, so nothing was sent: a disconnect is 4900 and any other failure is not submitted.
           throwIfAbortedBeforeDispatch(controller.signal);
-          throw new CantonPrivyCip103Error(
+          throw new CantonProviderError(
             CODES.internalError,
             "The Canton backend could not be reached.",
             { transport: "network", submitted: false },
@@ -135,12 +135,12 @@ export function createCantonPrivyFetchClient(options: {
               method: "POST",
               headers,
               body: JSON.stringify({
-                protocol: CANTON_PRIVY_CIP103_PROTOCOL,
-                version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+                protocol: RPC_PROTOCOL,
+                version: PROTOCOL_VERSION,
                 op,
                 account: {
                   partyId: account.partyId,
-                  publicKeyBase64: account.publicKeyBase64,
+                  publicKeyDer: account.publicKeyDer,
                 },
                 params,
               }),
@@ -153,7 +153,7 @@ export function createCantonPrivyFetchClient(options: {
           );
         } catch {
           if (timedOut) throw timeoutError();
-          throw new CantonPrivyCip103Error(
+          throw new CantonProviderError(
             CODES.internalError,
             "The Canton backend could not be reached.",
             { transport: "network" },
@@ -169,7 +169,7 @@ export function createCantonPrivyFetchClient(options: {
         if (timedOut) throw timeoutError();
         // Aborted (by the client) while the body was read: the call was sent, so its outcome is unknown.
         if (controller.signal.aborted) {
-          throw new CantonPrivyCip103Error(
+          throw new CantonProviderError(
             CODES.internalError,
             "The Canton backend could not be reached.",
             { transport: "network" },

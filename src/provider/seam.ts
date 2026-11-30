@@ -9,16 +9,16 @@ import type { CantonPrivySigningIntent } from "../core/intent.js";
 import type { CantonPrivyWalletKind } from "../core/party.js";
 import { normalizePrivySignatureBytes } from "../core/privy-keys.js";
 import {
-  CantonPrivyCip103Error,
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+  CantonProviderError,
+  CIP103_ERROR_CODES as CODES,
 } from "../core/rpc-errors.js";
 import type {
-  CantonPrivyCip103Client,
+  CantonPrivyTransport,
   CantonPrivyPreparedOperation,
 } from "../core/wire.js";
 import { isRecord } from "../internal/cip103.js";
 import { normalizeIdentifier } from "../internal/identifier.js";
-import { CANTON_PRIVY_MAX_PREPARED_TTL_MS } from "../internal/lifetime.js";
+import { MAX_PREPARED_TTL_MS } from "../internal/lifetime.js";
 import {
   verifyHashSignature,
   verifyMessageSignature,
@@ -64,12 +64,12 @@ export async function signVerified<TContext>(
   const verified =
     input.intent.kind === "message"
       ? await verifyMessageSignature({
-          publicKeyBase64: seam.publicKeyBase64,
+          publicKeyDer: seam.publicKeyDer,
           message: input.bytes,
           signatureBase64,
         })
       : await verifyHashSignature({
-          publicKeyBase64: seam.publicKeyBase64,
+          publicKeyDer: seam.publicKeyDer,
           payloadHex: bytesToHex(input.bytes),
           signatureBase64,
         });
@@ -92,22 +92,22 @@ export function withoutBindingToken(
   return Object.freeze(rest);
 }
 
-export function validateClient(value: unknown): CantonPrivyCip103Client {
+export function validateClient(value: unknown): CantonPrivyTransport {
   if (!isRecord(value) || typeof value["call"] !== "function") {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "backend must be a CantonPrivyCip103Client.",
+      "transport must be a CantonPrivyTransport.",
     );
   }
-  return value as unknown as CantonPrivyCip103Client;
+  return value as unknown as CantonPrivyTransport;
 }
 
 export function validateRequestTtl(value: number): number {
   if (
     !Number.isSafeInteger(value) ||
     value < 1 ||
-    value > CANTON_PRIVY_MAX_PREPARED_TTL_MS
+    value > MAX_PREPARED_TTL_MS
   ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
@@ -133,7 +133,7 @@ export function validateIdentifier(value: unknown, label: string): string {
 /** Abort errors a client threw before it handed the request to the backend: nothing was sent. */
 export const abortedBeforeDispatch = new WeakSet<object>();
 
-/** Whether `error` is the abort a {@link CantonPrivyCip103Client} found before dispatching: nothing was sent. */
+/** Whether `error` is the abort a {@link CantonPrivyTransport} found before dispatching: nothing was sent. */
 export function wasAbortedBeforeDispatch(error: unknown): boolean {
   return (
     typeof error === "object" &&
@@ -143,7 +143,7 @@ export function wasAbortedBeforeDispatch(error: unknown): boolean {
 }
 
 /**
- * For a {@link CantonPrivyCip103Client}: call right before the request is handed to the backend. Its abort error says
+ * For a {@link CantonPrivyTransport}: call right before the request is handed to the backend. Its abort error says
  * nothing was sent, so an aborted `execute` is reported as not submitted (4900) rather than -32002. Any other failure
  * of `execute` is treated as possibly submitted.
  */
@@ -214,7 +214,7 @@ export function randomId(): string {
   const { crypto } = globalThis as { crypto?: Partial<Crypto> };
   if (typeof crypto?.randomUUID === "function") return crypto.randomUUID();
   if (typeof crypto?.getRandomValues !== "function") {
-    throw new CantonPrivyCip103Error(
+    throw new CantonProviderError(
       CODES.internalError,
       "No secure random source is available for a command ID.",
     );
@@ -230,10 +230,10 @@ export function requireWalletKind(
   if (isRecord(wallet) && wallet["kind"] === accepted) return;
   const given = isRecord(wallet) ? wallet["kind"] : undefined;
   const hint =
-    given === "privy-managed"
-      ? " A privy-managed wallet is server-only: use @fairmint/canton-privy-sdk/server."
-      : given === "user-signed"
-        ? " A user-signed wallet signs in the browser: use @fairmint/canton-privy-sdk/browser."
+    given === "server"
+      ? " A server wallet signs on the server: use @fairmint/canton-privy-sdk/server."
+      : given === "user"
+        ? " A user wallet signs in the browser: use @fairmint/canton-privy-sdk/browser."
         : "";
   throw new CantonPrivyError(
     "WALLET_KIND_UNSUPPORTED",

@@ -7,8 +7,8 @@
 - `CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS` (number)
 - `createNodeSdkCantonPrivyOrganizationTokenWallet` (function)
 - `createNodeSdkCantonPrivyServer` (function)
-- `createNodeSdkCip103Ledger` (function)
-- `createNodeSdkPartyLedger` (function)
+- `createNodeSdkLedgerPort` (function)
+- `createNodeSdkPartyPort` (function)
 
 ## Type exports (9)
 

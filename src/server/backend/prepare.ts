@@ -1,15 +1,15 @@
 /** `prepare`: an interactive submission prepared, checked and bound to the caller. */
 
 import type {
-  CantonPrivyCip103Account,
-  CantonPrivyCip103DisclosedContract,
+  Cip103Account,
+  Cip103DisclosedContract,
 } from "../../core/cip103-types.js";
 import { CantonPrivyError } from "../../core/errors.js";
 import {
-  CantonPrivyCip103Error,
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+  CantonProviderError,
+  CIP103_ERROR_CODES as CODES,
 } from "../../core/rpc-errors.js";
-import type { CantonPrivyCip103Wire } from "../../core/wire.js";
+import type { CantonPrivyRpcOps } from "../../core/wire.js";
 import {
   hasOnlyKeys,
   isBoundedIdentifier,
@@ -21,8 +21,8 @@ import {
 import type { CantonPrivyJsonValue } from "../../internal/issuer.js";
 import { cantonPrivyPolicyRefusalCause } from "../../internal/rules.js";
 import {
-  type CantonPrivyTokenWalletCommand,
-  parseCantonPrivyTokenWalletCommand,
+  type CantonTokenCommand,
+  parseCantonTokenCommand,
   SPLICE_REQUESTED_AT_MAX_AGE_MS,
   SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS,
 } from "../../internal/token-wallet.js";
@@ -33,12 +33,9 @@ import {
 } from "../prepared-hash.js";
 import type { BackendContext, Cip103SubmissionState } from "./context.js";
 import { ledgerFailure } from "./errors.js";
-import {
-  CANTON_PRIVY_CIP103_CLOCK_SKEW_MS,
-  type CantonPrivyCip103AuthorizeInput,
-} from "./options.js";
+import { CLOCK_SKEW_MS, type CantonPrivyAuthorizeInput } from "./options.js";
 import { assertActor, currentSignersDigest } from "./organization-op.js";
-import type { CantonPrivyCip103Ledger } from "./ports.js";
+import type { CantonLedgerPort } from "./ports.js";
 
 /** A Canton prepared-transaction hash: SHA-256, 32 bytes, as hex. */
 const PREPARED_HASH_HEX = /^[0-9a-fA-F]{64}$/u;
@@ -48,10 +45,10 @@ const SYNCHRONIZER_CACHE_MS = 60_000;
 
 export async function prepare<TAuth>(
   ctx: BackendContext<TAuth>,
-  account: CantonPrivyCip103Account,
+  account: Cip103Account,
   params: unknown,
   auth: TAuth,
-): Promise<CantonPrivyCip103Wire["prepare"]["result"]> {
+): Promise<CantonPrivyRpcOps["prepare"]["result"]> {
   const {
     hashingSchemeVersion,
     organization,
@@ -155,9 +152,9 @@ export async function prepare<TAuth>(
       : {}),
   };
   // Read once: the app's `authorize` sees it, and a transfer's or burn request's `executeBefore` bounds the lifetime.
-  let action: CantonPrivyTokenWalletCommand | null;
+  let action: CantonTokenCommand | null;
   try {
-    action = parseCantonPrivyTokenWalletCommand(command);
+    action = parseCantonTokenCommand(command);
   } catch {
     action = null;
   }
@@ -177,7 +174,7 @@ export async function prepare<TAuth>(
     disclosedContracts,
   );
   // Lifetime: min(ttlMs (or an organization operation's own `ttlMs`), the command's executeBefore, the maxRecordTime
-  // the prepared transaction carries), never more than CANTON_PRIVY_MAX_PREPARED_TTL_MS. Under hashing scheme V3 the
+  // the prepared transaction carries), never more than MAX_PREPARED_TTL_MS. Under hashing scheme V3 the
   // expiry goes to the participant as maxRecordTime and the transaction must carry it, so the synchronizer refuses the
   // transaction after it too. The issuer cuts it again at issuance, from the `issuedAt` it stamps, so time spent
   // preparing never carries the expiry past any of these bounds.
@@ -185,7 +182,7 @@ export async function prepare<TAuth>(
   const preparedAtMs = now();
   let notAfterMs = preparedAtMs + lifetimeMs;
   let boundByExecuteBefore = false;
-  if (action?.action === "transfer" || action?.action === "requestBurn") {
+  if (action?.action === "transfer" || action?.action === "burn.request") {
     const deadline = Date.parse(action.executeBefore);
     if (Number.isFinite(deadline) && deadline <= notAfterMs) {
       notAfterMs = deadline;
@@ -220,9 +217,7 @@ export async function prepare<TAuth>(
       { submitted: false },
     );
   }
-  let prepared: Awaited<
-    ReturnType<CantonPrivyCip103Ledger["prepareSubmission"]>
-  >;
+  let prepared: Awaited<ReturnType<CantonLedgerPort["prepareSubmission"]>>;
   try {
     const common = {
       partyId: account.partyId,
@@ -279,7 +274,7 @@ export async function prepare<TAuth>(
     );
   }
   // Never the participant's word for what the party signs: the backend recomputes the hash from the transaction
-  // bytes, refuses a mismatch before any signature (user-signed or managed), and issues its own hash. The hash only
+  // bytes, refuses a mismatch before any signature (user or managed), and issues its own hash. The hash only
   // proves the participant hashed the bytes it returned. The bytes must also be this request's: acting as this party
   // only, under this command id, on this synchronizer (checked with the hash), prepared during this call, and (under
   // V3) expiring no later than the operation. The transaction's nodes are not compared with the approved command; the
@@ -314,7 +309,7 @@ export async function prepare<TAuth>(
     requestedNotAfterMs: notAfterMs,
     preparedAtMs,
     checkedAtMs: now(),
-    clockSkewMs: CANTON_PRIVY_CIP103_CLOCK_SKEW_MS,
+    clockSkewMs: CLOCK_SKEW_MS,
   });
   if (!times.ok) {
     if (times.reason === "later") {
@@ -351,7 +346,7 @@ export async function prepare<TAuth>(
       requestId: commandId,
       purpose: "interactive-submission",
       partyId: account.partyId,
-      publicKeyBase64: account.publicKeyBase64,
+      publicKeyDer: account.publicKeyDer,
       synchronizerId,
       payloadHex: checked.hashHex,
       context: {
@@ -423,8 +418,8 @@ export async function prepare<TAuth>(
  */
 export async function assertCommandAllowed<TAuth>(
   ctx: BackendContext<TAuth>,
-  input: CantonPrivyCip103AuthorizeInput<TAuth>,
-  refusal?: () => CantonPrivyCip103Error,
+  input: CantonPrivyAuthorizeInput<TAuth>,
+  refusal?: () => CantonProviderError,
 ): Promise<void> {
   const { authorizeCommand, fail, options } = ctx;
   const denied = (cause?: unknown) =>
@@ -470,7 +465,7 @@ export async function assertCommandAllowed<TAuth>(
 export async function resolveSynchronizer<TAuth>(
   ctx: BackendContext<TAuth>,
   requested: string | undefined,
-  disclosed: readonly CantonPrivyCip103DisclosedContract[],
+  disclosed: readonly Cip103DisclosedContract[],
 ): Promise<string> {
   const { badParams } = ctx;
   if (requested !== undefined) return requested;

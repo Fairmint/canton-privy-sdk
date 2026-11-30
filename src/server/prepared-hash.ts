@@ -33,7 +33,7 @@
  */
 import type { PreparedTransactionMetadata } from "@fairmint/canton-protocol/transaction";
 
-import type { CantonPrivyCip103HashingScheme } from "./backend/ports.js";
+import type { CantonHashingScheme } from "./backend/ports.js";
 
 export {
   checkPreparedTransaction,
@@ -45,7 +45,7 @@ export {
 /** The prepare call's times, as the backend saw them (milliseconds since the epoch). */
 export interface PreparedTransactionTimes {
   /** The scheme the transaction was hashed under (and the backend asked for). */
-  readonly scheme: CantonPrivyCip103HashingScheme;
+  readonly scheme: CantonHashingScheme;
   /** The expiry the backend asked for: the prepare request's `maxRecordTime`. */
   readonly requestedNotAfterMs: number;
   /** The backend's clock just before it asked the participant to prepare. */

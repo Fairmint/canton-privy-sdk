@@ -6,20 +6,20 @@
 import { vi } from "vitest";
 
 import {
-  allowCantonPrivyCip103Choices,
-  CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
-  createCantonPrivyCip103Backend,
+  allowChoices,
+  TOKEN_WALLET_ACTIONS,
+  createCantonPrivyBackend,
   createInMemoryCantonPrivyReplayStore,
-  type CantonPrivyManagedWallet,
+  type CantonPrivyServerWalletSpec,
   type CantonPrivyOrganizationActorInput,
   type CantonPrivyReplayStore,
   type PrivyIntentRecord,
   type PrivyKeyQuorumOwner,
-  type PrivyManagedCantonPolicy,
-  type PrivyManagedWalletAdapter,
-  type PrivyManagedWalletRecord,
+  type PrivyServerWalletPolicy,
+  type CantonPrivyServerWalletAdapter,
+  type PrivyServerWalletRecord,
 } from "../../src/server.js";
-import type { CantonPrivyCip103Account } from "../../src/index.js";
+import type { Cip103Account } from "../../src/index.js";
 import {
   AUDIENCE,
   SECRET,
@@ -47,9 +47,7 @@ export const JWTS: Readonly<Record<string, string>> = {
 
 export type Auth = { readonly userId: string };
 
-type BackendOptions = Parameters<
-  typeof createCantonPrivyCip103Backend<Auth>
->[0];
+type BackendOptions = Parameters<typeof createCantonPrivyBackend<Auth>>[0];
 
 /** One intent as the fake Privy keeps it. */
 export interface StoredIntent {
@@ -63,7 +61,7 @@ export interface StoredIntent {
   update?: {
     readonly threshold: number;
     readonly userIds: readonly string[];
-    readonly authorizationPublicKeysDerBase64: readonly string[];
+    readonly authorizationPublicKeysDer: readonly string[];
   };
   privyIntentType?: string;
   status: PrivyIntentRecord["status"];
@@ -85,7 +83,7 @@ export function createFakePrivyOrganization(input: {
   readonly key: TestKey;
   readonly appKey: {
     readonly keyRef: string;
-    readonly publicKeyDerBase64: string;
+    readonly publicKeyDer: string;
   };
   readonly quorum: PrivyKeyQuorumOwner;
   readonly clock: () => number;
@@ -100,8 +98,8 @@ export function createFakePrivyOrganization(input: {
     readonly keyRefs: readonly string[];
     readonly jwts: readonly string[];
   }): number => {
-    const keyMember = quorum.authorizationPublicKeysDerBase64.includes(
-      appKey.publicKeyDerBase64,
+    const keyMember = quorum.authorizationPublicKeysDer.includes(
+      appKey.publicKeyDer,
     );
     const users = new Set(
       approvers.jwts
@@ -114,11 +112,11 @@ export function createFakePrivyOrganization(input: {
     ).length;
     return users.size + keys;
   };
-  const record = (externalId: string): PrivyManagedWalletRecord => ({
+  const record = (externalId: string): PrivyServerWalletRecord => ({
     walletId: "org-wallet",
     externalId,
     address: key.address,
-    publicKeyBase64: key.publicKeyBase64,
+    publicKeyDer: key.publicKeyDer,
     ownerKeyQuorum: { ...quorum },
     additionalSignerIds: [...additionalSignerIds],
     policyIds: ["policy-1"],
@@ -136,8 +134,8 @@ export function createFakePrivyOrganization(input: {
         signedUserIds: [...intent.signers].filter(
           (signer) => signer !== "app-key",
         ),
-        signedAuthorizationPublicKeysDerBase64: intent.signers.has("app-key")
-          ? [appKey.publicKeyDerBase64]
+        signedAuthorizationPublicKeysDer: intent.signers.has("app-key")
+          ? [appKey.publicKeyDer]
           : [],
       },
     ];
@@ -191,39 +189,43 @@ export function createFakePrivyOrganization(input: {
   };
   const adapter = {
     findWalletByExternalId: vi.fn<
-      PrivyManagedWalletAdapter["findWalletByExternalId"]
+      CantonPrivyServerWalletAdapter["findWalletByExternalId"]
     >(async ({ externalId }) => record(externalId)),
-    createWallet: vi.fn<PrivyManagedWalletAdapter["createWallet"]>(async () => {
-      throw new Error("not a single-key wallet");
-    }),
+    createWallet: vi.fn<CantonPrivyServerWalletAdapter["createWallet"]>(
+      async () => {
+        throw new Error("not a single-key wallet");
+      },
+    ),
     /** Creates the wallet as Privy would: owned by the named quorum, with exactly the signers and policies asked for. */
     createKeyQuorumWallet: vi.fn<
-      NonNullable<PrivyManagedWalletAdapter["createKeyQuorumWallet"]>
+      NonNullable<CantonPrivyServerWalletAdapter["createKeyQuorumWallet"]>
     >(async (input) => ({
       walletId: "org-wallet",
       externalId: input.externalId,
       address: key.address,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       ownerKeyQuorum: { ...quorum, keyQuorumId: input.ownerKeyQuorumId },
       additionalSignerIds: [...input.additionalSignerIds],
       policyIds: [...input.policyIds],
     })),
-    rawSign: vi.fn<PrivyManagedWalletAdapter["rawSign"]>(async (request) => {
-      if (
-        !request.quorum ||
-        memberCount({
-          keyRefs: request.quorum.authorizationKeyRefs,
-          jwts: request.quorum.userJwts,
-        }) < quorum.threshold
-      ) {
-        throw new Error("401 insufficient authorization signatures");
-      }
-      return {
-        signatureHex: `0x${await signingKey.signHex(request.payloadHex)}`,
-      };
-    }),
+    rawSign: vi.fn<CantonPrivyServerWalletAdapter["rawSign"]>(
+      async (request) => {
+        if (
+          !request.quorum ||
+          memberCount({
+            keyRefs: request.quorum.authorizationKeyRefs,
+            jwts: request.quorum.userJwts,
+          }) < quorum.threshold
+        ) {
+          throw new Error("401 insufficient authorization signatures");
+        }
+        return {
+          signatureHex: `0x${await signingKey.signHex(request.payloadHex)}`,
+        };
+      },
+    ),
     createRawSignIntent: vi.fn<
-      NonNullable<PrivyManagedWalletAdapter["createRawSignIntent"]>
+      NonNullable<CantonPrivyServerWalletAdapter["createRawSignIntent"]>
     >(async (request) => {
       const intentId = `intent-${String(intents.size + 1)}`;
       const intent: StoredIntent = {
@@ -231,18 +233,18 @@ export function createFakePrivyOrganization(input: {
         walletId: request.walletId,
         hashHex: `0x${request.payloadHex}`,
         status: "pending",
-        expiresAtMs: Date.parse(request.expiresAt),
+        expiresAtMs: request.expiresAtMs,
         createdAtMs: clock(),
         signers: new Set(),
       };
       intents.set(intentId, intent);
       return view(intent);
     }),
-    getIntent: vi.fn<NonNullable<PrivyManagedWalletAdapter["getIntent"]>>(
+    getIntent: vi.fn<NonNullable<CantonPrivyServerWalletAdapter["getIntent"]>>(
       async ({ intentId }) => view(find(intentId)),
     ),
     authorizeIntent: vi.fn<
-      NonNullable<PrivyManagedWalletAdapter["authorizeIntent"]>
+      NonNullable<CantonPrivyServerWalletAdapter["authorizeIntent"]>
     >(async (request) => {
       const intent = find(request.intentId);
       view(intent);
@@ -251,9 +253,7 @@ export function createFakePrivyOrganization(input: {
         request.userJwt !== undefined
           ? Object.keys(JWTS).find((id) => JWTS[id] === request.userJwt)
           : request.authorizationKeyRef === appKey.keyRef &&
-              quorum.authorizationPublicKeysDerBase64.includes(
-                appKey.publicKeyDerBase64,
-              )
+              quorum.authorizationPublicKeysDer.includes(appKey.publicKeyDer)
             ? "app-key"
             : undefined;
       if (
@@ -273,8 +273,8 @@ export function createFakePrivyOrganization(input: {
             keyQuorumId: quorum.keyQuorumId,
             threshold: intent.update.threshold,
             userIds: [...intent.update.userIds],
-            authorizationPublicKeysDerBase64: [
-              ...intent.update.authorizationPublicKeysDerBase64,
+            authorizationPublicKeysDer: [
+              ...intent.update.authorizationPublicKeysDer,
             ],
           };
         } else {
@@ -283,15 +283,15 @@ export function createFakePrivyOrganization(input: {
       }
       return view(intent);
     }),
-    rejectIntent: vi.fn<NonNullable<PrivyManagedWalletAdapter["rejectIntent"]>>(
-      async ({ intentId }) => {
-        const intent = find(intentId);
-        if (intent.status === "pending") intent.status = "rejected";
-        return view(intent);
-      },
-    ),
+    rejectIntent: vi.fn<
+      NonNullable<CantonPrivyServerWalletAdapter["rejectIntent"]>
+    >(async ({ intentId }) => {
+      const intent = find(intentId);
+      if (intent.status === "pending") intent.status = "rejected";
+      return view(intent);
+    }),
     createKeyQuorumUpdateIntent: vi.fn<
-      NonNullable<PrivyManagedWalletAdapter["createKeyQuorumUpdateIntent"]>
+      NonNullable<CantonPrivyServerWalletAdapter["createKeyQuorumUpdateIntent"]>
     >(async (request) => {
       const intentId = `intent-${String(intents.size + 1)}`;
       const intent: StoredIntent = {
@@ -302,32 +302,31 @@ export function createFakePrivyOrganization(input: {
         update: {
           threshold: request.threshold,
           userIds: [...request.userIds],
-          authorizationPublicKeysDerBase64: [
-            ...request.authorizationPublicKeysDerBase64,
-          ],
+          authorizationPublicKeysDer: [...request.authorizationPublicKeysDer],
         },
         status: "pending",
-        expiresAtMs: Date.parse(request.expiresAt),
+        expiresAtMs: request.expiresAtMs,
         createdAtMs: clock(),
         signers: new Set(),
       };
       intents.set(intentId, intent);
       return view(intent);
     }),
-    listIntents: vi.fn<NonNullable<PrivyManagedWalletAdapter["listIntents"]>>(
-      async ({ resourceId, status, intentType }) =>
-        [...intents.values()]
-          .map(view)
-          .filter(
-            (record) =>
-              (record.intentType === "RAW_SIGN"
-                ? record.walletId
-                : record.intentType === "KEY_QUORUM"
-                  ? record.keyQuorumId
-                  : record.resourceId) === resourceId &&
-              (status === undefined || record.status === status) &&
-              (intentType === undefined || record.intentType === intentType),
-          ),
+    listIntents: vi.fn<
+      NonNullable<CantonPrivyServerWalletAdapter["listIntents"]>
+    >(async ({ resourceId, status, intentType }) =>
+      [...intents.values()]
+        .map(view)
+        .filter(
+          (record) =>
+            (record.intentType === "RAW_SIGN"
+              ? record.walletId
+              : record.intentType === "KEY_QUORUM"
+                ? record.keyQuorumId
+                : record.resourceId) === resourceId &&
+            (status === undefined || record.status === status) &&
+            (intentType === undefined || record.intentType === intentType),
+        ),
     ),
   };
   return {
@@ -378,18 +377,18 @@ export async function setup(
       ledger: ReturnType<typeof createTestLedger>,
     ) => NonNullable<BackendOptions["authorizeCommand"]>;
     /** The wallet's policy for the organization's party; defaults to one that allows everything. */
-    readonly policy?: (partyId: string) => PrivyManagedCantonPolicy;
+    readonly policy?: (partyId: string) => PrivyServerWalletPolicy;
     readonly hashingSchemeVersion?:
       "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3";
     /** The backend's `organization.maxPartyTtlMs`. */
     readonly maxPartyTtlMs?: number;
     /** The backend's `resolveAccount`; defaults to admitting the claimed account, unmarked. */
     readonly resolveAccount?: Parameters<
-      typeof createCantonPrivyCip103Backend<Auth>
+      typeof createCantonPrivyBackend<Auth>
     >[0]["resolveAccount"];
     /** The backend's `onboarding.allocate` hook (the app's critical section around the allocation). */
     readonly onboardingAllocate?: NonNullable<
-      Parameters<typeof createCantonPrivyCip103Backend<Auth>>[0]["onboarding"]
+      Parameters<typeof createCantonPrivyBackend<Auth>>[0]["onboarding"]
     >["allocate"];
   } = {},
 ) {
@@ -402,8 +401,8 @@ export async function setup(
     keyQuorumId: "kq-acme",
     threshold: options.threshold ?? 2,
     userIds: users,
-    authorizationPublicKeysDerBase64:
-      options.appKeyMember === false ? [] : [appKey.publicKeyDerBase64],
+    authorizationPublicKeysDer:
+      options.appKeyMember === false ? [] : [appKey.publicKeyDer],
   };
   const privy = createFakePrivyOrganization({
     key,
@@ -417,7 +416,7 @@ export async function setup(
   const authorizeParty = vi.fn(() => true);
   const resolveAccount = vi.fn(
     options.resolveAccount ??
-      (async (_auth: Auth, claimed: CantonPrivyCip103Account) => claimed),
+      (async (_auth: Auth, claimed: Cip103Account) => claimed),
   );
   const authorizeActor = vi.fn(
     options.authorizeActor ??
@@ -430,7 +429,7 @@ export async function setup(
     (): PrivyKeyQuorumOwner => declared ?? privy.quorum(),
   );
   const makeBackend = (replayStore?: CantonPrivyReplayStore) =>
-    createCantonPrivyCip103Backend<Auth>({
+    createCantonPrivyBackend<Auth>({
       audience: AUDIENCE,
       secret: SECRET,
       replayStore: replayStore ?? createInMemoryCantonPrivyReplayStore(),
@@ -440,7 +439,7 @@ export async function setup(
       authorizeCommand:
         options.commandPolicy?.(ledger) ??
         options.authorizeCommand ??
-        allowCantonPrivyCip103Choices(CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES),
+        allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
       ...(options.authorize !== undefined
         ? { authorize: options.authorize }
         : {}),
@@ -466,8 +465,8 @@ export async function setup(
   const backend = await makeBackend(options.replayStore);
   const partyId = `acme::${key.fingerprint}`;
   const policy = options.policy?.(partyId) ?? allowAllPolicy();
-  const wallet: CantonPrivyManagedWallet = {
-    kind: "privy-managed",
+  const wallet: CantonPrivyServerWalletSpec = {
+    kind: "server",
     resourceKey: "devnet/org/acme",
     displayName: "Acme treasury",
     authorizationKey: appKey,

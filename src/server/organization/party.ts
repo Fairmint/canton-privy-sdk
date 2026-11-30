@@ -7,8 +7,8 @@ import { parsePartyId } from "@fairmint/canton-protocol/party";
 import { CantonPrivyError } from "../../core/errors.js";
 import { deriveCantonPrivyStableId } from "../../core/privy-keys.js";
 import {
-  CantonPrivyCip103Error,
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+  CantonProviderError,
+  CIP103_ERROR_CODES as CODES,
 } from "../../core/rpc-errors.js";
 import type {
   CantonPrivyOperationReceipt,
@@ -24,15 +24,15 @@ import { cantonPublicKeyFingerprint } from "../../internal/keys.js";
 import { parseCantonPrivyPreparedOperation } from "../../internal/operation.js";
 import { throwIfAborted, validateIdentifier } from "../../provider/seam.js";
 import {
-  CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS,
-  type CantonPrivyCip103Backend,
+  ORGANIZATION_PARTY_MAX_TTL_MS,
+  type CantonPrivyBackend,
 } from "../backend/options.js";
 import { validateRequiredString } from "../ledger-shared.js";
 import { readManagedPartyHint } from "../managed/onboarding.js";
 import { authorizeManagedIntent } from "../managed/seam.js";
 import type {
-  CantonPrivyManagedAuth,
-  CantonPrivyManagedWallet,
+  CantonPrivyServerWalletAuth,
+  CantonPrivyServerWalletSpec,
 } from "../managed/types.js";
 import {
   callIntentAdapter,
@@ -79,8 +79,8 @@ export type CantonPrivyOrganizationPartyStatus =
       readonly partyId: string;
       /** Privy's status: `pending` (waiting for approvals) or `processing` (signing). */
       readonly intentStatus: "pending" | "processing";
-      /** When the proposal (and Privy's intent) expire. */
-      readonly expiresAt: string;
+      /** When the proposal (and Privy's intent) expire, in Unix milliseconds. */
+      readonly expiresAtMs: number;
       /** Per quorum Privy asks, its threshold and the approvals it has so far. */
       readonly approvals: readonly {
         readonly threshold: number;
@@ -91,7 +91,7 @@ export type CantonPrivyOrganizationPartyStatus =
       readonly status: "allocated";
       readonly partyId: string;
       /** The party's key, base64 DER. */
-      readonly publicKeyBase64: string;
+      readonly publicKeyDer: string;
       /**
        * `created` or `already-existed`: this call allocated the party (the ledger's answer). `recovered`: this call
        * allocated nothing, and the participant has the party (a proposal found it already there, or a later call found
@@ -106,17 +106,17 @@ export type CantonPrivyOrganizationPartyStatus =
 
 /** What every organization party call takes: the wallet (with `keyQuorum`), the backend, and the caller. */
 export interface CantonPrivyOrganizationPartyOptions<TAuth> {
-  /** A `privy-managed` wallet with `keyQuorum`, and an adapter with the intent methods. */
-  readonly wallet: CantonPrivyManagedWallet;
+  /** A `server` wallet with `keyQuorum`, and an adapter with the intent methods. */
+  readonly wallet: CantonPrivyServerWalletSpec;
   readonly audience: string;
   /** A backend with `onboarding` and `organization`. */
-  readonly backend: CantonPrivyCip103Backend<TAuth>;
+  readonly backend: CantonPrivyBackend<TAuth>;
   /**
    * The caller acting now (the proposer, the approving member or delegate, or the job that resumes), as the backend's
    * `resolveAccount`, `onboarding.authorizeParty` and `organization.authorizeActor` see it. Never derive it from request
    * input.
    */
-  readonly auth: CantonPrivyManagedAuth<TAuth>;
+  readonly auth: CantonPrivyServerWalletAuth<TAuth>;
   readonly now?: () => number;
   readonly signal?: AbortSignal;
 }
@@ -157,7 +157,7 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
     typeof ttlMs !== "number" ||
     !Number.isSafeInteger(ttlMs) ||
     ttlMs < MIN_ORGANIZATION_TTL_MS ||
-    ttlMs > CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS
+    ttlMs > ORGANIZATION_PARTY_MAX_TTL_MS
   ) {
     throw invalid("ttlMs must be an integer from 1 minute to 7 days.");
   }
@@ -173,10 +173,10 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
   ]);
   const org = organizationContext(
     opened,
-    `${partyHint}::${cantonPublicKeyFingerprint(opened.publicKeyBase64)}`,
+    `${partyHint}::${cantonPublicKeyFingerprint(opened.publicKeyDer)}`,
     options.auth,
   );
-  const { partyId, publicKeyBase64 } = org.account;
+  const { partyId, publicKeyDer } = org.account;
   // Recovery proposes nothing: no policy, no intent, no allocation.
   if (
     (await lookupOrganizationParty(org, partyHint, options.signal)) === "found"
@@ -184,7 +184,7 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
     return Object.freeze({
       status: "allocated",
       partyId,
-      publicKeyBase64,
+      publicKeyDer,
       outcome: "recovered",
     });
   }
@@ -199,7 +199,7 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
   try {
     prepared = validatePreparedOperation(preparedRaw, {
       audience: org.audience,
-      publicKeyBase64,
+      publicKeyDer,
       maxTtlMs: ttlMs,
       now: org.now,
       purpose: "external-party-topology",
@@ -223,7 +223,7 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
       kind: "party",
       partyId,
       partyHint,
-      publicKeyBase64,
+      publicKeyDer,
       prepared: Object.freeze(shown),
     } as const),
     options.signal,
@@ -233,7 +233,7 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
       org.adapter.createRawSignIntent!.call(org.spec.privy, {
         walletId: org.wallet.walletId,
         payloadHex: prepared.payloadHex,
-        expiresAt: prepared.expiresAt,
+        expiresAtMs: Date.parse(prepared.expiresAt),
         idempotencyKey: deriveCantonPrivyStableId(
           "privy_raw_sign_party_intent",
           [
@@ -430,10 +430,10 @@ function parseOrganizationPartyTicket(
     prepared.audience !== org.audience ||
     prepared.purpose !== "external-party-topology" ||
     prepared.partyId !== org.account.partyId ||
-    !sameKey(prepared.publicKeyBase64, org.account.publicKeyBase64) ||
+    !sameKey(prepared.publicKeyDer, org.account.publicKeyDer) ||
     !Number.isFinite(lifetime) ||
     lifetime <= 0 ||
-    lifetime > CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS
+    lifetime > ORGANIZATION_PARTY_MAX_TTL_MS
   ) {
     throw invalid(
       "The organization party ticket's prepared topology is not this wallet's party.",
@@ -493,7 +493,7 @@ async function recoverOrganizationParty(
     return await run();
   } catch (error) {
     if (
-      !(error instanceof CantonPrivyCip103Error) ||
+      !(error instanceof CantonProviderError) ||
       error.code !== CODES.resourceUnavailable ||
       signal?.aborted
     ) {
@@ -511,7 +511,7 @@ async function recoverOrganizationParty(
     return Object.freeze({
       status: "allocated",
       partyId: org.account.partyId,
-      publicKeyBase64: org.account.publicKeyBase64,
+      publicKeyDer: org.account.publicKeyDer,
       outcome: "recovered",
       ticket,
     });

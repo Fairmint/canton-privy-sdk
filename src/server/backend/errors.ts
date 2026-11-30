@@ -2,9 +2,9 @@
 
 import { CantonPrivyError } from "../../core/errors.js";
 import {
-  CantonPrivyCip103Error,
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
-  isCantonPrivyCip103ErrorCode,
+  CantonProviderError,
+  CIP103_ERROR_CODES as CODES,
+  isCip103ErrorCode,
 } from "../../core/rpc-errors.js";
 import { boundedText, isRecord } from "../../internal/cip103.js";
 import { classifyLedgerFailure } from "../../internal/ledger-errors.js";
@@ -12,7 +12,7 @@ import { readCip103Reason } from "../../internal/reason.js";
 import type { BackendContext } from "./context.js";
 
 /** The HTTP status for a CIP-0103 error code. */
-export function cantonPrivyCip103HttpStatus(code: number): number {
+export function cantonPrivyRpcHttpStatus(code: number): number {
   switch (code) {
     case CODES.parseError:
     case CODES.invalidRequest:
@@ -36,10 +36,10 @@ export function cantonPrivyCip103HttpStatus(code: number): number {
  * Thrown after `allocate()` was called, it is "outcome unknown" like any other failure.
  *
  * `message` stays on the server (it reaches `onError` as the cause). `reason`, when given, is sent to the browser as
- * `error.data.reason`, where the client's `CantonPrivyCip103Error` surfaces it as `reason`: the app's own code or
+ * `error.data.reason`, where the client's `CantonProviderError` surfaces it as `reason`: the app's own code or
  * sentence saying why (for example why the user's stored party cannot be replaced). It must be safe to show the
  * caller: never a secret, another user's data or an internal error. A reason that is empty, multi-line or longer than
- * `CANTON_PRIVY_CIP103_MAX_REASON_LENGTH` (300) characters is left out.
+ * `MAX_REASON_LENGTH` (300) characters is left out.
  */
 export class CantonPrivyPartyRefusedError extends Error {
   readonly reason: string | undefined;
@@ -73,10 +73,10 @@ export function partyRefusalData(
 export function notSubmitted<TAuth>(
   ctx: BackendContext<TAuth>,
   error: unknown,
-): CantonPrivyCip103Error {
+): CantonProviderError {
   const { causes, fail } = ctx;
   const failure =
-    error instanceof CantonPrivyCip103Error
+    error instanceof CantonProviderError
       ? error
       : fail(CODES.internalError, "Internal error.", undefined, error);
   if (failure.code === CODES.resourceUnavailable) return failure;
@@ -94,7 +94,7 @@ export function outcomeUnknown<TAuth>(
   message = "The transaction outcome is unknown; do not automatically resubmit.",
   data?: Readonly<Record<string, unknown>>,
   cause?: unknown,
-): CantonPrivyCip103Error {
+): CantonProviderError {
   const { fail } = ctx;
   const fields = {
     ...(commandId === undefined ? {} : { commandId }),
@@ -118,7 +118,7 @@ export function executeFailure<TAuth>(
   ctx: BackendContext<TAuth>,
   error: unknown,
   commandId: string,
-): CantonPrivyCip103Error {
+): CantonProviderError {
   const { fail } = ctx;
   const cause = classifyLedgerFailure(error);
   const data = { commandId, ...causeData(cause) };
@@ -168,7 +168,7 @@ export function causeData(cause: ReturnType<typeof classifyLedgerFailure>) {
 export function verificationFailure<TAuth>(
   ctx: BackendContext<TAuth>,
   error: unknown,
-): CantonPrivyCip103Error {
+): CantonProviderError {
   const { fail, badParams, unauthorized } = ctx;
   if (!(error instanceof CantonPrivyError)) {
     return fail(CODES.internalError, "The submission could not be verified.");
@@ -213,11 +213,11 @@ export function ledgerFailure<TAuth>(
   message: string,
   extra?: Readonly<Record<string, unknown>>,
   read = false,
-): CantonPrivyCip103Error {
+): CantonProviderError {
   const { fail } = ctx;
   const cause = classifyLedgerFailure(error);
   const data = { ...causeData(cause), ...extra };
-  if (isRecord(error) && isCantonPrivyCip103ErrorCode(error["code"])) {
+  if (isRecord(error) && isCip103ErrorCode(error["code"])) {
     return fail(
       error["code"],
       boundedText(error["message"]) ?? message,

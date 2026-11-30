@@ -212,8 +212,8 @@ function parseIntentRecord(
             ? { keyQuorumId: text(keyQuorumId) }
             : {}),
           signedUserIds: ids(entry["signedUserIds"]),
-          signedAuthorizationPublicKeysDerBase64: ids(
-            entry["signedAuthorizationPublicKeysDerBase64"],
+          signedAuthorizationPublicKeysDer: ids(
+            entry["signedAuthorizationPublicKeysDer"],
           ),
         });
       }),
@@ -241,7 +241,7 @@ function parseIntentRecord(
         !hasOnlyKeys(update, [
           "threshold",
           "userIds",
-          "authorizationPublicKeysDerBase64",
+          "authorizationPublicKeysDer",
           "nestedKeyQuorumIds",
           "displayName",
         ])
@@ -277,7 +277,7 @@ function parseIntentRecord(
         update: Object.freeze({
           ...(threshold !== undefined ? { threshold } : {}),
           ...optional("userIds"),
-          ...optional("authorizationPublicKeysDerBase64"),
+          ...optional("authorizationPublicKeysDer"),
           ...optional("nestedKeyQuorumIds"),
           ...(displayName !== undefined ? { displayName } : {}),
         }),

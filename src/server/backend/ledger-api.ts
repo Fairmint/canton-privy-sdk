@@ -1,9 +1,9 @@
 /** `ledgerApi`: the read-only Ledger API calls a provider may make. */
 
-import type { CantonPrivyCip103Account } from "../../core/cip103-types.js";
-import { CANTON_PRIVY_CIP103_ERROR_CODES as CODES } from "../../core/rpc-errors.js";
+import type { Cip103Account } from "../../core/cip103-types.js";
+import { CIP103_ERROR_CODES as CODES } from "../../core/rpc-errors.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
-import type { CantonPrivyCip103Read } from "../../internal/rules.js";
+import type { CantonLedgerRead } from "../../internal/rules.js";
 import { UNSERVED_HTTP_STATUSES } from "../ledger-shared.js";
 import type { BackendContext } from "./context.js";
 import { ledgerFailure } from "./errors.js";
@@ -15,7 +15,7 @@ export const MIN_MAX_PAGE_SIZE = 200;
 
 export async function ledgerApi<TAuth>(
   ctx: BackendContext<TAuth>,
-  account: CantonPrivyCip103Account,
+  account: Cip103Account,
   params: unknown,
 ): Promise<unknown> {
   const { ledger, fail, badParams } = ctx;
@@ -34,7 +34,7 @@ export async function ledgerApi<TAuth>(
       : undefined;
   const resource = params["resource"];
   const body = params["body"];
-  let read: CantonPrivyCip103Read;
+  let read: CantonLedgerRead;
   if (method === "get" && resource === "/v2/state/ledger-end") {
     if (body !== undefined) throw badParams("ledger-end takes no body.");
     read = { requestMethod: "get", resource: "/v2/state/ledger-end" };
@@ -79,7 +79,7 @@ export async function ledgerApi<TAuth>(
 
 export function activeContractsBody<TAuth>(
   ctx: BackendContext<TAuth>,
-  account: CantonPrivyCip103Account,
+  account: Cip103Account,
   body: unknown,
   paged: boolean,
 ): Readonly<Record<string, unknown>> {

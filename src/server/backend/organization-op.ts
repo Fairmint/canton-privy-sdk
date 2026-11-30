@@ -1,9 +1,9 @@
 /** The `organizationAction` op and the organization checks `prepare`, `execute` and `allocateParty` share. */
 
-import type { CantonPrivyCip103Account } from "../../core/cip103-types.js";
-import { CANTON_PRIVY_CIP103_ERROR_CODES as CODES } from "../../core/rpc-errors.js";
+import type { Cip103Account } from "../../core/cip103-types.js";
+import { CIP103_ERROR_CODES as CODES } from "../../core/rpc-errors.js";
 import type {
-  CantonPrivyCip103Wire,
+  CantonPrivyRpcOps,
   CantonPrivyPreparedOperation,
 } from "../../core/wire.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
@@ -11,7 +11,7 @@ import type {
   CantonPrivyJsonValue,
   CantonPrivyOperationIssuer,
 } from "../../internal/issuer.js";
-import { CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH } from "../../internal/schemas.js";
+import { MAX_BINDING_TOKEN_LENGTH } from "../../internal/schemas.js";
 import type { PrivyKeyQuorumOwner } from "../managed/types.js";
 import { validateKeyQuorumOwner } from "../managed/wallet.js";
 import { keyQuorumDigest } from "../organization/signers-intent.js";
@@ -57,7 +57,7 @@ export async function currentSignersDigest<TAuth>(
   ctx: BackendContext<TAuth>,
   org: NonNullable<BackendContext<TAuth>["organization"]>,
   auth: TAuth,
-  account: CantonPrivyCip103Account,
+  account: Cip103Account,
   kind: CantonPrivyOrganizationOperationKind,
 ): Promise<string> {
   const { fail } = ctx;
@@ -91,7 +91,7 @@ export async function signersChanged<TAuth>(
   ctx: BackendContext<TAuth>,
   org: NonNullable<BackendContext<TAuth>["organization"]>,
   auth: TAuth,
-  account: CantonPrivyCip103Account,
+  account: Cip103Account,
   kind: CantonPrivyOrganizationOperationKind,
   state: unknown,
 ): Promise<boolean> {
@@ -110,7 +110,7 @@ export async function signersChanged<TAuth>(
 export async function supersededOperation<TAuth>(
   ctx: BackendContext<TAuth>,
   target: ReturnType<typeof organizationTarget>,
-  account: CantonPrivyCip103Account,
+  account: Cip103Account,
   params: {
     readonly operationId: string;
     readonly requestId: string;
@@ -129,7 +129,7 @@ export async function supersededOperation<TAuth>(
       {
         purpose: target.purpose,
         partyId: account.partyId,
-        publicKeyBase64: account.publicKeyBase64,
+        publicKeyDer: account.publicKeyDer,
       },
       () => undefined,
     );
@@ -163,10 +163,10 @@ export async function supersededOperation<TAuth>(
 export async function organizationAction<TAuth>(
   ctx: BackendContext<TAuth>,
   org: NonNullable<BackendContext<TAuth>["organization"]>,
-  account: CantonPrivyCip103Account,
+  account: Cip103Account,
   params: unknown,
   auth: TAuth,
-): Promise<CantonPrivyCip103Wire["organizationAction"]["result"]> {
+): Promise<CantonPrivyRpcOps["organizationAction"]["result"]> {
   const { onboarding, fail, badParams } = ctx;
   const action = isRecord(params) ? params["action"] : undefined;
   const fields = [
@@ -189,8 +189,7 @@ export async function organizationAction<TAuth>(
       (field) =>
         typeof params[field] === "string" &&
         (params[field] as string).length > 0 &&
-        (params[field] as string).length <=
-          CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH,
+        (params[field] as string).length <= MAX_BINDING_TOKEN_LENGTH,
     )
   ) {
     throw badParams(
@@ -226,7 +225,7 @@ export async function organizationAction<TAuth>(
       {
         purpose: target.purpose,
         partyId: account.partyId,
-        publicKeyBase64: account.publicKeyBase64,
+        publicKeyDer: account.publicKeyDer,
       },
       // `inspect` reads the operation (a resume), expired or not, and decides nothing.
       { allowExpired: action === "inspect" },
@@ -317,7 +316,7 @@ export async function alreadyClaimed<TAuth>(
 export async function closeOrganizationOperation<TAuth>(
   ctx: BackendContext<TAuth>,
   org: NonNullable<BackendContext<TAuth>["organization"]>,
-  account: CantonPrivyCip103Account,
+  account: Cip103Account,
   auth: TAuth,
   target: ReturnType<typeof organizationTarget>,
   params: {
@@ -327,7 +326,7 @@ export async function closeOrganizationOperation<TAuth>(
     readonly payloadHex: string;
     readonly intentStatus: string;
   },
-): Promise<CantonPrivyCip103Wire["organizationAction"]["result"]> {
+): Promise<CantonPrivyRpcOps["organizationAction"]["result"]> {
   const { now, badParams } = ctx;
   const payloadHex = params.payloadHex.toLowerCase().replace(/^0x/u, "");
   const { intentStatus } = params;
@@ -353,7 +352,7 @@ export async function closeOrganizationOperation<TAuth>(
       {
         purpose: target.purpose,
         partyId: account.partyId,
-        publicKeyBase64: account.publicKeyBase64,
+        publicKeyDer: account.publicKeyDer,
       },
       async ({ operation, state }) => {
         if (!isRecord(state) || state["organization"] !== true) {

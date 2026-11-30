@@ -6,15 +6,15 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  CantonPrivyCip103Error,
-  type CantonPrivyCip103Client,
+  CantonProviderError,
+  type CantonPrivyTransport,
   type CantonPrivyPartyPolicy,
 } from "../../../src/index.js";
 import {
-  createCantonPrivyFetchClient,
+  createCantonPrivyFetchTransport,
   createPrivyIdentityTokenReader,
   createCantonPrivySession,
-  type CantonPrivyBackendPurpose,
+  type CantonPrivyTransportPurpose,
   type CantonPrivyHookState,
   type CantonPrivySession,
   type CantonPrivySessionContext,
@@ -22,13 +22,13 @@ import {
   type CantonPrivyWriteLatch,
   type PrivyCantonBrowserWallet,
   type PrivyCantonSignRawHashInput,
-  type StorageLike,
+  type CantonPrivyStorageLike,
 } from "../../../src/browser.js";
 import type { CantonPrivySessionDeps } from "../../../src/browser/session/context.js";
 import { createCantonPrivySessionCore } from "../../../src/browser/session/create.js";
 import { SUPERSEDED_CREATE_HOLD_MS } from "../../../src/browser/session/helpers.js";
 import {
-  createCantonPrivyCip103Provider,
+  createCantonPrivyProvider,
   listCantonPrivyParties,
   onboardCantonPrivyParty,
 } from "../../../src/browser.js";
@@ -72,7 +72,9 @@ function linkedUser(id: string, ...keys: TestKey[]) {
   return { id, linkedAccounts: keys.map(embedded) };
 }
 
-function memoryStorage(initial: Record<string, string> = {}): StorageLike & {
+function memoryStorage(
+  initial: Record<string, string> = {},
+): CantonPrivyStorageLike & {
   readonly data: Map<string, string>;
 } {
   const data = new Map(Object.entries(initial));
@@ -111,7 +113,7 @@ async function setup(
     readonly notHosted?: (key: TestKey) => readonly string[];
     readonly list?: { readonly complete: boolean };
     readonly partyPolicy?: CantonPrivySessionContext["partyPolicy"];
-    readonly storage?: StorageLike | null;
+    readonly storage?: CantonPrivyStorageLike | null;
     readonly session?: Partial<CantonPrivySessionInput>;
     readonly deps?: Partial<CantonPrivySessionDeps>;
   } = {},
@@ -124,11 +126,13 @@ async function setup(
     notHosted: keys.flatMap((key) => options.notHosted?.(key) ?? []),
   });
   const { backend } = await createTestBackend({ partyLedger });
-  const purposes: CantonPrivyBackendPurpose[] = [];
-  const signals: { purpose: CantonPrivyBackendPurpose; signal: AbortSignal }[] =
-    [];
-  const client = (signal: AbortSignal): CantonPrivyCip103Client =>
-    createCantonPrivyFetchClient({
+  const purposes: CantonPrivyTransportPurpose[] = [];
+  const signals: {
+    purpose: CantonPrivyTransportPurpose;
+    signal: AbortSignal;
+  }[] = [];
+  const client = (signal: AbortSignal): CantonPrivyTransport =>
+    createCantonPrivyFetchTransport({
       url: "/api/canton",
       signal,
       fetch: async (_url, init) => {
@@ -150,7 +154,7 @@ async function setup(
   );
   const confirm = vi.fn(async () => true);
   const input: CantonPrivySessionInput = {
-    backend: ({ purpose, signal }) => {
+    transport: ({ purpose, signal }) => {
       purposes.push(purpose);
       signals.push({ purpose, signal });
       return client(signal);
@@ -162,13 +166,13 @@ async function setup(
   };
   const session: CantonPrivySession<FakeWallet> = options.deps
     ? createCantonPrivySessionCore<FakeWallet>(input, {
-        buildProvider: (o) => createCantonPrivyCip103Provider(o),
+        buildProvider: (o) => createCantonPrivyProvider(o),
         listParties: (o) => listCantonPrivyParties(o),
         onboard: (o) => onboardCantonPrivyParty(o),
         findParty: (o) =>
           lookUpPartyCore({
-            client: o.backend,
-            publicKeyBase64: o.publicKeyBase64,
+            client: o.transport,
+            publicKeyDer: o.publicKeyDer,
             partyHint: o.partyHint,
             signal: o.signal,
           }),
@@ -1748,7 +1752,7 @@ describe("the party step", () => {
   });
 
   it("passes the backend's refusal reason through untouched", async () => {
-    const refusal = new CantonPrivyCip103Error(-32000, "Party not allowed.", {
+    const refusal = new CantonProviderError(-32000, "Party not allowed.", {
       reason: "Trading records name your stored party.",
     });
     const t = await setup({
@@ -1768,7 +1772,7 @@ describe("the party step", () => {
     const { error } = t.session.getSnapshot();
     expect(error?.phase).toBe("choose-party");
     expect(error?.error).toBe(refusal);
-    expect((error?.error as CantonPrivyCip103Error).reason).toBe(
+    expect((error?.error as CantonProviderError).reason).toBe(
       "Trading records name your stored party.",
     );
   });
@@ -1781,12 +1785,12 @@ const failingLookup: Partial<CantonPrivySessionDeps> = {
       client: {
         call: async (op, account, params, options) => {
           if (op === "findParty") {
-            throw new CantonPrivyCip103Error(-32601, "Unknown operation.");
+            throw new CantonProviderError(-32601, "Unknown operation.");
           }
-          return o.backend.call(op, account, params, options);
+          return o.transport.call(op, account, params, options);
         },
       },
-      publicKeyBase64: o.publicKeyBase64,
+      publicKeyDer: o.publicKeyDer,
       partyHint: o.partyHint,
       signal: o.signal,
     }),
@@ -2199,7 +2203,7 @@ describe("the party lookup: not found versus a failed lookup", () => {
   });
 
   it("passes an onboarding refusal's reason through untouched on create", async () => {
-    const refusal = new CantonPrivyCip103Error(-32000, "Party not allowed.", {
+    const refusal = new CantonProviderError(-32000, "Party not allowed.", {
       reason: "Your organization does not allow another party.",
     });
     const t = await setup({
@@ -2218,7 +2222,7 @@ describe("the party lookup: not found versus a failed lookup", () => {
     const { error } = t.session.getSnapshot();
     expect(error?.phase).toBe("create-party");
     expect(error?.error).toBe(refusal);
-    expect((error?.error as CantonPrivyCip103Error).reason).toBe(
+    expect((error?.error as CantonProviderError).reason).toBe(
       "Your organization does not allow another party.",
     );
   });
@@ -2255,9 +2259,7 @@ describe("the provider", () => {
 
   it("disconnects a provider whose build finished after its context ended", async () => {
     const builds: ReturnType<
-      typeof deferred<
-        Awaited<ReturnType<typeof createCantonPrivyCip103Provider>>
-      >
+      typeof deferred<Awaited<ReturnType<typeof createCantonPrivyProvider>>>
     >[] = [];
     const t = await setup({
       existing: (key) => [
@@ -2267,9 +2269,7 @@ describe("the provider", () => {
       deps: {
         buildProvider: () => {
           const gate =
-            deferred<
-              Awaited<ReturnType<typeof createCantonPrivyCip103Provider>>
-            >();
+            deferred<Awaited<ReturnType<typeof createCantonPrivyProvider>>>();
           builds.push(gate);
           return gate.promise;
         },
@@ -2283,9 +2283,9 @@ describe("the provider", () => {
     await t.session.choose("bob");
     expect(builds).toHaveLength(2);
     // The first build resolves late: it is disconnected, never published.
-    const late = await createCantonPrivyCip103Provider({
+    const late = await createCantonPrivyProvider({
       wallet: {
-        kind: "user-signed",
+        kind: "user",
         privyWallet: embedded(t.key),
         signRawHash: t.signRawHash,
         appConfirm: t.confirm,
@@ -2293,7 +2293,7 @@ describe("the provider", () => {
       audience: AUDIENCE,
       partyId: `alice::${t.key.fingerprint}`,
       networkId: NETWORK_ID,
-      backend: { call: async () => ({}) as never },
+      transport: { call: async () => ({}) as never },
     });
     await late.request({ method: "connect" });
     builds[0]!.resolve(late);
@@ -2307,13 +2307,9 @@ describe("the provider", () => {
   it("stores a build failure and retries it", async () => {
     const failure = new Error("build failed");
     const buildProvider = vi
-      .fn<
-        (options: never) => ReturnType<typeof createCantonPrivyCip103Provider>
-      >()
+      .fn<(options: never) => ReturnType<typeof createCantonPrivyProvider>>()
       .mockRejectedValueOnce(failure)
-      .mockImplementation((options) =>
-        createCantonPrivyCip103Provider(options),
-      );
+      .mockImplementation((options) => createCantonPrivyProvider(options));
     const t = await setup({
       existing: (key) => [`alice::${key.fingerprint}`],
       deps: { buildProvider: (options) => buildProvider(options as never) },
@@ -2341,13 +2337,9 @@ describe("the provider", () => {
   it("keeps a failed build visible while other steps run, until retry", async () => {
     const failure = new Error("build failed");
     const buildProvider = vi
-      .fn<
-        (options: never) => ReturnType<typeof createCantonPrivyCip103Provider>
-      >()
+      .fn<(options: never) => ReturnType<typeof createCantonPrivyProvider>>()
       .mockRejectedValueOnce(failure)
-      .mockImplementation((options) =>
-        createCantonPrivyCip103Provider(options),
-      );
+      .mockImplementation((options) => createCantonPrivyProvider(options));
     const t = await setup({
       existing: (key) => [`alice::${key.fingerprint}`],
       deps: { buildProvider: (options) => buildProvider(options as never) },
@@ -2565,13 +2557,9 @@ describe("the write latch", () => {
       },
     };
     const buildProvider = vi
-      .fn<
-        (options: never) => ReturnType<typeof createCantonPrivyCip103Provider>
-      >()
+      .fn<(options: never) => ReturnType<typeof createCantonPrivyProvider>>()
       .mockRejectedValueOnce(new Error("first build failed"))
-      .mockImplementation((options) =>
-        createCantonPrivyCip103Provider(options),
-      );
+      .mockImplementation((options) => createCantonPrivyProvider(options));
     const t = await setup({
       existing: (key) => [`alice::${key.fingerprint}`],
       session: { latch },
@@ -2802,8 +2790,8 @@ function gatedDeps(
         findParty: (o) =>
           gate.wrap(
             lookUpPartyCore({
-              client: o.backend,
-              publicKeyBase64: o.publicKeyBase64,
+              client: o.transport,
+              publicKeyDer: o.publicKeyDer,
               partyHint: o.partyHint,
               signal: o.signal,
             }),
@@ -3745,7 +3733,7 @@ describe("dispose", () => {
   });
 
   it("remembers nothing when storage throws", async () => {
-    const throwing: StorageLike = {
+    const throwing: CantonPrivyStorageLike = {
       getItem: () => {
         throw new Error("denied");
       },

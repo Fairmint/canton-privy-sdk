@@ -1,8 +1,8 @@
 /** The caller's account, as `resolveAccount` admits it, and the signed submission. */
 
 import { readPartyNamespace } from "@fairmint/canton-protocol/party";
-import type { CantonPrivyCip103Account } from "../../core/cip103-types.js";
-import { CANTON_PRIVY_CIP103_ERROR_CODES as CODES } from "../../core/rpc-errors.js";
+import type { Cip103Account } from "../../core/cip103-types.js";
+import { CIP103_ERROR_CODES as CODES } from "../../core/rpc-errors.js";
 import type { CantonPrivySignedSubmission } from "../../core/wire.js";
 import {
   hasOnlyKeys,
@@ -14,16 +14,16 @@ import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,
 } from "../../internal/keys.js";
-import { CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH } from "../../internal/schemas.js";
+import { MAX_BINDING_TOKEN_LENGTH } from "../../internal/schemas.js";
 import type { BackendContext } from "./context.js";
-import type { CantonPrivyCip103Op } from "./options.js";
+import type { CantonPrivyOperation } from "./options.js";
 
 export async function authenticate<TAuth>(
   ctx: BackendContext<TAuth>,
   value: unknown,
   auth: TAuth,
-  op: CantonPrivyCip103Op,
-): Promise<CantonPrivyCip103Account> {
+  op: CantonPrivyOperation,
+): Promise<Cip103Account> {
   return (await authenticateAccount(ctx, value, auth, op)).account;
 }
 
@@ -35,36 +35,36 @@ export async function authenticateAccount<TAuth>(
   ctx: BackendContext<TAuth>,
   value: unknown,
   auth: TAuth,
-  op: CantonPrivyCip103Op,
+  op: CantonPrivyOperation,
 ): Promise<{
-  readonly account: CantonPrivyCip103Account;
+  readonly account: Cip103Account;
   readonly organizationAccount: boolean;
 }> {
   const { unauthorized, options } = ctx;
   if (
     !isRecord(value) ||
-    !hasOnlyKeys(value, ["partyId", "publicKeyBase64"]) ||
+    !hasOnlyKeys(value, ["partyId", "publicKeyDer"]) ||
     !isBoundedIdentifier(value["partyId"]) ||
-    !isBoundedIdentifier(value["publicKeyBase64"])
+    !isBoundedIdentifier(value["publicKeyDer"])
   ) {
     throw unauthorized("The account is invalid.");
   }
   const partyId = value["partyId"];
-  let publicKeyBase64: string;
+  let publicKeyDer: string;
   try {
-    publicKeyBase64 = canonicalCantonPublicKey(value["publicKeyBase64"]);
+    publicKeyDer = canonicalCantonPublicKey(value["publicKeyDer"]);
   } catch {
     throw unauthorized("The account key is invalid.");
   }
   if (
-    readPartyNamespace(partyId) !== cantonPublicKeyFingerprint(publicKeyBase64)
+    readPartyNamespace(partyId) !== cantonPublicKeyFingerprint(publicKeyDer)
   ) {
     throw unauthorized(
       "The account's party namespace is not its key's fingerprint.",
     );
   }
-  const claimed = Object.freeze({ partyId, publicKeyBase64 });
-  let resolved: CantonPrivyCip103Account | null;
+  const claimed = Object.freeze({ partyId, publicKeyDer });
+  let resolved: Cip103Account | null;
   try {
     resolved = await options.resolveAccount(auth, claimed, { op });
   } catch (error) {
@@ -73,7 +73,7 @@ export async function authenticateAccount<TAuth>(
   if (
     !isRecord(resolved) ||
     resolved.partyId !== partyId ||
-    !sameKey(resolved.publicKeyBase64, publicKeyBase64) ||
+    !sameKey(resolved.publicKeyDer, publicKeyDer) ||
     (resolved.organization !== undefined &&
       typeof resolved.organization !== "boolean")
   ) {
@@ -114,7 +114,7 @@ export function readSubmission<TAuth>(
     "operationId",
     "requestId",
     "bindingToken",
-    "publicKeyBase64",
+    "publicKeyDer",
     "signatureBase64",
   ] as const;
   if (
@@ -124,8 +124,7 @@ export function readSubmission<TAuth>(
       (field) =>
         typeof params[field] === "string" &&
         (params[field] as string).length > 0 &&
-        (params[field] as string).length <=
-          CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH,
+        (params[field] as string).length <= MAX_BINDING_TOKEN_LENGTH,
     )
   ) {
     throw badParams("This operation takes a signed submission.");

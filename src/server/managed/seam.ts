@@ -11,8 +11,8 @@ import { validateRequiredString } from "../ledger-shared.js";
 import type {
   ManagedSpec,
   PrivyKeyQuorumApprovals,
-  PrivyManagedPolicyDecision,
-  PrivyManagedWalletRecord,
+  PrivyServerWalletPolicyDecision,
+  PrivyServerWalletRecord,
   QuorumApprovals,
   QuorumUserApprovals,
 } from "./types.js";
@@ -124,16 +124,16 @@ export function validateQuorumApprovalUsers(
  */
 export function createManagedSeam(
   spec: ManagedSpec,
-  wallet: PrivyManagedWalletRecord,
+  wallet: PrivyServerWalletRecord,
   /** The reference resolveManagedWallet validated (trimmed), fixed for the seam's lifetime. */
   authorizationKeyRef: string,
   now: () => number,
   quorumApprovals?: QuorumApprovals,
-): Cip103SigningSeam<PrivyManagedPolicyDecision> {
-  const publicKeyBase64 = canonicalCantonPublicKey(wallet.publicKeyBase64);
+): Cip103SigningSeam<PrivyServerWalletPolicyDecision> {
+  const publicKeyDer = canonicalCantonPublicKey(wallet.publicKeyDer);
   return {
-    kind: "privy-managed",
-    publicKeyBase64,
+    kind: "server",
+    publicKeyDer,
     providerType: "remote",
     async authorize(intent, { signal }) {
       // A signature the quorum cannot give now is refused before the policy or Privy is asked.
@@ -155,9 +155,9 @@ export function createManagedSeam(
       throwIfAborted(signal, "raw-sign");
       recheck();
       const payloadHex = bytesToHex(bytes);
-      const expiresAt = new Date(
-        expiresAtMs ?? now() + MANAGED_MESSAGE_TTL_MS,
-      ).toISOString();
+      const requestExpiresAtMs = expiresAtMs ?? now() + MANAGED_MESSAGE_TTL_MS;
+      // The idempotency key keeps the expiry's ISO form, so a retry derives the same key.
+      const expiresAt = new Date(requestExpiresAtMs).toISOString();
       // Who approves is part of the request: a retry with other approvers is a new request at Privy.
       const approvers =
         quorumApprovals === undefined
@@ -195,7 +195,7 @@ export function createManagedSeam(
           authorizationKeyRef,
           payloadHex,
           idempotencyKey,
-          expiresAt,
+          expiresAtMs: requestExpiresAtMs,
           signal,
           ...(quorumApprovals !== undefined
             ? {
@@ -233,7 +233,7 @@ export async function authorizeManagedIntent(
   spec: ManagedSpec,
   intent: CantonPrivySigningIntent,
   givenSignal: AbortSignal | undefined,
-): Promise<PrivyManagedPolicyDecision> {
+): Promise<PrivyServerWalletPolicyDecision> {
   const signal = givenSignal ?? new AbortController().signal;
   throwIfAborted(signal, "policy");
   let decision: unknown;
@@ -295,7 +295,9 @@ export function signatureHexToBytes(value: string): Uint8Array {
   );
 }
 
-function isPolicyDecision(value: unknown): value is PrivyManagedPolicyDecision {
+function isPolicyDecision(
+  value: unknown,
+): value is PrivyServerWalletPolicyDecision {
   if (!isRecord(value) || typeof value.allow !== "boolean") return false;
   if (value.allow) return typeof value.decisionId === "string";
   return typeof value.reason === "string";

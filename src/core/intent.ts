@@ -1,13 +1,10 @@
 /** Signing intents and the plain-language approval prompt the SDK writes for each. */
 
 import {
-  type CantonPrivyInstrumentId,
-  parseCantonPrivyTokenWalletCommand,
+  type CantonInstrumentId,
+  parseCantonTokenCommand,
 } from "../internal/token-wallet.js";
-import type {
-  CantonPrivyCip103Command,
-  CantonPrivyCip103DisclosedContract,
-} from "./cip103-types.js";
+import type { Cip103Command, Cip103DisclosedContract } from "./cip103-types.js";
 import { CantonPrivyError } from "./errors.js";
 import {
   lossless,
@@ -27,8 +24,8 @@ export interface CantonPrivyApprovalPrompt {
 }
 
 /**
- * What one signature is for, shown to whoever approves it: the user (`user-signed`) or the app's policy
- * (`privy-managed`). Transactions and parties are approved after the backend prepared them, so `prepared` is the exact
+ * What one signature is for, shown to whoever approves it: the user (`user`) or the app's policy
+ * (`server`). Transactions and parties are approved after the backend prepared them, so `prepared` is the exact
  * operation that will be signed.
  */
 export type CantonPrivySigningIntent =
@@ -37,8 +34,8 @@ export type CantonPrivySigningIntent =
       readonly partyId: string;
       readonly commandId: string;
       /** Exactly one command (Canton's interactive submission takes one). */
-      readonly command: CantonPrivyCip103Command;
-      readonly disclosedContracts: readonly CantonPrivyCip103DisclosedContract[];
+      readonly command: Cip103Command;
+      readonly disclosedContracts: readonly Cip103DisclosedContract[];
       /** The synchronizer the caller asked for, when it named one. */
       readonly synchronizerId?: string;
       /**
@@ -58,7 +55,7 @@ export type CantonPrivySigningIntent =
       /** The party being created: `partyHint::fingerprint`. */
       readonly partyId: string;
       readonly partyHint: string;
-      readonly publicKeyBase64: string;
+      readonly publicKeyDer: string;
       readonly prepared: Omit<CantonPrivyPreparedOperation, "bindingToken">;
     };
 
@@ -84,21 +81,21 @@ export interface CantonPrivyIntentDescription extends CantonPrivyApprovalPrompt 
  * what it is. Structurally `@fairmint/canton-node-sdk`'s `WalletState` (`await wallet.loadState()`); any part may be
  * left out.
  */
-export interface CantonPrivyKnownContracts {
+export interface CantonKnownContracts {
   readonly mintOffers?: readonly {
     readonly contractId: string;
     readonly amount: string;
-    readonly instrumentId: CantonPrivyInstrumentId;
+    readonly instrumentId: CantonInstrumentId;
     readonly reference?: string;
   }[];
   readonly transferOffers?: {
-    readonly incoming?: readonly CantonPrivyKnownTransferOffer[];
-    readonly outgoing?: readonly CantonPrivyKnownTransferOffer[];
+    readonly incoming?: readonly CantonKnownTransferOffer[];
+    readonly outgoing?: readonly CantonKnownTransferOffer[];
   };
   readonly burnRequests?: readonly {
     readonly contractId: string;
     readonly amount: string;
-    readonly instrumentId: CantonPrivyInstrumentId;
+    readonly instrumentId: CantonInstrumentId;
     readonly reference: string;
   }[];
   readonly transferPreapprovals?: readonly {
@@ -114,18 +111,18 @@ export interface CantonPrivyKnownContracts {
     readonly contractId: string;
     readonly owner: string;
     readonly amount: string;
-    readonly instrumentId: CantonPrivyInstrumentId;
+    readonly instrumentId: CantonInstrumentId;
     readonly locked: boolean;
     readonly lockExpiresAt?: string;
   }[];
 }
 
-export interface CantonPrivyKnownTransferOffer {
+export interface CantonKnownTransferOffer {
   readonly contractId: string;
   readonly sender: string;
   readonly receiver: string;
   readonly amount: string;
-  readonly instrumentId: CantonPrivyInstrumentId;
+  readonly instrumentId: CantonInstrumentId;
   readonly memo?: string | null;
 }
 
@@ -142,7 +139,7 @@ export interface CantonPrivyKnownTransferOffer {
  */
 export function describeCantonPrivySigningIntent(
   intent: CantonPrivySigningIntent,
-  options: { readonly knownContracts?: CantonPrivyKnownContracts } = {},
+  options: { readonly knownContracts?: CantonKnownContracts } = {},
 ): CantonPrivyIntentDescription {
   // Every value shown, in the description and in `details`, goes through one lossless function: nothing is trimmed,
   // collapsed or cut, so two different signed commands or messages never read the same. A value too large to show in
@@ -199,7 +196,7 @@ export function describeCantonPrivySigningIntent(
     );
   }
   const described = describeTokenWalletCommand(
-    parseCantonPrivyTokenWalletCommand(intent.command),
+    parseCantonTokenCommand(intent.command),
     intent.partyId,
     options.knownContracts,
     show,

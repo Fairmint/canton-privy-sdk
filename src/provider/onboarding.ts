@@ -1,7 +1,7 @@
 /** Party discovery, lookup and onboarding, shared by both wallet kinds. */
 
 import { readPartyNamespace } from "@fairmint/canton-protocol/party";
-import type { CantonPrivyCip103Account } from "../core/cip103-types.js";
+import type { Cip103Account } from "../core/cip103-types.js";
 import { hexToBytes } from "../core/encoding.js";
 import {
   CantonPrivyError,
@@ -16,11 +16,11 @@ import {
 } from "../core/party.js";
 import { deriveCantonPrivyStableId } from "../core/privy-keys.js";
 import {
-  CantonPrivyCip103Error,
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+  CantonProviderError,
+  CIP103_ERROR_CODES as CODES,
 } from "../core/rpc-errors.js";
 import type {
-  CantonPrivyCip103Client,
+  CantonPrivyTransport,
   CantonPrivyKnownParty,
   CantonPrivyPartyList,
 } from "../core/wire.js";
@@ -34,7 +34,7 @@ import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,
 } from "../internal/keys.js";
-import { CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS } from "../internal/lifetime.js";
+import { DEFAULT_PREPARED_TTL_MS } from "../internal/lifetime.js";
 import { parseCantonPrivyOperationReceipt } from "../internal/operation.js";
 import type { Cip103SigningSeam } from "./core.js";
 import {
@@ -58,7 +58,7 @@ const MAX_SUGGESTION_BATCHES = 4;
  * `partyHint` as onboarding accepts it: trimmed, bounded, without `::`, and a hint canton-protocol's
  * `buildExternalPartyId` accepts (Daml-LF Party characters, no trailing `:`, at most 185 characters).
  */
-function validatePartyHint(value: unknown, publicKeyBase64: string): string {
+function validatePartyHint(value: unknown, publicKeyDer: string): string {
   const partyHint = validateIdentifier(value, "partyHint");
   if (partyHint.includes("::")) {
     throw new CantonPrivyError(
@@ -68,7 +68,7 @@ function validatePartyHint(value: unknown, publicKeyBase64: string): string {
     );
   }
   // The same checks, messages and 185-character limit as deriveCantonPrivyPartyId (canton-protocol's buildExternalPartyId).
-  deriveCantonPrivyPartyId(publicKeyBase64, partyHint);
+  deriveCantonPrivyPartyId(publicKeyDer, partyHint);
   return partyHint;
 }
 
@@ -78,17 +78,17 @@ function validatePartyHint(value: unknown, publicKeyBase64: string): string {
  * submitted (a listing submits nothing).
  */
 async function readPartyList(
-  client: CantonPrivyCip103Client,
-  publicKeyBase64: string,
+  client: CantonPrivyTransport,
+  publicKeyDer: string,
   hints: readonly [string, ...string[]],
   signal: AbortSignal | undefined,
 ): Promise<CantonPrivyPartyList> {
-  const fingerprint = cantonPublicKeyFingerprint(publicKeyBase64);
+  const fingerprint = cantonPublicKeyFingerprint(publicKeyDer);
   // Any party ID in the key's namespace names the account; only its key counts. The first requested hint is a valid
   // suggestion, so its party ID always is.
-  const account: CantonPrivyCip103Account = Object.freeze({
+  const account: Cip103Account = Object.freeze({
     partyId: `${hints[0]}::${fingerprint}`,
-    publicKeyBase64,
+    publicKeyDer,
   });
   let listed: unknown;
   try {
@@ -99,9 +99,9 @@ async function readPartyList(
       signal ? { signal } : {},
     );
   } catch (error) {
-    if (error instanceof CantonPrivyCip103Error) {
+    if (error instanceof CantonProviderError) {
       if (error.data?.["submitted"] === false) throw error;
-      throw new CantonPrivyCip103Error(error.code, error.message, {
+      throw new CantonProviderError(error.code, error.message, {
         ...error.data,
         submitted: false,
       });
@@ -169,8 +169,8 @@ interface PartyDiscovery {
  * failure is thrown. Read-only: the backend's `findParty` op, which may record a party, is never called here.
  */
 async function discoverParties(
-  client: CantonPrivyCip103Client,
-  publicKeyBase64: string,
+  client: CantonPrivyTransport,
+  publicKeyDer: string,
   hintBase: string | undefined,
   signal: AbortSignal | undefined,
 ): Promise<PartyDiscovery> {
@@ -192,7 +192,7 @@ async function discoverParties(
         hintAt(first + index + 1),
       ),
     ];
-    const list = await readPartyList(client, publicKeyBase64, hints, signal);
+    const list = await readPartyList(client, publicKeyDer, hints, signal);
     for (const party of list.parties) found.set(party.partyId, party);
     for (const hint of hints) asked.add(hint);
     const parties = sorted();
@@ -226,14 +226,14 @@ async function discoverParties(
  * backend's `findParty` op is never called). A listing failure is thrown, not submitted.
  */
 export async function listPartiesCore(options: {
-  readonly client: CantonPrivyCip103Client;
-  readonly publicKeyBase64: string;
+  readonly client: CantonPrivyTransport;
+  readonly publicKeyDer: string;
   readonly hintBase?: string;
   readonly signal?: AbortSignal;
 }): Promise<CantonPrivyPartyDiscovery> {
   throwIfAborted(options.signal, "transport");
   const client = validateClient(options.client);
-  const publicKeyBase64 = canonicalCantonPublicKey(options.publicKeyBase64);
+  const publicKeyDer = canonicalCantonPublicKey(options.publicKeyDer);
   if (options.hintBase !== undefined && typeof options.hintBase !== "string") {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
@@ -243,7 +243,7 @@ export async function listPartiesCore(options: {
   }
   const { list, suggestedHint } = await discoverParties(
     client,
-    publicKeyBase64,
+    publicKeyDer,
     options.hintBase,
     options.signal,
   );
@@ -276,19 +276,19 @@ export type CantonPrivyPartyLookup =
  * is `not-found`; any lookup failure (-32601 included) is thrown, not submitted.
  */
 export async function lookUpPartyCore(options: {
-  readonly client: CantonPrivyCip103Client;
-  readonly publicKeyBase64: string;
+  readonly client: CantonPrivyTransport;
+  readonly publicKeyDer: string;
   readonly partyHint: string;
   readonly signal?: AbortSignal;
 }): Promise<CantonPrivyPartyLookup> {
   throwIfAborted(options.signal, "transport");
   const client = validateClient(options.client);
-  const publicKeyBase64 = canonicalCantonPublicKey(options.publicKeyBase64);
-  const partyHint = validatePartyHint(options.partyHint, publicKeyBase64);
-  const partyId = `${partyHint}::${cantonPublicKeyFingerprint(publicKeyBase64)}`;
-  const account: CantonPrivyCip103Account = Object.freeze({
+  const publicKeyDer = canonicalCantonPublicKey(options.publicKeyDer);
+  const partyHint = validatePartyHint(options.partyHint, publicKeyDer);
+  const partyId = `${partyHint}::${cantonPublicKeyFingerprint(publicKeyDer)}`;
+  const account: Cip103Account = Object.freeze({
     partyId,
-    publicKeyBase64,
+    publicKeyDer,
   });
   let answer: PartyLookupAnswer;
   try {
@@ -309,8 +309,8 @@ export async function lookUpPartyCore(options: {
 
 /** {@link lookUpPartyCore} as a party ID, or null when the backend answered not found. */
 export async function findPartyCore(options: {
-  readonly client: CantonPrivyCip103Client;
-  readonly publicKeyBase64: string;
+  readonly client: CantonPrivyTransport;
+  readonly publicKeyDer: string;
   readonly partyHint: string;
   readonly signal?: AbortSignal;
 }): Promise<string | null> {
@@ -336,7 +336,7 @@ export async function findPartyCore(options: {
 export async function runOnboardingCore<TContext>(options: {
   readonly seam: Cip103SigningSeam<TContext>;
   readonly audience: string;
-  readonly client: CantonPrivyCip103Client;
+  readonly client: CantonPrivyTransport;
   /** Defaults to a stable ID of the audience and party, so a retry shares it. */
   readonly requestId?: string;
   /** Defaults to an existing hosted party of the key, else a short suggested hint (see above). */
@@ -349,15 +349,15 @@ export async function runOnboardingCore<TContext>(options: {
 }): Promise<CantonPrivyPartyResult> {
   const { seam } = options;
   const abortPhase: CantonPrivyErrorPhase =
-    seam.kind === "privy-managed" ? "raw-sign" : "browser-sign";
+    seam.kind === "server" ? "raw-sign" : "browser-sign";
   throwIfAborted(options.signal, abortPhase);
   const audience = validateIdentifier(options.audience, "audience");
   const client = validateClient(options.client);
-  const publicKeyBase64 = canonicalCantonPublicKey(seam.publicKeyBase64);
+  const publicKeyDer = canonicalCantonPublicKey(seam.publicKeyDer);
   const givenHint =
     options.partyHint === undefined
       ? undefined
-      : validatePartyHint(options.partyHint, publicKeyBase64);
+      : validatePartyHint(options.partyHint, publicKeyDer);
   if (options.hintBase !== undefined && typeof options.hintBase !== "string") {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
@@ -369,7 +369,7 @@ export async function runOnboardingCore<TContext>(options: {
     validateIdentifier(options.requestId, "requestId");
   }
   const maxPreparedTtlMs = validateRequestTtl(
-    options.maxPreparedTtlMs ?? CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+    options.maxPreparedTtlMs ?? DEFAULT_PREPARED_TTL_MS,
   );
   const now = options.now ?? Date.now;
   const controller = new AbortController();
@@ -385,7 +385,7 @@ export async function runOnboardingCore<TContext>(options: {
         try {
           discovery = await discoverParties(
             client,
-            publicKeyBase64,
+            publicKeyDer,
             options.hintBase,
             signal,
           );
@@ -410,15 +410,15 @@ export async function runOnboardingCore<TContext>(options: {
       }
       partyHint = chosen;
     }
-    const partyId = `${partyHint}::${cantonPublicKeyFingerprint(publicKeyBase64)}`;
+    const partyId = `${partyHint}::${cantonPublicKeyFingerprint(publicKeyDer)}`;
     const requestId = validateIdentifier(
       options.requestId ??
         deriveCantonPrivyStableId("party", [audience, partyId]),
       "requestId",
     );
-    const account: CantonPrivyCip103Account = Object.freeze({
+    const account: Cip103Account = Object.freeze({
       partyId,
-      publicKeyBase64,
+      publicKeyDer,
     });
     let exists: boolean;
     try {
@@ -437,14 +437,14 @@ export async function runOnboardingCore<TContext>(options: {
       return Object.freeze({
         walletKind: seam.kind,
         partyId,
-        publicKeyBase64,
+        publicKeyDer,
         outcome: "recovered",
         recovered: true,
       });
     }
     const expected = {
       audience,
-      publicKeyBase64,
+      publicKeyDer,
       maxTtlMs: maxPreparedTtlMs,
       now,
       purpose: "external-party-topology",
@@ -471,7 +471,7 @@ export async function runOnboardingCore<TContext>(options: {
       kind: "party",
       partyId,
       partyHint,
-      publicKeyBase64,
+      publicKeyDer,
       prepared: withoutBindingToken(prepared),
     });
     const context = await seam.authorize(intent, { signal });
@@ -495,7 +495,7 @@ export async function runOnboardingCore<TContext>(options: {
           operationId: prepared.operationId,
           requestId: prepared.requestId,
           bindingToken: prepared.bindingToken,
-          publicKeyBase64,
+          publicKeyDer,
           signatureBase64,
         },
         { signal },
@@ -518,7 +518,7 @@ export async function runOnboardingCore<TContext>(options: {
     return Object.freeze({
       walletKind: seam.kind,
       partyId,
-      publicKeyBase64,
+      publicKeyDer,
       outcome: receipt.outcome,
       recovered: false,
       receipt,
@@ -557,8 +557,8 @@ type PartyLookupAnswer = "found" | "not-found";
  * submits nothing), so a failed lookup never leads to a creation.
  */
 async function findExistingParty(
-  client: CantonPrivyCip103Client,
-  account: CantonPrivyCip103Account,
+  client: CantonPrivyTransport,
+  account: Cip103Account,
   partyHint: string,
   signal: AbortSignal | undefined,
 ): Promise<PartyLookupAnswer> {
@@ -571,9 +571,9 @@ async function findExistingParty(
       signal ? { signal } : {},
     );
   } catch (error) {
-    if (error instanceof CantonPrivyCip103Error) {
+    if (error instanceof CantonProviderError) {
       if (error.data?.["submitted"] === false) throw error;
-      throw new CantonPrivyCip103Error(error.code, error.message, {
+      throw new CantonProviderError(error.code, error.message, {
         ...error.data,
         submitted: false,
       });
@@ -603,18 +603,18 @@ async function findExistingParty(
 function allocationFailure(error: unknown, partyId: string): unknown {
   if (abortedBeforeDispatch.has(error as object)) return error;
   if (
-    error instanceof CantonPrivyCip103Error &&
+    error instanceof CantonProviderError &&
     error.code !== CODES.resourceUnavailable &&
     error.data?.["submitted"] === false
   ) {
     return error;
   }
-  return new CantonPrivyCip103Error(
+  return new CantonProviderError(
     CODES.resourceUnavailable,
     "The party allocation's outcome is unknown: it may have been allocated. Onboard the same wallet again; it reports already-existed if so.",
     {
       partyId,
-      ...(error instanceof CantonPrivyCip103Error
+      ...(error instanceof CantonProviderError
         ? { backendCode: error.code }
         : error instanceof CantonPrivyError
           ? { backendCode: error.code }

@@ -1,9 +1,9 @@
 /** The session's contexts: wallet selection, login changes, the provider build and the restore, plus the remembered hint. */
 
-import type { CantonPrivyCip103Provider } from "../../provider/core.js";
+import type { Cip103Provider } from "../../provider/core.js";
 import {
-  type CantonPrivyUserSignedWallet,
-  createCantonPrivyUserSignedWallet,
+  type CantonPrivyUserWallet,
+  createCantonPrivyUserWallet,
   isPrivyCantonEmbeddedWallet,
   pickPrivyCantonWallet,
   type PrivyCantonBrowserWallet,
@@ -216,14 +216,14 @@ export function syncProvider<TWallet extends PrivyCantonBrowserWallet>(
   session.buildError = null;
   const scope = new AbortController();
   session.buildScope = scope;
-  let started: Promise<CantonPrivyCip103Provider>;
+  let started: Promise<Cip103Provider>;
   try {
     started = session.deps.buildProvider({
       wallet: userSignedWallet(session, wallet),
       audience: ctx.audience,
       partyId: party,
       networkId: ctx.networkId,
-      backend: session.input.backend({
+      transport: session.input.transport({
         purpose: "provider",
         signal: scope.signal,
       }),
@@ -310,8 +310,8 @@ export function sync<TWallet extends PrivyCantonBrowserWallet>(
 export function userSignedWallet<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
   privyWallet: TWallet,
-): CantonPrivyUserSignedWallet<TWallet> {
-  return createCantonPrivyUserSignedWallet<TWallet>({
+): CantonPrivyUserWallet<TWallet> {
+  return createCantonPrivyUserWallet<TWallet>({
     privyWallet,
     signRawHash: (signInput) => {
       if (!session.hook) {

@@ -1,4 +1,4 @@
-/** The user-signed seam: the app's approval, then Privy's `signRawHash`. */
+/** The user seam: the app's approval, then Privy's `signRawHash`. */
 
 import { CantonPrivyError } from "../core/errors.js";
 import type { CantonPrivySigningIntent } from "../core/intent.js";
@@ -13,18 +13,18 @@ import {
 } from "../provider/seam.js";
 import {
   type CantonPrivyAppConfirm,
-  type CantonPrivyUserSignedWallet,
+  type CantonPrivyUserWallet,
   cantonWalletKey,
   type PrivyCantonBrowserWallet,
 } from "./user-wallet.js";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 
-export function createUserSignedSeam<TWallet extends PrivyCantonBrowserWallet>(
-  wallet: CantonPrivyUserSignedWallet<TWallet>,
+export function createUserSeam<TWallet extends PrivyCantonBrowserWallet>(
+  wallet: CantonPrivyUserWallet<TWallet>,
   now: () => number,
 ): Cip103SigningSeam<true> {
-  const publicKeyBase64 = cantonWalletKey(wallet.privyWallet);
+  const publicKeyDer = cantonWalletKey(wallet.privyWallet);
   if (typeof wallet.signRawHash !== "function") {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
@@ -48,8 +48,8 @@ export function createUserSignedSeam<TWallet extends PrivyCantonBrowserWallet>(
     wallet.signingTimeoutMs ?? DEFAULT_TIMEOUT_MS,
   );
   return {
-    kind: "user-signed",
-    publicKeyBase64,
+    kind: "user",
+    publicKeyDer,
     providerType: "browser",
     authorize: (intent, { signal }) => confirmInApp(appConfirm, intent, signal),
     async sign({ bytes, expiresAtMs, signal }) {

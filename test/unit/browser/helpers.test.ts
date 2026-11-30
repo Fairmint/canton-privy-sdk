@@ -5,9 +5,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  CANTON_PRIVY_CIP103_ERROR_CODES,
+  CIP103_ERROR_CODES,
   CANTON_PRIVY_MAX_NEW_PARTY_HINT_LENGTH,
-  CantonPrivyCip103Error,
+  CantonProviderError,
   CantonPrivyError,
   cantonPrivyCreatePartyBlocker,
   cantonPrivyPartyChoices,
@@ -15,13 +15,13 @@ import {
   isCantonPrivyUserRejection,
   preferredCantonPrivyParty,
   validateCantonPrivyPartyHint,
-  type CantonPrivyCip103Account,
+  type Cip103Account,
 } from "../../../src/index.js";
 import {
-  createCantonPrivyCip103Provider,
-  createCantonPrivyFetchClient,
-  createCantonPrivyUserSignedWallet,
-  hasLinkedCantonEmbeddedWallet,
+  createCantonPrivyProvider,
+  createCantonPrivyFetchTransport,
+  createCantonPrivyUserWallet,
+  hasLinkedPrivyCantonEmbeddedWallet,
   isPrivyCantonEmbeddedWallet,
   pickPrivyCantonWallet,
   privyCantonEmbeddedWallets,
@@ -213,10 +213,7 @@ describe("isCantonPrivyUserRejection", () => {
   it("recognizes the provider's 4001 and onboarding's USER_REJECTED", () => {
     expect(
       isCantonPrivyUserRejection(
-        new CantonPrivyCip103Error(
-          CANTON_PRIVY_CIP103_ERROR_CODES.userRejected,
-          "declined",
-        ),
+        new CantonProviderError(CIP103_ERROR_CODES.userRejected, "declined"),
       ),
     ).toBe(true);
     expect(
@@ -236,7 +233,7 @@ describe("isCantonPrivyUserRejection", () => {
   it("treats everything else as a failure", () => {
     expect(
       isCantonPrivyUserRejection(
-        new CantonPrivyCip103Error(4001, "denied", {
+        new CantonProviderError(4001, "denied", {
           backendCode: "MANAGED_POLICY_DENIED",
         }),
       ),
@@ -264,9 +261,9 @@ describe("isCantonPrivyUserRejection", () => {
   });
 });
 
-describe("CantonPrivyCip103Error reason", () => {
+describe("CantonProviderError reason", () => {
   it("surfaces a valid data.reason as reason", () => {
-    const error = new CantonPrivyCip103Error(-32000, "Party not allowed.", {
+    const error = new CantonProviderError(-32000, "Party not allowed.", {
       category: "not-allowed",
       reason: "stored-party-referenced",
     });
@@ -277,10 +274,10 @@ describe("CantonPrivyCip103Error reason", () => {
     });
     for (const reason of [undefined, 42, "", "a\nb", "x".repeat(301)]) {
       expect(
-        new CantonPrivyCip103Error(-32000, "x", { reason }).reason,
+        new CantonProviderError(-32000, "x", { reason }).reason,
       ).toBeUndefined();
     }
-    expect(new CantonPrivyCip103Error(-32000, "x").reason).toBeUndefined();
+    expect(new CantonProviderError(-32000, "x").reason).toBeUndefined();
   });
 });
 
@@ -327,7 +324,7 @@ describe("browser wallet helpers", () => {
     expect(pickPrivyCantonWallet([])).toBeNull();
   });
 
-  it("privyCantonEmbeddedWallets and hasLinkedCantonEmbeddedWallet match only a Privy embedded canton wallet", () => {
+  it("privyCantonEmbeddedWallets and hasLinkedPrivyCantonEmbeddedWallet match only a Privy embedded canton wallet", () => {
     const user = {
       linkedAccounts: [
         {
@@ -353,9 +350,9 @@ describe("browser wallet helpers", () => {
       ],
     };
     expect(privyCantonEmbeddedWallets(user)).toEqual([embedded]);
-    expect(hasLinkedCantonEmbeddedWallet(user)).toBe(true);
+    expect(hasLinkedPrivyCantonEmbeddedWallet(user)).toBe(true);
     expect(
-      hasLinkedCantonEmbeddedWallet({
+      hasLinkedPrivyCantonEmbeddedWallet({
         linkedAccounts: [
           {
             type: "wallet",
@@ -366,22 +363,24 @@ describe("browser wallet helpers", () => {
         ],
       }),
     ).toBe(false);
-    expect(hasLinkedCantonEmbeddedWallet({ linkedAccounts: null })).toBe(false);
-    expect(hasLinkedCantonEmbeddedWallet({})).toBe(false);
-    expect(hasLinkedCantonEmbeddedWallet(null)).toBe(false);
-    expect(hasLinkedCantonEmbeddedWallet(undefined)).toBe(false);
+    expect(hasLinkedPrivyCantonEmbeddedWallet({ linkedAccounts: null })).toBe(
+      false,
+    );
+    expect(hasLinkedPrivyCantonEmbeddedWallet({})).toBe(false);
+    expect(hasLinkedPrivyCantonEmbeddedWallet(null)).toBe(false);
+    expect(hasLinkedPrivyCantonEmbeddedWallet(undefined)).toBe(false);
   });
 
   it("builds a provider only for a canton wallet whose address is its key's fingerprint", async () => {
     const key = await createEd25519Key();
     const other = await createEd25519Key();
     const build = (privyWallet: Record<string, unknown>) =>
-      createCantonPrivyCip103Provider({
+      createCantonPrivyProvider({
         audience: "app.example",
         partyId: key.partyId,
         networkId: "canton:devnet",
-        backend: { call: vi.fn() } as never,
-        wallet: createCantonPrivyUserSignedWallet({
+        transport: { call: vi.fn() } as never,
+        wallet: createCantonPrivyUserWallet({
           privyWallet: { ...privyCantonWallet(key), ...privyWallet } as never,
           signRawHash: signRawHashWith(key),
           appConfirm: async () => true,
@@ -399,16 +398,16 @@ describe("browser wallet helpers", () => {
     });
   });
 
-  it("createCantonPrivyUserSignedWallet sets the kind", () => {
+  it("createCantonPrivyUserWallet sets the kind", () => {
     const signRawHash = vi.fn(async () => ({ signature: "0x" as const }));
     const appConfirm = vi.fn(async () => true);
-    const built = createCantonPrivyUserSignedWallet({
+    const built = createCantonPrivyUserWallet({
       privyWallet: embedded,
       signRawHash,
       appConfirm,
     });
     expect(built).toEqual({
-      kind: "user-signed",
+      kind: "user",
       privyWallet: embedded,
       signRawHash,
       appConfirm,
@@ -417,10 +416,10 @@ describe("browser wallet helpers", () => {
   });
 });
 
-describe("createCantonPrivyFetchClient deadline and signal", () => {
-  const account: CantonPrivyCip103Account = {
+describe("createCantonPrivyFetchTransport deadline and signal", () => {
+  const account: Cip103Account = {
     partyId: `alice::${FP}`,
-    publicKeyBase64: "AAAA",
+    publicKeyDer: "AAAA",
   };
 
   afterEach(() => {
@@ -439,7 +438,7 @@ describe("createCantonPrivyFetchClient deadline and signal", () => {
 
   it("aborts a call that runs out of time, as a timeout (outcome unknown)", async () => {
     vi.useFakeTimers();
-    const client = createCantonPrivyFetchClient({
+    const client = createCantonPrivyFetchTransport({
       url: "/api/canton",
       fetch: hangingFetch as typeof fetch,
       timeoutMs: 1_000,
@@ -449,19 +448,17 @@ describe("createCantonPrivyFetchClient deadline and signal", () => {
       .catch((e: unknown) => e);
     await vi.advanceTimersByTimeAsync(1_000);
     const error = await call;
-    expect(error).toBeInstanceOf(CantonPrivyCip103Error);
+    expect(error).toBeInstanceOf(CantonProviderError);
     expect(error).toMatchObject({
-      code: CANTON_PRIVY_CIP103_ERROR_CODES.internalError,
+      code: CIP103_ERROR_CODES.internalError,
       data: { transport: "timeout" },
     });
-    expect((error as CantonPrivyCip103Error).data).not.toHaveProperty(
-      "submitted",
-    );
+    expect((error as CantonProviderError).data).not.toHaveProperty("submitted");
   });
 
   it("times out a fetch that ignores its signal and never resolves", async () => {
     vi.useFakeTimers();
-    const client = createCantonPrivyFetchClient({
+    const client = createCantonPrivyFetchTransport({
       url: "/api/canton",
       fetch: (() => new Promise<Response>(() => undefined)) as typeof fetch,
       timeoutMs: 1_000,
@@ -471,14 +468,14 @@ describe("createCantonPrivyFetchClient deadline and signal", () => {
       .catch((e: unknown) => e);
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(call).resolves.toMatchObject({
-      code: CANTON_PRIVY_CIP103_ERROR_CODES.internalError,
+      code: CIP103_ERROR_CODES.internalError,
       data: { transport: "timeout" },
     });
   });
 
   it("times out a response body read that ignores the signal", async () => {
     vi.useFakeTimers();
-    const client = createCantonPrivyFetchClient({
+    const client = createCantonPrivyFetchTransport({
       url: "/api/canton",
       fetch: (async () =>
         ({
@@ -493,7 +490,7 @@ describe("createCantonPrivyFetchClient deadline and signal", () => {
       .catch((e: unknown) => e);
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(call).resolves.toMatchObject({
-      code: CANTON_PRIVY_CIP103_ERROR_CODES.internalError,
+      code: CIP103_ERROR_CODES.internalError,
       data: { transport: "timeout" },
     });
   });
@@ -501,7 +498,7 @@ describe("createCantonPrivyFetchClient deadline and signal", () => {
   it("the client's signal rejects a call whose fetch ignores the signal", async () => {
     const controller = new AbortController();
     const fetchSpy = vi.fn(() => new Promise<Response>(() => undefined));
-    const client = createCantonPrivyFetchClient({
+    const client = createCantonPrivyFetchTransport({
       url: "/api/canton",
       fetch: fetchSpy as unknown as typeof fetch,
       signal: controller.signal,
@@ -514,7 +511,7 @@ describe("createCantonPrivyFetchClient deadline and signal", () => {
     });
     controller.abort();
     await expect(inFlight).resolves.toMatchObject({
-      code: CANTON_PRIVY_CIP103_ERROR_CODES.internalError,
+      code: CIP103_ERROR_CODES.internalError,
       data: { transport: "network" },
     });
   });
@@ -522,7 +519,7 @@ describe("createCantonPrivyFetchClient deadline and signal", () => {
   it("the client's signal rejects a call whose body read ignores the signal", async () => {
     const controller = new AbortController();
     let bodyRead = false;
-    const client = createCantonPrivyFetchClient({
+    const client = createCantonPrivyFetchTransport({
       url: "/api/canton",
       fetch: (async () =>
         ({
@@ -543,14 +540,14 @@ describe("createCantonPrivyFetchClient deadline and signal", () => {
     });
     controller.abort();
     await expect(inFlight).resolves.toMatchObject({
-      code: CANTON_PRIVY_CIP103_ERROR_CODES.internalError,
+      code: CIP103_ERROR_CODES.internalError,
       data: { transport: "network" },
     });
   });
 
   it("answers within the deadline as usual, and clears its timer", async () => {
     vi.useFakeTimers();
-    const client = createCantonPrivyFetchClient({
+    const client = createCantonPrivyFetchTransport({
       url: "/api/canton",
       fetch: (async () =>
         new Response(JSON.stringify({ result: { ok: true } }), {
@@ -569,7 +566,7 @@ describe("createCantonPrivyFetchClient deadline and signal", () => {
   it("the client's signal aborts a call in flight and refuses one not yet sent", async () => {
     const controller = new AbortController();
     const fetchSpy = vi.fn(hangingFetch);
-    const client = createCantonPrivyFetchClient({
+    const client = createCantonPrivyFetchTransport({
       url: "/api/canton",
       fetch: fetchSpy as typeof fetch,
       signal: controller.signal,
@@ -582,7 +579,7 @@ describe("createCantonPrivyFetchClient deadline and signal", () => {
     });
     controller.abort();
     await expect(inFlight).resolves.toMatchObject({
-      code: CANTON_PRIVY_CIP103_ERROR_CODES.internalError,
+      code: CIP103_ERROR_CODES.internalError,
       data: { transport: "network" },
     });
     // Aborted before dispatch: nothing is sent.
@@ -596,7 +593,7 @@ describe("createCantonPrivyFetchClient deadline and signal", () => {
 
   it("accepts the largest timer delay", () => {
     expect(() =>
-      createCantonPrivyFetchClient({
+      createCantonPrivyFetchTransport({
         url: "/api/canton",
         timeoutMs: 2_147_483_647,
       }),
@@ -609,7 +606,7 @@ describe("createCantonPrivyFetchClient deadline and signal", () => {
     const getHeaders = vi.fn(
       () => new Promise<Record<string, string>>(() => {}),
     );
-    const client = createCantonPrivyFetchClient({
+    const client = createCantonPrivyFetchTransport({
       url: "/api/canton",
       fetch: fetchSpy as typeof fetch,
       getHeaders,
@@ -640,7 +637,7 @@ describe("createCantonPrivyFetchClient deadline and signal", () => {
       30 * 86_400_000,
     ]) {
       expect(() =>
-        createCantonPrivyFetchClient({ url: "/api/canton", timeoutMs }),
+        createCantonPrivyFetchTransport({ url: "/api/canton", timeoutMs }),
       ).toThrow(/timeoutMs/u);
     }
   });

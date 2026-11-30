@@ -3,8 +3,8 @@
 import { CantonPrivyError } from "../../core/errors.js";
 import { deriveCantonPrivyStableId } from "../../core/privy-keys.js";
 import {
-  CantonPrivyCip103Error,
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+  CantonProviderError,
+  CIP103_ERROR_CODES as CODES,
 } from "../../core/rpc-errors.js";
 import {
   hasOnlyKeys,
@@ -15,25 +15,25 @@ import {
   type CantonPrivyOperationIssuer,
   createCantonPrivyOperationIssuer,
 } from "../../internal/issuer.js";
-import { CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS } from "../../internal/lifetime.js";
-import { cantonPrivyTokenWalletPolicy } from "../../internal/rules.js";
+import { DEFAULT_PREPARED_TTL_MS } from "../../internal/lifetime.js";
+import { tokenStandardPolicy } from "../../internal/rules.js";
 import { HASHING_SCHEMES } from "../ledger-shared.js";
 import type { BackendContext } from "./context.js";
 import { createHandle } from "./dispatch.js";
 import { DEFAULT_MAX_PAGE_SIZE, MIN_MAX_PAGE_SIZE } from "./ledger-api.js";
 import {
   type BackendOptions,
-  CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS,
-  CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS,
-  CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS,
-  type CantonPrivyCip103Backend,
+  DEDUPLICATION_MARGIN_MS,
+  ORGANIZATION_MAX_TTL_MS,
+  ORGANIZATION_PARTY_MAX_TTL_MS,
+  type CantonPrivyBackend,
 } from "./options.js";
-import type { CantonPrivyCip103HashingScheme } from "./ports.js";
+import type { CantonHashingScheme } from "./ports.js";
 import { createInMemoryCantonPrivyReplayStore } from "./replay-store.js";
 
-export async function createCantonPrivyCip103Backend<TAuth>(
+export async function createCantonPrivyBackend<TAuth>(
   options: BackendOptions<TAuth>,
-): Promise<CantonPrivyCip103Backend<TAuth>> {
+): Promise<CantonPrivyBackend<TAuth>> {
   const invalidOption = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
   const replayStore =
@@ -52,13 +52,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(
     typeof options.ledger.executeSubmissionAndWait !== "function" ||
     typeof options.ledger.read !== "function"
   ) {
-    throw invalidOption("ledger must implement CantonPrivyCip103Ledger.");
+    throw invalidOption("ledger must implement CantonLedgerPort.");
   }
   if (typeof options.resolveAccount !== "function") {
     throw invalidOption("resolveAccount is required.");
   }
   // Only an absent option takes the default: null (or any other non-scheme) is refused, never read as V2.
-  const hashingSchemeVersion: CantonPrivyCip103HashingScheme =
+  const hashingSchemeVersion: CantonHashingScheme =
     options.hashingSchemeVersion === undefined
       ? "HASHING_SCHEME_VERSION_V2"
       : options.hashingSchemeVersion;
@@ -132,7 +132,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(
         typeof onboarding.onAllocated !== "function"))
   ) {
     throw invalidOption(
-      "onboarding must be { ledger: CantonPrivyPartyLedger, authorizeParty, allocate?, onAllocated? }.",
+      "onboarding must be { ledger: CantonPartyPort, authorizeParty, allocate?, onAllocated? }.",
     );
   }
   const organization = options.organization;
@@ -159,22 +159,22 @@ export async function createCantonPrivyCip103Backend<TAuth>(
     );
   }
   const organizationMaxTtlMs =
-    organization?.maxTtlMs ?? CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS;
+    organization?.maxTtlMs ?? ORGANIZATION_MAX_TTL_MS;
   if (
     !Number.isSafeInteger(organizationMaxTtlMs) ||
     organizationMaxTtlMs < 15 * 60_000 ||
-    organizationMaxTtlMs > CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS
+    organizationMaxTtlMs > ORGANIZATION_MAX_TTL_MS
   ) {
     throw invalidOption(
       "organization.maxTtlMs must be between 15 minutes and 24 hours.",
     );
   }
   const organizationPartyMaxTtlMs =
-    organization?.maxPartyTtlMs ?? CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS;
+    organization?.maxPartyTtlMs ?? ORGANIZATION_PARTY_MAX_TTL_MS;
   if (
     !Number.isSafeInteger(organizationPartyMaxTtlMs) ||
     organizationPartyMaxTtlMs < 15 * 60_000 ||
-    organizationPartyMaxTtlMs > CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS
+    organizationPartyMaxTtlMs > ORGANIZATION_PARTY_MAX_TTL_MS
   ) {
     throw invalidOption(
       "organization.maxPartyTtlMs must be between 15 minutes and 7 days.",
@@ -198,7 +198,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(
       ...(organization !== undefined
         ? {
             maxTtlMs: Math.max(
-              options.ttlMs ?? CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+              options.ttlMs ?? DEFAULT_PREPARED_TTL_MS,
               organizationMaxTtlMs,
             ),
           }
@@ -230,7 +230,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(
       ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
       // A party proposal may ask for up to organization.maxPartyTtlMs (and never less than the backend's `ttlMs`).
       maxTtlMs: Math.max(
-        options.ttlMs ?? CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+        options.ttlMs ?? DEFAULT_PREPARED_TTL_MS,
         organizationPartyMaxTtlMs,
       ),
       claimKey: (operation) =>
@@ -243,7 +243,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(
     });
   const { ledger } = options;
   const now = options.now ?? Date.now;
-  const ttlMs = options.ttlMs ?? CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS;
+  const ttlMs = options.ttlMs ?? DEFAULT_PREPARED_TTL_MS;
   /**
    * The deduplication period of one execute: the longer of this instance's `ttlMs` and the verified operation's own
    * lifetime (`expiresAt - issuedAt`, at most 24 hours: another instance with a longer TTL may have prepared it, and
@@ -258,12 +258,12 @@ export async function createCantonPrivyCip103Backend<TAuth>(
       Date.parse(operation.expiresAt) - Date.parse(operation.issuedAt);
     return (
       Math.max(ttlMs, Number.isFinite(lifetime) ? lifetime : 0) +
-      CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS
+      DEDUPLICATION_MARGIN_MS
     );
   };
   const authorizeCommand =
     options.authorizeCommand ??
-    cantonPrivyTokenWalletPolicy({
+    tokenStandardPolicy({
       ledger,
       ...(options.tokenWallet?.burn !== undefined
         ? { burn: options.tokenWallet.burn }
@@ -271,14 +271,14 @@ export async function createCantonPrivyCip103Backend<TAuth>(
       ...(options.now !== undefined ? { now: options.now } : {}),
     });
   /** What threw behind an error the backend answers, for `onError`. */
-  const causes = new WeakMap<CantonPrivyCip103Error, unknown>();
+  const causes = new WeakMap<CantonProviderError, unknown>();
   const fail = (
     code: number,
     message: string,
     data?: Readonly<Record<string, unknown>>,
     cause?: unknown,
   ) => {
-    const error = new CantonPrivyCip103Error(code, message, data);
+    const error = new CantonProviderError(code, message, data);
     if (cause !== undefined) causes.set(error, cause);
     return error;
   };

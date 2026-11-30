@@ -11,13 +11,13 @@ import { validateRequiredString } from "../ledger-shared.js";
 import { assertManagedWallet, sameStrings } from "../managed/records.js";
 import { validateQuorumApprovalUsers } from "../managed/seam.js";
 import type {
-  CantonPrivyManagedWallet,
+  CantonPrivyServerWalletSpec,
   ManagedSpec,
   PrivyIntentRecord,
   PrivyKeyQuorumOwner,
   PrivyKeyQuorumUpdateIntentRecord,
-  PrivyManagedWalletAdapter,
-  PrivyManagedWalletRecord,
+  CantonPrivyServerWalletAdapter,
+  PrivyServerWalletRecord,
 } from "../managed/types.js";
 import {
   canonicalP256Spki,
@@ -41,14 +41,14 @@ import type {
 
 interface SignersContext {
   readonly spec: ManagedSpec & { readonly keyQuorum: PrivyKeyQuorumOwner };
-  readonly adapter: PrivyManagedWalletAdapter;
+  readonly adapter: CantonPrivyServerWalletAdapter;
   readonly authorizeActor: CantonPrivyOrganizationSignersOptions["authorizeActor"];
   readonly now: () => number;
 }
 
 /** The wallet (it must have `keyQuorum`) and the adapter's methods, checked before Privy is asked anything. */
 export function organizationSpec(
-  wallet: CantonPrivyManagedWallet,
+  wallet: CantonPrivyServerWalletSpec,
   methods: readonly IntentAdapterMethod[],
 ): SignersContext["spec"] {
   const spec = validateManagedSpec(wallet);
@@ -76,7 +76,7 @@ export function openSigners(
   options: CantonPrivyOrganizationSignersOptions,
   methods: readonly IntentAdapterMethod[],
 ): SignersContext {
-  requireWalletKind(options.wallet, "privy-managed");
+  requireWalletKind(options.wallet, "server");
   const spec = organizationSpec(options.wallet, methods);
   if (typeof options.authorizeActor !== "function") {
     throw new CantonPrivyError(
@@ -268,7 +268,7 @@ export function updateTarget(
   if (
     update.threshold === undefined ||
     update.userIds === undefined ||
-    update.authorizationPublicKeysDerBase64 === undefined ||
+    update.authorizationPublicKeysDer === undefined ||
     (update.nestedKeyQuorumIds ?? []).length > 0 ||
     update.displayName !== undefined
   ) {
@@ -279,7 +279,7 @@ export function updateTarget(
       keyQuorumId: record.keyQuorumId,
       threshold: update.threshold,
       userIds: update.userIds,
-      authorizationPublicKeysDerBase64: update.authorizationPublicKeysDerBase64,
+      authorizationPublicKeysDer: update.authorizationPublicKeysDer,
     });
   } catch {
     return undefined;
@@ -297,7 +297,7 @@ export async function keyQuorumDigest(
     quorum.keyQuorumId,
     quorum.threshold,
     [...quorum.userIds].sort(),
-    quorum.authorizationPublicKeysDerBase64
+    quorum.authorizationPublicKeysDer
       .map((key) => canonicalP256Spki(key) ?? key)
       .sort(),
   ]);
@@ -318,7 +318,7 @@ export function sameQuorum(
   },
 ): boolean {
   const keys = (quorum: PrivyKeyQuorumOwner) =>
-    quorum.authorizationPublicKeysDerBase64.map(
+    quorum.authorizationPublicKeysDer.map(
       (key) => canonicalP256Spki(key) ?? key,
     );
   return (
@@ -332,8 +332,8 @@ export function sameQuorum(
 }
 
 export function requireFoundWallet(
-  wallet: PrivyManagedWalletRecord | null,
-): PrivyManagedWalletRecord {
+  wallet: PrivyServerWalletRecord | null,
+): PrivyServerWalletRecord {
   if (wallet === null) {
     throw new CantonPrivyError(
       "MANAGED_WALLET_REQUIRES_RECOVERY",
@@ -345,7 +345,7 @@ export function requireFoundWallet(
 }
 
 export function assertSignersWallet(
-  wallet: PrivyManagedWalletRecord,
+  wallet: PrivyServerWalletRecord,
   ticket: CantonPrivyOrganizationSignersTicket,
 ): void {
   if (wallet.walletId !== ticket.walletId) {
@@ -380,7 +380,7 @@ export async function signersStatus(
         status: "pending",
         ticket,
         intentStatus: record.status,
-        expiresAt: new Date(record.expiresAtMs).toISOString(),
+        expiresAtMs: record.expiresAtMs,
         approvals: approvalCounts(record.approvals),
       });
     case "rejected":
@@ -448,7 +448,7 @@ async function readBackSigners(
   ctx: SignersContext,
   ticket: CantonPrivyOrganizationSignersTicket,
   signal: AbortSignal | undefined,
-): Promise<PrivyManagedWalletRecord> {
+): Promise<PrivyServerWalletRecord> {
   const found = await findManagedWallet(ctx.spec, signal);
   const wallet = requireFoundWallet(found.wallet);
   const owner = wallet.ownerKeyQuorum;
@@ -490,7 +490,7 @@ async function readBackSigners(
 async function supersedeOldIntents(
   ctx: SignersContext,
   ticket: CantonPrivyOrganizationSignersTicket,
-  wallet: PrivyManagedWalletRecord,
+  wallet: PrivyServerWalletRecord,
   executedAtMs: number | undefined,
   signal: AbortSignal | undefined,
 ): Promise<readonly string[]> {

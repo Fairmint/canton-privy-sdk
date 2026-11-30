@@ -1,38 +1,38 @@
 /** The CIP-0103 backend's options, hooks and the types they take. */
 
 import type {
-  CantonPrivyCip103Account,
-  CantonPrivyCip103Command,
-  CantonPrivyCip103DisclosedContract,
+  Cip103Account,
+  Cip103Command,
+  Cip103DisclosedContract,
 } from "../../core/cip103-types.js";
-import type { CantonPrivyCip103ErrorCategory } from "../../core/rpc-errors.js";
-import type { CantonPrivyCip103Wire } from "../../core/wire.js";
-import { CANTON_PRIVY_MAX_PREPARED_TTL_MS } from "../../internal/lifetime.js";
-import type { CantonPrivyBurnPolicy } from "../../internal/rules.js";
-import type { CantonPrivyTokenWalletCommand } from "../../internal/token-wallet.js";
+import type { CantonPrivyErrorCategory } from "../../core/rpc-errors.js";
+import type { CantonPrivyRpcOps } from "../../core/wire.js";
+import { MAX_PREPARED_TTL_MS } from "../../internal/lifetime.js";
+import type { CantonBurnPolicy } from "../../internal/rules.js";
+import type { CantonTokenCommand } from "../../internal/token-wallet.js";
 import type { PrivyKeyQuorumOwner } from "../managed/types.js";
 import type {
-  CantonPrivyCip103HashingScheme,
-  CantonPrivyCip103Ledger,
-  CantonPrivyPartyLedger,
+  CantonHashingScheme,
+  CantonLedgerPort,
+  CantonPartyPort,
 } from "./ports.js";
 import type { CantonPrivyReplayStore } from "./replay-store.js";
 
 /**
  * What the backend's `authorize` hook judges: the command and its context, before the command policy runs. `action` is
- * the token-wallet action the command is (`parseCantonPrivyTokenWalletCommand`), or null for anything else.
+ * the token-wallet action the command is (`parseCantonTokenCommand`), or null for anything else.
  */
-export interface CantonPrivyCip103AuthorizeInput<TAuth> {
+export interface CantonPrivyAuthorizeInput<TAuth> {
   readonly auth: TAuth;
-  readonly account: CantonPrivyCip103Account;
-  readonly command: CantonPrivyCip103Command;
-  readonly disclosedContracts: readonly CantonPrivyCip103DisclosedContract[];
+  readonly account: Cip103Account;
+  readonly command: Cip103Command;
+  readonly disclosedContracts: readonly Cip103DisclosedContract[];
   /** The synchronizer the caller asked for, when it named one. */
   readonly synchronizerId?: string;
   /** The vetted package IDs the caller asked the ledger to prefer, when it named any. */
   readonly packageIdSelectionPreference?: readonly string[];
   /** The token-wallet action the command is, or null for anything else. */
-  readonly action: CantonPrivyTokenWalletCommand | null;
+  readonly action: CantonTokenCommand | null;
   /**
    * True for an organization operation (a `prepare` with the `organization` flag, which `resolveAccount`'s
    * `organization: true` marker requires, and its `execute` re-check); false for any other account's command. One
@@ -41,7 +41,7 @@ export interface CantonPrivyCip103AuthorizeInput<TAuth> {
   readonly organization: boolean;
 }
 
-export interface CantonPrivyCip103Response {
+export interface CantonPrivyRpcResponse {
   readonly status: number;
   readonly body:
     | { readonly result: unknown }
@@ -54,7 +54,7 @@ export interface CantonPrivyCip103Response {
       };
 }
 
-export interface CantonPrivyCip103Backend<TAuth> {
+export interface CantonPrivyBackend<TAuth> {
   /**
    * Handle one POSTed JSON body for the authenticated caller `auth`; send back `status` and `body` as JSON. `signal`
    * (optional) is the caller's request: the party listing stops waiting on the ledger once it aborts, and the
@@ -64,7 +64,7 @@ export interface CantonPrivyCip103Backend<TAuth> {
     body: unknown,
     auth: TAuth,
     options?: { readonly signal?: AbortSignal },
-  ) => Promise<CantonPrivyCip103Response>;
+  ) => Promise<CantonPrivyRpcResponse>;
 }
 
 /**
@@ -86,7 +86,7 @@ export interface CantonPrivyOrganizationActorInput<TAuth> {
   /** The caller, as the app authenticated it (for an approval, the approving member or delegate). */
   readonly auth: TAuth;
   /** The organization's party, as `resolveAccount` confirmed it (for a party proposal, the party to create). */
-  readonly account: CantonPrivyCip103Account;
+  readonly account: Cip103Account;
   readonly action: CantonPrivyOrganizationAction;
   /** A transaction or the organization's party. */
   readonly kind: CantonPrivyOrganizationOperationKind;
@@ -98,8 +98,7 @@ export interface CantonPrivyOrganizationActorInput<TAuth> {
  * The longest an organization operation may wait for approval: Canton's default `preparationTimeRecordTimeTolerance`,
  * 24 hours, past which the synchronizer refuses a prepared transaction however it was signed.
  */
-export const CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS =
-  CANTON_PRIVY_MAX_PREPARED_TTL_MS;
+export const ORGANIZATION_MAX_TTL_MS = MAX_PREPARED_TTL_MS;
 
 /**
  * The longest an organization's party proposal may wait for approval: 7 days, the backend's default and maximum
@@ -107,17 +106,17 @@ export const CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS =
  * it (the topology is a serial-1 `Replace` transaction with no timestamp; `allocateExternalParty` checks only that
  * serial and the synchronizer's protocol version), so the bound is the app's: how long Privy's intent stays open.
  */
-export const CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS = 7 * 24 * 60 * 60_000;
+export const ORGANIZATION_PARTY_MAX_TTL_MS = 7 * 24 * 60 * 60_000;
 
 /** The CIP-0103 backend operations, as `resolveAccount` sees them. */
-export type CantonPrivyCip103Op = keyof CantonPrivyCip103Wire;
+export type CantonPrivyOperation = keyof CantonPrivyRpcOps;
 
 /**
  * What `resolveAccount` returns to admit the caller: the claimed account, plus `organization: true` when it is an
- * organization's (a key-quorum wallet's) party. A personal account returns just `{ partyId, publicKeyBase64 }` (or
+ * organization's (a key-quorum wallet's) party. A personal account returns just `{ partyId, publicKeyDer }` (or
  * `organization: false`).
  */
-export interface CantonPrivyCip103ResolvedAccount extends CantonPrivyCip103Account {
+export interface CantonPrivyAccount extends Cip103Account {
   /**
    * True for an organization's party: the backend then refuses its `prepare`, `prepareParty`, `execute` and
    * `allocateParty` unless they are an organization's (-32602, `submitted: false`), so a caller (for example one
@@ -134,7 +133,7 @@ export interface CantonPrivyCip103ResolvedAccount extends CantonPrivyCip103Accou
  */
 export interface CantonPrivyPartyAllocateInput<TAuth> {
   readonly auth: TAuth;
-  readonly account: CantonPrivyCip103Account;
+  readonly account: Cip103Account;
   readonly partyId: string;
   readonly partyHint: string;
   /**
@@ -155,7 +154,7 @@ export interface CantonPrivyPartyAllocateInput<TAuth> {
 /** What the onboarding's `onAllocated` hook receives: a party allocated or recovered for `auth`. */
 export interface CantonPrivyPartyAllocatedEvent<TAuth> {
   readonly auth: TAuth;
-  readonly account: CantonPrivyCip103Account;
+  readonly account: Cip103Account;
   readonly partyId: string;
   readonly partyHint: string;
   /** `recovered`: `findParty` found it on the participant; nothing was allocated by this call. */
@@ -164,15 +163,15 @@ export interface CantonPrivyPartyAllocatedEvent<TAuth> {
 }
 
 /** What the backend's `onError` hook receives for each error it answers. */
-export interface CantonPrivyCip103ErrorEvent {
+export interface CantonPrivyBackendErrorEvent {
   /** The operation, once the request named a known one. */
-  readonly op?: CantonPrivyCip103Op;
+  readonly op?: CantonPrivyOperation;
   /** The claimed account's party, once the request named one. */
   readonly partyId?: string;
   /** The CIP-0103 code and message the response carries. */
   readonly code: number;
   readonly message: string;
-  readonly category?: CantonPrivyCip103ErrorCategory;
+  readonly category?: CantonPrivyErrorCategory;
   readonly cantonErrorId?: string;
   /** The caller, as the backend's `subjectOf(auth)` names it, when that option is given. */
   readonly subject?: string;
@@ -185,17 +184,17 @@ export interface CantonPrivyCip103ErrorEvent {
  * instances that issue and verify a binding token and the participant. The participant's maximum deduplication
  * duration (Canton's default is 7 days) must stay above `ttlMs` plus this.
  */
-export const CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS = 5 * 60_000;
+export const DEDUPLICATION_MARGIN_MS = 5 * 60_000;
 
 /**
  * How far a prepared transaction's `preparationTime` may lie outside the backend's prepare call (before the request,
  * after the answer): the allowance for clock skew between the backend and the participant.
  */
-export const CANTON_PRIVY_CIP103_CLOCK_SKEW_MS = 5 * 60_000;
+export const CLOCK_SKEW_MS = 5 * 60_000;
 
 /**
  * The server half of every provider, for both wallet kinds: mount `handle` on one POST route, after authenticating
- * the caller (a `user-signed` provider reaches it over HTTP); a `privy-managed` provider calls it in-process with its
+ * the caller (a `user` provider reaches it over HTTP); a `server` provider calls it in-process with its
  * own `auth`, so both kinds pass the same checks.
  *
  * Every call is pinned to the account the caller claimed and `resolveAccount` confirmed: `prepare` acts as that party
@@ -209,7 +208,7 @@ export const CANTON_PRIVY_CIP103_CLOCK_SKEW_MS = 5 * 60_000;
  * Prepared operations are bound with an HMAC-SHA256 token over `secret`, so any instance holding it can verify a
  * submission.
  */
-/** The options of {@link createCantonPrivyCip103Backend}. */
+/** The options of {@link createCantonPrivyBackend}. */
 export interface BackendOptions<TAuth> {
   /** The binding audience; providers pass the same value. */
   readonly audience: string;
@@ -217,7 +216,7 @@ export interface BackendOptions<TAuth> {
   readonly secret: string | Uint8Array;
   /**
    * Defaults to {@link createInMemoryCantonPrivyReplayStore}, which covers this process only. Across instances the
-   * replay guard is the ledger's command deduplication (`deduplicationPeriodMs`), which `createNodeSdkCip103Ledger` (`@fairmint/canton-privy-sdk/node-sdk`)
+   * replay guard is the ledger's command deduplication (`deduplicationPeriodMs`), which `createNodeSdkLedgerPort` (`@fairmint/canton-privy-sdk/node-sdk`)
    * forwards; a custom ledger port that cannot forward it needs a shared store here. Required with `organization`: one
    * durable store shared by every instance, since an organization operation whose Privy intent ended unsigned is
    * reported as not submitted only when its claim here is the first. An organization's party proposal is claimed under
@@ -227,14 +226,14 @@ export interface BackendOptions<TAuth> {
   readonly replayStore?: CantonPrivyReplayStore;
   /**
    * How long a prepared operation stays signable (approval included). Defaults to 5 minutes
-   * (`CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS`); at least 1 second and at most 24 hours (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`,
+   * (`DEFAULT_PREPARED_TTL_MS`); at least 1 second and at most 24 hours (`MAX_PREPARED_TTL_MS`,
    * CIP-0107's window for end-user CC transactions), else construction throws `INVALID_SIGNING_REQUEST`. A transaction's
    * expiry is clamped to a transfer's or burn request's `executeBefore` and to the `maxRecordTime` the prepared
    * transaction carries (hashing scheme V3; a later one than requested is refused). Raise the
    * providers' `maxPreparedTtlMs` with it. An organization operation may ask for its own lifetime, up to
    * `organization.maxTtlMs`. Every execute asks the ledger to deduplicate the command for the longer of
    * `ttlMs` and the operation's own lifetime (another instance may have prepared it, up to 24 hours), plus
-   * {@link CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS}.
+   * {@link DEDUPLICATION_MARGIN_MS}.
    */
   readonly ttlMs?: number;
   /**
@@ -244,12 +243,12 @@ export interface BackendOptions<TAuth> {
    * themselves expire with the operation; V2's hash does not cover `maxRecordTime`. Anything else throws
    * `INVALID_SIGNING_REQUEST` at construction.
    */
-  readonly hashingSchemeVersion?: CantonPrivyCip103HashingScheme;
+  readonly hashingSchemeVersion?: CantonHashingScheme;
   readonly now?: () => number;
-  readonly ledger: CantonPrivyCip103Ledger;
+  readonly ledger: CantonLedgerPort;
   /**
-   * Authenticate the caller and confirm it owns the claimed account. For a user-signed caller, typically
-   * `assertPrivyIdentityLinkedCantonKey({ verifiedIdentity, publicKeyBase64: claimed.publicKeyBase64 })` plus, except
+   * Authenticate the caller and confirm it owns the claimed account. For a user caller, typically
+   * `assertPrivyIdentityLinkedCantonKey({ verifiedIdentity, publicKeyDer: claimed.publicKeyDer })` plus, except
    * for `listParties`, `findParty`, `prepareParty` and `allocateParty` (the party may not exist or be recorded yet), the
    * app's own record mapping that key to `claimed.partyId`. For a managed caller, the key the SDK resolved (also for
    * `organizationAction`, which only the organization functions call). Return the account, or null (or throw) to
@@ -264,31 +263,31 @@ export interface BackendOptions<TAuth> {
    */
   readonly resolveAccount: (
     auth: TAuth,
-    claimed: CantonPrivyCip103Account,
-    context: { readonly op: CantonPrivyCip103Op },
-  ) => Promise<CantonPrivyCip103ResolvedAccount | null>;
+    claimed: Cip103Account,
+    context: { readonly op: CantonPrivyOperation },
+  ) => Promise<CantonPrivyAccount | null>;
   /**
-   * Deny-by-default write policy. Defaults to {@link cantonPrivyTokenWalletPolicy} with this backend's ledger: exactly
+   * Deny-by-default write policy. Defaults to {@link tokenStandardPolicy} with this backend's ledger: exactly
    * `@fairmint/canton-node-sdk`'s token-wallet actions, with their argument checks and the preapproval coverage read.
    * It receives `auth`, so managed parties can get a narrower allowlist; keep managed rules at least as narrow as
-   * user-signed ones. For an organization operation it is asked again at `execute` (with the executing caller's
+   * user ones. For an organization operation it is asked again at `execute` (with the executing caller's
    * `auth`, before the replay claim), so the policy in force then decides: `cantonPrivyOrganizationTokenActions(...)
    * .commandPolicy` is built for this. `organization` tells an organization operation from any other account's
    * command (that policy takes `personal` for the others, and denies them without it).
    */
   readonly authorizeCommand?: (input: {
     readonly auth: TAuth;
-    readonly account: CantonPrivyCip103Account;
-    readonly command: CantonPrivyCip103Command;
-    readonly disclosedContracts: readonly CantonPrivyCip103DisclosedContract[];
+    readonly account: Cip103Account;
+    readonly command: Cip103Command;
+    readonly disclosedContracts: readonly Cip103DisclosedContract[];
     /** The synchronizer the caller asked for, when it named one. */
     readonly synchronizerId?: string;
     /**
      * The vetted package IDs the caller asked the ledger to prefer, when it named any. It can pin which vetted version
-     * a `#pkg:Module:Entity` reference resolves to; {@link allowCantonPrivyCip103Choices} refuses any.
+     * a `#pkg:Module:Entity` reference resolves to; {@link allowChoices} refuses any.
      */
     readonly packageIdSelectionPreference?: readonly string[];
-    /** True for an organization operation, false otherwise (see {@link CantonPrivyCip103AuthorizeInput}). */
+    /** True for an organization operation, false otherwise (see {@link CantonPrivyAuthorizeInput}). */
     readonly organization: boolean;
   }) => Promise<boolean> | boolean;
   /**
@@ -297,7 +296,7 @@ export interface BackendOptions<TAuth> {
    * `INVALID_SIGNING_REQUEST` when it is combined with `authorizeCommand` (whose own policy would leave it unused), when
    * it is not an object, or when it has a key other than `burn`.
    */
-  readonly tokenWallet?: { readonly burn?: CantonPrivyBurnPolicy };
+  readonly tokenWallet?: { readonly burn?: CantonBurnPolicy };
   /**
    * The app's own check, run before the command policy (`authorizeCommand`, or the default token-wallet policy). It can
    * only narrow: both must return exactly true, and a false from either (deny wins) or a throw refuses. A denial here
@@ -305,7 +304,7 @@ export interface BackendOptions<TAuth> {
    * `execute`.
    */
   readonly authorize?: (
-    input: CantonPrivyCip103AuthorizeInput<TAuth>,
+    input: CantonPrivyAuthorizeInput<TAuth>,
   ) => boolean | Promise<boolean>;
   /**
    * Used when neither the request nor its disclosed contracts name a synchronizer, and for onboarding. Defaults to the
@@ -321,7 +320,7 @@ export interface BackendOptions<TAuth> {
    * `data` (`category`, `cantonErrorId`, `status`). A throwing hook is ignored. The hook never receives `auth` (which
    * often holds an access token or a session); give `subjectOf` to name the caller in `event.subject`.
    */
-  readonly onError?: (event: CantonPrivyCip103ErrorEvent) => void;
+  readonly onError?: (event: CantonPrivyBackendErrorEvent) => void;
   /**
    * Names the caller for `onError` (`event.subject`), for example `(auth) => auth.userId`. Return a stable ID, never a
    * token. A throw or a non-string leaves `subject` out.
@@ -368,12 +367,12 @@ export interface BackendOptions<TAuth> {
      */
     readonly keyQuorum: (input: {
       readonly auth: TAuth;
-      readonly account: CantonPrivyCip103Account;
+      readonly account: Cip103Account;
       readonly kind: CantonPrivyOrganizationOperationKind;
     }) => PrivyKeyQuorumOwner | Promise<PrivyKeyQuorumOwner>;
     /**
      * The longest lifetime an organization `prepare` may ask for (`organization.ttlMs`), so that several people can
-     * approve one prepared operation. Defaults to and at most {@link CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS} (24 hours);
+     * approve one prepared operation. Defaults to and at most {@link ORGANIZATION_MAX_TTL_MS} (24 hours);
      * lower it when your synchronizer's `preparationTimeRecordTimeTolerance` is lower. As for every transaction, a
      * token-wallet command's own `executeBefore` and (under hashing scheme V3) the prepared transaction's `maxRecordTime`
      * shorten the lifetime further (the requested `ttlMs` or, without one, the backend's `ttlMs`), measured at
@@ -384,7 +383,7 @@ export interface BackendOptions<TAuth> {
     readonly maxTtlMs?: number;
     /**
      * The longest lifetime an organization's party proposal may ask for (`prepareParty`'s `organization.ttlMs`).
-     * Defaults to and at most {@link CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS} (7 days); at least 15 minutes. Canton
+     * Defaults to and at most {@link ORGANIZATION_PARTY_MAX_TTL_MS} (7 days); at least 15 minutes. Canton
      * sets no deadline on a party topology, so this bounds only how long the members have to approve (Privy's intent
      * expires with it). A party proposal needs `onboarding` too.
      */
@@ -395,7 +394,7 @@ export interface BackendOptions<TAuth> {
    * `ledger` must implement `findParty` and `listParties` (construction refuses a port without either).
    */
   readonly onboarding?: {
-    readonly ledger: CantonPrivyPartyLedger;
+    readonly ledger: CantonPartyPort;
     /**
      * Deny-by-default: may this caller create this party? Asked for `prepareParty` only (a lookup creates nothing).
      * False refuses it (-32000 "Party not allowed."); throw {@link CantonPrivyPartyRefusedError} with a `reason` to tell
@@ -403,7 +402,7 @@ export interface BackendOptions<TAuth> {
      */
     readonly authorizeParty: (input: {
       readonly auth: TAuth;
-      readonly account: CantonPrivyCip103Account;
+      readonly account: Cip103Account;
       readonly partyHint: string;
     }) => Promise<boolean> | boolean;
     /**

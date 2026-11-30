@@ -21,7 +21,7 @@ import {
   CantonPrivyError,
   bytesToBase64,
   toSafeCantonPrivyError,
-  type CantonPrivyCip103Command,
+  type Cip103Command,
 } from "../../../../src/index.js";
 import { readPreparedCommand } from "../../../../src/internal/prepared-command.js";
 import {
@@ -50,7 +50,7 @@ const OFFER_CID = `00${"d1".repeat(33)}`;
 const FACTORY_CID = `00${"f1".repeat(33)}`;
 const HOLDING_CID = `00${"e1".repeat(33)}`;
 
-function mintOfferCommand(contractId = OFFER_CID): CantonPrivyCip103Command {
+function mintOfferCommand(contractId = OFFER_CID): Cip103Command {
   return {
     ExerciseCommand: {
       templateId: MINT_OFFER,
@@ -482,7 +482,7 @@ describe("transaction tickets", () => {
       synchronizerId: SYNCHRONIZER,
       hashHex: ticket.prepared.payloadHex,
       hashingScheme: "HASHING_SCHEME_VERSION_V2",
-      expiresAt: ticket.prepared.expiresAt,
+      expiresAtMs: Date.parse(ticket.prepared.expiresAt),
       command: {
         ExerciseCommand: {
           templateId: MINT_OFFER,
@@ -503,10 +503,10 @@ describe("transaction tickets", () => {
           },
         },
       },
-      tokenWalletCommand: { action: "acceptMintOffer", contractId: OFFER_CID },
+      tokenWalletCommand: { action: "mintOffer.accept", contractId: OFFER_CID },
     });
     if (checked.kind !== "transaction") throw new Error("not a transaction");
-    expect(checked.maxRecordTime).toBeUndefined();
+    expect(checked.maxRecordTimeMs).toBeUndefined();
     expect(checked.description.title).toBe("Accept mint offer");
     expect(checked.description.description).toContain(
       'Receive 100 of instrument "CNTN".',
@@ -572,7 +572,7 @@ describe("transaction tickets", () => {
     });
     if (checked.kind !== "transaction") throw new Error("not a transaction");
     expect(checked.hashingScheme).toBe("HASHING_SCHEME_VERSION_V3");
-    expect(checked.maxRecordTime).toBe(ticket.prepared.expiresAt);
+    expect(checked.maxRecordTimeMs).toBe(Date.parse(ticket.prepared.expiresAt));
     expect(checked.tokenWalletCommand).toMatchObject({
       action: "transfer",
       factoryId: FACTORY_CID,
@@ -807,7 +807,7 @@ describe("transaction tickets", () => {
         env,
         check({
           ticket: forge(ticket, (body) => {
-            body.operation["publicKeyBase64"] = other.publicKeyBase64;
+            body.operation["publicKeyDer"] = other.publicKeyDer;
             body.operation["publicKeyFingerprint"] = other.fingerprint;
           }),
         }),
@@ -1183,9 +1183,9 @@ describe("party tickets", () => {
       intentId: ticket.intentId,
       partyId: env.partyId,
       partyHint: "acme",
-      publicKeyBase64: ticket.prepared.publicKeyBase64,
+      publicKeyDer: ticket.prepared.publicKeyDer,
       multiHashHex: ticket.prepared.payloadHex,
-      expiresAt: ticket.prepared.expiresAt,
+      expiresAtMs: Date.parse(ticket.prepared.expiresAt),
     });
     expect(checked.description.title).toBe("Create Canton party");
     expectNothingWritten(env);
@@ -1268,7 +1268,7 @@ describe("party tickets", () => {
           ticket: await (async () => {
             const other = await createEd25519Key("other");
             return forge(ticket, (body) => {
-              body.operation["publicKeyBase64"] = other.publicKeyBase64;
+              body.operation["publicKeyDer"] = other.publicKeyDer;
               body.operation["publicKeyFingerprint"] = other.fingerprint;
             });
           })(),

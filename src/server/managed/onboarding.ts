@@ -10,16 +10,16 @@ import {
 } from "../../internal/keys.js";
 import { runOnboardingCore } from "../../provider/onboarding.js";
 import { requireWalletKind, validateIdentifier } from "../../provider/seam.js";
-import type { CantonPrivyCip103Backend } from "../backend/options.js";
-import { createInProcessCip103Client } from "./provider.js";
+import type { CantonPrivyBackend } from "../backend/options.js";
+import { createInProcessTransport } from "./provider.js";
 import {
   createManagedSeam,
   validateQuorumApprovals,
   withAppKeyApproval,
 } from "./seam.js";
 import type {
-  CantonPrivyManagedAuth,
-  CantonPrivyManagedWallet,
+  CantonPrivyServerWalletAuth,
+  CantonPrivyServerWalletSpec,
   PrivyKeyQuorumApprovals,
 } from "./types.js";
 import {
@@ -30,7 +30,7 @@ import {
 } from "./wallet.js";
 
 /**
- * Creates or recovers the external party whose key is a Privy-managed wallet (`wallet.kind: "privy-managed"`), finding
+ * Creates or recovers the external party whose key is a Privy-managed wallet (`wallet.kind: "server"`), finding
  * the wallet or, only when `allowCreate` is true, creating it. Server only. `partyHint` is required and checked before
  * any Privy, policy or ledger call. Calls `backend` in-process with `auth`:
  * backend `findParty` first, and a party the participant already has is returned as `recovered` with no policy call
@@ -46,7 +46,7 @@ import {
  * {@link createCantonPrivyOrganizationWallet}.
  */
 export async function onboardCantonPrivyParty<TAuth>(options: {
-  readonly wallet: CantonPrivyManagedWallet;
+  readonly wallet: CantonPrivyServerWalletSpec;
   /**
    * Required. True only for a new lifecycle: a wallet that is not found is created. False for an existing or uncertain
    * resource: a missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY`, never replaced. Always false for a `keyQuorum`
@@ -54,8 +54,8 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
    */
   readonly allowCreate: boolean;
   readonly audience: string;
-  readonly backend: CantonPrivyCip103Backend<TAuth>;
-  readonly auth: CantonPrivyManagedAuth<TAuth>;
+  readonly backend: CantonPrivyBackend<TAuth>;
+  readonly auth: CantonPrivyServerWalletAuth<TAuth>;
   /** Defaults to a stable ID of the audience and party, so a retry shares it. */
   readonly requestId?: string;
   /**
@@ -67,13 +67,13 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
   readonly approvals?: PrivyKeyQuorumApprovals;
   /**
    * The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours
-   * (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`). Must be at least the backend's `ttlMs`.
+   * (`MAX_PREPARED_TTL_MS`). Must be at least the backend's `ttlMs`.
    */
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
   readonly signal?: AbortSignal;
 }): Promise<CantonPrivyPartyResult> {
-  requireWalletKind(options.wallet, "privy-managed");
+  requireWalletKind(options.wallet, "server");
   if (typeof options.allowCreate !== "boolean") {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
@@ -100,10 +100,10 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
     ...(options.signal ? { signal: options.signal } : {}),
   });
   const { wallet, authorizationKeyRef } = resolved;
-  const publicKeyBase64 = canonicalCantonPublicKey(wallet.publicKeyBase64);
+  const publicKeyDer = canonicalCantonPublicKey(wallet.publicKeyDer);
   const auth = resolveManagedAuth(options.auth, {
-    partyId: `${partyHint}::${cantonPublicKeyFingerprint(publicKeyBase64)}`,
-    publicKeyBase64,
+    partyId: `${partyHint}::${cantonPublicKeyFingerprint(publicKeyDer)}`,
+    publicKeyDer,
   });
   return runOnboardingCore({
     seam: createManagedSeam(
@@ -115,7 +115,7 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
     ),
     audience: options.audience,
     // An organization's party: the backend asks its actor hook and claims the allocation, as for a proposal.
-    client: createInProcessCip103Client(
+    client: createInProcessTransport(
       backend,
       auth,
       spec.keyQuorum !== undefined ? {} : undefined,

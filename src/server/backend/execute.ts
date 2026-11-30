@@ -1,13 +1,13 @@
 /** `execute`: a signed submission verified and executed on the ledger. */
 
 import type { PreparedTransactionMetadata } from "@fairmint/canton-protocol/transaction";
-import type { CantonPrivyCip103Account } from "../../core/cip103-types.js";
+import type { Cip103Account } from "../../core/cip103-types.js";
 import {
-  CantonPrivyCip103Error,
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+  CantonProviderError,
+  CIP103_ERROR_CODES as CODES,
 } from "../../core/rpc-errors.js";
 import type {
-  CantonPrivyCip103Wire,
+  CantonPrivyRpcOps,
   CantonPrivyPreparedOperation,
 } from "../../core/wire.js";
 import {
@@ -17,10 +17,10 @@ import {
   parseCip103DisclosedContracts,
 } from "../../internal/cip103.js";
 import type { VerifiedCantonPrivySubmission } from "../../internal/issuer.js";
-import { CANTON_PRIVY_MAX_PREPARED_TTL_MS } from "../../internal/lifetime.js";
+import { MAX_PREPARED_TTL_MS } from "../../internal/lifetime.js";
 import {
-  type CantonPrivyTokenWalletCommand,
-  parseCantonPrivyTokenWalletCommand,
+  type CantonTokenCommand,
+  parseCantonTokenCommand,
 } from "../../internal/token-wallet.js";
 import { HASHING_SCHEMES } from "../ledger-shared.js";
 import { checkPreparedTransaction, microsOf } from "../prepared-hash.js";
@@ -31,10 +31,7 @@ import {
   outcomeUnknown,
   verificationFailure,
 } from "./errors.js";
-import {
-  CANTON_PRIVY_CIP103_CLOCK_SKEW_MS,
-  type CantonPrivyCip103AuthorizeInput,
-} from "./options.js";
+import { CLOCK_SKEW_MS, type CantonPrivyAuthorizeInput } from "./options.js";
 import {
   assertActor,
   organizationTarget,
@@ -46,8 +43,8 @@ import { assertCommandAllowed } from "./prepare.js";
 /**
  * Execute's check of the transaction's times against the operation (a forged or buggy token), the first field that
  * does not fit or undefined. Prepare issued the operation after the participant answered, and its expiry is at most
- * the prepare request's time plus a lifetime of at most {@link CANTON_PRIVY_MAX_PREPARED_TTL_MS} (another instance may
- * have prepared it), so a genuine `preparationTime` lies in `[expiresAt - CANTON_PRIVY_MAX_PREPARED_TTL_MS - skew,
+ * the prepare request's time plus a lifetime of at most {@link MAX_PREPARED_TTL_MS} (another instance may
+ * have prepared it), so a genuine `preparationTime` lies in `[expiresAt - MAX_PREPARED_TTL_MS - skew,
  * issuedAt + skew]`. Under this backend's V3 the transaction must carry a `maxRecordTime`, and any `maxRecordTime`
  * must be no later than the operation's expiry (prepare clamped the expiry to it, to the millisecond).
  */
@@ -65,13 +62,8 @@ export function preparedOperationTimesMismatch<TAuth>(
   const preparation = metadata.preparationTimeMicros;
   if (
     preparation <= 0n ||
-    preparation <
-      microsOf(
-        expiresAtMs -
-          CANTON_PRIVY_MAX_PREPARED_TTL_MS -
-          CANTON_PRIVY_CIP103_CLOCK_SKEW_MS,
-      ) ||
-    preparation > microsOf(issuedAtMs + CANTON_PRIVY_CIP103_CLOCK_SKEW_MS)
+    preparation < microsOf(expiresAtMs - MAX_PREPARED_TTL_MS - CLOCK_SKEW_MS) ||
+    preparation > microsOf(issuedAtMs + CLOCK_SKEW_MS)
   ) {
     return "preparationTime";
   }
@@ -99,7 +91,7 @@ export async function transactionMismatch<TAuth>(
   ctx: BackendContext<TAuth>,
   operation: CantonPrivyPreparedOperation,
   state: Cip103SubmissionState,
-): Promise<CantonPrivyCip103Error | undefined> {
+): Promise<CantonProviderError | undefined> {
   const { hashingSchemeVersion, fail } = ctx;
   if (
     !isRecord(state) ||
@@ -171,9 +163,9 @@ export async function transactionMismatch<TAuth>(
 export function organizationCommandInput<TAuth>(
   ctx: BackendContext<TAuth>,
   auth: TAuth,
-  account: CantonPrivyCip103Account,
+  account: Cip103Account,
   state: Cip103SubmissionState,
-): CantonPrivyCip103AuthorizeInput<TAuth> {
+): CantonPrivyAuthorizeInput<TAuth> {
   const { organization, fail } = ctx;
   const command = parseCip103Command(state["command"]);
   const disclosedContracts = parseCip103DisclosedContracts(
@@ -194,9 +186,9 @@ export function organizationCommandInput<TAuth>(
       { submitted: false },
     );
   }
-  let action: CantonPrivyTokenWalletCommand | null;
+  let action: CantonTokenCommand | null;
   try {
-    action = parseCantonPrivyTokenWalletCommand(command);
+    action = parseCantonTokenCommand(command);
   } catch {
     action = null;
   }
@@ -220,13 +212,13 @@ export function organizationCommandInput<TAuth>(
 
 export async function execute<TAuth>(
   ctx: BackendContext<TAuth>,
-  account: CantonPrivyCip103Account,
+  account: Cip103Account,
   params: unknown,
   progress: { handedToLedger: boolean },
   auth: TAuth,
   /** `resolveAccount` said the account is an organization's: only an organization operation's token is executed. */
   organizationAccount: boolean,
-): Promise<CantonPrivyCip103Wire["execute"]["result"]> {
+): Promise<CantonPrivyRpcOps["execute"]["result"]> {
   const {
     hashingSchemeVersion,
     organization,
@@ -250,9 +242,9 @@ export async function execute<TAuth>(
   }
   const submission = readSubmission(ctx, submitted);
   let verified: VerifiedCantonPrivySubmission<Cip103SubmissionState>;
-  let actorRefusal: CantonPrivyCip103Error | undefined;
+  let actorRefusal: CantonProviderError | undefined;
   /** Set when the organization's signers changed since prepare: the operation is closed instead. */
-  let superseded: CantonPrivyCip103Error | undefined;
+  let superseded: CantonProviderError | undefined;
   try {
     // The caller's own operations only, checked before the replay claim: a refused submission leaves it unclaimed.
     verified = await issuer.verifySubmission<Cip103SubmissionState>(
@@ -260,7 +252,7 @@ export async function execute<TAuth>(
       {
         purpose: "interactive-submission",
         partyId: account.partyId,
-        publicKeyBase64: account.publicKeyBase64,
+        publicKeyDer: account.publicKeyDer,
       },
       {
         beforeClaim: async ({ operation, state }) => {
@@ -297,7 +289,7 @@ export async function execute<TAuth>(
             );
           } catch (error) {
             actorRefusal =
-              error instanceof CantonPrivyCip103Error
+              error instanceof CantonProviderError
                 ? error
                 : unauthorized(undefined, error);
             throw actorRefusal;
@@ -328,7 +320,7 @@ export async function execute<TAuth>(
             );
           } catch (error) {
             actorRefusal =
-              error instanceof CantonPrivyCip103Error
+              error instanceof CantonProviderError
                 ? error
                 : unauthorized(undefined, error);
             throw actorRefusal;

@@ -6,29 +6,29 @@ import { CantonProtocolError } from "@fairmint/canton-protocol/party";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  CANTON_PRIVY_CIP103_PROTOCOL,
-  CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
-  CantonPrivyCip103Error,
+  RPC_PROTOCOL,
+  PROTOCOL_VERSION,
+  CantonProviderError,
   bytesToBase64,
   deriveCantonPrivyPartyId,
   suggestCantonPrivyPartyHint,
-  type CantonPrivyCip103Account,
-  type CantonPrivyCip103Client,
+  type Cip103Account,
+  type CantonPrivyTransport,
 } from "../../src/index.js";
 import {
-  createCantonPrivyFetchClient,
+  createCantonPrivyFetchTransport,
   listCantonPrivyParties,
   onboardCantonPrivyParty,
 } from "../../src/browser.js";
 import {
   CantonPrivyPartyRefusedError,
-  createCantonPrivyCip103Backend,
+  createCantonPrivyBackend,
   createCantonPrivyServer,
   type CantonPrivyPartyAllocateInput,
   type CantonPrivyServerAllocateInput,
 } from "../../src/server.js";
 import {
-  createNodeSdkPartyLedger,
+  createNodeSdkPartyPort,
   type CantonPrivyNodeSdkLedgerClient,
 } from "../../src/node-sdk.js";
 import {
@@ -51,27 +51,20 @@ const TOOL_HINT = "made-by-another-tool-0123456789";
 /** The `privy-<16 hex>` hint earlier tools made for a key: an ordinary existing party now. */
 const privyHintOf = (key: TestKey) => `privy-${key.fingerprint.slice(4, 20)}`;
 
-function envelope(
-  op: string,
-  account: CantonPrivyCip103Account,
-  params: unknown,
-) {
+function envelope(op: string, account: Cip103Account, params: unknown) {
   return {
-    protocol: CANTON_PRIVY_CIP103_PROTOCOL,
-    version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+    protocol: RPC_PROTOCOL,
+    version: PROTOCOL_VERSION,
     op,
     account,
     params,
   };
 }
 
-function accountOf(
-  key: TestKey,
-  partyHint = "alice",
-): CantonPrivyCip103Account {
+function accountOf(key: TestKey, partyHint = "alice"): Cip103Account {
   return {
     partyId: `${partyHint}::${key.fingerprint}`,
-    publicKeyBase64: key.publicKeyBase64,
+    publicKeyDer: key.publicKeyDer,
   };
 }
 
@@ -80,7 +73,7 @@ async function backendWith(
   allocate?: (input: CantonPrivyPartyAllocateInput<string>) => Promise<void>,
   onAllocated?: () => void,
 ) {
-  return createCantonPrivyCip103Backend<string>({
+  return createCantonPrivyBackend<string>({
     audience: AUDIENCE,
     secret: SECRET,
     ledger: createTestLedger(),
@@ -102,11 +95,8 @@ async function backendWith(
 
 type Backend = Awaited<ReturnType<typeof backendWith>>;
 
-function clientFor(
-  backend: Backend,
-  ops: string[] = [],
-): CantonPrivyCip103Client {
-  return createCantonPrivyFetchClient({
+function clientFor(backend: Backend, ops: string[] = []): CantonPrivyTransport {
+  return createCantonPrivyFetchTransport({
     url: "/api/canton",
     fetch: async (_url, init) => {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -121,7 +111,7 @@ function clientFor(
 
 function walletOf(key: TestKey) {
   return {
-    kind: "user-signed" as const,
+    kind: "user" as const,
     privyWallet: privyCantonWallet(key),
     signRawHash: signRawHashWith(key),
     appConfirm: async () => true,
@@ -151,7 +141,7 @@ async function allocateDirectly(backend: Backend, key: TestKey) {
       operationId: prepared.result.operationId,
       requestId: prepared.result.requestId,
       bindingToken: prepared.result.bindingToken,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       signatureBase64: bytesToBase64(
         await key.sign(fromHex(prepared.result.payloadHex)),
       ),
@@ -189,7 +179,7 @@ describe("suggestCantonPrivyPartyHint", () => {
   it("gives a hint deriveCantonPrivyPartyId accepts", async () => {
     const key = await createEd25519Key();
     const hint = suggestCantonPrivyPartyHint({ base: "Nick" });
-    expect(deriveCantonPrivyPartyId(key.publicKeyBase64, hint)).toBe(
+    expect(deriveCantonPrivyPartyId(key.publicKeyDer, hint)).toBe(
       `nick::${key.fingerprint}`,
     );
   });
@@ -348,7 +338,7 @@ describe("backend listParties", () => {
             "listParties",
             {
               partyId: `x::${other.fingerprint}`,
-              publicKeyBase64: key.publicKeyBase64,
+              publicKeyDer: key.publicKeyDer,
             },
             {},
           ),
@@ -634,7 +624,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
     const ops: string[] = [];
     const backend = clientFor(await backendWith(partyLedger), ops);
     await expect(
-      listCantonPrivyParties({ wallet: walletOf(key), backend }),
+      listCantonPrivyParties({ wallet: walletOf(key), transport: backend }),
     ).resolves.toEqual({
       parties: [
         { partyId: walletParty, partyHint: "wallet", hostedHere: true },
@@ -645,7 +635,11 @@ describe("listCantonPrivyParties and the default onboarding", () => {
     ops.length = 0;
     const wallet = walletOf(key);
     await expect(
-      onboardCantonPrivyParty({ wallet, audience: AUDIENCE, backend }),
+      onboardCantonPrivyParty({
+        wallet,
+        audience: AUDIENCE,
+        transport: backend,
+      }),
     ).resolves.toMatchObject({ partyId: walletParty, outcome: "recovered" });
     // One scan, then the lookup: nothing prepared or signed, no second party for the same key.
     expect(ops).toEqual(["listParties", "findParty"]);
@@ -657,11 +651,11 @@ describe("listCantonPrivyParties and the default onboarding", () => {
   it("refuses a party list that carries anything but parties and complete", async () => {
     const key = await createEd25519Key();
     for (const extra of [{ hintsChecked: false }, { hintsChecked: true }]) {
-      const strict: CantonPrivyCip103Client = {
+      const strict: CantonPrivyTransport = {
         call: async () => ({ parties: [], complete: false, ...extra }) as never,
       };
       await expect(
-        listCantonPrivyParties({ wallet: walletOf(key), backend: strict }),
+        listCantonPrivyParties({ wallet: walletOf(key), transport: strict }),
       ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
     }
   });
@@ -678,7 +672,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
     const error = await onboardCantonPrivyParty({
       wallet: { ...wallet, appConfirm },
       audience: AUDIENCE,
-      backend,
+      transport: backend,
     }).catch((caught: unknown) => caught);
     expect(error).toMatchObject({
       code: "STATE_CONFLICT",
@@ -701,7 +695,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
       onboardCantonPrivyParty({
         wallet,
         audience: AUDIENCE,
-        backend,
+        transport: backend,
         partyHint: "wallet",
       }),
     ).resolves.toMatchObject({
@@ -724,7 +718,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
       onboardCantonPrivyParty({
         wallet: walletOf(key),
         audience: AUDIENCE,
-        backend,
+        transport: backend,
       }),
     ).resolves.toMatchObject({
       partyId: `wallet::${key.fingerprint}`,
@@ -755,7 +749,11 @@ describe("listCantonPrivyParties and the default onboarding", () => {
     const backend = clientFor(await backendWith(partyLedger), ops);
     const wallet = walletOf(key);
     await expect(
-      onboardCantonPrivyParty({ wallet, audience: AUDIENCE, backend }),
+      onboardCantonPrivyParty({
+        wallet,
+        audience: AUDIENCE,
+        transport: backend,
+      }),
     ).resolves.toMatchObject({ partyId: savings, outcome: "recovered" });
     expect(ops).toEqual(["listParties", "listParties", "findParty"]);
     expect(partyLedger.generateTopology).not.toHaveBeenCalled();
@@ -770,7 +768,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
     const backend = clientFor(await backendWith(partyLedger));
     const found = await listCantonPrivyParties({
       wallet: walletOf(key),
-      backend,
+      transport: backend,
       hintBase: "Nick",
     });
     expect(found).toEqual({
@@ -790,7 +788,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
       suggestedHint: "nick-2",
     });
     await expect(
-      listCantonPrivyParties({ wallet: walletOf(key), backend }),
+      listCantonPrivyParties({ wallet: walletOf(key), transport: backend }),
     ).resolves.toMatchObject({ suggestedHint: "wallet-2" });
   });
 
@@ -799,11 +797,11 @@ describe("listCantonPrivyParties and the default onboarding", () => {
     const other = await createEd25519Key();
     await expect(
       listCantonPrivyParties({
-        wallet: { ...walletOf(key), kind: "privy-managed" } as never,
-        backend: clientFor(await backendWith(null)),
+        wallet: { ...walletOf(key), kind: "server" } as never,
+        transport: clientFor(await backendWith(null)),
       }),
     ).rejects.toMatchObject({ code: "WALLET_KIND_UNSUPPORTED" });
-    const lying: CantonPrivyCip103Client = {
+    const lying: CantonPrivyTransport = {
       call: async () =>
         ({
           parties: [
@@ -817,7 +815,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
         }) as never,
     };
     await expect(
-      listCantonPrivyParties({ wallet: walletOf(key), backend: lying }),
+      listCantonPrivyParties({ wallet: walletOf(key), transport: lying }),
     ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
   });
 
@@ -829,17 +827,17 @@ describe("listCantonPrivyParties and the default onboarding", () => {
       });
       const inner = clientFor(await backendWith(partyLedger));
       const ops: string[] = [];
-      const refusing: CantonPrivyCip103Client = {
+      const refusing: CantonPrivyTransport = {
         call: async (op, account, params, options) => {
           ops.push(op);
           if (op === "listParties") {
-            throw new CantonPrivyCip103Error(code, "Not offered.");
+            throw new CantonProviderError(code, "Not offered.");
           }
           return inner.call(op, account, params, options);
         },
       };
       await expect(
-        listCantonPrivyParties({ wallet: walletOf(key), backend: refusing }),
+        listCantonPrivyParties({ wallet: walletOf(key), transport: refusing }),
         String(code),
       ).rejects.toMatchObject({ code, data: { submitted: false } });
       const wallet = walletOf(key);
@@ -847,7 +845,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
         onboardCantonPrivyParty({
           wallet,
           audience: AUDIENCE,
-          backend: refusing,
+          transport: refusing,
         }),
         String(code),
       ).rejects.toMatchObject({ code, data: { submitted: false } });
@@ -872,7 +870,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
       const server = await createCantonPrivyServer({
         ledger: createTestLedger(),
         audience: AUDIENCE,
-        network: "canton:devnet",
+        networkId: "canton:devnet",
         secret: SECRET,
         synchronizerId: SYNCHRONIZER,
         verifyRequest: async () => ({
@@ -892,7 +890,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
         onboarding: { ledger: partyLedger, onAllocated },
       });
       const ops: string[] = [];
-      const backend = createCantonPrivyFetchClient({
+      const backend = createCantonPrivyFetchTransport({
         url: "https://app.example/api/canton",
         fetch: async (url, init) => {
           ops.push(
@@ -903,7 +901,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
       });
       const found = await listCantonPrivyParties({
         wallet: walletOf(key),
-        backend,
+        transport: backend,
       });
       expect(found.parties.map((party) => party.partyId)).toEqual([legacy]);
       expect(ops).toEqual(["listParties"]);
@@ -918,7 +916,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
       existing: [`wallet::${key.fingerprint}`],
     });
     // A resolveAccount that allows only some ops.
-    const backend = await createCantonPrivyCip103Backend<string>({
+    const backend = await createCantonPrivyBackend<string>({
       audience: AUDIENCE,
       secret: SECRET,
       ledger: createTestLedger(),
@@ -933,14 +931,14 @@ describe("listCantonPrivyParties and the default onboarding", () => {
     const ops: string[] = [];
     const client = clientFor(backend, ops);
     await expect(
-      listCantonPrivyParties({ wallet: walletOf(key), backend: client }),
+      listCantonPrivyParties({ wallet: walletOf(key), transport: client }),
     ).rejects.toMatchObject({ code: 4100, data: { submitted: false } });
     const wallet = walletOf(key);
     await expect(
       onboardCantonPrivyParty({
         wallet,
         audience: AUDIENCE,
-        backend: client,
+        transport: client,
       }),
     ).rejects.toMatchObject({ code: 4100, data: { submitted: false } });
     expect(ops).toEqual(["listParties", "listParties"]);
@@ -968,7 +966,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
     const backend = clientFor(await backendWith(partyLedger), ops);
     const found = await listCantonPrivyParties({
       wallet: walletOf(key),
-      backend,
+      transport: backend,
     });
     expect(found.complete).toBe(false);
     expect(found.parties.map((party) => party.partyHint)).toEqual([
@@ -988,7 +986,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
       onboardCantonPrivyParty({
         wallet: walletOf(key),
         audience: AUDIENCE,
-        backend,
+        transport: backend,
       }),
     ).resolves.toMatchObject({
       partyId: `wallet::${key.fingerprint}`,
@@ -999,7 +997,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
       onboardCantonPrivyParty({
         wallet: walletOf(key),
         audience: AUDIENCE,
-        backend,
+        transport: backend,
         partyHint: found.suggestedHint,
       }),
     ).resolves.toMatchObject({
@@ -1025,12 +1023,16 @@ describe("listCantonPrivyParties and the default onboarding", () => {
     });
     const backend = clientFor(await backendWith(partyLedger));
     await expect(
-      listCantonPrivyParties({ wallet: walletOf(key), backend }),
+      listCantonPrivyParties({ wallet: walletOf(key), transport: backend }),
     ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
     // Default onboarding needs no free hint when it found a hosted party: it recovers it.
     const wallet = walletOf(key);
     await expect(
-      onboardCantonPrivyParty({ wallet, audience: AUDIENCE, backend }),
+      onboardCantonPrivyParty({
+        wallet,
+        audience: AUDIENCE,
+        transport: backend,
+      }),
     ).resolves.toMatchObject({
       partyId: `wallet::${key.fingerprint}`,
       outcome: "recovered",
@@ -1053,12 +1055,16 @@ describe("listCantonPrivyParties and the default onboarding", () => {
     const ops: string[] = [];
     const backend = clientFor(await backendWith(partyLedger), ops);
     await expect(
-      listCantonPrivyParties({ wallet: walletOf(key), backend }),
+      listCantonPrivyParties({ wallet: walletOf(key), transport: backend }),
     ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
     ops.length = 0;
     const wallet = walletOf(key);
     await expect(
-      onboardCantonPrivyParty({ wallet, audience: AUDIENCE, backend }),
+      onboardCantonPrivyParty({
+        wallet,
+        audience: AUDIENCE,
+        transport: backend,
+      }),
     ).rejects.toMatchObject({ code: "STATE_CONFLICT", retryable: true });
     // Two scans of four batches each; nothing looked up, prepared or signed.
     expect(ops).toEqual(Array.from({ length: 8 }, () => "listParties"));
@@ -1079,7 +1085,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
       onboardCantonPrivyParty({
         wallet,
         audience: AUDIENCE,
-        backend: clientFor(await backendWith(partyLedger), ops),
+        transport: clientFor(await backendWith(partyLedger), ops),
       }),
     ).resolves.toMatchObject({
       partyId: `aaa::${key.fingerprint}`,
@@ -1098,7 +1104,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
       onboardCantonPrivyParty({
         wallet: walletOf(key),
         audience: AUDIENCE,
-        backend: clientFor(await backendWith(hosted)),
+        transport: clientFor(await backendWith(hosted)),
       }),
     ).resolves.toMatchObject({
       partyId: `savings::${key.fingerprint}`,
@@ -1112,7 +1118,7 @@ describe("listCantonPrivyParties and the default onboarding", () => {
       onboardCantonPrivyParty({
         wallet: walletOf(key),
         audience: AUDIENCE,
-        backend: clientFor(await backendWith(unhosted)),
+        transport: clientFor(await backendWith(unhosted)),
         hintBase: "Nick",
       }),
     ).resolves.toMatchObject({
@@ -1129,13 +1135,13 @@ describe("listCantonPrivyParties and the default onboarding", () => {
     const backend = clientFor(await backendWith(partyLedger));
     const { suggestedHint } = await listCantonPrivyParties({
       wallet: walletOf(key),
-      backend,
+      transport: backend,
     });
     await expect(
       onboardCantonPrivyParty({
         wallet: walletOf(key),
         audience: AUDIENCE,
-        backend,
+        transport: backend,
         partyHint: suggestedHint,
       }),
     ).resolves.toMatchObject({
@@ -1216,10 +1222,10 @@ describe("onboarding allocate hook", () => {
     const refused = await onboardCantonPrivyParty({
       wallet: walletOf(key),
       audience: AUDIENCE,
-      backend: clientFor(backend),
+      transport: clientFor(backend),
       partyHint: "alice",
     }).catch((error: unknown) => error);
-    expect(refused).toBeInstanceOf(CantonPrivyCip103Error);
+    expect(refused).toBeInstanceOf(CantonProviderError);
     expect(refused).toMatchObject({ code: -32000, reason });
     expect(partyLedger.allocate).not.toHaveBeenCalled();
   });
@@ -1256,7 +1262,7 @@ describe("onboarding allocate hook", () => {
   it("answers authorizeParty's refusal with its reason before anything is prepared", async () => {
     const key = await createEd25519Key();
     const partyLedger = createTestPartyLedger();
-    const backend = await createCantonPrivyCip103Backend<string>({
+    const backend = await createCantonPrivyBackend<string>({
       audience: AUDIENCE,
       secret: SECRET,
       ledger: createTestLedger(),
@@ -1400,7 +1406,7 @@ describe("onboarding allocate hook", () => {
     const server = await createCantonPrivyServer<{ readonly tier: string }>({
       ledger: createTestLedger(),
       audience: AUDIENCE,
-      network: "canton:devnet",
+      networkId: "canton:devnet",
       secret: SECRET,
       synchronizerId: SYNCHRONIZER,
       verifyRequest: async () => ({
@@ -1420,12 +1426,12 @@ describe("onboarding allocate hook", () => {
       writes,
       onboarding: { ledger: partyLedger, allocate: hook },
     });
-    const backend = createCantonPrivyFetchClient({
+    const backend = createCantonPrivyFetchTransport({
       url: "https://app.example/api/canton",
       fetch: async (url, init) => server.handle(new Request(url, init)),
     });
     await expect(
-      listCantonPrivyParties({ wallet: walletOf(key), backend }),
+      listCantonPrivyParties({ wallet: walletOf(key), transport: backend }),
     ).resolves.toEqual({
       parties: [],
       complete: true,
@@ -1436,7 +1442,7 @@ describe("onboarding allocate hook", () => {
       onboardCantonPrivyParty({
         wallet: walletOf(key),
         audience: AUDIENCE,
-        backend,
+        transport: backend,
       }),
     ).resolves.toMatchObject({
       partyId: `wallet::${key.fingerprint}`,
@@ -1451,7 +1457,7 @@ describe("onboarding allocate hook", () => {
   });
 });
 
-describe("createNodeSdkPartyLedger listParties", () => {
+describe("createNodeSdkPartyPort listParties", () => {
   function pagedClient(pages: readonly Record<string, unknown>[]) {
     const gets: string[] = [];
     let index = 0;
@@ -1485,14 +1491,14 @@ describe("createNodeSdkPartyLedger listParties", () => {
         nextPageToken: "",
       },
     ]);
-    const port = createNodeSdkPartyLedger({
+    const port = createNodeSdkPartyPort({
       ledgerClient: client,
       identityProviderId: "idp",
       listPageSize: 2,
     });
     await expect(
       port.listParties({
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         publicKeyFingerprint: key.fingerprint,
       }),
     ).resolves.toEqual({
@@ -1525,10 +1531,10 @@ describe("createNodeSdkPartyLedger listParties", () => {
       makePostRequest: async <T>() => ({}) as T,
     };
     const input = {
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       publicKeyFingerprint: key.fingerprint,
     };
-    const byPages = await createNodeSdkPartyLedger({
+    const byPages = await createNodeSdkPartyPort({
       ledgerClient: endless,
       listMaxPages: 3,
     }).listParties(input);
@@ -1536,7 +1542,7 @@ describe("createNodeSdkPartyLedger listParties", () => {
     expect(byPages.parties).toHaveLength(3);
 
     let clock = 0;
-    const byTime = createNodeSdkPartyLedger({
+    const byTime = createNodeSdkPartyPort({
       ledgerClient: {
         ...endless,
         makeGetRequest: async <T>(url: string) => {
@@ -1568,10 +1574,10 @@ describe("createNodeSdkPartyLedger listParties", () => {
       makePostRequest: async <T>() => ({}) as T,
     };
     const input = {
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       publicKeyFingerprint: key.fingerprint,
     };
-    const port = createNodeSdkPartyLedger({
+    const port = createNodeSdkPartyPort({
       ledgerClient: stalled,
       listTimeoutMs: 100,
       listCacheMs: 0,
@@ -1584,7 +1590,7 @@ describe("createNodeSdkPartyLedger listParties", () => {
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(signals[0]?.aborted).toBe(true);
 
-    const slow = createNodeSdkPartyLedger({
+    const slow = createNodeSdkPartyPort({
       ledgerClient: stalled,
       listTimeoutMs: 60_000,
     });
@@ -1606,7 +1612,7 @@ describe("createNodeSdkPartyLedger listParties", () => {
       },
     ]);
     let clock = 1_000;
-    const port = createNodeSdkPartyLedger({
+    const port = createNodeSdkPartyPort({
       ledgerClient: {
         ...client,
         makePostRequest: async <T>() =>
@@ -1615,7 +1621,7 @@ describe("createNodeSdkPartyLedger listParties", () => {
       now: () => clock,
     });
     const inputOf = (k: TestKey) => ({
-      publicKeyBase64: k.publicKeyBase64,
+      publicKeyDer: k.publicKeyDer,
       publicKeyFingerprint: k.fingerprint,
     });
     const [mine, theirs] = await Promise.all([
@@ -1633,7 +1639,7 @@ describe("createNodeSdkPartyLedger listParties", () => {
       partyId: `new::${key.fingerprint}`,
       partyHint: "new",
       synchronizerId: "sync",
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       publicKeyFingerprint: key.fingerprint,
       multiHashHex: "1220",
       signatureBase64: "c2ln",
@@ -1664,7 +1670,7 @@ describe("createNodeSdkPartyLedger listParties", () => {
     });
     let token = 0;
     // An endless party store: listMaxPages stops every scan, so each answer is complete: false.
-    const port = createNodeSdkPartyLedger({
+    const port = createNodeSdkPartyPort({
       ledgerClient: {
         getApiUrl: () => "https://participant.example",
         makeGetRequest: async <T>(url: string) => {
@@ -1685,7 +1691,7 @@ describe("createNodeSdkPartyLedger listParties", () => {
       now: () => 1_000,
     });
     const inputOf = (k: TestKey) => ({
-      publicKeyBase64: k.publicKeyBase64,
+      publicKeyDer: k.publicKeyDer,
       publicKeyFingerprint: k.fingerprint,
     });
     // Concurrent callers share the scan in flight.
@@ -1706,7 +1712,7 @@ describe("createNodeSdkPartyLedger listParties", () => {
       partyId: `new::${key.fingerprint}`,
       partyHint: "new",
       synchronizerId: "sync",
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       publicKeyFingerprint: key.fingerprint,
       multiHashHex: "1220",
       signatureBase64: "c2ln",
@@ -1752,7 +1758,7 @@ describe("createNodeSdkPartyLedger listParties", () => {
   it("answers the listParties after an incomplete scan (onboarding's rescan) from a new scan, and caches a complete one", async () => {
     const key = await createEd25519Key();
     const gets: string[] = [];
-    const port = createNodeSdkPartyLedger({
+    const port = createNodeSdkPartyPort({
       ledgerClient: {
         getApiUrl: () => "https://participant.example",
         makeGetRequest: async <T>(url: string) => {
@@ -1769,7 +1775,7 @@ describe("createNodeSdkPartyLedger listParties", () => {
       listMaxPages: 1,
     });
     const input = {
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       publicKeyFingerprint: key.fingerprint,
     };
     await expect(port.listParties(input)).resolves.toEqual({
@@ -1789,7 +1795,7 @@ describe("createNodeSdkPartyLedger listParties", () => {
   it("lists a party it allocated even when a later scan's pages do not hold it yet", async () => {
     const key = await createEd25519Key();
     let clock = 0;
-    const port = createNodeSdkPartyLedger({
+    const port = createNodeSdkPartyPort({
       ledgerClient: {
         getApiUrl: () => "https://participant.example",
         makeGetRequest: async <T>() =>
@@ -1805,7 +1811,7 @@ describe("createNodeSdkPartyLedger listParties", () => {
       partyId: `fresh::${key.fingerprint}`,
       partyHint: "fresh",
       synchronizerId: "sync",
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       publicKeyFingerprint: key.fingerprint,
       multiHashHex: "1220",
       signatureBase64: "c2ln",
@@ -1816,7 +1822,7 @@ describe("createNodeSdkPartyLedger listParties", () => {
     clock = 1_500;
     await expect(
       port.listParties({
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         publicKeyFingerprint: key.fingerprint,
       }),
     ).resolves.toMatchObject({
@@ -1828,7 +1834,7 @@ describe("createNodeSdkPartyLedger listParties", () => {
     const key = await createEd25519Key();
     let clock = 0;
     let allocated = 0;
-    const port = createNodeSdkPartyLedger({
+    const port = createNodeSdkPartyPort({
       ledgerClient: {
         getApiUrl: () => "https://participant.example",
         makeGetRequest: async <T>() => ({ partyDetails: [] }) as T,
@@ -1846,7 +1852,7 @@ describe("createNodeSdkPartyLedger listParties", () => {
         partyId: `${hint}::${key.fingerprint}`,
         partyHint: hint,
         synchronizerId: "sync",
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         publicKeyFingerprint: key.fingerprint,
         multiHashHex: "1220",
         signatureBase64: "c2ln",
@@ -1869,22 +1875,22 @@ describe("createNodeSdkPartyLedger listParties", () => {
     const key = await createEd25519Key();
     const { client } = pagedClient([{ partyDetails: "nope" }]);
     await expect(
-      createNodeSdkPartyLedger({ ledgerClient: client }).listParties({
-        publicKeyBase64: key.publicKeyBase64,
+      createNodeSdkPartyPort({ ledgerClient: client }).listParties({
+        publicKeyDer: key.publicKeyDer,
         publicKeyFingerprint: key.fingerprint,
       }),
     ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
     expect(() =>
-      createNodeSdkPartyLedger({ ledgerClient: client, listPageSize: 0 }),
+      createNodeSdkPartyPort({ ledgerClient: client, listPageSize: 0 }),
     ).toThrowError(/listPageSize/u);
     expect(() =>
-      createNodeSdkPartyLedger({ ledgerClient: client, listMaxPages: 1.5 }),
+      createNodeSdkPartyPort({ ledgerClient: client, listMaxPages: 1.5 }),
     ).toThrowError(/listMaxPages/u);
     expect(() =>
-      createNodeSdkPartyLedger({ ledgerClient: client, listTimeoutMs: 10 }),
+      createNodeSdkPartyPort({ ledgerClient: client, listTimeoutMs: 10 }),
     ).toThrowError(/listTimeoutMs/u);
     expect(() =>
-      createNodeSdkPartyLedger({ ledgerClient: client, listCacheMs: -1 }),
+      createNodeSdkPartyPort({ ledgerClient: client, listCacheMs: -1 }),
     ).toThrowError(/listCacheMs/u);
   });
 });

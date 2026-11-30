@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
-  CANTON_PRIVY_MAX_PREPARED_TTL_MS,
-  CantonPrivyCip103Error,
+  DEFAULT_PREPARED_TTL_MS,
+  MAX_PREPARED_TTL_MS,
+  CantonProviderError,
   CantonPrivyError,
   base64ToBytes,
   bytesToBase64,
@@ -10,10 +10,10 @@ import {
   isCantonPrivyUserRejection,
   describeCantonPrivySigningIntent,
   normalizePrivySignatureBytes,
-  privyCantonPublicKeyToBase64,
-  privyCantonWalletPublicKeyBase64,
+  privyCantonPublicKeyToDer,
+  privyCantonWalletPublicKeyDer,
   toSafeCantonPrivyError,
-  type CantonPrivyCip103Client,
+  type CantonPrivyTransport,
   type CantonPrivyPreparedOperation,
   type CantonPrivySigningIntent,
 } from "../../src/index.js";
@@ -32,7 +32,7 @@ import {
 import { parseCantonPrivyPreparedOperation } from "../../src/internal/operation.js";
 import { validatePreparedOperation } from "../../src/internal/cip103.js";
 import {
-  createCantonPrivyFetchClient,
+  createCantonPrivyFetchTransport,
   onboardCantonPrivyParty as onboardUserSignedParty,
   type CantonPrivyAppConfirm,
 } from "../../src/browser.js";
@@ -40,9 +40,9 @@ import {
   assertPrivyIdentityLinkedCantonKey,
   findPrivyIdentityLinkedCantonKey,
   onboardCantonPrivyParty as onboardManagedParty,
-  type PrivyManagedWalletRecord,
-  type PrivyManagedWalletAdapter,
-  type CantonPrivyPartyLedger,
+  type PrivyServerWalletRecord,
+  type CantonPrivyServerWalletAdapter,
+  type CantonPartyPort,
 } from "../../src/server.js";
 import {
   AUDIENCE,
@@ -61,9 +61,9 @@ import { PRIVY_DECLINES, PRIVY_FAILURES } from "../support/privy-errors.js";
 import { generatedTopology } from "../support/topology.js";
 
 type GeneratedTopology = Awaited<
-  ReturnType<CantonPrivyPartyLedger["generateTopology"]>
+  ReturnType<CantonPartyPort["generateTopology"]>
 >;
-type TopologyInput = Parameters<CantonPrivyPartyLedger["generateTopology"]>[0];
+type TopologyInput = Parameters<CantonPartyPort["generateTopology"]>[0];
 
 /** Participant answers the backend must refuse before anything is shown or signed. */
 const TAMPERED_TOPOLOGIES: readonly (readonly [
@@ -86,7 +86,7 @@ const TAMPERED_TOPOLOGIES: readonly (readonly [
       partyId: topology.partyId,
       ...(await generatedTopology({
         partyId: topology.partyId,
-        publicKeyBase64: input.publicKeyBase64,
+        publicKeyDer: input.publicKeyDer,
         participantUid: `mallory::1220${"cd".repeat(32)}`,
       })),
     }),
@@ -96,7 +96,7 @@ const TAMPERED_TOPOLOGIES: readonly (readonly [
     async (topology, input) => {
       const other = await generatedTopology({
         partyId: topology.partyId,
-        publicKeyBase64: input.publicKeyBase64,
+        publicKeyDer: input.publicKeyDer,
         protoVersion: 30,
       });
       return {
@@ -123,7 +123,7 @@ function tamperTopology(
 }
 
 interface TestEd25519Key {
-  readonly publicKeyBase64: string;
+  readonly publicKeyDer: string;
   readonly address: string;
   readonly sign: (payloadHex: string) => Promise<Uint8Array>;
 }
@@ -136,10 +136,10 @@ async function createKey(): Promise<TestEd25519Key> {
   const raw = new Uint8Array(
     await crypto.subtle.exportKey("raw", pair.publicKey),
   );
-  const publicKeyBase64 = bytesToBase64(raw);
+  const publicKeyDer = bytesToBase64(raw);
   return {
-    publicKeyBase64,
-    address: cantonPublicKeyFingerprint(publicKeyBase64),
+    publicKeyDer,
+    address: cantonPublicKeyFingerprint(publicKeyDer),
     async sign(payloadHex) {
       const payload = Uint8Array.from(
         { length: payloadHex.length / 2 },
@@ -157,13 +157,13 @@ function requestFor(
   key: TestEd25519Key,
   overrides: Partial<CantonEd25519SigningRequest> = {},
 ): CantonEd25519SigningRequest {
-  const fingerprint = cantonPublicKeyFingerprint(key.publicKeyBase64);
+  const fingerprint = cantonPublicKeyFingerprint(key.publicKeyDer);
   const payloadHex = "1220" + "ab".repeat(32);
   return {
     operationId: "operation-1",
     purpose: "external-party-topology",
     partyId: `alice::${fingerprint}`,
-    publicKeyBase64: canonicalCantonPublicKey(key.publicKeyBase64),
+    publicKeyDer: canonicalCantonPublicKey(key.publicKeyDer),
     publicKeyFingerprint: fingerprint,
     synchronizerId: "global-domain::1220synchronizer",
     payloadHex,
@@ -183,7 +183,7 @@ function preparedFor(
   overrides: Partial<CantonPrivyPreparedOperation> = {},
 ): CantonPrivyPreparedOperation {
   return {
-    protocol: "canton-privy",
+    protocol: "canton-privy-rpc",
     version: 1,
     audience: "fairmint-apiv2",
     requestId: "request-1",
@@ -195,13 +195,13 @@ function preparedFor(
 
 describe("root protocol", () => {
   it("exports the prepared-operation lifetime: 5 minutes by default, 24 hours at most", () => {
-    expect(CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS).toBe(5 * 60_000);
-    expect(CANTON_PRIVY_MAX_PREPARED_TTL_MS).toBe(24 * 60 * 60_000);
+    expect(DEFAULT_PREPARED_TTL_MS).toBe(5 * 60_000);
+    expect(MAX_PREPARED_TTL_MS).toBe(24 * 60 * 60_000);
   });
 
   it("derives stable fingerprints and collision-resistant IDs", async () => {
     const key = await createKey();
-    expect(cantonPublicKeyFingerprint(key.publicKeyBase64)).toMatch(
+    expect(cantonPublicKeyFingerprint(key.publicKeyDer)).toMatch(
       /^1220[0-9a-f]{64}$/u,
     );
     expect(deriveCantonPrivyStableId("test", ["ab", "c"])).not.toBe(
@@ -216,7 +216,7 @@ describe("root protocol", () => {
     const key = await createKey();
     expect(() =>
       validateCantonSigningRequest(requestFor(key), {
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         now: () => Date.parse("2026-07-09T12:05:00.000Z"),
       }),
     ).toThrowError(CantonPrivyError);
@@ -224,7 +224,7 @@ describe("root protocol", () => {
       validateCantonSigningRequest(
         requestFor(key, { partyId: `mallory::${"1220" + "00".repeat(32)}` }),
         {
-          publicKeyBase64: key.publicKeyBase64,
+          publicKeyDer: key.publicKeyDer,
           now: () => Date.parse("2026-07-09T12:01:00.000Z"),
         },
       ),
@@ -236,14 +236,14 @@ describe("root protocol", () => {
           expiresAt: "2026-07-10T12:05:00.000Z",
         }),
         {
-          publicKeyBase64: key.publicKeyBase64,
+          publicKeyDer: key.publicKeyDer,
           now: () => Date.parse("2026-07-09T12:01:00.000Z"),
         },
       ),
     ).toThrowError(/future/u);
     expect(() =>
       validateCantonSigningRequest(requestFor(key, { payloadBase64: "AQ==" }), {
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         now: () => Date.parse("2026-07-09T12:01:00.000Z"),
       }),
     ).toThrowError(/encodings do not match/u);
@@ -281,23 +281,23 @@ describe("root protocol", () => {
         0x00,
         ...raw,
       ]);
-      for (const publicKeyBase64 of [bytesToBase64(raw), bytesToBase64(der)]) {
-        expect(() => cantonPublicKeyFingerprint(publicKeyBase64)).toThrowError(
+      for (const publicKeyDer of [bytesToBase64(raw), bytesToBase64(der)]) {
+        expect(() => cantonPublicKeyFingerprint(publicKeyDer)).toThrowError(
           expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }),
         );
-        expect(() => cantonPublicKeyFingerprint(publicKeyBase64)).toThrowError(
+        expect(() => cantonPublicKeyFingerprint(publicKeyDer)).toThrowError(
           CantonPrivyError,
         );
         await expect(
           verifyHashSignature({
-            publicKeyBase64,
+            publicKeyDer,
             payloadHex: "01",
             signatureBase64: bytesToBase64(new Uint8Array(64)),
           }),
         ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
         await expect(
           verifyMessageSignature({
-            publicKeyBase64,
+            publicKeyDer,
             message: new Uint8Array(64),
             signatureBase64: bytesToBase64(new Uint8Array(64)),
           }),
@@ -311,21 +311,21 @@ describe("root protocol", () => {
     identityKey[0] = 1;
     const trivialSignature = new Uint8Array(64);
     trivialSignature[0] = 1;
-    const publicKeyBase64 = bytesToBase64(identityKey);
+    const publicKeyDer = bytesToBase64(identityKey);
 
-    expect(() => cantonPublicKeyFingerprint(publicKeyBase64)).toThrowError(
+    expect(() => cantonPublicKeyFingerprint(publicKeyDer)).toThrowError(
       /not safe/u,
     );
     await expect(
       verifyHashSignature({
-        publicKeyBase64,
+        publicKeyDer,
         payloadHex: "01",
         signatureBase64: bytesToBase64(trivialSignature),
       }),
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     await expect(
       verifyMessageSignature({
-        publicKeyBase64,
+        publicKeyDer,
         message: new Uint8Array([1]),
         signatureBase64: bytesToBase64(trivialSignature),
       }),
@@ -338,7 +338,7 @@ describe("root protocol", () => {
     const signatureBase64 = bytesToBase64(await key.sign(request.payloadHex));
     await expect(
       verifyHashSignature({
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         payloadHex: request.payloadHex,
         signatureBase64,
       }),
@@ -346,14 +346,14 @@ describe("root protocol", () => {
     // Either case of hex, and the key as canonical DER.
     await expect(
       verifyHashSignature({
-        publicKeyBase64: canonicalCantonPublicKey(key.publicKeyBase64),
+        publicKeyDer: canonicalCantonPublicKey(key.publicKeyDer),
         payloadHex: request.payloadHex.toUpperCase(),
         signatureBase64,
       }),
     ).resolves.toBe(true);
     await expect(
       verifyHashSignature({
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         payloadHex: "1220" + "cd".repeat(32),
         signatureBase64,
       }),
@@ -362,7 +362,7 @@ describe("root protocol", () => {
     const preparedHashHex = "ef".repeat(32);
     await expect(
       verifyHashSignature({
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         payloadHex: preparedHashHex,
         signatureBase64: bytesToBase64(await key.sign(preparedHashHex)),
       }),
@@ -371,7 +371,7 @@ describe("root protocol", () => {
     const other = await createKey();
     await expect(
       verifyHashSignature({
-        publicKeyBase64: other.publicKeyBase64,
+        publicKeyDer: other.publicKeyDer,
         payloadHex: request.payloadHex,
         signatureBase64,
       }),
@@ -392,7 +392,7 @@ describe("root protocol", () => {
     ]) {
       await expect(
         verifyHashSignature({
-          publicKeyBase64: key.publicKeyBase64,
+          publicKeyDer: key.publicKeyDer,
           payloadHex,
           signatureBase64: bytesToBase64(await key.sign(payloadHex)),
         }),
@@ -412,7 +412,7 @@ describe("root protocol", () => {
     ]) {
       await expect(
         verifyHashSignature({
-          publicKeyBase64: key.publicKeyBase64,
+          publicKeyDer: key.publicKeyDer,
           payloadHex: request.payloadHex,
           signatureBase64: bytesToBase64(bytes),
         }),
@@ -426,12 +426,12 @@ describe("root protocol", () => {
       { payloadHex: "" },
       { payloadHex: "abc" },
       { payloadHex: "zz".repeat(32) },
-      { publicKeyBase64: "" },
-      { publicKeyBase64: bytesToBase64(new Uint8Array(31)) },
+      { publicKeyDer: "" },
+      { publicKeyDer: bytesToBase64(new Uint8Array(31)) },
     ]) {
       await expect(
         verifyHashSignature({
-          publicKeyBase64: key.publicKeyBase64,
+          publicKeyDer: key.publicKeyDer,
           payloadHex: request.payloadHex,
           signatureBase64: bytesToBase64(signature),
           ...input,
@@ -452,7 +452,7 @@ describe("root protocol", () => {
     }
     await expect(
       verifyHashSignature({
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         payloadHex: request.payloadHex,
         signatureBase64: bytesToBase64(malleable),
       }),
@@ -470,7 +470,7 @@ describe("root protocol", () => {
     const signature = await key.sign(messageHex);
     await expect(
       verifyMessageSignature({
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         message,
         signatureBase64: bytesToBase64(signature),
       }),
@@ -478,7 +478,7 @@ describe("root protocol", () => {
     // A message is not a Canton hash: the hash check never accepts it.
     await expect(
       verifyHashSignature({
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         payloadHex: messageHex,
         signatureBase64: bytesToBase64(signature),
       }),
@@ -487,21 +487,21 @@ describe("root protocol", () => {
     altered[0] = (altered[0] ?? 0) ^ 1;
     await expect(
       verifyMessageSignature({
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         message: altered,
         signatureBase64: bytesToBase64(signature),
       }),
     ).resolves.toBe(false);
     await expect(
       verifyMessageSignature({
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         message,
         signatureBase64: bytesToBase64(signature.slice(0, 63)),
       }),
     ).resolves.toBe(false);
     await expect(
       verifyMessageSignature({
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         message,
         signatureBase64: "not base64!",
       }),
@@ -527,14 +527,14 @@ describe("root protocol", () => {
         try {
           await expect(
             verifyHashSignature({
-              publicKeyBase64: key.publicKeyBase64,
+              publicKeyDer: key.publicKeyDer,
               payloadHex: request.payloadHex,
               signatureBase64,
             }),
           ).resolves.toBe(false);
           await expect(
             verifyMessageSignature({
-              publicKeyBase64: key.publicKeyBase64,
+              publicKeyDer: key.publicKeyDer,
               message,
               signatureBase64: messageSignatureBase64,
             }),
@@ -551,14 +551,14 @@ describe("root protocol", () => {
     try {
       await expect(
         verifyHashSignature({
-          publicKeyBase64: key.publicKeyBase64,
+          publicKeyDer: key.publicKeyDer,
           payloadHex: request.payloadHex,
           signatureBase64,
         }),
       ).resolves.toBe(false);
       await expect(
         verifyMessageSignature({
-          publicKeyBase64: key.publicKeyBase64,
+          publicKeyDer: key.publicKeyDer,
           message,
           signatureBase64: messageSignatureBase64,
         }),
@@ -581,7 +581,7 @@ describe("root protocol", () => {
 
   it("reads a prepared operation's fingerprint as a canonical Canton hash", async () => {
     const key = await createKey();
-    const fingerprint = cantonPublicKeyFingerprint(key.publicKeyBase64);
+    const fingerprint = cantonPublicKeyFingerprint(key.publicKeyDer);
     expect(
       parseCantonPrivyPreparedOperation(
         preparedFor(key, { publicKeyFingerprint: ` ${fingerprint}\t` }),
@@ -604,10 +604,10 @@ describe("root protocol", () => {
 
   it("matches a prepared party's hint only through a Daml-LF party ID", async () => {
     const key = await createKey();
-    const fingerprint = cantonPublicKeyFingerprint(key.publicKeyBase64);
+    const fingerprint = cantonPublicKeyFingerprint(key.publicKeyDer);
     const expected = {
       audience: "fairmint-apiv2",
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       maxTtlMs: 5 * 60_000,
       now: () => Date.parse("2026-07-09T12:01:00.000Z"),
       purpose: "external-party-topology",
@@ -651,7 +651,7 @@ describe("root protocol", () => {
   });
 });
 
-const MANAGED: TestAuth = { type: "managed", publicKeyBase64: "" };
+const MANAGED: TestAuth = { type: "managed", publicKeyDer: "" };
 
 /** A backend served over the fetch client, as a browser reaches it. */
 async function userSignedSetup(
@@ -660,9 +660,7 @@ async function userSignedSetup(
     readonly confirm?: CantonPrivyAppConfirm;
     readonly now?: () => number;
     readonly sign?: (message: Uint8Array) => Promise<Uint8Array>;
-    readonly client?: (
-      inner: CantonPrivyCip103Client,
-    ) => CantonPrivyCip103Client;
+    readonly client?: (inner: CantonPrivyTransport) => CantonPrivyTransport;
     readonly partyLedger?: ReturnType<typeof createTestPartyLedger>;
   } = {},
 ) {
@@ -671,7 +669,7 @@ async function userSignedSetup(
     ...(options.now ? { now: options.now } : {}),
     ...(options.partyLedger ? { partyLedger: options.partyLedger } : {}),
   });
-  const inner = createCantonPrivyFetchClient({
+  const inner = createCantonPrivyFetchTransport({
     url: "/api/canton",
     fetch: async (_url, init) => {
       const response = await backend.handle(JSON.parse(String(init?.body)), {
@@ -697,7 +695,7 @@ async function userSignedSetup(
   );
   const confirm = vi.fn(options.confirm ?? (async () => true));
   const wallet = {
-    kind: "user-signed" as const,
+    kind: "user" as const,
     privyWallet: {
       ...privyCantonWallet(key),
       ...options.privyWallet,
@@ -709,7 +707,7 @@ async function userSignedSetup(
     onboardUserSignedParty({
       wallet,
       audience: AUDIENCE,
-      backend: options.client ? options.client(inner) : inner,
+      transport: options.client ? options.client(inner) : inner,
       requestId: input.requestId ?? "request-1",
       partyHint: input.partyHint ?? "alice",
       ...(options.now ? { now: options.now } : {}),
@@ -717,7 +715,7 @@ async function userSignedSetup(
   return { key, wallet, signRawHash, confirm, partyLedger, onboard };
 }
 
-describe("user-signed onboarding", () => {
+describe("user onboarding", () => {
   it("refuses a topology the backend cannot bind to the request before the app or Privy sees it", async () => {
     for (const [why, tamper] of TAMPERED_TOPOLOGIES) {
       const { signRawHash, confirm, partyLedger, onboard } =
@@ -737,9 +735,9 @@ describe("user-signed onboarding", () => {
       await userSignedSetup();
     const result = await onboard();
     expect(result).toMatchObject({
-      walletKind: "user-signed",
+      walletKind: "user",
       partyId: key.partyId,
-      publicKeyBase64: canonicalCantonPublicKey(key.publicKeyBase64),
+      publicKeyDer: canonicalCantonPublicKey(key.publicKeyDer),
       outcome: "created",
       receipt: { partyId: key.partyId, outcome: "created" },
     });
@@ -838,7 +836,7 @@ describe("user-signed onboarding", () => {
   });
 
   it("keeps a backend refusal made before the ledger as it is", async () => {
-    const refusal = new CantonPrivyCip103Error(-32602, "Bad signature.", {
+    const refusal = new CantonProviderError(-32602, "Bad signature.", {
       submitted: false,
     });
     const { partyLedger, onboard } = await userSignedSetup({
@@ -916,7 +914,7 @@ describe("user-signed onboarding", () => {
       onboardUserSignedParty({
         wallet: { ...wallet, appConfirm: undefined as never },
         audience: AUDIENCE,
-        backend: { call: vi.fn() },
+        transport: { call: vi.fn() },
         partyHint: "alice",
       }),
     ).rejects.toThrowError(/appConfirm is required/u);
@@ -1116,11 +1114,11 @@ describe("server identity", () => {
       wallet_client_type: "privy",
       address: key.address,
     };
-    expect(key.address).toBe(cantonPublicKeyFingerprint(key.publicKeyBase64));
+    expect(key.address).toBe(cantonPublicKeyFingerprint(key.publicKeyDer));
     expect(
       findPrivyIdentityLinkedCantonKey({
         verifiedIdentity: { linked_accounts: JSON.stringify([account]) },
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
       }),
     ).toEqual({ address: key.address, raw: account });
     // @privy-io/server-auth's camelCase form.
@@ -1136,7 +1134,7 @@ describe("server identity", () => {
             },
           ],
         },
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
       }),
     ).toMatchObject({ address: key.address });
   });
@@ -1162,7 +1160,7 @@ describe("server identity", () => {
       expect(
         findPrivyIdentityLinkedCantonKey({
           verifiedIdentity: { linked_accounts: [account] },
-          publicKeyBase64: key.publicKeyBase64,
+          publicKeyDer: key.publicKeyDer,
         }),
         JSON.stringify(account),
       ).toBeNull();
@@ -1174,13 +1172,13 @@ describe("server identity", () => {
     expect(() =>
       assertPrivyIdentityLinkedCantonKey({
         verifiedIdentity: { linked_accounts: [] },
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
       }),
     ).toThrowError(/not a Privy canton wallet linked/u);
     expect(() =>
       assertPrivyIdentityLinkedCantonKey({
         verifiedIdentity: null,
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
       }),
     ).toThrowError(/verified Privy identity is required/u);
   });
@@ -1189,18 +1187,18 @@ describe("server identity", () => {
 describe("Privy canton wallet keys", () => {
   it("reads Privy's 00-prefixed hex key, with or without 0x, and the raw 32 bytes", async () => {
     const key = await createKey();
-    const hex = toHex(base64ToBytes(key.publicKeyBase64));
-    const der = canonicalCantonPublicKey(key.publicKeyBase64);
+    const hex = toHex(base64ToBytes(key.publicKeyDer));
+    const der = canonicalCantonPublicKey(key.publicKeyDer);
     for (const value of [
       `00${hex}`,
       `0x00${hex}`,
       hex,
       `0X${hex.toUpperCase()}`,
     ]) {
-      expect(privyCantonPublicKeyToBase64(value), value).toBe(der);
+      expect(privyCantonPublicKeyToDer(value), value).toBe(der);
     }
     expect(
-      privyCantonWalletPublicKeyBase64({
+      privyCantonWalletPublicKeyDer({
         address: key.address,
         publicKey: `00${hex}`,
       }),
@@ -1210,9 +1208,9 @@ describe("Privy canton wallet keys", () => {
   it("refuses a malformed key, and an address that is not exactly the key's fingerprint", async () => {
     const key = await createKey();
     const other = await createKey();
-    const hex = toHex(base64ToBytes(key.publicKeyBase64));
+    const hex = toHex(base64ToBytes(key.publicKeyDer));
     for (const value of [`01${hex}`, `00${hex}00`, hex.slice(2), "zz", ""]) {
-      expect(() => privyCantonPublicKeyToBase64(value), value).toThrowError(
+      expect(() => privyCantonPublicKeyToDer(value), value).toThrowError(
         CantonPrivyError,
       );
     }
@@ -1222,7 +1220,7 @@ describe("Privy canton wallet keys", () => {
       key.address.slice(4),
     ]) {
       expect(() =>
-        privyCantonWalletPublicKeyBase64({ address, publicKey: `00${hex}` }),
+        privyCantonWalletPublicKeyDer({ address, publicKey: `00${hex}` }),
       ).toThrowError(
         expect.objectContaining({
           code: "WALLET_PUBLIC_KEY_MISMATCH",
@@ -1232,13 +1230,13 @@ describe("Privy canton wallet keys", () => {
   });
 });
 
-describe("privy-managed wallet resolution and onboarding", () => {
+describe("server wallet resolution and onboarding", () => {
   async function managedSetup(
     options: {
       readonly existing?: boolean;
       readonly now?: () => number;
       readonly policy?: Parameters<typeof allowAllPolicy>[0];
-      readonly rawSign?: PrivyManagedWalletAdapter["rawSign"];
+      readonly rawSign?: CantonPrivyServerWalletAdapter["rawSign"];
       readonly partyLedger?: ReturnType<typeof createTestPartyLedger>;
     } = {},
   ) {
@@ -1268,7 +1266,7 @@ describe("privy-managed wallet resolution and onboarding", () => {
         backend,
         auth: (account): TestAuth => ({
           type: "managed",
-          publicKeyBase64: account.publicKeyBase64,
+          publicKeyDer: account.publicKeyDer,
         }),
         requestId: "request-1",
         partyHint: "treasury",
@@ -1305,7 +1303,7 @@ describe("privy-managed wallet resolution and onboarding", () => {
     const { key, adapter, policy, partyLedger, wallet, onboard } =
       await managedSetup();
     await expect(onboard()).resolves.toMatchObject({
-      walletKind: "privy-managed",
+      walletKind: "server",
       partyId: `treasury::${key.fingerprint}`,
       outcome: "created",
     });
@@ -1324,7 +1322,7 @@ describe("privy-managed wallet resolution and onboarding", () => {
       "displayName",
       "externalId",
       "idempotencyKey",
-      "ownerAuthorizationPublicKeyDerBase64",
+      "ownerAuthorizationPublicKeyDer",
       "policyIds",
     ]);
     expect(policy.authorize).toHaveBeenCalledTimes(1);
@@ -1349,9 +1347,8 @@ describe("privy-managed wallet resolution and onboarding", () => {
         walletId: "wallet-1",
         externalId: input.externalId,
         address: address === "invalid" ? key.fingerprint.slice(4) : address,
-        publicKeyBase64: key.publicKeyBase64,
-        ownerAuthorizationPublicKeyDerBase64:
-          input.ownerAuthorizationPublicKeyDerBase64,
+        publicKeyDer: key.publicKeyDer,
+        ownerAuthorizationPublicKeyDer: input.ownerAuthorizationPublicKeyDer,
         additionalSignerIds: [],
         policyIds: input.policyIds,
       }));
@@ -1371,7 +1368,7 @@ describe("privy-managed wallet resolution and onboarding", () => {
         await managedSetup();
       // canonicalCantonPublicKey gives DER SPKI: the raw key is its last 32 bytes.
       const raw = base64ToBytes(
-        canonicalCantonPublicKey(key.publicKeyBase64),
+        canonicalCantonPublicKey(key.publicKeyDer),
       ).slice(-32);
       expect(raw).toHaveLength(32);
       const address =
@@ -1382,12 +1379,12 @@ describe("privy-managed wallet resolution and onboarding", () => {
           : /^G[A-Z2-7]{55}$/u,
       );
       for (const lookup of ["find", "create"] as const) {
-        const record = (externalId: string): PrivyManagedWalletRecord => ({
+        const record = (externalId: string): PrivyServerWalletRecord => ({
           walletId: "wallet-1",
           externalId,
           address,
-          publicKeyBase64: key.publicKeyBase64,
-          ownerAuthorizationPublicKeyDerBase64: "x",
+          publicKeyDer: key.publicKeyDer,
+          ownerAuthorizationPublicKeyDer: "x",
           additionalSignerIds: [],
           policyIds: ["policy-1"],
         });
@@ -1453,7 +1450,7 @@ describe("privy-managed wallet resolution and onboarding", () => {
           ...wallet,
           authorizationKey: {
             keyRef: "ssm://stage/invalid-canton-key",
-            publicKeyDerBase64: bytesToBase64(invalidDer),
+            publicKeyDer: bytesToBase64(invalidDer),
           },
         },
       }),
@@ -1465,16 +1462,16 @@ describe("privy-managed wallet resolution and onboarding", () => {
     const { adapter, authorizationKey, policy, partyLedger, wallet, onboard } =
       await managedSetup();
     const secretRef = "ssm://stage/secret-ref-XYZ";
-    const der = authorizationKey.publicKeyDerBase64;
+    const der = authorizationKey.publicKeyDer;
     for (const value of [
       undefined,
       null,
       {},
       { keyRef: secretRef },
-      { keyRef: "", publicKeyDerBase64: der },
-      { keyRef: "   ", publicKeyDerBase64: der },
-      { keyRef: secretRef, publicKeyDerBase64: "" },
-      { keyRef: secretRef, publicKeyDerBase64: "not base64!" },
+      { keyRef: "", publicKeyDer: der },
+      { keyRef: "   ", publicKeyDer: der },
+      { keyRef: secretRef, publicKeyDer: "" },
+      { keyRef: secretRef, publicKeyDer: "not base64!" },
     ]) {
       const name = JSON.stringify(value) ?? "undefined";
       // allowCreate: deny by default even where a wallet may be created.
@@ -1523,10 +1520,10 @@ describe("privy-managed wallet resolution and onboarding", () => {
       walletId: 42,
       externalId: "wallet-external-id",
       address: "invalid",
-      publicKeyBase64: "invalid",
-      ownerAuthorizationPublicKeyDerBase64: "invalid",
+      publicKeyDer: "invalid",
+      ownerAuthorizationPublicKeyDer: "invalid",
       policyIds: ["policy-1"],
-    } as unknown as PrivyManagedWalletRecord);
+    } as unknown as PrivyServerWalletRecord);
     await expect(onboard()).rejects.toMatchObject({
       code: "PRIVY_INVALID_RESPONSE",
       phase: "wallet",
@@ -1536,10 +1533,10 @@ describe("privy-managed wallet resolution and onboarding", () => {
   it("refuses a single-key record without additionalSignerIds, found or created, before the policy or any signature", async () => {
     // A record as an adapter written before organization wallets returns it: no additional_signers at all.
     const withoutSigners = (
-      record: PrivyManagedWalletRecord | null,
-    ): PrivyManagedWalletRecord => {
+      record: PrivyServerWalletRecord | null,
+    ): PrivyServerWalletRecord => {
       const { additionalSignerIds: _signers, ...rest } = record!;
-      return rest as unknown as PrivyManagedWalletRecord;
+      return rest as unknown as PrivyServerWalletRecord;
     };
     for (const lookup of ["find", "create"] as const) {
       const { adapter, policy, partyLedger, onboard } = await managedSetup({
@@ -1630,7 +1627,7 @@ describe("privy-managed wallet resolution and onboarding", () => {
     const { key, adapter, policy, partyLedger, onboard } = await managedSetup();
     const first = await onboard();
     expect(first).toMatchObject({
-      walletKind: "privy-managed",
+      walletKind: "server",
       partyId: `treasury::${key.fingerprint}`,
       outcome: "created",
     });
@@ -1653,9 +1650,7 @@ describe("privy-managed wallet resolution and onboarding", () => {
     );
     const again = await onboard({ allowCreate: false });
     expect(again.outcome).toBe("recovered");
-    expect(again.publicKeyBase64).toBe(
-      canonicalCantonPublicKey(key.publicKeyBase64),
-    );
+    expect(again.publicKeyDer).toBe(canonicalCantonPublicKey(key.publicKeyDer));
     expect(adapter.rawSign).toHaveBeenCalledTimes(1);
     expect(partyLedger.allocate).toHaveBeenCalledTimes(1);
     // A lookup that misses the party: the allocation is idempotent and reports it already existed.

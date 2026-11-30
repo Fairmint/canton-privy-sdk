@@ -6,7 +6,7 @@
  */
 
 import { parsePartyId } from "@fairmint/canton-protocol/party";
-import type { CantonPrivyCip103Account } from "../core/cip103-types.js";
+import type { Cip103Account } from "../core/cip103-types.js";
 import { base64ToBytes, bytesToBase64 } from "../core/encoding.js";
 import {
   CantonPrivyError,
@@ -15,11 +15,11 @@ import {
 import type { CantonPrivySigningIntent } from "../core/intent.js";
 import type { CantonPrivyWalletKind } from "../core/party.js";
 import {
-  CantonPrivyCip103Error,
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+  CantonProviderError,
+  CIP103_ERROR_CODES as CODES,
 } from "../core/rpc-errors.js";
 import { CANTON_PRIVY_SDK_VERSION } from "../core/version.js";
-import type { CantonPrivyCip103Client } from "../core/wire.js";
+import type { CantonPrivyTransport } from "../core/wire.js";
 import {
   hasOnlyKeys,
   isBoundedIdentifier,
@@ -29,7 +29,7 @@ import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,
 } from "../internal/keys.js";
-import { CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS } from "../internal/lifetime.js";
+import { DEFAULT_PREPARED_TTL_MS } from "../internal/lifetime.js";
 import { registerCantonPrivyProvider } from "../internal/registry.js";
 import { ledgerApi, prepareExecuteAndWait, signMessage } from "./requests.js";
 import {
@@ -39,19 +39,16 @@ import {
 } from "./seam.js";
 
 /** A CIP-0103 provider (EIP-1193 style). Assignable to `@fairmint/canton-node-sdk`'s `Cip103Provider`. */
-export interface CantonPrivyCip103Provider {
+export interface Cip103Provider {
   request(args: {
     readonly method: string;
     readonly params?: unknown;
   }): Promise<unknown>;
-  on(
-    event: string,
-    listener: (...args: unknown[]) => void,
-  ): CantonPrivyCip103Provider;
+  on(event: string, listener: (...args: unknown[]) => void): Cip103Provider;
   removeListener(
     event: string,
     listener: (...args: unknown[]) => void,
-  ): CantonPrivyCip103Provider;
+  ): Cip103Provider;
   emit(event: string, ...args: unknown[]): boolean;
 }
 
@@ -63,7 +60,7 @@ export interface CantonPrivyCip103Provider {
 export interface Cip103SigningSeam<TContext> {
   readonly kind: CantonPrivyWalletKind;
   /** The wallet's Ed25519 key, canonical DER base64. */
-  readonly publicKeyBase64: string;
+  readonly publicKeyDer: string;
   readonly providerType: "browser" | "remote";
   readonly authorize: (
     intent: CantonPrivySigningIntent,
@@ -91,28 +88,28 @@ export interface ProviderState {
 
 /** What one provider's requests share, built once by {@link createCip103ProviderCore}. */
 export interface ProviderContext<TContext> {
-  readonly publicKeyBase64: string;
+  readonly publicKeyDer: string;
   readonly fingerprint: string;
   readonly partyId: string;
   readonly audience: string;
-  readonly client: CantonPrivyCip103Client;
+  readonly client: CantonPrivyTransport;
   readonly maxPreparedTtlMs: number;
   readonly now: () => number;
   readonly abortPhase: CantonPrivyErrorPhase;
-  readonly wireAccount: CantonPrivyCip103Account;
+  readonly wireAccount: Cip103Account;
   readonly state: ProviderState;
   readonly fail: (
     code: number,
     message: string,
     data?: Readonly<Record<string, unknown>>,
-  ) => CantonPrivyCip103Error;
+  ) => CantonProviderError;
   readonly requireConnected: (data?: Readonly<Record<string, unknown>>) => void;
   readonly track: () => {
     readonly signal: AbortSignal;
     readonly release: () => boolean;
   };
   readonly acquire: () => void;
-  readonly provider: CantonPrivyCip103Provider;
+  readonly provider: Cip103Provider;
   readonly seam: Cip103SigningSeam<TContext>;
   readonly allowMessage: ((message: string) => boolean) | undefined;
 }
@@ -126,7 +123,7 @@ export interface ProviderContext<TContext> {
  *   policy denied it), 4900 (disconnected) or a not-submitted code (-32602, -32000, ...), each with
  *   `data.submitted: false`. After it, a ledger rejection is -32003 and anything else -32002 (do not resubmit).
  * - `signMessage`: Ed25519 over the message's UTF-8 bytes, base64. Only text of 64-8192 bytes without control
- *   characters. For `privy-managed`, a message is signed only if `allowMessage` allows it and the policy authorizes it.
+ *   characters. For `server`, a message is signed only if `allowMessage` allows it and the policy authorizes it.
  * - `ledgerApi`: relayed to the backend, which pins it to this party.
  */
 export function createCip103ProviderCore<TContext>(options: {
@@ -134,16 +131,16 @@ export function createCip103ProviderCore<TContext>(options: {
   readonly audience: string;
   readonly partyId: string;
   readonly networkId: string;
-  readonly client: CantonPrivyCip103Client;
+  readonly client: CantonPrivyTransport;
   readonly allowMessage?: (message: string) => boolean;
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
-}): CantonPrivyCip103Provider {
+}): Cip103Provider {
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
   const { seam } = options;
-  const publicKeyBase64 = canonicalCantonPublicKey(seam.publicKeyBase64);
-  const fingerprint = cantonPublicKeyFingerprint(publicKeyBase64);
+  const publicKeyDer = canonicalCantonPublicKey(seam.publicKeyDer);
+  const fingerprint = cantonPublicKeyFingerprint(publicKeyDer);
   const partyId = options.partyId;
   const parsed = parsePartyId(partyId);
   if (
@@ -172,11 +169,11 @@ export function createCip103ProviderCore<TContext>(options: {
   }
   const allowMessage = options.allowMessage;
   const maxPreparedTtlMs = validateRequestTtl(
-    options.maxPreparedTtlMs ?? CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+    options.maxPreparedTtlMs ?? DEFAULT_PREPARED_TTL_MS,
   );
   const now = options.now ?? Date.now;
   const abortPhase: CantonPrivyErrorPhase =
-    seam.kind === "privy-managed" ? "raw-sign" : "browser-sign";
+    seam.kind === "server" ? "raw-sign" : "browser-sign";
 
   const account = Object.freeze({
     primary: true,
@@ -184,14 +181,14 @@ export function createCip103ProviderCore<TContext>(options: {
     status: "allocated",
     hint,
     // The raw 32-byte key, as CIP-0103 wallets report it.
-    publicKey: bytesToBase64(base64ToBytes(publicKeyBase64).slice(-32)),
+    publicKey: bytesToBase64(base64ToBytes(publicKeyDer).slice(-32)),
     namespace: fingerprint,
     networkId,
     signingProviderId: "privy",
   });
-  const wireAccount: CantonPrivyCip103Account = Object.freeze({
+  const wireAccount: Cip103Account = Object.freeze({
     partyId,
-    publicKeyBase64,
+    publicKeyDer,
   });
 
   const state: ProviderState = { connected: true, busy: false };
@@ -202,7 +199,7 @@ export function createCip103ProviderCore<TContext>(options: {
     code: number,
     message: string,
     data?: Readonly<Record<string, unknown>>,
-  ) => new CantonPrivyCip103Error(code, message, data);
+  ) => new CantonProviderError(code, message, data);
   const connection = () => ({
     isConnected: state.connected,
     isNetworkConnected: state.connected,
@@ -245,12 +242,12 @@ export function createCip103ProviderCore<TContext>(options: {
     state.busy = true;
   };
 
-  const provider: CantonPrivyCip103Provider = {
+  const provider: Cip103Provider = {
     async request(args) {
       try {
         return await dispatch(args);
       } catch (error) {
-        if (error instanceof CantonPrivyCip103Error) throw error;
+        if (error instanceof CantonProviderError) throw error;
         throw fail(CODES.internalError, "The Privy Canton provider failed.");
       }
     },
@@ -282,7 +279,7 @@ export function createCip103ProviderCore<TContext>(options: {
   };
 
   const ctx: ProviderContext<TContext> = {
-    publicKeyBase64,
+    publicKeyDer,
     fingerprint,
     partyId,
     audience,

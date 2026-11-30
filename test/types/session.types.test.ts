@@ -2,7 +2,7 @@
  * The structural seams with `@fairmint/canton-node-sdk/wallets` (wave-2 contract, section 3) and with
  * `@privy-io/react-auth/extended-chains`: privy-sdk depends on neither, so these are verbatim local copies of their
  * shapes. `asWalletOption()` must stay assignable to node-sdk's `LiveWalletOption`, node-sdk's `WriteLatch` to
- * `CantonPrivyWriteLatch`, and Privy's hooks and linked wallet to the session's hook state and the user-signed wallet.
+ * `CantonPrivyWriteLatch`, and Privy's hooks and linked wallet to the session's hook state and the user wallet.
  */
 import { describe, expect, it } from "vitest";
 
@@ -10,10 +10,10 @@ import {
   createCantonPrivySession,
   privyCantonEmbeddedWallets,
   type CantonPrivyHookState,
-  type CantonPrivyUserSignedWallet,
+  type CantonPrivyUserWallet,
   type CantonPrivyWriteLatch,
   type PrivyCantonBrowserWallet,
-  type StorageLike,
+  type CantonPrivyStorageLike,
 } from "../../src/browser.js";
 
 // --- Privy copies (@privy-io/react-auth 3.52.1 dist/dts/extended-chains.d.ts, types-*.d.ts; @privy-io/api-types) ---
@@ -146,7 +146,7 @@ type NodeStorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 describe("the node-sdk seam", () => {
   it("asWalletOption() is a node-sdk live wallet option", () => {
     const session = createCantonPrivySession<PrivyCantonBrowserWallet>({
-      backend: () => ({ call: async () => ({}) as never }),
+      transport: () => ({ call: async () => ({}) as never }),
       loadContext: async () => ({ audience: "a", networkId: "canton:devnet" }),
       confirm: async () => false,
       storage: null,
@@ -160,30 +160,30 @@ describe("the node-sdk seam", () => {
   });
 
   it("node-sdk's latch and storage satisfy privy-sdk's", () => {
-    const accept = (latch: CantonPrivyWriteLatch, storage: StorageLike) => [
-      latch,
-      storage,
-    ];
+    const accept = (
+      latch: CantonPrivyWriteLatch,
+      storage: CantonPrivyStorageLike,
+    ) => [latch, storage];
     const latch = null as unknown as WriteLatch;
     const storage = null as unknown as NodeStorageLike;
-    const reverse: NodeStorageLike = null as unknown as StorageLike;
+    const reverse: NodeStorageLike = null as unknown as CantonPrivyStorageLike;
     expect(accept(latch, storage)).toHaveLength(2);
     expect(reverse).toBeNull();
   });
 
-  it("Privy's extended-chains hooks and linked wallet fit the session and the user-signed wallet", () => {
+  it("Privy's extended-chains hooks and linked wallet fit the session and the user wallet", () => {
     const linked = null as unknown as PrivyWalletWithMetadata;
     for (const signRawHash of [
       null as unknown as SignRawHash<CurveSigningChainType025>,
       null as unknown as SignRawHash<CurveSigningChainType027>,
     ]) {
-      const wallet: CantonPrivyUserSignedWallet<PrivyWalletWithMetadata> = {
-        kind: "user-signed",
+      const wallet: CantonPrivyUserWallet<PrivyWalletWithMetadata> = {
+        kind: "user",
         privyWallet: linked,
         signRawHash,
         appConfirm: async () => true,
       };
-      expect(wallet.kind).toBe("user-signed");
+      expect(wallet.kind).toBe("user");
     }
     const state: CantonPrivyHookState = {
       ready: true,

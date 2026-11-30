@@ -8,10 +8,10 @@ import {
   isCantonProtocolError,
   isPartyHint,
 } from "@fairmint/canton-protocol/party";
-import type { CantonPrivyCip103Account } from "../../core/cip103-types.js";
+import type { Cip103Account } from "../../core/cip103-types.js";
 import { CantonPrivyError } from "../../core/errors.js";
-import { CANTON_PRIVY_CIP103_ERROR_CODES as CODES } from "../../core/rpc-errors.js";
-import type { CantonPrivyCip103Wire } from "../../core/wire.js";
+import { CIP103_ERROR_CODES as CODES } from "../../core/rpc-errors.js";
+import type { CantonPrivyRpcOps } from "../../core/wire.js";
 import {
   hasOnlyKeys,
   isBoundedIdentifier,
@@ -27,7 +27,7 @@ import {
   partyRefusalData,
 } from "./errors.js";
 import { assertActor, currentSignersDigest } from "./organization-op.js";
-import type { CantonPrivyPartyLedger } from "./ports.js";
+import type { CantonPartyPort } from "./ports.js";
 import { resolveSynchronizer } from "./prepare.js";
 
 /** The most party hints one `listParties` looks up exactly, bounding its participant lookups. */
@@ -70,10 +70,10 @@ export async function participantUid<TAuth>(
 export async function prepareParty<TAuth>(
   ctx: BackendContext<TAuth>,
   party: NonNullable<BackendContext<TAuth>["onboarding"]>,
-  account: CantonPrivyCip103Account,
+  account: Cip103Account,
   params: unknown,
   auth: TAuth,
-): Promise<CantonPrivyCip103Wire["prepareParty"]["result"]> {
+): Promise<CantonPrivyRpcOps["prepareParty"]["result"]> {
   const {
     organization,
     organizationPartyMaxTtlMs,
@@ -98,7 +98,7 @@ export async function prepareParty<TAuth>(
   if (
     partyHint.includes("::") ||
     account.partyId !==
-      `${partyHint}::${cantonPublicKeyFingerprint(account.publicKeyBase64)}`
+      `${partyHint}::${cantonPublicKeyFingerprint(account.publicKeyDer)}`
   ) {
     throw badParams("partyHint must be the account's party hint.");
   }
@@ -164,12 +164,12 @@ export async function prepareParty<TAuth>(
     throw fail(CODES.invalidInput, "Party not allowed.");
   }
   const synchronizerId = await resolveSynchronizer(ctx, undefined, []);
-  let topology: Awaited<ReturnType<CantonPrivyPartyLedger["generateTopology"]>>;
+  let topology: Awaited<ReturnType<CantonPartyPort["generateTopology"]>>;
   try {
     topology = await party.ledger.generateTopology({
       partyHint,
-      publicKeyBase64: account.publicKeyBase64,
-      publicKeyFingerprint: cantonPublicKeyFingerprint(account.publicKeyBase64),
+      publicKeyDer: account.publicKeyDer,
+      publicKeyFingerprint: cantonPublicKeyFingerprint(account.publicKeyDer),
       synchronizerId,
     });
   } catch (error) {
@@ -200,7 +200,7 @@ export async function prepareParty<TAuth>(
     topology.multiHashHex,
     {
       partyId: account.partyId,
-      publicKeyBase64: account.publicKeyBase64,
+      publicKeyDer: account.publicKeyDer,
       participantUid: await participantUid(ctx, party),
     },
   );
@@ -219,7 +219,7 @@ export async function prepareParty<TAuth>(
       requestId,
       purpose: "external-party-topology",
       partyId: account.partyId,
-      publicKeyBase64: account.publicKeyBase64,
+      publicKeyDer: account.publicKeyDer,
       synchronizerId,
       payloadHex: checked.multiHashHex,
       context: { partyHint },
@@ -246,10 +246,10 @@ export async function prepareParty<TAuth>(
 export async function findParty<TAuth>(
   ctx: BackendContext<TAuth>,
   party: NonNullable<BackendContext<TAuth>["onboarding"]>,
-  account: CantonPrivyCip103Account,
+  account: Cip103Account,
   params: unknown,
   auth: TAuth,
-): Promise<CantonPrivyCip103Wire["findParty"]["result"]> {
+): Promise<CantonPrivyRpcOps["findParty"]["result"]> {
   const { fail, badParams } = ctx;
   if (
     !isRecord(params) ||
@@ -259,9 +259,7 @@ export async function findParty<TAuth>(
     throw badParams("findParty takes { partyHint }.");
   }
   const partyHint = params["partyHint"];
-  const publicKeyFingerprint = cantonPublicKeyFingerprint(
-    account.publicKeyBase64,
-  );
+  const publicKeyFingerprint = cantonPublicKeyFingerprint(account.publicKeyDer);
   if (
     partyHint.includes("::") ||
     account.partyId !== `${partyHint}::${publicKeyFingerprint}`
@@ -272,7 +270,7 @@ export async function findParty<TAuth>(
   try {
     found = await party.ledger.findParty({
       partyId: account.partyId,
-      publicKeyBase64: account.publicKeyBase64,
+      publicKeyDer: account.publicKeyDer,
       publicKeyFingerprint,
     });
   } catch (error) {
@@ -332,10 +330,10 @@ export async function findParty<TAuth>(
 export async function listParties<TAuth>(
   ctx: BackendContext<TAuth>,
   party: NonNullable<BackendContext<TAuth>["onboarding"]>,
-  account: CantonPrivyCip103Account,
+  account: Cip103Account,
   params: unknown,
   signal: AbortSignal | undefined,
-): Promise<CantonPrivyCip103Wire["listParties"]["result"]> {
+): Promise<CantonPrivyRpcOps["listParties"]["result"]> {
   const { fail, badParams } = ctx;
   const hintsParam = isRecord(params) ? params["hints"] : undefined;
   if (
@@ -353,8 +351,8 @@ export async function listParties<TAuth>(
       `listParties takes { hints? } with at most ${MAX_LISTED_HINTS} party hints.`,
     );
   }
-  const publicKeyBase64 = account.publicKeyBase64;
-  const publicKeyFingerprint = cantonPublicKeyFingerprint(publicKeyBase64);
+  const publicKeyDer = account.publicKeyDer;
+  const publicKeyFingerprint = cantonPublicKeyFingerprint(publicKeyDer);
   // A hint of at most 185 characters always gives a party ID of at most 255 (a fingerprint has 68): no hint passed
   // above names a party that cannot exist.
   const requestedHints = (hintsParam as string[] | undefined) ?? [];
@@ -370,7 +368,7 @@ export async function listParties<TAuth>(
       ...(signal ? { signal } : {}),
       listParties: async (request) =>
         (await ledger.listParties({
-          publicKeyBase64,
+          publicKeyDer,
           publicKeyFingerprint,
           ...(request.signal ? { signal: request.signal } : {}),
         })) as ExternalPartyListAnswer,
@@ -378,7 +376,7 @@ export async function listParties<TAuth>(
       findParty: async (request) =>
         (await ledger.findParty({
           partyId: request.partyId,
-          publicKeyBase64,
+          publicKeyDer,
           publicKeyFingerprint,
         })) as ExternalPartyLookupAnswer,
     });

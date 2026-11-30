@@ -2,22 +2,22 @@
 export { isCantonPrivyProvider } from "./internal/registry.js";
 /** Prepared-operation lifetime: the 5-minute default and the 24-hour ceiling (CIP-0107's end-user CC window). */
 export {
-  CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
-  CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+  DEFAULT_PREPARED_TTL_MS,
+  MAX_PREPARED_TTL_MS,
 } from "./internal/lifetime.js";
-export { CANTON_PRIVY_CIP103_MAX_REASON_LENGTH } from "./internal/reason.js";
-export type { CantonPrivyCip103Provider } from "./provider/core.js";
+export { MAX_REASON_LENGTH } from "./internal/reason.js";
+export type { Cip103Provider } from "./provider/core.js";
 export {
   type CantonSigningPurpose,
   type CantonPrivyPreparedOperation,
   type CantonPrivyOperationReceipt,
   type CantonPrivySignedSubmission,
-  CANTON_PRIVY_CIP103_PROTOCOL,
-  CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
-  type CantonPrivyCip103Wire,
+  RPC_PROTOCOL,
+  PROTOCOL_VERSION,
+  type CantonPrivyRpcOps,
   type CantonPrivyKnownParty,
   type CantonPrivyPartyList,
-  type CantonPrivyCip103Client,
+  type CantonPrivyTransport,
 } from "./core/wire.js";
 export {
   type CantonPrivyErrorPhase,
@@ -31,19 +31,19 @@ export {
  * Upper bound for an opaque binding token. The backend may carry its own signed state (for example a prepared Canton
  * transaction) in the token, so the bound is generous.
  */
-export { CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH } from "./internal/schemas.js";
+export { MAX_BINDING_TOKEN_LENGTH } from "./internal/schemas.js";
 export {
-  CANTON_PRIVY_CIP103_ERROR_CODES,
-  isCantonPrivyCip103ErrorCode,
-  type CantonPrivyCip103ErrorCategory,
-  CantonPrivyCip103Error,
+  CIP103_ERROR_CODES,
+  isCip103ErrorCode,
+  type CantonPrivyErrorCategory,
+  CantonProviderError,
   isCantonPrivyUserRejection,
 } from "./core/rpc-errors.js";
 export type {
-  CantonPrivyCip103CommandKind,
-  CantonPrivyCip103Command,
-  CantonPrivyCip103DisclosedContract,
-  CantonPrivyCip103Account,
+  Cip103CommandKind,
+  Cip103Command,
+  Cip103DisclosedContract,
+  Cip103Account,
 } from "./core/cip103-types.js";
 export {
   type CantonPrivyWalletKind,
@@ -56,27 +56,27 @@ export {
 
 // ---- H2: protocol ----
 export {
-  CANTON_PRIVY_TOKEN_WALLET_ACTIONS,
-  parseCantonPrivyTokenWalletCommand,
-  type CantonPrivyInstrumentId,
-  type CantonPrivyTokenWalletAction,
-  type CantonPrivyTokenWalletCommand,
+  DEFAULT_TOKEN_ACTIONS,
+  parseCantonTokenCommand,
+  type CantonInstrumentId,
+  type CantonTokenAction,
+  type CantonTokenCommand,
 } from "./internal/token-wallet.js";
 export {
   type CantonPrivyApprovalPrompt,
   type CantonPrivySigningIntent,
   type CantonPrivyApprovalDetail,
   type CantonPrivyIntentDescription,
-  type CantonPrivyKnownContracts,
-  type CantonPrivyKnownTransferOffer,
+  type CantonKnownContracts,
+  type CantonKnownTransferOffer,
   describeCantonPrivySigningIntent,
 } from "./core/intent.js";
 export { bytesToBase64, base64ToBytes, hexToBytes } from "./core/encoding.js";
 
 // ---- H3: privy ----
 export {
-  privyCantonPublicKeyToBase64,
-  privyCantonWalletPublicKeyBase64,
+  privyCantonPublicKeyToDer,
+  privyCantonWalletPublicKeyDer,
   normalizePrivySignatureBytes,
   deriveCantonPrivyStableId,
 } from "./core/privy-keys.js";

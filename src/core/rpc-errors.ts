@@ -1,10 +1,10 @@
-/** CIP-0103 provider errors: the numeric codes, their categories and `CantonPrivyCip103Error`. */
+/** CIP-0103 provider errors: the numeric codes, their categories and `CantonProviderError`. */
 
 import { readCip103Reason } from "../internal/reason.js";
 import { CantonPrivyError } from "./errors.js";
 
 /** CIP-0103 error codes (EIP-1193 and EIP-1474), as `ProviderRpcError.code`. */
-export const CANTON_PRIVY_CIP103_ERROR_CODES = {
+export const CIP103_ERROR_CODES = {
   userRejected: 4001,
   unauthorized: 4100,
   unsupportedMethod: 4200,
@@ -24,11 +24,11 @@ export const CANTON_PRIVY_CIP103_ERROR_CODES = {
 } as const;
 
 const CIP103_CODES: ReadonlySet<number> = new Set(
-  Object.values(CANTON_PRIVY_CIP103_ERROR_CODES),
+  Object.values(CIP103_ERROR_CODES),
 );
 
 /** Whether `value` is one of the CIP-0103 error codes. */
-export function isCantonPrivyCip103ErrorCode(value: unknown): value is number {
+export function isCip103ErrorCode(value: unknown): value is number {
   return typeof value === "number" && CIP103_CODES.has(value);
 }
 
@@ -45,7 +45,7 @@ export function isCantonPrivyCip103ErrorCode(value: unknown): value is number {
  *   `ValidationError`): usually a version mismatch between the client and the participant.
  * - `unknown`: anything else.
  */
-export type CantonPrivyCip103ErrorCategory =
+export type CantonPrivyErrorCategory =
   | "not-allowed"
   | "invalid-command"
   | "ledger-rejected"
@@ -61,10 +61,10 @@ export type CantonPrivyCip103ErrorCategory =
  *
  * `reason` is the app's own reason for a refusal, when the backend sent one in `data.reason` (for example the server's
  * `CantonPrivyPartyRefusedError` with a `reason`): a non-empty single-line string of at most
- * {@link CANTON_PRIVY_CIP103_MAX_REASON_LENGTH} characters, else left out. It is the app's value (a code or a
+ * {@link MAX_REASON_LENGTH} characters, else left out. It is the app's value (a code or a
  * sentence), shown or mapped by the app; the SDK never writes one.
  */
-export class CantonPrivyCip103Error extends Error {
+export class CantonProviderError extends Error {
   readonly code: number;
   declare readonly data?: Readonly<Record<string, unknown>>;
   declare readonly reason?: string;
@@ -75,7 +75,7 @@ export class CantonPrivyCip103Error extends Error {
     data?: Readonly<Record<string, unknown>>,
   ) {
     super(message);
-    this.name = "CantonPrivyCip103Error";
+    this.name = "CantonProviderError";
     this.code = code;
     if (data !== undefined) {
       Object.defineProperty(this, "data", {
@@ -97,7 +97,7 @@ export class CantonPrivyCip103Error extends Error {
 
 /**
  * Whether `error` is the user declining a signature, a normal outcome rather than a failure: a
- * {@link CantonPrivyCip103Error} (or any error object) with code 4001 (the provider's decline: the app's `appConfirm`
+ * {@link CantonProviderError} (or any error object) with code 4001 (the provider's decline: the app's `appConfirm`
  * resolving false, or the user cancelling Privy's MFA step), or a {@link CantonPrivyError} `USER_REJECTED` (onboarding's decline). A managed
  * policy denial (4001 with `data.backendCode: "MANAGED_POLICY_DENIED"`) is not the user, so it is false; so is any
  * other code, a string code `"4001"`, or a message that only reads like a decline.
@@ -105,9 +105,7 @@ export class CantonPrivyCip103Error extends Error {
 export function isCantonPrivyUserRejection(error: unknown): boolean {
   if (error instanceof CantonPrivyError) return error.code === "USER_REJECTED";
   if (typeof error !== "object" || error === null) return false;
-  if (
-    Reflect.get(error, "code") !== CANTON_PRIVY_CIP103_ERROR_CODES.userRejected
-  ) {
+  if (Reflect.get(error, "code") !== CIP103_ERROR_CODES.userRejected) {
     return false;
   }
   const data: unknown = Reflect.get(error, "data");

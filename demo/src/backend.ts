@@ -1,5 +1,5 @@
-import type { CantonPrivyCip103Client } from "@fairmint/canton-privy-sdk";
-import { createCantonPrivyFetchClient } from "@fairmint/canton-privy-sdk/browser";
+import type { CantonPrivyTransport } from "@fairmint/canton-privy-sdk";
+import { createCantonPrivyFetchTransport } from "@fairmint/canton-privy-sdk/browser";
 import type {
   WalletOwnershipChallenge,
   WalletOwnershipProof,
@@ -28,8 +28,8 @@ import type { ManagedOperationResult, SimulationState } from "./types";
  */
 export interface DemoBackend {
   readonly simulated: boolean;
-  /** What the user-signed provider and onboarding reach: the app server's one backend route. */
-  readonly client: CantonPrivyCip103Client;
+  /** What the user provider and onboarding reach: the app server's one backend route. */
+  readonly client: CantonPrivyTransport;
   /** Bumped by every reset: a token wallet opened before it refuses its writes (`createWallet`'s `isActive`). */
   readonly generation: number;
   /** Managed wallets are server-only: absent in the static build. */
@@ -96,7 +96,7 @@ export function createDemoBackend(): DemoBackend {
 
   return {
     simulated: false,
-    client: createCantonPrivyFetchClient({ url: CANTON_BACKEND_URL }),
+    client: createCantonPrivyFetchTransport({ url: CANTON_BACKEND_URL }),
     get generation() {
       return generation;
     },

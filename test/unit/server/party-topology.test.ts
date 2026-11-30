@@ -11,17 +11,17 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  CANTON_PRIVY_CIP103_PROTOCOL,
-  CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+  RPC_PROTOCOL,
+  PROTOCOL_VERSION,
   base64ToBytes,
   bytesToBase64,
 } from "../../../src/index.js";
 import { createCantonPrivyOperationIssuer } from "../../../src/internal/issuer.js";
 import {
-  createCantonPrivyCip103Backend,
+  createCantonPrivyBackend,
   createInMemoryCantonPrivyReplayStore,
-  type CantonPrivyCip103ErrorEvent,
-  type CantonPrivyPartyLedger,
+  type CantonPrivyBackendErrorEvent,
+  type CantonPartyPort,
 } from "../../../src/server.js";
 import {
   checkPartyTopology,
@@ -60,13 +60,13 @@ import {
 const hex = (base64: string) => Buffer.from(base64, "base64").toString("hex");
 const EXPECTED: ExpectedPartyTopology = {
   partyId: GENERATED_TOPOLOGY_PARTY_ID,
-  publicKeyBase64: GENERATED_TOPOLOGY_PUBLIC_KEY,
+  publicKeyDer: GENERATED_TOPOLOGY_PUBLIC_KEY,
   participantUid: GENERATED_TOPOLOGY_PARTICIPANT_UID,
 };
 const BASE: PartyTopologyInput = {
   partyId: EXPECTED.partyId,
   participants: [{ participantUid: EXPECTED.participantUid }],
-  keys: [{ publicKeyBase64: EXPECTED.publicKeyBase64 }],
+  keys: [{ publicKeyDer: EXPECTED.publicKeyDer }],
 };
 
 /** The check of `transactions` with the oracle's own hash of them, so only the binding can refuse. */
@@ -104,7 +104,7 @@ const keysField = (): ProtoField => [
       2,
       message([
         [2, 0, 4],
-        [3, 2, base64ToBytes(EXPECTED.publicKeyBase64)],
+        [3, 2, base64ToBytes(EXPECTED.publicKeyDer)],
         [5, 2, Uint8Array.of(1, 5, 4)],
         [6, 0, 1],
       ]),
@@ -256,7 +256,7 @@ describe("verifyPartyOnboardingTopology reads what the visualizer reads", () => 
     );
     return {
       partyId: EXPECTED.partyId,
-      publicKey: EXPECTED.publicKeyBase64,
+      publicKey: EXPECTED.publicKeyDer,
       threshold: theirs.threshold > 0 ? theirs.threshold : 1,
       participants:
         participants.length > 0 &&
@@ -316,7 +316,7 @@ describe("verifyPartyOnboardingTopology reads what the visualizer reads", () => 
     if (key!.keySpec !== 1) return "partySigningKeys.keys[0].keySpec";
     if (
       key!.publicKey !==
-      Buffer.from(derKey(EXPECTED.publicKeyBase64), "base64").toString("hex")
+      Buffer.from(derKey(EXPECTED.publicKeyDer), "base64").toString("hex")
     ) {
       return "partySigningKeys.keys[0].publicKey";
     }
@@ -340,8 +340,8 @@ describe("verifyPartyOnboardingTopology reads what the visualizer reads", () => 
           { participantUid: "other::1220" + "cd".repeat(32), permission: 1 },
         ],
         keys: [
-          { publicKeyBase64: EXPECTED.publicKeyBase64, usage: [4] },
-          { publicKeyBase64: EXPECTED.publicKeyBase64, format: 1, keySpec: 2 },
+          { publicKeyDer: EXPECTED.publicKeyDer, usage: [4] },
+          { publicKeyDer: EXPECTED.publicKeyDer, format: 1, keySpec: 2 },
         ],
         keysThreshold: 2,
         operation: 2,
@@ -356,7 +356,7 @@ describe("verifyPartyOnboardingTopology reads what the visualizer reads", () => 
           { participantUid: EXPECTED.participantUid, permission: 3 },
           { participantUid: "other::1220" + "cd".repeat(32), permission: 1 },
         ],
-        keys: [{ publicKeyBase64: EXPECTED.publicKeyBase64, usage: [4] }],
+        keys: [{ publicKeyDer: EXPECTED.publicKeyDer, usage: [4] }],
       },
       {
         ...BASE,
@@ -437,13 +437,13 @@ describe("checkPartyTopology", () => {
 
   it("accepts the expected key given raw instead of DER", () => {
     const raw = bytesToBase64(
-      base64ToBytes(EXPECTED.publicKeyBase64).subarray(12),
+      base64ToBytes(EXPECTED.publicKeyDer).subarray(12),
     );
     const vector = GENERATED_TOPOLOGY.v31;
     expect(
       checkPartyTopology(vector.topologyTransactions, hex(vector.multiHash), {
         ...EXPECTED,
-        publicKeyBase64: raw,
+        publicKeyDer: raw,
       }).ok,
     ).toBe(true);
   });
@@ -531,13 +531,13 @@ describe("checkPartyTopology", () => {
   });
 
   it("refuses a topology for another party, key or participant", async () => {
-    const otherKey = derKey((await createEd25519Key()).publicKeyBase64);
+    const otherKey = derKey((await createEd25519Key()).publicKeyDer);
     const fingerprint = EXPECTED.partyId.split("::")[1]!;
     const cases: [PartyTopologyInput, string][] = [
       [{ ...BASE, partyId: `bob::${fingerprint}` }, "party"],
       [{ ...BASE, partyId: `alice::1220${"ef".repeat(32)}` }, "party"],
       [
-        { ...BASE, keys: [{ publicKeyBase64: otherKey }] },
+        { ...BASE, keys: [{ publicKeyDer: otherKey }] },
         "partySigningKeys.keys[0].publicKey",
       ],
       [
@@ -568,12 +568,12 @@ describe("checkPartyTopology", () => {
         [
           encodePartyTopology({
             ...BASE,
-            keys: [{ publicKeyBase64: otherKey }],
+            keys: [{ publicKeyDer: otherKey }],
           }),
         ],
         {
           ...EXPECTED,
-          publicKeyBase64: otherKey,
+          publicKeyDer: otherKey,
         },
       ),
     ).toMatchObject({
@@ -586,12 +586,10 @@ describe("checkPartyTopology", () => {
   it("refuses anything more or other than the request: keys, thresholds, hosting, operation and serial", async () => {
     const extraParticipant = { participantUid: `evil::1220${"cd".repeat(32)}` };
     const key = BASE.keys[0]!;
-    const rawKey = bytesToBase64(
-      base64ToBytes(key.publicKeyBase64).subarray(12),
-    );
+    const rawKey = bytesToBase64(base64ToBytes(key.publicKeyDer).subarray(12));
     const cases: [PartyTopologyInput, string][] = [
       [
-        { ...BASE, keys: [{ ...key, format: 3, publicKeyBase64: rawKey }] },
+        { ...BASE, keys: [{ ...key, format: 3, publicKeyDer: rawKey }] },
         "partySigningKeys.keys[0].format",
       ],
       [
@@ -600,9 +598,7 @@ describe("checkPartyTopology", () => {
           keys: [
             key,
             {
-              publicKeyBase64: derKey(
-                (await createEd25519Key()).publicKeyBase64,
-              ),
+              publicKeyDer: derKey((await createEd25519Key()).publicKeyDer),
             },
           ],
         },
@@ -829,7 +825,7 @@ describe("checkPartyTopology", () => {
                 2,
                 message([
                   [2, 0, 4],
-                  [3, 2, base64ToBytes(EXPECTED.publicKeyBase64)],
+                  [3, 2, base64ToBytes(EXPECTED.publicKeyDer)],
                   [5, 0, 1],
                   [5, 0, 5],
                   [5, 0, 4],
@@ -856,7 +852,7 @@ describe("checkPartyTopology", () => {
                 2,
                 message([
                   [2, 0, 4],
-                  [3, 2, base64ToBytes(EXPECTED.publicKeyBase64)],
+                  [3, 2, base64ToBytes(EXPECTED.publicKeyDer)],
                   [4, 0, 2],
                   [5, 2, Uint8Array.of(1, 5, 4)],
                   [6, 0, 1],
@@ -1067,10 +1063,10 @@ describe("checkPartyTopology", () => {
 describe("the backend's party onboarding", () => {
   function envelope(op: string, key: TestKey, params: unknown) {
     return {
-      protocol: CANTON_PRIVY_CIP103_PROTOCOL,
-      version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+      protocol: RPC_PROTOCOL,
+      version: PROTOCOL_VERSION,
       op,
-      account: { partyId: key.partyId, publicKeyBase64: key.publicKeyBase64 },
+      account: { partyId: key.partyId, publicKeyDer: key.publicKeyDer },
       params,
     };
   }
@@ -1087,8 +1083,8 @@ describe("the backend's party onboarding", () => {
         await input.allocate();
       },
     );
-    const errors: CantonPrivyCip103ErrorEvent[] = [];
-    const backend = await createCantonPrivyCip103Backend<string>({
+    const errors: CantonPrivyBackendErrorEvent[] = [];
+    const backend = await createCantonPrivyBackend<string>({
       audience: AUDIENCE,
       secret: SECRET,
       replayStore: createInMemoryCantonPrivyReplayStore(),
@@ -1134,7 +1130,7 @@ describe("the backend's party onboarding", () => {
       requestId: "party-1",
       purpose: "external-party-topology",
       partyId: key.partyId,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       synchronizerId: SYNCHRONIZER,
       payloadHex,
       context: { partyHint },
@@ -1147,7 +1143,7 @@ describe("the backend's party onboarding", () => {
       operationId: forged.operationId,
       requestId: forged.requestId,
       bindingToken: forged.bindingToken,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       signatureBase64: bytesToBase64(await key.sign(fromHex(payloadHex))),
     };
   }
@@ -1159,7 +1155,7 @@ describe("the backend's party onboarding", () => {
       );
       const prepared = await prepare();
       const generated = await (partyLedger.generateTopology.mock.results[0]
-        ?.value as ReturnType<CantonPrivyPartyLedger["generateTopology"]>);
+        ?.value as ReturnType<CantonPartyPort["generateTopology"]>);
       expect(generated.multiHashHex).toBe(
         computeTopologyMultiHash(generated.topologyTransactions),
       );
@@ -1174,7 +1170,7 @@ describe("the backend's party onboarding", () => {
           operationId: result["operationId"],
           requestId: result["requestId"],
           bindingToken: result["bindingToken"],
-          publicKeyBase64: key.publicKeyBase64,
+          publicKeyDer: key.publicKeyDer,
           signatureBase64: bytesToBase64(
             await key.sign(fromHex(generated.multiHashHex)),
           ),
@@ -1244,16 +1240,16 @@ describe("the backend's party onboarding", () => {
     const { key, backend, partyLedger, allocateHook, errors } = await setup();
     const signed = await generatedTopology({
       partyId: key.partyId,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
     });
     const elsewhere = await generatedTopology({
       partyId: key.partyId,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       participantUid: `mallory::1220${"cd".repeat(32)}`,
     });
     const v30 = await generatedTopology({
       partyId: key.partyId,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       protoVersion: 30,
     });
     for (const [payloadHex, transactions, why] of [
@@ -1318,7 +1314,7 @@ describe("the backend's party onboarding", () => {
     expect(key.partyId.startsWith("alice::")).toBe(true);
     const signed = await generatedTopology({
       partyId: key.partyId,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
     });
     const fingerprint = key.partyId.split("::")[1]!;
     for (const partyHint of [
@@ -1409,7 +1405,7 @@ describe("the backend's party onboarding", () => {
       requestId: "party-1",
       purpose: "external-party-topology",
       partyId: key.partyId,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       synchronizerId: SYNCHRONIZER,
       payloadHex,
       context: { partyHint: "alice" },
@@ -1420,7 +1416,7 @@ describe("the backend's party onboarding", () => {
         operationId: forged.operationId,
         requestId: forged.requestId,
         bindingToken: forged.bindingToken,
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         signatureBase64: bytesToBase64(await key.sign(fromHex(payloadHex))),
       }),
       "session",
@@ -1442,14 +1438,14 @@ describe("the backend's party onboarding", () => {
   it("refuses a party port without participantId at construction", async () => {
     const { participantId: _omitted, ...partyLedger } = createTestPartyLedger();
     await expect(
-      createCantonPrivyCip103Backend<string>({
+      createCantonPrivyBackend<string>({
         audience: AUDIENCE,
         secret: SECRET,
         ledger: createTestLedger(),
         resolveAccount: async (_auth, claimed) => claimed,
         synchronizerId: SYNCHRONIZER,
         onboarding: {
-          ledger: partyLedger as unknown as CantonPrivyPartyLedger,
+          ledger: partyLedger as unknown as CantonPartyPort,
           authorizeParty: () => true,
         },
       }),

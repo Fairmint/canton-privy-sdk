@@ -29,7 +29,7 @@ export interface CantonEd25519SigningRequest {
   readonly operationId: string;
   readonly purpose: CantonSigningPurpose;
   readonly partyId: string;
-  readonly publicKeyBase64: string;
+  readonly publicKeyDer: string;
   readonly publicKeyFingerprint: string;
   readonly synchronizerId: string;
   readonly payloadHex: string;
@@ -44,7 +44,7 @@ export const cantonEd25519SigningRequestSchema = z
     operationId: boundedIdentifierSchema,
     purpose: purposeSchema,
     partyId: boundedIdentifierSchema,
-    publicKeyBase64: publicKeySchema,
+    publicKeyDer: publicKeySchema,
     publicKeyFingerprint: fingerprintSchema,
     synchronizerId: boundedIdentifierSchema,
     payloadHex: payloadHexSchema,
@@ -57,12 +57,12 @@ export const cantonEd25519SigningRequestSchema = z
 
 /**
  * Checks a signing request: its shape, that it is issued, unexpired and within `maxTtlMs`, that the party's namespace,
- * the fingerprint and `publicKeyBase64` all name one key, and that its two payload encodings agree.
+ * the fingerprint and `publicKeyDer` all name one key, and that its two payload encodings agree.
  */
 export function validateCantonSigningRequest(
   request: CantonEd25519SigningRequest,
   options: {
-    readonly publicKeyBase64: string;
+    readonly publicKeyDer: string;
     readonly now?: () => number;
     readonly maxTtlMs?: number;
   },
@@ -74,7 +74,7 @@ export function validateCantonSigningRequest(
       operationId: value.operationId,
       purpose: value.purpose,
       partyId: value.partyId,
-      publicKeyBase64: value.publicKeyBase64,
+      publicKeyDer: value.publicKeyDer,
       publicKeyFingerprint: value.publicKeyFingerprint,
       synchronizerId: value.synchronizerId,
       payloadHex: value.payloadHex,
@@ -127,18 +127,12 @@ export function validateCantonSigningRequest(
     );
   }
 
-  const expectedPublicKeyBase64 = canonicalCantonPublicKey(
-    options.publicKeyBase64,
-  );
-  const requestPublicKeyBase64 = canonicalCantonPublicKey(
-    parsed.publicKeyBase64,
-  );
-  const expectedFingerprint = cantonPublicKeyFingerprint(
-    expectedPublicKeyBase64,
-  );
+  const expectedPublicKeyDer = canonicalCantonPublicKey(options.publicKeyDer);
+  const requestPublicKeyDer = canonicalCantonPublicKey(parsed.publicKeyDer);
+  const expectedFingerprint = cantonPublicKeyFingerprint(expectedPublicKeyDer);
   const partyFingerprint = readPartyFingerprint(parsed.partyId);
   if (
-    requestPublicKeyBase64 !== expectedPublicKeyBase64 ||
+    requestPublicKeyDer !== expectedPublicKeyDer ||
     parsed.publicKeyFingerprint !== expectedFingerprint ||
     partyFingerprint !== expectedFingerprint
   ) {
@@ -165,7 +159,7 @@ export function validateCantonSigningRequest(
   }
   return {
     ...parsed,
-    publicKeyBase64: expectedPublicKeyBase64,
+    publicKeyDer: expectedPublicKeyDer,
     payloadHex,
     payloadBase64,
   };

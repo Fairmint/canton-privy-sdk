@@ -11,7 +11,7 @@
  */
 import { readPartyNamespace } from "@fairmint/canton-protocol/party";
 
-import type { CantonPrivyCip103Command } from "../core/cip103-types.js";
+import type { Cip103Command } from "../core/cip103-types.js";
 import { base64ToBytes } from "../core/encoding.js";
 import { CantonPrivyError, type CantonPrivyErrorCode } from "../core/errors.js";
 import {
@@ -20,8 +20,8 @@ import {
 } from "../core/intent.js";
 import type { CantonPrivyPreparedOperation } from "../core/wire.js";
 import {
-  type CantonPrivyTokenWalletCommand,
-  parseCantonPrivyTokenWalletCommand,
+  type CantonTokenCommand,
+  parseCantonTokenCommand,
 } from "./token-wallet.js";
 import { hasOnlyKeys, isRecord } from "./cip103.js";
 import { cantonPublicKeyFingerprint } from "./keys.js";
@@ -29,10 +29,7 @@ import { parseCantonPrivyPreparedOperation } from "./operation.js";
 import { checkPartyTopology } from "./party-topology.js";
 import { readPreparedCommand } from "./prepared-command.js";
 import { checkPreparedTransaction } from "./prepared-transaction.js";
-import {
-  BINDING_TOKEN_PREFIX,
-  CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH,
-} from "./schemas.js";
+import { BINDING_TOKEN_PREFIX, MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
 
 /**
  * Why {@link verifyCantonPrivyOrganizationTicket} refused, in the error's `safeContext.reason`:
@@ -87,14 +84,14 @@ export type CantonPrivyOrganizationTicketCheck =
       readonly hashHex: string;
       readonly hashingScheme:
         "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3";
-      /** When the proposal (and its Privy intent) expire. */
-      readonly expiresAt: string;
-      /** The ledger's own deadline for the transaction (hashing scheme V3 only). */
-      readonly maxRecordTime?: string;
+      /** When the proposal (and its Privy intent) expire, in Unix milliseconds. */
+      readonly expiresAtMs: number;
+      /** The ledger's own deadline for the transaction (hashing scheme V3 only), in Unix milliseconds. */
+      readonly maxRecordTimeMs?: number;
       /** The transaction's command, read back from its root node (Ledger JSON API encoding). */
-      readonly command: CantonPrivyCip103Command;
+      readonly command: Cip103Command;
       /** The command as a token-wallet action, or null for any other command. */
-      readonly tokenWalletCommand: CantonPrivyTokenWalletCommand | null;
+      readonly tokenWalletCommand: CantonTokenCommand | null;
       /** The approval prompt (`describeCantonPrivySigningIntent`), with the registry contracts the transaction consumes. */
       readonly description: CantonPrivyIntentDescription;
     }
@@ -106,10 +103,11 @@ export type CantonPrivyOrganizationTicketCheck =
       readonly partyId: string;
       readonly partyHint: string;
       /** The wallet's key, base64 DER: the party's only signing key. */
-      readonly publicKeyBase64: string;
+      readonly publicKeyDer: string;
       /** The recomputed topology multi-hash, lowercase hex: what the member's approval lets Privy sign. */
       readonly multiHashHex: string;
-      readonly expiresAt: string;
+      /** When the proposal (and its Privy intent) expire, in Unix milliseconds. */
+      readonly expiresAtMs: number;
       readonly description: CantonPrivyIntentDescription;
     };
 
@@ -214,7 +212,7 @@ export async function verifyCantonPrivyOrganizationTicket(input: {
   }
   let fingerprint: string;
   try {
-    fingerprint = cantonPublicKeyFingerprint(operation.publicKeyBase64);
+    fingerprint = cantonPublicKeyFingerprint(operation.publicKeyDer);
   } catch {
     throw invalid("ticket", "The ticket's key is invalid.");
   }
@@ -340,12 +338,12 @@ async function checkTransaction(
     synchronizerId: checked.metadata.synchronizerId,
     hashHex: checked.hashHex,
     hashingScheme: hashingSchemeVersion,
-    expiresAt: operation.expiresAt,
+    expiresAtMs: Date.parse(operation.expiresAt),
     ...(maxRecordTime !== undefined
-      ? { maxRecordTime: isoOfMicros(maxRecordTime) }
+      ? { maxRecordTimeMs: msOfMicros(maxRecordTime) }
       : {}),
     command: read.command,
-    tokenWalletCommand: parseCantonPrivyTokenWalletCommand(read.command),
+    tokenWalletCommand: parseCantonTokenCommand(read.command),
     description,
   });
 }
@@ -386,7 +384,7 @@ function checkParty(
     operation.payloadHex,
     {
       partyId: operation.partyId,
-      publicKeyBase64: operation.publicKeyBase64,
+      publicKeyDer: operation.publicKeyDer,
       participantUid,
     },
   );
@@ -420,14 +418,14 @@ function checkParty(
     intentId: intent.intentId,
     partyId: operation.partyId,
     partyHint,
-    publicKeyBase64: operation.publicKeyBase64,
+    publicKeyDer: operation.publicKeyDer,
     multiHashHex: checked.multiHashHex,
-    expiresAt: operation.expiresAt,
+    expiresAtMs: Date.parse(operation.expiresAt),
     description: describeCantonPrivySigningIntent({
       kind: "party",
       partyId: operation.partyId,
       partyHint,
-      publicKeyBase64: operation.publicKeyBase64,
+      publicKeyDer: operation.publicKeyDer,
       prepared: shown,
     }),
   });
@@ -524,7 +522,7 @@ function readBindingToken(prepared: CantonPrivyPreparedOperation): {
   const token = prepared.bindingToken;
   const parts = token.split(".");
   if (
-    token.length > CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH ||
+    token.length > MAX_BINDING_TOKEN_LENGTH ||
     parts.length !== 3 ||
     parts[0] !== BINDING_TOKEN_PREFIX
   ) {
@@ -571,7 +569,7 @@ function isHashingScheme(
 }
 
 /** Microseconds since the epoch as ISO-8601 (millisecond precision, floored); a time no `Date` holds is refused. */
-function isoOfMicros(micros: bigint): string {
+function msOfMicros(micros: bigint): number {
   const ms = micros / 1_000n - (micros % 1_000n < 0n ? 1n : 0n);
   if (ms > 8_640_000_000_000_000n || ms < -8_640_000_000_000_000n) {
     throw invalid(
@@ -579,7 +577,7 @@ function isoOfMicros(micros: bigint): string {
       "The prepared transaction's maxRecordTime is out of range.",
     );
   }
-  return new Date(Number(ms)).toISOString();
+  return Number(ms);
 }
 
 /** Deep equality of two JSON values, whatever their key order. */

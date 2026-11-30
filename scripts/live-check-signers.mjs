@@ -295,7 +295,7 @@ async function main() {
   // 6d. The adapter reads the executed update (needs `npm run build`).
   const adapterModule = await outcome(() => import("../dist/privy-node.js"));
   if (adapterModule.ok) {
-    const adapter = adapterModule.value.createPrivyNodeManagedWalletAdapter({
+    const adapter = adapterModule.value.createPrivyNodeServerWalletAdapter({
       client,
       authorizationContext: () => undefined,
     });

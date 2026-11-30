@@ -16,11 +16,12 @@ import type {
 /**
  * Which Privy wallet holds the party's key. Required, and checked, everywhere a provider or a party is created.
  *
- * - `user-signed`: the user's Privy embedded wallet in the browser; the user approves every signature.
- * - `privy-managed`: a wallet Privy holds and signs with for the app's server, under an application policy and
- *   authorization key, with no user in the loop. Server only.
+ * - `user`: the user's Privy embedded wallet in the browser; the user approves every signature.
+ * - `server`: a wallet Privy holds and signs with for the app's server, under an application policy and
+ *   authorization key, with no user in the loop. Server only. An organization's wallet is a `server` wallet whose
+ *   owner is a key quorum.
  */
-export type CantonPrivyWalletKind = "user-signed" | "privy-managed";
+export type CantonPrivyWalletKind = "user" | "server";
 
 /**
  * What onboarding a party returns, for either wallet kind. A party found on the ledger is `recovered`: nothing was
@@ -32,7 +33,7 @@ export type CantonPrivyPartyResult =
       readonly walletKind: CantonPrivyWalletKind;
       readonly partyId: string;
       /** The party's key, base64 DER. */
-      readonly publicKeyBase64: string;
+      readonly publicKeyDer: string;
       /** `created` is reported at most once per party, as the backend observed it; a repeat is `already-existed`. */
       readonly outcome: "created" | "already-existed";
       readonly recovered: false;
@@ -42,7 +43,7 @@ export type CantonPrivyPartyResult =
       readonly walletKind: CantonPrivyWalletKind;
       readonly partyId: string;
       /** The party's key, base64 DER. */
-      readonly publicKeyBase64: string;
+      readonly publicKeyDer: string;
       readonly outcome: "recovered";
       readonly recovered: true;
     };
@@ -84,7 +85,7 @@ export function suggestCantonPrivyPartyHint(
  * and is trimmed and checked exactly as onboarding does, so the ID is the one onboarding with the same hint allocates.
  */
 export function deriveCantonPrivyPartyId(
-  publicKeyBase64: string,
+  publicKeyDer: string,
   partyHint: string,
 ): string {
   const hint = normalizeIdentifier(partyHint);
@@ -103,10 +104,7 @@ export function deriveCantonPrivyPartyId(
     );
   }
   try {
-    return buildExternalPartyId(
-      hint,
-      cantonPublicKeyFingerprint(publicKeyBase64),
-    );
+    return buildExternalPartyId(hint, cantonPublicKeyFingerprint(publicKeyDer));
   } catch (error) {
     throw asInputError(error);
   }

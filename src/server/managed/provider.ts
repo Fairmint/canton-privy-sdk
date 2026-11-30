@@ -3,9 +3,9 @@
 import { readPartyNamespace } from "@fairmint/canton-protocol/party";
 import { CantonPrivyError } from "../../core/errors.js";
 import {
-  CANTON_PRIVY_CIP103_PROTOCOL,
-  CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
-  type CantonPrivyCip103Client,
+  RPC_PROTOCOL,
+  PROTOCOL_VERSION,
+  type CantonPrivyTransport,
 } from "../../core/wire.js";
 import { decodeCip103Response, isRecord } from "../../internal/cip103.js";
 import type { CantonPrivyJsonValue } from "../../internal/issuer.js";
@@ -14,7 +14,7 @@ import {
   cantonPublicKeyFingerprint,
 } from "../../internal/keys.js";
 import {
-  type CantonPrivyCip103Provider,
+  type Cip103Provider,
   createCip103ProviderCore,
 } from "../../provider/core.js";
 import {
@@ -24,8 +24,8 @@ import {
 import { allocateParty } from "../backend/allocate-party.js";
 import { execute } from "../backend/execute.js";
 import type {
-  CantonPrivyCip103Backend,
-  CantonPrivyCip103Op,
+  CantonPrivyBackend,
+  CantonPrivyOperation,
 } from "../backend/options.js";
 import { prepareParty } from "../backend/parties.js";
 import { prepare } from "../backend/prepare.js";
@@ -35,8 +35,8 @@ import {
   withAppKeyApproval,
 } from "./seam.js";
 import type {
-  CantonPrivyManagedAuth,
-  CantonPrivyManagedWallet,
+  CantonPrivyServerWalletAuth,
+  CantonPrivyServerWalletSpec,
   PrivyKeyQuorumApprovals,
 } from "./types.js";
 import {
@@ -48,23 +48,23 @@ import {
 } from "./wallet.js";
 
 /**
- * A CIP-0103 provider whose party's key is a Privy-managed wallet (`wallet.kind: "privy-managed"`). Server only. It
- * runs the same path as the user-signed provider, calling `backend` in-process with `auth`: backend `prepare`, the
+ * A CIP-0103 provider whose party's key is a Privy-managed wallet (`wallet.kind: "server"`). Server only. It
+ * runs the same path as the user provider, calling `backend` in-process with `auth`: backend `prepare`, the
  * policy's approval of the prepared operation, Privy raw signing (verified here), backend `execute`.
  *
  * It never creates a wallet (a missing one is `MANAGED_WALLET_REQUIRES_RECOVERY`: onboard first), and `partyId`'s
  * namespace must be the wallet key's fingerprint (`WALLET_PUBLIC_KEY_MISMATCH` otherwise). A policy denial is 4001
  * with `data.backendCode: "MANAGED_POLICY_DENIED"`; a policy failure is -32000.
  */
-export async function createCantonPrivyCip103Provider<TAuth>(options: {
-  readonly wallet: CantonPrivyManagedWallet;
+export async function createCantonPrivyProvider<TAuth>(options: {
+  readonly wallet: CantonPrivyServerWalletSpec;
   /** The backend's binding audience. */
   readonly audience: string;
   readonly partyId: string;
   /** `canton:<name>`, for example `canton:devnet`. */
   readonly networkId: string;
-  readonly backend: CantonPrivyCip103Backend<TAuth>;
-  readonly auth: CantonPrivyManagedAuth<TAuth>;
+  readonly backend: CantonPrivyBackend<TAuth>;
+  readonly auth: CantonPrivyServerWalletAuth<TAuth>;
   /** Required to sign any message: a managed wallet signs none by default. */
   readonly allowMessage?: (message: string) => boolean;
   /**
@@ -76,14 +76,14 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
   readonly approvals?: PrivyKeyQuorumApprovals;
   /**
    * The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours
-   * (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`). Must be at least the backend's `ttlMs`.
+   * (`MAX_PREPARED_TTL_MS`). Must be at least the backend's `ttlMs`.
    */
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
   /** Aborting it disconnects the provider. */
   readonly signal?: AbortSignal;
-}): Promise<CantonPrivyCip103Provider> {
-  requireWalletKind(options.wallet, "privy-managed");
+}): Promise<Cip103Provider> {
+  requireWalletKind(options.wallet, "server");
   const spec = validateManagedSpec(options.wallet);
   const quorumApprovals = validateQuorumApprovals(spec, options.approvals);
   const backend = validateBackend(options.backend);
@@ -93,11 +93,11 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
     ...(options.signal ? { signal: options.signal } : {}),
   });
   const { wallet, authorizationKeyRef } = resolved;
-  const publicKeyBase64 = canonicalCantonPublicKey(wallet.publicKeyBase64);
+  const publicKeyDer = canonicalCantonPublicKey(wallet.publicKeyDer);
   if (
     typeof options.partyId !== "string" ||
     readPartyNamespace(options.partyId) !==
-      cantonPublicKeyFingerprint(publicKeyBase64)
+      cantonPublicKeyFingerprint(publicKeyDer)
   ) {
     throw new CantonPrivyError(
       "WALLET_PUBLIC_KEY_MISMATCH",
@@ -107,7 +107,7 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
   }
   const auth = resolveManagedAuth(options.auth, {
     partyId: options.partyId,
-    publicKeyBase64,
+    publicKeyDer,
   });
   const provider = createCip103ProviderCore({
     seam: createManagedSeam(
@@ -120,7 +120,7 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
     audience: options.audience,
     partyId: options.partyId,
     networkId: options.networkId,
-    client: createInProcessCip103Client(
+    client: createInProcessTransport(
       backend,
       auth,
       spec.keyQuorum !== undefined ? {} : undefined,
@@ -145,12 +145,12 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
 }
 
 /**
- * A {@link CantonPrivyCip103Client} that calls the backend in this process with `auth`, so a managed provider runs the
- * same backend checks as a user-signed one over HTTP. A call is raced against its signal: an abort before the
+ * A {@link CantonPrivyTransport} that calls the backend in this process with `auth`, so a managed provider runs the
+ * same backend checks as a user one over HTTP. A call is raced against its signal: an abort before the
  * signature was handed over is 4900, and after it -32002 (the execute keeps running).
  */
-export function createInProcessCip103Client<TAuth>(
-  backend: CantonPrivyCip103Backend<TAuth>,
+export function createInProcessTransport<TAuth>(
+  backend: CantonPrivyBackend<TAuth>,
   auth: TAuth,
   /**
    * Marks every write as an organization's (a key-quorum wallet's), unless the call already names `organization`:
@@ -159,8 +159,8 @@ export function createInProcessCip103Client<TAuth>(
    * `propose` and `execute` and claims a party allocation once, as for a proposal approved over time.
    */
   organization?: { readonly ttlMs?: number },
-): CantonPrivyCip103Client {
-  const marks: Partial<Record<CantonPrivyCip103Op, CantonPrivyJsonValue>> =
+): CantonPrivyTransport {
+  const marks: Partial<Record<CantonPrivyOperation, CantonPrivyJsonValue>> =
     organization === undefined
       ? {}
       : {
@@ -182,12 +182,12 @@ export function createInProcessCip103Client<TAuth>(
       // A JSON round trip, so the backend sees exactly what an HTTP client would send.
       const body: unknown = JSON.parse(
         JSON.stringify({
-          protocol: CANTON_PRIVY_CIP103_PROTOCOL,
-          version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+          protocol: RPC_PROTOCOL,
+          version: PROTOCOL_VERSION,
           op,
           account: {
             partyId: account.partyId,
-            publicKeyBase64: account.publicKeyBase64,
+            publicKeyDer: account.publicKeyDer,
           },
           params: sent,
         }),

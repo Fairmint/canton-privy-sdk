@@ -3,9 +3,9 @@
 import { hexToBytes } from "../core/encoding.js";
 import type { CantonPrivySigningIntent } from "../core/intent.js";
 import {
-  CantonPrivyCip103Error,
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
-  isCantonPrivyCip103ErrorCode,
+  CantonProviderError,
+  CIP103_ERROR_CODES as CODES,
+  isCip103ErrorCode,
 } from "../core/rpc-errors.js";
 import type { CantonPrivyPreparedOperation } from "../core/wire.js";
 import {
@@ -52,7 +52,7 @@ export async function prepareExecuteAndWait<TContext>(
   params: unknown,
 ): Promise<unknown> {
   const {
-    publicKeyBase64,
+    publicKeyDer,
     fingerprint,
     partyId,
     audience,
@@ -147,7 +147,7 @@ export async function prepareExecuteAndWait<TContext>(
   try {
     parsed = readParams();
   } catch (error) {
-    if (error instanceof CantonPrivyCip103Error) throw error;
+    if (error instanceof CantonProviderError) throw error;
     throw badParams("prepareExecuteAndWait params could not be read.");
   }
   const { command, commandId, disclosedContracts, synchronizerId, preference } =
@@ -175,7 +175,7 @@ export async function prepareExecuteAndWait<TContext>(
     throwIfAborted(signal, abortPhase);
     const expected = {
       audience,
-      publicKeyBase64,
+      publicKeyDer,
       maxTtlMs: maxPreparedTtlMs,
       now,
       purpose: "interactive-submission",
@@ -232,7 +232,7 @@ export async function prepareExecuteAndWait<TContext>(
         operationId: prepared.operationId,
         requestId: prepared.requestId,
         bindingToken: prepared.bindingToken,
-        publicKeyBase64,
+        publicKeyDer,
         signatureBase64,
       },
       { signal },
@@ -341,7 +341,7 @@ export async function signMessage<TContext>(
     );
   }
   // A managed wallet has no user to read the message, so it signs none unless the app allows it explicitly.
-  let allowed = seam.kind === "user-signed";
+  let allowed = seam.kind === "user";
   try {
     if (allowMessage) allowed = allowMessage(message);
   } catch {
@@ -440,10 +440,7 @@ export async function ledgerApi<TContext>(
     if (signal.aborted) {
       throw fail(CODES.disconnected, "The Privy Canton provider disconnected.");
     }
-    if (
-      error instanceof CantonPrivyCip103Error &&
-      isCantonPrivyCip103ErrorCode(error.code)
-    ) {
+    if (error instanceof CantonProviderError && isCip103ErrorCode(error.code)) {
       throw error;
     }
     throw fail(CODES.internalError, "The ledger read failed.");

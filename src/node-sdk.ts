@@ -11,11 +11,11 @@
  * `/server` entries never import it.
  */
 export {
-  createNodeSdkCip103Ledger,
+  createNodeSdkLedgerPort,
   type CantonPrivyNodeSdkLedgerClient,
   type CantonPrivyNodeSdkRequestConfig,
 } from "./node-sdk/cip103-ledger.js";
-export { createNodeSdkPartyLedger } from "./node-sdk/party-ledger.js";
+export { createNodeSdkPartyPort } from "./node-sdk/party-ledger.js";
 export {
   createNodeSdkCantonPrivyServer,
   type CantonPrivyNodeSdkServerOptions,

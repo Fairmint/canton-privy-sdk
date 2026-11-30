@@ -1,6 +1,6 @@
 /**
  * The Privy wallet's whole setup in the browser as one framework-free controller: Privy login and `canton` wallet, the
- * app's backend context, the key's parties (list, recover, choose, create) and the user-signed CIP-0103 provider. The
+ * app's backend context, the key's parties (list, recover, choose, create) and the user CIP-0103 provider. The
  * page pushes Privy's hook outputs in with `update()` and renders `getSnapshot()`; every result and snapshot field is a
  * code, never English. Browser-safe; re-exported from `@fairmint/canton-privy-sdk/browser`.
  */
@@ -8,7 +8,7 @@
 import { defaultLocalStorage } from "../../internal/observable.js";
 import { lookUpPartyCore } from "../../provider/onboarding.js";
 import {
-  createCantonPrivyCip103Provider,
+  createCantonPrivyProvider,
   isPrivyCantonEmbeddedWallet,
   listCantonPrivyParties,
   onboardCantonPrivyParty,
@@ -52,13 +52,13 @@ import type {
 import { createWallet, notifyUserChanged } from "./wallet-create.js";
 
 const DEFAULT_DEPS: CantonPrivySessionDeps = {
-  buildProvider: (options) => createCantonPrivyCip103Provider(options),
+  buildProvider: (options) => createCantonPrivyProvider(options),
   listParties: (options) => listCantonPrivyParties(options),
   onboard: (options) => onboardCantonPrivyParty(options),
   findParty: (options) =>
     lookUpPartyCore({
-      client: options.backend,
-      publicKeyBase64: options.publicKeyBase64,
+      client: options.transport,
+      publicKeyDer: options.publicKeyDer,
       partyHint: options.partyHint,
       signal: options.signal,
     }),

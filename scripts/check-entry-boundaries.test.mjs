@@ -173,7 +173,7 @@ for (const label of ["root", "browser", "provider/core.js"]) {
     ["node-sdk entry re-export", 'export * from "./node-sdk.js";'],
     [
       "node-sdk module import",
-      'import { createNodeSdkPartyLedger } from "../node-sdk/party-ledger.js";',
+      'import { createNodeSdkPartyPort } from "../node-sdk/party-ledger.js";',
     ],
   ]) {
     test(`rejects ${name} in ${label}`, () => {
@@ -683,7 +683,7 @@ for (const label of ["root", "browser", "server", "provider/core.js"]) {
     ["privy-node entry re-export", 'export * from "./privy-node.js";'],
     [
       "privy-node entry from internal/",
-      'import { createPrivyNodeManagedWalletAdapter } from "../privy-node.js";',
+      'import { createPrivyNodeServerWalletAdapter } from "../privy-node.js";',
     ],
   ]) {
     test(`rejects ${name} in ${label}`, () => {

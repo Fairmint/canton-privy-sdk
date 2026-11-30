@@ -111,7 +111,7 @@ export async function runMultiSignerOrganization(
     to: {
       threshold: 2,
       userIds: [ALICE.userId, BOB.userId, DAVE.userId],
-      authorizationPublicKeysDerBase64: [],
+      authorizationPublicKeysDer: [],
     },
     ttlMs: 72 * HOUR,
   });

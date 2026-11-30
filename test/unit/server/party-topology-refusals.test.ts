@@ -24,7 +24,7 @@ vi.mock("@fairmint/canton-protocol/topology", async (importOriginal) => ({
 
 const EXPECTED = {
   partyId: GENERATED_TOPOLOGY_PARTY_ID,
-  publicKeyBase64: GENERATED_TOPOLOGY_PUBLIC_KEY,
+  publicKeyDer: GENERATED_TOPOLOGY_PUBLIC_KEY,
   participantUid: GENERATED_TOPOLOGY_PARTICIPANT_UID,
 };
 const VECTOR = GENERATED_TOPOLOGY.v31;
@@ -62,7 +62,7 @@ describe("checkPartyTopology over canton-protocol", () => {
       Buffer.from(
         (input["expected"] as { publicKey: Uint8Array }).publicKey,
       ).toString("base64"),
-    ).toBe(EXPECTED.publicKeyBase64);
+    ).toBe(EXPECTED.publicKeyDer);
   });
 
   it("maps each canton-protocol refusal to its reason, with the error as the cause", () => {

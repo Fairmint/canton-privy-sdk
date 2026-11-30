@@ -3,14 +3,14 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   CantonPrivyError,
-  type CantonPrivyCip103Account,
-  type CantonPrivyCip103Command,
+  type Cip103Account,
+  type Cip103Command,
   type CantonPrivySigningIntent,
 } from "../../../../src/index.js";
 import {
-  CANTON_PRIVY_ORGANIZATION_TOKEN_ACTIONS,
+  CNTN_TOKEN_ACTIONS,
   cantonPrivyOrganizationTokenActions,
-  type CantonPrivyCip103Read,
+  type CantonLedgerRead,
   type CantonPrivyOrganizationTokenAction,
 } from "../../../../src/server.js";
 
@@ -21,14 +21,14 @@ const OTHER_ADMIN = `elsewhere::1220${"5".repeat(64)}`;
 const OPERATOR = `operator::1220${"2".repeat(64)}`;
 const BOB = `bob::1220${"3".repeat(64)}`;
 const ORG = `acme::1220${"4".repeat(64)}`;
-const ACCOUNT: CantonPrivyCip103Account = {
+const ACCOUNT: Cip103Account = {
   partyId: ORG,
-  publicKeyBase64: "unused-by-the-rules",
+  publicKeyDer: "unused-by-the-rules",
 };
 const EXTRA_ARGS = { context: { values: {} }, meta: { values: {} } };
 
 const commands = {
-  acceptMintOffer: (cid = "00d1"): CantonPrivyCip103Command => ({
+  acceptMintOffer: (cid = "00d1"): Cip103Command => ({
     ExerciseCommand: {
       templateId:
         "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer",
@@ -37,7 +37,7 @@ const commands = {
       choiceArgument: { extraArgs: EXTRA_ARGS },
     },
   }),
-  acceptTransferOffer: (cid = "00e1"): CantonPrivyCip103Command => ({
+  acceptTransferOffer: (cid = "00e1"): Cip103Command => ({
     ExerciseCommand: {
       templateId:
         "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferInstruction",
@@ -49,7 +49,7 @@ const commands = {
   createPreapproval: (
     instrumentAdmin = ADMIN,
     receiver = ORG,
-  ): CantonPrivyCip103Command => ({
+  ): Cip103Command => ({
     CreateCommand: {
       templateId:
         "#utility-registry-app-v0:Utility.Registry.App.V0.Model.TransferPreapproval:TransferPreapproval",
@@ -61,7 +61,7 @@ const commands = {
       },
     },
   }),
-  transfer: (sender = ORG): CantonPrivyCip103Command => ({
+  transfer: (sender = ORG): Cip103Command => ({
     ExerciseCommand: {
       templateId:
         "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory",
@@ -83,7 +83,7 @@ const commands = {
       },
     },
   }),
-  releaseExpiredLock: (): CantonPrivyCip103Command => ({
+  releaseExpiredLock: (): Cip103Command => ({
     ExerciseCommand: {
       templateId: "#splice-amulet:Splice.Amulet:LockedAmulet",
       contractId: "00c1",
@@ -96,14 +96,14 @@ const commands = {
 /** A ledger whose preapproval read finds nothing. */
 function emptyLedger() {
   return {
-    read: vi.fn(async (input: CantonPrivyCip103Read) =>
+    read: vi.fn(async (input: CantonLedgerRead) =>
       input.resource === "/v2/state/ledger-end" ? { offset: 7 } : [],
     ),
   };
 }
 
 function transactionIntent(
-  command: CantonPrivyCip103Command,
+  command: Cip103Command,
   overrides: Partial<
     Extract<CantonPrivySigningIntent, { kind: "transaction" }>
   > = {},
@@ -125,18 +125,13 @@ function transactionIntent(
 describe("cantonPrivyOrganizationTokenActions", () => {
   it("declares only CNTN token actions, in node-sdk's order", () => {
     const actions = cantonPrivyOrganizationTokenActions({
-      createTransferPreapproval: true,
-      acceptMintOffer: true,
+      "preapproval.create": true,
+      "mintOffer.accept": true,
     });
-    expect(actions.actions).toEqual([
-      "acceptMintOffer",
-      "createTransferPreapproval",
-    ]);
+    expect(actions.actions).toEqual(["mintOffer.accept", "preapproval.create"]);
     expect(Object.isFrozen(actions.actions)).toBe(true);
-    expect(CANTON_PRIVY_ORGANIZATION_TOKEN_ACTIONS).not.toContain(
-      "releaseExpiredLock",
-    );
-    expect(CANTON_PRIVY_ORGANIZATION_TOKEN_ACTIONS).toHaveLength(10);
+    expect(CNTN_TOKEN_ACTIONS).not.toContain("lock.release");
+    expect(CNTN_TOKEN_ACTIONS).toHaveLength(10);
   });
 
   it("refuses an empty list, an unknown action and a rule that is neither true nor a function", () => {
@@ -151,43 +146,43 @@ describe("cantonPrivyOrganizationTokenActions", () => {
     };
     refuses({});
     refuses(null);
-    refuses({ releaseExpiredLock: true });
-    refuses({ acceptMintOffer: true, acceptMintOffers: true });
-    refuses({ acceptMintOffer: false });
-    refuses({ acceptMintOffer: "true" });
-    refuses({ acceptMintOffer: 1 });
+    refuses({ "lock.release": true });
+    refuses({ "mintOffer.accept": true, acceptMintOffers: true });
+    refuses({ "mintOffer.accept": false });
+    refuses({ "mintOffer.accept": "true" });
+    refuses({ "mintOffer.accept": 1 });
   });
 
   it("types: only declared actions, and each rule sees its own command", () => {
     const actions = cantonPrivyOrganizationTokenActions({
-      createTransferPreapproval: ({ partyId, command }) =>
+      "preapproval.create": ({ partyId, command }) =>
         // Narrowed: a preapproval create has a receiver and an instrument admin.
         command.receiver === partyId && command.instrumentAdmin === ADMIN,
       transfer: ({ command }) => command.amount !== "0",
-      acceptMintOffer: true,
+      "mintOffer.accept": true,
     });
     const declared: readonly (
-      "createTransferPreapproval" | "transfer" | "acceptMintOffer"
+      "preapproval.create" | "transfer" | "mintOffer.accept"
     )[] = actions.actions;
     expect(declared).toHaveLength(3);
     const build = () => {
       // @ts-expect-error releaseExpiredLock is not an organization action.
-      return cantonPrivyOrganizationTokenActions({ releaseExpiredLock: true });
+      return cantonPrivyOrganizationTokenActions({ "lock.release": true });
     };
     expect(build).toThrow(CantonPrivyError);
     cantonPrivyOrganizationTokenActions({
       // @ts-expect-error a mint offer accept has no receiver.
-      acceptMintOffer: ({ command }) => command.receiver === ORG,
+      "mintOffer.accept": ({ command }) => command.receiver === ORG,
     });
     const every: readonly CantonPrivyOrganizationTokenAction[] =
-      CANTON_PRIVY_ORGANIZATION_TOKEN_ACTIONS;
+      CNTN_TOKEN_ACTIONS;
     expect(every.length).toBeGreaterThan(0);
   });
 
   describe("walletPolicy", () => {
     const actions = cantonPrivyOrganizationTokenActions({
-      acceptMintOffer: true,
-      createTransferPreapproval: ({ partyId, command }) =>
+      "mintOffer.accept": true,
+      "preapproval.create": ({ partyId, command }) =>
         command.receiver === partyId && command.instrumentAdmin === ADMIN,
     });
     const policy = actions.walletPolicy({
@@ -247,7 +242,7 @@ describe("cantonPrivyOrganizationTokenActions", () => {
           kind: "party",
           partyHint,
           partyId,
-          publicKeyBase64: "unused",
+          publicKeyDer: "unused",
           prepared: {},
         }) as unknown as CantonPrivySigningIntent;
       await expect(
@@ -273,7 +268,7 @@ describe("cantonPrivyOrganizationTokenActions", () => {
         Promise.resolve("yes"),
       ] as unknown[]) {
         const loose = cantonPrivyOrganizationTokenActions({
-          acceptMintOffer: (() => answer) as unknown as () => boolean,
+          "mintOffer.accept": (() => answer) as unknown as () => boolean,
         }).walletPolicy({
           id: "p",
           privyPolicyIds: ["policy-1"],
@@ -285,7 +280,7 @@ describe("cantonPrivyOrganizationTokenActions", () => {
         ).resolves.toMatchObject({ allow: false });
       }
       const throwing = cantonPrivyOrganizationTokenActions({
-        acceptMintOffer: () => {
+        "mintOffer.accept": () => {
           throw new Error("rule failed");
         },
       }).walletPolicy({
@@ -298,7 +293,7 @@ describe("cantonPrivyOrganizationTokenActions", () => {
         throwing.authorize(transactionIntent(commands.acceptMintOffer()), {}),
       ).resolves.toMatchObject({ allow: false });
       const async = cantonPrivyOrganizationTokenActions({
-        acceptMintOffer: async () => true,
+        "mintOffer.accept": async () => true,
       }).walletPolicy({
         id: "p",
         privyPolicyIds: ["policy-1"],
@@ -322,9 +317,9 @@ describe("cantonPrivyOrganizationTokenActions", () => {
       }) => command.receiver === partyId,
     );
     const actions = cantonPrivyOrganizationTokenActions({
-      acceptMintOffer: true,
+      "mintOffer.accept": true,
       transfer: true,
-      createTransferPreapproval: rule,
+      "preapproval.create": rule,
     });
 
     it("allows each declared action its rule allows, for the caller's own party", async () => {
@@ -354,7 +349,7 @@ describe("cantonPrivyOrganizationTokenActions", () => {
       expect(rule).toHaveBeenCalledWith({
         partyId: ORG,
         command: expect.objectContaining({
-          action: "createTransferPreapproval",
+          action: "preapproval.create",
           receiver: ORG,
         }),
       });
@@ -387,7 +382,7 @@ describe("cantonPrivyOrganizationTokenActions", () => {
 
     it("refuses a covered preapproval through the ledger read, and a throwing rule", async () => {
       const covered = {
-        read: vi.fn(async (input: CantonPrivyCip103Read) =>
+        read: vi.fn(async (input: CantonLedgerRead) =>
           input.resource === "/v2/state/ledger-end"
             ? { offset: 7 }
             : [
@@ -417,7 +412,7 @@ describe("cantonPrivyOrganizationTokenActions", () => {
         }),
       ).resolves.toBe(false);
       const throwing = cantonPrivyOrganizationTokenActions({
-        acceptMintOffer: () => {
+        "mintOffer.accept": () => {
           throw new Error("rule failed");
         },
       }).commandPolicy({ ledger: emptyLedger() });

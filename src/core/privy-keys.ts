@@ -20,7 +20,7 @@ import { CantonPrivyError } from "./errors.js";
  * 33 bytes (a `00` byte, then the 32-byte key) or the raw 32 bytes. Refuses anything else, and small-order or
  * non-canonical keys, as `INVALID_SIGNING_REQUEST`.
  */
-export function privyCantonPublicKeyToBase64(publicKey: string): string {
+export function privyCantonPublicKeyToDer(publicKey: string): string {
   const invalid = () =>
     new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
@@ -40,7 +40,7 @@ export function privyCantonPublicKeyToBase64(publicKey: string): string {
  * key's fingerprint (`fingerprintEd25519PublicKey` in `@fairmint/canton-protocol/party`) exactly. A missing key is
  * `INVALID_SIGNING_REQUEST`; a key whose fingerprint is not the address is `WALLET_PUBLIC_KEY_MISMATCH`.
  */
-export function privyCantonWalletPublicKeyBase64(wallet: {
+export function privyCantonWalletPublicKeyDer(wallet: {
   readonly address: string;
   readonly publicKey?: string | null | undefined;
 }): string {
@@ -58,15 +58,15 @@ export function privyCantonWalletPublicKeyBase64(wallet: {
       "The Privy canton wallet's public key is required (publicKey on its linked account).",
     );
   }
-  const publicKeyBase64 = privyCantonPublicKeyToBase64(wallet.publicKey);
-  if (cantonPublicKeyFingerprint(publicKeyBase64) !== wallet.address) {
+  const publicKeyDer = privyCantonPublicKeyToDer(wallet.publicKey);
+  if (cantonPublicKeyFingerprint(publicKeyDer) !== wallet.address) {
     throw new CantonPrivyError(
       "WALLET_PUBLIC_KEY_MISMATCH",
       "wallet",
       "The Privy canton wallet address is not its public key's Canton fingerprint.",
     );
   }
-  return publicKeyBase64;
+  return publicKeyDer;
 }
 
 export function normalizePrivySignatureBytes(value: unknown): Uint8Array {

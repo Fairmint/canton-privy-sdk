@@ -4,7 +4,7 @@ import type {
   CantonPrivyPartyDiscovery,
   CantonPrivyPartyResult,
 } from "../../core/party.js";
-import { privyCantonWalletPublicKeyBase64 } from "../../core/privy-keys.js";
+import { privyCantonWalletPublicKeyDer } from "../../core/privy-keys.js";
 import {
   cantonPrivyCreatePartyBlocker,
   type CantonPrivyPartyHintError,
@@ -201,7 +201,7 @@ export async function listInto<TWallet extends PrivyCantonBrowserWallet>(
   const listed = await scope.guard(
     session.deps.listParties({
       wallet: userSignedWallet(session, wallet),
-      backend: session.input.backend({
+      transport: session.input.transport({
         purpose: "list-parties",
         signal: scope.signal,
       }),
@@ -228,7 +228,7 @@ export async function onboardHint<TWallet extends PrivyCantonBrowserWallet>(
     session.deps.onboard({
       wallet: userSignedWallet(session, wallet),
       audience: ctx.audience,
-      backend: session.input.backend({
+      transport: session.input.transport({
         purpose: "create-party",
         signal: scope.signal,
       }),
@@ -253,8 +253,8 @@ export async function lookUpHint<TWallet extends PrivyCantonBrowserWallet>(
 ): Promise<CantonPrivyPartyLookup> {
   const found = await scope.guard(
     session.deps.findParty({
-      publicKeyBase64: privyCantonWalletPublicKeyBase64(wallet),
-      backend: session.input.backend({ purpose, signal: scope.signal }),
+      publicKeyDer: privyCantonWalletPublicKeyDer(wallet),
+      transport: session.input.transport({ purpose, signal: scope.signal }),
       partyHint: hint,
       signal: scope.signal,
     }),

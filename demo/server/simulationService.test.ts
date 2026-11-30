@@ -7,8 +7,8 @@ import { describe, expect, it } from "vitest";
 import { base64ToBytes } from "@fairmint/canton-privy-sdk";
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
-  createCantonPrivyCip103Provider,
-  createCantonPrivyFetchClient,
+  createCantonPrivyProvider,
+  createCantonPrivyFetchTransport,
   onboardCantonPrivyParty,
 } from "@fairmint/canton-privy-sdk/browser";
 
@@ -24,17 +24,17 @@ import {
   noteCommand,
 } from "./simulationService.js";
 
-/** A user-signed Privy canton wallet over a node:crypto key, approving every request, reaching the runtime's HTTP route. */
+/** A user Privy canton wallet over a node:crypto key, approving every request, reaching the runtime's HTTP route. */
 function userSigned(runtime: SimulationRuntime) {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-  const publicKeyBase64 = publicKey
+  const publicKeyDer = publicKey
     .export({ type: "spki", format: "der" })
     .toString("base64");
   const wallet = {
-    kind: "user-signed" as const,
+    kind: "user" as const,
     privyWallet: {
-      address: fingerprintEd25519PublicKey(publicKeyBase64),
-      publicKey: `00${Buffer.from(publicKeyBase64, "base64").subarray(-32).toString("hex")}`,
+      address: fingerprintEd25519PublicKey(publicKeyDer),
+      publicKey: `00${Buffer.from(publicKeyDer, "base64").subarray(-32).toString("hex")}`,
       chainType: "canton",
       walletClientType: "privy",
     },
@@ -43,47 +43,47 @@ function userSigned(runtime: SimulationRuntime) {
       signature: `0x${sign(null, Buffer.from(hash.slice(2), "hex"), privateKey).toString("hex")}`,
     }),
   };
-  const backend = createCantonPrivyFetchClient({
+  const transport = createCantonPrivyFetchTransport({
     url: "/api/canton",
     fetch: async (_url, init) => {
       const reply = await runtime.handleCanton(JSON.parse(String(init?.body)));
       return new Response(JSON.stringify(reply.body), { status: reply.status });
     },
   });
-  return { wallet, backend };
+  return { wallet, transport };
 }
 
-describe("user-signed wallet through the simulated backend", () => {
+describe("user wallet through the simulated backend", () => {
   it("onboards a party, records a note through the provider and answers replays", async () => {
     const runtime = new SimulationRuntime();
-    const { wallet, backend } = userSigned(runtime);
+    const { wallet, transport } = userSigned(runtime);
     const party = await onboardCantonPrivyParty({
       wallet,
       audience: SIMULATION_AUDIENCE,
-      backend,
+      transport,
       requestId: "browser-party-1",
       partyHint: "browser-party",
     });
     expect(party).toMatchObject({
-      walletKind: "user-signed",
+      walletKind: "user",
       outcome: "created",
     });
     const replay = await onboardCantonPrivyParty({
       wallet,
       audience: SIMULATION_AUDIENCE,
-      backend,
+      transport,
       requestId: "browser-party-1",
       partyHint: "browser-party",
     });
     // The party is on the simulated participant now, so the replay recovers it rather than allocating again.
     expect(replay).toMatchObject({ outcome: "recovered", recovered: true });
 
-    const provider = await createCantonPrivyCip103Provider({
+    const provider = await createCantonPrivyProvider({
       wallet,
       audience: SIMULATION_AUDIENCE,
       partyId: party.partyId,
       networkId: "canton:local-simulation",
-      backend,
+      transport,
     });
     const record = () =>
       provider.request({
@@ -123,7 +123,7 @@ describe("user-signed wallet through the simulated backend", () => {
 
   it("recovers a party on a second onboarding without signing anything", async () => {
     const runtime = new SimulationRuntime();
-    const { wallet, backend } = userSigned(runtime);
+    const { wallet, transport } = userSigned(runtime);
     let signatures = 0;
     const counted = {
       ...wallet,
@@ -135,7 +135,7 @@ describe("user-signed wallet through the simulated backend", () => {
     const created = await onboardCantonPrivyParty({
       wallet: counted,
       audience: SIMULATION_AUDIENCE,
-      backend,
+      transport,
       requestId: "first-onboard",
       partyHint: "recovered-party",
     });
@@ -147,7 +147,7 @@ describe("user-signed wallet through the simulated backend", () => {
     const again = await onboardCantonPrivyParty({
       wallet: counted,
       audience: SIMULATION_AUDIENCE,
-      backend,
+      transport,
       requestId: "second-onboard",
       partyHint: "recovered-party",
     });
@@ -162,7 +162,7 @@ describe("user-signed wallet through the simulated backend", () => {
     await expect(
       runtime.ledger.parties.allocate({
         partyId: created.partyId,
-        publicKeyBase64: created.publicKeyBase64,
+        publicKeyDer: created.publicKeyDer,
         publicKeyFingerprint: created.partyId.split("::")[1] ?? "",
         synchronizerId: "sync",
         multiHashHex: "1220",
@@ -176,20 +176,20 @@ describe("user-signed wallet through the simulated backend", () => {
   it("deduplicates a command ID per party, not across parties", async () => {
     const runtime = new SimulationRuntime();
     const record = async (hint: string, text: string) => {
-      const { wallet, backend } = userSigned(runtime);
+      const { wallet, transport } = userSigned(runtime);
       const party = await onboardCantonPrivyParty({
         wallet,
         audience: SIMULATION_AUDIENCE,
-        backend,
+        transport,
         requestId: `${hint}-onboard`,
         partyHint: hint,
       });
-      const provider = await createCantonPrivyCip103Provider({
+      const provider = await createCantonPrivyProvider({
         wallet,
         audience: SIMULATION_AUDIENCE,
         partyId: party.partyId,
         networkId: "canton:local-simulation",
-        backend,
+        transport,
       });
       return (await provider.request({
         method: "prepareExecuteAndWait",
@@ -230,7 +230,7 @@ describe("InMemoryPrivyAdapter", () => {
     const input = {
       externalId: "managed-wallet-1",
       displayName: "Managed wallet",
-      ownerAuthorizationPublicKeyDerBase64: authorizationKey.publicKeyDerBase64,
+      ownerAuthorizationPublicKeyDer: authorizationKey.publicKeyDer,
       policyIds: ["policy-1"] as const,
       idempotencyKey: "create-wallet-1",
     };
@@ -246,7 +246,7 @@ describe("InMemoryPrivyAdapter", () => {
     await expect(
       adapter.createWallet({
         ...input,
-        ownerAuthorizationPublicKeyDerBase64: "different-owner",
+        ownerAuthorizationPublicKeyDer: "different-owner",
         idempotencyKey: "create-wallet-3",
       }),
     ).rejects.toThrow("metadata conflict");
@@ -351,11 +351,11 @@ describe("SimulationRuntime", () => {
 
   it("refuses a managed note for a party the managed wallet does not hold", async () => {
     const runtime = new SimulationRuntime();
-    const { wallet, backend } = userSigned(runtime);
+    const { wallet, transport } = userSigned(runtime);
     const party = await onboardCantonPrivyParty({
       wallet,
       audience: SIMULATION_AUDIENCE,
-      backend,
+      transport,
       requestId: "browser-party",
       partyHint: "browser-party",
     });
@@ -380,7 +380,7 @@ describe("SimulationRuntime", () => {
           kind: "party",
           partyId: "managed-party::1220",
           partyHint: "managed-party",
-          publicKeyBase64: "",
+          publicKeyDer: "",
           prepared,
         },
         {},
@@ -431,20 +431,20 @@ describe("SimulationLedger", () => {
   async function twoParties() {
     const runtime = new SimulationRuntime();
     const onboard = async (hint: string) => {
-      const { wallet, backend } = userSigned(runtime);
+      const { wallet, transport } = userSigned(runtime);
       const party = await onboardCantonPrivyParty({
         wallet,
         audience: SIMULATION_AUDIENCE,
-        backend,
+        transport,
         requestId: `${hint}-onboard`,
         partyHint: hint,
       });
-      const provider = await createCantonPrivyCip103Provider({
+      const provider = await createCantonPrivyProvider({
         wallet,
         audience: SIMULATION_AUDIENCE,
         partyId: party.partyId,
         networkId: "canton:local-simulation",
-        backend,
+        transport,
       });
       return { partyId: party.partyId, provider };
     };
@@ -456,7 +456,7 @@ describe("SimulationLedger", () => {
   }
 
   async function activeContracts(
-    provider: Awaited<ReturnType<typeof createCantonPrivyCip103Provider>>,
+    provider: Awaited<ReturnType<typeof createCantonPrivyProvider>>,
     partyId: string,
     cumulative: unknown[] = [],
   ) {

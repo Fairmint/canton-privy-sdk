@@ -13,16 +13,16 @@ import type {
   NonEmptyStrings,
   PrivyKeyQuorumOwner,
   PrivyKeyQuorumRecord,
-  PrivyManagedAuthorizationKeyRef,
-  PrivyManagedWalletRecord,
+  PrivyAuthorizationKeyRef,
+  PrivyServerWalletRecord,
 } from "./types.js";
 import { canonicalP256Spki } from "./wallet.js";
 
 export function assertManagedWallet(
-  wallet: PrivyManagedWalletRecord,
+  wallet: PrivyServerWalletRecord,
   expected: {
     readonly externalId: string;
-    readonly authorizationKey: PrivyManagedAuthorizationKeyRef;
+    readonly authorizationKey: PrivyAuthorizationKeyRef;
     readonly policyIds: NonEmptyStrings;
     readonly keyQuorum?: PrivyKeyQuorumOwner;
     readonly additionalSignerIds: readonly string[];
@@ -31,10 +31,10 @@ export function assertManagedWallet(
   validateRequiredString(wallet.walletId, "wallet.walletId");
   validateRequiredString(wallet.externalId, "wallet.externalId");
   const address = validateRequiredString(wallet.address, "wallet.address");
-  validateRequiredString(wallet.publicKeyBase64, "wallet.publicKeyBase64");
+  validateRequiredString(wallet.publicKeyDer, "wallet.publicKeyDer");
   // Force exact Ed25519 validation before a wallet can become reusable state.
   try {
-    cantonPublicKeyFingerprint(wallet.publicKeyBase64);
+    cantonPublicKeyFingerprint(wallet.publicKeyDer);
   } catch (cause) {
     throw new CantonPrivyError(
       "WALLET_PUBLIC_KEY_MISMATCH",
@@ -44,7 +44,7 @@ export function assertManagedWallet(
     );
   }
   // Privy's canton address is the key's Canton fingerprint: exactly, so the wallet's key is the party's.
-  if (address !== cantonPublicKeyFingerprint(wallet.publicKeyBase64)) {
+  if (address !== cantonPublicKeyFingerprint(wallet.publicKeyDer)) {
     throw new CantonPrivyError(
       "WALLET_PUBLIC_KEY_MISMATCH",
       "wallet",
@@ -63,9 +63,9 @@ export function assertManagedWallet(
   if (expected.keyQuorum === undefined) {
     if (
       wallet.ownerKeyQuorum !== undefined ||
-      wallet.ownerAuthorizationPublicKeyDerBase64 === undefined ||
-      normalizeBase64(wallet.ownerAuthorizationPublicKeyDerBase64) !==
-        normalizeBase64(expected.authorizationKey.publicKeyDerBase64)
+      wallet.ownerAuthorizationPublicKeyDer === undefined ||
+      normalizeBase64(wallet.ownerAuthorizationPublicKeyDer) !==
+        normalizeBase64(expected.authorizationKey.publicKeyDer)
     ) {
       throw ownerMismatch("The managed Privy wallet has an unexpected owner.");
     }
@@ -74,7 +74,7 @@ export function assertManagedWallet(
     const quorum = expected.keyQuorum;
     if (
       owner === undefined ||
-      wallet.ownerAuthorizationPublicKeyDerBase64 !== undefined
+      wallet.ownerAuthorizationPublicKeyDer !== undefined
     ) {
       throw ownerMismatch(
         "The organization wallet is not owned by the expected key quorum.",
@@ -93,8 +93,8 @@ export function assertManagedWallet(
     if (
       !sameStrings(owner.userIds, quorum.userIds) ||
       !sameStrings(
-        owner.authorizationPublicKeysDerBase64,
-        quorum.authorizationPublicKeysDerBase64,
+        owner.authorizationPublicKeysDer,
+        quorum.authorizationPublicKeysDer,
       )
     ) {
       throw ownerMismatch(
@@ -123,8 +123,8 @@ export function assertManagedWallet(
 }
 
 export async function validateAuthorizationKey(
-  value: PrivyManagedAuthorizationKeyRef,
-): Promise<PrivyManagedAuthorizationKeyRef> {
+  value: PrivyAuthorizationKeyRef,
+): Promise<PrivyAuthorizationKeyRef> {
   if (!isRecord(value)) {
     throw new CantonPrivyError(
       "AUTHORIZATION_KEY_UNAVAILABLE",
@@ -139,16 +139,16 @@ export async function validateAuthorizationKey(
       throw new CantonPrivyError(
         "AUTHORIZATION_KEY_UNAVAILABLE",
         "authorization-key",
-        "wallet.authorizationKey needs a keyRef and a P-256 publicKeyDerBase64.",
+        "wallet.authorizationKey needs a keyRef and a P-256 publicKeyDer.",
       );
     }
     return normalized;
   };
   const keyRef = required(value.keyRef);
-  const publicKeyDerBase64 = required(value.publicKeyDerBase64);
+  const publicKeyDer = required(value.publicKeyDer);
   let der: Uint8Array;
   try {
-    der = base64ToBytes(publicKeyDerBase64);
+    der = base64ToBytes(publicKeyDer);
   } catch (cause) {
     throw new CantonPrivyError(
       "AUTHORIZATION_KEY_UNAVAILABLE",
@@ -184,7 +184,7 @@ export async function validateAuthorizationKey(
       { cause },
     );
   }
-  return { keyRef, publicKeyDerBase64: bytesToBase64(der) };
+  return { keyRef, publicKeyDer: bytesToBase64(der) };
 }
 
 export function normalizeNonEmptyStrings(
@@ -231,22 +231,22 @@ export function sameStrings(
   return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
-export function parseManagedWallet(value: unknown): PrivyManagedWalletRecord {
+export function parseManagedWallet(value: unknown): PrivyServerWalletRecord {
   if (!isRecord(value)) throw invalidManagedWalletResponse();
   const walletId = readManagedWalletString(value, "walletId");
   const externalId = readManagedWalletString(value, "externalId");
   const address = readManagedWalletString(value, "address");
-  const publicKeyBase64 = readManagedWalletString(value, "publicKeyBase64");
-  const ownerAuthorizationPublicKeyDerBase64 =
-    value.ownerAuthorizationPublicKeyDerBase64 === undefined
+  const publicKeyDer = readManagedWalletString(value, "publicKeyDer");
+  const ownerAuthorizationPublicKeyDer =
+    value.ownerAuthorizationPublicKeyDer === undefined
       ? undefined
-      : readManagedWalletString(value, "ownerAuthorizationPublicKeyDerBase64");
+      : readManagedWalletString(value, "ownerAuthorizationPublicKeyDer");
   const ownerKeyQuorum =
     value.ownerKeyQuorum === undefined
       ? undefined
       : parseKeyQuorumRecord(value.ownerKeyQuorum);
   if (
-    (ownerAuthorizationPublicKeyDerBase64 === undefined) ===
+    (ownerAuthorizationPublicKeyDer === undefined) ===
     (ownerKeyQuorum === undefined)
   ) {
     throw invalidManagedWalletResponse();
@@ -262,9 +262,9 @@ export function parseManagedWallet(value: unknown): PrivyManagedWalletRecord {
     walletId,
     externalId,
     address,
-    publicKeyBase64,
-    ...(ownerAuthorizationPublicKeyDerBase64 !== undefined
-      ? { ownerAuthorizationPublicKeyDerBase64 }
+    publicKeyDer,
+    ...(ownerAuthorizationPublicKeyDer !== undefined
+      ? { ownerAuthorizationPublicKeyDer }
       : {}),
     ...(ownerKeyQuorum !== undefined ? { ownerKeyQuorum } : {}),
     additionalSignerIds,
@@ -284,9 +284,9 @@ function parseKeyQuorumRecord(value: unknown): PrivyKeyQuorumRecord {
   ) {
     throw invalidManagedWalletResponse();
   }
-  const keys = value["authorizationPublicKeysDerBase64"];
+  const keys = value["authorizationPublicKeysDer"];
   if (!Array.isArray(keys)) throw invalidManagedWalletResponse();
-  const authorizationPublicKeysDerBase64 = keys.map((key) => {
+  const authorizationPublicKeysDer = keys.map((key) => {
     const canonical = canonicalP256Spki(key);
     if (canonical === null) throw invalidManagedWalletResponse();
     return canonical;
@@ -295,7 +295,7 @@ function parseKeyQuorumRecord(value: unknown): PrivyKeyQuorumRecord {
     keyQuorumId,
     threshold,
     userIds: readIdList(value["userIds"]),
-    authorizationPublicKeysDerBase64,
+    authorizationPublicKeysDer,
     nestedKeyQuorumIds:
       value["nestedKeyQuorumIds"] === undefined
         ? []

@@ -6,20 +6,20 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  CANTON_PRIVY_CIP103_PROTOCOL,
-  CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
-  CantonPrivyCip103Error,
+  RPC_PROTOCOL,
+  PROTOCOL_VERSION,
+  CantonProviderError,
   CantonPrivyError,
   bytesToBase64,
   deriveCantonPrivyStableId,
-  type CantonPrivyCip103Account,
-  type CantonPrivyCip103Command,
+  type Cip103Account,
+  type Cip103Command,
 } from "../../../../src/index.js";
 import {
-  CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS,
+  DEDUPLICATION_MARGIN_MS,
   approveCantonPrivyOrganizationTransaction,
-  createCantonPrivyCip103Backend,
-  createCantonPrivyCip103Provider,
+  createCantonPrivyBackend,
+  createCantonPrivyProvider,
   createCantonPrivyOrganizationWallet,
   createInMemoryCantonPrivyReplayStore,
   onboardCantonPrivyParty,
@@ -27,12 +27,12 @@ import {
   proposeCantonPrivyOrganizationTransaction,
   rejectCantonPrivyOrganizationTransaction,
   resumeCantonPrivyOrganizationTransaction,
-  type CantonPrivyCip103ResolvedAccount,
-  type CantonPrivyManagedWallet,
+  type CantonPrivyAccount,
+  type CantonPrivyServerWalletSpec,
   type CantonPrivyOrganizationTicket,
   type PrivyKeyQuorumOwner,
-  type PrivyManagedWalletAdapter,
-  type PrivyManagedWalletRecord,
+  type CantonPrivyServerWalletAdapter,
+  type PrivyServerWalletRecord,
 } from "../../../../src/server.js";
 import {
   AUDIENCE,
@@ -61,7 +61,7 @@ const MINT_OFFER =
 const TRANSFER_FACTORY =
   "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory";
 
-function mintOfferCommand(contractId = "00d1"): CantonPrivyCip103Command {
+function mintOfferCommand(contractId = "00d1"): Cip103Command {
   return {
     ExerciseCommand: {
       templateId: MINT_OFFER,
@@ -78,7 +78,7 @@ describe("organization wallet checks", () => {
   it("accepts the wallet only when Privy's owner quorum matches exactly", async () => {
     const env = await setup();
     const provider = () =>
-      createCantonPrivyCip103Provider({
+      createCantonPrivyProvider({
         ...env.base(ALICE),
         networkId: "canton:devnet",
         approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
@@ -96,7 +96,7 @@ describe("organization wallet checks", () => {
         "an extra member",
         { ...env.quorum, userIds: [ALICE, BOB, CAROL, MALLORY] },
       ],
-      ["no app key", { ...env.quorum, authorizationPublicKeysDerBase64: [] }],
+      ["no app key", { ...env.quorum, authorizationPublicKeysDer: [] }],
       ["a nested quorum", { ...env.quorum, nestedKeyQuorumIds: ["kq-nested"] }],
     ];
     for (const [label, quorum] of mismatches) {
@@ -113,7 +113,7 @@ describe("organization wallet checks", () => {
       message: expect.stringMatching(/additional signers/u),
     });
     await expect(
-      createCantonPrivyCip103Provider({
+      createCantonPrivyProvider({
         ...env.base(ALICE),
         wallet: { ...env.wallet, additionalSignerIds: ["kq-delegate"] },
         networkId: "canton:devnet",
@@ -130,14 +130,14 @@ describe("organization wallet checks", () => {
         walletId: "org-wallet",
         externalId,
         address: env.key.address,
-        publicKeyBase64: env.key.publicKeyBase64,
-        ownerAuthorizationPublicKeyDerBase64: env.appKey.publicKeyDerBase64,
+        publicKeyDer: env.key.publicKeyDer,
+        ownerAuthorizationPublicKeyDer: env.appKey.publicKeyDer,
         additionalSignerIds: [],
         policyIds: ["policy-1"],
       }),
     );
     await expect(
-      createCantonPrivyCip103Provider({
+      createCantonPrivyProvider({
         ...env.base(ALICE),
         networkId: "canton:devnet",
       }),
@@ -146,7 +146,7 @@ describe("organization wallet checks", () => {
     const single = await setup();
     const { keyQuorum: _keyQuorum, ...singleKeyWallet } = single.wallet;
     await expect(
-      createCantonPrivyCip103Provider({
+      createCantonPrivyProvider({
         ...single.base(ALICE),
         wallet: singleKeyWallet,
         networkId: "canton:devnet",
@@ -160,11 +160,11 @@ describe("organization wallet checks", () => {
       { ...env.quorum, threshold: 0 },
       { ...env.quorum, threshold: 5 },
       { ...env.quorum, userIds: [ALICE, ALICE] },
-      { ...env.quorum, authorizationPublicKeysDerBase64: ["not-a-key"] },
+      { ...env.quorum, authorizationPublicKeysDer: ["not-a-key"] },
       { ...env.quorum, extra: true },
     ]) {
       await expect(
-        createCantonPrivyCip103Provider({
+        createCantonPrivyProvider({
           ...env.base(ALICE),
           wallet: {
             ...env.wallet,
@@ -181,7 +181,7 @@ describe("organization wallet checks", () => {
     const env = await setup();
     for (const authorizationKey of [undefined, "not-a-key"]) {
       await expect(
-        createCantonPrivyCip103Provider({
+        createCantonPrivyProvider({
           ...env.base(ALICE),
           wallet: {
             ...env.wallet,
@@ -217,7 +217,7 @@ describe("organization wallet checks", () => {
 describe("organization wallet creation", () => {
   const create = (
     env: Awaited<ReturnType<typeof setup>>,
-    wallet: CantonPrivyManagedWallet = env.wallet,
+    wallet: CantonPrivyServerWalletSpec = env.wallet,
     signal?: AbortSignal,
   ) =>
     createCantonPrivyOrganizationWallet({
@@ -244,13 +244,13 @@ describe("organization wallet creation", () => {
     const created = await create(env, wallet);
     expect(created).toEqual({
       walletId: "org-wallet",
-      publicKeyBase64: expect.any(String),
+      publicKeyDer: expect.any(String),
       publicKeyFingerprint: env.key.fingerprint,
     });
     // The key in the SDK's canonical form, the one every party result carries.
-    expect(
-      Buffer.from(created.publicKeyBase64, "base64").subarray(-32),
-    ).toEqual(Buffer.from(env.key.publicKeyBase64, "base64"));
+    expect(Buffer.from(created.publicKeyDer, "base64").subarray(-32)).toEqual(
+      Buffer.from(env.key.publicKeyDer, "base64"),
+    );
     expect(env.privy.adapter.createKeyQuorumWallet).toHaveBeenCalledTimes(1);
     expect(env.privy.adapter.createKeyQuorumWallet).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -371,7 +371,7 @@ describe("organization wallet creation", () => {
         "a single-key owner",
         (_quorum, appKeyDer) => ({
           ownerKeyQuorum: undefined,
-          ownerAuthorizationPublicKeyDerBase64: appKeyDer,
+          ownerAuthorizationPublicKeyDer: appKeyDer,
         }),
         "WALLET_OWNERSHIP_MISMATCH",
       ],
@@ -390,16 +390,16 @@ describe("organization wallet creation", () => {
             walletId: "org-wallet",
             externalId,
             address: env.key.address,
-            publicKeyBase64: env.key.publicKeyBase64,
+            publicKeyDer: env.key.publicKeyDer,
             ownerKeyQuorum: quorum,
             additionalSignerIds: [],
             policyIds: ["policy-1"],
-            ...change(quorum, env.appKey.publicKeyDerBase64),
+            ...change(quorum, env.appKey.publicKeyDer),
           };
           // A field the variant sets to undefined is absent from Privy's answer.
           return Object.fromEntries(
             Object.entries(base).filter(([, value]) => value !== undefined),
-          ) as unknown as PrivyManagedWalletRecord;
+          ) as unknown as PrivyServerWalletRecord;
         };
         if (found) {
           env.privy.adapter.findWalletByExternalId.mockImplementationOnce(
@@ -436,7 +436,7 @@ describe("organization wallet creation", () => {
       message: expect.stringContaining("createKeyQuorumWallet"),
     });
     await expect(
-      create(env, { ...env.wallet, kind: "user-signed" } as never),
+      create(env, { ...env.wallet, kind: "user" } as never),
     ).rejects.toMatchObject({ code: "WALLET_KIND_UNSUPPORTED" });
     expect(env.privy.adapter.findWalletByExternalId).not.toHaveBeenCalled();
     expect(env.privy.adapter.createKeyQuorumWallet).not.toHaveBeenCalled();
@@ -479,7 +479,7 @@ describe("organization wallet creation", () => {
 describe("synchronous quorum signing", () => {
   it("signs with a 1-of-1 quorum whose only member is the app's key", async () => {
     const env = await setup({ users: [], threshold: 1 });
-    const provider = await createCantonPrivyCip103Provider({
+    const provider = await createCantonPrivyProvider({
       ...env.base("job"),
       networkId: "canton:devnet",
     });
@@ -502,7 +502,7 @@ describe("synchronous quorum signing", () => {
 
   it("signs a 2-of-3 with the app's key and one member's JWT as the authorization context", async () => {
     const env = await setup();
-    const provider = await createCantonPrivyCip103Provider({
+    const provider = await createCantonPrivyProvider({
       ...env.base(ALICE),
       networkId: "canton:devnet",
       approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
@@ -526,7 +526,7 @@ describe("synchronous quorum signing", () => {
 
   it("signs a 2-of-3 with two members' JWTs when the app's key is not a member", async () => {
     const env = await setup({ appKeyMember: false });
-    const provider = await createCantonPrivyCip103Provider({
+    const provider = await createCantonPrivyProvider({
       ...env.base(BOB),
       networkId: "canton:devnet",
       approvals: {
@@ -554,7 +554,7 @@ describe("synchronous quorum signing", () => {
 
   it("refuses too few approvals before the policy or Privy is asked, and never quotes a JWT", async () => {
     const env = await setup({ appKeyMember: false });
-    const provider = await createCantonPrivyCip103Provider({
+    const provider = await createCantonPrivyProvider({
       ...env.base(ALICE),
       networkId: "canton:devnet",
       approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
@@ -564,7 +564,7 @@ describe("synchronous quorum signing", () => {
         method: "prepareExecuteAndWait",
         params: { commands: [mintOfferCommand()], commandId: "accept-4" },
       })
-      .catch((caught: unknown) => caught)) as CantonPrivyCip103Error;
+      .catch((caught: unknown) => caught)) as CantonProviderError;
     expect(error).toMatchObject({
       code: -32000,
       data: {
@@ -582,7 +582,7 @@ describe("synchronous quorum signing", () => {
 
   it("refuses a message with too few approvals as -32000 with the backend code, before the policy or Privy is asked", async () => {
     const env = await setup({ appKeyMember: false });
-    const provider = await createCantonPrivyCip103Provider({
+    const provider = await createCantonPrivyProvider({
       ...env.base(ALICE),
       networkId: "canton:devnet",
       allowMessage: () => true,
@@ -593,7 +593,7 @@ describe("synchronous quorum signing", () => {
         method: "signMessage",
         params: { message: `Acme treasury ownership ${"x".repeat(40)}` },
       })
-      .catch((caught: unknown) => caught)) as CantonPrivyCip103Error;
+      .catch((caught: unknown) => caught)) as CantonProviderError;
     expect(error).toMatchObject({
       code: -32000,
       data: { backendCode: "QUORUM_APPROVALS_INSUFFICIENT" },
@@ -604,7 +604,7 @@ describe("synchronous quorum signing", () => {
   it("refuses an approval from a user who is not a member", async () => {
     const env = await setup();
     await expect(
-      createCantonPrivyCip103Provider({
+      createCantonPrivyProvider({
         ...env.base(ALICE),
         networkId: "canton:devnet",
         approvals: {
@@ -619,7 +619,7 @@ describe("synchronous quorum signing", () => {
 
   it("refuses a caller the organization hook does not allow, before anything is signed", async () => {
     const env = await setup();
-    const provider = await createCantonPrivyCip103Provider({
+    const provider = await createCantonPrivyProvider({
       ...env.base(MALLORY),
       networkId: "canton:devnet",
       approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
@@ -784,7 +784,7 @@ describe("synchronous quorum onboarding asks the organization's actor hook", () 
 
   it("needs a backend with organization: -32602 before any signature", async () => {
     const env = await setup();
-    const plain = await createCantonPrivyCip103Backend<Auth>({
+    const plain = await createCantonPrivyBackend<Auth>({
       audience: AUDIENCE,
       secret: SECRET,
       now: env.now,
@@ -896,14 +896,14 @@ describe("late rejections after an abort", () => {
     const controller = new AbortController();
     let aborted = false;
     // A plain function, not a mock: a mock tracks the promise it returns and so would handle its rejection itself.
-    const rawSign: PrivyManagedWalletAdapter["rawSign"] = (request) => {
+    const rawSign: CantonPrivyServerWalletAdapter["rawSign"] = (request) => {
       controller.abort();
       aborted = request.signal?.aborted === true;
       return new Promise((_, reject) =>
         setTimeout(() => reject(new Error("late rawSign failure")), 0),
       );
     };
-    const provider = await createCantonPrivyCip103Provider({
+    const provider = await createCantonPrivyProvider({
       ...env.base("job"),
       wallet: { ...env.wallet, privy: { ...env.privy.adapter, rawSign } },
       networkId: "canton:devnet",
@@ -968,7 +968,7 @@ describe("approval over time (Privy intents)", () => {
       expect.objectContaining({
         walletId: "org-wallet",
         payloadHex: ticket.prepared.payloadHex,
-        expiresAt: new Date(NOW + 4 * HOUR).toISOString(),
+        expiresAtMs: NOW + 4 * HOUR,
       }),
     );
     expect(
@@ -1019,8 +1019,7 @@ describe("approval over time (Privy intents)", () => {
       partyId: env.partyId,
       // Exactly the bytes the ledger prepared, whose hash the backend recomputed and the quorum signed.
       preparedTransaction: preparedByLedger.preparedTransaction,
-      deduplicationPeriodMs:
-        4 * HOUR + CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS,
+      deduplicationPeriodMs: 4 * HOUR + DEDUPLICATION_MARGIN_MS,
     });
     expect(
       env.authorizeActor.mock.calls.map(([call]) => [
@@ -1054,9 +1053,9 @@ describe("approval over time (Privy intents)", () => {
       ticket,
       approval: { userId: CAROL, jwt: JWTS[CAROL] as string },
       signal: controller.signal,
-    }).catch((caught: unknown) => caught)) as CantonPrivyCip103Error;
+    }).catch((caught: unknown) => caught)) as CantonProviderError;
     expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
-    expect(error).toBeInstanceOf(CantonPrivyCip103Error);
+    expect(error).toBeInstanceOf(CantonProviderError);
     expect(error.code).toBe(-32002);
     expect(error.data?.["submitted"]).not.toBe(false);
   });
@@ -1165,8 +1164,8 @@ describe("approval over time (Privy intents)", () => {
     const error = (await resumeCantonPrivyOrganizationTransaction({
       ...env.base("job"),
       ticket,
-    }).catch((caught: unknown) => caught)) as CantonPrivyCip103Error;
-    expect(error).toBeInstanceOf(CantonPrivyCip103Error);
+    }).catch((caught: unknown) => caught)) as CantonProviderError;
+    expect(error).toBeInstanceOf(CantonProviderError);
     expect(error.code).toBe(-32002);
     expect(error.data?.["submitted"]).not.toBe(false);
     expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
@@ -1179,7 +1178,7 @@ describe("approval over time (Privy intents)", () => {
     const duplicate = await env.privy.adapter.createRawSignIntent!({
       walletId: "org-wallet",
       payloadHex: ticket.prepared.payloadHex,
-      expiresAt: ticket.prepared.expiresAt,
+      expiresAtMs: Date.parse(ticket.prepared.expiresAt),
       idempotencyKey: "duplicate",
     });
     for (const userId of [ALICE, BOB]) {
@@ -1207,8 +1206,8 @@ describe("approval over time (Privy intents)", () => {
     ]) {
       const error = (await call().catch(
         (caught: unknown) => caught,
-      )) as CantonPrivyCip103Error;
-      expect(error).toBeInstanceOf(CantonPrivyCip103Error);
+      )) as CantonProviderError;
+      expect(error).toBeInstanceOf(CantonProviderError);
       expect(error.code).toBe(-32002);
       expect(error.data?.["submitted"]).not.toBe(false);
     }
@@ -1223,7 +1222,7 @@ describe("approval over time (Privy intents)", () => {
     const late = await env.privy.adapter.createRawSignIntent!({
       walletId: "org-wallet",
       payloadHex: closed.prepared.payloadHex,
-      expiresAt: closed.prepared.expiresAt,
+      expiresAtMs: Date.parse(closed.prepared.expiresAt),
       idempotencyKey: "late",
     });
     for (const userId of [ALICE, BOB]) {
@@ -1259,8 +1258,8 @@ describe("approval over time (Privy intents)", () => {
       ...env.base(BOB),
       ticket,
       approval: { userId: BOB, jwt: JWTS[BOB] as string },
-    }).catch((caught: unknown) => caught)) as CantonPrivyCip103Error;
-    expect(late).toBeInstanceOf(CantonPrivyCip103Error);
+    }).catch((caught: unknown) => caught)) as CantonProviderError;
+    expect(late).toBeInstanceOf(CantonProviderError);
     expect(late.code).toBe(-32002);
     expect(late.data?.["submitted"]).not.toBe(false);
     expect(env.privy.adapter.authorizeIntent).toHaveBeenCalledTimes(1);
@@ -1303,8 +1302,8 @@ describe("approval over time (Privy intents)", () => {
     for (const retry of retries) {
       const error = (await retry().catch(
         (caught: unknown) => caught,
-      )) as CantonPrivyCip103Error;
-      expect(error).toBeInstanceOf(CantonPrivyCip103Error);
+      )) as CantonProviderError;
+      expect(error).toBeInstanceOf(CantonProviderError);
       expect(error.code).toBe(-32002);
       expect(error.data?.["submitted"]).not.toBe(false);
     }
@@ -1576,7 +1575,7 @@ describe("approval over time (Privy intents)", () => {
       const duplicate = await env.privy.adapter.createRawSignIntent!({
         walletId: "org-wallet",
         payloadHex: ticket.prepared.payloadHex,
-        expiresAt: ticket.prepared.expiresAt,
+        expiresAtMs: Date.parse(ticket.prepared.expiresAt),
         idempotencyKey: "duplicate",
       });
       // The ticket's own intent is rejected, which closes the operation.
@@ -1674,7 +1673,7 @@ describe("approval over time (Privy intents)", () => {
       const duplicate = await env.privy.adapter.createRawSignIntent!({
         walletId: "org-wallet",
         payloadHex: ticket.prepared.payloadHex,
-        expiresAt: ticket.prepared.expiresAt,
+        expiresAtMs: Date.parse(ticket.prepared.expiresAt),
         idempotencyKey: "duplicate",
       });
       for (const userId of [ALICE, BOB]) {
@@ -1689,8 +1688,8 @@ describe("approval over time (Privy intents)", () => {
       const error = (await rejectCantonPrivyOrganizationTransaction({
         ...env.base(CAROL),
         ticket,
-      }).catch((caught: unknown) => caught)) as CantonPrivyCip103Error;
-      expect(error).toBeInstanceOf(CantonPrivyCip103Error);
+      }).catch((caught: unknown) => caught)) as CantonProviderError;
+      expect(error).toBeInstanceOf(CantonProviderError);
       expect(error.code).toBe(-32002);
       expect(error.data?.["submitted"]).not.toBe(false);
       expect(env.privy.adapter.rejectIntent).not.toHaveBeenCalled();
@@ -1714,7 +1713,7 @@ describe("approval over time (Privy intents)", () => {
     const duplicate = await env.privy.adapter.createRawSignIntent!({
       walletId: "org-wallet",
       payloadHex: ticket.prepared.payloadHex,
-      expiresAt: ticket.prepared.expiresAt,
+      expiresAtMs: Date.parse(ticket.prepared.expiresAt),
       idempotencyKey: "duplicate",
     });
     for (const userId of [ALICE, BOB]) {
@@ -1742,8 +1741,8 @@ describe("approval over time (Privy intents)", () => {
       const error = (await rejectCantonPrivyOrganizationTransaction({
         ...env.base(CAROL),
         ticket: { ...ticket, intentId: duplicate.intentId },
-      }).catch((caught: unknown) => caught)) as CantonPrivyCip103Error;
-      expect(error).toBeInstanceOf(CantonPrivyCip103Error);
+      }).catch((caught: unknown) => caught)) as CantonProviderError;
+      expect(error).toBeInstanceOf(CantonProviderError);
       expect(error.code).toBe(-32002);
     }
     expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
@@ -1770,11 +1769,11 @@ describe("approval over time (Privy intents)", () => {
     // The backend decides expiry from the authenticated token by its own clock, whatever the caller says.
     const account = {
       partyId: env.partyId,
-      publicKeyBase64: env.key.publicKeyBase64,
+      publicKeyDer: env.key.publicKeyDer,
     };
     const close = await env.backend.handle(
       {
-        protocol: "canton-privy-cip103",
+        protocol: "canton-privy-rpc",
         version: 1,
         op: "organizationAction",
         account,
@@ -1800,7 +1799,7 @@ describe("approval over time (Privy intents)", () => {
     // Nor does a close name another hash than the authenticated payload, whatever the intent's status.
     const wrongHash = await env.backend.handle(
       {
-        protocol: "canton-privy-cip103",
+        protocol: "canton-privy-rpc",
         version: 1,
         op: "organizationAction",
         account,
@@ -1838,7 +1837,7 @@ describe("approval over time (Privy intents)", () => {
     const ticket = await propose(env, HOUR);
     const account = {
       partyId: env.partyId,
-      publicKeyBase64: env.key.publicKeyBase64,
+      publicKeyDer: env.key.publicKeyDer,
     };
     await expect(
       rejectCantonPrivyOrganizationTransaction({
@@ -1849,7 +1848,7 @@ describe("approval over time (Privy intents)", () => {
     const close = (userId: string, intentStatus: string) =>
       env.backend.handle(
         {
-          protocol: "canton-privy-cip103",
+          protocol: "canton-privy-rpc",
           version: 1,
           op: "organizationAction",
           account,
@@ -1902,7 +1901,7 @@ describe("approval over time (Privy intents)", () => {
     const before = env.authorizeActor.mock.calls.length;
     const expired = await env.backend.handle(
       {
-        protocol: "canton-privy-cip103",
+        protocol: "canton-privy-rpc",
         version: 1,
         op: "organizationAction",
         account,
@@ -1927,12 +1926,12 @@ describe("approval over time (Privy intents)", () => {
     const env = await setup({ appKeyMember: false });
     const account = {
       partyId: env.partyId,
-      publicKeyBase64: env.key.publicKeyBase64,
+      publicKeyDer: env.key.publicKeyDer,
     };
     // A plain prepare for the organization's party: its binding token carries no organization marker.
     const plain = await env.backend.handle(
       {
-        protocol: "canton-privy-cip103",
+        protocol: "canton-privy-rpc",
         version: 1,
         op: "prepare",
         account,
@@ -1948,7 +1947,7 @@ describe("approval over time (Privy intents)", () => {
     const intent = await env.privy.adapter.createRawSignIntent!({
       walletId: "org-wallet",
       payloadHex: prepared.payloadHex,
-      expiresAt: prepared.expiresAt,
+      expiresAtMs: Date.parse(prepared.expiresAt),
       idempotencyKey: "plain-1",
     });
     for (const userId of [ALICE, BOB]) {
@@ -1984,10 +1983,10 @@ describe("approval over time (Privy intents)", () => {
     const env = await setup({ authorizeCommand: () => true });
     const account = {
       partyId: env.partyId,
-      publicKeyBase64: env.key.publicKeyBase64,
+      publicKeyDer: env.key.publicKeyDer,
     };
     const party = (digit: string) => `p::1220${digit.repeat(64)}`;
-    const transfer = (executeBefore: number): CantonPrivyCip103Command => ({
+    const transfer = (executeBefore: number): Cip103Command => ({
       ExerciseCommand: {
         templateId: TRANSFER_FACTORY,
         contractId: "00fac",
@@ -2010,12 +2009,12 @@ describe("approval over time (Privy intents)", () => {
     });
     const prepare = (
       commandId: string,
-      command: CantonPrivyCip103Command,
+      command: Cip103Command,
       organization: { readonly ttlMs?: number },
     ) =>
       env.backend.handle(
         {
-          protocol: "canton-privy-cip103",
+          protocol: "canton-privy-rpc",
           version: 1,
           op: "prepare",
           account,
@@ -2088,12 +2087,12 @@ describe("approval over time (Privy intents)", () => {
     });
     const response = await env.backend.handle(
       {
-        protocol: "canton-privy-cip103",
+        protocol: "canton-privy-rpc",
         version: 1,
         op: "prepare",
         account: {
           partyId: env.partyId,
-          publicKeyBase64: env.key.publicKeyBase64,
+          publicKeyDer: env.key.publicKeyDer,
         },
         params: {
           commandId: "slow-mint",
@@ -2123,7 +2122,7 @@ describe("approval over time (Privy intents)", () => {
       }),
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     const party = (digit: string) => `p::1220${digit.repeat(64)}`;
-    const transfer: CantonPrivyCip103Command = {
+    const transfer: Cip103Command = {
       ExerciseCommand: {
         templateId: TRANSFER_FACTORY,
         contractId: "00fac",
@@ -2149,15 +2148,13 @@ describe("approval over time (Privy intents)", () => {
       ttlMs: 8 * HOUR,
       command: transfer,
     });
-    expect(status.status === "pending" && status.expiresAt).toBe(
-      new Date(NOW + HOUR).toISOString(),
-    );
+    expect(status.status === "pending" && status.expiresAtMs).toBe(NOW + HOUR);
   });
 
   it("expires a transfer's proposal before Splice 0.10.x's 24-hour requestedAt limit, even with a 24-hour ttlMs", async () => {
     const env = await setup({ authorizeCommand: () => true });
     const party = (digit: string) => `p::1220${digit.repeat(64)}`;
-    const transfer = (requestedAt: number): CantonPrivyCip103Command => ({
+    const transfer = (requestedAt: number): Cip103Command => ({
       ExerciseCommand: {
         templateId: TRANSFER_FACTORY,
         contractId: "00fac",
@@ -2185,9 +2182,7 @@ describe("approval over time (Privy intents)", () => {
       command: transfer(NOW - 60_000),
     });
     const limit = NOW - 60_000 + 24 * HOUR - 5 * 60_000;
-    expect(status.status === "pending" && status.expiresAt).toBe(
-      new Date(limit).toISOString(),
-    );
+    expect(status.status === "pending" && status.expiresAtMs).toBe(limit);
 
     // A requestedAt already inside the margin is refused before anything is issued.
     await expect(
@@ -2205,7 +2200,7 @@ describe("approval over time (Privy intents)", () => {
 
   it("is refused by a backend without organization support", async () => {
     const env = await setup();
-    const plain = await createCantonPrivyCip103Backend<Auth>({
+    const plain = await createCantonPrivyBackend<Auth>({
       audience: AUDIENCE,
       secret: SECRET,
       now: env.now,
@@ -2248,13 +2243,13 @@ describe("approval over time (Privy intents)", () => {
 });
 
 describe("organization backend", () => {
-  const PROTOCOL = { protocol: "canton-privy-cip103", version: 1 } as const;
+  const PROTOCOL = { protocol: "canton-privy-rpc", version: 1 } as const;
 
   it("serves organizationAction only with organization, and only for an organization's operation", async () => {
     const env = await setup();
     const account = {
       partyId: env.partyId,
-      publicKeyBase64: env.key.publicKeyBase64,
+      publicKeyDer: env.key.publicKeyDer,
     };
     const prepare = (organization?: unknown) =>
       env.backend.handle(
@@ -2299,7 +2294,7 @@ describe("organization backend", () => {
       error: { code: -32602 },
     });
 
-    const plainBackend = await createCantonPrivyCip103Backend<Auth>({
+    const plainBackend = await createCantonPrivyBackend<Auth>({
       audience: AUDIENCE,
       secret: SECRET,
       now: env.now,
@@ -2326,7 +2321,7 @@ describe("organization backend", () => {
   it("needs an explicit replay store with organization: unsigned outcomes rest on its claim", async () => {
     const env = await setup();
     await expect(
-      createCantonPrivyCip103Backend<Auth>({
+      createCantonPrivyBackend<Auth>({
         audience: AUDIENCE,
         secret: SECRET,
         ledger: env.ledger,
@@ -2357,7 +2352,7 @@ describe("organization backend", () => {
       { authorizeActor: () => true, keyQuorum: env.keyQuorum, extra: true },
     ]) {
       await expect(
-        createCantonPrivyCip103Backend<Auth>({
+        createCantonPrivyBackend<Auth>({
           audience: AUDIENCE,
           secret: SECRET,
           ledger: env.ledger,
@@ -2383,25 +2378,25 @@ describe("organization backend", () => {
       requestId: "no-transaction",
       purpose: "interactive-submission",
       partyId: env.partyId,
-      publicKeyBase64: env.key.publicKeyBase64,
+      publicKeyDer: env.key.publicKeyDer,
       synchronizerId: SYNCHRONIZER,
       payloadHex: "ab".repeat(32),
       state: { organization: true },
     });
     const response = await env.backend.handle(
       {
-        protocol: CANTON_PRIVY_CIP103_PROTOCOL,
-        version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+        protocol: RPC_PROTOCOL,
+        version: PROTOCOL_VERSION,
         op: "execute",
         account: {
           partyId: env.partyId,
-          publicKeyBase64: env.key.publicKeyBase64,
+          publicKeyDer: env.key.publicKeyDer,
         },
         params: {
           operationId: prepared.operationId,
           requestId: prepared.requestId,
           bindingToken: prepared.bindingToken,
-          publicKeyBase64: env.key.publicKeyBase64,
+          publicKeyDer: env.key.publicKeyDer,
           signatureBase64: bytesToBase64(
             Uint8Array.from(
               Buffer.from(await env.key.signHex(prepared.payloadHex), "hex"),
@@ -2487,7 +2482,7 @@ describe("organization wallets under the backend's prepared-transaction and topo
       ...(await original(input)),
       preparedTransactionHashHex: "11".repeat(32),
     }));
-    const provider = await createCantonPrivyCip103Provider({
+    const provider = await createCantonPrivyProvider({
       ...env.base(ALICE),
       networkId: "canton:devnet",
       approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
@@ -2622,7 +2617,7 @@ describe("organization wallets under the backend's prepared-transaction and topo
     );
     expect(env.privy.adapter.createRawSignIntent).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        expiresAt: new Date(NOW + HOUR).toISOString(),
+        expiresAtMs: NOW + HOUR,
       }),
     );
   });
@@ -2631,9 +2626,9 @@ describe("organization wallets under the backend's prepared-transaction and topo
 describe("organization accounts that resolveAccount marks (an organization backend served over HTTP)", () => {
   /** A backend whose resolveAccount marks the organization's party as an organization's while `marked.value`. */
   async function markedSetup(
-    resolved: (
-      claimed: CantonPrivyCip103Account,
-    ) => Readonly<Record<string, unknown>> = (claimed) => ({
+    resolved: (claimed: Cip103Account) => Readonly<Record<string, unknown>> = (
+      claimed,
+    ) => ({
       ...claimed,
       organization: true,
     }),
@@ -2643,20 +2638,18 @@ describe("organization accounts that resolveAccount marks (an organization backe
     const env = await setup({
       ...options,
       resolveAccount: async (_auth, claimed) =>
-        (marked.value
-          ? resolved(claimed)
-          : claimed) as CantonPrivyCip103ResolvedAccount,
+        (marked.value ? resolved(claimed) : claimed) as CantonPrivyAccount,
     });
     const account = {
       partyId: env.partyId,
-      publicKeyBase64: env.key.publicKeyBase64,
+      publicKeyDer: env.key.publicKeyDer,
     };
     const call = async (op: string, params: unknown, userId = ALICE) =>
       (
         await env.backend.handle(
           {
-            protocol: CANTON_PRIVY_CIP103_PROTOCOL,
-            version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+            protocol: RPC_PROTOCOL,
+            version: PROTOCOL_VERSION,
             op,
             account,
             params,
@@ -2671,7 +2664,7 @@ describe("organization accounts that resolveAccount marks (an organization backe
       operationId: prepared["operationId"],
       requestId: prepared["requestId"],
       bindingToken: prepared["bindingToken"],
-      publicKeyBase64: env.key.publicKeyBase64,
+      publicKeyDer: env.key.publicKeyDer,
       signatureBase64: bytesToBase64(
         Uint8Array.from(
           Buffer.from(
@@ -2706,8 +2699,8 @@ describe("organization accounts that resolveAccount marks (an organization backe
     ).toEqual(["propose"]);
     // A personal account (unmarked, or organization: false) is unaffected.
     for (const resolved of [
-      (claimed: CantonPrivyCip103Account) => ({ ...claimed }),
-      (claimed: CantonPrivyCip103Account) => ({
+      (claimed: Cip103Account) => ({ ...claimed }),
+      (claimed: Cip103Account) => ({
         ...claimed,
         organization: false,
       }),
@@ -2838,7 +2831,7 @@ describe("organization accounts that resolveAccount marks (an organization backe
       keyQuorumId: "kq-acme",
       threshold: 2,
       userIds: [ALICE, CAROL, MALLORY],
-      authorizationPublicKeysDerBase64: [],
+      authorizationPublicKeysDer: [],
     };
 
     it("closes a transaction prepared under other signers at execute, whoever submits its signature, before any hook or the ledger", async () => {
@@ -3081,7 +3074,7 @@ describe("organization accounts that resolveAccount marks (an organization backe
         approval: { userId: CAROL, jwt: JWTS[CAROL] as string },
       }),
     ).resolves.toMatchObject({ status: "executed" });
-    const provider = await createCantonPrivyCip103Provider({
+    const provider = await createCantonPrivyProvider({
       ...env.base(ALICE),
       networkId: "canton:devnet",
       approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },

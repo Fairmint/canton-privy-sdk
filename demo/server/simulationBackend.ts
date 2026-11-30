@@ -3,10 +3,10 @@
  * serves both wallet kinds. Browser-safe, so the static build runs it in the page.
  */
 import {
-  cantonPrivyTokenWalletPolicy,
-  createCantonPrivyCip103Backend,
+  tokenStandardPolicy,
+  createCantonPrivyBackend,
   createInMemoryCantonPrivyReplayStore,
-  type CantonPrivyCip103Backend,
+  type CantonPrivyBackend,
 } from "@fairmint/canton-privy-sdk/server";
 
 import {
@@ -22,9 +22,9 @@ import {
  */
 export type SimulationAuth =
   | { readonly type: "session" }
-  | { readonly type: "managed"; readonly publicKeyBase64: string };
+  | { readonly type: "managed"; readonly publicKeyDer: string };
 
-export type SimulationBackend = CantonPrivyCip103Backend<SimulationAuth>;
+export type SimulationBackend = CantonPrivyBackend<SimulationAuth>;
 
 const PARTY_HINT_PATTERN = /^[a-z][a-z0-9-]{1,31}$/u;
 
@@ -34,11 +34,11 @@ export async function createSimulationBackend(
 ): Promise<SimulationBackend> {
   // Deny by default: the demo's own note, plus the token-wallet actions node-sdk's createWallet sends, each with its
   // argument check (the SDK's default policy). Nothing else is prepared.
-  const authorizeCommand = cantonPrivyTokenWalletPolicy({
+  const authorizeCommand = tokenStandardPolicy({
     rules: [{ templateId: NOTE_TEMPLATE_ID, create: true }],
     ...(options.now ? { now: options.now } : {}),
   });
-  return createCantonPrivyCip103Backend<SimulationAuth>({
+  return createCantonPrivyBackend<SimulationAuth>({
     audience: SIMULATION_AUDIENCE,
     // A fresh binding secret per process: the simulation keeps nothing across restarts.
     secret: globalThis.crypto.getRandomValues(new Uint8Array(32)),
@@ -50,8 +50,7 @@ export async function createSimulationBackend(
     // The simulation has no identity provider: a session may act as the key it claims. A real app checks the verified
     // Privy identity (`assertPrivyIdentityLinkedCantonKey`) and its own key-to-party record here.
     resolveAccount: async (auth, claimed) =>
-      auth.type === "session" ||
-      auth.publicKeyBase64 === claimed.publicKeyBase64
+      auth.type === "session" || auth.publicKeyDer === claimed.publicKeyDer
         ? claimed
         : null,
     authorizeCommand,

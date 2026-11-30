@@ -27,11 +27,11 @@ import {
   type Value,
 } from "@canton-network/core-ledger-proto";
 
-import type { CantonPrivyCip103Command } from "../core/cip103-types.js";
+import type { Cip103Command } from "../core/cip103-types.js";
 import { base64ToBytes } from "../core/encoding.js";
 import type {
-  CantonPrivyKnownContracts,
-  CantonPrivyKnownTransferOffer,
+  CantonKnownContracts,
+  CantonKnownTransferOffer,
 } from "../core/intent.js";
 import { isRecord, parseCip103Command } from "./cip103.js";
 import {
@@ -41,7 +41,7 @@ import {
   TRANSFER_FACTORY_INTERFACE,
   TRANSFER_INSTRUCTION_INTERFACE,
   TRANSFER_REASON_META_KEY,
-  type CantonPrivyInstrumentId,
+  type CantonInstrumentId,
 } from "./token-wallet.js";
 
 /** DA's transfer offer (a token-standard `TransferInstruction`), node-sdk's `DA_REGISTRY_TEMPLATES.transferOffer`. */
@@ -65,8 +65,8 @@ type Json =
 
 /** What a transaction says: its command, and the registry contracts it consumes. */
 export interface PreparedCommand {
-  readonly command: CantonPrivyCip103Command;
-  readonly knownContracts: CantonPrivyKnownContracts;
+  readonly command: Cip103Command;
+  readonly knownContracts: CantonKnownContracts;
 }
 
 class Unreadable extends Error {}
@@ -289,16 +289,15 @@ function isoTimestamp(micros: bigint): string {
 /** The DA registry contracts among the input contracts, as the describer's known contracts. */
 function knownContractsOf(
   inputs: readonly Metadata_InputContract[],
-): CantonPrivyKnownContracts {
-  const mintOffers: NonNullable<
-    CantonPrivyKnownContracts["mintOffers"]
-  >[number][] = [];
-  const transferOffers: CantonPrivyKnownTransferOffer[] = [];
+): CantonKnownContracts {
+  const mintOffers: NonNullable<CantonKnownContracts["mintOffers"]>[number][] =
+    [];
+  const transferOffers: CantonKnownTransferOffer[] = [];
   const burnRequests: NonNullable<
-    CantonPrivyKnownContracts["burnRequests"]
+    CantonKnownContracts["burnRequests"]
   >[number][] = [];
   const transferPreapprovals: NonNullable<
-    CantonPrivyKnownContracts["transferPreapprovals"]
+    CantonKnownContracts["transferPreapprovals"]
   >[number][] = [];
   for (const input of inputs.slice(0, MAX_INPUT_CONTRACTS)) {
     if (input.contract.oneofKind !== "v1") continue;
@@ -401,7 +400,7 @@ function knownContractsOf(
   });
 }
 
-function instrumentOf(value: unknown): CantonPrivyInstrumentId | null {
+function instrumentOf(value: unknown): CantonInstrumentId | null {
   if (!isRecord(value)) return null;
   const { admin, id } = value;
   return typeof admin === "string" && typeof id === "string"

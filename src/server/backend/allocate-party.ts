@@ -1,11 +1,11 @@
 /** Party onboarding: `allocateParty`. */
 
-import type { CantonPrivyCip103Account } from "../../core/cip103-types.js";
+import type { Cip103Account } from "../../core/cip103-types.js";
 import {
-  CantonPrivyCip103Error,
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+  CantonProviderError,
+  CIP103_ERROR_CODES as CODES,
 } from "../../core/rpc-errors.js";
-import type { CantonPrivyCip103Wire } from "../../core/wire.js";
+import type { CantonPrivyRpcOps } from "../../core/wire.js";
 import { isRecord } from "../../internal/cip103.js";
 import type { VerifiedCantonPrivySubmission } from "../../internal/issuer.js";
 import { cantonPublicKeyFingerprint } from "../../internal/keys.js";
@@ -31,12 +31,12 @@ import { participantUid, type PartyState } from "./parties.js";
 export async function allocateParty<TAuth>(
   ctx: BackendContext<TAuth>,
   party: NonNullable<BackendContext<TAuth>["onboarding"]>,
-  account: CantonPrivyCip103Account,
+  account: Cip103Account,
   params: unknown,
   progress: { handedToLedger: boolean },
   auth: TAuth,
   signal: AbortSignal | undefined,
-): Promise<CantonPrivyCip103Wire["allocateParty"]["result"]> {
+): Promise<CantonPrivyRpcOps["allocateParty"]["result"]> {
   const {
     organization,
     topologyIssuer,
@@ -67,13 +67,13 @@ export async function allocateParty<TAuth>(
   let verified: VerifiedCantonPrivySubmission<PartyState>;
   /** An organization's proposal is claimed only just before the ledger is asked (see `ledgerAllocate`). */
   let claimBeforeDispatch: (() => Promise<void>) | undefined;
-  let refusal: CantonPrivyCip103Error | undefined;
+  let refusal: CantonProviderError | undefined;
   /** Set when the organization's signers changed since the proposal: it is closed instead. */
-  let superseded: CantonPrivyCip103Error | undefined;
+  let superseded: CantonProviderError | undefined;
   const expected = {
     purpose: "external-party-topology",
     partyId: account.partyId,
-    publicKeyBase64: account.publicKeyBase64,
+    publicKeyDer: account.publicKeyDer,
   } as const;
   try {
     if (isOrganization) {
@@ -106,7 +106,7 @@ export async function allocateParty<TAuth>(
                 );
               } catch (error) {
                 refusal =
-                  error instanceof CantonPrivyCip103Error
+                  error instanceof CantonProviderError
                     ? error
                     : unauthorized(undefined, error);
                 throw refusal;
@@ -125,7 +125,7 @@ export async function allocateParty<TAuth>(
                 });
               } catch (error) {
                 refusal =
-                  error instanceof CantonPrivyCip103Error
+                  error instanceof CantonProviderError
                     ? error
                     : unauthorized(undefined, error);
                 throw refusal;
@@ -195,7 +195,7 @@ export async function allocateParty<TAuth>(
     operation.payloadHex,
     {
       partyId: operation.partyId,
-      publicKeyBase64: operation.publicKeyBase64,
+      publicKeyDer: operation.publicKeyDer,
       participantUid: await participantUid(ctx, party),
     },
   );
@@ -212,7 +212,7 @@ export async function allocateParty<TAuth>(
   if (
     state.partyHint.includes("::") ||
     operation.partyId !==
-      `${state.partyHint}::${cantonPublicKeyFingerprint(operation.publicKeyBase64)}`
+      `${state.partyHint}::${cantonPublicKeyFingerprint(operation.publicKeyDer)}`
   ) {
     throw fail(
       CODES.internalError,
@@ -228,7 +228,7 @@ export async function allocateParty<TAuth>(
       partyId: operation.partyId,
       partyHint: state.partyHint,
       synchronizerId: operation.synchronizerId,
-      publicKeyBase64: operation.publicKeyBase64,
+      publicKeyDer: operation.publicKeyDer,
       publicKeyFingerprint: operation.publicKeyFingerprint,
       multiHashHex: operation.payloadHex,
       signatureBase64,
@@ -257,7 +257,7 @@ export async function allocateParty<TAuth>(
     if (!progress.handedToLedger) throw error;
     // The claim's own -32002 (already allocated or closed) keeps its message.
     if (
-      error instanceof CantonPrivyCip103Error &&
+      error instanceof CantonProviderError &&
       error.code === CODES.resourceUnavailable
     ) {
       throw error;
@@ -318,7 +318,7 @@ export async function allocateThroughHook<TAuth>(
   >,
   input: {
     readonly auth: TAuth;
-    readonly account: CantonPrivyCip103Account;
+    readonly account: Cip103Account;
     readonly partyId: string;
     readonly partyHint: string;
     readonly ledgerAllocate: () => Promise<unknown>;

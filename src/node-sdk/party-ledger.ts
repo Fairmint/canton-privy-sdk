@@ -10,7 +10,7 @@ import { CantonPrivyError } from "../core/errors.js";
 import { isRecord } from "../internal/cip103.js";
 import { classifyLedgerFailure } from "../internal/ledger-errors.js";
 import { bytesToHex } from "../provider/seam.js";
-import type { CantonPrivyPartyLedger } from "../server/backend/ports.js";
+import type { CantonPartyPort } from "../server/backend/ports.js";
 import type {
   CantonPrivyNodeSdkLedgerClient,
   CantonPrivyNodeSdkRequestConfig,
@@ -24,7 +24,7 @@ const CONFIG: CantonPrivyNodeSdkRequestConfig = Object.freeze({
 });
 
 /**
- * The backend's {@link CantonPrivyPartyLedger} over `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, ready to use:
+ * The backend's {@link CantonPartyPort} over `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, ready to use:
  *
  * - `participantId` reads `GET /v2/parties/participant-id` once (a failure is retried on the next call) and checks it
  *   is a participant's unique identifier, `name::1220…`.
@@ -54,7 +54,7 @@ const CONFIG: CantonPrivyNodeSdkRequestConfig = Object.freeze({
  * `CantonProtocolError` (node-sdk >= 0.0.301): an unreadable answer becomes `TRANSPORT_INVALID_RESPONSE`, an abort
  * `TRANSPORT_FAILED`, and a failed scan request its client's error.
  */
-export function createNodeSdkPartyLedger(options: {
+export function createNodeSdkPartyPort(options: {
   readonly ledgerClient: CantonPrivyNodeSdkLedgerClient;
   /** The identity provider the party is allocated under. Defaults to "" (the participant's default). */
   readonly identityProviderId?: string;
@@ -76,7 +76,7 @@ export function createNodeSdkPartyLedger(options: {
    */
   readonly listCacheMs?: number;
   readonly now?: () => number;
-}): Required<CantonPrivyPartyLedger> {
+}): Required<CantonPartyPort> {
   const { ledgerClient } = options;
   if (
     !isRecord(ledgerClient) ||
@@ -106,7 +106,7 @@ export function createNodeSdkPartyLedger(options: {
       "userId must be a string.",
     );
   }
-  // Normalized like createNodeSdkCip103Ledger's userId, so CanActAs goes to the same user that prepares and executes.
+  // Normalized like createNodeSdkLedgerPort's userId, so CanActAs goes to the same user that prepares and executes.
   const userId = rawUserId.trim();
   if (userId.length > 512 || /[\r\n]/u.test(userId)) {
     throw new CantonPrivyError(
@@ -200,7 +200,7 @@ export function createNodeSdkPartyLedger(options: {
     new CantonPrivyError("TRANSPORT_INVALID_RESPONSE", "transport", message);
 
   let participant: Promise<string> | undefined;
-  const port: Required<CantonPrivyPartyLedger> = {
+  const port: Required<CantonPartyPort> = {
     participantId() {
       participant ??= (async () => {
         const response = await ledgerClient.makeGetRequest<unknown>(
@@ -233,7 +233,7 @@ export function createNodeSdkPartyLedger(options: {
           partyHint: input.partyHint,
           publicKey: {
             format: "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
-            keyData: input.publicKeyBase64,
+            keyData: input.publicKeyDer,
             keySpec: "SIGNING_KEY_SPEC_EC_CURVE25519",
           },
           localParticipantObservationOnly: false,

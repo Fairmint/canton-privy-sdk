@@ -11,10 +11,10 @@ import {
   type CantonPrivyServerOptions,
 } from "../server/handler.js";
 import {
-  createNodeSdkCip103Ledger,
+  createNodeSdkLedgerPort,
   type CantonPrivyNodeSdkLedgerClient,
 } from "./cip103-ledger.js";
-import { createNodeSdkPartyLedger } from "./party-ledger.js";
+import { createNodeSdkPartyPort } from "./party-ledger.js";
 
 /** {@link createNodeSdkCantonPrivyServer}'s options: {@link CantonPrivyServerOptions} with node-sdk's client for `ledger`. */
 export interface CantonPrivyNodeSdkServerOptions<TApp = unknown> extends Omit<
@@ -32,8 +32,8 @@ export interface CantonPrivyNodeSdkServerOptions<TApp = unknown> extends Omit<
 }
 
 /**
- * {@link createCantonPrivyServer} with `ledger` = {@link createNodeSdkCip103Ledger} over `ledgerClient` as `userId`, and,
- * unless `onboarding` is false or names its own `ledger`, `onboarding.ledger` = {@link createNodeSdkPartyLedger} over the
+ * {@link createCantonPrivyServer} with `ledger` = {@link createNodeSdkLedgerPort} over `ledgerClient` as `userId`, and,
+ * unless `onboarding` is false or names its own `ledger`, `onboarding.ledger` = {@link createNodeSdkPartyPort} over the
  * same client and user. Every other option, check and default is {@link createCantonPrivyServer}'s.
  */
 export async function createNodeSdkCantonPrivyServer<TApp = unknown>(
@@ -51,7 +51,7 @@ export async function createNodeSdkCantonPrivyServer<TApp = unknown>(
     throw invalid("userId is required with ledgerClient.");
   }
   // Checks the client and userId.
-  const ledger = createNodeSdkCip103Ledger({ ledgerClient, userId });
+  const ledger = createNodeSdkLedgerPort({ ledgerClient, userId });
   if (rest.synchronizerId === undefined && !hasConfiguredParty(ledgerClient)) {
     // The node-sdk port asks the participant for the connected synchronizers on behalf of the client's configured
     // party; without one, every prepare and onboarding would fail with -32603. Say so now.
@@ -68,7 +68,7 @@ export async function createNodeSdkCantonPrivyServer<TApp = unknown>(
     // The same participant user that prepares and executes gets CanActAs on each party it allocates.
     onboarding = {
       ...onboarding,
-      ledger: createNodeSdkPartyLedger({ ledgerClient, userId }),
+      ledger: createNodeSdkPartyPort({ ledgerClient, userId }),
     };
   }
   return createCantonPrivyServer<TApp>({ ...rest, ledger, onboarding });

@@ -1,6 +1,6 @@
 /** The session's module-level helpers. */
 
-import type { CantonPrivyCip103Provider } from "../../provider/core.js";
+import type { Cip103Provider } from "../../provider/core.js";
 import type { PrivyUserLike } from "../user-wallet.js";
 import type {
   CantonPrivySessionRefusal,
@@ -41,7 +41,7 @@ export const EMPTY_SET: ReadonlySet<string> = new Set<string>();
 
 /** A selected wallet's checked Ed25519 key (canonical DER base64) and its Canton fingerprint. */
 export interface WalletKey {
-  readonly publicKeyBase64: string;
+  readonly publicKeyDer: string;
   readonly fingerprint: string;
 }
 
@@ -78,7 +78,7 @@ export function readWalletAddress(created: unknown): string | null {
 }
 
 export async function disconnectProvider(
-  provider: CantonPrivyCip103Provider,
+  provider: Cip103Provider,
 ): Promise<void> {
   try {
     await provider.request({ method: "disconnect" });

@@ -1,5 +1,5 @@
 /**
- * The `user-signed` wallet kind: Privy's `canton` embedded wallet in the browser (taken structurally; the SDK does not
+ * The `user` wallet kind: Privy's `canton` embedded wallet in the browser (taken structurally; the SDK does not
  * import Privy), its CIP-0103 provider and party onboarding.
  */
 
@@ -9,16 +9,16 @@ import type {
   CantonPrivyPartyDiscovery,
   CantonPrivyPartyResult,
 } from "../core/party.js";
-import { privyCantonWalletPublicKeyBase64 } from "../core/privy-keys.js";
-import type { CantonPrivyCip103Client } from "../core/wire.js";
+import { privyCantonWalletPublicKeyDer } from "../core/privy-keys.js";
+import type { CantonPrivyTransport } from "../core/wire.js";
 import { isRecord } from "../internal/cip103.js";
 import {
-  type CantonPrivyCip103Provider,
+  type Cip103Provider,
   createCip103ProviderCore,
 } from "../provider/core.js";
 import { listPartiesCore, runOnboardingCore } from "../provider/onboarding.js";
 import { requireWalletKind } from "../provider/seam.js";
-import { createUserSignedSeam } from "./user-seam.js";
+import { createUserSeam } from "./user-seam.js";
 
 /**
  * The app's own approval of a signature: resolve true only after the user agreed in the app's UI, false when the user
@@ -77,10 +77,10 @@ export function isPrivyCantonEmbeddedWallet(
 }
 
 /** The user's Privy `canton` wallet, and the app's own approval of each signature. */
-export interface CantonPrivyUserSignedWallet<
+export interface CantonPrivyUserWallet<
   TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
 > {
-  readonly kind: "user-signed";
+  readonly kind: "user";
   readonly privyWallet: TWallet;
   /**
    * `useSignRawHash().signRawHash` from `@privy-io/react-auth/extended-chains` (>=3.51.4 <4). Called with the wallet's
@@ -147,7 +147,7 @@ export function privyCantonEmbeddedWallets(
  * listed but this true should wait for (or reload) Privy's user rather than create a second wallet: another wallet is
  * another key, and so another party.
  */
-export function hasLinkedCantonEmbeddedWallet(
+export function hasLinkedPrivyCantonEmbeddedWallet(
   user: PrivyUserLike | null | undefined,
 ): boolean {
   const accounts = isRecord(user) ? user.linkedAccounts : undefined;
@@ -173,57 +173,57 @@ export function pickPrivyCantonWallet<TWallet extends PrivyCantonBrowserWallet>(
 }
 
 /**
- * The user's Privy `canton` wallet as a {@link CantonPrivyUserSignedWallet}, for {@link onboardCantonPrivyParty},
- * {@link listCantonPrivyParties} and {@link createCantonPrivyCip103Provider} alike. `kind` is set for you; the other
+ * The user's Privy `canton` wallet as a {@link CantonPrivyUserWallet}, for {@link onboardCantonPrivyParty},
+ * {@link listCantonPrivyParties} and {@link createCantonPrivyProvider} alike. `kind` is set for you; the other
  * fields are the wallet's, checked when it is used. `appConfirm` resolving false, or the user cancelling Privy's MFA
- * step, is the user declining: the provider rejects with a `CantonPrivyCip103Error` 4001 and onboarding with a
+ * step, is the user declining: the provider rejects with a `CantonProviderError` 4001 and onboarding with a
  * `CantonPrivyError` `USER_REJECTED` (`isCantonPrivyUserRejection` recognizes both).
  */
-export function createCantonPrivyUserSignedWallet<
+export function createCantonPrivyUserWallet<
   TWallet extends PrivyCantonBrowserWallet,
 >(
-  options: Omit<CantonPrivyUserSignedWallet<TWallet>, "kind">,
-): CantonPrivyUserSignedWallet<TWallet> {
-  return Object.freeze({ ...options, kind: "user-signed" as const });
+  options: Omit<CantonPrivyUserWallet<TWallet>, "kind">,
+): CantonPrivyUserWallet<TWallet> {
+  return Object.freeze({ ...options, kind: "user" as const });
 }
 
 /**
- * A CIP-0103 provider whose party's key is the user's Privy `canton` wallet (`wallet.kind: "user-signed"`). Drop it
+ * A CIP-0103 provider whose party's key is the user's Privy `canton` wallet (`wallet.kind: "user"`). Drop it
  * into `@fairmint/canton-node-sdk`'s `createWallet({ provider, partyId, network })` (node-sdk 0.0.286). It reaches the
- * app's server, the Canton node hosting the party, through `backend` (usually {@link createCantonPrivyFetchClient}).
+ * app's server, the Canton node hosting the party, through `transport` (usually {@link createCantonPrivyFetchTransport}).
  *
  * A write is: backend `prepare`, the user's approval of the prepared operation (`appConfirm`), Privy's raw-hash
  * Ed25519 signature over the prepared hash (verified here against the party's key), backend `execute`. See the README
  * for the error codes.
  */
-export async function createCantonPrivyCip103Provider<
+export async function createCantonPrivyProvider<
   TWallet extends PrivyCantonBrowserWallet,
 >(options: {
-  readonly wallet: CantonPrivyUserSignedWallet<TWallet>;
+  readonly wallet: CantonPrivyUserWallet<TWallet>;
   /** The backend's binding audience. */
   readonly audience: string;
   /** The party whose namespace is the wallet key's fingerprint. Pass it only after onboarding completed. */
   readonly partyId: string;
   /** `canton:<name>`, for example `canton:devnet`. */
   readonly networkId: string;
-  readonly backend: CantonPrivyCip103Client;
+  readonly transport: CantonPrivyTransport;
   /** An extra `signMessage` policy; every message the built-in checks accept is allowed by default. */
   readonly allowMessage?: (message: string) => boolean;
   /**
    * The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours
-   * (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`). Must be at least the backend's `ttlMs`.
+   * (`MAX_PREPARED_TTL_MS`). Must be at least the backend's `ttlMs`.
    */
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
-}): Promise<CantonPrivyCip103Provider> {
-  requireWalletKind(options.wallet, "user-signed");
+}): Promise<Cip103Provider> {
+  requireWalletKind(options.wallet, "user");
   const now = options.now ?? Date.now;
   return createCip103ProviderCore({
-    seam: createUserSignedSeam(options.wallet, now),
+    seam: createUserSeam(options.wallet, now),
     audience: options.audience,
     partyId: options.partyId,
     networkId: options.networkId,
-    client: options.backend,
+    client: options.transport,
     ...(options.allowMessage !== undefined
       ? { allowMessage: options.allowMessage }
       : {}),
@@ -249,22 +249,22 @@ export async function createCantonPrivyCip103Provider<
 export async function listCantonPrivyParties<
   TWallet extends PrivyCantonBrowserWallet,
 >(options: {
-  readonly wallet: CantonPrivyUserSignedWallet<TWallet>;
-  readonly backend: CantonPrivyCip103Client;
+  readonly wallet: CantonPrivyUserWallet<TWallet>;
+  readonly transport: CantonPrivyTransport;
   readonly hintBase?: string;
   readonly signal?: AbortSignal;
 }): Promise<CantonPrivyPartyDiscovery> {
-  requireWalletKind(options.wallet, "user-signed");
+  requireWalletKind(options.wallet, "user");
   return listPartiesCore({
-    client: options.backend,
-    publicKeyBase64: cantonWalletKey(options.wallet.privyWallet),
+    client: options.transport,
+    publicKeyDer: cantonWalletKey(options.wallet.privyWallet),
     ...(options.hintBase !== undefined ? { hintBase: options.hintBase } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
   });
 }
 
 /**
- * Creates or recovers the external party whose key is the user's Privy `canton` wallet (`wallet.kind: "user-signed"`).
+ * Creates or recovers the external party whose key is the user's Privy `canton` wallet (`wallet.kind: "user"`).
  *
  * Without `partyHint`, it reads the key's parties first (`listParties`): a hosted one is recovered (the first by hint:
  * with several, the pick is silent), else, when the list is complete, a new party is created under a short hint the
@@ -282,14 +282,14 @@ export async function listCantonPrivyParties<
  * Idempotent: the same key and hint always target the same party, and the default `requestId` is stable, so a retry
  * after a lost answer recovers the party (or the allocation reports `already-existed`). Topology signing is outside
  * CIP-0103, so this is the one call that is not a provider method; once it resolves, pass `partyId` to
- * {@link createCantonPrivyCip103Provider}.
+ * {@link createCantonPrivyProvider}.
  */
 export async function onboardCantonPrivyParty<
   TWallet extends PrivyCantonBrowserWallet,
 >(options: {
-  readonly wallet: CantonPrivyUserSignedWallet<TWallet>;
+  readonly wallet: CantonPrivyUserWallet<TWallet>;
   readonly audience: string;
-  readonly backend: CantonPrivyCip103Client;
+  readonly transport: CantonPrivyTransport;
   /** The client's idempotency key for this onboarding. Defaults to a stable ID of the audience and party. */
   readonly requestId?: string;
   /**
@@ -307,12 +307,12 @@ export async function onboardCantonPrivyParty<
   readonly now?: () => number;
   readonly signal?: AbortSignal;
 }): Promise<CantonPrivyPartyResult> {
-  requireWalletKind(options.wallet, "user-signed");
+  requireWalletKind(options.wallet, "user");
   const now = options.now ?? Date.now;
   return runOnboardingCore({
-    seam: createUserSignedSeam(options.wallet, now),
+    seam: createUserSeam(options.wallet, now),
     audience: options.audience,
-    client: options.backend,
+    client: options.transport,
     ...(options.requestId !== undefined
       ? { requestId: options.requestId }
       : {}),
@@ -347,5 +347,5 @@ export function cantonWalletKey(privyWallet: PrivyCantonBrowserWallet): string {
       "wallet.privyWallet must be a Privy canton embedded wallet (chainType canton, walletClientType privy).",
     );
   }
-  return privyCantonWalletPublicKeyBase64(privyWallet);
+  return privyCantonWalletPublicKeyDer(privyWallet);
 }

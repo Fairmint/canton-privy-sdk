@@ -45,7 +45,7 @@ export async function proposeAcceptMintOffer(input: {
 
   // No Privy write yet: node-sdk builds the accept, the SDK checks it is exactly that, and the backend prepares it.
   const { draft, summary, locks } = await tokenWallet.propose({
-    type: "acceptMintOffer",
+    type: "mintOffer.accept",
     mintOfferCid: offer.contractId,
   });
   // A real app stores the draft, its summary and one lock row per key here, in one database transaction.

@@ -2,12 +2,12 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  CantonPrivyCip103Error,
+  CantonProviderError,
   bytesToBase64,
   deriveCantonPrivyPartyId,
   deriveCantonPrivyStableId,
-  type CantonPrivyCip103Account,
-  type CantonPrivyCip103Client,
+  type Cip103Account,
+  type CantonPrivyTransport,
 } from "../../src/index.js";
 import {
   buildExternalPartyId,
@@ -17,18 +17,18 @@ import {
   readPartyNamespace,
 } from "@fairmint/canton-protocol/party";
 import {
-  createCantonPrivyFetchClient,
+  createCantonPrivyFetchTransport,
   onboardCantonPrivyParty as onboardUserSignedParty,
 } from "../../src/browser.js";
 import {
-  createCantonPrivyCip103Backend,
+  createCantonPrivyBackend,
   onboardCantonPrivyParty as onboardManagedParty,
-  type CantonPrivyCip103Op,
+  type CantonPrivyOperation,
   type CantonPrivyPartyAllocatedEvent,
-  type CantonPrivyPartyLedger,
+  type CantonPartyPort,
 } from "../../src/server.js";
 import {
-  createNodeSdkPartyLedger,
+  createNodeSdkPartyPort,
   type CantonPrivyNodeSdkLedgerClient,
 } from "../../src/node-sdk.js";
 import {
@@ -48,16 +48,12 @@ import {
   signRawHashWith,
 } from "../support/index.js";
 
-function envelope(
-  op: string,
-  account: CantonPrivyCip103Account,
-  params: unknown,
-) {
-  return { protocol: "canton-privy-cip103", version: 1, op, account, params };
+function envelope(op: string, account: Cip103Account, params: unknown) {
+  return { protocol: "canton-privy-rpc", version: 1, op, account, params };
 }
 
-function accountOf(key: TestKey): CantonPrivyCip103Account {
-  return { partyId: key.partyId, publicKeyBase64: key.publicKeyBase64 };
+function accountOf(key: TestKey): Cip103Account {
+  return { partyId: key.partyId, publicKeyDer: key.publicKeyDer };
 }
 
 async function backendWith(
@@ -68,9 +64,9 @@ async function backendWith(
     ) => void | Promise<void>;
     readonly resolveAccount?: (
       auth: string,
-      claimed: CantonPrivyCip103Account,
-      context: { readonly op: CantonPrivyCip103Op },
-    ) => Promise<CantonPrivyCip103Account | null>;
+      claimed: Cip103Account,
+      context: { readonly op: CantonPrivyOperation },
+    ) => Promise<Cip103Account | null>;
     readonly authorizeParty?: () => boolean;
   } = {},
 ) {
@@ -78,7 +74,7 @@ async function backendWith(
     options.partyLedger === undefined
       ? createTestPartyLedger()
       : options.partyLedger;
-  const backend = await createCantonPrivyCip103Backend<string>({
+  const backend = await createCantonPrivyBackend<string>({
     audience: AUDIENCE,
     secret: SECRET,
     ledger: createTestLedger(),
@@ -133,7 +129,7 @@ async function allocateDirectly(backend: Backend, key: TestKey) {
       operationId: prepared.result.operationId,
       requestId: prepared.result.requestId,
       bindingToken: prepared.result.bindingToken,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       signatureBase64: bytesToBase64(
         await key.sign(fromHex(prepared.result.payloadHex)),
       ),
@@ -149,8 +145,8 @@ describe("backend findParty", () => {
     const resolveAccount = vi.fn(
       async (
         _auth: string,
-        claimed: CantonPrivyCip103Account,
-        _context: { readonly op: CantonPrivyCip103Op },
+        claimed: Cip103Account,
+        _context: { readonly op: CantonPrivyOperation },
       ) => claimed,
     );
     const { backend, partyLedger } = await backendWith({
@@ -166,16 +162,14 @@ describe("backend findParty", () => {
     });
     expect(partyLedger?.findPartyMock).toHaveBeenCalledWith({
       partyId: key.partyId,
-      publicKeyBase64: normalizeEd25519PublicKeyForCanton(key.publicKeyBase64),
+      publicKeyDer: normalizeEd25519PublicKeyForCanton(key.publicKeyDer),
       publicKeyFingerprint: key.fingerprint,
     });
     expect(onAllocated).toHaveBeenCalledWith({
       auth: "session",
       account: {
         partyId: key.partyId,
-        publicKeyBase64: normalizeEd25519PublicKeyForCanton(
-          key.publicKeyBase64,
-        ),
+        publicKeyDer: normalizeEd25519PublicKeyForCanton(key.publicKeyDer),
       },
       partyId: key.partyId,
       partyHint: "alice",
@@ -221,7 +215,7 @@ describe("backend findParty", () => {
       backend.handle(
         envelope(
           "findParty",
-          { partyId: key.partyId, publicKeyBase64: other.publicKeyBase64 },
+          { partyId: key.partyId, publicKeyDer: other.publicKeyDer },
           { partyHint: "alice" },
         ),
         "session",
@@ -258,14 +252,14 @@ describe("backend findParty", () => {
       };
       delete partyLedger[missing];
       await expect(
-        createCantonPrivyCip103Backend<string>({
+        createCantonPrivyBackend<string>({
           audience: AUDIENCE,
           secret: SECRET,
           ledger: createTestLedger(),
           synchronizerId: SYNCHRONIZER,
           resolveAccount: async (_auth, claimed) => claimed,
           onboarding: {
-            ledger: partyLedger as unknown as CantonPrivyPartyLedger,
+            ledger: partyLedger as unknown as CantonPartyPort,
             authorizeParty: () => true,
           },
         }),
@@ -346,9 +340,7 @@ describe("onboarding with recovery", () => {
   async function userSignedSetup(
     options: {
       readonly partyLedger?: ReturnType<typeof createTestPartyLedger>;
-      readonly client?: (
-        inner: CantonPrivyCip103Client,
-      ) => CantonPrivyCip103Client;
+      readonly client?: (inner: CantonPrivyTransport) => CantonPrivyTransport;
     } = {},
   ) {
     const key = await createEd25519Key();
@@ -356,7 +348,7 @@ describe("onboarding with recovery", () => {
     const { backend } = await backendWith({ partyLedger });
     const ops: string[] = [];
     const sent: Record<string, unknown>[] = [];
-    const inner = createCantonPrivyFetchClient({
+    const inner = createCantonPrivyFetchTransport({
       url: "/api/canton",
       fetch: async (_url, init) => {
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -371,7 +363,7 @@ describe("onboarding with recovery", () => {
     const signRawHash = signRawHashWith(key);
     const appConfirm = vi.fn(async () => true);
     const wallet = {
-      kind: "user-signed" as const,
+      kind: "user" as const,
       privyWallet: privyCantonWallet(key),
       signRawHash,
       appConfirm,
@@ -387,7 +379,7 @@ describe("onboarding with recovery", () => {
       onboardUserSignedParty({
         wallet,
         audience: AUDIENCE,
-        backend: backendClient,
+        transport: backendClient,
         ...input,
       });
     return {
@@ -401,15 +393,13 @@ describe("onboarding with recovery", () => {
     };
   }
 
-  it("user-signed: recovers an existing party without approving or signing anything", async () => {
+  it("user: recovers an existing party without approving or signing anything", async () => {
     const setup = await userSignedSetup();
     setup.partyLedger.parties.add(setup.key.partyId);
     await expect(setup.onboard({ partyHint: "alice" })).resolves.toEqual({
-      walletKind: "user-signed",
+      walletKind: "user",
       partyId: setup.key.partyId,
-      publicKeyBase64: normalizeEd25519PublicKeyForCanton(
-        setup.key.publicKeyBase64,
-      ),
+      publicKeyDer: normalizeEd25519PublicKeyForCanton(setup.key.publicKeyDer),
       outcome: "recovered",
       recovered: true,
     });
@@ -418,7 +408,7 @@ describe("onboarding with recovery", () => {
     expect(setup.appConfirm).not.toHaveBeenCalled();
   });
 
-  it("user-signed: creates an absent party, then recovers it on the next run", async () => {
+  it("user: creates an absent party, then recovers it on the next run", async () => {
     const setup = await userSignedSetup();
     const created = await setup.onboard({ partyHint: "alice" });
     expect(created).toMatchObject({
@@ -441,7 +431,7 @@ describe("onboarding with recovery", () => {
       client: (inner) => ({
         call: async (op, account, params, options) => {
           if (op === "findParty") {
-            throw new CantonPrivyCip103Error(-32601, "Unknown operation.");
+            throw new CantonProviderError(-32601, "Unknown operation.");
           }
           return inner.call(op, account, params, options);
         },
@@ -474,7 +464,7 @@ describe("onboarding with recovery", () => {
       client: (inner) => ({
         call: async (op, account, params, options) => {
           if (op === "findParty") {
-            throw new CantonPrivyCip103Error(-32603, "unreachable", {
+            throw new CantonProviderError(-32603, "unreachable", {
               transport: "network",
             });
           }
@@ -498,7 +488,7 @@ describe("onboarding with recovery", () => {
     });
     // The first run's allocation answer is lost: the second run must send the same request.
     const hint = "wallet";
-    const partyId = deriveCantonPrivyPartyId(setup.key.publicKeyBase64, hint);
+    const partyId = deriveCantonPrivyPartyId(setup.key.publicKeyDer, hint);
     const first = await setup.onboard();
     expect(first).toMatchObject({ partyId, outcome: "created" });
     setup.partyLedger.parties.clear();
@@ -583,10 +573,7 @@ describe("onboarding with recovery", () => {
 
   it("trims the hint exactly as deriveCantonPrivyPartyId does, and refuses the hints it refuses", async () => {
     const setup = await userSignedSetup();
-    const derived = deriveCantonPrivyPartyId(
-      setup.key.publicKeyBase64,
-      " alice ",
-    );
+    const derived = deriveCantonPrivyPartyId(setup.key.publicKeyDer, " alice ");
     expect(derived).toBe(setup.key.partyId);
     await expect(
       setup.onboard({ partyHint: " alice " }),
@@ -594,7 +581,7 @@ describe("onboarding with recovery", () => {
     for (const hint of ["a\nb", "a\rb", "x".repeat(257), "   "]) {
       let thrown: unknown;
       try {
-        deriveCantonPrivyPartyId(setup.key.publicKeyBase64, hint);
+        deriveCantonPrivyPartyId(setup.key.publicKeyDer, hint);
       } catch (error) {
         thrown = error;
       }
@@ -611,7 +598,7 @@ describe("onboarding with recovery", () => {
     }
   });
 
-  it("privy-managed: recovers without the policy or Privy signing, and creates an absent party", async () => {
+  it("server: recovers without the policy or Privy signing, and creates an absent party", async () => {
     const key = await createEd25519Key();
     const authorizationKey = await createAuthorizationKey();
     const adapter = createManagedAdapter(key, authorizationKey, {
@@ -631,7 +618,7 @@ describe("onboarding with recovery", () => {
       });
     const hint = "treasury";
     await expect(onboard()).resolves.toMatchObject({
-      walletKind: "privy-managed",
+      walletKind: "server",
       partyId: `${hint}::${key.fingerprint}`,
       outcome: "created",
       recovered: false,
@@ -639,9 +626,9 @@ describe("onboarding with recovery", () => {
     expect(policy.authorize).toHaveBeenCalledTimes(1);
     expect(adapter.rawSign).toHaveBeenCalledTimes(1);
     await expect(onboard()).resolves.toEqual({
-      walletKind: "privy-managed",
+      walletKind: "server",
       partyId: `${hint}::${key.fingerprint}`,
-      publicKeyBase64: normalizeEd25519PublicKeyForCanton(key.publicKeyBase64),
+      publicKeyDer: normalizeEd25519PublicKeyForCanton(key.publicKeyDer),
       outcome: "recovered",
       recovered: true,
     });
@@ -649,7 +636,7 @@ describe("onboarding with recovery", () => {
     expect(adapter.rawSign).toHaveBeenCalledTimes(1);
   });
 
-  it("privy-managed: requires partyHint, before any Privy, policy or ledger call", async () => {
+  it("server: requires partyHint, before any Privy, policy or ledger call", async () => {
     const key = await createEd25519Key();
     const authorizationKey = await createAuthorizationKey();
     for (const existing of [false, true]) {
@@ -695,7 +682,7 @@ describe("onboarding with recovery", () => {
       expect(partyLedger.allocate).not.toHaveBeenCalled();
     }
   });
-  it("privy-managed: refuses a hint, before any Privy call, exactly as canton-protocol's buildExternalPartyId refuses it, with its refusal as the cause", async () => {
+  it("server: refuses a hint, before any Privy call, exactly as canton-protocol's buildExternalPartyId refuses it, with its refusal as the cause", async () => {
     const key = await createEd25519Key();
     const authorizationKey = await createAuthorizationKey();
     const adapter = createManagedAdapter(key, authorizationKey);
@@ -779,39 +766,39 @@ describe("onboarding with recovery", () => {
 describe("party hint helpers", () => {
   it("derives the party ID of a key and a required hint", async () => {
     const key = await createEd25519Key();
-    const partyId = deriveCantonPrivyPartyId(key.publicKeyBase64, "alice");
+    const partyId = deriveCantonPrivyPartyId(key.publicKeyDer, "alice");
     expect(partyId).toBe(`alice::${key.fingerprint}`);
     expect(readPartyNamespace(partyId)).toBe(
-      fingerprintEd25519PublicKey(key.publicKeyBase64),
+      fingerprintEd25519PublicKey(key.publicKeyDer),
     );
     // DER or raw, the same key gives the same ID.
     expect(
       deriveCantonPrivyPartyId(
-        normalizeEd25519PublicKeyForCanton(key.publicKeyBase64),
+        normalizeEd25519PublicKeyForCanton(key.publicKeyDer),
         "alice",
       ),
     ).toBe(partyId);
     // No default hint: a party ID is not derivable from the key alone.
     for (const missing of [undefined, "", "  "]) {
       expect(() =>
-        deriveCantonPrivyPartyId(key.publicKeyBase64, missing as never),
+        deriveCantonPrivyPartyId(key.publicKeyDer, missing as never),
       ).toThrow(/partyHint is invalid/u);
     }
-    expect(deriveCantonPrivyPartyId(key.publicKeyBase64, "alice")).toBe(
+    expect(deriveCantonPrivyPartyId(key.publicKeyDer, "alice")).toBe(
       key.partyId,
     );
-    expect(() => deriveCantonPrivyPartyId(key.publicKeyBase64, "a::b")).toThrow(
+    expect(() => deriveCantonPrivyPartyId(key.publicKeyDer, "a::b")).toThrow(
       /separator/u,
     );
-    expect(deriveCantonPrivyPartyId(key.publicKeyBase64, " alice\t")).toBe(
+    expect(deriveCantonPrivyPartyId(key.publicKeyDer, " alice\t")).toBe(
       key.partyId,
     );
     // Canton's hint limit: 185 characters, so the party ID fits in 255.
     expect(
-      deriveCantonPrivyPartyId(key.publicKeyBase64, "a".repeat(185)),
+      deriveCantonPrivyPartyId(key.publicKeyDer, "a".repeat(185)),
     ).toHaveLength(255);
     expect(() =>
-      deriveCantonPrivyPartyId(key.publicKeyBase64, "a".repeat(186)),
+      deriveCantonPrivyPartyId(key.publicKeyDer, "a".repeat(186)),
     ).toThrowError(
       expect.objectContaining({
         code: "INVALID_SIGNING_REQUEST",
@@ -821,7 +808,7 @@ describe("party hint helpers", () => {
   });
 });
 
-describe("createNodeSdkPartyLedger", () => {
+describe("createNodeSdkPartyPort", () => {
   function fakeClient(
     answers: {
       readonly post?: (url: string, body: unknown) => unknown;
@@ -855,7 +842,7 @@ describe("createNodeSdkPartyLedger", () => {
       key,
       partyId: key.partyId,
       partyHint: "alice",
-      publicKeyBase64: normalizeEd25519PublicKeyForCanton(key.publicKeyBase64),
+      publicKeyDer: normalizeEd25519PublicKeyForCanton(key.publicKeyDer),
       publicKeyFingerprint: key.fingerprint,
       synchronizerId: "sync::1220",
     };
@@ -871,7 +858,7 @@ describe("createNodeSdkPartyLedger", () => {
         multiHash: bytesToBase64(new Uint8Array([0x12, 0x20, 0xab])),
       }),
     });
-    const ledger = createNodeSdkPartyLedger({ ledgerClient: client });
+    const ledger = createNodeSdkPartyPort({ ledgerClient: client });
     await expect(ledger.generateTopology(input)).resolves.toEqual({
       partyId: input.partyId,
       multiHashHex: "1220ab",
@@ -884,7 +871,7 @@ describe("createNodeSdkPartyLedger", () => {
         partyHint: "alice",
         publicKey: {
           format: "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
-          keyData: input.publicKeyBase64,
+          keyData: input.publicKeyDer,
           keySpec: "SIGNING_KEY_SPEC_EC_CURVE25519",
         },
         localParticipantObservationOnly: false,
@@ -904,9 +891,7 @@ describe("createNodeSdkPartyLedger", () => {
       }),
     });
     await expect(
-      createNodeSdkPartyLedger({ ledgerClient: client }).generateTopology(
-        input,
-      ),
+      createNodeSdkPartyPort({ ledgerClient: client }).generateTopology(input),
     ).resolves.toMatchObject({ partyId: input.partyId });
   });
 
@@ -926,7 +911,7 @@ describe("createNodeSdkPartyLedger", () => {
         }),
       });
       await expect(
-        createNodeSdkPartyLedger({ ledgerClient: client }).generateTopology(
+        createNodeSdkPartyPort({ ledgerClient: client }).generateTopology(
           input,
         ),
       ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
@@ -939,7 +924,7 @@ describe("createNodeSdkPartyLedger", () => {
       throw new Error("participant unavailable");
     };
     const { client, gets } = fakeClient({ get: () => answer() });
-    const ledger = createNodeSdkPartyLedger({ ledgerClient: client });
+    const ledger = createNodeSdkPartyPort({ ledgerClient: client });
     await expect(ledger.participantId()).rejects.toThrow(
       "participant unavailable",
     );
@@ -960,7 +945,7 @@ describe("createNodeSdkPartyLedger", () => {
     ]) {
       const bad = fakeClient({ get: () => ({ participantId }) });
       await expect(
-        createNodeSdkPartyLedger({ ledgerClient: bad.client }).participantId(),
+        createNodeSdkPartyPort({ ledgerClient: bad.client }).participantId(),
         String(participantId),
       ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
     }
@@ -979,7 +964,7 @@ describe("createNodeSdkPartyLedger", () => {
       post: () => ({ partyId: input.partyId }),
     });
     await expect(
-      createNodeSdkPartyLedger({
+      createNodeSdkPartyPort({
         ledgerClient: client,
         identityProviderId: "idp",
       }).allocate(allocation),
@@ -1007,39 +992,39 @@ describe("createNodeSdkPartyLedger", () => {
     // Without userId the body carries none (Canton then grants no rights); with one, it names that user.
     expect(posts[0]?.body).not.toHaveProperty("userId");
     const granted = fakeClient({ post: () => ({ partyId: input.partyId }) });
-    await createNodeSdkPartyLedger({
+    await createNodeSdkPartyPort({
       ledgerClient: granted.client,
       userId: "app-user",
     }).allocate(allocation);
     expect(granted.posts[0]?.body).toMatchObject({ userId: "app-user" });
     const blank = fakeClient({ post: () => ({ partyId: input.partyId }) });
-    await createNodeSdkPartyLedger({
+    await createNodeSdkPartyPort({
       ledgerClient: blank.client,
       userId: "",
     }).allocate(allocation);
     expect(blank.posts[0]?.body).not.toHaveProperty("userId");
     // Trimmed like the transaction port's userId, so the grant names the user that later prepares and executes.
     const padded = fakeClient({ post: () => ({ partyId: input.partyId }) });
-    await createNodeSdkPartyLedger({
+    await createNodeSdkPartyPort({
       ledgerClient: padded.client,
       userId: "  app-user \t",
     }).allocate(allocation);
     expect(padded.posts[0]?.body).toMatchObject({ userId: "app-user" });
     expect(() =>
-      createNodeSdkPartyLedger({
+      createNodeSdkPartyPort({
         ledgerClient: granted.client,
         userId: "app\nuser",
       }),
     ).toThrowError(/userId is invalid/u);
     expect(() =>
-      createNodeSdkPartyLedger({
+      createNodeSdkPartyPort({
         ledgerClient: granted.client,
         userId: 7 as unknown as string,
       }),
     ).toThrowError(/userId must be a string/u);
     const other = fakeClient({ post: () => ({ partyId: "mallory::1220" }) });
     await expect(
-      createNodeSdkPartyLedger({ ledgerClient: other.client }).allocate(
+      createNodeSdkPartyPort({ ledgerClient: other.client }).allocate(
         allocation,
       ),
     ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
@@ -1069,7 +1054,7 @@ describe("createNodeSdkPartyLedger", () => {
       partyDetails: [{ party: input.partyId, isLocal: true }],
     });
     await expect(
-      createNodeSdkPartyLedger({ ledgerClient: found.client }).allocate(
+      createNodeSdkPartyPort({ ledgerClient: found.client }).allocate(
         allocation,
       ),
     ).resolves.toEqual({ outcome: "already-existed" });
@@ -1081,7 +1066,7 @@ describe("createNodeSdkPartyLedger", () => {
       partyDetails: [{ party: input.partyId, isLocal: true }],
     });
     await expect(
-      createNodeSdkPartyLedger({
+      createNodeSdkPartyPort({
         ledgerClient: scoped.client,
         identityProviderId: "idp-1",
       }).allocate(allocation),
@@ -1094,13 +1079,13 @@ describe("createNodeSdkPartyLedger", () => {
       partyDetails: [{ party: input.partyId, isLocal: false }],
     });
     await expect(
-      createNodeSdkPartyLedger({ ledgerClient: notHosted.client }).allocate(
+      createNodeSdkPartyPort({ ledgerClient: notHosted.client }).allocate(
         allocation,
       ),
     ).rejects.toBe(conflict);
     const missing = throwing({ partyDetails: [] });
     await expect(
-      createNodeSdkPartyLedger({ ledgerClient: missing.client }).allocate(
+      createNodeSdkPartyPort({ ledgerClient: missing.client }).allocate(
         allocation,
       ),
     ).rejects.toBe(conflict);
@@ -1114,7 +1099,7 @@ describe("createNodeSdkPartyLedger", () => {
       throw backpressure;
     };
     await expect(
-      createNodeSdkPartyLedger({ ledgerClient: overloaded.client }).allocate(
+      createNodeSdkPartyPort({ ledgerClient: overloaded.client }).allocate(
         allocation,
       ),
     ).rejects.toBe(backpressure);
@@ -1129,7 +1114,7 @@ describe("createNodeSdkPartyLedger", () => {
         fake.gets.push(url);
         return answer() as T;
       };
-      return createNodeSdkPartyLedger({ ledgerClient: fake.client }).findParty(
+      return createNodeSdkPartyPort({ ledgerClient: fake.client }).findParty(
         input,
       );
     };

@@ -35,7 +35,7 @@ export function readKeyQuorum(
     });
   };
   const keys: unknown = quorum.authorization_keys;
-  const authorizationPublicKeysDerBase64 = strings(
+  const authorizationPublicKeysDer = strings(
     Array.isArray(keys)
       ? keys.map((key: unknown) => (isRecord(key) ? key.public_key : undefined))
       : keys,
@@ -53,7 +53,7 @@ export function readKeyQuorum(
     keyQuorumId: expectedId,
     threshold,
     userIds: strings(quorum.user_ids, true),
-    authorizationPublicKeysDerBase64,
+    authorizationPublicKeysDer,
     nestedKeyQuorumIds: strings(quorum.key_quorum_ids, true),
   };
 }
@@ -64,8 +64,8 @@ export function ownerOf(record: PrivyKeyQuorumRecord): PrivyKeyQuorumOwner {
     keyQuorumId: record.keyQuorumId,
     threshold: record.threshold,
     userIds: Object.freeze([...record.userIds]),
-    authorizationPublicKeysDerBase64: Object.freeze([
-      ...record.authorizationPublicKeysDerBase64,
+    authorizationPublicKeysDer: Object.freeze([
+      ...record.authorizationPublicKeysDer,
     ]),
   });
 }
@@ -270,7 +270,7 @@ function keyQuorumUpdate(
   return {
     ...(typeof threshold === "number" ? { threshold } : {}),
     ...(userIds !== undefined ? { userIds } : {}),
-    ...(keys !== undefined ? { authorizationPublicKeysDerBase64: keys } : {}),
+    ...(keys !== undefined ? { authorizationPublicKeysDer: keys } : {}),
     ...(nested !== undefined ? { nestedKeyQuorumIds: nested } : {}),
     ...(typeof displayName === "string" ? { displayName } : {}),
   };
@@ -326,7 +326,7 @@ function intentApprovals(details: unknown): PrivyIntentApproval[] {
           .filter((member) => member.type === "user")
           .map((member) => member.user_id as string),
       ),
-      signedAuthorizationPublicKeysDerBase64: Object.freeze(
+      signedAuthorizationPublicKeysDer: Object.freeze(
         approvedMembers
           .filter((member) => member.type === "key")
           .map((member) => member.public_key as string),

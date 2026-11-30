@@ -21,23 +21,23 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CantonPrivyError,
   deriveCantonPrivyStableId,
-  privyCantonPublicKeyToBase64,
-  type CantonPrivyCip103Account,
-  type CantonPrivyCip103Command,
+  privyCantonPublicKeyToDer,
+  type Cip103Account,
+  type Cip103Command,
 } from "../../../src/index.js";
 import {
-  createPrivyNodeManagedWalletAdapter,
+  createPrivyNodeServerWalletAdapter,
   createPrivyNodeOrganizationQuorum,
   privyNodeAuthorizationKey,
   type PrivyNodeClient,
 } from "../../../src/privy-node.js";
 import {
-  CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
-  allowCantonPrivyCip103Choices,
+  TOKEN_WALLET_ACTIONS,
+  allowChoices,
   approveCantonPrivyOrganizationParty,
   approveCantonPrivyOrganizationTransaction,
-  createCantonPrivyCip103Backend,
-  createCantonPrivyCip103Provider,
+  createCantonPrivyBackend,
+  createCantonPrivyProvider,
   createInMemoryCantonPrivyReplayStore,
   onboardCantonPrivyParty,
   proposeCantonPrivyOrganizationParty,
@@ -48,11 +48,11 @@ import {
   approveCantonPrivyOrganizationSigners,
   proposeCantonPrivyOrganizationSigners,
   resumeCantonPrivyOrganizationSigners,
-  type CantonPrivyCip103ErrorEvent,
-  type CantonPrivyManagedWallet,
+  type CantonPrivyBackendErrorEvent,
+  type CantonPrivyServerWalletSpec,
   type CantonPrivyOrganizationStatus,
   type CantonPrivyOrganizationTicket,
-  type PrivyManagedWalletAdapter,
+  type CantonPrivyServerWalletAdapter,
 } from "../../../src/server.js";
 import {
   AUDIENCE,
@@ -77,7 +77,7 @@ const BASIC = `Basic ${btoa(`${APP_ID}:${APP_SECRET}`)}`;
 const MINT_OFFER =
   "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer";
 
-function mintOfferCommand(): CantonPrivyCip103Command {
+function mintOfferCommand(): Cip103Command {
   return {
     ExerciseCommand: {
       templateId: MINT_OFFER,
@@ -682,7 +682,7 @@ interface FakeIntent {
 }
 
 function verifies(
-  publicKeyDerBase64: string,
+  publicKeyDer: string,
   payload: Uint8Array,
   signature: string,
 ): boolean {
@@ -691,7 +691,7 @@ function verifies(
       "sha256",
       payload,
       createPublicKey({
-        key: Buffer.from(publicKeyDerBase64, "base64"),
+        key: Buffer.from(publicKeyDer, "base64"),
         format: "der",
         type: "spki",
       }),
@@ -763,17 +763,17 @@ function rawSignSigners(
     );
 }
 
-const managedAuth = (account: CantonPrivyCip103Account): TestAuth => ({
+const managedAuth = (account: Cip103Account): TestAuth => ({
   type: "managed",
-  publicKeyBase64: account.publicKeyBase64,
+  publicKeyDer: account.publicKeyDer,
 });
 
 async function setup(
   options: {
-    readonly onError?: (event: CantonPrivyCip103ErrorEvent) => void;
-    readonly wallet?: Partial<CantonPrivyManagedWallet>;
+    readonly onError?: (event: CantonPrivyBackendErrorEvent) => void;
+    readonly wallet?: Partial<CantonPrivyServerWalletSpec>;
     readonly authorizationContext?: Parameters<
-      typeof createPrivyNodeManagedWalletAdapter
+      typeof createPrivyNodeServerWalletAdapter
     >[0]["authorizationContext"];
   } = {},
 ) {
@@ -792,7 +792,7 @@ async function setup(
     keyRef: "stage",
     privateKey: authorization.privateKey,
   });
-  const privy = createPrivyNodeManagedWalletAdapter({
+  const privy = createPrivyNodeServerWalletAdapter({
     client,
     authorizationContext:
       options.authorizationContext ??
@@ -820,7 +820,7 @@ async function setup(
       partyHint: "treasury",
     });
   const provider = () =>
-    createCantonPrivyCip103Provider({
+    createCantonPrivyProvider({
       wallet,
       audience: AUDIENCE,
       partyId: key.partyId,
@@ -912,7 +912,7 @@ function expectNoSecrets(error: unknown, secrets: readonly string[]) {
   }
 }
 
-describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
+describe("createPrivyNodeServerWalletAdapter over a fake Privy API", () => {
   it("runs the README managed quick start: creates the wallet, onboards the party and executes", async () => {
     const s = await setup();
     const onboarded = await s.onboard();
@@ -927,15 +927,13 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
       chain_type: "canton",
       external_id: s.externalId,
       display_name: "Treasury",
-      owner: { public_key: s.authorizationKey.publicKeyDerBase64 },
+      owner: { public_key: s.authorizationKey.publicKeyDer },
       policy_ids: ["policy-1"],
     });
     expect(created[0]?.headers.get("privy-idempotency-key")).toMatch(
       /^privy_wallet_/u,
     );
-    expect(s.authorizationKey.publicKeyDerBase64).toBe(
-      s.authorization.publicKey,
-    );
+    expect(s.authorizationKey.publicKeyDer).toBe(s.authorization.publicKey);
 
     const signs = s.api.calls("POST", /\/raw_sign$/u);
     expect(signs).toHaveLength(1);
@@ -993,7 +991,7 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
 
   it("finds an archived wallet and refuses it, never creating a replacement", async () => {
     const s = await setup();
-    seedWallet(s.api, s.key, s.authorizationKey.publicKeyDerBase64, {
+    seedWallet(s.api, s.key, s.authorizationKey.publicKeyDer, {
       external_id: s.externalId,
       archived_at: 1_700_000_000_002,
     });
@@ -1052,7 +1050,7 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
       seedWallet(
         s.api,
         s.key,
-        s.authorizationKey.publicKeyDerBase64,
+        s.authorizationKey.publicKeyDer,
         { external_id: s.externalId, ...wallet } as Partial<Wallet> & {
           external_id: string;
         },
@@ -1062,7 +1060,7 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
             ? {
                 authorization_keys: [
                   {
-                    public_key: s.authorizationKey.publicKeyDerBase64,
+                    public_key: s.authorizationKey.publicKeyDer,
                     display_name: null,
                   },
                   { public_key: extra.publicKey, display_name: null },
@@ -1087,7 +1085,7 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
   ] as const) {
     it(`refuses a wallet ${name} as PRIVY_INVALID_RESPONSE before any signing`, async () => {
       const s = await setup();
-      seedWallet(s.api, s.key, s.authorizationKey.publicKeyDerBase64, {
+      seedWallet(s.api, s.key, s.authorizationKey.publicKeyDer, {
         external_id: s.externalId,
         additional_signers: additionalSigners,
       } as unknown as Partial<Wallet> & { external_id: string });
@@ -1111,7 +1109,7 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
       [{ address: otherKey.address }, undefined, "WALLET_PUBLIC_KEY_MISMATCH"],
     ] as const) {
       const s = await setup();
-      seedWallet(s.api, s.key, owner ?? s.authorizationKey.publicKeyDerBase64, {
+      seedWallet(s.api, s.key, owner ?? s.authorizationKey.publicKeyDer, {
         external_id: s.externalId,
         ...(overrides as Partial<Wallet>),
       });
@@ -1123,7 +1121,7 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
   it("refuses a Solana or Stellar wallet from Privy before any signing", async () => {
     for (const chain_type of ["solana", "stellar"] as const) {
       const s = await setup();
-      seedWallet(s.api, s.key, s.authorizationKey.publicKeyDerBase64, {
+      seedWallet(s.api, s.key, s.authorizationKey.publicKeyDer, {
         external_id: s.externalId,
         chain_type,
       } as Partial<Wallet> & { external_id: string });
@@ -1145,7 +1143,7 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
     seedWallet(
       s.api,
       s.key,
-      s.authorizationKey.publicKeyDerBase64,
+      s.authorizationKey.publicKeyDer,
       {
         external_id: s.externalId,
         additional_signers: [{ signer_id: "kq-y" }],
@@ -1159,14 +1157,12 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
       walletId: "seeded-1",
       externalId: s.externalId,
       address: s.key.address,
-      publicKeyBase64: privyCantonPublicKeyToBase64(s.key.privyPublicKey),
+      publicKeyDer: privyCantonPublicKeyToDer(s.key.privyPublicKey),
       ownerKeyQuorum: {
         keyQuorumId: "quorum-seeded-1",
         threshold: 2,
         userIds: ["did:privy:alice"],
-        authorizationPublicKeysDerBase64: [
-          s.authorizationKey.publicKeyDerBase64,
-        ],
+        authorizationPublicKeysDer: [s.authorizationKey.publicKeyDer],
         nestedKeyQuorumIds: [],
       },
       additionalSignerIds: ["kq-y"],
@@ -1183,7 +1179,7 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
 
   it("refuses a wallet derived from another wallet (parent_wallet_id) before any signing", async () => {
     const s = await setup();
-    seedWallet(s.api, s.key, s.authorizationKey.publicKeyDerBase64, {
+    seedWallet(s.api, s.key, s.authorizationKey.publicKeyDer, {
       external_id: s.externalId,
       parent_wallet_id: "wallet-hd-root",
     });
@@ -1205,12 +1201,9 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
 
   it("refuses a wallet without a canton public key as PRIVY_INVALID_RESPONSE", async () => {
     const s = await setup();
-    const wallet = seedWallet(
-      s.api,
-      s.key,
-      s.authorizationKey.publicKeyDerBase64,
-      { external_id: s.externalId },
-    );
+    const wallet = seedWallet(s.api, s.key, s.authorizationKey.publicKeyDer, {
+      external_id: s.externalId,
+    });
     delete wallet.public_key;
     await expect(s.onboard()).rejects.toMatchObject({
       code: "PRIVY_INVALID_RESPONSE",
@@ -1220,7 +1213,7 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
   it("refuses two wallets for one external ID", async () => {
     const s = await setup();
     for (let i = 0; i < 2; i += 1) {
-      seedWallet(s.api, s.key, s.authorizationKey.publicKeyDerBase64, {
+      seedWallet(s.api, s.key, s.authorizationKey.publicKeyDer, {
         external_id: s.externalId,
       });
     }
@@ -1284,7 +1277,7 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
       const s = await setup();
       const seen: string[] = [];
       const config = { ...s.authorizationKey } as { keyRef: unknown };
-      const privy: PrivyManagedWalletAdapter = {
+      const privy: CantonPrivyServerWalletAdapter = {
         ...s.privy,
         async findWalletByExternalId(input) {
           const found = await s.privy.findWalletByExternalId(input);
@@ -1323,7 +1316,7 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
     for (const authorizationKey of [
       undefined,
       { keyRef: "stage" },
-      { keyRef: " ", publicKeyDerBase64: "" },
+      { keyRef: " ", publicKeyDer: "" },
     ]) {
       const s = await setup({
         wallet: { authorizationKey: authorizationKey as never },
@@ -1477,7 +1470,7 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
         maxRetries: 0,
         logLevel: "off",
       });
-      const privy = createPrivyNodeManagedWalletAdapter({
+      const privy = createPrivyNodeServerWalletAdapter({
         client,
         authorizationContext: () => ({
           authorization_private_keys: [s.authorization.privateKey],
@@ -1516,7 +1509,7 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
     });
 
     it("the backend's onError and the provider's error data carry no secret", async () => {
-      const events: CantonPrivyCip103ErrorEvent[] = [];
+      const events: CantonPrivyBackendErrorEvent[] = [];
       const s = await setup({ onError: (event) => events.push(event) });
       await s.onboard();
       s.api.state.override = (request) =>
@@ -1593,7 +1586,7 @@ async function orgSetup(
       ? { authorization_private_keys: [app.privateKey] }
       : undefined,
   );
-  const privy = createPrivyNodeManagedWalletAdapter({
+  const privy = createPrivyNodeServerWalletAdapter({
     client,
     authorizationContext,
   });
@@ -1609,33 +1602,31 @@ async function orgSetup(
   if (options.appKeyMember) {
     const quorum = api.quorums.get(keyQuorum.keyQuorumId)!;
     quorum.authorization_keys = [
-      { public_key: authorizationKey.publicKeyDerBase64, display_name: null },
+      { public_key: authorizationKey.publicKeyDer, display_name: null },
     ];
     quorum.authorization_threshold = members.length + 1;
     keyQuorum = {
       ...keyQuorum,
       threshold: members.length + 1,
-      authorizationPublicKeysDerBase64: [authorizationKey.publicKeyDerBase64],
+      authorizationPublicKeysDer: [authorizationKey.publicKeyDer],
     };
   }
   const ledger = createTestLedger();
   const partyLedger = createTestPartyLedger();
-  const backend = await createCantonPrivyCip103Backend<OrgAuth>({
+  const backend = await createCantonPrivyBackend<OrgAuth>({
     audience: AUDIENCE,
     secret: SECRET,
     replayStore: createInMemoryCantonPrivyReplayStore(),
     ledger,
     resolveAccount: async (_auth, claimed) => claimed,
-    authorizeCommand: allowCantonPrivyCip103Choices(
-      CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
-    ),
+    authorizeCommand: allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
     synchronizerId: SYNCHRONIZER,
     onboarding: { ledger: partyLedger, authorizeParty: () => true },
     // The app's declaration of the signers: the wallet's, as the SDK calls are given it.
     organization: { authorizeActor: () => true, keyQuorum: () => keyQuorum },
   });
-  const wallet: CantonPrivyManagedWallet = {
-    kind: "privy-managed",
+  const wallet: CantonPrivyServerWalletSpec = {
+    kind: "server",
     resourceKey: "devnet/org/acme",
     displayName: "Acme treasury",
     authorizationKey,
@@ -1770,7 +1761,7 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
         keyQuorumId: "kq-1",
         threshold: 2,
         userIds: [alice.userId, bob.userId],
-        authorizationPublicKeysDerBase64: [],
+        authorizationPublicKeysDer: [],
       },
       policyId: "policy-2",
       displayName: s.organization.displayName,
@@ -1883,7 +1874,7 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
         keyQuorumId: "kq-1",
         threshold: 1,
         userIds: [alice.userId],
-        authorizationPublicKeysDerBase64: [],
+        authorizationPublicKeysDer: [],
         nestedKeyQuorumIds: [],
       },
     });
@@ -2074,9 +2065,7 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
       { ...quorum, keyQuorumId: "kq-other" },
       {
         ...quorum,
-        authorizationPublicKeysDerBase64: [
-          s.authorizationKey.publicKeyDerBase64,
-        ],
+        authorizationPublicKeysDer: [s.authorizationKey.publicKeyDer],
       },
     ]) {
       const before = s.api.requests.length;
@@ -2144,7 +2133,7 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
 
   it("refuses a quorum-owned wallet derived from another wallet (parent_wallet_id) before any signing", async () => {
     const s = await orgSetup({ users: 2 });
-    seedWallet(s.api, s.key, s.authorizationKey.publicKeyDerBase64, {
+    seedWallet(s.api, s.key, s.authorizationKey.publicKeyDer, {
       external_id: s.externalId,
       owner_id: s.organization.keyQuorum.keyQuorumId,
       policy_ids: [s.organization.policyId],
@@ -2210,7 +2199,7 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
   it("2-of-2 quorum of the app's key and a user: the key approval and the member's approval execute the intent", async () => {
     const s = await orgSetup({ users: 1, appKeyMember: true });
     const [alice] = s.members as [FakeUser];
-    const appKey = s.authorizationKey.publicKeyDerBase64;
+    const appKey = s.authorizationKey.publicKeyDer;
     await expect(s.onboard()).resolves.toMatchObject({ outcome: "created" });
     // The synchronous onboarding signature: alice's JWT and the app's key, which the core names as a member.
     expect(
@@ -2331,19 +2320,19 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
         threshold: 2,
         approved: 1,
         signedUserIds: ["did:privy:a"],
-        signedAuthorizationPublicKeysDerBase64: [],
+        signedAuthorizationPublicKeysDer: [],
       },
       {
         threshold: 2,
         approved: 2,
         signedUserIds: [],
-        signedAuthorizationPublicKeysDerBase64: ["pk-2"],
+        signedAuthorizationPublicKeysDer: ["pk-2"],
       },
       {
         threshold: 1,
         approved: 0,
         signedUserIds: [],
-        signedAuthorizationPublicKeysDerBase64: [],
+        signedAuthorizationPublicKeysDer: [],
       },
     ]);
     await expect(
@@ -2358,7 +2347,7 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
       id: "kq-1",
       authorization_keys: [
         {
-          public_key: s.authorizationKey.publicKeyDerBase64,
+          public_key: s.authorizationKey.publicKeyDer,
           display_name: null,
         },
       ],
@@ -2374,9 +2363,7 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
           keyQuorumId: "kq-1",
           threshold: 1,
           userIds: [],
-          authorizationPublicKeysDerBase64: [
-            s.authorizationKey.publicKeyDerBase64,
-          ],
+          authorizationPublicKeysDer: [s.authorizationKey.publicKeyDer],
         },
       }),
     ).rejects.toMatchObject({
@@ -2425,7 +2412,7 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
         authorizationKeyRef: "stage",
         payloadHex: "ab".repeat(34),
         idempotencyKey: "idem-1",
-        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        expiresAtMs: Date.now() + 60_000,
         quorum: quorum as {
           authorizationKeyRefs: string[];
           userJwts: string[];
@@ -2464,7 +2451,7 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
         authorizationKeyRef: "stage",
         payloadHex: "cd".repeat(34),
         idempotencyKey: `idem-${String(s.api.requests.length)}`,
-        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        expiresAtMs: Date.now() + 60_000,
         quorum,
       });
     // One member of a 2-of-2: Privy refuses; the app's key is never added.
@@ -2483,7 +2470,7 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
       refused[0]?.headers.get("privy-authorization-signature")?.split(","),
     ).toHaveLength(1);
     const memberKeys = {
-      app: s.authorizationKey.publicKeyDerBase64,
+      app: s.authorizationKey.publicKeyDer,
       alice: alice.publicKey,
       bob: bob.publicKey,
     };
@@ -2496,7 +2483,7 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
       ...s.api.quorums.get("kq-1")!,
       authorization_keys: [
         {
-          public_key: s.authorizationKey.publicKeyDerBase64,
+          public_key: s.authorizationKey.publicKeyDer,
           display_name: null,
         },
       ],
@@ -2635,7 +2622,7 @@ describe("organization signers over a fake Privy API", () => {
     const to = {
       threshold: 2,
       userIds: [alice.userId, bob.userId, s.carol.userId],
-      authorizationPublicKeysDerBase64: [],
+      authorizationPublicKeysDer: [],
     };
     const proposed = await proposeCantonPrivyOrganizationSigners({
       ...s.signers(),
@@ -2656,7 +2643,7 @@ describe("organization signers over a fake Privy API", () => {
     expect(patch?.headers.get("privy-request-expiry")).toBe(
       String(s.at + HOUR),
     );
-    expect(proposed.expiresAt).toBe(new Date(s.at + HOUR).toISOString());
+    expect(proposed.expiresAtMs).toBe(s.at + HOUR);
 
     // A token Privy does not accept is its 401, without the token.
     const unknownJwt = "eyJunknown.payload-unknown-0123456789.signature-x";
@@ -2734,7 +2721,7 @@ describe("organization signers over a fake Privy API", () => {
       to: {
         threshold: 1,
         userIds: [s.members[0]!.userId, s.members[1]!.userId],
-        authorizationPublicKeysDerBase64: [],
+        authorizationPublicKeysDer: [],
       },
       ttlMs: HOUR,
     });
@@ -2747,7 +2734,7 @@ describe("organization signers over a fake Privy API", () => {
       update: {
         threshold: 1,
         userIds: [s.members[0]!.userId, s.members[1]!.userId],
-        authorizationPublicKeysDerBase64: [],
+        authorizationPublicKeysDer: [],
         nestedKeyQuorumIds: [],
       },
       status: "pending",
@@ -2759,7 +2746,7 @@ describe("organization signers over a fake Privy API", () => {
           approved: 0,
           keyQuorumId: "kq-1",
           signedUserIds: [],
-          signedAuthorizationPublicKeysDerBase64: [],
+          signedAuthorizationPublicKeysDer: [],
         },
       ],
     });
@@ -2875,7 +2862,7 @@ describe("organization signers over a fake Privy API", () => {
       to: {
         threshold: 2,
         userIds: [alice.userId, bob.userId, s.carol.userId],
-        authorizationPublicKeysDerBase64: [],
+        authorizationPublicKeysDer: [],
       },
       ttlMs: HOUR,
     });
@@ -2952,7 +2939,7 @@ describe("organization signers over a fake Privy API", () => {
       status: "pending",
       expires_at: 1,
     });
-    const flood = createPrivyNodeManagedWalletAdapter({
+    const flood = createPrivyNodeServerWalletAdapter({
       client: {
         ...s.client,
         wallets: () => s.client.wallets(),
@@ -3112,7 +3099,7 @@ describe("createPrivyNodeOrganizationQuorum", () => {
         keyQuorumId: "kq-1",
         threshold: 2,
         userIds: ["did:privy:alice", "did:privy:bob"],
-        authorizationPublicKeysDerBase64: [],
+        authorizationPublicKeysDer: [],
       },
       policyId: "policy-2",
       displayName: s.api.quorums.get("kq-1")?.display_name,
@@ -3246,7 +3233,7 @@ describe("privyNodeAuthorizationKey", () => {
     const pair = await generateP256KeyPair();
     await expect(
       privyNodeAuthorizationKey({ keyRef: "k", privateKey: pair.privateKey }),
-    ).resolves.toEqual({ keyRef: "k", publicKeyDerBase64: pair.publicKey });
+    ).resolves.toEqual({ keyRef: "k", publicKeyDer: pair.publicKey });
   });
 
   it("accepts the wallet-auth: prefix and line-wrapped input", async () => {
@@ -3254,7 +3241,7 @@ describe("privyNodeAuthorizationKey", () => {
     const wrapped = `wallet-auth:${pair.privateKey.replace(/(.{20})/gu, "$1\n")}\n`;
     await expect(
       privyNodeAuthorizationKey({ keyRef: " k ", privateKey: wrapped }),
-    ).resolves.toEqual({ keyRef: "k", publicKeyDerBase64: pair.publicKey });
+    ).resolves.toEqual({ keyRef: "k", publicKeyDer: pair.publicKey });
   });
 
   it("refuses anything else without echoing it", async () => {
@@ -3300,7 +3287,7 @@ describe("privyNodeAuthorizationKey", () => {
   });
 });
 
-describe("createPrivyNodeManagedWalletAdapter options", () => {
+describe("createPrivyNodeServerWalletAdapter options", () => {
   it("refuses a missing client or authorizationContext", () => {
     const client = new PrivyClient({ appId: APP_ID, appSecret: APP_SECRET });
     for (const options of [
@@ -3320,20 +3307,20 @@ describe("createPrivyNodeManagedWalletAdapter options", () => {
       { client, authorizationContext: "stage" },
     ]) {
       expect(() =>
-        createPrivyNodeManagedWalletAdapter(options as never),
+        createPrivyNodeServerWalletAdapter(options as never),
       ).toThrowError(
         expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }),
       );
     }
   });
 
-  it("types: a PrivyClient is a PrivyNodeClient, and the adapter is a PrivyManagedWalletAdapter", () => {
+  it("types: a PrivyClient is a PrivyNodeClient, and the adapter is a CantonPrivyServerWalletAdapter", () => {
     const client: PrivyNodeClient = new PrivyClient({
       appId: APP_ID,
       appSecret: APP_SECRET,
     });
-    const adapter: PrivyManagedWalletAdapter =
-      createPrivyNodeManagedWalletAdapter({
+    const adapter: CantonPrivyServerWalletAdapter =
+      createPrivyNodeServerWalletAdapter({
         client,
         authorizationContext: () => undefined,
       });

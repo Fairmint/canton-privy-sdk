@@ -1,11 +1,11 @@
 /**
- * The `user-signed` wallet kind: the user's Privy `canton` embedded wallet in the browser, which the user approves in
- * the app's own dialog for every signature. A `privy-managed` wallet is server-only
+ * The `user` wallet kind: the user's Privy `canton` embedded wallet in the browser, which the user approves in
+ * the app's own dialog for every signature. A `server` wallet is server-only
  * (`@fairmint/canton-privy-sdk/server`); this entry refuses it.
  */
 
 // ---- H1: ledger ----
-export type { CantonPrivyCip103Provider } from "./provider/core.js";
+export type { Cip103Provider } from "./provider/core.js";
 
 // ---- H2: protocol ----
 
@@ -23,21 +23,21 @@ export {
   type PrivyCantonBrowserWallet,
   type PrivyCantonSignRawHashInput,
   isPrivyCantonEmbeddedWallet,
-  type CantonPrivyUserSignedWallet,
+  type CantonPrivyUserWallet,
   type PrivyLinkedAccountLike,
   type PrivyUserLike,
   privyCantonEmbeddedWallets,
-  hasLinkedCantonEmbeddedWallet,
+  hasLinkedPrivyCantonEmbeddedWallet,
   pickPrivyCantonWallet,
-  createCantonPrivyUserSignedWallet,
-  createCantonPrivyCip103Provider,
+  createCantonPrivyUserWallet,
+  createCantonPrivyProvider,
   listCantonPrivyParties,
   onboardCantonPrivyParty,
 } from "./browser/user-wallet.js";
-export { createCantonPrivyFetchClient } from "./browser/transport.js";
+export { createCantonPrivyFetchTransport } from "./browser/transport.js";
 export { createCantonPrivySession } from "./browser/session/create.js";
 export {
-  type CantonPrivyBackendPurpose,
+  type CantonPrivyTransportPurpose,
   type CantonPrivyHookState,
   type CantonPrivySession,
   type CantonPrivySessionChoice,
@@ -63,4 +63,4 @@ export {
   createPrivyIdentityTokenReader,
   type PrivyIdentityTokenReader,
 } from "./browser/identity-token.js";
-export type { StorageLike } from "./internal/observable.js";
+export type { CantonPrivyStorageLike } from "./internal/observable.js";

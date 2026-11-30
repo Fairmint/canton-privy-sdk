@@ -1,15 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+  MAX_PREPARED_TTL_MS,
   CANTON_PRIVY_SDK_VERSION,
-  CantonPrivyCip103Error,
+  CantonProviderError,
   base64ToBytes,
   bytesToBase64,
   isCantonPrivyProvider,
   toSafeCantonPrivyError,
-  type CantonPrivyCip103Account,
-  type CantonPrivyCip103Client,
-  type CantonPrivyCip103Command,
+  type Cip103Account,
+  type CantonPrivyTransport,
+  type Cip103Command,
   type CantonPrivySigningIntent,
 } from "../../src/index.js";
 import {
@@ -17,24 +17,24 @@ import {
   normalizeEd25519PublicKeyForCanton,
 } from "@fairmint/canton-protocol/party";
 import {
-  createCantonPrivyFetchClient,
-  createCantonPrivyCip103Provider,
+  createCantonPrivyFetchTransport,
+  createCantonPrivyProvider,
   isPrivyCantonEmbeddedWallet,
   type CantonPrivyAppConfirm,
   type PrivyCantonSignRawHashInput,
 } from "../../src/browser.js";
 import {
-  CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
-  allowCantonPrivyCip103Choices,
-  cantonPrivyCip103HttpStatus,
-  createCantonPrivyCip103Backend,
+  TOKEN_WALLET_ACTIONS,
+  allowChoices,
+  cantonPrivyRpcHttpStatus,
+  createCantonPrivyBackend,
   createInMemoryCantonPrivyReplayStore,
-  type CantonPrivyCip103Ledger,
-  type CantonPrivyCip103Op,
-  type CantonPrivyCip103Read,
-  type CantonPrivyPartyLedger,
+  type CantonLedgerPort,
+  type CantonPrivyOperation,
+  type CantonLedgerRead,
+  type CantonPartyPort,
   type CantonPrivyReplayStore,
-  type PrivyManagedCantonPolicy,
+  type PrivyServerWalletPolicy,
 } from "../../src/server.js";
 import { createCantonPrivyOperationIssuer } from "../../src/internal/issuer.js";
 import { readFileSync } from "node:fs";
@@ -46,7 +46,7 @@ import {
   reactAuthMfaCanceled,
 } from "../support/privy-errors.js";
 import {
-  createCantonPrivyCip103Provider as createManagedProvider,
+  createCantonPrivyProvider as createManagedProvider,
   onboardCantonPrivyParty as onboardManagedParty,
 } from "../../src/server.js";
 import { onboardCantonPrivyParty as onboardUserSignedParty } from "../../src/browser.js";
@@ -77,7 +77,7 @@ const TRANSFER_FACTORY =
   "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory";
 
 /** The shape `@fairmint/canton-node-sdk`'s `acceptMintOfferCommand` builds. */
-function mintOfferCommand(contractId = "00d1"): CantonPrivyCip103Command {
+function mintOfferCommand(contractId = "00d1"): Cip103Command {
   return {
     ExerciseCommand: {
       templateId: MINT_OFFER,
@@ -98,15 +98,15 @@ async function createKey(hint = "alice") {
   const raw = new Uint8Array(
     await crypto.subtle.exportKey("raw", pair.publicKey),
   );
-  const publicKeyBase64 = bytesToBase64(raw);
+  const publicKeyDer = bytesToBase64(raw);
   return {
     pair,
-    publicKeyBase64,
+    publicKeyDer,
     /** Privy's `canton` address: the key's Canton fingerprint. */
-    address: fingerprintEd25519PublicKey(publicKeyBase64),
+    address: fingerprintEd25519PublicKey(publicKeyDer),
     /** Privy's `canton` public key: `00` and the 32-byte key, hex. */
     privyPublicKey: `00${Buffer.from(raw).toString("hex")}`,
-    partyId: `${hint}::${fingerprintEd25519PublicKey(publicKeyBase64)}`,
+    partyId: `${hint}::${fingerprintEd25519PublicKey(publicKeyDer)}`,
     sign: async (message: Uint8Array) =>
       new Uint8Array(
         await crypto.subtle.sign(
@@ -128,12 +128,12 @@ async function createKey(hint = "alice") {
 type Key = Awaited<ReturnType<typeof createKey>>;
 
 function createLedger(
-  overrides: Partial<CantonPrivyCip103Ledger> = {},
+  overrides: Partial<CantonLedgerPort> = {},
   /** The participant's clock (the backend's, in a test with a fixed one). */
   now: () => number = Date.now,
 ) {
   let hashes = 0;
-  const prepareSubmission = vi.fn<CantonPrivyCip103Ledger["prepareSubmission"]>(
+  const prepareSubmission = vi.fn<CantonLedgerPort["prepareSubmission"]>(
     async (input) => {
       hashes += 1;
       // A fresh transaction (and hash) per prepare, as Canton's prepared transactions differ.
@@ -147,9 +147,9 @@ function createLedger(
     },
   );
   const executeSubmissionAndWait = vi.fn<
-    CantonPrivyCip103Ledger["executeSubmissionAndWait"]
+    CantonLedgerPort["executeSubmissionAndWait"]
   >(async () => ({ updateId: "update-1", completionOffset: 42 }));
-  const read = vi.fn<CantonPrivyCip103Ledger["read"]>(async (input) =>
+  const read = vi.fn<CantonLedgerPort["read"]>(async (input) =>
     input.resource === "/v2/state/ledger-end"
       ? { offset: 5 }
       : input.resource === "/v2/state/active-contracts-page"
@@ -170,13 +170,13 @@ async function createBackend(
     readonly audience?: string;
     readonly ledger?: ReturnType<typeof createLedger>;
     readonly authorizeCommand?: Parameters<
-      typeof createCantonPrivyCip103Backend<string>
+      typeof createCantonPrivyBackend<string>
     >[0]["authorizeCommand"];
     readonly resolveAccount?: (
       auth: string,
-      claimed: CantonPrivyCip103Account,
-      context: { readonly op: CantonPrivyCip103Op },
-    ) => Promise<CantonPrivyCip103Account | null>;
+      claimed: Cip103Account,
+      context: { readonly op: CantonPrivyOperation },
+    ) => Promise<Cip103Account | null>;
     readonly now?: () => number;
     readonly replayStore?: CantonPrivyReplayStore;
     readonly partyLedger?: ReturnType<typeof createPartyLedger> | null;
@@ -189,7 +189,7 @@ async function createBackend(
     options.partyLedger === undefined
       ? createPartyLedger()
       : options.partyLedger;
-  const backend = await createCantonPrivyCip103Backend<string>({
+  const backend = await createCantonPrivyBackend<string>({
     audience: options.audience ?? AUDIENCE,
     secret: SECRET,
     replayStore: options.replayStore ?? createInMemoryCantonPrivyReplayStore(),
@@ -201,7 +201,7 @@ async function createBackend(
       (async (auth, claimed) => (auth === SESSION ? claimed : null)),
     authorizeCommand:
       options.authorizeCommand ??
-      allowCantonPrivyCip103Choices(CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES),
+      allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
     synchronizerId: SYNCHRONIZER,
     ...(partyLedger
       ? {
@@ -274,7 +274,7 @@ function userSignedWallet(
   signingTimeoutMs?: number,
 ) {
   return {
-    kind: "user-signed" as const,
+    kind: "user" as const,
     privyWallet: privy.wallet,
     signRawHash: privy.signRawHash,
     appConfirm: confirm,
@@ -288,9 +288,7 @@ async function setup(
     readonly hook?: Parameters<typeof backendFetch>[1];
     readonly getHeaders?: () => Promise<Record<string, string>>;
     readonly ledger?: ReturnType<typeof createLedger>;
-    readonly client?: (
-      inner: CantonPrivyCip103Client,
-    ) => CantonPrivyCip103Client;
+    readonly client?: (inner: CantonPrivyTransport) => CantonPrivyTransport;
     readonly signingTimeoutMs?: number;
     readonly backendNow?: () => number;
     readonly backendTtlMs?: number;
@@ -312,17 +310,17 @@ async function setup(
       : {}),
   });
   const privy = privyWallet(key);
-  const inner = createCantonPrivyFetchClient({
+  const inner = createCantonPrivyFetchTransport({
     url: "/api/canton",
     fetch: backendFetch(backend, options.hook),
     ...(options.getHeaders ? { getHeaders: options.getHeaders } : {}),
   });
-  const provider = await createCantonPrivyCip103Provider({
+  const provider = await createCantonPrivyProvider({
     audience: AUDIENCE,
     wallet: userSignedWallet(privy, options.confirm, options.signingTimeoutMs),
     partyId: key.partyId,
     networkId: "canton:devnet",
-    backend: options.client ? options.client(inner) : inner,
+    transport: options.client ? options.client(inner) : inner,
     ...(options.maxPreparedTtlMs !== undefined
       ? { maxPreparedTtlMs: options.maxPreparedTtlMs }
       : {}),
@@ -332,12 +330,10 @@ async function setup(
 
 /** The token-wallet rules, except that one exact package preference is allowed too. */
 function acceptPreference(expected: readonly string[]) {
-  const rules = allowCantonPrivyCip103Choices(
-    CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
-  );
+  const rules = allowChoices(Object.values(TOKEN_WALLET_ACTIONS));
   return (input: {
-    readonly account: CantonPrivyCip103Account;
-    readonly command: CantonPrivyCip103Command;
+    readonly account: Cip103Account;
+    readonly command: Cip103Command;
     readonly packageIdSelectionPreference?: readonly string[];
   }) =>
     JSON.stringify(input.packageIdSelectionPreference ?? []) ===
@@ -392,14 +388,14 @@ function withPreparedTransaction(
 describe("CIP-0103 provider", () => {
   it("reports one local account and its network without calling the backend", async () => {
     const { key, provider, ledger } = await setup();
-    const fingerprint = fingerprintEd25519PublicKey(key.publicKeyBase64);
+    const fingerprint = fingerprintEd25519PublicKey(key.publicKeyDer);
     const account = await provider.request({ method: "getPrimaryAccount" });
     expect(account).toEqual({
       primary: true,
       partyId: key.partyId,
       status: "allocated",
       hint: "alice",
-      publicKey: key.publicKeyBase64,
+      publicKey: key.publicKeyDer,
       namespace: fingerprint,
       networkId: "canton:devnet",
       signingProviderId: "privy",
@@ -415,7 +411,7 @@ describe("CIP-0103 provider", () => {
         id: "privy",
         version: CANTON_PRIVY_SDK_VERSION,
         providerType: "browser",
-        walletKind: "user-signed",
+        walletKind: "user",
       },
       connection: { isConnected: true, isNetworkConnected: true },
       network: { networkId: "canton:devnet" },
@@ -433,13 +429,13 @@ describe("CIP-0103 provider", () => {
       wallet: userSignedWallet(privy),
       partyId: key.partyId,
       networkId: "canton:devnet",
-      backend: { call: vi.fn() } as unknown as CantonPrivyCip103Client,
+      transport: { call: vi.fn() } as unknown as CantonPrivyTransport,
     };
     await expect(
-      createCantonPrivyCip103Provider({ ...base, partyId: other.partyId }),
+      createCantonPrivyProvider({ ...base, partyId: other.partyId }),
     ).rejects.toThrow(/fingerprint/u);
     await expect(
-      createCantonPrivyCip103Provider({ ...base, networkId: "devnet" }),
+      createCantonPrivyProvider({ ...base, networkId: "devnet" }),
     ).rejects.toThrow(/networkId/u);
     for (const overrides of [
       { chainType: "solana" },
@@ -448,7 +444,7 @@ describe("CIP-0103 provider", () => {
       { publicKey: undefined },
     ]) {
       await expect(
-        createCantonPrivyCip103Provider({
+        createCantonPrivyProvider({
           ...base,
           wallet: userSignedWallet(privyWallet(key, overrides)),
         }),
@@ -461,14 +457,14 @@ describe("CIP-0103 provider", () => {
       { address: other.address },
     ]) {
       await expect(
-        createCantonPrivyCip103Provider({
+        createCantonPrivyProvider({
           ...base,
           wallet: userSignedWallet(privyWallet(key, overrides)),
         }),
       ).rejects.toMatchObject({ code: "WALLET_PUBLIC_KEY_MISMATCH" });
     }
     await expect(
-      createCantonPrivyCip103Provider({
+      createCantonPrivyProvider({
         ...base,
         wallet: { ...userSignedWallet(privy), appConfirm: undefined as never },
       }),
@@ -496,7 +492,7 @@ describe("CIP-0103 provider", () => {
     expect(events[1]).toMatchObject({
       commandId: "cmd-1",
       payload: {
-        signedBy: fingerprintEd25519PublicKey(key.publicKeyBase64),
+        signedBy: fingerprintEd25519PublicKey(key.publicKeyDer),
         party: key.partyId,
       },
     });
@@ -513,7 +509,7 @@ describe("CIP-0103 provider", () => {
       expect.objectContaining({
         partyId: key.partyId,
         hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
-        publicKeyFingerprint: fingerprintEd25519PublicKey(key.publicKeyBase64),
+        publicKeyFingerprint: fingerprintEd25519PublicKey(key.publicKeyDer),
       }),
     );
     // The prepared transaction hash itself, as 0x hex, for the canton wallet: no rehash, no prefix.
@@ -771,7 +767,7 @@ describe("CIP-0103 provider", () => {
     const other = await createKey("bob");
     const changes: Record<string, unknown>[] = [
       { partyId: other.partyId },
-      { publicKeyBase64: other.publicKeyBase64 },
+      { publicKeyDer: other.publicKeyDer },
       { audience: "another-audience" },
       { requestId: "another-command" },
     ];
@@ -926,7 +922,7 @@ describe("CIP-0103 provider", () => {
       .request(prepareExecute({ commandId: "cmd-e" }))
       .then(
         () => undefined,
-        (error: unknown) => error as CantonPrivyCip103Error,
+        (error: unknown) => error as CantonProviderError,
       );
     expect(failure).toMatchObject({
       code: -32002,
@@ -1054,7 +1050,7 @@ describe("CIP-0103 provider", () => {
   it("keeps a __proto__ field as a field, so the approval sees what is signed", async () => {
     const raw = JSON.parse(
       `{"ExerciseCommand":{"templateId":"${MINT_OFFER}","contractId":"00d1","choice":"MintOffer_Accept","choiceArgument":{"__proto__":{"receiver":"Alice"},"extraArgs":{"context":{"values":{}},"meta":{"values":{}}}}}}`,
-    ) as CantonPrivyCip103Command;
+    ) as Cip103Command;
     let seen: Record<string, unknown> | undefined;
     const { provider, ledger } = await setup({
       // The token-wallet rules refuse the extra key; this checks the provider's copy, so allow it.
@@ -1559,7 +1555,7 @@ describe("CIP-0103 provider", () => {
     ).rejects.toMatchObject({ code: -32600 });
     await expect(
       provider.request({ method: 1 } as unknown as { method: string }),
-    ).rejects.toBeInstanceOf(CantonPrivyCip103Error);
+    ).rejects.toBeInstanceOf(CantonProviderError);
   });
 });
 
@@ -1567,17 +1563,13 @@ async function account(hint = "alice") {
   const key = await createKey(hint);
   return {
     key,
-    account: { partyId: key.partyId, publicKeyBase64: key.publicKeyBase64 },
+    account: { partyId: key.partyId, publicKeyDer: key.publicKeyDer },
   };
 }
 
-function envelope(
-  op: string,
-  claimed: CantonPrivyCip103Account,
-  params: unknown,
-) {
+function envelope(op: string, claimed: Cip103Account, params: unknown) {
   return {
-    protocol: "canton-privy-cip103",
+    protocol: "canton-privy-rpc",
     version: 1,
     op,
     account: claimed,
@@ -1599,7 +1591,7 @@ async function signedSubmission(
     operationId: op.operationId,
     requestId: op.requestId,
     bindingToken: op.bindingToken,
-    publicKeyBase64: key.publicKeyBase64,
+    publicKeyDer: key.publicKeyDer,
     signatureBase64: bytesToBase64(
       await key.sign(Uint8Array.from(Buffer.from(payloadHex, "hex"))),
     ),
@@ -1663,7 +1655,7 @@ describe("CIP-0103 backend", () => {
           "ledgerApi",
           {
             partyId: `alice::${bob.partyId.split("::")[1]}`,
-            publicKeyBase64: alice.publicKeyBase64,
+            publicKeyDer: alice.publicKeyDer,
           },
           { requestMethod: "get", resource: "/v2/state/ledger-end" },
         ),
@@ -1777,15 +1769,13 @@ describe("CIP-0103 backend", () => {
   });
 
   it("allows only listed package-name commands", () => {
-    const rules = allowCantonPrivyCip103Choices(
-      CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
-    );
+    const rules = allowChoices(Object.values(TOKEN_WALLET_ACTIONS));
     const account = {
       partyId: `alice::1220${"a".repeat(64)}`,
-      publicKeyBase64: "unused",
+      publicKeyDer: "unused",
     };
     const allow = (input: {
-      readonly command: CantonPrivyCip103Command;
+      readonly command: Cip103Command;
       readonly packageIdSelectionPreference?: readonly string[];
     }) => rules({ ...input, account });
     expect(allow({ command: mintOfferCommand() })).toBe(true);
@@ -1850,7 +1840,7 @@ describe("CIP-0103 backend", () => {
       }),
     ).toBe(false);
     expect(() =>
-      allowCantonPrivyCip103Choices([
+      allowChoices([
         {
           templateId: "pkg:Module:Entity" as `#${string}:${string}:${string}`,
           choice: "C",
@@ -1887,7 +1877,7 @@ describe("CIP-0103 backend", () => {
       operationId: op.operationId,
       requestId: op.requestId,
       bindingToken: op.bindingToken,
-      publicKeyBase64: alice.publicKeyBase64,
+      publicKeyDer: alice.publicKeyDer,
       signatureBase64,
     };
     await expect(
@@ -1921,7 +1911,7 @@ describe("CIP-0103 backend", () => {
       requestId: "cmd",
       purpose: "interactive-submission",
       partyId: alice.partyId,
-      publicKeyBase64: alice.publicKeyBase64,
+      publicKeyDer: alice.publicKeyDer,
       synchronizerId: SYNCHRONIZER,
       payloadHex: "cd".repeat(32),
     });
@@ -1931,7 +1921,7 @@ describe("CIP-0103 backend", () => {
           operationId: foreign.operationId,
           requestId: foreign.requestId,
           bindingToken: foreign.bindingToken,
-          publicKeyBase64: alice.publicKeyBase64,
+          publicKeyDer: alice.publicKeyDer,
           signatureBase64: bytesToBase64(
             await key.sign(
               Uint8Array.from(Buffer.from("cd".repeat(32), "hex")),
@@ -1974,7 +1964,7 @@ describe("CIP-0103 backend", () => {
           operationId: op.operationId,
           requestId: op.requestId,
           bindingToken: op.bindingToken,
-          publicKeyBase64: alice.publicKeyBase64,
+          publicKeyDer: alice.publicKeyDer,
           signatureBase64: bytesToBase64(
             await key.sign(Uint8Array.from(Buffer.from(op.payloadHex, "hex"))),
           ),
@@ -1993,10 +1983,7 @@ describe("CIP-0103 backend", () => {
     });
   });
 
-  async function prepareOp(
-    backend: Backend,
-    claimed: CantonPrivyCip103Account,
-  ) {
+  async function prepareOp(backend: Backend, claimed: Cip103Account) {
     const response = (await backend.handle(
       envelope("prepare", claimed, {
         commandId: "cmd",
@@ -2149,9 +2136,7 @@ describe("CIP-0103 backend", () => {
     const [preparedA, preparedB] = await Promise.all(
       ledger.mocks.prepareSubmission.mock.results.map(
         (result) =>
-          result.value as ReturnType<
-            CantonPrivyCip103Ledger["prepareSubmission"]
-          >,
+          result.value as ReturnType<CantonLedgerPort["prepareSubmission"]>,
       ),
     );
     if (!preparedA || !preparedB) throw new Error("expected two prepares");
@@ -2172,7 +2157,7 @@ describe("CIP-0103 backend", () => {
       requestId: opA.requestId,
       purpose: "interactive-submission",
       partyId: alice.partyId,
-      publicKeyBase64: alice.publicKeyBase64,
+      publicKeyDer: alice.publicKeyDer,
       synchronizerId: SYNCHRONIZER,
       payloadHex: opA.payloadHex,
       context: {
@@ -2378,7 +2363,7 @@ describe("CIP-0103 backend", () => {
       "/v2/state/active-contracts",
     ]);
     const forwarded = calls[1] as Extract<
-      CantonPrivyCip103Read,
+      CantonLedgerRead,
       { requestMethod: "post" }
     >;
     expect(forwarded.body).toEqual(pageBody);
@@ -2484,7 +2469,7 @@ describe("CIP-0103 backend", () => {
       ),
     ).resolves.toMatchObject({ status: 200 });
     const forwarded = ledger.mocks.read.mock.calls[0]?.[0] as Extract<
-      CantonPrivyCip103Read,
+      CantonLedgerRead,
       { requestMethod: "post" }
     >;
     expect(forwarded.body["maxPageSize"]).toBe(1_000);
@@ -2512,7 +2497,7 @@ describe("CIP-0103 backend", () => {
   it("maps CIP-0103 codes to HTTP statuses", () => {
     expect(
       [-32700, -32600, -32602, -32000, -32601, 4100, -32005, 4001, -32003].map(
-        cantonPrivyCip103HttpStatus,
+        cantonPrivyRpcHttpStatus,
       ),
     ).toEqual([400, 400, 400, 400, 404, 401, 429, 500, 500]);
   });
@@ -2520,9 +2505,9 @@ describe("CIP-0103 backend", () => {
   it("normalizes the account key before comparing it", async () => {
     const { account: alice } = await account();
     const resolveAccount = vi.fn(
-      async (_auth: string, claimed: CantonPrivyCip103Account) => ({
+      async (_auth: string, claimed: Cip103Account) => ({
         partyId: claimed.partyId,
-        publicKeyBase64: alice.publicKeyBase64,
+        publicKeyDer: alice.publicKeyDer,
       }),
     );
     const { backend } = await createBackend({ resolveAccount });
@@ -2532,8 +2517,8 @@ describe("CIP-0103 backend", () => {
           "ledgerApi",
           {
             partyId: alice.partyId,
-            publicKeyBase64: normalizeEd25519PublicKeyForCanton(
-              alice.publicKeyBase64,
+            publicKeyDer: normalizeEd25519PublicKeyForCanton(
+              alice.publicKeyDer,
             ),
           },
           { requestMethod: "get", resource: "/v2/state/ledger-end" },
@@ -2544,7 +2529,7 @@ describe("CIP-0103 backend", () => {
   });
 });
 
-describe("privy-managed provider", () => {
+describe("server provider", () => {
   async function managedSetup(
     options: {
       readonly allowMessage?: (message: string) => boolean;
@@ -2556,14 +2541,13 @@ describe("privy-managed provider", () => {
       readonly ttlMs?: number;
       readonly maxPreparedTtlMs?: number;
       readonly policyIds?: readonly [string, ...string[]];
-      readonly auth?:
-        TestAuth | ((account: CantonPrivyCip103Account) => TestAuth);
+      readonly auth?: TestAuth | ((account: Cip103Account) => TestAuth);
       readonly partyId?: (
         key: Awaited<ReturnType<typeof createEd25519Key>>,
       ) => string;
       readonly authorizeCommand?: (input: {
-        readonly account: CantonPrivyCip103Account;
-        readonly command: CantonPrivyCip103Command;
+        readonly account: Cip103Account;
+        readonly command: Cip103Command;
         readonly packageIdSelectionPreference?: readonly string[];
       }) => boolean;
     } = {},
@@ -2578,18 +2562,18 @@ describe("privy-managed provider", () => {
     const resolveAccount = vi.fn(
       async (
         auth: TestAuth,
-        claimed: CantonPrivyCip103Account,
-        _context: { readonly op: CantonPrivyCip103Op },
+        claimed: Cip103Account,
+        _context: { readonly op: CantonPrivyOperation },
       ) =>
         auth.type === "managed" &&
-        normalizeEd25519PublicKeyForCanton(auth.publicKeyBase64) ===
-          claimed.publicKeyBase64
+        normalizeEd25519PublicKeyForCanton(auth.publicKeyDer) ===
+          claimed.publicKeyDer
           ? claimed
           : null,
     );
     const authorizeCommand = vi.fn(
       options.authorizeCommand ??
-        allowCantonPrivyCip103Choices(CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES),
+        allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
     );
     const { backend, ledger } = await createTestBackend({
       ...(options.ledger ? { ledger: options.ledger } : {}),
@@ -2608,7 +2592,7 @@ describe("privy-managed provider", () => {
         backend,
         auth: options.auth ?? {
           type: "managed",
-          publicKeyBase64: key.publicKeyBase64,
+          publicKeyDer: key.publicKeyDer,
         },
         ...(options.allowMessage ? { allowMessage: options.allowMessage } : {}),
         ...(options.now ? { now: options.now } : {}),
@@ -2635,7 +2619,7 @@ describe("privy-managed provider", () => {
     const provider = await setup.create();
     await expect(provider.request({ method: "status" })).resolves.toMatchObject(
       {
-        provider: { providerType: "remote", walletKind: "privy-managed" },
+        provider: { providerType: "remote", walletKind: "server" },
       },
     );
     const events: string[] = [];
@@ -2672,14 +2656,14 @@ describe("privy-managed provider", () => {
         idempotencyKey: expect.stringMatching(/^privy_raw_sign_/u) as unknown,
       }),
     );
-    // The same backend checks as a user-signed caller: the account per op, the command rule with the caller's auth.
+    // The same backend checks as a user caller: the account per op, the command rule with the caller's auth.
     expect(setup.resolveAccount.mock.calls.map((call) => call[2].op)).toEqual([
       "prepare",
       "execute",
     ]);
     expect(setup.authorizeCommand).toHaveBeenCalledWith(
       expect.objectContaining({
-        auth: { type: "managed", publicKeyBase64: setup.key.publicKeyBase64 },
+        auth: { type: "managed", publicKeyDer: setup.key.publicKeyDer },
         command: mintOfferCommand(),
       }),
     );
@@ -2690,7 +2674,7 @@ describe("privy-managed provider", () => {
     const setup = await managedSetup({
       authorizeCommand: acceptPreference(["older-vetted-package"]),
       policy: {
-        authorize: vi.fn<PrivyManagedCantonPolicy["authorize"]>(
+        authorize: vi.fn<PrivyServerWalletPolicy["authorize"]>(
           async (intent) =>
             intent.kind === "transaction" &&
             intent.packageIdSelectionPreference !== undefined
@@ -2770,7 +2754,7 @@ describe("privy-managed provider", () => {
       }),
     );
     expect(setup.resolveAccount).toHaveBeenCalledWith(
-      { type: "managed", publicKeyBase64: setup.key.publicKeyBase64 },
+      { type: "managed", publicKeyDer: setup.key.publicKeyDer },
       expect.objectContaining({ partyId: setup.key.partyId }),
       { op: "ledgerApi" },
     );
@@ -2790,7 +2774,7 @@ describe("privy-managed provider", () => {
     ).rejects.toMatchObject({ code: 4100 });
     expect(setup.ledger.read).not.toHaveBeenCalled();
 
-    // A ledger failure passes through as the user-signed provider's does.
+    // A ledger failure passes through as the user provider's does.
     setup.ledger.read.mockRejectedValueOnce({
       code: -32001,
       message: "not found",
@@ -2866,9 +2850,9 @@ describe("privy-managed provider", () => {
   });
 
   it("calls the function-form auth only after the wallet passed its checks", async () => {
-    const auth = vi.fn((account: CantonPrivyCip103Account) => ({
+    const auth = vi.fn((account: Cip103Account) => ({
       type: "managed" as const,
-      publicKeyBase64: account.publicKeyBase64,
+      publicKeyDer: account.publicKeyDer,
     }));
     const wrongPolicySet = await managedSetup({
       auth,
@@ -2884,9 +2868,7 @@ describe("privy-managed provider", () => {
     expect(auth).toHaveBeenCalledTimes(1);
     expect(auth).toHaveBeenCalledWith({
       partyId: ok.key.partyId,
-      publicKeyBase64: normalizeEd25519PublicKeyForCanton(
-        ok.key.publicKeyBase64,
-      ),
+      publicKeyDer: normalizeEd25519PublicKeyForCanton(ok.key.publicKeyDer),
     });
   });
 
@@ -2902,7 +2884,7 @@ describe("privy-managed provider", () => {
         partyId: setup.key.partyId,
         networkId: "canton:devnet",
         backend: setup.backend,
-        auth: { type: "managed", publicKeyBase64: setup.key.publicKeyBase64 },
+        auth: { type: "managed", publicKeyDer: setup.key.publicKeyDer },
       }),
     ).rejects.toMatchObject({ code: "MANAGED_POLICY_INVALID" });
     for (const missing of [
@@ -2920,7 +2902,7 @@ describe("privy-managed provider", () => {
           partyId: setup.key.partyId,
           networkId: "canton:devnet",
           backend: setup.backend,
-          auth: { type: "managed", publicKeyBase64: setup.key.publicKeyBase64 },
+          auth: { type: "managed", publicKeyDer: setup.key.publicKeyDer },
         }),
         missing,
       ).rejects.toThrowError(/wallet\.privy/u);
@@ -2938,12 +2920,12 @@ describe("privy-managed provider", () => {
       {},
       "ssm://stage/secret-ref-XYZ",
       { keyRef: secretRef },
-      { publicKeyDerBase64: real.publicKeyDerBase64 },
-      { keyRef: "", publicKeyDerBase64: real.publicKeyDerBase64 },
-      { keyRef: "   ", publicKeyDerBase64: real.publicKeyDerBase64 },
-      { keyRef: secretRef, publicKeyDerBase64: "" },
-      { keyRef: secretRef, publicKeyDerBase64: "   " },
-      { keyRef: secretRef, publicKeyDerBase64: "not base64!" },
+      { publicKeyDer: real.publicKeyDer },
+      { keyRef: "", publicKeyDer: real.publicKeyDer },
+      { keyRef: "   ", publicKeyDer: real.publicKeyDer },
+      { keyRef: secretRef, publicKeyDer: "" },
+      { keyRef: secretRef, publicKeyDer: "   " },
+      { keyRef: secretRef, publicKeyDer: "not base64!" },
     ];
     for (const authorizationKey of values) {
       const error = await createManagedProvider({
@@ -2955,7 +2937,7 @@ describe("privy-managed provider", () => {
         partyId: setup.key.partyId,
         networkId: "canton:devnet",
         backend: setup.backend,
-        auth: { type: "managed", publicKeyBase64: setup.key.publicKeyBase64 },
+        auth: { type: "managed", publicKeyDer: setup.key.publicKeyDer },
       }).catch((caught: unknown) => caught);
       const name = JSON.stringify(authorizationKey) ?? "undefined";
       expect(error, name).toMatchObject({
@@ -2965,7 +2947,7 @@ describe("privy-managed provider", () => {
       });
       const text = `${String((error as Error).message)}\n${JSON.stringify(toSafeCantonPrivyError(error))}`;
       expect(text, name).not.toContain("secret-ref-XYZ");
-      expect(text, name).not.toContain(real.publicKeyDerBase64);
+      expect(text, name).not.toContain(real.publicKeyDer);
     }
     expect(setup.adapter.findWalletByExternalId).not.toHaveBeenCalled();
     expect(setup.adapter.createWallet).not.toHaveBeenCalled();
@@ -2995,7 +2977,7 @@ describe("privy-managed provider", () => {
     })) as { signature: string };
     await expect(
       verifyEd25519(
-        allowed.key.publicKeyBase64,
+        allowed.key.publicKeyDer,
         new TextEncoder().encode(message),
         result.signature,
       ),
@@ -3097,7 +3079,7 @@ describe("privy-managed provider", () => {
     duringController.abort();
     const failure = await executed.then(
       () => undefined,
-      (error: unknown) => error as CantonPrivyCip103Error,
+      (error: unknown) => error as CantonProviderError,
     );
     expect(failure).toMatchObject({
       code: -32002,
@@ -3147,21 +3129,21 @@ describe("privy-managed provider", () => {
     const calls = setup.adapter.rawSign.mock.calls.map((call) => call[0]);
     expect(calls).toHaveLength(2);
     expect(calls[0]?.payloadHex).toBe(calls[1]?.payloadHex);
-    expect(calls[0]?.expiresAt).not.toBe(calls[1]?.expiresAt);
+    expect(calls[0]?.expiresAtMs).not.toBe(calls[1]?.expiresAtMs);
     expect(calls[0]?.idempotencyKey).not.toBe(calls[1]?.idempotencyKey);
   });
 
   it("accepts a 24-hour operation with maxPreparedTtlMs at the ceiling, and refuses one out of range at construction", async () => {
     const long = await managedSetup({
-      ttlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS,
-      maxPreparedTtlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+      ttlMs: MAX_PREPARED_TTL_MS,
+      maxPreparedTtlMs: MAX_PREPARED_TTL_MS,
     });
     await expect(
       (await long.create()).request(prepareExecute({ commandId: "cmd-24h" })),
     ).resolves.toMatchObject({ tx: { status: "executed" } });
     // The default provider refuses the same lifetime: deny by default.
     const strict = await managedSetup({
-      ttlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+      ttlMs: MAX_PREPARED_TTL_MS,
     });
     await expect(
       (await strict.create()).request(prepareExecute({ commandId: "cmd-24h" })),
@@ -3170,7 +3152,7 @@ describe("privy-managed provider", () => {
       data: { commandId: "cmd-24h", submitted: false },
     });
     expect(strict.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
-    for (const maxPreparedTtlMs of [CANTON_PRIVY_MAX_PREPARED_TTL_MS + 1, 0]) {
+    for (const maxPreparedTtlMs of [MAX_PREPARED_TTL_MS + 1, 0]) {
       const bad = await managedSetup({ maxPreparedTtlMs });
       await expect(bad.create()).rejects.toMatchObject({
         code: "INVALID_SIGNING_REQUEST",
@@ -3192,10 +3174,10 @@ describe("wallet kind", () => {
     const userSigned = userSignedWallet(privy);
     const managed = managedWallet(authorizationKey, adapter);
     const { backend } = await createTestBackend();
-    const client = { call: vi.fn() } as unknown as CantonPrivyCip103Client;
+    const client = { call: vi.fn() } as unknown as CantonPrivyTransport;
     const auth: TestAuth = {
       type: "managed",
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
     };
     const withoutKind = <T extends { kind: string }>(wallet: T) => {
       const { kind: _kind, ...rest } = wallet;
@@ -3203,18 +3185,18 @@ describe("wallet kind", () => {
     };
     const browserEntries = [
       (wallet: unknown) =>
-        createCantonPrivyCip103Provider({
+        createCantonPrivyProvider({
           wallet: wallet as never,
           audience: AUDIENCE,
           partyId: key.partyId,
           networkId: "canton:devnet",
-          backend: client,
+          transport: client,
         }),
       (wallet: unknown) =>
         onboardUserSignedParty({
           wallet: wallet as never,
           audience: AUDIENCE,
-          backend: client,
+          transport: client,
           requestId: "r",
           partyHint: "alice",
         }),
@@ -3251,7 +3233,7 @@ describe("wallet kind", () => {
           code: "WALLET_KIND_UNSUPPORTED",
         });
       }
-      await expect(entry(managed)).rejects.toThrowError(/server-only/u);
+      await expect(entry(managed)).rejects.toThrowError(/signs on the server/u);
     }
     for (const entry of serverEntries) {
       for (const wallet of [
@@ -3273,7 +3255,7 @@ describe("wallet kind", () => {
 describe("CIP-0103 backend onboarding", () => {
   async function prepareParty(
     backend: Backend,
-    account: CantonPrivyCip103Account,
+    account: Cip103Account,
     partyHint = account.partyId.split("::")[0] ?? "",
     requestId = "party-1",
   ) {
@@ -3289,8 +3271,8 @@ describe("CIP-0103 backend onboarding", () => {
     const resolveAccount = vi.fn(
       async (
         _auth: string,
-        claimed: CantonPrivyCip103Account,
-        _context: { readonly op: CantonPrivyCip103Op },
+        claimed: Cip103Account,
+        _context: { readonly op: CantonPrivyOperation },
       ) => claimed,
     );
     const store = createInMemoryCantonPrivyReplayStore();
@@ -3315,10 +3297,8 @@ describe("CIP-0103 backend onboarding", () => {
     });
     expect(partyLedger.generateTopology).toHaveBeenCalledWith({
       partyHint: "alice",
-      publicKeyBase64: normalizeEd25519PublicKeyForCanton(
-        alice.publicKeyBase64,
-      ),
-      publicKeyFingerprint: fingerprintEd25519PublicKey(alice.publicKeyBase64),
+      publicKeyDer: normalizeEd25519PublicKeyForCanton(alice.publicKeyDer),
+      publicKeyFingerprint: fingerprintEd25519PublicKey(alice.publicKeyDer),
       synchronizerId: SYNCHRONIZER,
     });
     const op = (prepared.body as { result: { payloadHex: string } }).result as {
@@ -3343,7 +3323,7 @@ describe("CIP-0103 backend onboarding", () => {
     });
     // The participant's own topology, and the backend's own hash of it.
     const generated = await (partyLedger.generateTopology.mock.results[0]
-      ?.value as ReturnType<CantonPrivyPartyLedger["generateTopology"]>);
+      ?.value as ReturnType<CantonPartyPort["generateTopology"]>);
     expect(partyLedger.allocate).toHaveBeenCalledWith(
       expect.objectContaining({
         partyId: alice.partyId,
@@ -3563,13 +3543,13 @@ describe("CIP-0103 backend onboarding", () => {
 });
 
 async function verifyEd25519(
-  publicKeyBase64: string,
+  publicKeyDer: string,
   message: Uint8Array,
   signatureBase64: string,
 ): Promise<boolean> {
   const key = await crypto.subtle.importKey(
     "raw",
-    Uint8Array.from(base64ToBytes(publicKeyBase64).slice(-32)),
+    Uint8Array.from(base64ToBytes(publicKeyDer).slice(-32)),
     { name: "Ed25519" },
     false,
     ["verify"],
@@ -3583,7 +3563,7 @@ async function verifyEd25519(
 }
 
 describe("app approval and Privy raw-hash signing", () => {
-  /** A user-signed provider over the in-process backend, built from wallet options (appConfirm, signRawHash, ...). */
+  /** A user provider over the in-process backend, built from wallet options (appConfirm, signRawHash, ...). */
   async function approvalSetup(
     walletOptions: Record<string, unknown> = {},
     privyOverrides: Record<string, unknown> = {},
@@ -3594,14 +3574,14 @@ describe("app approval and Privy raw-hash signing", () => {
     const wallet = {
       ...userSignedWallet(privy),
       ...walletOptions,
-    } as Parameters<typeof createCantonPrivyCip103Provider>[0]["wallet"];
+    } as Parameters<typeof createCantonPrivyProvider>[0]["wallet"];
     const create = () =>
-      createCantonPrivyCip103Provider({
+      createCantonPrivyProvider({
         audience: AUDIENCE,
         wallet,
         partyId: key.partyId,
         networkId: "canton:devnet",
-        backend: createCantonPrivyFetchClient({
+        transport: createCantonPrivyFetchTransport({
           url: "/api/canton",
           fetch: backendFetch(backend),
         }),
@@ -3718,7 +3698,7 @@ describe("app approval and Privy raw-hash signing", () => {
       partyId: key.partyId,
       networkId: "canton:devnet",
       backend,
-      auth: { type: "managed", publicKeyBase64: key.publicKeyBase64 },
+      auth: { type: "managed", publicKeyDer: key.publicKeyDer },
     });
     expect(isCantonPrivyProvider(managedProvider)).toBe(true);
     const lookAlike = {
@@ -3753,11 +3733,11 @@ describe("app approval and Privy raw-hash signing", () => {
   });
 });
 
-describe("prepared-operation lifetime (user-signed provider)", () => {
+describe("prepared-operation lifetime (user provider)", () => {
   it("accepts a 24-hour operation when maxPreparedTtlMs is raised to the ceiling", async () => {
     const { provider, ledger, privy } = await setup({
-      backendTtlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS,
-      maxPreparedTtlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+      backendTtlMs: MAX_PREPARED_TTL_MS,
+      maxPreparedTtlMs: MAX_PREPARED_TTL_MS,
     });
     await expect(
       provider.request(prepareExecute({ commandId: "cmd-24h" })),
@@ -3781,7 +3761,7 @@ describe("prepared-operation lifetime (user-signed provider)", () => {
   });
 
   it("refuses maxPreparedTtlMs above 24 hours or zero at construction", async () => {
-    for (const maxPreparedTtlMs of [CANTON_PRIVY_MAX_PREPARED_TTL_MS + 1, 0]) {
+    for (const maxPreparedTtlMs of [MAX_PREPARED_TTL_MS + 1, 0]) {
       await expect(setup({ maxPreparedTtlMs })).rejects.toMatchObject({
         code: "INVALID_SIGNING_REQUEST",
         message:

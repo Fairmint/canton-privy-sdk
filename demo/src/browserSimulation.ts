@@ -1,5 +1,5 @@
-import type { CantonPrivyCip103Client } from "@fairmint/canton-privy-sdk";
-import { createCantonPrivyFetchClient } from "@fairmint/canton-privy-sdk/browser";
+import type { CantonPrivyTransport } from "@fairmint/canton-privy-sdk";
+import { createCantonPrivyFetchTransport } from "@fairmint/canton-privy-sdk/browser";
 import type {
   WalletOwnershipChallenge,
   WalletOwnershipProof,
@@ -32,7 +32,7 @@ export class BrowserSimulation {
   #backend: Promise<SimulationBackend> = createSimulationBackend(this.#ledger);
   readonly #challenges = new OwnershipChallenges();
 
-  readonly client: CantonPrivyCip103Client = createCantonPrivyFetchClient({
+  readonly client: CantonPrivyTransport = createCantonPrivyFetchTransport({
     url: "/simulated-backend",
     fetch: async (_url, init) => {
       const reply = await (

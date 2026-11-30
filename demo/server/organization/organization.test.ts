@@ -112,7 +112,7 @@ describe("the example app's checks", () => {
         to: {
           threshold: 1,
           userIds: [ALICE.userId],
-          authorizationPublicKeysDerBase64: [],
+          authorizationPublicKeysDer: [],
         },
         ttlMs: 24 * HOUR,
       }),

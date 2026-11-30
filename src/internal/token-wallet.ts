@@ -35,7 +35,7 @@ export const AMULET_OWNER_EXPIRE_LOCK_CHOICE = "LockedAmulet_OwnerExpireLockV2";
 /** The token-standard metadata key node-sdk puts a transfer's memo under. */
 export const TRANSFER_REASON_META_KEY =
   "splice.lfdecentralizedtrust.org/reason";
-/** The reason node-sdk's `rejectMintOffer` sends; the only one the rules accept. */
+/** The reason node-sdk's `rejectMintOffer` sends (action `mintOffer.reject`); the only one the rules accept. */
 export const MINT_OFFER_REJECT_REASON = "Rejected by the holder";
 /** DA allows at most 10 instrument ids per preapproval (node-sdk's `MAX_PREAPPROVAL_INSTRUMENTS`). */
 export const MAX_PREAPPROVAL_INSTRUMENTS = 10;
@@ -53,42 +53,42 @@ export const SPLICE_REQUESTED_AT_MAX_AGE_MS = 24 * 60 * 60_000;
  */
 export const SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS = 5 * 60_000;
 
-/** The token-wallet actions, named after `@fairmint/canton-node-sdk`'s wallet methods. */
-export type CantonPrivyTokenWalletAction =
+/** The token-wallet actions: `<object>.<verb>`, one per CIP-56, DA Utility Registry or Splice Amulet choice the SDK reads. */
+export type CantonTokenAction =
   | "transfer"
-  | "acceptTransferOffer"
-  | "rejectTransferOffer"
-  | "withdrawTransferOffer"
-  | "acceptMintOffer"
-  | "rejectMintOffer"
-  | "requestBurn"
-  | "cancelBurnRequest"
-  | "createTransferPreapproval"
-  | "removeTransferPreapproval"
-  | "releaseExpiredLock";
+  | "transfer.accept"
+  | "transfer.reject"
+  | "transfer.withdraw"
+  | "mintOffer.accept"
+  | "mintOffer.reject"
+  | "burn.request"
+  | "burn.cancel"
+  | "preapproval.create"
+  | "preapproval.remove"
+  | "lock.release";
 
-export const CANTON_PRIVY_TOKEN_WALLET_ACTIONS: readonly CantonPrivyTokenWalletAction[] =
+export const DEFAULT_TOKEN_ACTIONS: readonly CantonTokenAction[] =
   Object.freeze([
     "transfer",
-    "acceptTransferOffer",
-    "rejectTransferOffer",
-    "withdrawTransferOffer",
-    "acceptMintOffer",
-    "rejectMintOffer",
-    "requestBurn",
-    "cancelBurnRequest",
-    "createTransferPreapproval",
-    "removeTransferPreapproval",
-    "releaseExpiredLock",
+    "transfer.accept",
+    "transfer.reject",
+    "transfer.withdraw",
+    "mintOffer.accept",
+    "mintOffer.reject",
+    "burn.request",
+    "burn.cancel",
+    "preapproval.create",
+    "preapproval.remove",
+    "lock.release",
   ]);
 
-export interface CantonPrivyInstrumentId {
+export interface CantonInstrumentId {
   readonly admin: string;
   readonly id: string;
 }
 
 /** A token-wallet command, read back: what it does, with the fields an approval or a rule needs. */
-export type CantonPrivyTokenWalletCommand =
+export type CantonTokenCommand =
   | {
       readonly action: "transfer";
       readonly factoryId: string;
@@ -96,7 +96,7 @@ export type CantonPrivyTokenWalletCommand =
       readonly sender: string;
       readonly receiver: string;
       readonly amount: string;
-      readonly instrumentId: CantonPrivyInstrumentId;
+      readonly instrumentId: CantonInstrumentId;
       readonly requestedAt: string;
       readonly executeBefore: string;
       readonly inputHoldingCids: readonly string[];
@@ -108,30 +108,30 @@ export type CantonPrivyTokenWalletCommand =
     }
   | {
       readonly action:
-        | "acceptTransferOffer"
-        | "rejectTransferOffer"
-        | "withdrawTransferOffer"
-        | "acceptMintOffer";
+        | "transfer.accept"
+        | "transfer.reject"
+        | "transfer.withdraw"
+        | "mintOffer.accept";
       readonly contractId: string;
       /** The registry's choice context (`extraArgs.context.values`), as signed. */
       readonly choiceContext: Readonly<Record<string, unknown>>;
     }
   | {
-      readonly action: "cancelBurnRequest";
+      readonly action: "burn.cancel";
       readonly contractId: string;
     }
   | {
-      readonly action: "rejectMintOffer";
+      readonly action: "mintOffer.reject";
       readonly contractId: string;
       readonly reason: string;
     }
   | {
-      readonly action: "requestBurn";
+      readonly action: "burn.request";
       readonly factoryId: string;
       readonly expectedAdmin: string;
       readonly holder: string;
       readonly amount: string;
-      readonly instrumentId: CantonPrivyInstrumentId;
+      readonly instrumentId: CantonInstrumentId;
       readonly reference: string;
       readonly requestedAt: string;
       readonly executeBefore: string;
@@ -140,7 +140,7 @@ export type CantonPrivyTokenWalletCommand =
       readonly choiceContext: Readonly<Record<string, unknown>>;
     }
   | {
-      readonly action: "createTransferPreapproval";
+      readonly action: "preapproval.create";
       readonly operator: string;
       readonly receiver: string;
       readonly instrumentAdmin: string;
@@ -148,13 +148,13 @@ export type CantonPrivyTokenWalletCommand =
       readonly instrumentIds: readonly string[];
     }
   | {
-      readonly action: "removeTransferPreapproval";
+      readonly action: "preapproval.remove";
       readonly contractId: string;
       readonly actor: string;
     }
   | {
       /** The owner releases its own expired Canton Coin lock (`LockedAmulet_OwnerExpireLockV2`). */
-      readonly action: "releaseExpiredLock";
+      readonly action: "lock.release";
       /** The `LockedAmulet`. */
       readonly contractId: string;
     };
@@ -173,9 +173,9 @@ const ISO_TIME_PATTERN =
  * Reads one CIP-0103 command as a token-wallet action, or null when it is not exactly one of node-sdk's
  * token-wallet commands (another template, choice or command kind, or an argument of another shape).
  */
-export function parseCantonPrivyTokenWalletCommand(
+export function parseCantonTokenCommand(
   command: unknown,
-): CantonPrivyTokenWalletCommand | null {
+): CantonTokenCommand | null {
   if (!isRecord(command)) return null;
   const kinds = Object.keys(command);
   if (kinds.length !== 1) return null;
@@ -205,17 +205,13 @@ export function parseCantonPrivyTokenWalletCommand(
       case `${TRANSFER_FACTORY_INTERFACE} TransferFactory_Transfer`:
         return readTransfer(contractId, choiceArgument);
       case `${TRANSFER_INSTRUCTION_INTERFACE} TransferInstruction_Accept`:
-        return onlyExtraArgs("acceptTransferOffer", contractId, choiceArgument);
+        return onlyExtraArgs("transfer.accept", contractId, choiceArgument);
       case `${TRANSFER_INSTRUCTION_INTERFACE} TransferInstruction_Reject`:
-        return onlyExtraArgs("rejectTransferOffer", contractId, choiceArgument);
+        return onlyExtraArgs("transfer.reject", contractId, choiceArgument);
       case `${TRANSFER_INSTRUCTION_INTERFACE} TransferInstruction_Withdraw`:
-        return onlyExtraArgs(
-          "withdrawTransferOffer",
-          contractId,
-          choiceArgument,
-        );
+        return onlyExtraArgs("transfer.withdraw", contractId, choiceArgument);
       case `${DA_MINT_OFFER_TEMPLATE} MintOffer_Accept`:
-        return onlyExtraArgs("acceptMintOffer", contractId, choiceArgument);
+        return onlyExtraArgs("mintOffer.accept", contractId, choiceArgument);
       case `${DA_MINT_OFFER_TEMPLATE} MintOffer_Reject`: {
         if (
           !isRecord(choiceArgument) ||
@@ -226,7 +222,7 @@ export function parseCantonPrivyTokenWalletCommand(
         }
         const reason = choiceArgument["reason"];
         return reason === MINT_OFFER_REJECT_REASON
-          ? { action: "rejectMintOffer", contractId, reason }
+          ? { action: "mintOffer.reject", contractId, reason }
           : null;
       }
       case `${DA_ALLOCATION_FACTORY_TEMPLATE} AllocationFactory_RequestBurn`:
@@ -235,7 +231,7 @@ export function parseCantonPrivyTokenWalletCommand(
         return isRecord(choiceArgument) &&
           exactKeys(choiceArgument, ["extraArgs"]) &&
           choiceArgument["extraArgs"] === null
-          ? { action: "cancelBurnRequest", contractId }
+          ? { action: "burn.cancel", contractId }
           : null;
       case `${DA_TRANSFER_PREAPPROVAL_TEMPLATE} TransferPreapproval_Withdraw`: {
         if (
@@ -246,13 +242,13 @@ export function parseCantonPrivyTokenWalletCommand(
         }
         const actor = choiceArgument["actor"];
         return isPartyId(actor)
-          ? { action: "removeTransferPreapproval", contractId, actor }
+          ? { action: "preapproval.remove", contractId, actor }
           : null;
       }
       case `${AMULET_LOCKED_AMULET_TEMPLATE} ${AMULET_OWNER_EXPIRE_LOCK_CHOICE}`:
         // The choice takes no argument; node-sdk sends `{}`.
         return isRecord(choiceArgument) && exactKeys(choiceArgument, [])
-          ? { action: "releaseExpiredLock", contractId }
+          ? { action: "lock.release", contractId }
           : null;
       default:
         return null;
@@ -266,7 +262,7 @@ export function parseCantonPrivyTokenWalletCommand(
 function readTransfer(
   factoryId: string,
   argument: unknown,
-): CantonPrivyTokenWalletCommand | null {
+): CantonTokenCommand | null {
   if (
     !isRecord(argument) ||
     !exactKeys(argument, ["expectedAdmin", "transfer", "extraArgs"])
@@ -330,7 +326,7 @@ function readTransfer(
 function readBurn(
   factoryId: string,
   argument: unknown,
-): CantonPrivyTokenWalletCommand | null {
+): CantonTokenCommand | null {
   if (
     !isRecord(argument) ||
     !exactKeys(argument, ["expectedAdmin", "burn", "holdingCids", "extraArgs"])
@@ -375,7 +371,7 @@ function readBurn(
     return null;
   }
   return {
-    action: "requestBurn",
+    action: "burn.request",
     factoryId,
     expectedAdmin,
     holder,
@@ -389,9 +385,7 @@ function readBurn(
   };
 }
 
-function readPreapprovalCreate(
-  args: unknown,
-): CantonPrivyTokenWalletCommand | null {
+function readPreapprovalCreate(args: unknown): CantonTokenCommand | null {
   if (
     !isRecord(args) ||
     !exactKeys(args, [
@@ -422,7 +416,7 @@ function readPreapprovalCreate(
     instrumentIds.push(id);
   }
   return {
-    action: "createTransferPreapproval",
+    action: "preapproval.create",
     operator,
     receiver,
     instrumentAdmin,
@@ -433,13 +427,13 @@ function readPreapprovalCreate(
 /** `{ extraArgs: { context: { values }, meta: { values } } }` and nothing else. */
 function onlyExtraArgs(
   action:
-    | "acceptTransferOffer"
-    | "rejectTransferOffer"
-    | "withdrawTransferOffer"
-    | "acceptMintOffer",
+    | "transfer.accept"
+    | "transfer.reject"
+    | "transfer.withdraw"
+    | "mintOffer.accept",
   contractId: string,
   argument: unknown,
-): CantonPrivyTokenWalletCommand | null {
+): CantonTokenCommand | null {
   if (!isRecord(argument) || !exactKeys(argument, ["extraArgs"])) return null;
   const choiceContext = readExtraArgs(argument["extraArgs"]);
   return choiceContext ? { action, contractId, choiceContext } : null;
@@ -490,7 +484,7 @@ function readMeta(value: unknown): Readonly<Record<string, string>> | null {
   return Object.freeze({ [TRANSFER_REASON_META_KEY]: memo });
 }
 
-function readInstrumentId(value: unknown): CantonPrivyInstrumentId | null {
+function readInstrumentId(value: unknown): CantonInstrumentId | null {
   if (!isRecord(value) || !exactKeys(value, ["admin", "id"])) return null;
   const { admin, id } = value;
   return isPartyId(admin) && isIdentifier(id)

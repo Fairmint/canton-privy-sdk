@@ -8,7 +8,7 @@ import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { requireWalletKind } from "../../provider/seam.js";
 import { assertManagedWallet } from "../managed/records.js";
 import type {
-  CantonPrivyManagedWallet,
+  CantonPrivyServerWalletSpec,
   PrivyIntentStatus,
   PrivyKeyQuorumOwner,
 } from "../managed/types.js";
@@ -50,7 +50,7 @@ export interface CantonPrivyOrganizationSigners {
   /** The Privy user IDs (DIDs) that are members. */
   readonly userIds: readonly string[];
   /** The P-256 authorization keys that are members, SPKI DER base64 (the app's own key, when it is one). */
-  readonly authorizationPublicKeysDerBase64: readonly string[];
+  readonly authorizationPublicKeysDer: readonly string[];
 }
 
 /**
@@ -74,8 +74,8 @@ export type CantonPrivyOrganizationSignersStatus =
       readonly ticket: CantonPrivyOrganizationSignersTicket;
       /** Privy's status: `pending` (waiting for approvals) or `processing` (applying the update). */
       readonly intentStatus: "pending" | "processing";
-      /** When Privy's intent expires. */
-      readonly expiresAt: string;
+      /** When Privy's intent expires, in Unix milliseconds. */
+      readonly expiresAtMs: number;
       /** Per quorum Privy asks, its threshold and the approvals it has so far. */
       readonly approvals: readonly {
         readonly threshold: number;
@@ -120,11 +120,11 @@ export interface CantonPrivyOrganizationSignersActorInput {
 /** What every signers call takes. */
 export interface CantonPrivyOrganizationSignersOptions {
   /**
-   * A `privy-managed` wallet whose `keyQuorum` is the app's current declaration of the organization's signers, and an
+   * A `server` wallet whose `keyQuorum` is the app's current declaration of the organization's signers, and an
    * adapter with the intent methods (`createKeyQuorumUpdateIntent`, `getIntent`, `authorizeIntent`, `rejectIntent`,
    * `listIntents`, as each call needs them).
    */
-  readonly wallet: CantonPrivyManagedWallet;
+  readonly wallet: CantonPrivyServerWalletSpec;
   /**
    * Required, deny by default: may the caller acting now take `action`? The app's own signer policy goes here (who may
    * propose, approve or reject, a minimum threshold, a backup signer, whether a member may veto their own removal).
@@ -143,8 +143,7 @@ export interface CantonPrivyOrganizationSignersOptions {
  * The longest a signers change may wait for approval: 7 days. Nothing on the ledger bounds it; Privy's longest
  * `request_expiry` for a key-quorum intent is unverified (`scripts/live-check-signers.mjs` measures it).
  */
-export const CANTON_PRIVY_ORGANIZATION_SIGNERS_MAX_TTL_MS =
-  7 * 24 * 60 * 60_000;
+export const ORGANIZATION_SIGNERS_MAX_TTL_MS = 7 * 24 * 60 * 60_000;
 
 /**
  * Proposes a change of an organization wallet's signers (users, keys and threshold): checks Privy holds the app's
@@ -177,21 +176,17 @@ export async function proposeCantonPrivyOrganizationSigners(
     typeof ttlMs !== "number" ||
     !Number.isSafeInteger(ttlMs) ||
     ttlMs < MIN_ORGANIZATION_TTL_MS ||
-    ttlMs > CANTON_PRIVY_ORGANIZATION_SIGNERS_MAX_TTL_MS
+    ttlMs > ORGANIZATION_SIGNERS_MAX_TTL_MS
   ) {
     throw invalid("ttlMs must be an integer from 1 minute to 7 days.");
   }
   const to: unknown = options.to;
   if (
     !isRecord(to) ||
-    !hasOnlyKeys(to, [
-      "threshold",
-      "userIds",
-      "authorizationPublicKeysDerBase64",
-    ])
+    !hasOnlyKeys(to, ["threshold", "userIds", "authorizationPublicKeysDer"])
   ) {
     throw invalid(
-      "to must be { threshold, userIds, authorizationPublicKeysDerBase64 }.",
+      "to must be { threshold, userIds, authorizationPublicKeysDer }.",
     );
   }
   const from = ctx.spec.keyQuorum;
@@ -201,7 +196,7 @@ export async function proposeCantonPrivyOrganizationSigners(
   );
   if (
     target.userIds.length === 0 &&
-    target.authorizationPublicKeysDerBase64.length === 1 &&
+    target.authorizationPublicKeysDer.length === 1 &&
     target.threshold === 1
   ) {
     throw invalid(
@@ -222,17 +217,15 @@ export async function proposeCantonPrivyOrganizationSigners(
     { action: "propose", walletId: wallet.walletId, from, to: target },
     signal,
   );
-  const expiresAt = new Date(ctx.now() + ttlMs).toISOString();
+  const expiresAtMs = ctx.now() + ttlMs;
   const record = await callIntentAdapter(
     () =>
       ctx.adapter.createKeyQuorumUpdateIntent!.call(ctx.spec.privy, {
         keyQuorumId: target.keyQuorumId,
         threshold: target.threshold,
         userIds: [...target.userIds],
-        authorizationPublicKeysDerBase64: [
-          ...target.authorizationPublicKeysDerBase64,
-        ],
-        expiresAt,
+        authorizationPublicKeysDer: [...target.authorizationPublicKeysDer],
+        expiresAtMs,
         ...(signal ? { signal } : {}),
       }),
     signal,
@@ -453,10 +446,10 @@ export async function rejectCantonPrivyOrganizationSigners(
  * change made outside this SDK, for a person to look at.
  */
 export async function recoverCantonPrivyOrganizationSigners(options: {
-  readonly wallet: CantonPrivyManagedWallet;
+  readonly wallet: CantonPrivyServerWalletSpec;
   readonly signal?: AbortSignal;
 }): Promise<readonly CantonPrivyOrganizationSignersTicket[]> {
-  requireWalletKind(options.wallet, "privy-managed");
+  requireWalletKind(options.wallet, "server");
   const spec = organizationSpec(options.wallet, ["listIntents"]);
   const declared = spec.keyQuorum;
   const { signal } = options;
@@ -474,8 +467,7 @@ export async function recoverCantonPrivyOrganizationSigners(options: {
         keyQuorumId: owner.keyQuorumId,
         threshold: owner.threshold,
         userIds: owner.userIds,
-        authorizationPublicKeysDerBase64:
-          owner.authorizationPublicKeysDerBase64,
+        authorizationPublicKeysDer: owner.authorizationPublicKeysDer,
       });
     } catch {
       current = undefined;

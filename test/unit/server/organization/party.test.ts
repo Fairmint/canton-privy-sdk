@@ -6,18 +6,18 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  CANTON_PRIVY_CIP103_PROTOCOL,
-  CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
-  CantonPrivyCip103Error,
+  RPC_PROTOCOL,
+  PROTOCOL_VERSION,
+  CantonProviderError,
   bytesToBase64,
   deriveCantonPrivyStableId,
 } from "../../../../src/index.js";
 import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-protocol/party";
 import {
-  CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS,
+  ORGANIZATION_PARTY_MAX_TTL_MS,
   CantonPrivyPartyRefusedError,
   approveCantonPrivyOrganizationParty,
-  createCantonPrivyCip103Backend,
+  createCantonPrivyBackend,
   createCantonPrivyOrganizationWallet,
   createInMemoryCantonPrivyReplayStore,
   proposeCantonPrivyOrganizationParty,
@@ -58,7 +58,7 @@ const DECLARED = {
   keyQuorumId: "kq-acme",
   threshold: 1,
   userIds: [ALICE],
-  authorizationPublicKeysDerBase64: [],
+  authorizationPublicKeysDer: [],
 } as const;
 
 /** Proposes the party `acme` (the env's `partyId`), and returns its ticket as the app would store and read it back. */
@@ -132,7 +132,7 @@ describe("organization party: approval over time", () => {
       expect.objectContaining({
         walletId: "org-wallet",
         payloadHex: ticket.prepared.payloadHex,
-        expiresAt: new Date(NOW + 7 * DAY).toISOString(),
+        expiresAtMs: NOW + 7 * DAY,
       }),
     );
     expect(env.authorizeParty).toHaveBeenCalledTimes(1);
@@ -162,9 +162,7 @@ describe("organization party: approval over time", () => {
     expect(allocated).toMatchObject({
       status: "allocated",
       partyId: env.partyId,
-      publicKeyBase64: normalizeEd25519PublicKeyForCanton(
-        env.key.publicKeyBase64,
-      ),
+      publicKeyDer: normalizeEd25519PublicKeyForCanton(env.key.publicKeyDer),
       outcome: "created",
       receipt: {
         operationId: ticket.prepared.operationId,
@@ -232,7 +230,7 @@ describe("organization party: approval over time", () => {
     ).resolves.toEqual({
       status: "allocated",
       partyId: env.partyId,
-      publicKeyBase64: expect.any(String),
+      publicKeyDer: expect.any(String),
       outcome: "recovered",
     });
     expect(env.partyLedger.generateTopology).not.toHaveBeenCalled();
@@ -264,7 +262,7 @@ describe("organization party: approval over time", () => {
         await expect(call()).resolves.toEqual({
           status: "allocated",
           partyId: env.partyId,
-          publicKeyBase64: expect.any(String),
+          publicKeyDer: expect.any(String),
           outcome: "recovered",
           ticket,
         });
@@ -378,7 +376,7 @@ describe("organization party: unsigned ends", () => {
     const env = await setup({ appKeyMember: false, maxPartyTtlMs: 3 * DAY });
     for (const ttlMs of [
       59_000,
-      CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS + 1,
+      ORGANIZATION_PARTY_MAX_TTL_MS + 1,
       1.5 * HOUR + 0.5,
     ]) {
       await expect(
@@ -401,10 +399,10 @@ describe("organization party: unsigned ends", () => {
 
     for (const maxPartyTtlMs of [
       14 * 60_000,
-      CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS + 1,
+      ORGANIZATION_PARTY_MAX_TTL_MS + 1,
     ]) {
       await expect(
-        createCantonPrivyCip103Backend({
+        createCantonPrivyBackend({
           audience: AUDIENCE,
           secret: SECRET,
           replayStore: createInMemoryCantonPrivyReplayStore(),
@@ -503,7 +501,7 @@ describe("organization party: refusals", () => {
         partyId,
         ...(await generatedTopology({
           partyId,
-          publicKeyBase64: input.publicKeyBase64,
+          publicKeyDer: input.publicKeyDer,
           protoVersion: 30,
         })),
       };
@@ -595,18 +593,18 @@ describe("organization party: refusals", () => {
     ) =>
       env.backend.handle(
         {
-          protocol: CANTON_PRIVY_CIP103_PROTOCOL,
-          version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+          protocol: RPC_PROTOCOL,
+          version: PROTOCOL_VERSION,
           op: "allocateParty",
           account: {
             partyId: env.partyId,
-            publicKeyBase64: env.key.publicKeyBase64,
+            publicKeyDer: env.key.publicKeyDer,
           },
           params: {
             operationId: prepared.operationId,
             requestId: prepared.requestId,
             bindingToken: prepared.bindingToken,
-            publicKeyBase64: env.key.publicKeyBase64,
+            publicKeyDer: env.key.publicKeyDer,
             signatureBase64,
             ...(organization ? { organization: true } : {}),
           },
@@ -621,12 +619,12 @@ describe("organization party: refusals", () => {
     // A plain topology (prepareParty without organization), sent as an organization's: refused.
     const plain = await env.backend.handle(
       {
-        protocol: CANTON_PRIVY_CIP103_PROTOCOL,
-        version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+        protocol: RPC_PROTOCOL,
+        version: PROTOCOL_VERSION,
         op: "prepareParty",
         account: {
           partyId: env.partyId,
-          publicKeyBase64: env.key.publicKeyBase64,
+          publicKeyDer: env.key.publicKeyDer,
         },
         params: { requestId: "plain-1", partyHint: "acme" },
       },
@@ -642,7 +640,7 @@ describe("organization party: refusals", () => {
 
   it("is refused by a backend without organization or onboarding", async () => {
     const env = await setup({ appKeyMember: false });
-    const withoutOrganization = await createCantonPrivyCip103Backend({
+    const withoutOrganization = await createCantonPrivyBackend({
       audience: AUDIENCE,
       secret: SECRET,
       ledger: createTestLedger(),
@@ -662,7 +660,7 @@ describe("organization party: refusals", () => {
     ).rejects.toMatchObject({ code: -32602 });
 
     const ticket = await proposeParty(env);
-    const withoutOnboarding = await createCantonPrivyCip103Backend({
+    const withoutOnboarding = await createCantonPrivyBackend({
       audience: AUDIENCE,
       secret: SECRET,
       replayStore: createInMemoryCantonPrivyReplayStore(),
@@ -789,8 +787,8 @@ describe("organization party: cancellation", () => {
     });
     const error = (await approve(env, ticket, BOB, {
       signal: controller.signal,
-    }).catch((caught: unknown) => caught)) as CantonPrivyCip103Error;
-    expect(error).toBeInstanceOf(CantonPrivyCip103Error);
+    }).catch((caught: unknown) => caught)) as CantonProviderError;
+    expect(error).toBeInstanceOf(CantonProviderError);
     expect(error.code).toBe(-32002);
     expect(error.data?.["submitted"]).not.toBe(false);
     expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
@@ -918,7 +916,7 @@ describe("organization party under the backend's topology checks", () => {
         partyHint: "acme",
         ttlMs: DAY,
       }),
-    ).rejects.toBeInstanceOf(CantonPrivyCip103Error);
+    ).rejects.toBeInstanceOf(CantonProviderError);
     expect(env.partyLedger.generateTopology).not.toHaveBeenCalled();
     expect(env.policy.authorize).not.toHaveBeenCalled();
     expect(env.privy.adapter.createRawSignIntent).not.toHaveBeenCalled();
@@ -952,12 +950,12 @@ describe("organization party under the backend's topology checks", () => {
     const before = env.authorizeActor.mock.calls.length;
     const refused = await env.backend.handle(
       {
-        protocol: CANTON_PRIVY_CIP103_PROTOCOL,
-        version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+        protocol: RPC_PROTOCOL,
+        version: PROTOCOL_VERSION,
         op: "organizationAction",
         account: {
           partyId: env.partyId,
-          publicKeyBase64: env.key.publicKeyBase64,
+          publicKeyDer: env.key.publicKeyDer,
         },
         params: {
           action: "close",
@@ -992,18 +990,18 @@ describe("organization party under the backend's topology checks", () => {
     const ticket = await proposeParty(env, 7 * DAY);
     const response = await env.backend.handle(
       {
-        protocol: CANTON_PRIVY_CIP103_PROTOCOL,
-        version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+        protocol: RPC_PROTOCOL,
+        version: PROTOCOL_VERSION,
         op: "allocateParty",
         account: {
           partyId: env.partyId,
-          publicKeyBase64: env.key.publicKeyBase64,
+          publicKeyDer: env.key.publicKeyDer,
         },
         params: {
           operationId: ticket.prepared.operationId,
           requestId: ticket.prepared.requestId,
           bindingToken: ticket.prepared.bindingToken,
-          publicKeyBase64: env.key.publicKeyBase64,
+          publicKeyDer: env.key.publicKeyDer,
           signatureBase64: bytesToBase64(
             Uint8Array.from(
               Buffer.from(
@@ -1029,7 +1027,7 @@ describe("organization party under the backend's topology checks", () => {
 
   it("accepts a backend ttlMs of 24 hours next to a shorter organization.maxPartyTtlMs", async () => {
     await expect(
-      createCantonPrivyCip103Backend({
+      createCantonPrivyBackend({
         audience: AUDIENCE,
         secret: SECRET,
         replayStore: createInMemoryCantonPrivyReplayStore(),

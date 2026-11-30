@@ -20,8 +20,8 @@ import type {
   PrivyIntentRecord,
   PrivyIntentStatus,
   PrivyKeyQuorumOwner,
-  PrivyManagedWalletAdapter,
-  PrivyManagedWalletRecord,
+  CantonPrivyServerWalletAdapter,
+  PrivyServerWalletRecord,
 } from "@fairmint/canton-privy-sdk/server";
 
 interface StoredQuorum {
@@ -30,7 +30,7 @@ interface StoredQuorum {
 }
 
 interface StoredWallet {
-  readonly record: Omit<PrivyManagedWalletRecord, "ownerKeyQuorum">;
+  readonly record: Omit<PrivyServerWalletRecord, "ownerKeyQuorum">;
   readonly ownerKeyQuorumId: string;
   readonly privateKey: KeyObject;
 }
@@ -61,7 +61,7 @@ interface StoredIntent {
  * One in-memory Privy app. `signIn` stands in for a member signing in with Privy: it returns the access token the
  * member's approval carries. `createKeyQuorum` stands in for `createPrivyNodeOrganizationQuorum`.
  */
-export class InMemoryPrivyOrganizations implements PrivyManagedWalletAdapter {
+export class InMemoryPrivyOrganizations implements CantonPrivyServerWalletAdapter {
   readonly #now: () => number;
   readonly #quorums = new Map<string, StoredQuorum>();
   readonly #wallets = new Map<string, StoredWallet>();
@@ -101,7 +101,7 @@ export class InMemoryPrivyOrganizations implements PrivyManagedWalletAdapter {
 
   async findWalletByExternalId(input: {
     readonly externalId: string;
-  }): Promise<PrivyManagedWalletRecord | null> {
+  }): Promise<PrivyServerWalletRecord | null> {
     for (const wallet of this.#wallets.values()) {
       if (wallet.record.externalId === input.externalId) {
         return this.#record(wallet);
@@ -110,7 +110,7 @@ export class InMemoryPrivyOrganizations implements PrivyManagedWalletAdapter {
     return null;
   }
 
-  async createWallet(): Promise<PrivyManagedWalletRecord> {
+  async createWallet(): Promise<PrivyServerWalletRecord> {
     throw new Error("This in-memory Privy serves organization wallets only.");
   }
 
@@ -121,14 +121,14 @@ export class InMemoryPrivyOrganizations implements PrivyManagedWalletAdapter {
     readonly additionalSignerIds: readonly string[];
     readonly policyIds: NonEmptyStrings;
     readonly idempotencyKey: string;
-  }): Promise<PrivyManagedWalletRecord> {
+  }): Promise<PrivyServerWalletRecord> {
     const existing = await this.findWalletByExternalId(input);
     if (existing) return existing;
     if (!this.#quorums.has(input.ownerKeyQuorumId)) {
       throw new Error("404 key quorum not found");
     }
     const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-    const publicKeyBase64 = publicKey
+    const publicKeyDer = publicKey
       .export({ type: "spki", format: "der" })
       .toString("base64");
     const stored: StoredWallet = {
@@ -136,8 +136,8 @@ export class InMemoryPrivyOrganizations implements PrivyManagedWalletAdapter {
         walletId: `wallet-${randomUUID()}`,
         externalId: input.externalId,
         // Privy's canton address: the key's Canton fingerprint.
-        address: fingerprintEd25519PublicKey(publicKeyBase64),
-        publicKeyBase64,
+        address: fingerprintEd25519PublicKey(publicKeyDer),
+        publicKeyDer,
         additionalSignerIds: [...input.additionalSignerIds],
         policyIds: [...input.policyIds] as NonEmptyStrings,
       },
@@ -176,11 +176,11 @@ export class InMemoryPrivyOrganizations implements PrivyManagedWalletAdapter {
   async createRawSignIntent(input: {
     readonly walletId: string;
     readonly payloadHex: string;
-    readonly expiresAt: string;
+    readonly expiresAtMs: number;
   }): Promise<PrivyIntentRecord> {
     const wallet = this.#wallet(input.walletId);
     return this.#view(
-      this.#open(wallet.ownerKeyQuorumId, input.expiresAt, {
+      this.#open(wallet.ownerKeyQuorumId, input.expiresAtMs, {
         type: "RAW_SIGN",
         walletId: input.walletId,
         hashHex: `0x${input.payloadHex}`,
@@ -192,15 +192,15 @@ export class InMemoryPrivyOrganizations implements PrivyManagedWalletAdapter {
     readonly keyQuorumId: string;
     readonly threshold: number;
     readonly userIds: readonly string[];
-    readonly authorizationPublicKeysDerBase64: readonly string[];
-    readonly expiresAt: string;
+    readonly authorizationPublicKeysDer: readonly string[];
+    readonly expiresAtMs: number;
   }): Promise<PrivyIntentRecord> {
     this.#quorum(input.keyQuorumId);
-    if (input.authorizationPublicKeysDerBase64.length > 0) {
+    if (input.authorizationPublicKeysDer.length > 0) {
       throw new Error("The demo's quorums have users only.");
     }
     return this.#view(
-      this.#open(input.keyQuorumId, input.expiresAt, {
+      this.#open(input.keyQuorumId, input.expiresAtMs, {
         type: "KEY_QUORUM",
         update: { threshold: input.threshold, userIds: [...input.userIds] },
       }),
@@ -266,13 +266,13 @@ export class InMemoryPrivyOrganizations implements PrivyManagedWalletAdapter {
 
   #open(
     keyQuorumId: string,
-    expiresAt: string,
+    expiresAtMs: number,
     action: StoredIntent["action"],
   ): StoredIntent {
     const intent: StoredIntent = {
       intentId: `intent-${randomUUID()}`,
       createdAtMs: this.#now(),
-      expiresAtMs: Date.parse(expiresAt),
+      expiresAtMs,
       status: "pending",
       keyQuorumId,
       signers: new Set(),
@@ -306,7 +306,7 @@ export class InMemoryPrivyOrganizations implements PrivyManagedWalletAdapter {
         approved: intent.signers.size,
         keyQuorumId: intent.keyQuorumId,
         signedUserIds: [...intent.signers],
-        signedAuthorizationPublicKeysDerBase64: [],
+        signedAuthorizationPublicKeysDer: [],
       },
     ];
     const common = {
@@ -335,7 +335,7 @@ export class InMemoryPrivyOrganizations implements PrivyManagedWalletAdapter {
       update: {
         threshold: action.update.threshold,
         userIds: [...action.update.userIds],
-        authorizationPublicKeysDerBase64: [],
+        authorizationPublicKeysDer: [],
         nestedKeyQuorumIds: [],
       },
       ...(action.executedAtMs !== undefined
@@ -359,7 +359,7 @@ export class InMemoryPrivyOrganizations implements PrivyManagedWalletAdapter {
     return `0x${signature.toString("hex")}`;
   }
 
-  #record(wallet: StoredWallet): PrivyManagedWalletRecord {
+  #record(wallet: StoredWallet): PrivyServerWalletRecord {
     return {
       ...wallet.record,
       ownerKeyQuorum: {
@@ -375,7 +375,7 @@ export class InMemoryPrivyOrganizations implements PrivyManagedWalletAdapter {
       keyQuorumId,
       threshold: quorum.threshold,
       userIds: [...quorum.userIds],
-      authorizationPublicKeysDerBase64: [],
+      authorizationPublicKeysDer: [],
     };
   }
 

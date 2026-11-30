@@ -1,9 +1,9 @@
-/** The browser→server wire protocol (`canton-privy-cip103` v1): the envelope, every op, and the prepared operation. */
+/** The browser→server wire protocol (`canton-privy-rpc` v1): the envelope, every op, and the prepared operation. */
 
 import type {
-  CantonPrivyCip103Account,
-  CantonPrivyCip103Command,
-  CantonPrivyCip103DisclosedContract,
+  Cip103Account,
+  Cip103Command,
+  Cip103DisclosedContract,
 } from "./cip103-types.js";
 import type { OrganizationActionWire } from "./wire-organization.js";
 
@@ -14,14 +14,14 @@ export type CantonSigningPurpose =
 type ContextValue = string | number | boolean | null;
 
 export interface CantonPrivyPreparedOperation {
-  readonly protocol: "canton-privy";
-  readonly version: 1;
+  readonly protocol: typeof RPC_PROTOCOL;
+  readonly version: typeof PROTOCOL_VERSION;
   readonly audience: string;
   readonly operationId: string;
   readonly requestId: string;
   readonly purpose: CantonSigningPurpose;
   readonly partyId: string;
-  readonly publicKeyBase64: string;
+  readonly publicKeyDer: string;
   readonly publicKeyFingerprint: string;
   readonly synchronizerId: string;
   readonly payloadHex: string;
@@ -46,26 +46,28 @@ export interface CantonPrivySignedSubmission {
   readonly operationId: string;
   readonly requestId: string;
   readonly bindingToken: string;
-  readonly publicKeyBase64: string;
+  readonly publicKeyDer: string;
   readonly signatureBase64: string;
 }
 
-export const CANTON_PRIVY_CIP103_PROTOCOL = "canton-privy-cip103";
+/** The wire protocol's name, in every request envelope and every prepared operation. */
+export const RPC_PROTOCOL = "canton-privy-rpc";
 
-export const CANTON_PRIVY_CIP103_PROTOCOL_VERSION = 1;
+/** The wire protocol's version, in every request envelope and every prepared operation. */
+export const PROTOCOL_VERSION = 1;
 
 /**
  * The wire protocol between the browser provider and the app's backend: one JSON POST route.
  *
- * Request: `{ protocol: "canton-privy-cip103", version: 1, op, account, params }`. Response: `200 { result }`, or
+ * Request: `{ protocol: "canton-privy-rpc", version: 1, op, account, params }` ({@link CantonPrivyRpcRequest}). Response: `200 { result }`, or
  * `{ error: { code, message, data? } }` with a CIP-0103 `code`.
  */
-export interface CantonPrivyCip103Wire {
+export interface CantonPrivyRpcOps {
   readonly prepare: {
     readonly params: {
       readonly commandId: string;
-      readonly command: CantonPrivyCip103Command;
-      readonly disclosedContracts?: readonly CantonPrivyCip103DisclosedContract[];
+      readonly command: Cip103Command;
+      readonly disclosedContracts?: readonly Cip103DisclosedContract[];
       readonly synchronizerId?: string;
       readonly packageIdSelectionPreference?: readonly string[];
       /**
@@ -136,7 +138,7 @@ export interface CantonPrivyCip103Wire {
   /**
    * Looks up the exact party `partyHint::fingerprint` of the account's key on the participant, so onboarding can
    * recover an existing party without signing anything. The account is `{ partyId: partyHint::fingerprint,
-   * publicKeyBase64 }`. A read: it creates nothing.
+   * publicKeyDer }`. A read: it creates nothing.
    */
   readonly findParty: {
     readonly params: { readonly partyHint: string };
@@ -164,6 +166,20 @@ export interface CantonPrivyCip103Wire {
   };
 }
 
+/**
+ * One request envelope of the wire protocol: what the browser POSTs to the app's backend route (and what the server
+ * functions send in-process), for one op of {@link CantonPrivyRpcOps}.
+ */
+export type CantonPrivyRpcRequest = {
+  readonly [K in keyof CantonPrivyRpcOps]: {
+    readonly protocol: typeof RPC_PROTOCOL;
+    readonly version: typeof PROTOCOL_VERSION;
+    readonly op: K;
+    readonly account: Cip103Account;
+    readonly params: CantonPrivyRpcOps[K]["params"];
+  };
+}[keyof CantonPrivyRpcOps];
+
 /** One party of a key, as `listParties` found it. */
 export interface CantonPrivyKnownParty {
   /** `partyHint::fingerprint`. */
@@ -183,12 +199,12 @@ export interface CantonPrivyPartyList {
   readonly complete: boolean;
 }
 
-/** How a provider reaches the app's backend (see {@link CantonPrivyCip103Wire}). */
-export interface CantonPrivyCip103Client {
-  readonly call: <K extends keyof CantonPrivyCip103Wire>(
+/** How a provider reaches the app's backend (see {@link CantonPrivyRpcOps}). */
+export interface CantonPrivyTransport {
+  readonly call: <K extends keyof CantonPrivyRpcOps>(
     op: K,
-    account: CantonPrivyCip103Account,
-    params: CantonPrivyCip103Wire[K]["params"],
+    account: Cip103Account,
+    params: CantonPrivyRpcOps[K]["params"],
     options: { readonly signal?: AbortSignal },
-  ) => Promise<CantonPrivyCip103Wire[K]["result"]>;
+  ) => Promise<CantonPrivyRpcOps[K]["result"]>;
 }

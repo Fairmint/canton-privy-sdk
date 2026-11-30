@@ -3,26 +3,23 @@
  * authentication, deny-by-default writes, per-identity rate limits and body limits. Server only; re-exported by
  * `@fairmint/canton-privy-sdk/server`.
  */
-import type { CantonPrivyCip103Account } from "../core/cip103-types.js";
+import type { Cip103Account } from "../core/cip103-types.js";
 import { CantonPrivyError } from "../core/errors.js";
-import { CANTON_PRIVY_CIP103_ERROR_CODES as CODES } from "../core/rpc-errors.js";
-import {
-  CANTON_PRIVY_CIP103_PROTOCOL,
-  CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
-} from "../core/wire.js";
+import { CIP103_ERROR_CODES as CODES } from "../core/rpc-errors.js";
+import { RPC_PROTOCOL, PROTOCOL_VERSION } from "../core/wire.js";
 import { isBoundedIdentifier, isRecord } from "../internal/cip103.js";
-import { createCantonPrivyCip103Backend } from "./backend/create.js";
-import { cantonPrivyCip103HttpStatus } from "./backend/errors.js";
+import { createCantonPrivyBackend } from "./backend/create.js";
+import { cantonPrivyRpcHttpStatus } from "./backend/errors.js";
 import type {
-  CantonPrivyCip103ErrorEvent,
-  CantonPrivyCip103Op,
+  CantonPrivyBackendErrorEvent,
+  CantonPrivyOperation,
   CantonPrivyPartyAllocatedEvent,
   CantonPrivyPartyAllocateInput,
 } from "./backend/options.js";
 import type {
-  CantonPrivyCip103HashingScheme,
-  CantonPrivyCip103Ledger,
-  CantonPrivyPartyLedger,
+  CantonHashingScheme,
+  CantonLedgerPort,
+  CantonPartyPort,
 } from "./backend/ports.js";
 import type { CantonPrivyReplayStore } from "./backend/replay-store.js";
 import { assertPrivyIdentityLinkedCantonKey } from "./identity.js";
@@ -42,7 +39,7 @@ export interface CantonPrivyServerCaller<TApp = unknown> {
 }
 
 /** What the server's `onError` receives: the backend's event, plus the caller's subject and the HTTP status answered. */
-export interface CantonPrivyServerErrorEvent extends CantonPrivyCip103ErrorEvent {
+export interface CantonPrivyServerErrorEvent extends CantonPrivyBackendErrorEvent {
   readonly subject?: string;
   readonly status: number;
 }
@@ -64,10 +61,10 @@ export interface CantonPrivyServer {
 }
 
 type BackendOptions<TAuth> = Parameters<
-  typeof createCantonPrivyCip103Backend<TAuth>
+  typeof createCantonPrivyBackend<TAuth>
 >[0];
 
-const OPS: ReadonlySet<string> = new Set<CantonPrivyCip103Op>([
+const OPS: ReadonlySet<string> = new Set<CantonPrivyOperation>([
   "prepare",
   "execute",
   "ledgerApi",
@@ -80,7 +77,7 @@ const OPS: ReadonlySet<string> = new Set<CantonPrivyCip103Op>([
  * Everything that prepares, signs toward or changes the ledger. `findParty` joins them when `onboarding.onAllocated` is
  * set, because a hit then writes the app's own record.
  */
-const WRITE_OPS: ReadonlySet<string> = new Set<CantonPrivyCip103Op>([
+const WRITE_OPS: ReadonlySet<string> = new Set<CantonPrivyOperation>([
   "prepare",
   "execute",
   "prepareParty",
@@ -98,14 +95,14 @@ const MAX_BODY_BYTES = 16 * 1024 * 1024;
 /** {@link createCantonPrivyServer}'s options. */
 export interface CantonPrivyServerOptions<TApp = unknown> {
   /**
-   * The backend's {@link CantonPrivyCip103Ledger} port. Over `@fairmint/canton-node-sdk`, use
-   * `createNodeSdkCantonPrivyServer` (or `createNodeSdkCip103Ledger`) from `@fairmint/canton-privy-sdk/node-sdk`.
+   * The backend's {@link CantonLedgerPort} port. Over `@fairmint/canton-node-sdk`, use
+   * `createNodeSdkCantonPrivyServer` (or `createNodeSdkLedgerPort`) from `@fairmint/canton-privy-sdk/node-sdk`.
    */
-  readonly ledger: CantonPrivyCip103Ledger;
+  readonly ledger: CantonLedgerPort;
   /** The binding audience; the browser's providers pass the same value. */
   readonly audience: string;
   /** `canton:<name>`, for example `canton:devnet`: the browser provider's `networkId`, which `GET` answers as `networkId`. */
-  readonly network: string;
+  readonly networkId: string;
   /** At least 32 bytes of secret key material, shared by every instance. */
   readonly secret: string | Uint8Array;
   /**
@@ -122,7 +119,7 @@ export interface CantonPrivyServerOptions<TApp = unknown> {
    */
   readonly writes?: (
     caller: CantonPrivyServerCaller<TApp>,
-    context: { readonly op: CantonPrivyCip103Op },
+    context: { readonly op: CantonPrivyOperation },
   ) => boolean | Promise<boolean>;
   /** Defaults to the linked-key check: the claimed key must be a Privy canton embedded wallet linked to `caller.identity`. */
   readonly resolveAccount?: BackendOptions<
@@ -166,7 +163,7 @@ export interface CantonPrivyServerOptions<TApp = unknown> {
   readonly onboarding?:
     | false
     | {
-        readonly ledger?: CantonPrivyPartyLedger;
+        readonly ledger?: CantonPartyPort;
         readonly authorizeParty?: NonNullable<
           BackendOptions<CantonPrivyServerCaller<TApp>>["onboarding"]
         >["authorizeParty"];
@@ -186,20 +183,20 @@ export interface CantonPrivyServerOptions<TApp = unknown> {
   readonly onError?: (event: CantonPrivyServerErrorEvent) => void;
   readonly synchronizerId?: string | (() => Promise<string>);
   readonly replayStore?: CantonPrivyReplayStore;
-  /** The backend's prepared-operation lifetime: defaults to 5 minutes, at most 24 hours (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`). */
+  /** The backend's prepared-operation lifetime: defaults to 5 minutes, at most 24 hours (`MAX_PREPARED_TTL_MS`). */
   readonly ttlMs?: number;
   /**
    * The hashing scheme every transaction is prepared and signed under (the backend's `hashingSchemeVersion`): defaults
    * to `HASHING_SCHEME_VERSION_V2`; under `HASHING_SCHEME_VERSION_V3` the signed transaction carries the operation's
    * expiry as its `maxRecordTime`.
    */
-  readonly hashingSchemeVersion?: CantonPrivyCip103HashingScheme;
+  readonly hashingSchemeVersion?: CantonHashingScheme;
   readonly maxPageSize?: number;
   readonly now?: () => number;
 }
 
 /**
- * The app's server in a few lines: the CIP-0103 backend every user-signed provider reaches and the party onboarding
+ * The app's server in a few lines: the CIP-0103 backend every user provider reaches and the party onboarding
  * ops (`listParties`, `findParty`, `prepareParty`, `allocateParty`), behind one fetch-style `handle(request)` for one
  * route.
  *
@@ -231,12 +228,14 @@ export async function createCantonPrivyServer<TApp = unknown>(
 
   if (options.ledger === undefined) {
     throw invalid(
-      "ledger is required: pass a CantonPrivyCip103Ledger, or use createNodeSdkCantonPrivyServer from @fairmint/canton-privy-sdk/node-sdk.",
+      "ledger is required: pass a CantonLedgerPort, or use createNodeSdkCantonPrivyServer from @fairmint/canton-privy-sdk/node-sdk.",
     );
   }
-  const network = options.network;
-  if (typeof network !== "string" || !NETWORK_ID_PATTERN.test(network)) {
-    throw invalid("network must be canton:<name>, for example canton:devnet.");
+  const networkId = options.networkId;
+  if (typeof networkId !== "string" || !NETWORK_ID_PATTERN.test(networkId)) {
+    throw invalid(
+      "networkId must be canton:<name>, for example canton:devnet.",
+    );
   }
   if (typeof options.verifyRequest !== "function") {
     throw invalid("verifyRequest must be a function.");
@@ -339,16 +338,16 @@ export async function createCantonPrivyServer<TApp = unknown>(
     }
   };
 
-  const backend = await createCantonPrivyCip103Backend<Caller>({
+  const backend = await createCantonPrivyBackend<Caller>({
     audience: options.audience,
     secret: options.secret,
     ledger,
     resolveAccount:
       options.resolveAccount ??
-      (async (caller, claimed): Promise<CantonPrivyCip103Account> => {
+      (async (caller, claimed): Promise<Cip103Account> => {
         assertPrivyIdentityLinkedCantonKey({
           verifiedIdentity: caller.identity,
-          publicKeyBase64: claimed.publicKeyBase64,
+          publicKeyDer: claimed.publicKeyDer,
         });
         return claimed;
       }),
@@ -378,11 +377,11 @@ export async function createCantonPrivyServer<TApp = unknown>(
     ...(onboarding !== undefined ? { onboarding } : {}),
     subjectOf: (caller) => caller.subject,
     onError: (event) =>
-      emit({ ...event, status: cantonPrivyCip103HttpStatus(event.code) }),
+      emit({ ...event, status: cantonPrivyRpcHttpStatus(event.code) }),
   });
 
   interface Context {
-    op?: CantonPrivyCip103Op;
+    op?: CantonPrivyOperation;
     partyId?: string;
     subject?: string;
   }
@@ -460,10 +459,10 @@ export async function createCantonPrivyServer<TApp = unknown>(
         const caller = await authenticate(request, context);
         if (caller instanceof Response) return caller;
         return json(200, {
-          protocol: CANTON_PRIVY_CIP103_PROTOCOL,
-          version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+          protocol: RPC_PROTOCOL,
+          version: PROTOCOL_VERSION,
           audience: options.audience,
-          networkId: network,
+          networkId,
           onboarding: onboarding !== undefined,
         });
       }
@@ -511,7 +510,7 @@ export async function createCantonPrivyServer<TApp = unknown>(
       if (typeof op !== "string" || !OPS.has(op)) {
         return refuse(context, 404, CODES.methodNotFound, "Unknown operation.");
       }
-      context.op = op as CantonPrivyCip103Op;
+      context.op = op as CantonPrivyOperation;
       const account = isRecord(body) ? body["account"] : undefined;
       if (isRecord(account) && isBoundedIdentifier(account["partyId"])) {
         context.partyId = account["partyId"];

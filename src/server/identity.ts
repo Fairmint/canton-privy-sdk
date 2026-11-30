@@ -1,4 +1,4 @@
-/** The identity checks for `user-signed` callers: the Privy identity token's linked Canton wallet. */
+/** The identity checks for `user` callers: the Privy identity token's linked Canton wallet. */
 
 import { CantonPrivyError } from "../core/errors.js";
 import { isRecord } from "../internal/cip103.js";
@@ -15,13 +15,13 @@ export interface PrivyLinkedCantonWallet {
  * The verified identity's linked Privy `canton` embedded wallet whose address is the key's Canton fingerprint, or null:
  * a linked account of type `wallet`, chain type `canton` and wallet client `privy` (snake or camel case, as
  * `@privy-io/node` and `@privy-io/server-auth` return them) whose address is exactly
- * `fingerprintEd25519PublicKey(publicKeyBase64)` (`@fairmint/canton-protocol/party`).
+ * `fingerprintEd25519PublicKey(publicKeyDer)` (`@fairmint/canton-protocol/party`).
  */
 export function findPrivyIdentityLinkedCantonKey(input: {
   readonly verifiedIdentity: unknown;
-  readonly publicKeyBase64: string;
+  readonly publicKeyDer: string;
 }): PrivyLinkedCantonWallet | null {
-  const expectedAddress = cantonPublicKeyFingerprint(input.publicKeyBase64);
+  const expectedAddress = cantonPublicKeyFingerprint(input.publicKeyDer);
   for (const account of readLinkedAccounts(input.verifiedIdentity)) {
     if (!isRecord(account)) continue;
     const type = readString(account, "type")?.toLowerCase();
@@ -51,7 +51,7 @@ export function findPrivyIdentityLinkedCantonKey(input: {
  */
 export function assertPrivyIdentityLinkedCantonKey(input: {
   readonly verifiedIdentity: unknown | null | undefined;
-  readonly publicKeyBase64: string;
+  readonly publicKeyDer: string;
 }): PrivyLinkedCantonWallet {
   if (input.verifiedIdentity == null) {
     throw new CantonPrivyError(
@@ -62,7 +62,7 @@ export function assertPrivyIdentityLinkedCantonKey(input: {
   }
   const linked = findPrivyIdentityLinkedCantonKey({
     verifiedIdentity: input.verifiedIdentity,
-    publicKeyBase64: input.publicKeyBase64,
+    publicKeyDer: input.publicKeyDer,
   });
   if (!linked) {
     throw new CantonPrivyError(

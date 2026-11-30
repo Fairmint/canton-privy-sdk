@@ -2,19 +2,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  CANTON_PRIVY_CIP103_PROTOCOL,
-  CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+  RPC_PROTOCOL,
+  PROTOCOL_VERSION,
   bytesToBase64,
-  type CantonPrivyCip103Account,
+  type Cip103Account,
 } from "../../../src/index.js";
 import {
-  createCantonPrivyCip103Provider,
-  createCantonPrivyFetchClient,
+  createCantonPrivyProvider,
+  createCantonPrivyFetchTransport,
   onboardCantonPrivyParty,
 } from "../../../src/browser.js";
 import {
-  CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
-  allowCantonPrivyCip103Choices,
+  TOKEN_WALLET_ACTIONS,
+  allowChoices,
   createCantonPrivyServer,
   createInMemoryCantonPrivyRateLimiter,
   type CantonPrivyRateLimiter,
@@ -58,22 +58,18 @@ function identityFor(...keys: TestKey[]) {
   };
 }
 
-function envelope(
-  op: string,
-  account: CantonPrivyCip103Account,
-  params: unknown,
-) {
+function envelope(op: string, account: Cip103Account, params: unknown) {
   return {
-    protocol: CANTON_PRIVY_CIP103_PROTOCOL,
-    version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+    protocol: RPC_PROTOCOL,
+    version: PROTOCOL_VERSION,
     op,
     account,
     params,
   };
 }
 
-function accountOf(key: TestKey): CantonPrivyCip103Account {
-  return { partyId: key.partyId, publicKeyBase64: key.publicKeyBase64 };
+function accountOf(key: TestKey): Cip103Account {
+  return { partyId: key.partyId, publicKeyDer: key.publicKeyDer };
 }
 
 function post(
@@ -128,13 +124,11 @@ async function setup(
   const { keys: _keys, ledgerClient, userId, ...rest } = options;
   const common = {
     audience: AUDIENCE,
-    network: "canton:devnet",
+    networkId: "canton:devnet",
     secret: SECRET,
     synchronizerId: SYNCHRONIZER,
     verifyRequest,
-    authorizeCommand: allowCantonPrivyCip103Choices(
-      CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
-    ),
+    authorizeCommand: allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
     onboarding: { ledger: partyLedger },
     onError: (event: CantonPrivyServerErrorEvent) => events.push(event),
     ...rest,
@@ -193,8 +187,8 @@ describe("createCantonPrivyServer request pipeline", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
     await expect(response.json()).resolves.toEqual({
-      protocol: CANTON_PRIVY_CIP103_PROTOCOL,
-      version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+      protocol: RPC_PROTOCOL,
+      version: PROTOCOL_VERSION,
       audience: AUDIENCE,
       networkId: "canton:devnet",
       onboarding: true,
@@ -602,7 +596,7 @@ describe("createCantonPrivyServer end to end", () => {
       onboarding: { ledger: partyLedger, onAllocated },
     });
     const ops: string[] = [];
-    const backend = createCantonPrivyFetchClient({
+    const backend = createCantonPrivyFetchTransport({
       url: URL_,
       getHeaders: () => ({ authorization: "Bearer user-1" }),
       fetch: async (url, init) => {
@@ -611,7 +605,7 @@ describe("createCantonPrivyServer end to end", () => {
       },
     });
     const wallet = {
-      kind: "user-signed" as const,
+      kind: "user" as const,
       privyWallet: privyCantonWallet(key),
       signRawHash: signRawHashWith(key),
       appConfirm: async () => true,
@@ -619,7 +613,7 @@ describe("createCantonPrivyServer end to end", () => {
     const created = await onboardCantonPrivyParty({
       wallet,
       audience: AUDIENCE,
-      backend,
+      transport: backend,
     });
     expect(created).toMatchObject({ outcome: "created", recovered: false });
     expect(ops).toEqual([
@@ -639,7 +633,7 @@ describe("createCantonPrivyServer end to end", () => {
     const recovered = await onboardCantonPrivyParty({
       wallet,
       audience: AUDIENCE,
-      backend,
+      transport: backend,
     });
     expect(recovered).toEqual({
       ...created,
@@ -652,12 +646,12 @@ describe("createCantonPrivyServer end to end", () => {
       expect.objectContaining({ outcome: "recovered", recovered: true }),
     );
 
-    const provider = await createCantonPrivyCip103Provider({
+    const provider = await createCantonPrivyProvider({
       wallet,
       audience: AUDIENCE,
       partyId: created.partyId,
       networkId: "canton:devnet",
-      backend,
+      transport: backend,
     });
     await expect(
       provider.request({
@@ -690,7 +684,7 @@ describe("createCantonPrivyServer end to end", () => {
           partyId = `${request.partyHint}::${key.fingerprint}`;
           const topology = await generatedTopology({
             partyId,
-            publicKeyBase64: request.publicKey.keyData,
+            publicKeyDer: request.publicKey.keyData,
           });
           return {
             partyId,
@@ -715,7 +709,7 @@ describe("createCantonPrivyServer end to end", () => {
       userId: "app-user",
       onboarding: {},
     });
-    const backend = createCantonPrivyFetchClient({
+    const backend = createCantonPrivyFetchTransport({
       url: URL_,
       getHeaders: () => ({ authorization: "Bearer user-1" }),
       fetch: async (url, init) => server.handle(new Request(url, init)),
@@ -723,13 +717,13 @@ describe("createCantonPrivyServer end to end", () => {
     await expect(
       onboardCantonPrivyParty({
         wallet: {
-          kind: "user-signed" as const,
+          kind: "user" as const,
           privyWallet: privyCantonWallet(key),
           signRawHash: signRawHashWith(key),
           appConfirm: async () => true,
         },
         audience: AUDIENCE,
-        backend,
+        transport: backend,
       }),
     ).resolves.toMatchObject({ outcome: "created" });
     // The participant grants the user that prepares and executes CanActAs on the new party.
@@ -831,7 +825,7 @@ describe("createCantonPrivyServer secrets", () => {
       operationId: operation["operationId"],
       requestId: operation["requestId"],
       bindingToken,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       signatureBase64: bytesToBase64(new Uint8Array(64)),
     };
     await send(
@@ -1016,7 +1010,7 @@ describe("createCantonPrivyServer hashingSchemeVersion", () => {
 describe("createCantonPrivyServer construction", () => {
   const base = {
     audience: AUDIENCE,
-    network: "canton:devnet",
+    networkId: "canton:devnet",
     secret: SECRET,
     synchronizerId: SYNCHRONIZER,
     verifyRequest: async () => null,
@@ -1170,7 +1164,7 @@ describe("createCantonPrivyServer construction", () => {
       ledgerClient: untouched,
       userId: "app-user",
     });
-    const backend = createCantonPrivyFetchClient({
+    const backend = createCantonPrivyFetchTransport({
       url: URL_,
       getHeaders: () => ({ authorization: "Bearer user-1" }),
       fetch: async (url, init) => server.handle(new Request(url, init)),
@@ -1178,13 +1172,13 @@ describe("createCantonPrivyServer construction", () => {
     await expect(
       onboardCantonPrivyParty({
         wallet: {
-          kind: "user-signed" as const,
+          kind: "user" as const,
           privyWallet: privyCantonWallet(key),
           signRawHash: signRawHashWith(key),
           appConfirm: async () => true,
         },
         audience: AUDIENCE,
-        backend,
+        transport: backend,
       }),
     ).resolves.toMatchObject({ outcome: "created" });
     expect(partyLedger.allocate).toHaveBeenCalledTimes(1);
@@ -1195,7 +1189,7 @@ describe("createCantonPrivyServer construction", () => {
     const ledger = createTestLedger();
     const withLedger = { ...base, ledger, onboarding: false as const };
     for (const options of [
-      { ...withLedger, network: "devnet" },
+      { ...withLedger, networkId: "devnet" },
       { ...withLedger, verifyRequest: undefined as never },
       { ...withLedger, limits: { readsPerMinute: 0 } },
       { ...withLedger, limits: { writesPerMinute: 1.5 } },

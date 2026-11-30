@@ -4,16 +4,16 @@
  * port it is given.
  */
 import type {
-  CantonPrivyCip103Account,
-  CantonPrivyCip103Command,
-  CantonPrivyCip103DisclosedContract,
+  Cip103Account,
+  Cip103Command,
+  Cip103DisclosedContract,
 } from "../core/cip103-types.js";
 import { CantonPrivyError } from "../core/errors.js";
 import { cip103CommandParts, isRecord } from "./cip103.js";
 import {
   AMULET_LOCKED_AMULET_TEMPLATE,
   AMULET_OWNER_EXPIRE_LOCK_CHOICE,
-  CANTON_PRIVY_TOKEN_WALLET_ACTIONS,
+  DEFAULT_TOKEN_ACTIONS,
   DA_ALLOCATION_FACTORY_TEMPLATE,
   DA_BURN_REQUEST_TEMPLATE,
   DA_MINT_OFFER_TEMPLATE,
@@ -22,13 +22,13 @@ import {
   SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS,
   TRANSFER_FACTORY_INTERFACE,
   TRANSFER_INSTRUCTION_INTERFACE,
-  parseCantonPrivyTokenWalletCommand,
-  type CantonPrivyTokenWalletAction,
-  type CantonPrivyTokenWalletCommand,
+  parseCantonTokenCommand,
+  type CantonTokenAction,
+  type CantonTokenCommand,
 } from "./token-wallet.js";
 
 /** The only ledger reads the backend forwards. The adapter receives these constants, never the browser's string. */
-export type CantonPrivyCip103Read =
+export type CantonLedgerRead =
   | {
       readonly requestMethod: "get";
       readonly resource: "/v2/state/ledger-end";
@@ -42,19 +42,19 @@ export type CantonPrivyCip103Read =
     };
 
 /** What a rule's `allows` predicate judges. */
-export interface CantonPrivyCip103RuleInput {
+export interface CantonRuleInput {
   /** The account the command acts as (the backend confirmed the caller owns it). */
-  readonly account: CantonPrivyCip103Account;
-  readonly command: CantonPrivyCip103Command;
+  readonly account: Cip103Account;
+  readonly command: Cip103Command;
   /** The command's argument: `createArguments` of a `CreateCommand`, `choiceArgument` otherwise. */
   readonly argument: unknown;
-  readonly disclosedContracts: readonly CantonPrivyCip103DisclosedContract[];
+  readonly disclosedContracts: readonly Cip103DisclosedContract[];
   /** The policy's clock, in milliseconds. */
   readonly now: number;
 }
 
-/** A command a {@link allowCantonPrivyCip103Choices} rule allows. */
-export interface CantonPrivyCip103CommandRule {
+/** A command a {@link allowChoices} rule allows. */
+export interface CantonRule {
   /** The package-name reference (`#pkg:Module:Entity`): the template, or for an interface choice the interface. */
   readonly templateId: `#${string}:${string}:${string}`;
   /** The choice an `ExerciseCommand` (or the `kind` below) exercises. */
@@ -68,16 +68,16 @@ export interface CantonPrivyCip103CommandRule {
    * to check the arguments, for example that the command acts for `input.account.partyId`. A rule without it allows
    * every argument, so never add one next to a published rule for the same choice unless that is meant.
    */
-  readonly allows?: (input: CantonPrivyCip103RuleInput) => boolean;
+  readonly allows?: (input: CantonRuleInput) => boolean;
 }
 
-/** What {@link allowCantonPrivyCip103Choices} and {@link cantonPrivyTokenWalletPolicy} judge: the backend's input. */
-export interface CantonPrivyCip103CommandCheckInput {
-  readonly account?: CantonPrivyCip103Account;
-  readonly command: CantonPrivyCip103Command;
-  readonly disclosedContracts?: readonly CantonPrivyCip103DisclosedContract[];
+/** What {@link allowChoices} and {@link tokenStandardPolicy} judge: the backend's input. */
+export interface CantonCommandCheckInput {
+  readonly account?: Cip103Account;
+  readonly command: Cip103Command;
+  readonly disclosedContracts?: readonly Cip103DisclosedContract[];
   readonly packageIdSelectionPreference?: readonly string[];
-  /** True for an organization operation (the backend's input always says; see `CantonPrivyCip103AuthorizeInput`). */
+  /** True for an organization operation (the backend's input always says; see `CantonPrivyAuthorizeInput`). */
   readonly organization?: boolean;
 }
 
@@ -86,16 +86,13 @@ const REQUESTED_AT_SKEW_MS = 5 * 60_000;
 /** The furthest `executeBefore` a token-wallet rule accepts (node-sdk's defaults are 24 hours and 7 days). */
 const MAX_EXECUTE_BEFORE_MS = 366 * 24 * 60 * 60_000;
 
-function parsed<A extends CantonPrivyTokenWalletAction>(
-  input: CantonPrivyCip103RuleInput,
+function parsed<A extends CantonTokenAction>(
+  input: CantonRuleInput,
   action: A,
-): Extract<CantonPrivyTokenWalletCommand, { readonly action: A }> | null {
-  const command = parseCantonPrivyTokenWalletCommand(input.command);
+): Extract<CantonTokenCommand, { readonly action: A }> | null {
+  const command = parseCantonTokenCommand(input.command);
   return command?.action === action
-    ? (command as Extract<
-        CantonPrivyTokenWalletCommand,
-        { readonly action: A }
-      >)
+    ? (command as Extract<CantonTokenCommand, { readonly action: A }>)
     : null;
 }
 
@@ -129,15 +126,15 @@ function saneTimes(
  * One rule per token-wallet action of `@fairmint/canton-node-sdk`'s `createWallet`, each with its argument check: the
  * exact shape node-sdk builds, acting for the caller's own party.
  */
-export const CANTON_PRIVY_CIP103_TOKEN_WALLET_ACTION_RULES: Readonly<
-  Record<CantonPrivyTokenWalletAction, CantonPrivyCip103CommandRule>
+export const TOKEN_WALLET_ACTIONS: Readonly<
+  Record<CantonTokenAction, CantonRule>
 > = Object.freeze({
   // The sender is the caller, and it names its own inputs, so a replayed transfer fails on archived holdings instead
   // of the registry picking fresh ones.
   transfer: Object.freeze({
     templateId: TRANSFER_FACTORY_INTERFACE,
     choice: "TransferFactory_Transfer",
-    allows: (input: CantonPrivyCip103RuleInput) => {
+    allows: (input: CantonRuleInput) => {
       const transfer = parsed(input, "transfer");
       return (
         transfer !== null &&
@@ -147,42 +144,42 @@ export const CANTON_PRIVY_CIP103_TOKEN_WALLET_ACTION_RULES: Readonly<
       );
     },
   }),
-  acceptTransferOffer: Object.freeze({
+  "transfer.accept": Object.freeze({
     templateId: TRANSFER_INSTRUCTION_INTERFACE,
     choice: "TransferInstruction_Accept",
-    allows: (input: CantonPrivyCip103RuleInput) =>
-      parsed(input, "acceptTransferOffer") !== null,
+    allows: (input: CantonRuleInput) =>
+      parsed(input, "transfer.accept") !== null,
   }),
-  rejectTransferOffer: Object.freeze({
+  "transfer.reject": Object.freeze({
     templateId: TRANSFER_INSTRUCTION_INTERFACE,
     choice: "TransferInstruction_Reject",
-    allows: (input: CantonPrivyCip103RuleInput) =>
-      parsed(input, "rejectTransferOffer") !== null,
+    allows: (input: CantonRuleInput) =>
+      parsed(input, "transfer.reject") !== null,
   }),
-  withdrawTransferOffer: Object.freeze({
+  "transfer.withdraw": Object.freeze({
     templateId: TRANSFER_INSTRUCTION_INTERFACE,
     choice: "TransferInstruction_Withdraw",
-    allows: (input: CantonPrivyCip103RuleInput) =>
-      parsed(input, "withdrawTransferOffer") !== null,
+    allows: (input: CantonRuleInput) =>
+      parsed(input, "transfer.withdraw") !== null,
   }),
-  acceptMintOffer: Object.freeze({
+  "mintOffer.accept": Object.freeze({
     templateId: DA_MINT_OFFER_TEMPLATE,
     choice: "MintOffer_Accept",
-    allows: (input: CantonPrivyCip103RuleInput) =>
-      parsed(input, "acceptMintOffer") !== null,
+    allows: (input: CantonRuleInput) =>
+      parsed(input, "mintOffer.accept") !== null,
   }),
-  rejectMintOffer: Object.freeze({
+  "mintOffer.reject": Object.freeze({
     templateId: DA_MINT_OFFER_TEMPLATE,
     choice: "MintOffer_Reject",
-    allows: (input: CantonPrivyCip103RuleInput) =>
-      parsed(input, "rejectMintOffer") !== null,
+    allows: (input: CantonRuleInput) =>
+      parsed(input, "mintOffer.reject") !== null,
   }),
   // The holder is the caller and names its holdings (DA merges and splits them), for the instrument's own admin.
-  requestBurn: Object.freeze({
+  "burn.request": Object.freeze({
     templateId: DA_ALLOCATION_FACTORY_TEMPLATE,
     choice: "AllocationFactory_RequestBurn",
-    allows: (input: CantonPrivyCip103RuleInput) => {
-      const burn = parsed(input, "requestBurn");
+    allows: (input: CantonRuleInput) => {
+      const burn = parsed(input, "burn.request");
       return (
         burn !== null &&
         burn.holder === input.account.partyId &&
@@ -191,50 +188,43 @@ export const CANTON_PRIVY_CIP103_TOKEN_WALLET_ACTION_RULES: Readonly<
       );
     },
   }),
-  cancelBurnRequest: Object.freeze({
+  "burn.cancel": Object.freeze({
     templateId: DA_BURN_REQUEST_TEMPLATE,
     choice: "BurnRequest_Cancel",
-    allows: (input: CantonPrivyCip103RuleInput) =>
-      parsed(input, "cancelBurnRequest") !== null,
+    allows: (input: CantonRuleInput) => parsed(input, "burn.cancel") !== null,
   }),
   // The receiver is the caller. A create archives nothing, so the ledger's command deduplication is what refuses a
   // replay; the policy's optional coverage read refuses a duplicate on top.
-  createTransferPreapproval: Object.freeze({
+  "preapproval.create": Object.freeze({
     templateId: DA_TRANSFER_PREAPPROVAL_TEMPLATE,
     create: true,
-    allows: (input: CantonPrivyCip103RuleInput) =>
-      parsed(input, "createTransferPreapproval")?.receiver ===
-      input.account.partyId,
+    allows: (input: CantonRuleInput) =>
+      parsed(input, "preapproval.create")?.receiver === input.account.partyId,
   }),
-  removeTransferPreapproval: Object.freeze({
+  "preapproval.remove": Object.freeze({
     templateId: DA_TRANSFER_PREAPPROVAL_TEMPLATE,
     choice: "TransferPreapproval_Withdraw",
-    allows: (input: CantonPrivyCip103RuleInput) =>
-      parsed(input, "removeTransferPreapproval")?.actor ===
-      input.account.partyId,
+    allows: (input: CantonRuleInput) =>
+      parsed(input, "preapproval.remove")?.actor === input.account.partyId,
   }),
   // Only the empty argument node-sdk sends. The ledger enforces the rest: the choice's only controller is the holding's
   // owner (the caller, who alone signs), and it fails unless the lock's expiresAt has passed. Its only effect is the
   // owner's own Canton Coin, unlocked. The deprecated V1 choice and the holders' LockedAmulet_UnlockV2 stay refused.
-  releaseExpiredLock: Object.freeze({
+  "lock.release": Object.freeze({
     templateId: AMULET_LOCKED_AMULET_TEMPLATE,
     choice: AMULET_OWNER_EXPIRE_LOCK_CHOICE,
-    allows: (input: CantonPrivyCip103RuleInput) =>
-      parsed(input, "releaseExpiredLock") !== null,
+    allows: (input: CantonRuleInput) => parsed(input, "lock.release") !== null,
   }),
-} satisfies Record<CantonPrivyTokenWalletAction, CantonPrivyCip103CommandRule>);
+} satisfies Record<CantonTokenAction, CantonRule>);
 
-/** Every token-wallet rule (see {@link CANTON_PRIVY_CIP103_TOKEN_WALLET_ACTION_RULES}). */
-export const CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES: readonly CantonPrivyCip103CommandRule[] =
-  Object.freeze(
-    CANTON_PRIVY_TOKEN_WALLET_ACTIONS.map(
-      (action) => CANTON_PRIVY_CIP103_TOKEN_WALLET_ACTION_RULES[action],
-    ),
-  );
+/** Every token-wallet rule (see {@link TOKEN_WALLET_ACTIONS}). */
+const TOKEN_WALLET_RULES: readonly CantonRule[] = Object.freeze(
+  DEFAULT_TOKEN_ACTIONS.map((action) => TOKEN_WALLET_ACTIONS[action]),
+);
 
 const PACKAGE_NAME_REFERENCE_PATTERN = /^#[^:\s]+:[^:\s]+:[^:\s]+$/u;
 
-function ruleKey(rule: CantonPrivyCip103CommandRule): string {
+function ruleKey(rule: CantonRule): string {
   const what =
     rule.create === true
       ? "create"
@@ -246,12 +236,8 @@ function ruleKey(rule: CantonPrivyCip103CommandRule): string {
  * A rule without `allows` allows every argument, so next to a published rule for the same template and choice it would
  * override that rule's argument check. Refuse the combination instead of silently widening the policy.
  */
-function assertNoLooseDuplicates(
-  rules: readonly CantonPrivyCip103CommandRule[],
-): void {
-  const published = new Set<CantonPrivyCip103CommandRule>(
-    CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES,
-  );
+function assertNoLooseDuplicates(rules: readonly CantonRule[]): void {
+  const published = new Set<CantonRule>(TOKEN_WALLET_RULES);
   const guarded = new Set<string>();
   for (const rule of rules) {
     if (isRecord(rule) && published.has(rule) && rule.allows !== undefined) {
@@ -281,10 +267,10 @@ function assertNoLooseDuplicates(
  * `packageIdSelectionPreference`: a preference can pin which vetted package version the reference runs, which a rule
  * naming only the reference cannot judge (canton-node-sdk wallets never send one).
  */
-export function allowCantonPrivyCip103Choices(
-  rules: readonly CantonPrivyCip103CommandRule[],
+export function allowChoices(
+  rules: readonly CantonRule[],
   options: { readonly now?: () => number } = {},
-): (input: CantonPrivyCip103CommandCheckInput) => boolean {
+): (input: CantonCommandCheckInput) => boolean {
   const now = options.now ?? Date.now;
   assertNoLooseDuplicates(rules);
   const checked = rules.map((rule) => {
@@ -359,7 +345,7 @@ export function allowCantonPrivyCip103Choices(
  * ISO-8601 timestamps with an `executeBefore` within a year. A burn request locks the holder's tokens until it runs or
  * expires, so an app may want a shorter window.
  */
-export interface CantonPrivyBurnPolicy {
+export interface CantonBurnPolicy {
   /**
    * The furthest `executeBefore` accepted, in milliseconds from the backend's clock (for example 8 days: node-sdk's
    * default 7 days plus a day of slack). At most the default rule's year; it can only narrow.
@@ -377,12 +363,9 @@ const UTC_INSTANT_PATTERN =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/u;
 
 function burnPolicyCheck(
-  burn: CantonPrivyBurnPolicy | undefined,
+  burn: CantonBurnPolicy | undefined,
 ): (
-  action: Extract<
-    CantonPrivyTokenWalletCommand,
-    { readonly action: "requestBurn" }
-  >,
+  action: Extract<CantonTokenCommand, { readonly action: "burn.request" }>,
   now: number,
 ) => boolean {
   if (burn === undefined) return () => true;
@@ -424,8 +407,8 @@ function burnPolicyCheck(
 }
 
 /** A ledger port's read, as the token-wallet policy's preapproval coverage check uses it. */
-export interface CantonPrivyCip103LedgerReader {
-  read(input: CantonPrivyCip103Read): Promise<unknown>;
+export interface CantonLedgerReader {
+  read(input: CantonLedgerRead): Promise<unknown>;
 }
 
 /**
@@ -437,30 +420,30 @@ export interface CantonPrivyCip103LedgerReader {
  * - `ledger` adds a read before a `TransferPreapproval` create: refused while the party already holds a preapproval
  *   covering it (as node-sdk's wallet checks in the browser), and refused when the read fails. The backend passes its
  *   own ledger.
- * - `burn` narrows burn requests (`requestBurn`): a shorter deadline window, and UTC instants only (see
- *   {@link CantonPrivyBurnPolicy}).
+ * - `burn` narrows burn requests (`burn.request`): a shorter deadline window, and UTC instants only (see
+ *   {@link CantonBurnPolicy}).
  * - `authorize` is a last async check for the app (for example its own ledger read or a feature flag); the command is
  *   allowed only when it resolves true.
  */
-export function cantonPrivyTokenWalletPolicy(
+export function tokenStandardPolicy(
   options: {
-    readonly actions?: readonly CantonPrivyTokenWalletAction[];
-    readonly rules?: readonly CantonPrivyCip103CommandRule[];
-    readonly ledger?: CantonPrivyCip103LedgerReader;
-    readonly burn?: CantonPrivyBurnPolicy;
+    readonly actions?: readonly CantonTokenAction[];
+    readonly rules?: readonly CantonRule[];
+    readonly ledger?: CantonLedgerReader;
+    readonly burn?: CantonBurnPolicy;
     readonly authorize?: (
-      input: CantonPrivyCip103CommandCheckInput & {
-        readonly account: CantonPrivyCip103Account;
+      input: CantonCommandCheckInput & {
+        readonly account: Cip103Account;
         /** The token-wallet action, when the command is one. */
-        readonly action: CantonPrivyTokenWalletCommand | null;
+        readonly action: CantonTokenCommand | null;
       },
     ) => boolean | Promise<boolean>;
     readonly now?: () => number;
   } = {},
-): (input: CantonPrivyCip103CommandCheckInput) => Promise<boolean> {
-  const actions = options.actions ?? CANTON_PRIVY_TOKEN_WALLET_ACTIONS;
+): (input: CantonCommandCheckInput) => Promise<boolean> {
+  const actions = options.actions ?? DEFAULT_TOKEN_ACTIONS;
   for (const action of actions) {
-    if (!CANTON_PRIVY_TOKEN_WALLET_ACTIONS.includes(action)) {
+    if (!DEFAULT_TOKEN_ACTIONS.includes(action)) {
       throw new CantonPrivyError(
         "INVALID_SIGNING_REQUEST",
         "input",
@@ -480,11 +463,9 @@ export function cantonPrivyTokenWalletPolicy(
   }
   const burnAllowed = burnPolicyCheck(options.burn);
   const now = options.now ?? Date.now;
-  const allow = allowCantonPrivyCip103Choices(
+  const allow = allowChoices(
     [
-      ...actions.map(
-        (action) => CANTON_PRIVY_CIP103_TOKEN_WALLET_ACTION_RULES[action],
-      ),
+      ...actions.map((action) => TOKEN_WALLET_ACTIONS[action]),
       ...(options.rules ?? []),
     ],
     options.now ? { now: options.now } : {},
@@ -493,13 +474,13 @@ export function cantonPrivyTokenWalletPolicy(
   return async (input) => {
     const { account } = input;
     if (!account || !allow(input)) return false;
-    const action = parseCantonPrivyTokenWalletCommand(input.command);
-    if (action?.action === "requestBurn" && !burnAllowed(action, now())) {
+    const action = parseCantonTokenCommand(input.command);
+    if (action?.action === "burn.request" && !burnAllowed(action, now())) {
       return false;
     }
     if (
       ledger !== undefined &&
-      action?.action === "createTransferPreapproval" &&
+      action?.action === "preapproval.create" &&
       (await transferPreapprovalCovered(
         ledger,
         account.partyId,
@@ -541,11 +522,11 @@ export function cantonPrivyPolicyRefusalCause(input: object): unknown {
 }
 
 async function transferPreapprovalCovered(
-  ledger: CantonPrivyCip103LedgerReader,
+  ledger: CantonLedgerReader,
   partyId: string,
   requested: Extract<
-    CantonPrivyTokenWalletCommand,
-    { readonly action: "createTransferPreapproval" }
+    CantonTokenCommand,
+    { readonly action: "preapproval.create" }
   >,
   onFailure: (error: unknown) => void,
 ): Promise<boolean> {

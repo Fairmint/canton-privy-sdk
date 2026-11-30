@@ -1,7 +1,7 @@
 /**
  * Stand-in for DA's Utilities API (the HTTP API `createWallet`'s registry client calls): production leaves
  * `registry` out and node-sdk calls DA's own URL for the network. Contracts use DA's real qualified template names only
- * because the token-wallet rules (`CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES`) and node-sdk's parsers match on them:
+ * because the token-wallet rules (`TOKEN_WALLET_ACTIONS`) and node-sdk's parsers match on them:
  * nothing here is DA's code or data.
  *
  * Browser-safe (type imports of node-sdk's browser-safe wallets entry only), so the static build runs it in the page.

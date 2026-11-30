@@ -8,22 +8,22 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  CANTON_PRIVY_CIP103_PROTOCOL,
-  CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
-  CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH,
+  RPC_PROTOCOL,
+  PROTOCOL_VERSION,
+  MAX_BINDING_TOKEN_LENGTH,
   bytesToBase64,
-  type CantonPrivyCip103Command,
+  type Cip103Command,
 } from "../../../src/index.js";
 import {
-  createCantonPrivyCip103Provider,
-  createCantonPrivyFetchClient,
+  createCantonPrivyProvider,
+  createCantonPrivyFetchTransport,
 } from "../../../src/browser.js";
 import {
-  CANTON_PRIVY_CIP103_CLOCK_SKEW_MS,
-  createCantonPrivyCip103Provider as createManagedProvider,
+  CLOCK_SKEW_MS,
+  createCantonPrivyProvider as createManagedProvider,
   createInMemoryCantonPrivyReplayStore,
-  type CantonPrivyCip103ErrorEvent,
-  type CantonPrivyCip103Ledger,
+  type CantonPrivyBackendErrorEvent,
+  type CantonLedgerPort,
 } from "../../../src/server.js";
 import { createCantonPrivyOperationIssuer } from "../../../src/internal/issuer.js";
 import {
@@ -51,7 +51,7 @@ import {
   type TestKey,
 } from "../../support/index.js";
 
-type PrepareInput = Parameters<CantonPrivyCip103Ledger["prepareSubmission"]>[0];
+type PrepareInput = Parameters<CantonLedgerPort["prepareSubmission"]>[0];
 
 /** The party and (logical) synchronizer the captured vectors were prepared for. */
 const VECTORS_PARTY =
@@ -59,11 +59,9 @@ const VECTORS_PARTY =
 const VECTORS_SYNCHRONIZER =
   "wallet::1220e7b23ea52eb5c672fb0b1cdbc916922ffed3dd7676c223a605664315e2d43edd";
 
-type Prepared = Awaited<
-  ReturnType<CantonPrivyCip103Ledger["prepareSubmission"]>
->;
+type Prepared = Awaited<ReturnType<CantonLedgerPort["prepareSubmission"]>>;
 
-const MINT_OFFER_ACCEPT: CantonPrivyCip103Command = {
+const MINT_OFFER_ACCEPT: Cip103Command = {
   ExerciseCommand: {
     templateId:
       "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer",
@@ -84,10 +82,10 @@ function prepareExecute(commandId: string) {
 
 function envelope(op: string, key: TestKey, params: unknown) {
   return {
-    protocol: CANTON_PRIVY_CIP103_PROTOCOL,
-    version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+    protocol: RPC_PROTOCOL,
+    version: PROTOCOL_VERSION,
     op,
-    account: { partyId: key.partyId, publicKeyBase64: key.publicKeyBase64 },
+    account: { partyId: key.partyId, publicKeyDer: key.publicKeyDer },
     params,
   };
 }
@@ -119,19 +117,19 @@ function flipLast(hex: string): string {
 }
 
 /**
- * A user-signed provider over a backend (preparing under `hashingSchemeVersion`, V2 by default) whose participant
+ * A user provider over a backend (preparing under `hashingSchemeVersion`, V2 by default) whose participant
  * answers `answer` to every prepare.
  */
 async function userSigned(
   answer: (
-    input: Parameters<CantonPrivyCip103Ledger["prepareSubmission"]>[0],
+    input: Parameters<CantonLedgerPort["prepareSubmission"]>[0],
   ) => Prepared | Promise<Prepared>,
   hashingSchemeVersion: TestHashingScheme = "HASHING_SCHEME_VERSION_V2",
 ) {
   const key = await createEd25519Key();
   const ledger = createTestLedger();
   ledger.prepareSubmission.mockImplementation(async (input) => answer(input));
-  const errors: CantonPrivyCip103ErrorEvent[] = [];
+  const errors: CantonPrivyBackendErrorEvent[] = [];
   const { backend } = await createTestBackend({
     ledger,
     hashingSchemeVersion,
@@ -139,17 +137,17 @@ async function userSigned(
   });
   const appConfirm = vi.fn(async () => true);
   const signRawHash = signRawHashWith(key);
-  const provider = await createCantonPrivyCip103Provider({
+  const provider = await createCantonPrivyProvider({
     audience: AUDIENCE,
     wallet: {
-      kind: "user-signed",
+      kind: "user",
       privyWallet: privyCantonWallet(key),
       signRawHash,
       appConfirm,
     },
     partyId: key.partyId,
     networkId: "canton:devnet",
-    backend: createCantonPrivyFetchClient({
+    transport: createCantonPrivyFetchTransport({
       url: "/api/canton",
       fetch: async (_url, init) => {
         const response = await backend.handle(
@@ -510,7 +508,7 @@ describe("prepared hash recomputation", () => {
   });
 
   it("refuses a transaction longer than a binding token without hashing it", async () => {
-    const oversized = "A".repeat(CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH + 4);
+    const oversized = "A".repeat(MAX_BINDING_TOKEN_LENGTH + 4);
     await expect(
       checkPreparedTransaction(
         oversized,
@@ -561,7 +559,7 @@ describe("prepared hash recomputation", () => {
       partyId: key.partyId,
       networkId: "canton:devnet",
       backend,
-      auth: { type: "managed", publicKeyBase64: key.publicKeyBase64 },
+      auth: { type: "managed", publicKeyDer: key.publicKeyDer },
     });
     await expect(
       provider.request(prepareExecute("cmd-1")),
@@ -587,7 +585,7 @@ describe("prepared hash recomputation", () => {
       commandId: "cmd-1",
       note: "other",
     });
-    const errors: CantonPrivyCip103ErrorEvent[] = [];
+    const errors: CantonPrivyBackendErrorEvent[] = [];
     const { backend, ledger } = await createTestBackend({
       onError: (event) => errors.push(event),
     });
@@ -601,7 +599,7 @@ describe("prepared hash recomputation", () => {
       requestId: "cmd-1",
       purpose: "interactive-submission",
       partyId: key.partyId,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       synchronizerId: SYNCHRONIZER,
       payloadHex: signed.preparedTransactionHashHex,
       context: {
@@ -620,7 +618,7 @@ describe("prepared hash recomputation", () => {
           operationId: forged.operationId,
           requestId: forged.requestId,
           bindingToken: forged.bindingToken,
-          publicKeyBase64: key.publicKeyBase64,
+          publicKeyDer: key.publicKeyDer,
           signatureBase64: bytesToBase64(
             await key.sign(fromHex(signed.preparedTransactionHashHex)),
           ),
@@ -799,7 +797,7 @@ describe("binding the prepared transaction's subject and times", () => {
 
   it("accepts a preparationTime anywhere in the prepare call widened by the skew allowance, and nothing outside", () => {
     // The backend passes its own allowance, a constant of its own (not the deduplication margin).
-    expect(CANTON_PRIVY_CIP103_CLOCK_SKEW_MS).toBe(SKEW);
+    expect(CLOCK_SKEW_MS).toBe(SKEW);
     for (const at of [micros(T - SKEW), micros(T + 200 + SKEW)]) {
       expect(
         checkPreparedTransactionTimes(
@@ -951,7 +949,7 @@ describe("binding the prepared transaction's subject and times", () => {
       "HASHING_SCHEME_VERSION_V3",
     ] as const) {
       const key = await createEd25519Key();
-      const errors: CantonPrivyCip103ErrorEvent[] = [];
+      const errors: CantonPrivyBackendErrorEvent[] = [];
       // The participant prepares on the whole-millisecond clock; the backend reads half a millisecond later.
       const { backend, ledger } = await createTestBackend({
         now: () => Date.now() + 0.5,
@@ -983,7 +981,7 @@ describe("binding the prepared transaction's subject and times", () => {
           operationId: op.operationId,
           requestId: op.requestId,
           bindingToken: op.bindingToken,
-          publicKeyBase64: key.publicKeyBase64,
+          publicKeyDer: key.publicKeyDer,
           signatureBase64: bytesToBase64(
             await key.sign(fromHex(op.payloadHex)),
           ),
@@ -1135,7 +1133,7 @@ describe("binding the prepared transaction's subject and times", () => {
       partyId: key.partyId,
       networkId: "canton:devnet",
       backend,
-      auth: { type: "managed", publicKeyBase64: key.publicKeyBase64 },
+      auth: { type: "managed", publicKeyDer: key.publicKeyDer },
     });
     await expect(
       provider.request(prepareExecute("cmd-1")),
@@ -1260,7 +1258,7 @@ describe("binding the prepared transaction's subject and times", () => {
         scheme,
         ...build(),
       });
-      const errors: CantonPrivyCip103ErrorEvent[] = [];
+      const errors: CantonPrivyBackendErrorEvent[] = [];
       const { backend, ledger } = await createTestBackend({
         hashingSchemeVersion: backendScheme ?? scheme,
         onError: (event) => errors.push(event),
@@ -1274,7 +1272,7 @@ describe("binding the prepared transaction's subject and times", () => {
         requestId: "cmd-1",
         purpose: "interactive-submission",
         partyId: key.partyId,
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         synchronizerId: SYNCHRONIZER,
         payloadHex: built.preparedTransactionHashHex,
         context: { commandId: "cmd-1", hashingSchemeVersion: scheme },
@@ -1289,7 +1287,7 @@ describe("binding the prepared transaction's subject and times", () => {
           operationId: forged.operationId,
           requestId: forged.requestId,
           bindingToken: forged.bindingToken,
-          publicKeyBase64: key.publicKeyBase64,
+          publicKeyDer: key.publicKeyDer,
           signatureBase64: bytesToBase64(
             await key.sign(fromHex(built.preparedTransactionHashHex)),
           ),
@@ -1318,7 +1316,7 @@ describe("binding the prepared transaction's subject and times", () => {
       partyId: key.partyId,
       commandId: "",
     });
-    const errors: CantonPrivyCip103ErrorEvent[] = [];
+    const errors: CantonPrivyBackendErrorEvent[] = [];
     const { backend, ledger } = await createTestBackend({
       onError: (event) => errors.push(event),
     });
@@ -1331,7 +1329,7 @@ describe("binding the prepared transaction's subject and times", () => {
       requestId: "cmd-1",
       purpose: "interactive-submission",
       partyId: key.partyId,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       synchronizerId: SYNCHRONIZER,
       payloadHex: built.preparedTransactionHashHex,
       context: {
@@ -1349,7 +1347,7 @@ describe("binding the prepared transaction's subject and times", () => {
         operationId: forged.operationId,
         requestId: forged.requestId,
         bindingToken: forged.bindingToken,
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         signatureBase64: bytesToBase64(
           await key.sign(fromHex(built.preparedTransactionHashHex)),
         ),
@@ -1400,7 +1398,7 @@ describe("binding the prepared transaction's subject and times", () => {
       requestId: "cmd-1",
       purpose: "interactive-submission",
       partyId: key.partyId,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       synchronizerId: SYNCHRONIZER,
       payloadHex,
       state: { commandId: "cmd-1" },
@@ -1410,7 +1408,7 @@ describe("binding the prepared transaction's subject and times", () => {
         operationId: forged.operationId,
         requestId: forged.requestId,
         bindingToken: forged.bindingToken,
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         signatureBase64: bytesToBase64(await key.sign(fromHex(payloadHex))),
       }),
       { type: "session" },
@@ -1478,7 +1476,7 @@ describe("binding the prepared transaction's subject and times", () => {
         operationId: op.operationId,
         requestId: op.requestId,
         bindingToken: op.bindingToken,
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         signatureBase64: bytesToBase64(await key.sign(fromHex(op.payloadHex))),
       }),
       { type: "session" },
@@ -1515,7 +1513,7 @@ describe("binding the prepared transaction's subject and times", () => {
         operationId: op.operationId,
         requestId: op.requestId,
         bindingToken: op.bindingToken,
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         signatureBase64: bytesToBase64(await key.sign(fromHex(op.payloadHex))),
       }),
       { type: "session" },

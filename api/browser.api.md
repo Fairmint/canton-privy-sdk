@@ -4,13 +4,13 @@
 
 ## Runtime exports (13)
 
-- `createCantonPrivyCip103Provider` (function)
 - `createCantonPrivyConfirmQueue` (function)
-- `createCantonPrivyFetchClient` (function)
+- `createCantonPrivyFetchTransport` (function)
+- `createCantonPrivyProvider` (function)
 - `createCantonPrivySession` (function)
-- `createCantonPrivyUserSignedWallet` (function)
+- `createCantonPrivyUserWallet` (function)
 - `createPrivyIdentityTokenReader` (function)
-- `hasLinkedCantonEmbeddedWallet` (function)
+- `hasLinkedPrivyCantonEmbeddedWallet` (function)
 - `isPrivyCantonEmbeddedWallet` (function)
 - `listCantonPrivyParties` (function)
 - `onboardCantonPrivyParty` (function)
@@ -21,8 +21,6 @@
 ## Type exports (30)
 
 - `CantonPrivyAppConfirm`
-- `CantonPrivyBackendPurpose`
-- `CantonPrivyCip103Provider`
 - `CantonPrivyConfirmQueue`
 - `CantonPrivyConfirmRequest`
 - `CantonPrivyHookState`
@@ -40,13 +38,15 @@
 - `CantonPrivySessionResult`
 - `CantonPrivySessionSnapshot`
 - `CantonPrivySessionStep`
-- `CantonPrivyUserSignedWallet`
+- `CantonPrivyStorageLike`
+- `CantonPrivyTransportPurpose`
+- `CantonPrivyUserWallet`
 - `CantonPrivyWalletOption`
 - `CantonPrivyWalletStep`
 - `CantonPrivyWriteLatch`
+- `Cip103Provider`
 - `PrivyCantonBrowserWallet`
 - `PrivyCantonSignRawHashInput`
 - `PrivyIdentityTokenReader`
 - `PrivyLinkedAccountLike`
 - `PrivyUserLike`
-- `StorageLike`

@@ -6,7 +6,7 @@ import {
 } from "@fairmint/canton-privy-sdk";
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import type {
-  CantonPrivyUserSignedWallet,
+  CantonPrivyUserWallet,
   PrivyCantonBrowserWallet,
 } from "@fairmint/canton-privy-sdk/browser";
 
@@ -16,7 +16,7 @@ interface SimulatedWalletState {
   readonly address: string;
   /** Privy's `canton` public key: hex, `00` and the 32-byte key. */
   readonly publicKey: string;
-  readonly publicKeyBase64: string;
+  readonly publicKeyDer: string;
 }
 
 interface PendingConfirmInternal {
@@ -38,10 +38,10 @@ export interface PendingConfirm {
 }
 
 export interface SimulatedPrivyWallet {
-  /** The `user-signed` wallet the SDK's provider and onboarding take. */
-  readonly wallet: CantonPrivyUserSignedWallet<PrivyCantonBrowserWallet> | null;
+  /** The `user` wallet the SDK's provider and onboarding take. */
+  readonly wallet: CantonPrivyUserWallet<PrivyCantonBrowserWallet> | null;
   readonly address: string | null;
-  readonly publicKeyBase64: string | null;
+  readonly publicKeyDer: string | null;
   readonly loading: boolean;
   /** The app's own confirmation dialog is open: the only consent, since Privy shows none for a raw-hash signature. */
   readonly pendingConfirm: PendingConfirm | null;
@@ -116,12 +116,12 @@ export function useSimulatedPrivyWallet(options: {
     const rawPublicKey = new Uint8Array(
       await globalThis.crypto.subtle.exportKey("raw", keyPair.publicKey),
     );
-    const publicKeyBase64 = bytesToBase64(rawPublicKey);
+    const publicKeyDer = bytesToBase64(rawPublicKey);
     if (generation !== generationRef.current) return;
     setWallet({
       keyPair,
-      publicKeyBase64,
-      address: fingerprintEd25519PublicKey(publicKeyBase64),
+      publicKeyDer,
+      address: fingerprintEd25519PublicKey(publicKeyDer),
       publicKey: `00${toHex(rawPublicKey)}`,
     });
     setLoading(false);
@@ -169,10 +169,10 @@ export function useSimulatedPrivyWallet(options: {
   );
 
   const userSignedWallet =
-    useMemo((): CantonPrivyUserSignedWallet<PrivyCantonBrowserWallet> | null => {
+    useMemo((): CantonPrivyUserWallet<PrivyCantonBrowserWallet> | null => {
       if (!wallet) return null;
       return {
-        kind: "user-signed",
+        kind: "user",
         // As usePrivy().user.linkedAccounts lists Privy's canton embedded wallet.
         privyWallet: {
           address: wallet.address,
@@ -199,7 +199,7 @@ export function useSimulatedPrivyWallet(options: {
   return {
     wallet: userSignedWallet,
     address: wallet?.address ?? null,
-    publicKeyBase64: wallet?.publicKeyBase64 ?? null,
+    publicKeyDer: wallet?.publicKeyDer ?? null,
     loading,
     pendingConfirm: pendingConfirm
       ? { id: pendingConfirm.id, intent: pendingConfirm.intent }

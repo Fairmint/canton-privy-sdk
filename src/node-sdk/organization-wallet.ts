@@ -14,19 +14,19 @@ import {
   type WalletState,
 } from "@fairmint/canton-node-sdk/wallets";
 import type {
-  CantonPrivyCip103Command,
-  CantonPrivyCip103DisclosedContract,
+  Cip103Command,
+  Cip103DisclosedContract,
 } from "../core/cip103-types.js";
 import { CantonPrivyError } from "../core/errors.js";
 import { describeCantonPrivySigningIntent } from "../core/intent.js";
 import {
-  CantonPrivyCip103Error,
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+  CantonProviderError,
+  CIP103_ERROR_CODES as CODES,
 } from "../core/rpc-errors.js";
 import {
-  type CantonPrivyInstrumentId,
-  type CantonPrivyTokenWalletCommand,
-  parseCantonPrivyTokenWalletCommand,
+  type CantonInstrumentId,
+  type CantonTokenCommand,
+  parseCantonTokenCommand,
 } from "../internal/token-wallet.js";
 import {
   hasOnlyKeys,
@@ -40,8 +40,8 @@ import {
   SPLICE_REQUESTED_AT_MAX_AGE_MS,
   SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS,
 } from "../internal/token-wallet.js";
-import { CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS } from "../server/backend/options.js";
-import { createCantonPrivyCip103Provider } from "../server/managed/provider.js";
+import { ORGANIZATION_MAX_TTL_MS } from "../server/backend/options.js";
+import { createCantonPrivyProvider } from "../server/managed/provider.js";
 import type {
   CantonPrivyOrganizationTokenAction,
   CantonPrivyOrganizationTokenActions,
@@ -77,20 +77,20 @@ export const CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS = 60 * 60_000;
 
 /** Each organization token action's fields, beside its `type` (see {@link CantonPrivyOrganizationTokenWalletAction}). */
 export interface CantonPrivyOrganizationTokenWalletActionFields {
-  readonly acceptTransferOffer: { readonly transferOfferCid: string };
-  readonly rejectTransferOffer: { readonly transferOfferCid: string };
+  readonly "transfer.accept": { readonly transferOfferCid: string };
+  readonly "transfer.reject": { readonly transferOfferCid: string };
   /** One of the party's own offers. */
-  readonly withdrawTransferOffer: { readonly transferOfferCid: string };
-  readonly acceptMintOffer: { readonly mintOfferCid: string };
-  readonly rejectMintOffer: { readonly mintOfferCid: string };
-  readonly createTransferPreapproval: {
+  readonly "transfer.withdraw": { readonly transferOfferCid: string };
+  readonly "mintOffer.accept": { readonly mintOfferCid: string };
+  readonly "mintOffer.reject": { readonly mintOfferCid: string };
+  readonly "preapproval.create": {
     readonly instrumentAdmin: string;
     /** Up to 10 instrument IDs of the admin; empty or left out: every instrument of the admin. */
     readonly instrumentIds?: readonly string[];
   };
-  readonly removeTransferPreapproval: { readonly preapprovalCid: string };
-  readonly cancelBurnRequest: { readonly burnRequestCid: string };
-  readonly requestBurn: {
+  readonly "preapproval.remove": { readonly preapprovalCid: string };
+  readonly "burn.cancel": { readonly burnRequestCid: string };
+  readonly "burn.request": {
     readonly instrumentId: InstrumentId;
     readonly amount: string;
     /** No personal data (node-sdk's `BURN_REFERENCE_PATTERN`). Defaults to a generated `holder-burn-…` reference. */
@@ -120,7 +120,7 @@ export interface CantonPrivyOrganizationTokenWalletActionFields {
 
 /**
  * One organization token action, as {@link CantonPrivyOrganizationTokenWallet.propose} takes it: `{ type, ...fields }`
- * for each of the actions `A` (every one by default), for example `{ type: "acceptMintOffer", mintOfferCid }`.
+ * for each of the actions `A` (every one by default), for example `{ type: "mintOffer.accept", mintOfferCid }`.
  */
 export type CantonPrivyOrganizationTokenWalletAction<
   A extends CantonPrivyOrganizationTokenAction =
@@ -140,7 +140,7 @@ export interface CantonPrivyOrganizationProposalSummary {
   /** The contract the action consumes (an offer, a burn request, a preapproval). */
   readonly contractId?: string;
   readonly amount?: string;
-  readonly instrumentId?: CantonPrivyInstrumentId;
+  readonly instrumentId?: CantonInstrumentId;
   readonly sender?: string;
   readonly receiver?: string;
   /** The offer's, transfer's or burn request's deadline. */
@@ -158,8 +158,8 @@ export interface CantonPrivyOrganizationProposalSummary {
 export interface CantonPrivyOrganizationProposal {
   /** Store it, then open its intent with `openCantonPrivyOrganizationIntent`. */
   readonly draft: CantonPrivyOrganizationDraft;
-  /** The prepared command, read back (`parseCantonPrivyTokenWalletCommand`). */
-  readonly command: CantonPrivyTokenWalletCommand;
+  /** The prepared command, read back (`parseCantonTokenCommand`). */
+  readonly command: CantonTokenCommand;
   /**
    * What the proposal consumes, so the app can refuse a second proposal over the same thing (one row per key, unique
    * per organization, taken before the intent is opened): `contract:<cid>` for the offer, burn request or preapproval
@@ -215,19 +215,19 @@ export type CantonPrivyNodeSdkOrganizationTokenWalletOptions<
 /** What node-sdk asked the wallet to submit, once, checked. */
 interface Captured {
   readonly commandId: string;
-  readonly command: CantonPrivyCip103Command;
-  readonly disclosedContracts: readonly CantonPrivyCip103DisclosedContract[];
+  readonly command: Cip103Command;
+  readonly disclosedContracts: readonly Cip103DisclosedContract[];
 }
 
 /**
  * An organization's CNTN token wallet over `@fairmint/canton-node-sdk`'s `createWallet`: `propose(action)` runs the
- * node-sdk action (`acceptMintOffer`, `acceptTransferOffer`, `createTransferPreapproval`, `transfer`, `requestBurn`,
+ * node-sdk action (`mintOffer.accept`, `transfer.accept`, `preapproval.create`, `transfer`, `burn.request`,
  * ...) against the organization's party, catches its one submission before anything is signed, checks it is exactly
  * the action asked for (the contract, the party, the receiver, amount, instrument and deadline), and prepares it as an
  * organization proposal. Server only.
  *
  * Only the declared actions (`actions`) are taken, checked at runtime too (`INVALID_SIGNING_REQUEST`). The wallet is
- * checked against Privy first (`WALLET_OWNERSHIP_MISMATCH`, ...), as `createCantonPrivyCip103Provider` checks it.
+ * checked against Privy first (`WALLET_OWNERSHIP_MISMATCH`, ...), as `createCantonPrivyProvider` checks it.
  *
  * Lifetimes (the approval window, `ttlMs` of the prepared operation):
  *
@@ -272,11 +272,11 @@ export async function createNodeSdkCantonPrivyOrganizationTokenWallet<
     );
   }
   const actions = Object.freeze([...(declared as A[])]);
-  const maxTtlMs = options.maxTtlMs ?? CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS;
+  const maxTtlMs = options.maxTtlMs ?? ORGANIZATION_MAX_TTL_MS;
   if (
     !Number.isSafeInteger(maxTtlMs) ||
     maxTtlMs < MIN_PROPOSAL_TTL_MS ||
-    maxTtlMs > CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS
+    maxTtlMs > ORGANIZATION_MAX_TTL_MS
   ) {
     throw invalid("maxTtlMs must be an integer from 1 minute to 24 hours.");
   }
@@ -293,7 +293,7 @@ export async function createNodeSdkCantonPrivyOrganizationTokenWallet<
   const { partyId, network } = options;
   // Checks the wallet against Privy now; reads go through it as the party. It never signs here: every submission is
   // caught by the capturing provider below.
-  const managed = await createCantonPrivyCip103Provider({
+  const managed = await createCantonPrivyProvider({
     wallet: options.wallet,
     audience: options.audience,
     partyId,
@@ -340,8 +340,8 @@ export async function createNodeSdkCantonPrivyOrganizationTokenWallet<
     let transferKind: "offer" | "direct" | "self" | undefined;
     const run = async (): Promise<unknown> => {
       switch (request.type) {
-        case "acceptMintOffer":
-        case "rejectMintOffer": {
+        case "mintOffer.accept":
+        case "mintOffer.reject": {
           const offer = target(
             state.mintOffers,
             request.mintOfferCid,
@@ -359,16 +359,16 @@ export async function createNodeSdkCantonPrivyOrganizationTokenWallet<
               ? { memo: offer.memo }
               : {}),
           };
-          if (request.type === "acceptMintOffer") {
+          if (request.type === "mintOffer.accept") {
             ttlMs = offerTtl(offer.executeBefore, at, maxTtlMs, "mint offer");
             return wallet.acceptMintOffer(request.mintOfferCid, call);
           }
           return wallet.rejectMintOffer(request.mintOfferCid, call);
         }
-        case "acceptTransferOffer":
-        case "rejectTransferOffer":
-        case "withdrawTransferOffer": {
-          const withdraw = request.type === "withdrawTransferOffer";
+        case "transfer.accept":
+        case "transfer.reject":
+        case "transfer.withdraw": {
+          const withdraw = request.type === "transfer.withdraw";
           const offer = target(
             withdraw
               ? state.transferOffers.outgoing
@@ -387,7 +387,7 @@ export async function createNodeSdkCantonPrivyOrganizationTokenWallet<
               ? { memo: offer.memo }
               : {}),
           };
-          if (request.type === "acceptTransferOffer") {
+          if (request.type === "transfer.accept") {
             if (offer.expired === true) {
               throw expiredTarget("transfer offer");
             }
@@ -403,7 +403,7 @@ export async function createNodeSdkCantonPrivyOrganizationTokenWallet<
             ? wallet.withdrawTransferOffer(request.transferOfferCid, call)
             : wallet.rejectTransferOffer(request.transferOfferCid, call);
         }
-        case "cancelBurnRequest": {
+        case "burn.cancel": {
           const burn = target(
             state.burnRequests,
             request.burnRequestCid,
@@ -418,7 +418,7 @@ export async function createNodeSdkCantonPrivyOrganizationTokenWallet<
           };
           return wallet.cancelBurnRequest(request.burnRequestCid, call);
         }
-        case "removeTransferPreapproval": {
+        case "preapproval.remove": {
           const preapproval = target(
             state.transferPreapprovals,
             request.preapprovalCid,
@@ -431,7 +431,7 @@ export async function createNodeSdkCantonPrivyOrganizationTokenWallet<
           };
           return wallet.removeTransferPreapproval(request.preapprovalCid, call);
         }
-        case "createTransferPreapproval":
+        case "preapproval.create":
           facts = {
             instrumentAdmin: request.instrumentAdmin,
             instrumentIds: Object.freeze([...request.instrumentIds]),
@@ -466,7 +466,7 @@ export async function createNodeSdkCantonPrivyOrganizationTokenWallet<
           transferKind = plan.kind;
           return plan.submit(call);
         }
-        case "requestBurn":
+        case "burn.request":
           ({ ttlMs, executeBefore } = settlementWindow(
             request.executeBefore,
             at,
@@ -512,7 +512,7 @@ export async function createNodeSdkCantonPrivyOrganizationTokenWallet<
         "node-sdk did not build exactly one submission for the action; nothing was prepared.",
       );
     }
-    const command = parseCantonPrivyTokenWalletCommand(captured.command);
+    const command = parseCantonTokenCommand(captured.command);
     if (
       command === null ||
       !bindingMatches(command, request, partyId, executeBefore)
@@ -579,26 +579,26 @@ export async function createNodeSdkCantonPrivyOrganizationTokenWallet<
 export type ReadAction =
   | {
       readonly type:
-        "acceptTransferOffer" | "rejectTransferOffer" | "withdrawTransferOffer";
+        "transfer.accept" | "transfer.reject" | "transfer.withdraw";
       readonly transferOfferCid: string;
     }
   | {
-      readonly type: "acceptMintOffer" | "rejectMintOffer";
+      readonly type: "mintOffer.accept" | "mintOffer.reject";
       readonly mintOfferCid: string;
     }
   | {
-      readonly type: "createTransferPreapproval";
+      readonly type: "preapproval.create";
       readonly instrumentAdmin: string;
       readonly instrumentIds: readonly string[];
     }
   | {
-      readonly type: "removeTransferPreapproval";
+      readonly type: "preapproval.remove";
       readonly preapprovalCid: string;
     }
-  | { readonly type: "cancelBurnRequest"; readonly burnRequestCid: string }
+  | { readonly type: "burn.cancel"; readonly burnRequestCid: string }
   | {
-      readonly type: "requestBurn";
-      readonly instrumentId: CantonPrivyInstrumentId;
+      readonly type: "burn.request";
+      readonly instrumentId: CantonInstrumentId;
       readonly amount: string;
       readonly reference?: string;
       readonly executeBefore?: Date;
@@ -606,7 +606,7 @@ export type ReadAction =
   | {
       readonly type: "transfer";
       readonly receiver: string;
-      readonly instrumentId: CantonPrivyInstrumentId;
+      readonly instrumentId: CantonInstrumentId;
       readonly amount: string;
       readonly memo?: string;
       readonly requirePreapproval: boolean;
@@ -651,7 +651,7 @@ function readAction(value: unknown, declared: readonly string[]): ReadAction {
     }
     return new Date((field as Date).getTime());
   };
-  const instrument = (): CantonPrivyInstrumentId => {
+  const instrument = (): CantonInstrumentId => {
     const field = value["instrumentId"];
     if (
       !isRecord(field) ||
@@ -673,22 +673,22 @@ function readAction(value: unknown, declared: readonly string[]): ReadAction {
     return field;
   };
   switch (type) {
-    case "acceptTransferOffer":
-    case "rejectTransferOffer":
-    case "withdrawTransferOffer":
+    case "transfer.accept":
+    case "transfer.reject":
+    case "transfer.withdraw":
       only("transferOfferCid");
       return { type, transferOfferCid: identifier("transferOfferCid") };
-    case "acceptMintOffer":
-    case "rejectMintOffer":
+    case "mintOffer.accept":
+    case "mintOffer.reject":
       only("mintOfferCid");
       return { type, mintOfferCid: identifier("mintOfferCid") };
-    case "removeTransferPreapproval":
+    case "preapproval.remove":
       only("preapprovalCid");
       return { type, preapprovalCid: identifier("preapprovalCid") };
-    case "cancelBurnRequest":
+    case "burn.cancel":
       only("burnRequestCid");
       return { type, burnRequestCid: identifier("burnRequestCid") };
-    case "createTransferPreapproval": {
+    case "preapproval.create": {
       only("instrumentAdmin", "instrumentIds");
       const ids = value["instrumentIds"] ?? [];
       if (
@@ -707,7 +707,7 @@ function readAction(value: unknown, declared: readonly string[]): ReadAction {
         instrumentIds: Object.freeze([...(ids as string[])]),
       };
     }
-    case "requestBurn": {
+    case "burn.request": {
       only("instrumentId", "amount", "reference", "executeBefore");
       const reference = optionalText("reference");
       const executeBefore = date("executeBefore");
@@ -852,7 +852,7 @@ function transferTtl(requestedAt: string, at: number, ttlMs: number): number {
  * Exported for the tests only.
  */
 export function bindingMatches(
-  command: CantonPrivyTokenWalletCommand,
+  command: CantonTokenCommand,
   request: ReadAction,
   partyId: string,
   executeBefore: Date | undefined,
@@ -861,31 +861,31 @@ export function bindingMatches(
   const sameDeadline = (iso: string) =>
     executeBefore !== undefined && Date.parse(iso) === executeBefore.getTime();
   switch (request.type) {
-    case "acceptTransferOffer":
-    case "rejectTransferOffer":
-    case "withdrawTransferOffer":
+    case "transfer.accept":
+    case "transfer.reject":
+    case "transfer.withdraw":
       return (
         "contractId" in command &&
         command.contractId === request.transferOfferCid
       );
-    case "acceptMintOffer":
-    case "rejectMintOffer":
+    case "mintOffer.accept":
+    case "mintOffer.reject":
       return (
         "contractId" in command && command.contractId === request.mintOfferCid
       );
-    case "cancelBurnRequest":
+    case "burn.cancel":
       return (
         "contractId" in command && command.contractId === request.burnRequestCid
       );
-    case "removeTransferPreapproval":
+    case "preapproval.remove":
       return (
-        command.action === "removeTransferPreapproval" &&
+        command.action === "preapproval.remove" &&
         command.contractId === request.preapprovalCid &&
         command.actor === partyId
       );
-    case "createTransferPreapproval":
+    case "preapproval.create":
       return (
-        command.action === "createTransferPreapproval" &&
+        command.action === "preapproval.create" &&
         command.receiver === partyId &&
         command.instrumentAdmin === request.instrumentAdmin &&
         sameSet(command.instrumentIds, request.instrumentIds)
@@ -900,9 +900,9 @@ export function bindingMatches(
         sameDeadline(command.executeBefore) &&
         command.memo === request.memo
       );
-    case "requestBurn":
+    case "burn.request":
       return (
-        command.action === "requestBurn" &&
+        command.action === "burn.request" &&
         command.holder === partyId &&
         sameInstrument(command.instrumentId, request.instrumentId) &&
         sameAmount(command.amount, request.amount) &&
@@ -914,16 +914,16 @@ export function bindingMatches(
 }
 
 /** The proposal's locks (see {@link CantonPrivyOrganizationProposal.locks}). */
-function locksOf(command: CantonPrivyTokenWalletCommand): readonly string[] {
+function locksOf(command: CantonTokenCommand): readonly string[] {
   const keys: string[] = [];
   switch (command.action) {
     case "transfer":
       keys.push(...command.inputHoldingCids.map((cid) => `holding:${cid}`));
       break;
-    case "requestBurn":
+    case "burn.request":
       keys.push(...command.holdingCids.map((cid) => `holding:${cid}`));
       break;
-    case "createTransferPreapproval":
+    case "preapproval.create":
       keys.push(`preapproval:${command.instrumentAdmin}`);
       break;
     default:
@@ -934,7 +934,7 @@ function locksOf(command: CantonPrivyTokenWalletCommand): readonly string[] {
 
 /** The facts the command itself states (a transfer's or burn's own terms), over what the state said. */
 function commandFacts(
-  command: CantonPrivyTokenWalletCommand,
+  command: CantonTokenCommand,
   partyId: string,
 ): Omit<
   CantonPrivyOrganizationProposalSummary,
@@ -950,7 +950,7 @@ function commandFacts(
         executeBefore: command.executeBefore,
         ...(command.memo !== undefined ? { memo: command.memo } : {}),
       };
-    case "requestBurn":
+    case "burn.request":
       return {
         amount: command.amount,
         instrumentId: command.instrumentId,
@@ -962,13 +962,13 @@ function commandFacts(
   }
 }
 
-function instrumentOf(id: InstrumentId): CantonPrivyInstrumentId {
+function instrumentOf(id: InstrumentId): CantonInstrumentId {
   return Object.freeze({ admin: id.admin, id: id.id });
 }
 
 function sameInstrument(
-  left: CantonPrivyInstrumentId,
-  right: CantonPrivyInstrumentId,
+  left: CantonInstrumentId,
+  right: CantonInstrumentId,
 ): boolean {
   return left.admin === right.admin && left.id === right.id;
 }
@@ -1006,7 +1006,7 @@ function readOnlyProvider(managed: {
       if (args.method === "ledgerApi") {
         return managed.request({ method: "ledgerApi", params: args.params });
       }
-      throw new CantonPrivyCip103Error(
+      throw new CantonProviderError(
         CODES.unsupportedMethod,
         "The organization's reader only reads.",
       );
@@ -1039,7 +1039,7 @@ export function createCapturingProvider(
   let refused: string | null = null;
   const refuse = (reason: string): never => {
     refused ??= reason;
-    throw new CantonPrivyCip103Error(
+    throw new CantonProviderError(
       CODES.invalidInput,
       "The organization refused the submission; nothing was signed.",
     );
@@ -1084,12 +1084,12 @@ export function createCapturingProvider(
         }
         if (args.method === "prepareExecuteAndWait") {
           captured = capture(args.params);
-          throw new CantonPrivyCip103Error(
+          throw new CantonProviderError(
             CODES.invalidInput,
             "Kept for an organization proposal; nothing was signed or submitted.",
           );
         }
-        throw new CantonPrivyCip103Error(
+        throw new CantonProviderError(
           CODES.unsupportedMethod,
           "An organization proposal only reads and builds one submission.",
         );

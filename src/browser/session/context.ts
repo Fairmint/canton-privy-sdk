@@ -1,13 +1,13 @@
 /** What one session's steps share: its input, its dependencies and its state, built once by {@link createCantonPrivySessionCore}. */
 
 import type { CantonPrivyPartyDiscovery } from "../../core/party.js";
-import type { CantonPrivyCip103Client } from "../../core/wire.js";
-import type { StorageLike } from "../../internal/observable.js";
+import type { CantonPrivyTransport } from "../../core/wire.js";
+import type { CantonPrivyStorageLike } from "../../internal/observable.js";
 import type { CantonPrivyPartyPolicy } from "../../internal/party-choice.js";
-import type { CantonPrivyCip103Provider } from "../../provider/core.js";
+import type { Cip103Provider } from "../../provider/core.js";
 import type { CantonPrivyPartyLookup } from "../../provider/onboarding.js";
 import {
-  createCantonPrivyCip103Provider,
+  createCantonPrivyProvider,
   listCantonPrivyParties,
   onboardCantonPrivyParty,
   type PrivyCantonBrowserWallet,
@@ -26,7 +26,7 @@ import type {
 
 /** What the session builds providers with; tests replace it. */
 export interface CantonPrivySessionDeps {
-  readonly buildProvider: typeof createCantonPrivyCip103Provider;
+  readonly buildProvider: typeof createCantonPrivyProvider;
   readonly listParties: typeof listCantonPrivyParties;
   readonly onboard: typeof onboardCantonPrivyParty;
   /**
@@ -34,8 +34,8 @@ export interface CantonPrivySessionDeps {
    * rejects.
    */
   readonly findParty: (options: {
-    readonly publicKeyBase64: string;
-    readonly backend: CantonPrivyCip103Client;
+    readonly publicKeyDer: string;
+    readonly transport: CantonPrivyTransport;
     readonly partyHint: string;
     readonly signal: AbortSignal;
   }) => Promise<CantonPrivyPartyLookup>;
@@ -51,7 +51,7 @@ export interface SessionContext<TWallet extends PrivyCantonBrowserWallet> {
   readonly listeners: Set<() => void>;
   readonly latchLabel: string;
   readonly storageKey: string;
-  readonly storage: StorageLike | null;
+  readonly storage: CantonPrivyStorageLike | null;
   readonly latch: CantonPrivyWriteLatch;
   disposed: boolean;
   hook: ResolvedHookState<TWallet> | null;
@@ -106,7 +106,7 @@ export interface SessionContext<TWallet extends PrivyCantonBrowserWallet> {
   /** The parties of the current list a lookup found missing (replaced, never mutated, so the rows memo sees a change). */
   missingPartyIds: ReadonlySet<string>;
   error: CantonPrivySessionSnapshot<TWallet>["error"];
-  provider: CantonPrivyCip103Provider | null;
+  provider: Cip103Provider | null;
   buildIdentity: string | null;
   buildScope: AbortController | null;
   buildAttempt: number;

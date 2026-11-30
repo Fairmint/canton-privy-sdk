@@ -5,8 +5,8 @@ import {
 } from "../../../src/index.js";
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
-  CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
-  CANTON_PRIVY_MAX_PREPARED_TTL_MS,
+  DEFAULT_PREPARED_TTL_MS,
+  MAX_PREPARED_TTL_MS,
 } from "../../../src/index.js";
 import { createInMemoryCantonPrivyReplayStore } from "../../../src/server.js";
 import {
@@ -23,7 +23,7 @@ async function createKey() {
     "sign",
     "verify",
   ])) as CryptoKeyPair;
-  const publicKeyBase64 = bytesToBase64(
+  const publicKeyDer = bytesToBase64(
     new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)),
   );
   const sign = async (payload: Uint8Array) =>
@@ -35,9 +35,9 @@ async function createKey() {
       ),
     );
   return {
-    publicKeyBase64,
-    address: fingerprintEd25519PublicKey(publicKeyBase64),
-    partyId: `alice::${fingerprintEd25519PublicKey(publicKeyBase64)}`,
+    publicKeyDer,
+    address: fingerprintEd25519PublicKey(publicKeyDer),
+    partyId: `alice::${fingerprintEd25519PublicKey(publicKeyDer)}`,
     sign,
     signHex: async (hex: string) =>
       bytesToBase64(
@@ -66,7 +66,7 @@ function issueFor(issuer: CantonPrivyOperationIssuer, key: Key) {
     requestId: "request-1",
     purpose: "interactive-submission",
     partyId: key.partyId,
-    publicKeyBase64: key.publicKeyBase64,
+    publicKeyDer: key.publicKeyDer,
     synchronizerId: "global-domain::1220abcd",
     payloadHex: HASH_HEX,
     context: { action: "accept-mint-offer", amount: "10" },
@@ -79,7 +79,7 @@ async function submissionFor(key: Key, prepared: CantonPrivyPreparedOperation) {
     operationId: prepared.operationId,
     requestId: prepared.requestId,
     bindingToken: prepared.bindingToken,
-    publicKeyBase64: key.publicKeyBase64,
+    publicKeyDer: key.publicKeyDer,
     signatureBase64: await key.signHex(prepared.payloadHex),
   };
 }
@@ -91,7 +91,7 @@ describe("operation issuer", () => {
     const key = await createKey();
     const prepared = await issueFor(issuer, key);
     expect(prepared).toMatchObject({
-      protocol: "canton-privy",
+      protocol: "canton-privy-rpc",
       audience: "explorer",
       purpose: "interactive-submission",
       partyId: key.partyId,
@@ -134,7 +134,7 @@ describe("operation issuer", () => {
         operationId: reissued.operationId,
         requestId: reissued.requestId,
         bindingToken: reissued.bindingToken,
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         signatureBase64,
       }),
     ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
@@ -149,7 +149,7 @@ describe("operation issuer", () => {
       requestId: "request-1",
       purpose: "interactive-submission",
       partyId: `  ${key.partyId}\t`,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       synchronizerId: "global-domain::1220abcd",
       payloadHex: HASH_HEX,
     });
@@ -213,7 +213,7 @@ describe("operation issuer", () => {
     const base = {
       purpose: "interactive-submission" as const,
       partyId: key.partyId,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       synchronizerId: "global-domain::1220abcd",
       payloadHex: HASH_HEX,
     };
@@ -256,7 +256,7 @@ describe("operation issuer", () => {
       requestId: "request-2",
       purpose: "interactive-submission",
       partyId: key.partyId,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       synchronizerId: "global-domain::1220abcd",
       payloadHex: HASH_HEX,
     });
@@ -371,7 +371,7 @@ describe("operation issuer", () => {
         audience: "explorer",
         secret: SECRET,
         replayStore,
-        ttlMs: CANTON_PRIVY_MAX_PREPARED_TTL_MS + 1,
+        ttlMs: MAX_PREPARED_TTL_MS + 1,
       }),
     ).rejects.toMatchObject({
       code: "INVALID_SIGNING_REQUEST",
@@ -411,7 +411,7 @@ describe("prepared-operation lifetime", () => {
       requestId: "request-1",
       purpose: "interactive-submission",
       partyId: key.partyId,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       synchronizerId: "global-domain::1220abcd",
       payloadHex: HASH_HEX,
       notAfterMs,
@@ -419,8 +419,8 @@ describe("prepared-operation lifetime", () => {
   }
 
   it("defaults to 5 minutes and caps at 24 hours", () => {
-    expect(CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS).toBe(5 * 60_000);
-    expect(CANTON_PRIVY_MAX_PREPARED_TTL_MS).toBe(24 * 60 * 60_000);
+    expect(DEFAULT_PREPARED_TTL_MS).toBe(5 * 60_000);
+    expect(MAX_PREPARED_TTL_MS).toBe(24 * 60 * 60_000);
   });
 
   it("issues for the default lifetime when ttlMs is not given", async () => {
@@ -428,24 +428,24 @@ describe("prepared-operation lifetime", () => {
     const prepared = await issueFor(issuer, await createKey());
     expect(prepared.issuedAt).toBe(new Date(START).toISOString());
     expect(Date.parse(prepared.expiresAt) - Date.parse(prepared.issuedAt)).toBe(
-      CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
+      DEFAULT_PREPARED_TTL_MS,
     );
   });
 
   it("accepts a 24-hour lifetime, signable until it expires", async () => {
     const clock = { now: START };
-    const issuer = await issuerWith(clock, CANTON_PRIVY_MAX_PREPARED_TTL_MS);
+    const issuer = await issuerWith(clock, MAX_PREPARED_TTL_MS);
     const key = await createKey();
     const prepared = await issueFor(issuer, key);
     expect(prepared.expiresAt).toBe(
-      new Date(START + CANTON_PRIVY_MAX_PREPARED_TTL_MS).toISOString(),
+      new Date(START + MAX_PREPARED_TTL_MS).toISOString(),
     );
     const submission = await submissionFor(key, prepared);
     clock.now = Date.parse(prepared.expiresAt);
     await expect(issuer.verifySubmission(submission)).rejects.toMatchObject({
       code: "SIGNING_REQUEST_EXPIRED",
     });
-    clock.now = START + CANTON_PRIVY_MAX_PREPARED_TTL_MS - 60_000;
+    clock.now = START + MAX_PREPARED_TTL_MS - 60_000;
     await expect(issuer.verifySubmission(submission)).resolves.toMatchObject({
       operation: { operationId: prepared.operationId },
     });
@@ -453,7 +453,7 @@ describe("prepared-operation lifetime", () => {
 
   it("verifies a 24-hour operation on an instance whose own ttlMs is 1 minute", async () => {
     const clock = { now: START };
-    const long = await issuerWith(clock, CANTON_PRIVY_MAX_PREPARED_TTL_MS);
+    const long = await issuerWith(clock, MAX_PREPARED_TTL_MS);
     const short = await issuerWith(clock, 60_000);
     const key = await createKey();
     const prepared = await issueFor(long, key);
@@ -507,7 +507,7 @@ describe("prepared-operation lifetime", () => {
         requestId: "request-1",
         purpose: "interactive-submission",
         partyId: key.partyId,
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         synchronizerId: "global-domain::1220abcd",
         payloadHex: HASH_HEX,
         ttlMs,
@@ -588,7 +588,7 @@ describe("long-lived topology operations", () => {
       requestId: "party-1",
       purpose: "external-party-topology",
       partyId: key.partyId,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       synchronizerId: "global-domain::1220abcd",
       payloadHex: HASH_HEX,
       ttlMs: 7 * DAY,
@@ -603,7 +603,7 @@ describe("long-lived topology operations", () => {
         requestId: "tx-1",
         purpose: "interactive-submission",
         partyId: key.partyId,
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         synchronizerId: "global-domain::1220abcd",
         payloadHex: HASH_HEX,
         ttlMs: DAY + 1,
@@ -639,7 +639,7 @@ describe("long-lived topology operations", () => {
       requestId: "party-1",
       purpose: "external-party-topology",
       partyId: key.partyId,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       synchronizerId: "global-domain::1220abcd",
       payloadHex: HASH_HEX,
       ttlMs: 7 * DAY,
@@ -678,7 +678,7 @@ describe("long-lived topology operations", () => {
         requestId,
         purpose: "external-party-topology",
         partyId: key.partyId,
-        publicKeyBase64: key.publicKeyBase64,
+        publicKeyDer: key.publicKeyDer,
         synchronizerId: "global-domain::1220abcd",
         payloadHex: HASH_HEX,
       });

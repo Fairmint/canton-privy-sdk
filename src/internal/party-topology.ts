@@ -36,7 +36,7 @@ export interface ExpectedPartyTopology {
   /** `hint::fingerprint` of the caller's key. */
   readonly partyId: string;
   /** The caller's Ed25519 key, raw or DER, base64. */
-  readonly publicKeyBase64: string;
+  readonly publicKeyDer: string;
   /** The participant the backend talks to (`name::1220…`), the only one that may host the party. */
   readonly participantUid: string;
 }
@@ -100,7 +100,7 @@ function refusalOf(error: unknown): PartyTopologyCheck {
  * `verifyPartyOnboardingTopology` with this package's expectation: `ADD_REPLACE` serial 1 of a `PartyToParticipant` for
  * `expected.partyId` (whose namespace is the key's fingerprint), party threshold 1, hosted only by
  * `expected.participantUid` with `CONFIRMATION` (and, in v31, `ACTIVE`), whose only signing key, threshold 1, is
- * `expected.publicKeyBase64` as DER SPKI Ed25519 with Canton's three usages; last, the participant's multi-hash, which
+ * `expected.publicKeyDer` as DER SPKI Ed25519 with Canton's three usages; last, the participant's multi-hash, which
  * must be that of the transaction in lowercase hex. The cause names the first field that differs and never a value.
  */
 export function checkPartyTopology(
@@ -131,7 +131,7 @@ export function checkPartyTopology(
   }
   let publicKey: Uint8Array;
   try {
-    publicKey = base64ToBytes(expected.publicKeyBase64);
+    publicKey = base64ToBytes(expected.publicKeyDer);
   } catch {
     return refuse(
       "unexpected",

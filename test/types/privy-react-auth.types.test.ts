@@ -13,7 +13,7 @@ import { describe, expect, it } from "vitest";
 
 import type {
   CantonPrivyHookState,
-  CantonPrivyUserSignedWallet,
+  CantonPrivyUserWallet,
   PrivyUserLike,
 } from "../../src/browser.js";
 
@@ -27,7 +27,7 @@ function assignable(
   createWallet: PrivyCreateWallet,
   user: PrivyUser,
 ) {
-  const sign: CantonPrivyUserSignedWallet["signRawHash"] = signRawHash;
+  const sign: CantonPrivyUserWallet["signRawHash"] = signRawHash;
   const create: NonNullable<CantonPrivyHookState["createWallet"]> =
     createWallet;
   const linked: PrivyUserLike | null = user;

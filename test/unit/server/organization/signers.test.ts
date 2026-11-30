@@ -6,12 +6,12 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  CantonPrivyCip103Error,
+  CantonProviderError,
   CantonPrivyError,
-  type CantonPrivyCip103Command,
+  type Cip103Command,
 } from "../../../../src/index.js";
 import {
-  CANTON_PRIVY_ORGANIZATION_SIGNERS_MAX_TTL_MS,
+  ORGANIZATION_SIGNERS_MAX_TTL_MS,
   approveCantonPrivyOrganizationSigners,
   approveCantonPrivyOrganizationTransaction,
   proposeCantonPrivyOrganizationSigners,
@@ -23,7 +23,7 @@ import {
   createInMemoryCantonPrivyReplayStore,
   proposeCantonPrivyOrganizationParty,
   resumeCantonPrivyOrganizationParty,
-  type CantonPrivyManagedWallet,
+  type CantonPrivyServerWalletSpec,
   type CantonPrivyOrganizationPartyTicket,
   type CantonPrivyReplayStore,
   type PrivyIntentRecord,
@@ -50,7 +50,7 @@ const DAVE = "did:privy:dave";
 const MINT_OFFER =
   "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer";
 
-function mintOfferCommand(contractId = "00d1"): CantonPrivyCip103Command {
+function mintOfferCommand(contractId = "00d1"): Cip103Command {
   return {
     ExerciseCommand: {
       templateId: MINT_OFFER,
@@ -97,7 +97,7 @@ type SignersEnv = Awaited<ReturnType<typeof signersSetup>>;
 const REPLACE_BOB: CantonPrivyOrganizationSigners = {
   threshold: 2,
   userIds: [ALICE, CAROL, DAVE],
-  authorizationPublicKeysDerBase64: [],
+  authorizationPublicKeysDer: [],
 };
 
 function target(env: OrganizationEnv, to: CantonPrivyOrganizationSigners) {
@@ -147,7 +147,7 @@ function privyWrites(env: OrganizationEnv): number {
 
 async function proposeTransaction(
   env: SignersEnv,
-  wallet: CantonPrivyManagedWallet = env.wallet,
+  wallet: CantonPrivyServerWalletSpec = env.wallet,
   commandId = "org-cmd-1",
 ): Promise<CantonPrivyOrganizationTicket> {
   const status = await proposeCantonPrivyOrganizationTransaction({
@@ -232,15 +232,15 @@ describe("proposeCantonPrivyOrganizationSigners", () => {
         to,
       },
       intentStatus: "pending",
-      expiresAt: new Date(NOW + 3 * 24 * HOUR).toISOString(),
+      expiresAtMs: NOW + 3 * 24 * HOUR,
       approvals: [{ threshold: 2, approved: 0 }],
     });
     expect(env.privy.adapter.createKeyQuorumUpdateIntent).toHaveBeenCalledWith({
       keyQuorumId: "kq-acme",
       threshold: 2,
       userIds: [ALICE, CAROL, DAVE],
-      authorizationPublicKeysDerBase64: [],
-      expiresAt: new Date(NOW + 3 * 24 * HOUR).toISOString(),
+      authorizationPublicKeysDer: [],
+      expiresAtMs: NOW + 3 * 24 * HOUR,
     });
     expect(env.signersActor).toHaveBeenCalledTimes(1);
     expect(env.signersActor.mock.calls[0]?.[0]).toEqual({
@@ -257,9 +257,9 @@ describe("proposeCantonPrivyOrganizationSigners", () => {
     const to: CantonPrivyOrganizationSigners = {
       threshold: 3,
       userIds: [ALICE, BOB],
-      authorizationPublicKeysDerBase64: [
-        env.appKey.publicKeyDerBase64,
-        otherKey.publicKeyDerBase64,
+      authorizationPublicKeysDer: [
+        env.appKey.publicKeyDer,
+        otherKey.publicKeyDer,
       ],
     };
     const ticket = await propose(env, to);
@@ -268,9 +268,9 @@ describe("proposeCantonPrivyOrganizationSigners", () => {
       env.privy.adapter.createKeyQuorumUpdateIntent.mock.calls[0]?.[0],
     ).toMatchObject({
       threshold: 3,
-      authorizationPublicKeysDerBase64: [
-        env.appKey.publicKeyDerBase64,
-        otherKey.publicKeyDerBase64,
+      authorizationPublicKeysDer: [
+        env.appKey.publicKeyDer,
+        otherKey.publicKeyDer,
       ],
     });
   });
@@ -284,7 +284,7 @@ describe("proposeCantonPrivyOrganizationSigners", () => {
           to: {
             threshold: 2,
             userIds: [ALICE, BOB, CAROL],
-            authorizationPublicKeysDerBase64: [],
+            authorizationPublicKeysDer: [],
           },
         },
       ],
@@ -294,7 +294,7 @@ describe("proposeCantonPrivyOrganizationSigners", () => {
           to: {
             threshold: 2,
             userIds: [CAROL, BOB, ALICE],
-            authorizationPublicKeysDerBase64: [],
+            authorizationPublicKeysDer: [],
           },
         },
       ],
@@ -307,7 +307,7 @@ describe("proposeCantonPrivyOrganizationSigners", () => {
           to: {
             threshold: 1,
             userIds: [],
-            authorizationPublicKeysDerBase64: [],
+            authorizationPublicKeysDer: [],
           },
         },
       ],
@@ -316,7 +316,7 @@ describe("proposeCantonPrivyOrganizationSigners", () => {
         {
           to: {
             ...REPLACE_BOB,
-            authorizationPublicKeysDerBase64: ["not-a-key"],
+            authorizationPublicKeysDer: ["not-a-key"],
           },
         },
       ],
@@ -331,15 +331,12 @@ describe("proposeCantonPrivyOrganizationSigners", () => {
           to: {
             threshold: 1,
             userIds: [],
-            authorizationPublicKeysDerBase64: [env.appKey.publicKeyDerBase64],
+            authorizationPublicKeysDer: [env.appKey.publicKeyDer],
           },
         },
       ],
       ["a TTL under a minute", { ttlMs: 59_999 }],
-      [
-        "a TTL over 7 days",
-        { ttlMs: CANTON_PRIVY_ORGANIZATION_SIGNERS_MAX_TTL_MS + 1 },
-      ],
+      ["a TTL over 7 days", { ttlMs: ORGANIZATION_SIGNERS_MAX_TTL_MS + 1 }],
       ["no authorizeActor", { authorizeActor: undefined }],
       [
         "a wallet without keyQuorum",
@@ -424,7 +421,7 @@ describe("proposeCantonPrivyOrganizationSigners", () => {
         update: {
           threshold: 1,
           userIds: [MALLORY],
-          authorizationPublicKeysDerBase64: [],
+          authorizationPublicKeysDer: [],
         },
         status: "pending",
         expiresAtMs: NOW + HOUR,
@@ -668,7 +665,7 @@ describe("approving and adopting a signers change", () => {
     const ticket = await propose(member, {
       threshold: 2,
       userIds: [ALICE, BOB],
-      authorizationPublicKeysDerBase64: [member.appKey.publicKeyDerBase64],
+      authorizationPublicKeysDer: [member.appKey.publicKeyDer],
     });
     await expect(
       approveCantonPrivyOrganizationSigners({
@@ -1045,7 +1042,7 @@ describe("intents opened under the old signers", () => {
       wallet: { ...env.wallet, keyQuorum: to },
       ticket: transaction,
     }).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(CantonPrivyCip103Error);
+    expect(error).toBeInstanceOf(CantonProviderError);
     expect(error).toMatchObject({ code: -32002 });
     expect(String((error as Error).message)).not.toMatch(/nothing was/u);
     expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
@@ -1095,7 +1092,7 @@ describe("intents opened under the old signers", () => {
         approved: 2,
         keyQuorumId: "kq-acme",
         signedUserIds: [ALICE, DAVE],
-        signedAuthorizationPublicKeysDerBase64: [],
+        signedAuthorizationPublicKeysDer: [],
       },
     ]);
     await expect(
@@ -1120,7 +1117,7 @@ describe("intents opened under the old signers", () => {
         threshold: 2,
         approved: 2,
         signedUserIds: [],
-        signedAuthorizationPublicKeysDerBase64: [],
+        signedAuthorizationPublicKeysDer: [],
       },
     ]);
     await expect(
@@ -1183,7 +1180,7 @@ describe("intents opened under the old signers", () => {
                 threshold: 2,
                 approved: 2,
                 signedUserIds: [],
-                signedAuthorizationPublicKeysDerBase64: [],
+                signedAuthorizationPublicKeysDer: [],
               },
             ],
           }
@@ -1218,7 +1215,7 @@ describe("intents opened under the old signers", () => {
                 approved: 1,
                 keyQuorumId: "kq-delegate",
                 signedUserIds: ["did:privy:delegate"],
-                signedAuthorizationPublicKeysDerBase64: [],
+                signedAuthorizationPublicKeysDer: [],
               },
             ],
           }
@@ -1247,14 +1244,14 @@ describe("intents opened under the old signers", () => {
         approved: 1,
         keyQuorumId: "kq-delegate",
         signedUserIds: ["did:privy:delegate"],
-        signedAuthorizationPublicKeysDerBase64: [],
+        signedAuthorizationPublicKeysDer: [],
       },
       {
         threshold: 2,
         approved: 0,
         keyQuorumId: "kq-acme",
         signedUserIds: [],
-        signedAuthorizationPublicKeysDerBase64: [],
+        signedAuthorizationPublicKeysDer: [],
       },
     ]);
     await expect(
@@ -1366,7 +1363,7 @@ describe("recoverCantonPrivyOrganizationSigners", () => {
     const rejected = await propose(env, {
       threshold: 3,
       userIds: [ALICE, BOB, CAROL],
-      authorizationPublicKeysDerBase64: [],
+      authorizationPublicKeysDer: [],
     });
     await rejectCantonPrivyOrganizationSigners({
       ...env.signers(),
@@ -1416,11 +1413,11 @@ describe("recoverCantonPrivyOrganizationSigners", () => {
       keyQuorumId: env.quorum.keyQuorumId,
       threshold: 2,
       userIds: [ALICE, CAROL],
-      authorizationPublicKeysDerBase64: [],
+      authorizationPublicKeysDer: [],
     };
     const second = await env.privy.adapter.createKeyQuorumUpdateIntent({
       ...c,
-      expiresAt: new Date(NOW + HOUR).toISOString(),
+      expiresAtMs: NOW + HOUR,
     });
     await authorizeAtPrivy(env, second.intentId, [ALICE, CAROL]);
     expect(env.privy.quorum()).toEqual(c);

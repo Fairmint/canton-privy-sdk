@@ -3,8 +3,8 @@
 import { bytesToBase64 } from "../../core/encoding.js";
 import { CantonPrivyError } from "../../core/errors.js";
 import {
-  CantonPrivyCip103Error,
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+  CantonProviderError,
+  CIP103_ERROR_CODES as CODES,
 } from "../../core/rpc-errors.js";
 import type {
   CantonPrivyOperationReceipt,
@@ -39,8 +39,8 @@ export type CantonPrivyOrganizationStatus =
       readonly ticket: CantonPrivyOrganizationTicket;
       /** Privy's status: `pending` (waiting for approvals) or `processing` (signing). */
       readonly intentStatus: "pending" | "processing";
-      /** When the prepared operation (and Privy's intent) expire. */
-      readonly expiresAt: string;
+      /** When the prepared operation (and Privy's intent) expire, in Unix milliseconds. */
+      readonly expiresAtMs: number;
       /** Per quorum Privy asks, its threshold and the approvals it has so far. */
       readonly approvals: readonly {
         readonly threshold: number;
@@ -82,7 +82,7 @@ export async function organizationPartyStatus(
         ticket,
         partyId: prepared.partyId,
         intentStatus: record.status,
-        expiresAt: prepared.expiresAt,
+        expiresAtMs: Date.parse(prepared.expiresAt),
         approvals: approvalCounts(record.approvals),
       });
     case "rejected":
@@ -127,7 +127,7 @@ export async function organizationPartyStatus(
   // Verified here against the wallet's key over the exact multi-hash, and again by the backend.
   if (
     !(await verifyHashSignature({
-      publicKeyBase64: org.account.publicKeyBase64,
+      publicKeyDer: org.account.publicKeyDer,
       payloadHex: prepared.payloadHex,
       signatureBase64,
     }))
@@ -149,7 +149,7 @@ export async function organizationPartyStatus(
         operationId: prepared.operationId,
         requestId: prepared.requestId,
         bindingToken: prepared.bindingToken,
-        publicKeyBase64: org.account.publicKeyBase64,
+        publicKeyDer: org.account.publicKeyDer,
         signatureBase64,
         // Only an organization's proposal, so the backend asks `organization.authorizeActor` and claims it once.
         organization: true,
@@ -174,7 +174,7 @@ export async function organizationPartyStatus(
     receipt.requestId !== prepared.requestId ||
     receipt.partyId !== prepared.partyId
   ) {
-    throw new CantonPrivyCip103Error(
+    throw new CantonProviderError(
       CODES.resourceUnavailable,
       "The backend returned an invalid allocation receipt; the outcome is unknown.",
       { partyId: prepared.partyId },
@@ -183,7 +183,7 @@ export async function organizationPartyStatus(
   return Object.freeze({
     status: "allocated",
     partyId: prepared.partyId,
-    publicKeyBase64: org.account.publicKeyBase64,
+    publicKeyDer: org.account.publicKeyDer,
     outcome: receipt.outcome,
     ticket,
     receipt,
@@ -202,13 +202,13 @@ function organizationAllocationFailure(
 ): unknown {
   if (wasAbortedBeforeDispatch(error)) return error;
   if (
-    error instanceof CantonPrivyCip103Error &&
+    error instanceof CantonProviderError &&
     (error.code === CODES.resourceUnavailable ||
       error.data?.["submitted"] === false)
   ) {
     return error;
   }
-  return new CantonPrivyCip103Error(
+  return new CantonProviderError(
     CODES.resourceUnavailable,
     "The party allocation's outcome is unknown: it may have been allocated.",
     { partyId },
@@ -239,15 +239,14 @@ function currentSignersApproved(
   const users = new Set(approvals.flatMap((entry) => entry.signedUserIds));
   const keys = new Set(
     approvals.flatMap((entry) =>
-      entry.signedAuthorizationPublicKeysDerBase64.map(
+      entry.signedAuthorizationPublicKeysDer.map(
         (key) => canonicalP256Spki(key) ?? "",
       ),
     ),
   );
   const approved =
     quorum.userIds.filter((userId) => users.has(userId)).length +
-    quorum.authorizationPublicKeysDerBase64.filter((key) => keys.has(key))
-      .length;
+    quorum.authorizationPublicKeysDer.filter((key) => keys.has(key)).length;
   return approved >= quorum.threshold;
 }
 
@@ -287,7 +286,7 @@ function signersSuperseded(
 /** The backend closed the operation because the organization's signers changed since prepare (`superseded: true`). */
 function isSupersededRefusal(error: unknown): boolean {
   return (
-    error instanceof CantonPrivyCip103Error &&
+    error instanceof CantonProviderError &&
     error.data?.["superseded"] === true &&
     error.data["submitted"] === false
   );
@@ -351,7 +350,7 @@ export async function organizationStatus(
         status: "pending",
         ticket,
         intentStatus: record.status,
-        expiresAt: prepared.expiresAt,
+        expiresAtMs: Date.parse(prepared.expiresAt),
         approvals: approvalCounts(record.approvals),
       });
     case "rejected":
@@ -396,7 +395,7 @@ export async function organizationStatus(
   // Verified here against the party's key over the exact prepared hash, and again by the backend.
   if (
     !(await verifyHashSignature({
-      publicKeyBase64: org.account.publicKeyBase64,
+      publicKeyDer: org.account.publicKeyDer,
       payloadHex: prepared.payloadHex,
       signatureBase64,
     }))
@@ -418,7 +417,7 @@ export async function organizationStatus(
         operationId: prepared.operationId,
         requestId: prepared.requestId,
         bindingToken: prepared.bindingToken,
-        publicKeyBase64: org.account.publicKeyBase64,
+        publicKeyDer: org.account.publicKeyDer,
         signatureBase64,
         // Only an organization operation's token, so the backend asks `organization.authorizeActor` for `execute`.
         organization: true,
@@ -445,7 +444,7 @@ export async function organizationStatus(
     !Number.isSafeInteger(completionOffset) ||
     completionOffset < 0
   ) {
-    throw new CantonPrivyCip103Error(
+    throw new CantonProviderError(
       CODES.resourceUnavailable,
       "The backend returned an invalid execution result; the outcome is unknown.",
     );
@@ -470,7 +469,7 @@ function organizationExecuteFailure(
   operationId: string,
 ): unknown {
   if (wasAbortedBeforeDispatch(error)) return error;
-  if (error instanceof CantonPrivyCip103Error) {
+  if (error instanceof CantonProviderError) {
     if (
       error.code === CODES.resourceUnavailable ||
       error.code === CODES.transactionRejected ||
@@ -479,7 +478,7 @@ function organizationExecuteFailure(
       return error;
     }
   }
-  return new CantonPrivyCip103Error(
+  return new CantonProviderError(
     CODES.resourceUnavailable,
     "The transaction outcome is unknown; do not automatically resubmit.",
     { operationId },

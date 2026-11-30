@@ -13,7 +13,7 @@ import {
   type PreparedTransactionMetadata,
 } from "@fairmint/canton-protocol/transaction";
 
-import { CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
+import { MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
 
 /** The participant's hash as the backend takes it: 32 bytes as hex, either case (surrounding whitespace trimmed). */
 const PREPARED_HASH_HEX = /^[0-9a-fA-F]{64}$/u;
@@ -141,13 +141,13 @@ export async function checkPreparedTransaction(
 ): Promise<PreparedTransactionCheck> {
   if (
     typeof preparedTransaction === "string" &&
-    preparedTransaction.length > CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH
+    preparedTransaction.length > MAX_BINDING_TOKEN_LENGTH
   ) {
     return {
       ok: false,
       reason: "too-large",
       cause: new Error(
-        `The prepared transaction is longer than ${String(CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH)} characters.`,
+        `The prepared transaction is longer than ${String(MAX_BINDING_TOKEN_LENGTH)} characters.`,
       ),
     };
   }

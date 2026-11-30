@@ -1,14 +1,14 @@
 /** Organization transactions: proposed, approved by the quorum's members over time through a Privy intent, executed. */
 
 import type {
-  CantonPrivyCip103Command,
-  CantonPrivyCip103DisclosedContract,
+  Cip103Command,
+  Cip103DisclosedContract,
 } from "../../core/cip103-types.js";
 import { CantonPrivyError } from "../../core/errors.js";
 import { deriveCantonPrivyStableId } from "../../core/privy-keys.js";
 import {
-  CantonPrivyCip103Error,
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+  CantonProviderError,
+  CIP103_ERROR_CODES as CODES,
 } from "../../core/rpc-errors.js";
 import type { CantonPrivyPreparedOperation } from "../../core/wire.js";
 import {
@@ -22,8 +22,8 @@ import {
 } from "../../internal/cip103.js";
 import { throwIfAborted } from "../../provider/seam.js";
 import {
-  CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS,
-  type CantonPrivyCip103Backend,
+  ORGANIZATION_MAX_TTL_MS,
+  type CantonPrivyBackend,
   type CantonPrivyOrganizationOperationKind,
 } from "../backend/options.js";
 import {
@@ -31,8 +31,8 @@ import {
   validateQuorumApprovalUsers,
 } from "../managed/seam.js";
 import type {
-  CantonPrivyManagedAuth,
-  CantonPrivyManagedWallet,
+  CantonPrivyServerWalletAuth,
+  CantonPrivyServerWalletSpec,
   PrivyRawSignIntentRecord,
 } from "../managed/types.js";
 import {
@@ -56,17 +56,17 @@ import { openOrganization, type OrganizationContext } from "./wallet.js";
 
 /** What every organization call takes: the wallet (with `keyQuorum`), the party and the backend, and the caller. */
 export interface CantonPrivyOrganizationOptions<TAuth> {
-  /** A `privy-managed` wallet with `keyQuorum`, and an adapter with the intent methods. */
-  readonly wallet: CantonPrivyManagedWallet;
+  /** A `server` wallet with `keyQuorum`, and an adapter with the intent methods. */
+  readonly wallet: CantonPrivyServerWalletSpec;
   readonly audience: string;
   /** The organization's party: its namespace must be the wallet key's fingerprint. */
   readonly partyId: string;
-  readonly backend: CantonPrivyCip103Backend<TAuth>;
+  readonly backend: CantonPrivyBackend<TAuth>;
   /**
    * The caller acting now (the proposer, the approving member or delegate, or the job that resumes), as the backend's
    * `resolveAccount` and `organization.authorizeActor` see it. Never derive it from request input.
    */
-  readonly auth: CantonPrivyManagedAuth<TAuth>;
+  readonly auth: CantonPrivyServerWalletAuth<TAuth>;
   readonly now?: () => number;
   readonly signal?: AbortSignal;
 }
@@ -92,10 +92,10 @@ export type CantonPrivyOrganizationTransactionOptions<TAuth> =
     /** How long the members have to approve: the prepared operation's lifetime and the intent's expiry. */
     readonly ttlMs: number;
     /** Exactly one Ledger API command, acting as the organization's party. */
-    readonly command: CantonPrivyCip103Command;
+    readonly command: Cip103Command;
     /** Defaults to a random ID. */
     readonly commandId?: string;
-    readonly disclosedContracts?: readonly CantonPrivyCip103DisclosedContract[];
+    readonly disclosedContracts?: readonly Cip103DisclosedContract[];
     readonly synchronizerId?: string;
     readonly packageIdSelectionPreference?: readonly string[];
   };
@@ -133,7 +133,7 @@ export async function prepareCantonPrivyOrganizationTransaction<TAuth>(
     typeof ttlMs !== "number" ||
     !Number.isSafeInteger(ttlMs) ||
     ttlMs < MIN_ORGANIZATION_TTL_MS ||
-    ttlMs > CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS
+    ttlMs > ORGANIZATION_MAX_TTL_MS
   ) {
     throw invalid("ttlMs must be an integer from 1 minute to 24 hours.");
   }
@@ -190,7 +190,7 @@ export async function prepareCantonPrivyOrganizationTransaction<TAuth>(
   try {
     prepared = validatePreparedOperation(preparedRaw, {
       audience: org.audience,
-      publicKeyBase64: org.account.publicKeyBase64,
+      publicKeyDer: org.account.publicKeyDer,
       maxTtlMs: ttlMs,
       now: org.now,
       purpose: "interactive-submission",
@@ -276,7 +276,7 @@ export async function openCantonPrivyOrganizationIntent<TAuth>(
       org.adapter.createRawSignIntent!.call(org.spec.privy, {
         walletId: org.wallet.walletId,
         payloadHex: prepared.payloadHex,
-        expiresAt: prepared.expiresAt,
+        expiresAtMs: Date.parse(prepared.expiresAt),
         idempotencyKey: deriveCantonPrivyStableId("privy_raw_sign_intent", [
           org.wallet.walletId,
           prepared.operationId,
@@ -514,8 +514,8 @@ export async function rejectAuthenticated(
 }
 
 /** -32002 for a rejection that found the intent already signed: the transaction may have been submitted. */
-function signedAlready(operationId: string): CantonPrivyCip103Error {
-  return new CantonPrivyCip103Error(
+function signedAlready(operationId: string): CantonProviderError {
+  return new CantonProviderError(
     CODES.resourceUnavailable,
     "The Privy intent was already signed, so the transaction may have been submitted; its outcome is unknown.",
     { operationId },

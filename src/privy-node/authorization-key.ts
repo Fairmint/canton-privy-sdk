@@ -2,18 +2,18 @@
 
 import { base64ToBytes, bytesToBase64 } from "../core/encoding.js";
 import { CantonPrivyError } from "../core/errors.js";
-import type { PrivyManagedAuthorizationKeyRef } from "../server/managed/types.js";
+import type { PrivyAuthorizationKeyRef } from "../server/managed/types.js";
 import { isRecord } from "./records.js";
 
 /**
- * The {@link PrivyManagedAuthorizationKeyRef} of a Privy authorization private key (base64 PKCS#8 P-256, as Privy's
+ * The {@link PrivyAuthorizationKeyRef} of a Privy authorization private key (base64 PKCS#8 P-256, as Privy's
  * dashboard and `generateP256KeyPair` give it; whitespace and a `wallet-auth:` prefix are ignored): its public key, as
  * the base64 DER SPKI Privy names the wallet's owner with. The private key is neither returned nor kept.
  */
 export async function privyNodeAuthorizationKey(input: {
   readonly keyRef: string;
   readonly privateKey: string;
-}): Promise<PrivyManagedAuthorizationKeyRef> {
+}): Promise<PrivyAuthorizationKeyRef> {
   const unavailable = () =>
     new CantonPrivyError(
       "AUTHORIZATION_KEY_UNAVAILABLE",
@@ -62,7 +62,7 @@ export async function privyNodeAuthorizationKey(input: {
     const spki = new Uint8Array(
       await globalThis.crypto.subtle.exportKey("spki", publicKey),
     );
-    return { keyRef, publicKeyDerBase64: bytesToBase64(spki) };
+    return { keyRef, publicKeyDer: bytesToBase64(spki) };
   } catch {
     throw unavailable();
   }

@@ -7,12 +7,12 @@ import type {
   Wallet,
 } from "@privy-io/node";
 import { CantonPrivyError } from "../core/errors.js";
-import { privyCantonPublicKeyToBase64 } from "../core/privy-keys.js";
+import { privyCantonPublicKeyToDer } from "../core/privy-keys.js";
 import type {
   NonEmptyStrings,
   PrivyIntentRecord,
-  PrivyManagedWalletAdapter,
-  PrivyManagedWalletRecord,
+  CantonPrivyServerWalletAdapter,
+  PrivyServerWalletRecord,
 } from "../server/managed/types.js";
 import type { PrivyNodeClient } from "./client.js";
 import {
@@ -24,7 +24,7 @@ import {
   toIntentRecord,
 } from "./records.js";
 
-export interface PrivyNodeManagedWalletAdapterOptions {
+export interface PrivyNodeServerWalletAdapterOptions {
   /** The app's `PrivyClient` (`new PrivyClient({ appId, appSecret })`). Keep its `logLevel` below `debug`. */
   readonly client: PrivyNodeClient;
   /**
@@ -43,7 +43,7 @@ export interface PrivyNodeManagedWalletAdapterOptions {
 }
 
 /**
- * A {@link PrivyManagedWalletAdapter} over `@privy-io/node`:
+ * A {@link CantonPrivyServerWalletAdapter} over `@privy-io/node`:
  *
  * - `findWalletByExternalId` lists Privy's wallets by `external_id`, archived ones included, for any chain type. Two
  *   wallets for one ID are `PRIVY_INVALID_RESPONSE`; an archived wallet is `WALLET_OWNERSHIP_MISMATCH` (restored in
@@ -55,7 +55,7 @@ export interface PrivyNodeManagedWalletAdapterOptions {
  *   with a non-empty `override_policy_ids` (a policy Privy enforces for that signer instead of the wallet's, which the
  *   core's exact policy check would not cover); a malformed one is `PRIVY_INVALID_RESPONSE`.
  * - The owner is read from the wallet's key quorum (`owner_id`): exactly one authorization key, threshold 1 (or none),
- *   no users and no nested quorums is a single-key owner (`ownerAuthorizationPublicKeyDerBase64`); anything else is
+ *   no users and no nested quorums is a single-key owner (`ownerAuthorizationPublicKeyDer`); anything else is
  *   reported as `ownerKeyQuorum` (ID, threshold, user IDs, keys, nested quorum IDs), and Privy's `additional_signers`
  *   as `additionalSignerIds`. The core checks either exactly against the configured wallet, so an organization quorum
  *   of exactly one authorization key and nobody else reads as a single-key owner and is refused for a `keyQuorum`
@@ -86,9 +86,9 @@ export interface PrivyNodeManagedWalletAdapterOptions {
  * quorum-owned policy shape and key-quorum create deduplication. This adapter itself, including the synchronous quorum
  * `rawSign` and the key-reference `authorizeIntent`, is tested against a fake Privy only until it runs on DevNet.
  */
-export function createPrivyNodeManagedWalletAdapter(
-  options: PrivyNodeManagedWalletAdapterOptions,
-): PrivyManagedWalletAdapter {
+export function createPrivyNodeServerWalletAdapter(
+  options: PrivyNodeServerWalletAdapterOptions,
+): CantonPrivyServerWalletAdapter {
   if (
     !isRecord(options) ||
     !isRecord(options.client) ||
@@ -127,7 +127,7 @@ export function createPrivyNodeManagedWalletAdapter(
   async function toRecord(
     wallet: Wallet,
     signal: AbortSignal | undefined,
-  ): Promise<PrivyManagedWalletRecord> {
+  ): Promise<PrivyServerWalletRecord> {
     if (!isRecord(wallet)) throw invalidWallet();
     // Only Privy's canton wallet: its address is the key's Canton fingerprint (which the core checks exactly).
     if (wallet.chain_type !== "canton") {
@@ -202,16 +202,16 @@ export function createPrivyNodeManagedWalletAdapter(
       throw privyFailure(error, "wallet", "wallet owner lookup");
     }
     const owner = readKeyQuorum(quorum, wallet.owner_id);
-    let publicKeyBase64: string;
+    let publicKeyDer: string;
     try {
-      publicKeyBase64 = privyCantonPublicKeyToBase64(wallet.public_key ?? "");
+      publicKeyDer = privyCantonPublicKeyToDer(wallet.public_key ?? "");
     } catch {
       throw invalidWallet();
     }
-    const [onlyKey] = owner.authorizationPublicKeysDerBase64;
+    const [onlyKey] = owner.authorizationPublicKeysDer;
     const singleKey =
       onlyKey !== undefined &&
-      owner.authorizationPublicKeysDerBase64.length === 1 &&
+      owner.authorizationPublicKeysDer.length === 1 &&
       owner.threshold === 1 &&
       owner.userIds.length === 0 &&
       (owner.nestedKeyQuorumIds ?? []).length === 0;
@@ -219,9 +219,9 @@ export function createPrivyNodeManagedWalletAdapter(
       walletId: wallet.id,
       externalId: wallet.external_id ?? "",
       address: wallet.address,
-      publicKeyBase64,
+      publicKeyDer,
       ...(singleKey
-        ? { ownerAuthorizationPublicKeyDerBase64: onlyKey }
+        ? { ownerAuthorizationPublicKeyDer: onlyKey }
         : { ownerKeyQuorum: owner }),
       additionalSignerIds,
       policyIds: (Array.isArray(wallet.policy_ids)
@@ -284,7 +284,7 @@ export function createPrivyNodeManagedWalletAdapter(
           chain_type: "canton",
           external_id: input.externalId,
           display_name: input.displayName,
-          owner: { public_key: input.ownerAuthorizationPublicKeyDerBase64 },
+          owner: { public_key: input.ownerAuthorizationPublicKeyDer },
           policy_ids: [...input.policyIds],
           idempotency_key: input.idempotencyKey,
         });
@@ -340,7 +340,7 @@ export function createPrivyNodeManagedWalletAdapter(
         response = await client.wallets().rawSign(input.walletId, {
           params: { hash: `0x${input.payloadHex}` },
           idempotency_key: input.idempotencyKey,
-          request_expiry: Date.parse(input.expiresAt),
+          request_expiry: input.expiresAtMs,
           authorization_context: tracked.context,
         });
       } catch (error) {
@@ -363,13 +363,13 @@ export function createPrivyNodeManagedWalletAdapter(
       return { signatureHex: response.signature };
     },
 
-    async createRawSignIntent({ walletId, payloadHex, expiresAt }) {
-      const requestExpiry = Date.parse(expiresAt);
-      if (!Number.isFinite(requestExpiry)) {
+    async createRawSignIntent({ walletId, payloadHex, expiresAtMs }) {
+      const requestExpiry = expiresAtMs;
+      if (!Number.isSafeInteger(requestExpiry)) {
         throw new CantonPrivyError(
           "INVALID_SIGNING_REQUEST",
           "input",
-          "expiresAt must be an ISO timestamp.",
+          "expiresAtMs must be a whole number of Unix milliseconds.",
         );
       }
       // Privy's intent create takes no abort signal or idempotency key; the core races the abort itself.
@@ -436,15 +436,15 @@ export function createPrivyNodeManagedWalletAdapter(
       keyQuorumId,
       threshold,
       userIds,
-      authorizationPublicKeysDerBase64,
-      expiresAt,
+      authorizationPublicKeysDer,
+      expiresAtMs,
     }) {
-      const requestExpiry = Date.parse(expiresAt);
-      if (!Number.isFinite(requestExpiry)) {
+      const requestExpiry = expiresAtMs;
+      if (!Number.isSafeInteger(requestExpiry)) {
         throw new CantonPrivyError(
           "INVALID_SIGNING_REQUEST",
           "input",
-          "expiresAt must be an ISO timestamp.",
+          "expiresAtMs must be a whole number of Unix milliseconds.",
         );
       }
       // The whole end state, so the update means the same whatever Privy's PATCH keeps; never `display_name`, which the
@@ -454,7 +454,7 @@ export function createPrivyNodeManagedWalletAdapter(
           client.intents().updateKeyQuorum(keyQuorumId, {
             authorization_threshold: threshold,
             user_ids: [...userIds],
-            public_keys: [...authorizationPublicKeysDerBase64],
+            public_keys: [...authorizationPublicKeysDer],
             key_quorum_ids: [],
             request_expiry: requestExpiry,
           }),

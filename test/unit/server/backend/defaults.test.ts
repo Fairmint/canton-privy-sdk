@@ -3,16 +3,16 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   bytesToBase64,
-  type CantonPrivyCip103Account,
-  type CantonPrivyCip103Command,
+  type Cip103Account,
+  type Cip103Command,
 } from "../../../../src/index.js";
 import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-protocol/party";
 import {
-  createCantonPrivyCip103Backend,
-  type CantonPrivyCip103ErrorEvent,
+  createCantonPrivyBackend,
+  type CantonPrivyBackendErrorEvent,
 } from "../../../../src/server.js";
 import {
-  createNodeSdkCip103Ledger,
+  createNodeSdkLedgerPort,
   type CantonPrivyNodeSdkLedgerClient,
 } from "../../../../src/node-sdk.js";
 import {
@@ -31,7 +31,7 @@ const ALLOCATION_FACTORY =
   "#utility-registry-app-v0:Utility.Registry.App.V0.Service.AllocationFactory:AllocationFactory";
 const ADMIN = `registrar::1220${"1".repeat(64)}`;
 
-function mintAccept(contractId = "00d1"): CantonPrivyCip103Command {
+function mintAccept(contractId = "00d1"): Cip103Command {
   return {
     ExerciseCommand: {
       templateId: MINT_OFFER,
@@ -44,26 +44,20 @@ function mintAccept(contractId = "00d1"): CantonPrivyCip103Command {
   };
 }
 
-function envelope(
-  op: string,
-  account: CantonPrivyCip103Account,
-  params: unknown,
-) {
-  return { protocol: "canton-privy-cip103", version: 1, op, account, params };
+function envelope(op: string, account: Cip103Account, params: unknown) {
+  return { protocol: "canton-privy-rpc", version: 1, op, account, params };
 }
 
-function accountOf(key: TestKey): CantonPrivyCip103Account {
-  return { partyId: key.partyId, publicKeyBase64: key.publicKeyBase64 };
+function accountOf(key: TestKey): Cip103Account {
+  return { partyId: key.partyId, publicKeyDer: key.publicKeyDer };
 }
 
 async function backendWith(
-  options: Partial<
-    Parameters<typeof createCantonPrivyCip103Backend<string>>[0]
-  > = {},
+  options: Partial<Parameters<typeof createCantonPrivyBackend<string>>[0]> = {},
 ) {
   const ledger = createTestLedger();
   const partyLedger = createTestPartyLedger();
-  const backend = await createCantonPrivyCip103Backend<string>({
+  const backend = await createCantonPrivyBackend<string>({
     audience: AUDIENCE,
     secret: SECRET,
     ledger,
@@ -136,7 +130,7 @@ describe("backend synchronizer default", () => {
   it("refuses none or several connected synchronizers with -32603, not submitted, and reports why", async () => {
     const key = await createEd25519Key();
     for (const ids of [[], ["a", "b"]]) {
-      const events: CantonPrivyCip103ErrorEvent[] = [];
+      const events: CantonPrivyBackendErrorEvent[] = [];
       const ledger = createTestLedger();
       const connectedSynchronizers = vi.fn(async () => ids);
       const { backend } = await backendWith({
@@ -160,7 +154,7 @@ describe("backend synchronizer default", () => {
       expect(connectedSynchronizers).toHaveBeenCalledTimes(2);
     }
     // A throwing lookup is the same refusal, with its error as the cause.
-    const events: CantonPrivyCip103ErrorEvent[] = [];
+    const events: CantonPrivyBackendErrorEvent[] = [];
     const failure = new Error("participant down");
     const { backend } = await backendWith({
       ledger: {
@@ -187,7 +181,7 @@ describe("backend synchronizer default", () => {
 
   it("requires synchronizerId when the ledger cannot list its synchronizers", async () => {
     await expect(
-      createCantonPrivyCip103Backend<string>({
+      createCantonPrivyBackend<string>({
         audience: AUDIENCE,
         secret: SECRET,
         ledger: createTestLedger(),
@@ -245,7 +239,7 @@ describe("backend replay store default", () => {
       operationId: prepared.result.operationId,
       requestId: prepared.result.requestId,
       bindingToken: prepared.result.bindingToken,
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       signatureBase64: bytesToBase64(
         await key.sign(fromHex(prepared.result.payloadHex)),
       ),
@@ -262,7 +256,7 @@ describe("backend replay store default", () => {
 
 describe("backend authorize hook", () => {
   /** node-sdk's `requestBurn` command for `holder`. */
-  const burn = (holder: string): CantonPrivyCip103Command => ({
+  const burn = (holder: string): Cip103Command => ({
     ExerciseCommand: {
       templateId: ALLOCATION_FACTORY,
       contractId: "00a1",
@@ -310,14 +304,12 @@ describe("backend authorize hook", () => {
         auth: "session",
         account: {
           partyId: key.partyId,
-          publicKeyBase64: normalizeEd25519PublicKeyForCanton(
-            key.publicKeyBase64,
-          ),
+          publicKeyDer: normalizeEd25519PublicKeyForCanton(key.publicKeyDer),
         },
         command: mintAccept(),
         disclosedContracts: [],
         action: expect.objectContaining({
-          action: "acceptMintOffer",
+          action: "mintOffer.accept",
         }) as unknown,
       }),
     );
@@ -340,7 +332,7 @@ describe("backend authorize hook", () => {
     await expect(prepareFor(truthy.backend, key)).resolves.toMatchObject({
       body: { error: { code: -32000 } },
     });
-    const events: CantonPrivyCip103ErrorEvent[] = [];
+    const events: CantonPrivyBackendErrorEvent[] = [];
     const failure = new Error("policy service down");
     const throwing = await backendWith({
       synchronizerId: "s1",
@@ -376,7 +368,7 @@ describe("backend authorize hook", () => {
     const key = await createEd25519Key();
     const seen: unknown[] = [];
     const ledger = createTestLedger();
-    const backend = await createCantonPrivyCip103Backend<string>({
+    const backend = await createCantonPrivyBackend<string>({
       audience: AUDIENCE,
       secret: SECRET,
       ledger,
@@ -385,18 +377,18 @@ describe("backend authorize hook", () => {
       // No authorizeCommand: the default token-wallet policy runs after the hook.
       authorize: ({ action }) => {
         seen.push(action);
-        return action?.action !== "requestBurn";
+        return action?.action !== "burn.request";
       },
     });
     await expect(
       prepareFor(backend, key, { command: burn(key.partyId) }),
     ).resolves.toMatchObject({ body: { error: { code: -32000 } } });
     expect(seen).toEqual([
-      expect.objectContaining({ action: "requestBurn", amount: "3.0" }),
+      expect.objectContaining({ action: "burn.request", amount: "3.0" }),
     ]);
     expect(ledger.prepareSubmission).not.toHaveBeenCalled();
     // A command that is no token-wallet action reaches the hook as null, and the default policy still refuses it.
-    const other: CantonPrivyCip103Command = {
+    const other: Cip103Command = {
       ExerciseCommand: {
         templateId: "#other:Mod:Tmpl",
         contractId: "00e1",
@@ -415,7 +407,7 @@ describe("backend authorize hook", () => {
   });
 });
 
-describe("createNodeSdkCip103Ledger connectedSynchronizers", () => {
+describe("createNodeSdkLedgerPort connectedSynchronizers", () => {
   function client(
     answer: unknown,
     party?: () => string,
@@ -445,7 +437,7 @@ describe("createNodeSdkCip103Ledger connectedSynchronizers", () => {
         { synchronizerAlias: "other", synchronizerId: "b::1220" },
       ],
     });
-    const ledger = createNodeSdkCip103Ledger({
+    const ledger = createNodeSdkLedgerPort({
       ledgerClient,
       userId: "app-user",
       synchronizerParty: "operator::1220ab&x=1",
@@ -465,7 +457,7 @@ describe("createNodeSdkCip103Ledger connectedSynchronizers", () => {
       () => "operator::1220ab",
     );
     await expect(
-      createNodeSdkCip103Ledger({
+      createNodeSdkLedgerPort({
         ledgerClient: configured,
         userId: "u",
       }).connectedSynchronizers(),
@@ -478,7 +470,7 @@ describe("createNodeSdkCip103Ledger connectedSynchronizers", () => {
       }),
     ]) {
       await expect(
-        createNodeSdkCip103Ledger({
+        createNodeSdkLedgerPort({
           ledgerClient,
           userId: "u",
         }).connectedSynchronizers(),
@@ -486,7 +478,7 @@ describe("createNodeSdkCip103Ledger connectedSynchronizers", () => {
       expect(ledgerClient.gets).toEqual([]);
     }
     await expect(
-      createNodeSdkCip103Ledger({
+      createNodeSdkLedgerPort({
         ledgerClient: client({ unexpected: true }, () => "p::1220"),
         userId: "u",
       }).connectedSynchronizers(),
@@ -504,8 +496,8 @@ describe("createNodeSdkCip103Ledger connectedSynchronizers", () => {
       },
       () => "operator::1220ab",
     );
-    const nodeSdk = createNodeSdkCip103Ledger({ ledgerClient, userId: "u" });
-    const backend = await createCantonPrivyCip103Backend<string>({
+    const nodeSdk = createNodeSdkLedgerPort({ ledgerClient, userId: "u" });
+    const backend = await createCantonPrivyBackend<string>({
       audience: AUDIENCE,
       secret: SECRET,
       ledger: nodeSdk,
@@ -536,7 +528,7 @@ describe("backend onError subject", () => {
     const named = await backendWith({
       synchronizerId: "s1",
       resolveAccount: async () => null,
-      onError: record as (event: CantonPrivyCip103ErrorEvent) => void,
+      onError: record as (event: CantonPrivyBackendErrorEvent) => void,
       subjectOf: (auth) => `user:${auth.length}`,
     });
     await prepareFor(named.backend, key);
@@ -548,7 +540,7 @@ describe("backend onError subject", () => {
     const throwing = await backendWith({
       synchronizerId: "s1",
       resolveAccount: async () => null,
-      onError: record as (event: CantonPrivyCip103ErrorEvent) => void,
+      onError: record as (event: CantonPrivyBackendErrorEvent) => void,
       subjectOf: () => {
         throw new Error("no subject");
       },

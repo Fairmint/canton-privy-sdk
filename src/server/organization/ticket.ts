@@ -2,15 +2,15 @@
 
 import { CantonPrivyError } from "../../core/errors.js";
 import {
-  CantonPrivyCip103Error,
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+  CantonProviderError,
+  CIP103_ERROR_CODES as CODES,
 } from "../../core/rpc-errors.js";
 import type { CantonPrivyPreparedOperation } from "../../core/wire.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { sameKey } from "../../internal/issuer.js";
 import { parseCantonPrivyPreparedOperation } from "../../internal/operation.js";
 import {
-  CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS,
+  ORGANIZATION_MAX_TTL_MS,
   type CantonPrivyOrganizationOperationKind,
 } from "../backend/options.js";
 import { validateRequiredString } from "../ledger-shared.js";
@@ -112,10 +112,10 @@ function parseOrganizationPrepared(
     prepared.audience !== org.audience ||
     prepared.purpose !== "interactive-submission" ||
     prepared.partyId !== org.account.partyId ||
-    !sameKey(prepared.publicKeyBase64, org.account.publicKeyBase64) ||
+    !sameKey(prepared.publicKeyDer, org.account.publicKeyDer) ||
     !Number.isFinite(lifetime) ||
     lifetime <= 0 ||
-    lifetime > CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS
+    lifetime > ORGANIZATION_MAX_TTL_MS
   ) {
     throw invalidOrganizationRecord(
       `The organization ${label}'s prepared operation is not this party's.`,
@@ -193,8 +193,8 @@ export async function authenticateOrganizationTicket<
 }
 
 /** -32002 for an operation already closed or submitted: the replay store cannot tell which. */
-export function closedOrSubmitted(operationId: string): CantonPrivyCip103Error {
-  return new CantonPrivyCip103Error(
+export function closedOrSubmitted(operationId: string): CantonProviderError {
+  return new CantonProviderError(
     CODES.resourceUnavailable,
     "This operation was already closed or submitted; its outcome is unknown.",
     { operationId },

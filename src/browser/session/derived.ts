@@ -1,11 +1,11 @@
 /** The session's derived state: the selected wallet, its key and party choices, the phase and the snapshot. */
 
-import { privyCantonWalletPublicKeyBase64 } from "../../core/privy-keys.js";
+import { privyCantonWalletPublicKeyDer } from "../../core/privy-keys.js";
 import { cantonPublicKeyFingerprint } from "../../internal/keys.js";
 import { notifyListeners } from "../../internal/observable.js";
 import { cantonPrivyPartyChoices } from "../../internal/party-choice.js";
 import {
-  hasLinkedCantonEmbeddedWallet,
+  hasLinkedPrivyCantonEmbeddedWallet,
   isPrivyCantonEmbeddedWallet,
   type PrivyCantonBrowserWallet,
   privyCantonEmbeddedWallets,
@@ -179,10 +179,10 @@ export function walletKey<TWallet extends PrivyCantonBrowserWallet>(
 ): WalletKey | null {
   if (!isPrivyCantonEmbeddedWallet(wallet)) return null;
   try {
-    const publicKeyBase64 = privyCantonWalletPublicKeyBase64(wallet);
+    const publicKeyDer = privyCantonWalletPublicKeyDer(wallet);
     return {
-      publicKeyBase64,
-      fingerprint: cantonPublicKeyFingerprint(publicKeyBase64),
+      publicKeyDer,
+      fingerprint: cantonPublicKeyFingerprint(publicKeyDer),
     };
   } catch {
     return null;
@@ -276,7 +276,7 @@ export function createHeld<TWallet extends PrivyCantonBrowserWallet>(
     embeddedSelected(session) ||
     session.createdWallet !== null ||
     session.createInFlight ||
-    hasLinkedCantonEmbeddedWallet(session.hook?.user)
+    hasLinkedPrivyCantonEmbeddedWallet(session.hook?.user)
   );
 }
 

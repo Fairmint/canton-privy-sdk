@@ -1,24 +1,24 @@
 /** Organization wallets: a `canton` wallet owned by a Privy key quorum, and the context its operations share. */
 
 import { readPartyNamespace } from "@fairmint/canton-protocol/party";
-import type { CantonPrivyCip103Account } from "../../core/cip103-types.js";
+import type { Cip103Account } from "../../core/cip103-types.js";
 import { CantonPrivyError } from "../../core/errors.js";
-import type { CantonPrivyCip103Client } from "../../core/wire.js";
+import type { CantonPrivyTransport } from "../../core/wire.js";
 import { isBoundedIdentifier } from "../../internal/cip103.js";
 import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,
 } from "../../internal/keys.js";
 import { requireWalletKind, validateIdentifier } from "../../provider/seam.js";
-import type { CantonPrivyCip103Backend } from "../backend/options.js";
-import { createInProcessCip103Client } from "../managed/provider.js";
+import type { CantonPrivyBackend } from "../backend/options.js";
+import { createInProcessTransport } from "../managed/provider.js";
 import type {
-  CantonPrivyManagedAuth,
-  CantonPrivyManagedWallet,
+  CantonPrivyServerWalletAuth,
+  CantonPrivyServerWalletSpec,
   ManagedSpec,
   PrivyKeyQuorumOwner,
-  PrivyManagedWalletAdapter,
-  PrivyManagedWalletRecord,
+  CantonPrivyServerWalletAdapter,
+  PrivyServerWalletRecord,
 } from "../managed/types.js";
 import {
   resolveManagedAuth,
@@ -35,7 +35,7 @@ export interface CantonPrivyOrganizationWallet {
   /** Privy's wallet ID. */
   readonly walletId: string;
   /** The wallet's Ed25519 key, base64: every party of the organization is in its namespace. */
-  readonly publicKeyBase64: string;
+  readonly publicKeyDer: string;
   /** The key's Canton fingerprint (`1220…`), the namespace of the organization's party IDs (`partyHint::fingerprint`). */
   readonly publicKeyFingerprint: string;
 }
@@ -55,11 +55,11 @@ export interface CantonPrivyOrganizationWallet {
  * without the adapter's `createKeyQuorumWallet`, before Privy is asked.
  */
 export async function createCantonPrivyOrganizationWallet(options: {
-  /** A `privy-managed` wallet with `keyQuorum`, and an adapter with `createKeyQuorumWallet`. */
-  readonly wallet: CantonPrivyManagedWallet;
+  /** A `server` wallet with `keyQuorum`, and an adapter with `createKeyQuorumWallet`. */
+  readonly wallet: CantonPrivyServerWalletSpec;
   readonly signal?: AbortSignal;
 }): Promise<CantonPrivyOrganizationWallet> {
-  requireWalletKind(options.wallet, "privy-managed");
+  requireWalletKind(options.wallet, "server");
   const spec = validateManagedSpec(options.wallet);
   if (spec.keyQuorum === undefined) {
     throw new CantonPrivyError(
@@ -79,36 +79,36 @@ export async function createCantonPrivyOrganizationWallet(options: {
     allowCreate: true,
     ...(options.signal ? { signal: options.signal } : {}),
   });
-  const publicKeyBase64 = canonicalCantonPublicKey(wallet.publicKeyBase64);
+  const publicKeyDer = canonicalCantonPublicKey(wallet.publicKeyDer);
   return Object.freeze({
     walletId: wallet.walletId,
-    publicKeyBase64,
-    publicKeyFingerprint: cantonPublicKeyFingerprint(publicKeyBase64),
+    publicKeyDer,
+    publicKeyFingerprint: cantonPublicKeyFingerprint(publicKeyDer),
   });
 }
 
 export interface OrganizationContext {
   readonly spec: ManagedSpec & { readonly keyQuorum: PrivyKeyQuorumOwner };
-  readonly adapter: PrivyManagedWalletAdapter;
-  readonly wallet: PrivyManagedWalletRecord;
+  readonly adapter: CantonPrivyServerWalletAdapter;
+  readonly wallet: PrivyServerWalletRecord;
   /** The app's validated (trimmed) authorization key reference. */
   readonly authorizationKeyRef: string;
   /** Whether the app's validated authorization key is a member of the wallet's key quorum. */
   readonly appKeyIsQuorumMember: boolean;
   readonly audience: string;
-  readonly account: CantonPrivyCip103Account;
-  readonly client: CantonPrivyCip103Client;
+  readonly account: Cip103Account;
+  readonly client: CantonPrivyTransport;
   readonly now: () => number;
 }
 
 /** An organization wallet found and checked at Privy, before its party is known. */
 interface OrganizationWallet<TAuth> {
   readonly spec: OrganizationContext["spec"];
-  readonly wallet: PrivyManagedWalletRecord;
+  readonly wallet: PrivyServerWalletRecord;
   readonly authorizationKeyRef: string;
   readonly appKeyIsQuorumMember: boolean;
-  readonly publicKeyBase64: string;
-  readonly backend: CantonPrivyCip103Backend<TAuth>;
+  readonly publicKeyDer: string;
+  readonly backend: CantonPrivyBackend<TAuth>;
   readonly audience: string;
   readonly now: () => number;
 }
@@ -120,15 +120,15 @@ interface OrganizationWallet<TAuth> {
  */
 export async function openOrganizationWallet<TAuth>(
   options: {
-    readonly wallet: CantonPrivyManagedWallet;
+    readonly wallet: CantonPrivyServerWalletSpec;
     readonly audience: string;
-    readonly backend: CantonPrivyCip103Backend<TAuth>;
+    readonly backend: CantonPrivyBackend<TAuth>;
     readonly now?: () => number;
     readonly signal?: AbortSignal;
   },
   methods: readonly IntentAdapterMethod[],
 ): Promise<OrganizationWallet<TAuth>> {
-  requireWalletKind(options.wallet, "privy-managed");
+  requireWalletKind(options.wallet, "server");
   const spec = organizationSpec(options.wallet, methods);
   const backend = validateBackend(options.backend);
   const audience = validateIdentifier(options.audience, "audience");
@@ -143,7 +143,7 @@ export async function openOrganizationWallet<TAuth>(
     wallet,
     authorizationKeyRef,
     appKeyIsQuorumMember,
-    publicKeyBase64: canonicalCantonPublicKey(wallet.publicKeyBase64),
+    publicKeyDer: canonicalCantonPublicKey(wallet.publicKeyDer),
     backend,
     audience,
     now,
@@ -154,13 +154,13 @@ export async function openOrganizationWallet<TAuth>(
 export function organizationContext<TAuth>(
   opened: OrganizationWallet<TAuth>,
   partyId: unknown,
-  auth: CantonPrivyManagedAuth<TAuth>,
+  auth: CantonPrivyServerWalletAuth<TAuth>,
 ): OrganizationContext {
   if (
     typeof partyId !== "string" ||
     !isBoundedIdentifier(partyId) ||
     readPartyNamespace(partyId) !==
-      cantonPublicKeyFingerprint(opened.publicKeyBase64)
+      cantonPublicKeyFingerprint(opened.publicKeyDer)
   ) {
     throw new CantonPrivyError(
       "WALLET_PUBLIC_KEY_MISMATCH",
@@ -170,7 +170,7 @@ export function organizationContext<TAuth>(
   }
   const account = Object.freeze({
     partyId,
-    publicKeyBase64: opened.publicKeyBase64,
+    publicKeyDer: opened.publicKeyDer,
   });
   return {
     spec: opened.spec,
@@ -180,7 +180,7 @@ export function organizationContext<TAuth>(
     appKeyIsQuorumMember: opened.appKeyIsQuorumMember,
     audience: opened.audience,
     account,
-    client: createInProcessCip103Client(
+    client: createInProcessTransport(
       opened.backend,
       resolveManagedAuth(auth, account),
     ),

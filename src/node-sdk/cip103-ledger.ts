@@ -7,8 +7,8 @@ import { CantonPrivyError } from "../core/errors.js";
 import { hasOnlyKeys, isRecord } from "../internal/cip103.js";
 import { bytesToHex } from "../provider/seam.js";
 import type {
-  CantonPrivyCip103HashingScheme,
-  CantonPrivyCip103Ledger,
+  CantonHashingScheme,
+  CantonLedgerPort,
 } from "../server/backend/ports.js";
 import {
   HASHING_SCHEMES,
@@ -51,7 +51,7 @@ export interface CantonPrivyNodeSdkLedgerClient {
 }
 
 /**
- * The backend's {@link CantonPrivyCip103Ledger} over `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, ready to use:
+ * The backend's {@link CantonLedgerPort} over `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, ready to use:
  *
  * - `prepareSubmission` posts `/v2/interactive-submission/prepare` as `userId`, acting as the party only (`actAs:
  *   [partyId]`, `readAs: []`) under the backend's `hashingSchemeVersion`, forwards the required V3 `maxRecordTime` (the
@@ -67,7 +67,7 @@ export interface CantonPrivyNodeSdkLedgerClient {
  * `userId` is the participant user both calls run as, which must hold `actAs` rights for the parties the app hosts;
  * the same user for prepare and execute is what makes command deduplication apply.
  */
-export function createNodeSdkCip103Ledger(options: {
+export function createNodeSdkLedgerPort(options: {
   readonly ledgerClient: CantonPrivyNodeSdkLedgerClient;
   readonly userId: string;
   /**
@@ -75,7 +75,7 @@ export function createNodeSdkCip103Ledger(options: {
    * given no `synchronizerId`. Defaults to `ledgerClient.getPartyId()`, node-sdk's configured party.
    */
   readonly synchronizerParty?: string;
-}): Required<CantonPrivyCip103Ledger> {
+}): Required<CantonLedgerPort> {
   // Unknown options are refused, not ignored: a caller who meant one (a hashing scheme, say) must not get a default.
   if (
     !isRecord(options) ||
@@ -84,7 +84,7 @@ export function createNodeSdkCip103Ledger(options: {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "createNodeSdkCip103Ledger takes only ledgerClient, userId and synchronizerParty.",
+      "createNodeSdkLedgerPort takes only ledgerClient, userId and synchronizerParty.",
     );
   }
   const { ledgerClient } = options;
@@ -166,7 +166,7 @@ export function createNodeSdkCip103Ledger(options: {
       return {
         preparedTransaction: transaction,
         preparedTransactionHashHex: bytesToHex(hashBytes),
-        hashingSchemeVersion: scheme as CantonPrivyCip103HashingScheme,
+        hashingSchemeVersion: scheme as CantonHashingScheme,
       };
     },
 

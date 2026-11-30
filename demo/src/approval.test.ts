@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { type CantonPrivySigningIntent } from "@fairmint/canton-privy-sdk";
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
-import { createCantonPrivyCip103Provider } from "@fairmint/canton-privy-sdk/browser";
+import { createCantonPrivyProvider } from "@fairmint/canton-privy-sdk/browser";
 
 import { intentSummary } from "./approval";
 
@@ -19,7 +19,7 @@ describe("intentSummary", () => {
       kind: "party",
       partyId: "holder::1220ab",
       partyHint: "holder",
-      publicKeyBase64: "",
+      publicKeyDer: "",
       prepared,
     };
     expect(intentSummary(party)).toStrictEqual({
@@ -137,17 +137,17 @@ describe("intentSummary", () => {
 describe("the app's confirmation", () => {
   it("answering false is the user declining (4001), and Privy signs nothing", async () => {
     const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-    const publicKeyBase64 = publicKey
+    const publicKeyDer = publicKey
       .export({ type: "spki", format: "der" })
       .toString("base64");
     let signed = 0;
-    const provider = await createCantonPrivyCip103Provider({
+    const provider = await createCantonPrivyProvider({
       wallet: {
-        kind: "user-signed",
+        kind: "user",
         privyWallet: {
-          address: fingerprintEd25519PublicKey(publicKeyBase64),
+          address: fingerprintEd25519PublicKey(publicKeyDer),
           // Privy's canton public key: 00, then the raw 32-byte key (the last 32 bytes of the SPKI DER), in hex.
-          publicKey: `00${Buffer.from(publicKeyBase64, "base64").subarray(-32).toString("hex")}`,
+          publicKey: `00${Buffer.from(publicKeyDer, "base64").subarray(-32).toString("hex")}`,
           chainType: "canton",
           walletClientType: "privy",
         },
@@ -163,10 +163,10 @@ describe("the app's confirmation", () => {
         },
       },
       audience: "approval-test",
-      partyId: `holder::${fingerprintEd25519PublicKey(publicKeyBase64)}`,
+      partyId: `holder::${fingerprintEd25519PublicKey(publicKeyDer)}`,
       networkId: "canton:local-simulation",
       // A message is signed without the backend.
-      backend: {
+      transport: {
         call: async () => {
           throw new Error("unused");
         },

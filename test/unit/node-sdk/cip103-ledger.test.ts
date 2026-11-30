@@ -1,14 +1,14 @@
-/** `createNodeSdkCip103Ledger`: the node-sdk ledger port (moved from the token-wallet suite; deleted with `/node-sdk`). */
+/** `createNodeSdkLedgerPort`: the node-sdk ledger port (moved from the token-wallet suite; deleted with `/node-sdk`). */
 import { describe, expect, it } from "vitest";
 
 import {
-  CANTON_PRIVY_CIP103_PROTOCOL,
-  CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+  RPC_PROTOCOL,
+  PROTOCOL_VERSION,
   bytesToBase64,
-  type CantonPrivyCip103Command,
+  type Cip103Command,
 } from "../../../src/index.js";
 import {
-  createNodeSdkCip103Ledger,
+  createNodeSdkLedgerPort,
   type CantonPrivyNodeSdkLedgerClient,
 } from "../../../src/node-sdk.js";
 import {
@@ -54,7 +54,7 @@ const nodeSdk = {
       string,
       unknown
     > = {},
-  ): CantonPrivyCip103Command => {
+  ): Cip103Command => {
     const { transfer, ...rest } = overrides;
     return {
       ExerciseCommand: {
@@ -85,7 +85,7 @@ const nodeSdk = {
   instruction: (
     choice: string,
     argument: unknown = { extraArgs: extraArgs() },
-  ): CantonPrivyCip103Command => ({
+  ): Cip103Command => ({
     ExerciseCommand: {
       templateId: TRANSFER_INSTRUCTION,
       contractId: "00ff",
@@ -95,7 +95,7 @@ const nodeSdk = {
   }),
   acceptMintOffer: (
     argument: unknown = { extraArgs: extraArgs() },
-  ): CantonPrivyCip103Command => ({
+  ): Cip103Command => ({
     ExerciseCommand: {
       templateId: MINT_OFFER,
       contractId: "00d1",
@@ -105,7 +105,7 @@ const nodeSdk = {
   }),
   rejectMintOffer: (
     argument: unknown = { reason: "Rejected by the holder", extraArgs: null },
-  ): CantonPrivyCip103Command => ({
+  ): Cip103Command => ({
     ExerciseCommand: {
       templateId: MINT_OFFER,
       contractId: "00d1",
@@ -118,7 +118,7 @@ const nodeSdk = {
       string,
       unknown
     > = {},
-  ): CantonPrivyCip103Command => {
+  ): Cip103Command => {
     const { burn, ...rest } = overrides;
     return {
       ExerciseCommand: {
@@ -144,9 +144,7 @@ const nodeSdk = {
       },
     };
   },
-  cancelBurn: (
-    argument: unknown = { extraArgs: null },
-  ): CantonPrivyCip103Command => ({
+  cancelBurn: (argument: unknown = { extraArgs: null }): Cip103Command => ({
     ExerciseCommand: {
       templateId: BURN_REQUEST,
       contractId: "00b0",
@@ -156,7 +154,7 @@ const nodeSdk = {
   }),
   createPreapproval: (
     overrides: Record<string, unknown> = {},
-  ): CantonPrivyCip103Command => ({
+  ): Cip103Command => ({
     CreateCommand: {
       templateId: PREAPPROVAL,
       createArguments: {
@@ -170,7 +168,7 @@ const nodeSdk = {
   }),
   withdrawPreapproval: (
     argument: unknown = { actor: ALICE },
-  ): CantonPrivyCip103Command => ({
+  ): Cip103Command => ({
     ExerciseCommand: {
       templateId: PREAPPROVAL,
       contractId: "00e0",
@@ -182,7 +180,7 @@ const nodeSdk = {
   ownerExpireLock: (
     argument: unknown = {},
     choice = "LockedAmulet_OwnerExpireLockV2",
-  ): CantonPrivyCip103Command => ({
+  ): Cip103Command => ({
     ExerciseCommand: {
       templateId: LOCKED_AMULET,
       contractId: "00a0",
@@ -200,20 +198,20 @@ function envelope(
   params: unknown,
 ): Record<string, unknown> {
   return {
-    protocol: CANTON_PRIVY_CIP103_PROTOCOL,
-    version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+    protocol: RPC_PROTOCOL,
+    version: PROTOCOL_VERSION,
     op,
-    account: { partyId: key.partyId, publicKeyBase64: key.publicKeyBase64 },
+    account: { partyId: key.partyId, publicKeyDer: key.publicKeyDer },
     params,
   };
 }
 
 /** A command node-sdk would build for `key`'s party. */
-function mintAccept(): CantonPrivyCip103Command {
+function mintAccept(): Cip103Command {
   return nodeSdk.acceptMintOffer();
 }
 
-describe("createNodeSdkCip103Ledger", () => {
+describe("createNodeSdkLedgerPort", () => {
   function fakeClient(
     answer: (url: string, body: unknown) => unknown = () => ({}),
   ) {
@@ -253,7 +251,7 @@ describe("createNodeSdkCip103Ledger", () => {
           ? { updateId: "u-1", completionOffset: 12 }
           : [],
     );
-    const ledger = createNodeSdkCip103Ledger({
+    const ledger = createNodeSdkLedgerPort({
       ledgerClient: client,
       userId: "app-user",
     });
@@ -339,7 +337,7 @@ describe("createNodeSdkCip103Ledger", () => {
       preparedTransactionHash: bytesToBase64(new Uint8Array([1, 2, 255])),
     }));
     await expect(
-      createNodeSdkCip103Ledger({
+      createNodeSdkLedgerPort({
         ledgerClient: v2.client,
         userId: "app-user",
       }).prepareSubmission({
@@ -366,7 +364,7 @@ describe("createNodeSdkCip103Ledger", () => {
       preparedTransactionHash: bytesToBase64(new Uint8Array([1, 2, 255])),
       hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
     }));
-    const ledger = createNodeSdkCip103Ledger({
+    const ledger = createNodeSdkLedgerPort({
       ledgerClient: client,
       userId: "app-user",
     });
@@ -405,7 +403,7 @@ describe("createNodeSdkCip103Ledger", () => {
       undefined,
     ]) {
       expect(() =>
-        createNodeSdkCip103Ledger({
+        createNodeSdkLedgerPort({
           ledgerClient: client,
           userId: "app-user",
           hashingSchemeVersion,
@@ -414,7 +412,7 @@ describe("createNodeSdkCip103Ledger", () => {
         expect.objectContaining({
           code: "INVALID_SIGNING_REQUEST",
           message:
-            "createNodeSdkCip103Ledger takes only ledgerClient, userId and synchronizerParty.",
+            "createNodeSdkLedgerPort takes only ledgerClient, userId and synchronizerParty.",
         }),
       );
     }
@@ -432,7 +430,7 @@ describe("createNodeSdkCip103Ledger", () => {
           ? { updateId: "u", completionOffset: 1 }
           : [],
     );
-    const ledger = createNodeSdkCip103Ledger({
+    const ledger = createNodeSdkLedgerPort({
       ledgerClient: client,
       userId: "app-user",
     });
@@ -483,7 +481,7 @@ describe("createNodeSdkCip103Ledger", () => {
       if (url.endsWith("/prepare")) throw { status: 503 };
       return [];
     });
-    const ledger = createNodeSdkCip103Ledger({
+    const ledger = createNodeSdkLedgerPort({
       ledgerClient: client,
       userId: "app-user",
     });
@@ -511,7 +509,7 @@ describe("createNodeSdkCip103Ledger", () => {
       if (url.endsWith("-page")) throw { status: 405 };
       return [];
     });
-    const ledger = createNodeSdkCip103Ledger({
+    const ledger = createNodeSdkLedgerPort({
       ledgerClient: client,
       userId: "app-user",
     });
@@ -552,7 +550,7 @@ describe("createNodeSdkCip103Ledger", () => {
       }
       return { updateId: "u-1", completionOffset: 3 };
     });
-    const ledger = createNodeSdkCip103Ledger({
+    const ledger = createNodeSdkLedgerPort({
       ledgerClient: client,
       userId: "app-user",
     });
@@ -568,7 +566,7 @@ describe("createNodeSdkCip103Ledger", () => {
       operationId: op["operationId"],
       requestId: op["requestId"],
       bindingToken: op["bindingToken"],
-      publicKeyBase64: key.publicKeyBase64,
+      publicKeyDer: key.publicKeyDer,
       signatureBase64: bytesToBase64(
         await key.sign(fromHex(op["payloadHex"] ?? "")),
       ),
@@ -616,7 +614,7 @@ describe("createNodeSdkCip103Ledger", () => {
       }
       return { updateId: "u-1", completionOffset: 3 };
     });
-    const ledger = createNodeSdkCip103Ledger({
+    const ledger = createNodeSdkLedgerPort({
       ledgerClient: client,
       userId: "app-user",
     });
@@ -637,13 +635,13 @@ describe("createNodeSdkCip103Ledger", () => {
 
   it("refuses a client that is not a ledger client and an empty user", () => {
     expect(() =>
-      createNodeSdkCip103Ledger({
+      createNodeSdkLedgerPort({
         ledgerClient: {} as CantonPrivyNodeSdkLedgerClient,
         userId: "u",
       }),
     ).toThrow(/LedgerJsonApiClient/u);
     expect(() =>
-      createNodeSdkCip103Ledger({
+      createNodeSdkLedgerPort({
         ledgerClient: fakeClient().client,
         userId: " ",
       }),
@@ -652,7 +650,7 @@ describe("createNodeSdkCip103Ledger", () => {
 
   it("refuses an unknown option", () => {
     expect(() =>
-      createNodeSdkCip103Ledger({
+      createNodeSdkLedgerPort({
         ledgerClient: fakeClient().client,
         userId: "u",
         deduplicationPeriod: 60,
@@ -661,7 +659,7 @@ describe("createNodeSdkCip103Ledger", () => {
       expect.objectContaining({
         code: "INVALID_SIGNING_REQUEST",
         message:
-          "createNodeSdkCip103Ledger takes only ledgerClient, userId and synchronizerParty.",
+          "createNodeSdkLedgerPort takes only ledgerClient, userId and synchronizerParty.",
       }),
     );
   });

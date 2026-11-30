@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
-import type { CantonPrivyCip103Provider } from "@fairmint/canton-privy-sdk/browser";
+import type { Cip103Provider } from "@fairmint/canton-privy-sdk/browser";
 import {
   proveWalletOwnership,
   type TransferPlan,
@@ -37,7 +37,7 @@ export function TokenWalletPanel({
   /** The party exists and the token wallet is being (re)built, e.g. after an approval-mode change. */
   readonly connecting: boolean;
   readonly partyId: string | null;
-  readonly provider: CantonPrivyCip103Provider | null;
+  readonly provider: Cip103Provider | null;
   readonly run: RunAction;
   readonly wallet: Wallet | null;
 }) {
@@ -249,7 +249,7 @@ export function TokenWalletPanel({
             {
               label: "Accept",
               onClick: () =>
-                void act("acceptMintOffer", () =>
+                void act("mintOffer.accept", () =>
                   wallet!.acceptMintOffer(offer.contractId),
                 ),
             },
@@ -327,7 +327,7 @@ export function TokenWalletPanel({
             {
               label: "Withdraw",
               onClick: () =>
-                void act("withdrawTransferOffer", () =>
+                void act("transfer.withdraw", () =>
                   wallet!.withdrawTransferOffer(offer.contractId),
                 ),
             },
@@ -366,14 +366,14 @@ export function TokenWalletPanel({
             {
               label: "Accept",
               onClick: () =>
-                void act("acceptTransferOffer", () =>
+                void act("transfer.accept", () =>
                   wallet!.acceptTransferOffer(offer.contractId),
                 ),
             },
             {
               label: "Reject",
               onClick: () =>
-                void act("rejectTransferOffer", () =>
+                void act("transfer.reject", () =>
                   wallet!.rejectTransferOffer(offer.contractId),
                 ),
             },

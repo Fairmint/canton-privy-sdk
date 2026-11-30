@@ -12,28 +12,28 @@ import {
 } from "@fairmint/canton-protocol/party";
 import type {
   NonEmptyStrings,
-  PrivyManagedAuthorizationKeyRef,
-  PrivyManagedWalletRecord,
-  PrivyManagedWalletAdapter,
+  PrivyAuthorizationKeyRef,
+  PrivyServerWalletRecord,
+  CantonPrivyServerWalletAdapter,
 } from "@fairmint/canton-privy-sdk/server";
 
 interface StoredManagedWallet {
-  readonly wallet: PrivyManagedWalletRecord;
+  readonly wallet: PrivyServerWalletRecord;
   readonly privateKey: KeyObject;
   readonly authorizationKeyRef: string;
 }
 
 export class InMemoryAuthorizationKeyStore {
-  #authorizationKey: PrivyManagedAuthorizationKeyRef | null = null;
+  #authorizationKey: PrivyAuthorizationKeyRef | null = null;
 
-  get(): PrivyManagedAuthorizationKeyRef {
+  get(): PrivyAuthorizationKeyRef {
     if (this.#authorizationKey) return this.#authorizationKey;
     const { publicKey } = generateKeyPairSync("ec", {
       namedCurve: "prime256v1",
     });
     this.#authorizationKey = {
       keyRef: `memory://local-demo-stage/${randomUUID()}`,
-      publicKeyDerBase64: publicKey
+      publicKeyDer: publicKey
         .export({ type: "spki", format: "der" })
         .toString("base64"),
     };
@@ -45,7 +45,7 @@ export class InMemoryAuthorizationKeyStore {
   }
 }
 
-export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
+export class InMemoryPrivyAdapter implements CantonPrivyServerWalletAdapter {
   readonly #authorizationKeys: InMemoryAuthorizationKeyStore;
   readonly #walletsByExternalId = new Map<string, StoredManagedWallet>();
   readonly #walletsById = new Map<string, StoredManagedWallet>();
@@ -64,17 +64,17 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
 
   async findWalletByExternalId(input: {
     readonly externalId: string;
-  }): Promise<PrivyManagedWalletRecord | null> {
+  }): Promise<PrivyServerWalletRecord | null> {
     return this.#walletsByExternalId.get(input.externalId)?.wallet ?? null;
   }
 
   async createWallet(input: {
     readonly externalId: string;
     readonly displayName: string;
-    readonly ownerAuthorizationPublicKeyDerBase64: string;
+    readonly ownerAuthorizationPublicKeyDer: string;
     readonly policyIds: NonEmptyStrings;
     readonly idempotencyKey: string;
-  }): Promise<PrivyManagedWalletRecord> {
+  }): Promise<PrivyServerWalletRecord> {
     const createIdentity = JSON.stringify(input);
     const priorCreate = this.#walletCreates.get(input.idempotencyKey);
     if (priorCreate) {
@@ -87,8 +87,8 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
     const existing = this.#walletsByExternalId.get(input.externalId);
     if (existing) {
       if (
-        existing.wallet.ownerAuthorizationPublicKeyDerBase64 !==
-          input.ownerAuthorizationPublicKeyDerBase64 ||
+        existing.wallet.ownerAuthorizationPublicKeyDer !==
+          input.ownerAuthorizationPublicKeyDer ||
         !sameStrings(existing.wallet.policyIds, input.policyIds)
       ) {
         throw new Error("Managed wallet metadata conflict.");
@@ -102,26 +102,24 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
 
     const authorizationKey = this.#authorizationKeys.get();
     if (
-      authorizationKey.publicKeyDerBase64 !==
-      input.ownerAuthorizationPublicKeyDerBase64
+      authorizationKey.publicKeyDer !== input.ownerAuthorizationPublicKeyDer
     ) {
       throw new Error("The managed wallet owner key is not registered.");
     }
     const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-    const publicKeyBase64 = publicKey
+    const publicKeyDer = publicKey
       .export({ type: "spki", format: "der" })
       .toString("base64");
-    const wallet: PrivyManagedWalletRecord = {
+    const wallet: PrivyServerWalletRecord = {
       walletId: deriveCantonPrivyStableId("memory_wallet", [
         input.externalId,
-        publicKeyBase64,
+        publicKeyDer,
       ]),
       externalId: input.externalId,
       // Privy's canton address: the key's Canton fingerprint.
-      address: fingerprintEd25519PublicKey(publicKeyBase64),
-      publicKeyBase64,
-      ownerAuthorizationPublicKeyDerBase64:
-        input.ownerAuthorizationPublicKeyDerBase64,
+      address: fingerprintEd25519PublicKey(publicKeyDer),
+      publicKeyDer,
+      ownerAuthorizationPublicKeyDer: input.ownerAuthorizationPublicKeyDer,
       // Privy's additional_signers: a wallet this adapter creates has none.
       additionalSignerIds: [],
       policyIds: [...input.policyIds] as NonEmptyStrings,
@@ -145,7 +143,7 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
     readonly authorizationKeyRef: string;
     readonly payloadHex: string;
     readonly idempotencyKey: string;
-    readonly expiresAt: string;
+    readonly expiresAtMs: number;
   }): Promise<{ readonly signatureHex: string }> {
     const identity = JSON.stringify(input);
     const existing = this.#signatures.get(input.idempotencyKey);
@@ -171,11 +169,11 @@ export class InMemoryPrivyAdapter implements PrivyManagedWalletAdapter {
     return { signatureHex };
   }
 
-  /** Whether `publicKeyBase64` (raw or DER) is one of these managed wallets' keys. */
-  hasWalletKey(publicKeyBase64: string): boolean {
-    const key = normalizeEd25519PublicKeyForCanton(publicKeyBase64);
+  /** Whether `publicKeyDer` (raw or DER) is one of these managed wallets' keys. */
+  hasWalletKey(publicKeyDer: string): boolean {
+    const key = normalizeEd25519PublicKeyForCanton(publicKeyDer);
     for (const { wallet } of this.#walletsById.values()) {
-      if (normalizeEd25519PublicKeyForCanton(wallet.publicKeyBase64) === key) {
+      if (normalizeEd25519PublicKeyForCanton(wallet.publicKeyDer) === key) {
         return true;
       }
     }

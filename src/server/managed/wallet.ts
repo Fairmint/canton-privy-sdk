@@ -1,6 +1,6 @@
 /** A managed wallet's spec, its validation, and finding or creating its Privy wallet. */
 
-import type { CantonPrivyCip103Account } from "../../core/cip103-types.js";
+import type { Cip103Account } from "../../core/cip103-types.js";
 import { base64ToBytes, bytesToBase64 } from "../../core/encoding.js";
 import {
   CantonPrivyError,
@@ -10,7 +10,7 @@ import {
 import { deriveCantonPrivyStableId } from "../../core/privy-keys.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { throwIfAborted } from "../../provider/seam.js";
-import type { CantonPrivyCip103Backend } from "../backend/options.js";
+import type { CantonPrivyBackend } from "../backend/options.js";
 import { validateRequiredString } from "../ledger-shared.js";
 import {
   assertManagedWallet,
@@ -19,12 +19,12 @@ import {
   validateAuthorizationKey,
 } from "./records.js";
 import type {
-  CantonPrivyManagedAuth,
-  CantonPrivyManagedWallet,
+  CantonPrivyServerWalletAuth,
+  CantonPrivyServerWalletSpec,
   ManagedSpec,
   PrivyKeyQuorumOwner,
-  PrivyManagedAuthorizationKeyRef,
-  PrivyManagedWalletRecord,
+  PrivyAuthorizationKeyRef,
+  PrivyServerWalletRecord,
 } from "./types.js";
 
 /** The most members a configured key quorum may have. */
@@ -44,7 +44,7 @@ const MANAGED_WALLET_KEYS = [
 ] as const;
 
 export function validateManagedSpec(
-  wallet: CantonPrivyManagedWallet,
+  wallet: CantonPrivyServerWalletSpec,
 ): ManagedSpec {
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
@@ -106,11 +106,11 @@ export function validateKeyQuorumOwner(
       "keyQuorumId",
       "threshold",
       "userIds",
-      "authorizationPublicKeysDerBase64",
+      "authorizationPublicKeysDer",
     ])
   ) {
     throw invalid(
-      `${label} must be { keyQuorumId, threshold, userIds, authorizationPublicKeysDerBase64 }.`,
+      `${label} must be { keyQuorumId, threshold, userIds, authorizationPublicKeysDer }.`,
     );
   }
   const keyQuorumId = validateRequiredString(
@@ -118,23 +118,23 @@ export function validateKeyQuorumOwner(
     `${label}.keyQuorumId`,
   );
   const userIds = validateIdList(value["userIds"], `${label}.userIds`);
-  const keys = value["authorizationPublicKeysDerBase64"];
+  const keys = value["authorizationPublicKeysDer"];
   if (!Array.isArray(keys)) {
-    throw invalid(`${label}.authorizationPublicKeysDerBase64 must be a list.`);
+    throw invalid(`${label}.authorizationPublicKeysDer must be a list.`);
   }
-  const authorizationPublicKeysDerBase64 = keys.map((key) => {
+  const authorizationPublicKeysDer = keys.map((key) => {
     const canonical = canonicalP256Spki(key);
     if (canonical === null) {
       throw invalid(
-        `${label}.authorizationPublicKeysDerBase64 must hold P-256 SPKI public keys.`,
+        `${label}.authorizationPublicKeysDer must hold P-256 SPKI public keys.`,
       );
     }
     return canonical;
   });
-  if (new Set(authorizationPublicKeysDerBase64).size !== keys.length) {
-    throw invalid(`${label}.authorizationPublicKeysDerBase64 repeats a key.`);
+  if (new Set(authorizationPublicKeysDer).size !== keys.length) {
+    throw invalid(`${label}.authorizationPublicKeysDer repeats a key.`);
   }
-  const members = userIds.length + authorizationPublicKeysDerBase64.length;
+  const members = userIds.length + authorizationPublicKeysDer.length;
   const threshold = value["threshold"];
   if (members === 0 || members > MAX_QUORUM_MEMBERS) {
     throw invalid(
@@ -155,9 +155,7 @@ export function validateKeyQuorumOwner(
     keyQuorumId,
     threshold,
     userIds: Object.freeze([...userIds]),
-    authorizationPublicKeysDerBase64: Object.freeze(
-      authorizationPublicKeysDerBase64,
-    ),
+    authorizationPublicKeysDer: Object.freeze(authorizationPublicKeysDer),
   });
 }
 
@@ -201,26 +199,24 @@ export function canonicalP256Spki(value: unknown): string | null {
 }
 
 export function validateBackend<TAuth>(
-  backend: CantonPrivyCip103Backend<TAuth>,
-): CantonPrivyCip103Backend<TAuth> {
+  backend: CantonPrivyBackend<TAuth>,
+): CantonPrivyBackend<TAuth> {
   if (!isRecord(backend) || typeof backend.handle !== "function") {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "backend must be a CantonPrivyCip103Backend.",
+      "backend must be a CantonPrivyBackend.",
     );
   }
   return backend;
 }
 
 export function resolveManagedAuth<TAuth>(
-  auth: CantonPrivyManagedAuth<TAuth>,
-  account: CantonPrivyCip103Account,
+  auth: CantonPrivyServerWalletAuth<TAuth>,
+  account: Cip103Account,
 ): TAuth {
   return typeof auth === "function"
-    ? (auth as (account: CantonPrivyCip103Account) => TAuth)(
-        Object.freeze({ ...account }),
-      )
+    ? (auth as (account: Cip103Account) => TAuth)(Object.freeze({ ...account }))
     : auth;
 }
 
@@ -232,8 +228,8 @@ export async function findManagedWallet(
   spec: ManagedSpec,
   signal: AbortSignal | undefined,
 ): Promise<{
-  readonly wallet: PrivyManagedWalletRecord | null;
-  readonly authorizationKey: PrivyManagedAuthorizationKeyRef;
+  readonly wallet: PrivyServerWalletRecord | null;
+  readonly authorizationKey: PrivyAuthorizationKeyRef;
   readonly externalId: string;
 }> {
   throwIfAborted(signal, "wallet");
@@ -281,7 +277,7 @@ export async function resolveManagedWallet(
   spec: ManagedSpec,
   options: { readonly allowCreate: boolean; readonly signal?: AbortSignal },
 ): Promise<{
-  readonly wallet: PrivyManagedWalletRecord;
+  readonly wallet: PrivyServerWalletRecord;
   /** The validated (trimmed) key reference, read once: the seam raw-signs under it, never re-reading the config. */
   readonly authorizationKeyRef: string;
   /** Whether the validated authorization key is a member of the wallet's key quorum (false without `keyQuorum`). */
@@ -342,8 +338,7 @@ export async function resolveManagedWallet(
             : spec.privy.createWallet({
                 externalId,
                 displayName: spec.displayName,
-                ownerAuthorizationPublicKeyDerBase64:
-                  authorizationKey.publicKeyDerBase64,
+                ownerAuthorizationPublicKeyDer: authorizationKey.publicKeyDer,
                 policyIds: spec.policyIds,
                 idempotencyKey,
                 ...(signal ? { signal } : {}),
@@ -377,8 +372,8 @@ export async function resolveManagedWallet(
     authorizationKeyRef: authorizationKey.keyRef,
     appKeyIsQuorumMember:
       spec.keyQuorum !== undefined &&
-      spec.keyQuorum.authorizationPublicKeysDerBase64.includes(
-        canonicalP256Spki(authorizationKey.publicKeyDerBase64) ?? "",
+      spec.keyQuorum.authorizationPublicKeysDer.includes(
+        canonicalP256Spki(authorizationKey.publicKeyDer) ?? "",
       ),
   };
 }
