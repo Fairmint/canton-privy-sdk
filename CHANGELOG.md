@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.0-rc.18
+
+The token wallet answers CIP-0112 (token standard V2) transfer instructions beside CIP-56 (V1), and approvals name a
+Canton NFT Profile item, such as an equity certificate, instead of an amount. Additive: the V1 rules and prompts are
+unchanged.
+
+- **V2 transfer-instruction rules.** `acceptTransferOfferV2`, `rejectTransferOfferV2` and `withdrawTransferOfferV2`
+  allow `TransferInstruction_Accept`, `_Reject` and `_Withdraw` on
+  `#splice-api-token-transfer-instruction-v2:Splice.Api.Token.TransferInstructionV2:TransferInstruction` with exactly
+  `{ actors, extraArgs }`, where `actors` is the caller's party alone (node-sdk's `transferInstructionV2Command`). They
+  are in `CANTON_PRIVY_TOKEN_WALLET_ACTIONS` and the default policy (14 rules, was 11); `actions` narrows them out.
+  `parseCantonPrivyTokenWalletCommand` reads them with their `actors`. Code that switches over
+  `CantonPrivyTokenWalletAction` exhaustively must handle the three new actions.
+- **Item prompts.** `CantonPrivyKnownTransferOffer.item` (`{ kind: "equity-certificate" | "nft", mode: "soulbound" |
+"transferable" }`) makes an accept, reject or withdraw read "Accept equity certificate "<id>" from <admin>" instead of
+  "1.0 of instrument ...". A soulbound item is never described as a transfer, and `CantonPrivyKnownContracts.nfts`
+  (node-sdk's `WalletState.nfts`) shows a transfer that spends a soulbound item raw. A V2 command acting with any
+  other party is shown raw. The prompts are listed in the README's Approval section.
+
 ## 0.1.0-rc.17
 
 Canton's formats and cryptography now come from `@fairmint/canton-protocol` 0.1.0, a new runtime dependency, instead of

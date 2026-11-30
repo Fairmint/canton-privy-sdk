@@ -13,6 +13,14 @@ export const TRANSFER_FACTORY_INTERFACE =
 /** The Splice token-standard (CIP-56) transfer instruction interface (a pending transfer offer). */
 export const TRANSFER_INSTRUCTION_INTERFACE =
   "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferInstruction";
+/**
+ * The Splice token-standard V2 (CIP-0112) transfer instruction interface. Its accept, reject and withdraw choices take
+ * `{ actors, extraArgs }`: the parties acting together, which a wallet sets to its own party alone. An offer that
+ * implements both versions (a Canton NFT Profile mint offer, an equity certificate offer) may be answered through
+ * either; node-sdk's wallet uses V2 whenever the contract implements it.
+ */
+export const TRANSFER_INSTRUCTION_V2_INTERFACE =
+  "#splice-api-token-transfer-instruction-v2:Splice.Api.Token.TransferInstructionV2:TransferInstruction";
 /** DA Utility Registry templates node-sdk's wallet writes to. */
 export const DA_MINT_OFFER_TEMPLATE =
   "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer";
@@ -48,6 +56,9 @@ export type CantonPrivyTokenWalletAction =
   | "acceptTransferOffer"
   | "rejectTransferOffer"
   | "withdrawTransferOffer"
+  | "acceptTransferOfferV2"
+  | "rejectTransferOfferV2"
+  | "withdrawTransferOfferV2"
   | "acceptMintOffer"
   | "rejectMintOffer"
   | "requestBurn"
@@ -62,6 +73,9 @@ export const CANTON_PRIVY_TOKEN_WALLET_ACTIONS: readonly CantonPrivyTokenWalletA
     "acceptTransferOffer",
     "rejectTransferOffer",
     "withdrawTransferOffer",
+    "acceptTransferOfferV2",
+    "rejectTransferOfferV2",
+    "withdrawTransferOfferV2",
     "acceptMintOffer",
     "rejectMintOffer",
     "requestBurn",
@@ -102,6 +116,18 @@ export type CantonPrivyTokenWalletCommand =
         | "withdrawTransferOffer"
         | "acceptMintOffer";
       readonly contractId: string;
+      /** The registry's choice context (`extraArgs.context.values`), as signed. */
+      readonly choiceContext: Readonly<Record<string, unknown>>;
+    }
+  | {
+      /** The V2 (CIP-0112) `TransferInstruction` choices: the same offer actions, by `actors`. */
+      readonly action:
+        | "acceptTransferOfferV2"
+        | "rejectTransferOfferV2"
+        | "withdrawTransferOfferV2";
+      readonly contractId: string;
+      /** The parties acting together (`actors`), in the order signed. The default rules accept only the caller alone. */
+      readonly actors: readonly string[];
       /** The registry's choice context (`extraArgs.context.values`), as signed. */
       readonly choiceContext: Readonly<Record<string, unknown>>;
     }
@@ -151,6 +177,8 @@ export type CantonPrivyTokenWalletCommand =
 const MAX_TEXT_LENGTH = 512;
 const PARTY_ID_PATTERN = /^[A-Za-z0-9_-][A-Za-z0-9:_-]*::[0-9a-f]+$/u;
 const CONTRACT_ID_PATTERN = /^[0-9a-f]+$/u;
+/** The most `actors` a V2 transfer-instruction command is read with (node-sdk sends one). */
+const MAX_ACTORS = 16;
 /** The longest transfer memo a rule accepts. */
 export const MAX_TRANSFER_MEMO_LENGTH = 280;
 /** A Daml `Numeric 10` written as node-sdk writes amounts: digits, optionally a point and 1-10 decimals. */
@@ -200,6 +228,24 @@ export function parseCantonPrivyTokenWalletCommand(
       case `${TRANSFER_INSTRUCTION_INTERFACE} TransferInstruction_Withdraw`:
         return onlyExtraArgs(
           "withdrawTransferOffer",
+          contractId,
+          choiceArgument,
+        );
+      case `${TRANSFER_INSTRUCTION_V2_INTERFACE} TransferInstruction_Accept`:
+        return actorsAndExtraArgs(
+          "acceptTransferOfferV2",
+          contractId,
+          choiceArgument,
+        );
+      case `${TRANSFER_INSTRUCTION_V2_INTERFACE} TransferInstruction_Reject`:
+        return actorsAndExtraArgs(
+          "rejectTransferOfferV2",
+          contractId,
+          choiceArgument,
+        );
+      case `${TRANSFER_INSTRUCTION_V2_INTERFACE} TransferInstruction_Withdraw`:
+        return actorsAndExtraArgs(
+          "withdrawTransferOfferV2",
           contractId,
           choiceArgument,
         );
@@ -432,6 +478,42 @@ function onlyExtraArgs(
   if (!isRecord(argument) || !exactKeys(argument, ["extraArgs"])) return null;
   const choiceContext = readExtraArgs(argument["extraArgs"]);
   return choiceContext ? { action, contractId, choiceContext } : null;
+}
+
+/**
+ * `{ actors: [party, ...], extraArgs: { context: { values }, meta: { values } } }` and nothing else: the V2
+ * `TransferInstruction` choices' argument. `actors` is a non-empty list of distinct party ids, kept in its order.
+ */
+function actorsAndExtraArgs(
+  action:
+    | "acceptTransferOfferV2"
+    | "rejectTransferOfferV2"
+    | "withdrawTransferOfferV2",
+  contractId: string,
+  argument: unknown,
+): CantonPrivyTokenWalletCommand | null {
+  if (!isRecord(argument) || !exactKeys(argument, ["actors", "extraArgs"])) {
+    return null;
+  }
+  const actors = argument["actors"];
+  if (
+    !Array.isArray(actors) ||
+    actors.length === 0 ||
+    actors.length > MAX_ACTORS ||
+    !actors.every(isPartyId) ||
+    new Set(actors).size !== actors.length
+  ) {
+    return null;
+  }
+  const choiceContext = readExtraArgs(argument["extraArgs"]);
+  return choiceContext
+    ? {
+        action,
+        contractId,
+        actors: Object.freeze([...(actors as string[])]),
+        choiceContext,
+      }
+    : null;
 }
 
 /**

@@ -245,7 +245,7 @@ describe("token-wallet rules", () => {
     for (const [name, command] of Object.entries(commands)) {
       expect([name, allowed(command)]).toEqual([name, true]);
     }
-    expect(CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES).toHaveLength(11);
+    expect(CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES).toHaveLength(14);
   });
 
   it("allow every command reclaimLockedTokens submits: DA and Canton Coin withdrawals, and the owner's lock release", () => {
@@ -3652,5 +3652,333 @@ describe("prepared-operation lifetime", () => {
       });
     }
     expect(ledger.prepareSubmission).not.toHaveBeenCalled();
+  });
+});
+
+describe("V2 transfer instructions and NFT items", () => {
+  const TRANSFER_INSTRUCTION_V2 =
+    "#splice-api-token-transfer-instruction-v2:Splice.Api.Token.TransferInstructionV2:TransferInstruction";
+  // node-sdk's `transferInstructionV2Command`: the wallet acts as its own party alone.
+  const v2 = (
+    choice: string,
+    argument: unknown = { actors: [ALICE], extraArgs: extraArgs() },
+    templateId: string = TRANSFER_INSTRUCTION_V2,
+  ): CantonPrivyCip103Command => ({
+    ExerciseCommand: {
+      templateId,
+      contractId: "00ff",
+      choice,
+      choiceArgument: argument as Record<string, unknown>,
+    },
+  });
+  const CHOICES = [
+    ["TransferInstruction_Accept", "acceptTransferOfferV2"],
+    ["TransferInstruction_Reject", "rejectTransferOfferV2"],
+    ["TransferInstruction_Withdraw", "withdrawTransferOfferV2"],
+  ] as const;
+
+  it("allow accept, reject and withdraw through V2 when the caller acts alone, and read them back", () => {
+    for (const [choice, action] of CHOICES) {
+      expect([choice, allowed(v2(choice))]).toEqual([choice, true]);
+      expect(parseCantonPrivyTokenWalletCommand(v2(choice))).toEqual({
+        action,
+        contractId: "00ff",
+        actors: [ALICE],
+        choiceContext: extraArgs().context.values,
+      });
+    }
+    // The V1 rules are unchanged beside them.
+    expect(allowed(nodeSdk.instruction("TransferInstruction_Accept"))).toBe(
+      true,
+    );
+  });
+
+  it("refuse wrong actors, extra or missing fields, and the V1 argument under V2 (or V2's under V1)", () => {
+    const context = extraArgs();
+    const refusedArguments: unknown[] = [
+      { actors: [BOB], extraArgs: context },
+      { actors: [ALICE, BOB], extraArgs: context },
+      { actors: [BOB, ALICE], extraArgs: context },
+      { actors: [ALICE, ALICE], extraArgs: context },
+      { actors: [], extraArgs: context },
+      { actors: ALICE, extraArgs: context },
+      { actors: ["alice"], extraArgs: context },
+      { actors: [` ${ALICE}`], extraArgs: context },
+      { actors: [ALICE] },
+      { extraArgs: context },
+      { actors: [ALICE], extraArgs: context, extra: 1 },
+      { actors: [ALICE], extraArgs: context, reason: "no" },
+      {
+        actors: [ALICE],
+        extraArgs: { ...context, meta: { values: { k: "v" } } },
+      },
+      { actors: [ALICE], extraArgs: { context: context.context } },
+      { actors: [ALICE], extraArgs: null },
+      null,
+      [],
+    ];
+    for (const [choice] of CHOICES) {
+      for (const argument of refusedArguments) {
+        expect([choice, argument, allowed(v2(choice, argument))]).toEqual([
+          choice,
+          argument,
+          false,
+        ]);
+      }
+      // V1's `{extraArgs}` under the V2 interface, and V2's `{actors, extraArgs}` under V1.
+      expect(allowed(v2(choice, { extraArgs: context }))).toBe(false);
+      expect(
+        allowed(
+          nodeSdk.instruction(choice, { actors: [ALICE], extraArgs: context }),
+        ),
+      ).toBe(false);
+    }
+  });
+
+  it("refuse an unknown interface, version or choice, the package-ID form and other command kinds", () => {
+    const refused = [
+      v2(
+        "TransferInstruction_Accept",
+        undefined,
+        "#splice-api-token-transfer-instruction-v3:Splice.Api.Token.TransferInstructionV3:TransferInstruction",
+      ),
+      v2(
+        "TransferInstruction_Accept",
+        undefined,
+        "#splice-api-token-transfer-instruction-v2:Splice.Api.Token.TransferInstructionV2:TransferFactory",
+      ),
+      v2(
+        "TransferInstruction_Accept",
+        undefined,
+        "#fairmint-placeholder-splice-api-token-non-fungible-v1:Splice.Api.Token.NonFungible.V1:Nft",
+      ),
+      v2(
+        "TransferInstruction_Accept",
+        undefined,
+        `${"a".repeat(64)}:Splice.Api.Token.TransferInstructionV2:TransferInstruction`,
+      ),
+      v2("TransferInstruction_Update"),
+      v2("TransferFactory_Transfer"),
+      v2("Archive"),
+      {
+        ExerciseByKeyCommand: {
+          templateId: TRANSFER_INSTRUCTION_V2,
+          contractKey: ALICE,
+          choice: "TransferInstruction_Accept",
+          choiceArgument: { actors: [ALICE], extraArgs: extraArgs() },
+        },
+      },
+    ];
+    for (const command of refused) {
+      expect([JSON.stringify(command), allowed(command)]).toEqual([
+        JSON.stringify(command),
+        false,
+      ]);
+      expect(parseCantonPrivyTokenWalletCommand(command)).toBeNull();
+    }
+  });
+
+  it("is in the default policy, and narrows out with actions", async () => {
+    const policy = cantonPrivyTokenWalletPolicy({ now: () => NOW });
+    expect(
+      await policy({
+        command: v2("TransferInstruction_Accept"),
+        account: ACCOUNT,
+      }),
+    ).toBe(true);
+    expect(
+      await policy({
+        command: v2("TransferInstruction_Accept", {
+          actors: [BOB],
+          extraArgs: extraArgs(),
+        }),
+        account: ACCOUNT,
+      }),
+    ).toBe(false);
+    const v1Only = cantonPrivyTokenWalletPolicy({
+      actions: ["acceptTransferOffer"],
+      now: () => NOW,
+    });
+    expect(
+      await v1Only({
+        command: v2("TransferInstruction_Accept"),
+        account: ACCOUNT,
+      }),
+    ).toBe(false);
+  });
+
+  describe("approval prompts", () => {
+    function intent(
+      command: CantonPrivyCip103Command,
+    ): CantonPrivySigningIntent {
+      return {
+        kind: "transaction",
+        partyId: ALICE,
+        commandId: "cmd-1",
+        command,
+        disclosedContracts: [],
+        prepared: {
+          protocol: "canton-privy",
+          version: 1,
+          audience: "app",
+          operationId: "op",
+          requestId: "cmd-1",
+          purpose: "interactive-submission",
+          partyId: ALICE,
+          publicKeyBase64: "k",
+          publicKeyFingerprint: "f",
+          synchronizerId: "s",
+          payloadHex: "00",
+          payloadBase64: "AA==",
+          issuedAt: iso(0),
+          expiresAt: iso(5 * 60_000),
+        },
+      };
+    }
+    const detail = (
+      prompt: ReturnType<typeof describeCantonPrivySigningIntent>,
+      label: string,
+    ) => prompt.details.find((line) => line.label === label)?.value;
+    // An equity certificate's instrument id has the profile's form; the ids here are made up.
+    const CERTIFICATE_ID =
+      "cip-tbd-nft/id:nft/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002";
+    const certificateOffer = (
+      item: unknown = { kind: "equity-certificate", mode: "soulbound" },
+      amount = "1.0",
+    ) => ({
+      contractId: "00ff",
+      sender: ADMIN,
+      receiver: ALICE,
+      amount,
+      instrumentId: { admin: ADMIN, id: CERTIFICATE_ID },
+      memo: null,
+      item: item as { kind: "equity-certificate"; mode: "soulbound" },
+    });
+
+    it("names an equity certificate offer as the certificate, never as an amount or a transfer", () => {
+      const knownContracts = {
+        transferOffers: { incoming: [certificateOffer()] },
+      };
+      for (const command of [
+        v2("TransferInstruction_Accept"),
+        nodeSdk.instruction("TransferInstruction_Accept"),
+      ]) {
+        const accept = describeCantonPrivySigningIntent(intent(command), {
+          knownContracts,
+        });
+        expect(accept.title).toBe("Accept equity certificate");
+        expect(accept.buttonText).toBe("Accept");
+        expect(accept.description.split("\n")[0]).toBe(
+          `Accept equity certificate "${CERTIFICATE_ID}" from ${ADMIN}.`,
+        );
+        expect(detail(accept, "Item")).toBe(
+          "Equity certificate, soulbound (it cannot be transferred)",
+        );
+        expect(detail(accept, "Instrument")).toBe(CERTIFICATE_ID);
+        expect(detail(accept, "Instrument admin")).toBe(ADMIN);
+        expect(detail(accept, "Amount")).toBeUndefined();
+        expect(accept.description).not.toMatch(/transfer offer|1\.0 of/u);
+      }
+      const reject = describeCantonPrivySigningIntent(
+        intent(v2("TransferInstruction_Reject")),
+        { knownContracts },
+      );
+      expect(reject.title).toBe("Reject equity certificate");
+      expect(reject.description.split("\n")[0]).toBe(
+        `Reject equity certificate "${CERTIFICATE_ID}" from ${ADMIN}.`,
+      );
+      // The sender's side of a soulbound offer: withdrawing stops delivery, nothing is sent back.
+      const withdraw = describeCantonPrivySigningIntent(
+        intent(v2("TransferInstruction_Withdraw")),
+        {
+          knownContracts: {
+            transferOffers: {
+              outgoing: [
+                { ...certificateOffer(), sender: ALICE, receiver: BOB },
+              ],
+            },
+          },
+        },
+      );
+      expect(withdraw.title).toBe("Withdraw equity certificate offer");
+      expect(withdraw.description.split("\n")[0]).toBe(
+        `Withdraw the offer of equity certificate "${CERTIFICATE_ID}" to ${BOB}; it is not delivered.`,
+      );
+      expect(withdraw.description).not.toMatch(/transfer offer|come back/u);
+    });
+
+    it("names a transferable NFT, and falls back to an unknown offer for a mark that does not read", () => {
+      const nft = describeCantonPrivySigningIntent(
+        intent(v2("TransferInstruction_Accept")),
+        {
+          knownContracts: {
+            transferOffers: {
+              incoming: [
+                certificateOffer({ kind: "nft", mode: "transferable" }, "1"),
+              ],
+            },
+          },
+        },
+      );
+      expect(nft.title).toBe("Accept NFT");
+      expect(detail(nft, "Item")).toBe("NFT, transferable");
+      for (const [item, amount] of [
+        [{ kind: "equity-certificate", mode: "soulbound" }, "2.0"],
+        [{ kind: "equity-certificate", mode: "soulbound" }, "0.5"],
+        [{ kind: "share", mode: "soulbound" }, "1.0"],
+        [{ kind: "equity-certificate", mode: "frozen" }, "1.0"],
+        [null, "1.0"],
+      ] as const) {
+        const prompt = describeCantonPrivySigningIntent(
+          intent(v2("TransferInstruction_Accept")),
+          {
+            knownContracts: {
+              transferOffers: { incoming: [certificateOffer(item, amount)] },
+            },
+          },
+        );
+        expect(prompt.title).toBe("Accept transfer offer");
+        expect(prompt.description.split("\n")[0]).toBe(
+          "Accept a transfer offer.",
+        );
+      }
+    });
+
+    it("shows a V2 command with any actor but the signer raw", () => {
+      for (const actors of [[BOB], [ALICE, BOB]]) {
+        const prompt = describeCantonPrivySigningIntent(
+          intent(
+            v2("TransferInstruction_Accept", {
+              actors,
+              extraArgs: extraArgs(),
+            }),
+          ),
+          {
+            knownContracts: {
+              transferOffers: { incoming: [certificateOffer()] },
+            },
+          },
+        );
+        expect(prompt.title).toBe("Approve Canton transaction");
+      }
+    });
+
+    it("never describes a transfer that spends a known soulbound item as a send", () => {
+      const nfts = [{ contractId: "00c1", nft: { mode: "soulbound" } }];
+      const prompt = describeCantonPrivySigningIntent(
+        intent(nodeSdk.transfer()),
+        { knownContracts: { nfts } },
+      );
+      expect(prompt.title).toBe("Approve Canton transaction");
+      const transferable = describeCantonPrivySigningIntent(
+        intent(nodeSdk.transfer()),
+        {
+          knownContracts: {
+            nfts: [{ contractId: "00c1", nft: { mode: "transferable" } }],
+          },
+        },
+      );
+      expect(transferable.title).toBe("Send tokens");
+    });
   });
 });

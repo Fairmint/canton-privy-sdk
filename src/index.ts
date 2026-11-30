@@ -413,7 +413,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 // CIP-0103 (Canton dApp API): types and codes the browser provider and the server backend share.
 
 /** This package's version, reported by the CIP-0103 provider's `status`. */
-export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.17";
+export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.18";
 
 /** CIP-0103 error codes (EIP-1193 and EIP-1474), as `ProviderRpcError.code`. */
 export const CANTON_PRIVY_CIP103_ERROR_CODES = {
@@ -923,6 +923,14 @@ export interface CantonPrivyKnownContracts {
     readonly instrumentIds: readonly string[];
   }[];
   /**
+   * The party's Canton NFT Profile items (structurally node-sdk's `WalletState.nfts`): a transfer that spends a soulbound
+   * one is never described as a transfer (it is shown raw; the registry refuses it).
+   */
+  readonly nfts?: readonly {
+    readonly contractId: string;
+    readonly nft: { readonly mode: string };
+  }[];
+  /**
    * The party's holdings (node-sdk's `WalletState.holdings`): a locked one describes the release of its expired lock
    * (`reclaimLockedTokens`) by its amount and expiry.
    */
@@ -943,6 +951,21 @@ export interface CantonPrivyKnownTransferOffer {
   readonly amount: string;
   readonly instrumentId: CantonPrivyInstrumentId;
   readonly memo?: string | null;
+  /**
+   * Set when the offer is for one Canton NFT Profile item (an amount of exactly 1), such as an equity certificate: the
+   * approval then names the item ("Accept equity certificate ...") instead of an amount of an instrument. The app sets
+   * it from what it knows of the registry; an offer with an unknown `kind` or `mode`, or another amount, is described as
+   * an unknown offer.
+   */
+  readonly item?: CantonPrivyKnownItem;
+}
+
+/** What an offer's item is (see {@link CantonPrivyKnownTransferOffer.item}). */
+export interface CantonPrivyKnownItem {
+  /** `equity-certificate` reads "equity certificate"; `nft` reads "NFT". */
+  readonly kind: "equity-certificate" | "nft";
+  /** The item's `Nft` view mode. A soulbound item is never described as a transfer. */
+  readonly mode: "soulbound" | "transferable";
 }
 
 export {
@@ -1166,6 +1189,16 @@ function describeTokenWalletCommand(
     case "transfer": {
       // The factory checks the admin it is asked to expect; one that is not the instrument's is shown raw.
       if (command.expectedAdmin !== command.instrumentId.admin) return null;
+      // A soulbound item is never described as something sent: a transfer spending one is shown raw.
+      if (
+        known?.nfts?.some(
+          (item) =>
+            item.nft.mode === "soulbound" &&
+            command.inputHoldingCids.includes(item.contractId),
+        )
+      ) {
+        return null;
+      }
       // "Your own" only when the signer is both sender and receiver; tokens of another sender are named as theirs.
       const mine = command.sender === partyId;
       const self = mine && command.receiver === partyId;
@@ -1198,17 +1231,29 @@ function describeTokenWalletCommand(
     }
     case "acceptTransferOffer":
     case "rejectTransferOffer":
-    case "withdrawTransferOffer": {
+    case "withdrawTransferOffer":
+    case "acceptTransferOfferV2":
+    case "rejectTransferOfferV2":
+    case "withdrawTransferOfferV2": {
+      // A V2 choice acting with anyone besides the signer is not the wallet's own answer: it is shown raw.
+      if (
+        "actors" in command &&
+        (command.actors.length !== 1 || command.actors[0] !== partyId)
+      ) {
+        return null;
+      }
       const verb =
-        command.action === "acceptTransferOffer"
+        command.action === "acceptTransferOffer" ||
+        command.action === "acceptTransferOfferV2"
           ? "Accept"
-          : command.action === "rejectTransferOffer"
+          : command.action === "rejectTransferOffer" ||
+              command.action === "rejectTransferOfferV2"
             ? "Reject"
             : "Withdraw";
       // An offer is described only in the direction the action takes: the receiver accepts or rejects an incoming offer,
       // the sender withdraws an outgoing one. Any other match reads as an unknown offer.
-      const withdraw = command.action === "withdrawTransferOffer";
-      const offer = (
+      const withdraw = verb === "Withdraw";
+      const match = (
         withdraw
           ? known?.transferOffers?.outgoing
           : known?.transferOffers?.incoming
@@ -1217,17 +1262,23 @@ function describeTokenWalletCommand(
           candidate.contractId === command.contractId &&
           (withdraw ? candidate.sender : candidate.receiver) === partyId,
       );
+      // An offer the app marks as an item is described as one only when the mark reads and the amount is one item.
+      const item = match?.item === undefined ? null : knownItem(match);
+      const offer =
+        match?.item !== undefined && item === null ? undefined : match;
+      if (offer && item) {
+        return describeItemOffer(show, party, verb, command, offer, item);
+      }
       const what = offer
         ? amountOf(show, offer.amount, offer.instrumentId)
         : "a transfer offer";
       return {
         title: `${verb} transfer offer`,
-        summary:
-          command.action === "withdrawTransferOffer"
-            ? offer
-              ? `Withdraw your offer of ${what} to ${party(offer.receiver)}; the tokens come back to you.`
-              : "Withdraw your transfer offer; the tokens come back to you."
-            : `${verb} ${what}${offer ? ` from ${party(offer.sender)}` : ""}.`,
+        summary: withdraw
+          ? offer
+            ? `Withdraw your offer of ${what} to ${party(offer.receiver)}; the tokens come back to you.`
+            : "Withdraw your transfer offer; the tokens come back to you."
+          : `${verb} ${what}${offer ? ` from ${party(offer.sender)}` : ""}.`,
         buttonText: verb,
         details: offer
           ? [
@@ -1393,6 +1444,71 @@ function describeTokenWalletCommand(
       };
     }
   }
+}
+
+/** The known offer's item, or null when its mark does not read or the offer is not of exactly one item. */
+function knownItem(
+  offer: CantonPrivyKnownTransferOffer,
+): CantonPrivyKnownItem | null {
+  const { item } = offer;
+  if (
+    typeof item !== "object" ||
+    item === null ||
+    (item.kind !== "equity-certificate" && item.kind !== "nft") ||
+    (item.mode !== "soulbound" && item.mode !== "transferable") ||
+    !/^1(?:\.0+)?$/u.test(offer.amount)
+  ) {
+    return null;
+  }
+  return item;
+}
+
+/**
+ * An offer of one Canton NFT Profile item, named as the item ("Accept equity certificate "<id>" from <admin>"), never
+ * as an amount. A soulbound item's prompt never speaks of a transfer: accepting or rejecting it takes or declines the
+ * item, and withdrawing its offer only stops it being delivered.
+ */
+function describeItemOffer(
+  show: Show,
+  party: (value: string) => string,
+  verb: "Accept" | "Reject" | "Withdraw",
+  command: {
+    readonly contractId: string;
+    readonly choiceContext: Readonly<Record<string, unknown>>;
+  },
+  offer: CantonPrivyKnownTransferOffer,
+  item: CantonPrivyKnownItem,
+): DescribedCommand {
+  const noun =
+    item.kind === "equity-certificate" ? "equity certificate" : "NFT";
+  const Noun =
+    item.kind === "equity-certificate" ? "Equity certificate" : "NFT";
+  const soulbound = item.mode === "soulbound";
+  const named = `${noun} ${show(offer.instrumentId.id, { quote: true, ascii: true })}`;
+  return {
+    title: verb === "Withdraw" ? `Withdraw ${noun} offer` : `${verb} ${noun}`,
+    summary:
+      verb === "Withdraw"
+        ? soulbound
+          ? `Withdraw the offer of ${named} to ${party(offer.receiver)}; it is not delivered.`
+          : `Withdraw your offer of ${named} to ${party(offer.receiver)}; it comes back to you.`
+        : `${verb} ${named} from ${party(offer.sender)}.`,
+    buttonText: verb,
+    details: [
+      {
+        label: "Item",
+        value: soulbound
+          ? `${Noun}, soulbound (it cannot be transferred)`
+          : `${Noun}, transferable`,
+      },
+      ...instrumentLines(show, offer.instrumentId),
+      { label: "From", value: party(offer.sender) },
+      { label: "To", value: party(offer.receiver) },
+      ...(offer.memo ? [{ label: "Memo", value: show(offer.memo) }] : []),
+      { label: "Offer", value: show(command.contractId) },
+      ...contextLines(show, command.choiceContext),
+    ],
+  };
 }
 
 function prompt(

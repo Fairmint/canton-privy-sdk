@@ -20,6 +20,7 @@ import {
   DA_TRANSFER_PREAPPROVAL_TEMPLATE,
   TRANSFER_FACTORY_INTERFACE,
   TRANSFER_INSTRUCTION_INTERFACE,
+  TRANSFER_INSTRUCTION_V2_INTERFACE,
   parseCantonPrivyTokenWalletCommand,
   type CantonPrivyTokenWalletAction,
   type CantonPrivyTokenWalletCommand,
@@ -95,6 +96,22 @@ function parsed<A extends CantonPrivyTokenWalletAction>(
     : null;
 }
 
+/** A V2 transfer-instruction command (the given action) acting as the caller alone: `actors` is exactly its party. */
+function actsAlone(
+  input: CantonPrivyCip103RuleInput,
+  action:
+    | "acceptTransferOfferV2"
+    | "rejectTransferOfferV2"
+    | "withdrawTransferOfferV2",
+): boolean {
+  const actors = parsed(input, action)?.actors;
+  return (
+    actors !== undefined &&
+    actors.length === 1 &&
+    actors[0] === input.account.partyId
+  );
+}
+
 /** `requestedAt` is not in the future (beyond skew) and `executeBefore` is ahead, within a year. */
 function saneTimes(
   requestedAt: string,
@@ -150,6 +167,26 @@ export const CANTON_PRIVY_CIP103_TOKEN_WALLET_ACTION_RULES: Readonly<
     choice: "TransferInstruction_Withdraw",
     allows: (input: CantonPrivyCip103RuleInput) =>
       parsed(input, "withdrawTransferOffer") !== null,
+  }),
+  // The V2 (CIP-0112) choices are controlled by `actors`, so the caller must act alone: another party in `actors` would
+  // need its own signature, and a list without the caller acts for someone else. The registry checks the rest.
+  acceptTransferOfferV2: Object.freeze({
+    templateId: TRANSFER_INSTRUCTION_V2_INTERFACE,
+    choice: "TransferInstruction_Accept",
+    allows: (input: CantonPrivyCip103RuleInput) =>
+      actsAlone(input, "acceptTransferOfferV2"),
+  }),
+  rejectTransferOfferV2: Object.freeze({
+    templateId: TRANSFER_INSTRUCTION_V2_INTERFACE,
+    choice: "TransferInstruction_Reject",
+    allows: (input: CantonPrivyCip103RuleInput) =>
+      actsAlone(input, "rejectTransferOfferV2"),
+  }),
+  withdrawTransferOfferV2: Object.freeze({
+    templateId: TRANSFER_INSTRUCTION_V2_INTERFACE,
+    choice: "TransferInstruction_Withdraw",
+    allows: (input: CantonPrivyCip103RuleInput) =>
+      actsAlone(input, "withdrawTransferOfferV2"),
   }),
   acceptMintOffer: Object.freeze({
     templateId: DA_MINT_OFFER_TEMPLATE,
