@@ -33,6 +33,10 @@ import {
   parseCip103DisclosedContracts,
 } from "../internal/cip103.js";
 import {
+  SPLICE_REQUESTED_AT_MAX_AGE_MS,
+  SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS,
+} from "../internal/token-wallet.js";
+import {
   CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS,
   createCantonPrivyCip103Provider,
   prepareCantonPrivyOrganizationTransaction,
@@ -50,6 +54,13 @@ const OFFER_DEADLINE_MARGIN_MS = 60_000;
 const DEFAULT_TRANSFER_WINDOW_MS = 24 * 60 * 60_000;
 /** node-sdk's default burn request window (7 days), counted from the end of the approval window. */
 const DEFAULT_BURN_WINDOW_MS = 7 * 24 * 60 * 60_000;
+/**
+ * The longest approval window a transfer gets: the backend expires a transfer's operation this long after its
+ * `requestedAt` (Splice 0.10.x refuses a transfer whose `requestedAt` is over 24 hours old), and node-sdk stamps
+ * `requestedAt` before the window opens.
+ */
+const TRANSFER_MAX_TTL_MS =
+  SPLICE_REQUESTED_AT_MAX_AGE_MS - SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS;
 
 /**
  * The shortest time a transfer or burn request keeps after the members' approval window, for the receiver to accept
@@ -95,7 +106,7 @@ export interface CantonPrivyOrganizationTokenWalletActionFields {
     /**
      * The offer's acceptance deadline. Defaults to the end of the approval window plus 24 hours (node-sdk's window);
      * one that leaves less than {@link CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS} after 1 minute of approval is
-     * refused.
+     * refused. The approval window itself ends 5 minutes before the transfer's `requestedAt` turns 24 hours old.
      */
     readonly executeBefore?: Date;
   };
@@ -219,7 +230,9 @@ interface Captured {
  * - A transfer or burn request: `maxTtlMs`, shortened so the offer (or the burn request) keeps
  *   {@link CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS} after the window; `executeBefore` defaults to the window's end
  *   plus node-sdk's own default (24 hours for a transfer, 7 days for a burn), and one that leaves less than the minimum
- *   after a minute of approval is `INVALID_SIGNING_REQUEST`.
+ *   after a minute of approval is `INVALID_SIGNING_REQUEST`. A transfer's window also ends 5 minutes before its
+ *   `requestedAt` (node-sdk's, now - 60 s) turns 24 hours old, the backend's own expiry for a transfer (Splice 0.10.x
+ *   refuses an older `requestedAt`); one that leaves less than a minute of approval is `SIGNING_REQUEST_EXPIRED`.
  * - Everything else: `maxTtlMs`.
  *
  * A contract the action names that is not in the party's state is `STATE_CONFLICT`. node-sdk's own refusals
@@ -428,7 +441,7 @@ export async function createNodeSdkCantonPrivyOrganizationTokenWallet<
           ({ ttlMs, executeBefore } = settlementWindow(
             request.executeBefore,
             at,
-            maxTtlMs,
+            Math.min(maxTtlMs, TRANSFER_MAX_TTL_MS),
             DEFAULT_TRANSFER_WINDOW_MS,
           ));
           const plan = await wallet.planTransfer(
@@ -501,6 +514,9 @@ export async function createNodeSdkCantonPrivyOrganizationTokenWallet<
       throw invalid(
         "node-sdk built a command that is not the action asked for; nothing was prepared.",
       );
+    }
+    if (command.action === "transfer") {
+      ttlMs = transferTtl(command.requestedAt, at, ttlMs);
     }
     const draft = await prepareCantonPrivyOrganizationTransaction({
       wallet: options.wallet,
@@ -806,6 +822,23 @@ function settlementWindow(
     );
   }
   return { ttlMs: Math.min(maxTtlMs, Math.floor(left)), executeBefore: given };
+}
+
+/**
+ * A transfer's approval window: at most `ttlMs`, ending {@link SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS} before the
+ * transfer's `requestedAt` turns {@link SPLICE_REQUESTED_AT_MAX_AGE_MS} old, as the backend expires it. Less than a
+ * minute of approval left is `SIGNING_REQUEST_EXPIRED`.
+ */
+function transferTtl(requestedAt: string, at: number, ttlMs: number): number {
+  const left = Date.parse(requestedAt) + TRANSFER_MAX_TTL_MS - at;
+  if (!Number.isFinite(left) || left < MIN_PROPOSAL_TTL_MS) {
+    throw new CantonPrivyError(
+      "SIGNING_REQUEST_EXPIRED",
+      "state",
+      "The transfer's requestedAt is too old for the members to approve it before Splice's 24-hour limit.",
+    );
+  }
+  return Math.min(ttlMs, Math.floor(left));
 }
 
 /**

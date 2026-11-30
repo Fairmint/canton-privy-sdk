@@ -568,6 +568,49 @@ describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
     expect(env.ledger.prepareSubmission).toHaveBeenCalledTimes(prepares);
   });
 
+  it("ends a transfer's approval window before Splice 0.10.x's 24-hour requestedAt limit", async () => {
+    const { env, wallet } = await organization();
+    const transfer = await wallet.propose({
+      type: "transfer",
+      receiver: RECEIVER,
+      instrumentId: CNTN,
+      amount: "1",
+    });
+    // node-sdk stamps requestedAt at now - 60 s; the window ends 5 minutes before it turns 24 hours old.
+    expect(transfer.command).toMatchObject({ requestedAt: iso(NOW - MINUTE) });
+    expect(transfer.draft.prepared.expiresAt).toBe(
+      iso(NOW - MINUTE + DAY - 5 * MINUTE),
+    );
+    expect(env.ledger.prepareSubmission).toHaveBeenCalledTimes(1);
+    // The default deadline counts node-sdk's 24 hours from the end of that window (asked before requestedAt exists).
+    expect(transfer.summary.executeBefore).toBe(
+      iso(NOW + DAY - 5 * MINUTE + DAY),
+    );
+    // A burn request is not a Splice transfer: its window is the full maxTtlMs.
+    const burn = await wallet.propose({
+      type: "requestBurn",
+      instrumentId: CNTN,
+      amount: "1",
+    });
+    expect(lifetimeOf(burn.draft)).toBe(DAY);
+
+    // A node-sdk whose clock is a day behind stamps a requestedAt too old to approve: refused before preparing.
+    vi.setSystemTime(NOW - DAY + 5 * MINUTE);
+    await expect(
+      wallet.propose({
+        type: "transfer",
+        receiver: RECEIVER,
+        instrumentId: CNTN,
+        amount: "1",
+        executeBefore: new Date(NOW + 2 * HOUR),
+      }),
+    ).rejects.toMatchObject({
+      code: "SIGNING_REQUEST_EXPIRED",
+      message: expect.stringContaining("requestedAt is too old") as unknown,
+    });
+    expect(env.ledger.prepareSubmission).toHaveBeenCalledTimes(2);
+  });
+
   it("locks what each proposal consumes, so accepting and rejecting one offer collide", async () => {
     const { wallet } = await organization();
     const accept = await wallet.propose({
@@ -902,8 +945,9 @@ describe("what node-sdk built, checked before anything is prepared", () => {
         instrumentId: CNTN,
         amount: "1.5",
       },
-      '"executeBefore":"2026-11-26T12:00:00.000Z"',
-      '"executeBefore":"2026-11-27T12:00:00.000Z"',
+      // The default: the approval window (24 hours less Splice's 5-minute margin) plus node-sdk's 24 hours.
+      '"executeBefore":"2026-11-26T11:55:00.000Z"',
+      '"executeBefore":"2026-11-27T11:55:00.000Z"',
     ],
     [
       "a preapproval for other instruments",

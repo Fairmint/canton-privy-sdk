@@ -5,8 +5,9 @@
  * node-sdk's wallet (it creates nothing at Privy: create the organization's wallet first with `/server`'s
  * `createCantonPrivyOrganizationWallet`). Server only.
  *
- * Needs the optional peer dependency `@fairmint/canton-node-sdk` (>= 0.0.297, the first release with
- * `@fairmint/canton-node-sdk/external-parties`): `npm install @fairmint/canton-node-sdk`. The root, `/browser` and
+ * Needs the optional peer dependency `@fairmint/canton-node-sdk` (>= 0.0.301, the first release whose
+ * `@fairmint/canton-node-sdk/external-parties` directory throws canton-protocol's `CantonProtocolError`):
+ * `npm install @fairmint/canton-node-sdk`. The root, `/browser` and
  * `/server` entries never import it.
  */
 export {

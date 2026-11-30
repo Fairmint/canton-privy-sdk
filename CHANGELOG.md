@@ -44,7 +44,9 @@ over HTTP, and the backend refuses every operation prepared under signers that h
   `propose(action)` runs the node-sdk action, catches its one submission before anything is signed, checks it is
   exactly the action asked for, and prepares it, returning the draft, the parsed command, lock keys and a summary.
   Approval windows follow the offer's deadline; transfers and burns get a deadline past the approval window
-  (`CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS`). It creates nothing at Privy (create the wallet first with
+  (`CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS`). A transfer's approval window ends with rc.18's transfer expiry (5
+  minutes before node-sdk's `requestedAt` turns 24 hours old), and its default deadline counts node-sdk's 24 hours from
+  that end; a `requestedAt` that leaves less than a minute of approval is `SIGNING_REQUEST_EXPIRED`. It creates nothing at Privy (create the wallet first with
   `createCantonPrivyOrganizationWallet`). Types: `CantonPrivyNodeSdkOrganizationTokenWalletOptions`,
   `CantonPrivyOrganizationTokenWallet`, `CantonPrivyOrganizationTokenWalletAction`,
   `CantonPrivyOrganizationTokenWalletActionFields`, `CantonPrivyOrganizationProposal`,
@@ -98,6 +100,40 @@ over HTTP, and the backend refuses every operation prepared under signers that h
 - **`@canton-network/core-ledger-proto` 1.17.0 is a runtime dependency again** (the browser ticket check reads prepared
   transactions), reversing rc.17's move to a dev dependency. It is pinned to exactly `@fairmint/canton-protocol`'s pin,
   so one copy installs.
+
+## 0.1.0-rc.18
+
+`@fairmint/canton-node-sdk`'s external-party directory now throws `@fairmint/canton-protocol`'s `CantonProtocolError`
+(same codes: `INVALID_INPUT`, `INVALID_RESPONSE`, `ABORTED`, `LIST_FAILED`, `LOOKUP_FAILED`) and no longer exports
+`isExternalPartyError`. The `/node-sdk` entry follows it.
+
+### Breaking
+
+- **The `@fairmint/canton-node-sdk` peer range is `>=0.0.301 <0.1.0`** (was `>=0.0.297 <0.1.0`): the first release
+  whose `./external-parties` directory throws `CantonProtocolError`. `createNodeSdkPartyLedger` imports only
+  `createExternalPartyDirectory` from it, and an earlier node-sdk's directory errors would no longer be recognised.
+- **Node.js 22.12 or later** (`engines.node` `>=22.12.0`, was `>=22.0.0`), as node-sdk 0.0.301 requires.
+- **`/node-sdk` maps canton-protocol's errors.** `createNodeSdkPartyLedger` matches the directory's refusals with
+  `isCantonProtocolError` (from `@fairmint/canton-protocol/party`) instead of node-sdk's `isExternalPartyError`, with
+  the same outcome per code: an option the directory refuses (`INVALID_INPUT`) is `INVALID_SIGNING_REQUEST` naming
+  this port's option (`listPageSize`, ...), an unreadable answer (`INVALID_RESPONSE`) is `TRANSPORT_INVALID_RESPONSE`,
+  an abort (`ABORTED`) is `TRANSPORT_FAILED` (and drops the shared scan), and a failed scan request (`LIST_FAILED`) is
+  the ledger client's own error, for the backend to classify.
+
+### Changed
+
+- **A transfer's operation now expires 5 minutes before its `requestedAt` turns 24 hours old.** Splice 0.10.x
+  (`ExternalPartyAmuletRules.daml`) refuses a Canton Coin Token Standard transfer whose `requestedAt` is over 24 hours
+  old, and node-sdk stamps it at prepare (now - 60 s), so a 24-hour organization proposal approved in its last minutes
+  would have been rejected by the ledger. The backend clamps the operation's expiry (and, under V3, `maxRecordTime`) to
+  `requestedAt` + 24 hours - 5 minutes, for every prepared transfer, organization or not. The default token-wallet
+  policy refuses a transfer whose `requestedAt` is already inside that margin, and a custom policy gets -32602
+  (`submitted: false`, "The transfer's requestedAt is too old to sign or approve it.").
+
+### Dependencies
+
+- The `@fairmint/canton-node-sdk` devDependency (and the demo's) is 0.0.301 (was 0.0.298), which
+  `npm run check:node-sdk-compat` checks against.
 
 ## 0.1.0-rc.17
 

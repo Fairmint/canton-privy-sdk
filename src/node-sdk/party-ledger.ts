@@ -2,10 +2,8 @@
  * A ready party-onboarding port over `@fairmint/canton-node-sdk`'s Ledger JSON API client. Server only; re-exported by
  * `@fairmint/canton-privy-sdk/node-sdk`, the one module that imports `@fairmint/canton-node-sdk` at runtime.
  */
-import {
-  createExternalPartyDirectory,
-  isExternalPartyError,
-} from "@fairmint/canton-node-sdk/external-parties";
+import { createExternalPartyDirectory } from "@fairmint/canton-node-sdk/external-parties";
+import { isCantonProtocolError } from "@fairmint/canton-protocol/party";
 import { isParticipantUid } from "@fairmint/canton-protocol/topology";
 import { CantonPrivyError, base64ToBytes } from "../index.js";
 import { isRecord } from "../internal/cip103.js";
@@ -51,7 +49,9 @@ const CONFIG: CantonPrivyNodeSdkRequestConfig = Object.freeze({
  *     shared scan; a scan a caller stopped waiting for is not reused either. At the defaults one scan is at most 10
  *     requests of 1000 parties. The backend looks up its hints exactly through `findParty`.
  *
- * The client's own errors pass through for the backend to classify.
+ * The client's own errors pass through for the backend to classify. The directory refuses with canton-protocol's
+ * `CantonProtocolError` (node-sdk >= 0.0.301): an unreadable answer becomes `TRANSPORT_INVALID_RESPONSE`, an abort
+ * `TRANSPORT_FAILED`, and a failed scan request its client's error.
  */
 export function createNodeSdkPartyLedger(options: {
   readonly ledgerClient: CantonPrivyNodeSdkLedgerClient;
@@ -138,7 +138,7 @@ export function createNodeSdkPartyLedger(options: {
     directory = openDirectory();
   } catch (error) {
     // This port's option names: `pageSize` is `listPageSize`, and so on.
-    if (isExternalPartyError(error, "INVALID_INPUT")) {
+    if (isCantonProtocolError(error, "INVALID_INPUT")) {
       throw new CantonPrivyError(
         "INVALID_SIGNING_REQUEST",
         "input",
@@ -153,10 +153,10 @@ export function createNodeSdkPartyLedger(options: {
   }
   /** A directory refusal as this port's error: an unreadable answer or an abort as a transport error, else as it is. */
   const asPortError = (error: unknown): unknown => {
-    if (isExternalPartyError(error, "INVALID_RESPONSE")) {
+    if (isCantonProtocolError(error, "INVALID_RESPONSE")) {
       return invalidResponse(error.message);
     }
-    if (isExternalPartyError(error, "ABORTED")) {
+    if (isCantonProtocolError(error, "ABORTED")) {
       return new CantonPrivyError(
         "TRANSPORT_FAILED",
         "transport",
@@ -164,7 +164,7 @@ export function createNodeSdkPartyLedger(options: {
       );
     }
     // The scan's own request failed: the client's error, for the backend to classify.
-    if (isExternalPartyError(error, "LIST_FAILED")) return error.cause;
+    if (isCantonProtocolError(error, "LIST_FAILED")) return error.cause;
     return error;
   };
   // node-sdk's directory caches every scan, an incomplete one included. This port never reuses an incomplete scan: the
@@ -357,7 +357,7 @@ export function createNodeSdkPartyLedger(options: {
         };
       } catch (error) {
         // A caller that stopped waiting cannot tell whether the scan it left will finish incomplete: scan afresh next.
-        if (isExternalPartyError(error, "ABORTED")) replaceDirectory(used);
+        if (isCantonProtocolError(error, "ABORTED")) replaceDirectory(used);
         throw asPortError(error);
       }
     },

@@ -107,6 +107,10 @@ import {
   type CantonPrivyBurnPolicy,
   type CantonPrivyCip103Read,
 } from "./internal/rules.js";
+import {
+  SPLICE_REQUESTED_AT_MAX_AGE_MS,
+  SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS,
+} from "./internal/token-wallet.js";
 
 export type { CantonPrivyCip103Provider };
 
@@ -6514,12 +6518,31 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         boundByExecuteBefore = true;
       }
     }
+    // Splice 0.10.x refuses a transfer whose requestedAt is over 24 hours old when the ledger processes it, and
+    // node-sdk stamps requestedAt before the approval window opens: the operation must expire safely before then.
+    let boundByRequestedAt = false;
+    if (action?.action === "transfer") {
+      const requestedAtDeadline =
+        Date.parse(action.requestedAt) +
+        SPLICE_REQUESTED_AT_MAX_AGE_MS -
+        SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS;
+      if (
+        Number.isFinite(requestedAtDeadline) &&
+        requestedAtDeadline <= notAfterMs
+      ) {
+        notAfterMs = requestedAtDeadline;
+        boundByRequestedAt = true;
+        boundByExecuteBefore = false;
+      }
+    }
     // The issuer's own floor: an operation must stay signable for at least a second. The default token-wallet policy
     // already refuses a past executeBefore; this guards a custom `authorizeCommand`.
     if (notAfterMs < preparedAtMs + 1_000) {
       throw fail(
         CODES.invalidParams,
-        "The command's executeBefore leaves no time to sign or approve it.",
+        boundByRequestedAt
+          ? "The transfer's requestedAt is too old to sign or approve it."
+          : "The command's executeBefore leaves no time to sign or approve it.",
         { submitted: false },
       );
     }
@@ -6691,17 +6714,23 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         error.code === "SIGNING_REQUEST_EXPIRED"
       ) {
         // Preparation used up what remained of the window; nothing was issued.
-        throw boundByExecuteBefore && times.notAfterMs === notAfterMs
+        throw boundByRequestedAt && times.notAfterMs === notAfterMs
           ? fail(
               CODES.invalidParams,
-              "The command's executeBefore leaves no time to approve it.",
+              "The transfer's requestedAt leaves no time to approve it.",
               { submitted: false },
             )
-          : fail(
-              CODES.internalError,
-              "Preparing the transaction used up its lifetime; nothing was signed.",
-              { submitted: false },
-            );
+          : boundByExecuteBefore && times.notAfterMs === notAfterMs
+            ? fail(
+                CODES.invalidParams,
+                "The command's executeBefore leaves no time to approve it.",
+                { submitted: false },
+              )
+            : fail(
+                CODES.internalError,
+                "Preparing the transaction used up its lifetime; nothing was signed.",
+                { submitted: false },
+              );
       }
       throw fail(
         CODES.internalError,

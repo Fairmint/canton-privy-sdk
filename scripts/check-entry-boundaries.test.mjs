@@ -195,7 +195,7 @@ test("accepts canton-protocol, the hashing library, zod and a string naming node
         'import { buildExternalPartyId } from "@fairmint/canton-protocol/party";',
         'import { sha256 } from "@noble/hashes/sha2.js";',
         'import { z } from "zod";',
-        'const BRAND = Symbol.for("@fairmint/canton-node-sdk/ExternalPartyError");',
+        'const BRAND = Symbol.for("@fairmint/canton-node-sdk/brand");',
         "/** Structurally `@fairmint/canton-node-sdk`'s client. */",
         'import { x } from "./node-sdkish.js";',
       ].join("\n"),
@@ -469,7 +469,7 @@ const goodPackage = () => ({
     zod: "4.6.7",
   },
   peerDependencies: {
-    "@fairmint/canton-node-sdk": ">=0.0.297 <0.1.0",
+    "@fairmint/canton-node-sdk": ">=0.0.301 <0.1.0",
     "@privy-io/node": ">=0.42.0 <0.43.0",
     "@privy-io/react-auth": ">=3.51.4 <4",
   },
@@ -479,7 +479,7 @@ const goodPackage = () => ({
     "@privy-io/react-auth": { optional: true },
   },
   devDependencies: {
-    "@fairmint/canton-node-sdk": "0.0.297",
+    "@fairmint/canton-node-sdk": "0.0.301",
     "@privy-io/node": "0.42.0",
     "@privy-io/react-auth": "3.52.1",
   },
@@ -494,7 +494,7 @@ for (const [name, mutate, pattern] of [
   [
     "node-sdk as a dependency",
     (pkg) => {
-      pkg.dependencies["@fairmint/canton-node-sdk"] = "0.0.297";
+      pkg.dependencies["@fairmint/canton-node-sdk"] = "0.0.301";
     },
     /dependencies must hold only/u,
   ],
