@@ -12,6 +12,7 @@ import {
   PrivyClient,
   formatRequestForAuthorizationSignature,
   generateP256KeyPair,
+  type IntentResponse,
   type KeyQuorum,
   type Wallet,
 } from "@privy-io/node";
@@ -44,6 +45,9 @@ import {
   proposeCantonPrivyOrganizationTransaction,
   rejectCantonPrivyOrganizationTransaction,
   resumeCantonPrivyOrganizationTransaction,
+  approveCantonPrivyOrganizationSigners,
+  proposeCantonPrivyOrganizationSigners,
+  resumeCantonPrivyOrganizationSigners,
   type CantonPrivyCip103ErrorEvent,
   type CantonPrivyManagedWallet,
   type CantonPrivyOrganizationStatus,
@@ -125,7 +129,9 @@ function createFakePrivyApi(key: TestKey) {
     transformIntent?: (intent: Record<string, unknown>) => unknown;
     /** Replaces Privy's answer after the request took effect (a write that succeeded, then a failed response). */
     replaceResponse?: (request: RecordedRequest) => Response | undefined;
-  } = { signWith: key };
+    /** How many intents one page of `GET /v1/intents` holds. */
+    pageSize: number;
+  } = { signWith: key, pageSize: 100 };
   let ids = 0;
 
   const memberKeys = (quorum: KeyQuorum) => [
@@ -159,24 +165,33 @@ function createFakePrivyApi(key: TestKey) {
     const quorum = wallet ? quorums.get(wallet.owner_id ?? "") : undefined;
     return wallet && quorum ? { wallet, quorum } : undefined;
   };
+  /** The quorum that must approve an intent: the wallet's owner, or the key quorum an update changes. */
+  const approverOf = (intent: FakeIntent): KeyQuorum | undefined =>
+    intent.kind === "KEY_QUORUM"
+      ? quorums.get(intent.walletId)
+      : ownerOf(intent.walletId)?.quorum;
   const intentView = (intent: FakeIntent): unknown => {
     if (intent.status === "pending" && Date.now() >= intent.expiresAt) {
       intent.status = "expired";
     }
-    const quorum = ownerOf(intent.walletId)?.quorum;
+    const quorum = approverOf(intent);
     const threshold = quorum?.authorization_threshold ?? 1;
     const signedAt = (member: string) =>
       intent.signers.has(member) ? 1_700_000_000_500 : null;
     const view: Record<string, unknown> = {
       intent_id: intent.id,
-      intent_type: "RAW_SIGN",
+      intent_type: intent.kind ?? "RAW_SIGN",
       resource_id: intent.walletId,
       status: intent.status,
       created_at: 1_700_000_000_000,
       created_by_display_name: "app",
       custom_expiry: intent.customExpiry,
       expires_at: intent.expiresAt,
-      request_details: { method: "POST", url: intent.url, body: intent.body },
+      request_details: {
+        method: intent.kind === "KEY_QUORUM" ? "PATCH" : "POST",
+        url: intent.url,
+        body: intent.body,
+      },
       // As Privy answered on DevNet: the owner quorum as the single member of one entry.
       authorization_details: [
         {
@@ -215,6 +230,16 @@ function createFakePrivyApi(key: TestKey) {
                 data: { encoding: "hex", signature: intent.signatureHex },
               },
             },
+          }
+        : {}),
+      ...(intent.kind === "KEY_QUORUM" && intent.status === "executed"
+        ? {
+            action_result: {
+              status_code: 200,
+              executed_at: 1_700_000_000_600,
+              authorized_by_id: quorum?.id ?? "",
+            },
+            current_resource_data: quorum,
           }
         : {}),
     };
@@ -486,6 +511,51 @@ function createFakePrivyApi(key: TestKey) {
       intents.set(intent.id, intent);
       return json(200, intentView(intent));
     }
+    const quorumIntentMatch = /^\/v1\/intents\/key_quorums\/([^/]+)$/u.exec(
+      request.path,
+    );
+    if (request.method === "PATCH" && quorumIntentMatch) {
+      const quorumId = decodeURIComponent(quorumIntentMatch[1] ?? "");
+      if (!quorums.has(quorumId)) return json(404, { error: "Not found" });
+      const expiry = headers.get("privy-request-expiry");
+      ids += 1;
+      const intent: FakeIntent = {
+        id: `intent-${ids}`,
+        kind: "KEY_QUORUM",
+        walletId: quorumId,
+        url: `${API_URL}/v1/key_quorums/${quorumId}`,
+        body: body ?? {},
+        status: "pending",
+        customExpiry: expiry !== null,
+        expiresAt: expiry !== null ? Number(expiry) : Date.now() + 60 * 60_000,
+        signers: new Set(),
+      };
+      intents.set(intent.id, intent);
+      return json(200, intentView(intent));
+    }
+    if (request.method === "GET" && request.path === "/v1/intents") {
+      const resourceId = request.search.get("resource_id");
+      const status = request.search.get("status");
+      const intentType = request.search.get("intent_type");
+      const matching = [...intents.values()]
+        .map((intent) => {
+          intentView(intent); // expires it if due
+          return intent;
+        })
+        .filter(
+          (intent) =>
+            (resourceId === null || intent.walletId === resourceId) &&
+            (status === null || intent.status === status) &&
+            (intentType === null || (intent.kind ?? "RAW_SIGN") === intentType),
+        );
+      const start = Number(request.search.get("cursor") ?? "0");
+      const page = matching.slice(start, start + state.pageSize);
+      const next = start + state.pageSize;
+      return json(200, {
+        data: page.map(intentView),
+        next_cursor: next < matching.length ? String(next) : null,
+      });
+    }
     const intentMatch = /^\/v1\/intents\/([^/]+)(\/authorize|\/reject)?$/u.exec(
       request.path,
     );
@@ -507,9 +577,9 @@ function createFakePrivyApi(key: TestKey) {
         if (intent.status !== "pending") {
           return json(400, { error: "Intent is not pending" });
         }
-        const owned = ownerOf(intent.walletId);
+        const approver = approverOf(intent);
         if (
-          !owned ||
+          !approver ||
           typeof body?.signature !== "string" ||
           typeof body.timestamp !== "number"
         ) {
@@ -517,7 +587,7 @@ function createFakePrivyApi(key: TestKey) {
         }
         const payload = formatRequestForAuthorizationSignature({
           version: 1,
-          method: "POST",
+          method: intent.kind === "KEY_QUORUM" ? "PATCH" : "POST",
           url: intent.url,
           body: intent.body,
           timestamp: body.timestamp,
@@ -529,16 +599,31 @@ function createFakePrivyApi(key: TestKey) {
               : {}),
           },
         });
-        const signers = signersOf(owned.quorum, payload, body.signature);
+        const signers = signersOf(approver, payload, body.signature);
         if (signers.size !== 1) {
           return json(401, { error: "Invalid signature" });
         }
         for (const signer of signers) intent.signers.add(signer);
-        if (
-          intent.signers.size >= (owned.quorum.authorization_threshold ?? 1)
-        ) {
+        if (intent.signers.size >= (approver.authorization_threshold ?? 1)) {
           intent.status = "executed";
-          intent.signatureHex = `0x${await state.signWith.signHex(intent.body.params.hash.slice(2))}`;
+          if (intent.kind === "KEY_QUORUM") {
+            // Privy's PATCH: each field the body carries replaces the quorum's.
+            const update = intent.body;
+            if (Array.isArray(update.user_ids)) {
+              approver.user_ids = update.user_ids as string[];
+            }
+            if (Array.isArray(update.public_keys)) {
+              approver.authorization_keys = (
+                update.public_keys as string[]
+              ).map((public_key) => ({ public_key, display_name: null }));
+            }
+            if (typeof update.authorization_threshold === "number") {
+              approver.authorization_threshold = update.authorization_threshold;
+            }
+          } else {
+            const hash = (intent.body.params as { hash: string }).hash;
+            intent.signatureHex = `0x${await state.signWith.signHex(hash.slice(2))}`;
+          }
         }
         return json(200, intentView(intent));
       }
@@ -583,9 +668,12 @@ interface FakeUser {
 
 interface FakeIntent {
   readonly id: string;
+  /** A raw sign (the default) or a key-quorum update. */
+  readonly kind?: "RAW_SIGN" | "KEY_QUORUM";
+  /** The resource: the wallet for a raw sign, the key quorum for an update. */
   readonly walletId: string;
   readonly url: string;
-  readonly body: { readonly params: { readonly hash: string } };
+  readonly body: Record<string, unknown>;
   status: string;
   readonly customExpiry: boolean;
   readonly expiresAt: number;
@@ -1879,10 +1967,6 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
       (intent: Record<string, unknown>) => ({ ...intent, status: "executed" }),
     ],
     [
-      "a non-RAW_SIGN intent",
-      (intent: Record<string, unknown>) => ({ ...intent, intent_type: "RPC" }),
-    ],
-    [
       "an expiry that is not a number",
       (intent: Record<string, unknown>) => ({
         ...intent,
@@ -2229,7 +2313,27 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
       { threshold: 1, approved: 0 },
     ];
     const record = await s.privy.getIntent!({ intentId: ticket.intentId });
-    expect(record.approvals).toEqual(expected);
+    expect(record.intentType).toBe("RAW_SIGN");
+    expect(record.intentType === "RAW_SIGN" && record.approvals).toEqual([
+      {
+        threshold: 2,
+        approved: 1,
+        signedUserIds: ["did:privy:a"],
+        signedAuthorizationPublicKeysDerBase64: [],
+      },
+      {
+        threshold: 2,
+        approved: 2,
+        signedUserIds: [],
+        signedAuthorizationPublicKeysDerBase64: ["pk-2"],
+      },
+      {
+        threshold: 1,
+        approved: 0,
+        signedUserIds: [],
+        signedAuthorizationPublicKeysDerBase64: [],
+      },
+    ]);
     await expect(
       resumeCantonPrivyOrganizationTransaction({ ...s.base("job"), ticket }),
     ).resolves.toMatchObject({ status: "pending", approvals: expected });
@@ -2494,6 +2598,353 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
       });
       expectNoSecrets(error, [alice.jwt, bob.jwt, APP_SECRET]);
     });
+  });
+});
+
+describe("organization signers over a fake Privy API", () => {
+  /** A 2-of-2 quorum of Alice and Bob, onboarded, and Carol, a Privy user who is not a member yet. */
+  async function signersSetup() {
+    const s = await orgSetup({ users: 2 });
+    await s.onboard();
+    const carol = await s.api.addUser("carol");
+    const at = Date.now();
+    const signers = (keyQuorum = s.wallet.keyQuorum!) => ({
+      wallet: { ...s.wallet, keyQuorum },
+      authorizeActor: () => true,
+      now: () => at,
+    });
+    return { ...s, carol, at, signers };
+  }
+
+  it("2-of-2 to 2-of-3: proposes the whole end state, both members approve with their tokens, and the wallet reads back as the new quorum", async () => {
+    const s = await signersSetup();
+    const [alice, bob] = s.members as [FakeUser, FakeUser];
+    const transaction = await pendingTicket(s.propose("org-cmd-signers"));
+    const to = {
+      threshold: 2,
+      userIds: [alice.userId, bob.userId, s.carol.userId],
+      authorizationPublicKeysDerBase64: [],
+    };
+    const proposed = await proposeCantonPrivyOrganizationSigners({
+      ...s.signers(),
+      to,
+      ttlMs: HOUR,
+    });
+    if (proposed.status !== "pending") throw new Error("not pending");
+    const { ticket } = proposed;
+    const [patch] = s.api.calls("PATCH", /^\/v1\/intents\/key_quorums\//u);
+    expect(patch?.path).toBe("/v1/intents/key_quorums/kq-1");
+    // The whole end state, never display_name (the organization's suffix lives there).
+    expect(patch?.body).toEqual({
+      authorization_threshold: 2,
+      user_ids: [alice.userId, bob.userId, s.carol.userId],
+      public_keys: [],
+      key_quorum_ids: [],
+    });
+    expect(patch?.headers.get("privy-request-expiry")).toBe(
+      String(s.at + HOUR),
+    );
+    expect(proposed.expiresAt).toBe(new Date(s.at + HOUR).toISOString());
+
+    // A token Privy does not accept is its 401, without the token.
+    const unknownJwt = "eyJunknown.payload-unknown-0123456789.signature-x";
+    const refused: unknown = await approveCantonPrivyOrganizationSigners({
+      ...s.signers(),
+      ticket,
+      approval: { userId: alice.userId, jwt: unknownJwt },
+    }).catch((error: unknown) => error);
+    expect(refused).toMatchObject({ code: "PRIVY_UNAVAILABLE" });
+    expectNoSecrets(refused, [unknownJwt, alice.jwt, bob.jwt, APP_SECRET]);
+
+    await expect(
+      approveCantonPrivyOrganizationSigners({
+        ...s.signers(),
+        ticket,
+        approval: s.approvalOf(alice),
+      }),
+    ).resolves.toMatchObject({
+      status: "pending",
+      approvals: [{ threshold: 2, approved: 1 }],
+    });
+    const adopted = await approveCantonPrivyOrganizationSigners({
+      ...s.signers(),
+      ticket,
+      approval: s.approvalOf(bob),
+    });
+    expect(adopted).toEqual({
+      status: "executed",
+      ticket,
+      keyQuorum: { keyQuorumId: "kq-1", ...to },
+      supersededIntentIds: [transaction.intentId],
+    });
+    expect(s.api.quorums.get("kq-1")).toMatchObject({
+      authorization_threshold: 2,
+      user_ids: [alice.userId, bob.userId, s.carol.userId],
+      authorization_keys: [],
+    });
+    const listed = s.api
+      .calls("GET", /^\/v1\/intents$/u)
+      .map((request) => request.search.get("resource_id"));
+    expect(listed).toEqual([
+      expect.any(String), // the wallet
+      "kq-1",
+      s.organization.policyId,
+    ]);
+    expect(s.api.intents.get(transaction.intentId)?.status).toBe("rejected");
+
+    // The app stores the new quorum; Alice and Carol now approve a transaction, which executes.
+    const wallet = {
+      ...s.wallet,
+      keyQuorum:
+        adopted.status === "executed" ? adopted.keyQuorum : s.wallet.keyQuorum!,
+    };
+    await expect(
+      resumeCantonPrivyOrganizationSigners({
+        ...s.signers(wallet.keyQuorum),
+        ticket,
+      }),
+    ).resolves.toMatchObject({ status: "executed", supersededIntentIds: [] });
+    const next = await pendingTicket(s.propose("org-cmd-after", wallet));
+    for (const member of [alice, s.carol]) {
+      await approveCantonPrivyOrganizationTransaction({
+        ...s.base(member.userId, wallet),
+        ticket: next,
+        approval: s.approvalOf(member),
+      });
+    }
+    expect(s.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("maps key-quorum intents strictly: a readable PATCH is an update; a delete, another field or another type is OTHER; an executed update needs a 2xx", async () => {
+    const s = await signersSetup();
+    const proposed = await proposeCantonPrivyOrganizationSigners({
+      ...s.signers(),
+      to: {
+        threshold: 1,
+        userIds: [s.members[0]!.userId, s.members[1]!.userId],
+        authorizationPublicKeysDerBase64: [],
+      },
+      ttlMs: HOUR,
+    });
+    const intentId = proposed.ticket.intentId;
+    const read = () => s.privy.getIntent!({ intentId });
+    await expect(read()).resolves.toEqual({
+      intentId,
+      intentType: "KEY_QUORUM",
+      keyQuorumId: "kq-1",
+      update: {
+        threshold: 1,
+        userIds: [s.members[0]!.userId, s.members[1]!.userId],
+        authorizationPublicKeysDerBase64: [],
+        nestedKeyQuorumIds: [],
+      },
+      status: "pending",
+      expiresAtMs: s.at + HOUR,
+      approvals: [
+        {
+          threshold: 2,
+          approved: 0,
+          keyQuorumId: "kq-1",
+          signedUserIds: [],
+          signedAuthorizationPublicKeysDerBase64: [],
+        },
+      ],
+    });
+    const other = (privyIntentType: string, resourceId = "kq-1") => ({
+      intentId,
+      intentType: "OTHER",
+      privyIntentType,
+      resourceId,
+      status: "pending",
+      expiresAtMs: s.at + HOUR,
+    });
+    for (const [label, transform, expected] of [
+      [
+        "a delete",
+        (intent: Record<string, unknown>) => ({
+          ...intent,
+          request_details: { method: "DELETE", url: "u" },
+        }),
+        other("KEY_QUORUM"),
+      ],
+      [
+        "an update with another field",
+        (intent: Record<string, unknown>) => ({
+          ...intent,
+          request_details: {
+            method: "PATCH",
+            url: "u",
+            body: { authorization_threshold: 1, owner_override: true },
+          },
+        }),
+        other("KEY_QUORUM"),
+      ],
+      [
+        "a malformed update",
+        (intent: Record<string, unknown>) => ({
+          ...intent,
+          request_details: {
+            method: "PATCH",
+            url: "u",
+            body: { user_ids: "did:privy:alice" },
+          },
+        }),
+        other("KEY_QUORUM"),
+      ],
+      [
+        "a wallet intent",
+        (intent: Record<string, unknown>) => ({
+          ...intent,
+          intent_type: "WALLET",
+          resource_id: "wallet-9",
+        }),
+        other("WALLET", "wallet-9"),
+      ],
+    ] as const) {
+      s.api.state.transformIntent = transform;
+      await expect(read(), label).resolves.toEqual(expected);
+    }
+    for (const [label, transform] of [
+      [
+        "executed with a 500",
+        (intent: Record<string, unknown>) => ({
+          ...intent,
+          status: "executed",
+          action_result: { status_code: 500, executed_at: 1 },
+        }),
+      ],
+      [
+        "executed without action_result",
+        (intent: Record<string, unknown>) => ({
+          ...intent,
+          status: "executed",
+        }),
+      ],
+      [
+        "no resource",
+        ({ resource_id: _resource, ...intent }: Record<string, unknown>) =>
+          intent,
+      ],
+    ] as const) {
+      s.api.state.transformIntent = transform;
+      await expect(read(), label).rejects.toMatchObject({
+        code: "PRIVY_INVALID_RESPONSE",
+      });
+    }
+  });
+
+  it("an executed update that failed at Privy (non-2xx) is never adopted", async () => {
+    const s = await signersSetup();
+    const [alice, bob] = s.members as [FakeUser, FakeUser];
+    const proposed = await proposeCantonPrivyOrganizationSigners({
+      ...s.signers(),
+      to: {
+        threshold: 2,
+        userIds: [alice.userId, bob.userId, s.carol.userId],
+        authorizationPublicKeysDerBase64: [],
+      },
+      ttlMs: HOUR,
+    });
+    s.api.state.transformIntent = (intent) =>
+      intent.intent_type === "KEY_QUORUM" && intent.status === "executed"
+        ? { ...intent, action_result: { status_code: 409, executed_at: 1 } }
+        : intent;
+    for (const member of [alice, bob]) {
+      await approveCantonPrivyOrganizationSigners({
+        ...s.signers(),
+        ticket: proposed.ticket,
+        approval: s.approvalOf(member),
+      }).catch((error: unknown) => {
+        expect(error).toMatchObject({ code: "PRIVY_INVALID_RESPONSE" });
+      });
+    }
+    expect(s.api.calls("GET", /^\/v1\/intents$/u)).toHaveLength(0);
+    expect(s.api.calls("POST", /\/reject$/u)).toHaveLength(0);
+  });
+
+  it("a non-RAW_SIGN intent behind a transaction ticket is SIGNER_PARTY_MISMATCH, with nothing approved, rejected or executed", async () => {
+    const s = await orgSetup({ users: 1 });
+    await s.onboard();
+    const ticket = await pendingTicket(s.propose("org-cmd-rpc"));
+    s.api.state.transformIntent = (intent) => ({
+      ...intent,
+      intent_type: "RPC",
+    });
+    await expect(
+      s.privy.getIntent!({ intentId: ticket.intentId }),
+    ).resolves.toMatchObject({ intentType: "OTHER", privyIntentType: "RPC" });
+    for (const run of [
+      () =>
+        resumeCantonPrivyOrganizationTransaction({ ...s.base("job"), ticket }),
+      () => approve(s, ticket, s.members[0]!),
+      () =>
+        rejectCantonPrivyOrganizationTransaction({ ...s.base("job"), ticket }),
+    ]) {
+      await expect(run()).rejects.toMatchObject({
+        code: "SIGNER_PARTY_MISMATCH",
+      });
+    }
+    expect(s.api.calls("POST", /\/(authorize|reject)$/u)).toHaveLength(0);
+    expect(s.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("listIntents reads every page with the filters, and refuses more than 1,000 intents", async () => {
+    const s = await signersSetup();
+    for (const commandId of ["org-a", "org-b", "org-c"]) {
+      await pendingTicket(s.propose(commandId));
+    }
+    s.api.state.pageSize = 1;
+    const walletId = s.api.wallets[0]!.id;
+    const records = await s.privy.listIntents!({
+      resourceId: walletId,
+      status: "pending",
+      intentType: "RAW_SIGN",
+    });
+    expect(records.map((record) => record.intentType)).toEqual([
+      "RAW_SIGN",
+      "RAW_SIGN",
+      "RAW_SIGN",
+    ]);
+    const lists = s.api.calls("GET", /^\/v1\/intents$/u);
+    expect(lists).toHaveLength(3);
+    expect(lists[0]?.search.get("resource_id")).toBe(walletId);
+    expect(lists[0]?.search.get("status")).toBe("pending");
+    expect(lists[0]?.search.get("intent_type")).toBe("RAW_SIGN");
+
+    const intent = (index: number) => ({
+      intent_id: `intent-${String(index)}`,
+      intent_type: "WALLET",
+      resource_id: "wallet-1",
+      status: "pending",
+      expires_at: 1,
+    });
+    const flood = createPrivyNodeManagedWalletAdapter({
+      client: {
+        ...s.client,
+        wallets: () => s.client.wallets(),
+        keyQuorums: () => s.client.keyQuorums(),
+        policies: () => s.client.policies(),
+        intents: () => ({
+          ...s.client.intents(),
+          rawSign: s.client.intents().rawSign.bind(s.client.intents()),
+          get: s.client.intents().get.bind(s.client.intents()),
+          authorize: s.client.intents().authorize.bind(s.client.intents()),
+          reject: s.client.intents().reject.bind(s.client.intents()),
+          updateKeyQuorum: s.client
+            .intents()
+            .updateKeyQuorum.bind(s.client.intents()),
+          async *list() {
+            for (let index = 0; index <= 1_000; index += 1) {
+              yield intent(index) as unknown as IntentResponse;
+            }
+          },
+        }),
+      },
+      authorizationContext: s.authorizationContext,
+    });
+    await expect(
+      flood.listIntents!({ resourceId: "wallet-1" }),
+    ).rejects.toMatchObject({ code: "PRIVY_INVALID_RESPONSE" });
   });
 });
 

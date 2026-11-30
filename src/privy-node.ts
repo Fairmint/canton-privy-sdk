@@ -8,9 +8,10 @@
  * package. `@privy-io/node` (>= 0.42.0, the first release with the `canton` chain type) is an optional peer dependency;
  * the root, `/browser` and `/server` entries never import it.
  *
- * The adapter is thin: it maps Privy's wallets and raw-sign intents onto {@link PrivyManagedWalletRecord} and
- * {@link PrivyRawSignIntentRecord}, refuses answers it cannot read, and leaves every other check (key, chain, address,
- * external ID, owner key or quorum and its members, additional signers, policy set, intent wallet and hash) to the core.
+ * The adapter is thin: it maps Privy's wallets and intents onto {@link PrivyManagedWalletRecord} and
+ * {@link PrivyIntentRecord}, refuses answers it cannot read, and leaves every other check (key, chain, address,
+ * external ID, owner key or quorum and its members, additional signers, policy set, intent resource, hash and update) to
+ * the core.
  * Its errors never carry Privy's error (whose message echoes the response body), the request headers, the app secret,
  * a member's access token or the authorization key: only `safeContext.privyStatus`.
  */
@@ -25,8 +26,10 @@ import type {
   Wallet,
 } from "@privy-io/node";
 import type {
+  IntentListParams,
   IntentStatus,
   KeyQuorumCreateParams,
+  KeyQuorumUpdateIntentResponse,
 } from "@privy-io/node/resources";
 
 import {
@@ -40,13 +43,15 @@ import {
 } from "./index.js";
 import type {
   NonEmptyStrings,
+  PrivyIntentApproval,
+  PrivyIntentRecord,
   PrivyIntentStatus,
   PrivyKeyQuorumOwner,
   PrivyKeyQuorumRecord,
+  PrivyKeyQuorumUpdateIntentRecord,
   PrivyManagedAuthorizationKeyRef,
   PrivyManagedWalletAdapter,
   PrivyManagedWalletRecord,
-  PrivyRawSignIntentRecord,
 } from "./server.js";
 
 /** The part of `@privy-io/node`'s `PrivyClient` this entry calls. A `PrivyClient` is one. */
@@ -89,6 +94,15 @@ export interface PrivyNodeClient {
       intentId: string,
       options?: { signal?: AbortSignal },
     ): PromiseLike<IntentResponse>;
+    updateKeyQuorum(
+      keyQuorumId: string,
+      input: PrivyIntentsService.UpdateKeyQuorumInput,
+    ): PromiseLike<KeyQuorumUpdateIntentResponse>;
+    /** Every page, as `PrivyClient`'s listing iterates them. */
+    list(
+      query: IntentListParams,
+      options?: { signal?: AbortSignal },
+    ): AsyncIterable<IntentResponse>;
   };
 }
 
@@ -136,10 +150,16 @@ export interface PrivyNodeManagedWalletAdapterOptions {
  *   approvals the core gives (`user_jwts`, plus the context of each quorum key reference, never the wallet's own key
  *   otherwise), refused before any request when there are none.
  * - The intent methods: `createRawSignIntent` (`intents.rawSign` with the expiry as `request_expiry`; Privy offers no
- *   idempotency key for intents), `getIntent`, `authorizeIntent` (one member: a user's access token or a key
- *   reference's context, exactly one) and `rejectIntent`. Each answer must be a `RAW_SIGN` intent with a known status
- *   and a numeric `expires_at` (milliseconds); an executed one carries its signature at
- *   `action_result.response_body.data.signature`. Anything else is `PRIVY_INVALID_RESPONSE`, never a closed intent.
+ *   idempotency key for intents), `createKeyQuorumUpdateIntent` (`intents.updateKeyQuorum` with the quorum's whole end
+ *   state, `key_quorum_ids: []`, never `display_name`, and the expiry as `request_expiry`), `getIntent`,
+ *   `authorizeIntent` (one member: a user's access token or a key reference's context, exactly one), `rejectIntent` and
+ *   `listIntents` (`intents.list` by `resource_id`, `status` and `intent_type`, every page, at most 1,000 intents). Every
+ *   answer needs an ID, a resource, a known status and a numeric `expires_at` (milliseconds). A `RAW_SIGN` intent maps
+ *   to a raw-sign record (an executed one carries its signature at `action_result.response_body.data.signature`); a
+ *   `KEY_QUORUM` `PATCH` whose body this reads to a key-quorum update record (an executed one needs a 2xx
+ *   `action_result.status_code`); any other intent (a wallet or policy intent, a key-quorum delete, an update body with
+ *   other fields) to an `OTHER` record, which never matches a ticket. Approvals name who signed: user IDs and key
+ *   members' public keys. Anything else is `PRIVY_INVALID_RESPONSE`, never a closed intent.
  * - A Privy failure is `PRIVY_UNAVAILABLE` with `safeContext.privyStatus` (the HTTP status) only, and no `cause`.
  *
  * What ran live: apiv2's own organization adapter (not this one) verified on Privy's DevNet the request shapes and
@@ -300,7 +320,7 @@ export function createPrivyNodeManagedWalletAdapter(
     call: () => PromiseLike<IntentResponse>,
     action: string,
     signFnFailed: () => boolean = () => false,
-  ): Promise<PrivyRawSignIntentRecord> {
+  ): Promise<PrivyIntentRecord> {
     let raw: unknown;
     try {
       raw = await call();
@@ -492,6 +512,62 @@ export function createPrivyNodeManagedWalletAdapter(
           client.intents().reject(intentId, signal ? { signal } : undefined),
         "intent rejection",
       );
+    },
+
+    async createKeyQuorumUpdateIntent({
+      keyQuorumId,
+      threshold,
+      userIds,
+      authorizationPublicKeysDerBase64,
+      expiresAt,
+    }) {
+      const requestExpiry = Date.parse(expiresAt);
+      if (!Number.isFinite(requestExpiry)) {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "expiresAt must be an ISO timestamp.",
+        );
+      }
+      // The whole end state, so the update means the same whatever Privy's PATCH keeps; never `display_name`, which the
+      // app may use to tell its organizations apart. Privy's intent create takes no abort signal; the core races it.
+      return intentCall(
+        () =>
+          client.intents().updateKeyQuorum(keyQuorumId, {
+            authorization_threshold: threshold,
+            user_ids: [...userIds],
+            public_keys: [...authorizationPublicKeysDerBase64],
+            key_quorum_ids: [],
+            request_expiry: requestExpiry,
+          }),
+        "key quorum intent creation",
+      );
+    },
+
+    async listIntents({ resourceId, status, intentType, signal }) {
+      const records: PrivyIntentRecord[] = [];
+      try {
+        for await (const intent of client.intents().list(
+          {
+            resource_id: resourceId,
+            ...(status !== undefined ? { status } : {}),
+            ...(intentType !== undefined ? { intent_type: intentType } : {}),
+          },
+          signal ? { signal } : undefined,
+        )) {
+          if (records.length >= MAX_LISTED_INTENTS) {
+            throw new CantonPrivyError(
+              "PRIVY_INVALID_RESPONSE",
+              "raw-sign",
+              `Privy listed more than ${String(MAX_LISTED_INTENTS)} intents for one resource.`,
+            );
+          }
+          records.push(toIntentRecord(intent));
+        }
+      } catch (error) {
+        throw privyFailure(error, "raw-sign", "intent listing");
+      }
+      return records;
     },
   };
 }
@@ -916,6 +992,9 @@ function trackSignFns(context: AuthorizationContext): {
   };
 }
 
+/** The most intents `listIntents` reads for one resource. */
+const MAX_LISTED_INTENTS = 1_000;
+
 const INTENT_STATUSES: ReadonlySet<string> = new Set<IntentStatus>([
   "pending",
   "processing",
@@ -927,22 +1006,25 @@ const INTENT_STATUSES: ReadonlySet<string> = new Set<IntentStatus>([
 ] satisfies readonly PrivyIntentStatus[]);
 
 /**
- * Privy's raw-sign intent as a {@link PrivyRawSignIntentRecord}. `expires_at` is milliseconds since the epoch (Privy
- * answers the requested `request_expiry` exactly); an executed intent's signature is at
- * `action_result.response_body.data.signature`, the only place it was ever found. The core checks the wallet, the hash
- * and every status's meaning.
+ * Privy's intent as a {@link PrivyIntentRecord}. Every intent needs its ID, resource, a known status and `expires_at` in
+ * milliseconds since the epoch (Privy answers the requested `request_expiry` exactly). A `RAW_SIGN` intent's hash is at
+ * `request_details.body.params.hash`, and an executed one's signature at `action_result.response_body.data.signature`,
+ * the only place it was ever found. A `KEY_QUORUM` `PATCH` whose body holds only the fields an update sets, each well
+ * formed, is a key-quorum update (an executed one needs a 2xx `action_result.status_code`); any other intent is `OTHER`.
+ * The core checks the resource, the hash or update, and every status's meaning.
  */
-function toIntentRecord(raw: unknown): PrivyRawSignIntentRecord {
-  if (!isRecord(raw) || raw.intent_type !== "RAW_SIGN") throw invalidIntent();
-  const { intent_id: intentId, resource_id: walletId, status } = raw;
+function toIntentRecord(raw: unknown): PrivyIntentRecord {
+  if (!isRecord(raw)) throw invalidIntent();
+  const { intent_id: intentId, resource_id: resourceId, status } = raw;
+  const intentType: unknown = raw.intent_type;
   const expiresAtMs: unknown = raw.expires_at;
-  const hashHex = field(raw, "request_details", "body", "params", "hash");
   if (
     typeof intentId !== "string" ||
     !intentId ||
-    typeof walletId !== "string" ||
-    !walletId ||
-    typeof hashHex !== "string" ||
+    typeof resourceId !== "string" ||
+    !resourceId ||
+    typeof intentType !== "string" ||
+    !intentType ||
     typeof status !== "string" ||
     // A status this does not know is an invalid answer, never a closed intent.
     !INTENT_STATUSES.has(status) ||
@@ -951,41 +1033,137 @@ function toIntentRecord(raw: unknown): PrivyRawSignIntentRecord {
   ) {
     throw invalidIntent();
   }
-  let signatureHex: string | undefined;
-  if (status === "executed") {
-    const signature = field(
-      raw,
-      "action_result",
-      "response_body",
-      "data",
-      "signature",
-    );
-    if (typeof signature !== "string" || !signature) throw invalidIntent();
-    signatureHex = signature;
-  }
-  const details: unknown = raw.authorization_details;
-  return {
+  const common = {
     intentId,
-    intentType: "RAW_SIGN",
-    walletId,
-    hashHex,
     status: status as PrivyIntentStatus,
     expiresAtMs,
-    ...(signatureHex !== undefined ? { signatureHex } : {}),
-    ...(details !== undefined ? { approvals: intentApprovals(details) } : {}),
+  };
+  const details: unknown = raw.authorization_details;
+  const approvals =
+    details !== undefined ? { approvals: intentApprovals(details) } : {};
+  if (intentType === "RAW_SIGN") {
+    const hashHex = field(raw, "request_details", "body", "params", "hash");
+    if (typeof hashHex !== "string") throw invalidIntent();
+    let signatureHex: string | undefined;
+    if (status === "executed") {
+      const signature = field(
+        raw,
+        "action_result",
+        "response_body",
+        "data",
+        "signature",
+      );
+      if (typeof signature !== "string" || !signature) throw invalidIntent();
+      signatureHex = signature;
+    }
+    return {
+      ...common,
+      intentType: "RAW_SIGN",
+      walletId: resourceId,
+      hashHex,
+      ...(signatureHex !== undefined ? { signatureHex } : {}),
+      ...approvals,
+    };
+  }
+  const update =
+    intentType === "KEY_QUORUM" ? keyQuorumUpdate(raw.request_details) : null;
+  if (update === null) {
+    return {
+      ...common,
+      intentType: "OTHER",
+      privyIntentType: intentType,
+      resourceId,
+    };
+  }
+  const statusCode: unknown = field(raw, "action_result", "status_code");
+  if (
+    statusCode !== undefined &&
+    (typeof statusCode !== "number" || !Number.isSafeInteger(statusCode))
+  ) {
+    throw invalidIntent();
+  }
+  if (
+    status === "executed" &&
+    (statusCode === undefined || statusCode < 200 || statusCode > 299)
+  ) {
+    throw invalidIntent();
+  }
+  return {
+    ...common,
+    intentType: "KEY_QUORUM",
+    keyQuorumId: resourceId,
+    update,
+    ...(statusCode !== undefined ? { actionStatusCode: statusCode } : {}),
+    ...approvals,
+  };
+}
+
+const KEY_QUORUM_UPDATE_FIELDS: ReadonlySet<string> = new Set([
+  "authorization_threshold",
+  "user_ids",
+  "public_keys",
+  "key_quorum_ids",
+  "display_name",
+]);
+
+/**
+ * A key-quorum intent's `PATCH` body as the fields it sets, or null for a delete, another method, an unknown field or a
+ * malformed one (the intent is then `OTHER`, which never matches a ticket).
+ */
+function keyQuorumUpdate(
+  details: unknown,
+): PrivyKeyQuorumUpdateIntentRecord["update"] | null {
+  if (!isRecord(details) || details.method !== "PATCH") return null;
+  const body: unknown = details.body;
+  if (
+    !isRecord(body) ||
+    !Object.keys(body).every((key) => KEY_QUORUM_UPDATE_FIELDS.has(key))
+  ) {
+    return null;
+  }
+  const strings = (value: unknown): readonly string[] | null | undefined => {
+    if (value === undefined) return undefined;
+    if (
+      !Array.isArray(value) ||
+      !value.every((entry: unknown) => typeof entry === "string" && entry)
+    ) {
+      return null;
+    }
+    return value as string[];
+  };
+  const threshold: unknown = body.authorization_threshold;
+  const displayName: unknown = body.display_name;
+  const userIds = strings(body.user_ids);
+  const keys = strings(body.public_keys);
+  const nested = strings(body.key_quorum_ids);
+  if (
+    (threshold !== undefined &&
+      (typeof threshold !== "number" || !Number.isSafeInteger(threshold))) ||
+    (displayName !== undefined && typeof displayName !== "string") ||
+    userIds === null ||
+    keys === null ||
+    nested === null
+  ) {
+    return null;
+  }
+  return {
+    ...(typeof threshold === "number" ? { threshold } : {}),
+    ...(userIds !== undefined ? { userIds } : {}),
+    ...(keys !== undefined ? { authorizationPublicKeysDerBase64: keys } : {}),
+    ...(nested !== undefined ? { nestedKeyQuorumIds: nested } : {}),
+    ...(typeof displayName === "string" ? { displayName } : {}),
   };
 }
 
 /**
- * Privy's `authorization_details`, per quorum: its threshold and how many members approved. Privy may report the
- * wallet's owner quorum as one entry whose single member is that `key_quorum`; such an entry is read through to the
- * quorum's own threshold and members (the "1 of 2" a page shows); a nested quorum among that owner quorum's members is
- * `PRIVY_INVALID_RESPONSE`, since the core refuses a wallet whose quorum nests quorums. In any other entry a nested
- * quorum member counts once its threshold is met.
+ * Privy's `authorization_details`, per quorum: its threshold, how many members approved, and who (user IDs and key
+ * members' public keys with a `signed_at`). Privy may report the wallet's owner quorum as one entry whose single member
+ * is that `key_quorum`; such an entry is read through to the quorum's own ID, threshold and members (the "1 of 2" a page
+ * shows); a nested quorum among that owner quorum's members is `PRIVY_INVALID_RESPONSE`, since the core refuses a
+ * wallet whose quorum nests quorums. In any other entry a nested quorum member counts once its threshold is met, and
+ * names nobody.
  */
-function intentApprovals(
-  details: unknown,
-): { readonly threshold: number; readonly approved: number }[] {
+function intentApprovals(details: unknown): PrivyIntentApproval[] {
   if (!Array.isArray(details)) throw invalidIntent();
   const threshold = (value: unknown): number => {
     if (!Number.isSafeInteger(value) || (value as number) < 0) {
@@ -1002,6 +1180,8 @@ function intentApprovals(
       if (member.signed_at !== null && typeof member.signed_at !== "number") {
         throw invalidIntent();
       }
+      const id = member.type === "user" ? member.user_id : member.public_key;
+      if (typeof id !== "string" || !id) throw invalidIntent();
       return typeof member.signed_at === "number";
     }
     if (member.type === "key_quorum") {
@@ -1010,24 +1190,44 @@ function intentApprovals(
     }
     throw invalidIntent();
   };
+  const tally = (
+    entryThreshold: number,
+    members: readonly Record<string, unknown>[],
+    keyQuorumId?: string,
+  ): PrivyIntentApproval => {
+    const approvedMembers = members.filter(signed);
+    return Object.freeze({
+      threshold: entryThreshold,
+      approved: approvedMembers.length,
+      ...(keyQuorumId !== undefined ? { keyQuorumId } : {}),
+      signedUserIds: Object.freeze(
+        approvedMembers
+          .filter((member) => member.type === "user")
+          .map((member) => member.user_id as string),
+      ),
+      signedAuthorizationPublicKeysDerBase64: Object.freeze(
+        approvedMembers
+          .filter((member) => member.type === "key")
+          .map((member) => member.public_key as string),
+      ),
+    });
+  };
   return details.map((entry: unknown) => {
     if (!isRecord(entry)) throw invalidIntent();
     const members = membersOf(entry.members);
     const [only] = members;
     if (members.length === 1 && only?.type === "key_quorum") {
       const inner = membersOf(only.members);
-      return Object.freeze({
-        threshold: threshold(only.threshold),
-        approved: inner.filter((member) => {
-          if (member.type === "key_quorum") throw invalidIntent();
-          return signed(member);
-        }).length,
-      });
+      if (inner.some((member) => member.type === "key_quorum")) {
+        throw invalidIntent();
+      }
+      const keyQuorumId: unknown = only.key_quorum_id;
+      if (typeof keyQuorumId !== "string" || !keyQuorumId) {
+        throw invalidIntent();
+      }
+      return tally(threshold(only.threshold), inner, keyQuorumId);
     }
-    return Object.freeze({
-      threshold: threshold(entry.threshold),
-      approved: members.filter(signed).length,
-    });
+    return tally(threshold(entry.threshold), members);
   });
 }
 
@@ -1156,7 +1356,7 @@ function invalidIntent(): CantonPrivyError {
   return new CantonPrivyError(
     "PRIVY_INVALID_RESPONSE",
     "raw-sign",
-    "Privy returned an invalid raw-sign intent.",
+    "Privy returned an invalid intent.",
   );
 }
 
