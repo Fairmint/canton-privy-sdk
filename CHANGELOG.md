@@ -1,6 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-rc.18
+
+`@fairmint/canton-node-sdk`'s external-party directory now throws `@fairmint/canton-protocol`'s `CantonProtocolError`
+(same codes: `INVALID_INPUT`, `INVALID_RESPONSE`, `ABORTED`, `LIST_FAILED`, `LOOKUP_FAILED`) and no longer exports
+`isExternalPartyError`. The `/node-sdk` entry follows it.
+
+### Breaking
+
+- **The `@fairmint/canton-node-sdk` peer range is `>=0.0.301 <0.1.0`** (was `>=0.0.297 <0.1.0`): the first release
+  whose `./external-parties` directory throws `CantonProtocolError`. `createNodeSdkPartyLedger` imports only
+  `createExternalPartyDirectory` from it, and an earlier node-sdk's directory errors would no longer be recognised.
+- **Node.js 22.12 or later** (`engines.node` `>=22.12.0`, was `>=22.0.0`), as node-sdk 0.0.301 requires.
+- **`/node-sdk` maps canton-protocol's errors.** `createNodeSdkPartyLedger` matches the directory's refusals with
+  `isCantonProtocolError` (from `@fairmint/canton-protocol/party`) instead of node-sdk's `isExternalPartyError`, with
+  the same outcome per code: an option the directory refuses (`INVALID_INPUT`) is `INVALID_SIGNING_REQUEST` naming
+  this port's option (`listPageSize`, ...), an unreadable answer (`INVALID_RESPONSE`) is `TRANSPORT_INVALID_RESPONSE`,
+  an abort (`ABORTED`) is `TRANSPORT_FAILED` (and drops the shared scan), and a failed scan request (`LIST_FAILED`) is
+  the ledger client's own error, for the backend to classify.
+
+### Changed
 
 - **A transfer's operation now expires 5 minutes before its `requestedAt` turns 24 hours old.** Splice 0.10.x
   (`ExternalPartyAmuletRules.daml`) refuses a Canton Coin Token Standard transfer whose `requestedAt` is over 24 hours
@@ -9,6 +28,11 @@
   `requestedAt` + 24 hours - 5 minutes, for every prepared transfer, organization or not. The default token-wallet
   policy refuses a transfer whose `requestedAt` is already inside that margin, and a custom policy gets -32602
   (`submitted: false`, "The transfer's requestedAt is too old to sign or approve it.").
+
+### Dependencies
+
+- The `@fairmint/canton-node-sdk` devDependency (and the demo's) is 0.0.301 (was 0.0.298), which
+  `npm run check:node-sdk-compat` checks against.
 
 ## 0.1.0-rc.17
 
