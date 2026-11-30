@@ -121,6 +121,13 @@ export interface CantonPrivyOrganizationTokenActions<
   }): (input: CantonCommandCheckInput) => Promise<boolean>;
 }
 
+/** The options of {@link cantonPrivyOrganizationTokenActions}: one rule (`true` or a function) per declared action. */
+export type CantonPrivyOrganizationTokenActionsOptions<
+  A extends CantonPrivyOrganizationTokenAction,
+> = {
+  readonly [K in A]: CantonPrivyOrganizationTokenActionRule<K>;
+};
+
 /**
  * Declares the token actions an organization wallet may take, each `true` or a rule (see
  * {@link CantonPrivyOrganizationTokenActionRule}), and builds the wallet's policy and the backend's command policy from that
@@ -129,18 +136,18 @@ export interface CantonPrivyOrganizationTokenActions<
  *
  * ```ts
  * const ORG_ACTIONS = cantonPrivyOrganizationTokenActions({
- *   acceptTransferOffer: true,
- *   acceptMintOffer: true,
- *   createTransferPreapproval: ({ partyId, command }) =>
+ *   "transfer.accept": true,
+ *   "mintOffer.accept": true,
+ *   "preapproval.create": ({ partyId, command }) =>
  *     command.receiver === partyId && command.instrumentAdmin === ISSUER,
  * });
  * ```
  */
 export function cantonPrivyOrganizationTokenActions<
   const A extends CantonPrivyOrganizationTokenAction,
->(rules: {
-  readonly [K in A]: CantonPrivyOrganizationTokenActionRule<K>;
-}): CantonPrivyOrganizationTokenActions<A> {
+>(
+  rules: CantonPrivyOrganizationTokenActionsOptions<A>,
+): CantonPrivyOrganizationTokenActions<A> {
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
   if (!isRecord(rules)) {

@@ -40,6 +40,13 @@ export interface CantonPrivyOrganizationWallet {
   readonly publicKeyFingerprint: string;
 }
 
+/** The options of {@link createCantonPrivyOrganizationWallet}. */
+export interface CantonPrivyOrganizationWalletOptions {
+  /** A `server` wallet with `keyQuorum`, and an adapter with `createKeyQuorumWallet`. */
+  readonly wallet: CantonPrivyServerWalletSpec;
+  readonly signal?: AbortSignal;
+}
+
 /**
  * Finds or creates an organization's wallet: a Privy `canton` wallet owned by `wallet.keyQuorum`, with exactly
  * `additionalSignerIds` and the policy's Privy policies (the adapter's `createKeyQuorumWallet`). Server only. Call it
@@ -54,11 +61,9 @@ export interface CantonPrivyOrganizationWallet {
  * policy and no hook: there is no party yet, and nothing is signed. `INVALID_SIGNING_REQUEST` without `keyQuorum` or
  * without the adapter's `createKeyQuorumWallet`, before Privy is asked.
  */
-export async function createCantonPrivyOrganizationWallet(options: {
-  /** A `server` wallet with `keyQuorum`, and an adapter with `createKeyQuorumWallet`. */
-  readonly wallet: CantonPrivyServerWalletSpec;
-  readonly signal?: AbortSignal;
-}): Promise<CantonPrivyOrganizationWallet> {
+export async function createCantonPrivyOrganizationWallet(
+  options: CantonPrivyOrganizationWalletOptions,
+): Promise<CantonPrivyOrganizationWallet> {
   requireWalletKind(options.wallet, "server");
   const spec = validateManagedSpec(options.wallet);
   if (spec.keyQuorum === undefined) {

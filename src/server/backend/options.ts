@@ -192,24 +192,8 @@ export const DEDUPLICATION_MARGIN_MS = 5 * 60_000;
  */
 export const CLOCK_SKEW_MS = 5 * 60_000;
 
-/**
- * The server half of every provider, for both wallet kinds: mount `handle` on one POST route, after authenticating
- * the caller (a `user` provider reaches it over HTTP); a `server` provider calls it in-process with its
- * own `auth`, so both kinds pass the same checks.
- *
- * Every call is pinned to the account the caller claimed and `resolveAccount` confirmed: `prepare` acts as that party
- * only, `execute` accepts only that party's own prepared operations (once, through the replay store), `ledgerApi`
- * forwards only ledger-end and active-contract reads filtered to that party, and `prepareParty` / `allocateParty`
- * (with `onboarding`) create only that party. `allocateParty` is not claimed in the replay store: a repeat of the same
- * signed topology reaches `allocate` again, which must report the existing party as `already-existed`. The exception
- * is an organization's party proposal (`organization: true`), claimed once per proposal, so a rejected or expired
- * proposal is never allocated and an approved one is allocated at most once.
- *
- * Prepared operations are bound with an HMAC-SHA256 token over `secret`, so any instance holding it can verify a
- * submission.
- */
 /** The options of {@link createCantonPrivyBackend}. */
-export interface BackendOptions<TAuth> {
+export interface CantonPrivyBackendOptions<TAuth> {
   /** The binding audience; providers pass the same value. */
   readonly audience: string;
   /** At least 32 bytes of secret key material, shared by every instance that verifies submissions. */

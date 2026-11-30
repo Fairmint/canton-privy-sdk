@@ -1,12 +1,7 @@
 /** createCantonPrivyServer: the fetch-style handler over the backend, with Node's own Request and Response. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import {
-  RPC_PROTOCOL,
-  PROTOCOL_VERSION,
-  bytesToBase64,
-  type Cip103Account,
-} from "../../../src/index.js";
+import { PROTOCOL_VERSION, type Cip103Account } from "../../../src/index.js";
 import {
   createCantonPrivyProvider,
   createCantonPrivyFetchTransport,
@@ -42,6 +37,8 @@ import {
   TEST_PARTICIPANT_UID,
   generatedTopology,
 } from "../../support/topology.js";
+import { RPC_PROTOCOL } from "../../../src/core/wire.js";
+import { bytesToBase64 } from "../../../src/core/encoding.js";
 
 const URL_ = "https://app.example/api/canton";
 const MINT_OFFER =

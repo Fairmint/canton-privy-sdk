@@ -260,6 +260,11 @@ function assertNoLooseDuplicates(rules: readonly CantonRule[]): void {
   }
 }
 
+/** The options of {@link allowChoices}. */
+export interface AllowChoicesOptions {
+  readonly now?: () => number;
+}
+
 /**
  * A deny-by-default command check that allows only the listed commands. It matches the exact package-name reference
  * (`#pkg:Module:Entity`) and choice, so the package-ID form of a template is refused, then runs the rule's `allows`
@@ -269,7 +274,7 @@ function assertNoLooseDuplicates(rules: readonly CantonRule[]): void {
  */
 export function allowChoices(
   rules: readonly CantonRule[],
-  options: { readonly now?: () => number } = {},
+  options: AllowChoicesOptions = {},
 ): (input: CantonCommandCheckInput) => boolean {
   const now = options.now ?? Date.now;
   assertNoLooseDuplicates(rules);
@@ -411,6 +416,22 @@ export interface CantonLedgerReader {
   read(input: CantonLedgerRead): Promise<unknown>;
 }
 
+/** The options of {@link tokenStandardPolicy}. */
+export interface TokenStandardPolicyOptions {
+  readonly actions?: readonly CantonTokenAction[];
+  readonly rules?: readonly CantonRule[];
+  readonly ledger?: CantonLedgerReader;
+  readonly burn?: CantonBurnPolicy;
+  readonly authorize?: (
+    input: CantonCommandCheckInput & {
+      readonly account: Cip103Account;
+      /** The token-wallet action, when the command is one. */
+      readonly action: CantonTokenCommand | null;
+    },
+  ) => boolean | Promise<boolean>;
+  readonly now?: () => number;
+}
+
 /**
  * The opinionated default command policy: exactly `@fairmint/canton-node-sdk`'s token-wallet actions, each with its
  * argument check, deny by default. The backend uses it when `authorizeCommand` is left out.
@@ -426,20 +447,7 @@ export interface CantonLedgerReader {
  *   allowed only when it resolves true.
  */
 export function tokenStandardPolicy(
-  options: {
-    readonly actions?: readonly CantonTokenAction[];
-    readonly rules?: readonly CantonRule[];
-    readonly ledger?: CantonLedgerReader;
-    readonly burn?: CantonBurnPolicy;
-    readonly authorize?: (
-      input: CantonCommandCheckInput & {
-        readonly account: Cip103Account;
-        /** The token-wallet action, when the command is one. */
-        readonly action: CantonTokenCommand | null;
-      },
-    ) => boolean | Promise<boolean>;
-    readonly now?: () => number;
-  } = {},
+  options: TokenStandardPolicyOptions = {},
 ): (input: CantonCommandCheckInput) => Promise<boolean> {
   const actions = options.actions ?? DEFAULT_TOKEN_ACTIONS;
   for (const action of actions) {

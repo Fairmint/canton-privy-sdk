@@ -145,6 +145,13 @@ export interface CantonPrivyOrganizationSignersOptions {
  */
 export const ORGANIZATION_SIGNERS_MAX_TTL_MS = 7 * 24 * 60 * 60_000;
 
+/** The options of {@link proposeCantonPrivyOrganizationSigners}. */
+export type ProposeCantonPrivyOrganizationSignersOptions =
+  CantonPrivyOrganizationSignersOptions & {
+    readonly to: CantonPrivyOrganizationSigners;
+    readonly ttlMs: number;
+  };
+
 /**
  * Proposes a change of an organization wallet's signers (users, keys and threshold): checks Privy holds the app's
  * declaration (`wallet.keyQuorum`) now, asks `authorizeActor` for `propose`, then creates Privy's key-quorum update
@@ -158,10 +165,7 @@ export const ORGANIZATION_SIGNERS_MAX_TTL_MS = 7 * 24 * 60 * 60_000;
  * until a call answers `executed`.
  */
 export async function proposeCantonPrivyOrganizationSigners(
-  options: CantonPrivyOrganizationSignersOptions & {
-    readonly to: CantonPrivyOrganizationSigners;
-    readonly ttlMs: number;
-  },
+  options: ProposeCantonPrivyOrganizationSignersOptions,
 ): Promise<CantonPrivyOrganizationSignersStatus> {
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
@@ -256,6 +260,13 @@ export async function proposeCantonPrivyOrganizationSigners(
   return signersStatus(ctx, ticket, record, signal);
 }
 
+/** The options of {@link approveCantonPrivyOrganizationSigners}. */
+export type ApproveCantonPrivyOrganizationSignersOptions =
+  CantonPrivyOrganizationSignersOptions & {
+    readonly ticket: CantonPrivyOrganizationSignersTicket;
+    readonly approval: CantonPrivyOrganizationApproval;
+  };
+
 /**
  * One current signer's approval of a signers change, then {@link resumeCantonPrivyOrganizationSigners}'s answer (so the
  * approval that meets the threshold also adopts the change). `approval` is a member of `ticket.from`: a user's Privy
@@ -265,10 +276,7 @@ export async function proposeCantonPrivyOrganizationSigners(
  * before the approval is counted. The token goes to the adapter only. Server only.
  */
 export async function approveCantonPrivyOrganizationSigners(
-  options: CantonPrivyOrganizationSignersOptions & {
-    readonly ticket: CantonPrivyOrganizationSignersTicket;
-    readonly approval: CantonPrivyOrganizationApproval;
-  },
+  options: ApproveCantonPrivyOrganizationSignersOptions,
 ): Promise<CantonPrivyOrganizationSignersStatus> {
   const ctx = openSigners(options, [
     "getIntent",
@@ -340,6 +348,12 @@ export async function approveCantonPrivyOrganizationSigners(
   return signersStatus(ctx, ticket, record, signal);
 }
 
+/** The options of {@link resumeCantonPrivyOrganizationSigners}. */
+export type ResumeCantonPrivyOrganizationSignersOptions =
+  CantonPrivyOrganizationSignersOptions & {
+    readonly ticket: CantonPrivyOrganizationSignersTicket;
+  };
+
 /**
  * Reads a signers change from Privy and, once it executed, adopts it: Privy's update must have succeeded and the
  * wallet, read back from Privy, must be owned by exactly `ticket.to` (every other wallet check as on opening). Server
@@ -357,9 +371,7 @@ export async function approveCantonPrivyOrganizationSigners(
  * neither `from` nor `to` is `STATE_CONFLICT`.
  */
 export async function resumeCantonPrivyOrganizationSigners(
-  options: CantonPrivyOrganizationSignersOptions & {
-    readonly ticket: CantonPrivyOrganizationSignersTicket;
-  },
+  options: ResumeCantonPrivyOrganizationSignersOptions,
 ): Promise<CantonPrivyOrganizationSignersStatus> {
   const ctx = openSigners(options, [
     "getIntent",
@@ -383,6 +395,12 @@ export async function resumeCantonPrivyOrganizationSigners(
   return signersStatus(ctx, ticket, record, signal);
 }
 
+/** The options of {@link rejectCantonPrivyOrganizationSigners}. */
+export type RejectCantonPrivyOrganizationSignersOptions =
+  CantonPrivyOrganizationSignersOptions & {
+    readonly ticket: CantonPrivyOrganizationSignersTicket;
+  };
+
 /**
  * Rejects a pending signers change at Privy (with the app secret), so it can never apply. `authorizeActor` is asked for
  * `reject` first (who may reject, and whether one member may veto alone, is the app's call: Privy lets the app secret
@@ -391,9 +409,7 @@ export async function resumeCantonPrivyOrganizationSigners(
  * resume it to adopt), as is any other end. Server only.
  */
 export async function rejectCantonPrivyOrganizationSigners(
-  options: CantonPrivyOrganizationSignersOptions & {
-    readonly ticket: CantonPrivyOrganizationSignersTicket;
-  },
+  options: RejectCantonPrivyOrganizationSignersOptions,
 ): Promise<void> {
   const ctx = openSigners(options, ["getIntent", "rejectIntent"]);
   const ticket = parseSignersTicket(options.ticket, ctx, false);
@@ -434,6 +450,12 @@ export async function rejectCantonPrivyOrganizationSigners(
   if (record.status !== "rejected") throw ended(record.status);
 }
 
+/** The options of {@link recoverCantonPrivyOrganizationSigners}. */
+export interface RecoverCantonPrivyOrganizationSignersOptions {
+  readonly wallet: CantonPrivyServerWalletSpec;
+  readonly signal?: AbortSignal;
+}
+
 /**
  * Finds the signers changes the app has no ticket for (an intent created but never stored, or a change Privy applied
  * that the app never recorded), as tickets to resume or reject. Reads only: no `authorizeActor`, since every call that
@@ -445,10 +467,9 @@ export async function rejectCantonPrivyOrganizationSigners(
  * declaration): resume it to adopt them, which supersedes the rest; no such update is `WALLET_OWNERSHIP_MISMATCH`, a
  * change made outside this SDK, for a person to look at.
  */
-export async function recoverCantonPrivyOrganizationSigners(options: {
-  readonly wallet: CantonPrivyServerWalletSpec;
-  readonly signal?: AbortSignal;
-}): Promise<readonly CantonPrivyOrganizationSignersTicket[]> {
+export async function recoverCantonPrivyOrganizationSigners(
+  options: RecoverCantonPrivyOrganizationSignersOptions,
+): Promise<readonly CantonPrivyOrganizationSignersTicket[]> {
   requireWalletKind(options.wallet, "server");
   const spec = organizationSpec(options.wallet, ["listIntents"]);
   const declared = spec.keyQuorum;

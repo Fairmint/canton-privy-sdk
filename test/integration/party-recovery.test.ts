@@ -3,8 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   CantonProviderError,
-  bytesToBase64,
-  deriveCantonPrivyPartyId,
   deriveCantonPrivyStableId,
   type Cip103Account,
   type CantonPrivyTransport,
@@ -47,6 +45,8 @@ import {
   privyCantonWallet,
   signRawHashWith,
 } from "../support/index.js";
+import { bytesToBase64 } from "../../src/core/encoding.js";
+import { deriveCantonPrivyPartyId } from "../../src/core/party.js";
 
 function envelope(op: string, account: Cip103Account, params: unknown) {
   return { protocol: "canton-privy-rpc", version: 1, op, account, params };

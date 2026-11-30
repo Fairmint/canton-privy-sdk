@@ -12,16 +12,19 @@
  */
 export {
   createNodeSdkLedgerPort,
+  type CantonPrivyNodeSdkLedgerPortOptions,
   type CantonPrivyNodeSdkLedgerClient,
   type CantonPrivyNodeSdkRequestConfig,
 } from "./node-sdk/cip103-ledger.js";
-export { createNodeSdkPartyPort } from "./node-sdk/party-ledger.js";
+export {
+  createNodeSdkPartyPort,
+  type CantonPrivyNodeSdkPartyPortOptions,
+} from "./node-sdk/party-ledger.js";
 export {
   createNodeSdkCantonPrivyServer,
   type CantonPrivyNodeSdkServerOptions,
 } from "./node-sdk/server.js";
 export {
-  CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS,
   createNodeSdkCantonPrivyOrganizationTokenWallet,
   type CantonPrivyNodeSdkOrganizationTokenWalletOptions,
   type CantonPrivyOrganizationProposal,

@@ -35,10 +35,7 @@ import {
   type CantonLedgerRead,
   type CantonPrivyOrganizationDraft,
 } from "../../../../src/server.js";
-import {
-  CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS,
-  createNodeSdkCantonPrivyOrganizationTokenWallet,
-} from "../../../../src/node-sdk.js";
+import { createNodeSdkCantonPrivyOrganizationTokenWallet } from "../../../../src/node-sdk.js";
 import { bindingMatches } from "../../../../src/node-sdk/organization-wallet.js";
 import { SYNCHRONIZER } from "../../../support/index.js";
 import {
@@ -48,6 +45,7 @@ import {
   setup,
   type OrganizationEnv,
 } from "../../../support/privy-organization.js";
+import { CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS } from "../../../../src/node-sdk/organization-wallet.js";
 
 const MINUTE = 60_000;
 const DAY = 24 * HOUR;

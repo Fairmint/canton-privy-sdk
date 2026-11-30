@@ -17,16 +17,19 @@ export interface CantonPrivyRateLimiter {
 
 const DEFAULT_MAX_TRACKED_KEYS = 10_000;
 
+/** The options of {@link createInMemoryCantonPrivyRateLimiter}. */
+export interface InMemoryCantonPrivyRateLimiterOptions {
+  readonly maxTrackedKeys?: number;
+  readonly now?: () => number;
+}
+
 /**
  * A sliding-window limiter in this process's memory. It keeps the most recently used `maxTrackedKeys` keys (10,000 by
  * default) and forgets the least recently used one beyond that. It covers one instance only: when the server runs on
  * several, pass a shared limiter (for example over Redis) as `limits.limiter`.
  */
 export function createInMemoryCantonPrivyRateLimiter(
-  options: {
-    readonly maxTrackedKeys?: number;
-    readonly now?: () => number;
-  } = {},
+  options: InMemoryCantonPrivyRateLimiterOptions = {},
 ): CantonPrivyRateLimiter {
   const maxTrackedKeys = options.maxTrackedKeys ?? DEFAULT_MAX_TRACKED_KEYS;
   if (!Number.isSafeInteger(maxTrackedKeys) || maxTrackedKeys < 1) {

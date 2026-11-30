@@ -15,7 +15,6 @@ import {
 
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import type {
-  NonEmptyStrings,
   PrivyIntentApproval,
   PrivyIntentRecord,
   PrivyIntentStatus,
@@ -23,6 +22,9 @@ import type {
   CantonPrivyServerWalletAdapter,
   PrivyServerWalletRecord,
 } from "@fairmint/canton-privy-sdk/server";
+
+/** A non-empty list of strings (Privy policy IDs). */
+type NonEmptyStrings = readonly [string, ...string[]];
 
 interface StoredQuorum {
   threshold: number;

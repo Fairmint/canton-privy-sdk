@@ -5,6 +5,10 @@
 import { isCantonHash } from "@fairmint/canton-protocol/party";
 import { z } from "zod";
 
+/**
+ * Upper bound for an opaque binding token. The backend may carry its own signed state (for example a prepared Canton
+ * transaction) in the token, so the bound is generous.
+ */
 export const MAX_BINDING_TOKEN_LENGTH = 1_048_576;
 /**
  * The binding token's first part: `cpb1.<base64url JSON of { operation, state }>.<HMAC>`. The issuer writes it; the

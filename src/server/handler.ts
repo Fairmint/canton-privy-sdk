@@ -11,6 +11,7 @@ import { isBoundedIdentifier, isRecord } from "../internal/cip103.js";
 import { createCantonPrivyBackend } from "./backend/create.js";
 import { cantonPrivyRpcHttpStatus } from "./backend/errors.js";
 import type {
+  CantonPrivyBackendOptions,
   CantonPrivyBackendErrorEvent,
   CantonPrivyOperation,
   CantonPrivyPartyAllocatedEvent,
@@ -59,10 +60,6 @@ export interface CantonPrivyServerAllocateInput<TApp = unknown> extends Omit<
 export interface CantonPrivyServer {
   handle(request: Request): Promise<Response>;
 }
-
-type BackendOptions<TAuth> = Parameters<
-  typeof createCantonPrivyBackend<TAuth>
->[0];
 
 const OPS: ReadonlySet<string> = new Set<CantonPrivyOperation>([
   "prepare",
@@ -122,13 +119,13 @@ export interface CantonPrivyServerOptions<TApp = unknown> {
     context: { readonly op: CantonPrivyOperation },
   ) => boolean | Promise<boolean>;
   /** Defaults to the linked-key check: the claimed key must be a Privy canton embedded wallet linked to `caller.identity`. */
-  readonly resolveAccount?: BackendOptions<
+  readonly resolveAccount?: CantonPrivyBackendOptions<
     CantonPrivyServerCaller<TApp>
   >["resolveAccount"];
-  readonly authorize?: BackendOptions<
+  readonly authorize?: CantonPrivyBackendOptions<
     CantonPrivyServerCaller<TApp>
   >["authorize"];
-  readonly authorizeCommand?: BackendOptions<
+  readonly authorizeCommand?: CantonPrivyBackendOptions<
     CantonPrivyServerCaller<TApp>
   >["authorizeCommand"];
   /**
@@ -136,7 +133,7 @@ export interface CantonPrivyServerOptions<TApp = unknown> {
    * `{ maxExecuteBeforeMs: 8 * 24 * 60 * 60_000, requireUtcInstant: true }`. Combining it with `authorizeCommand`, or
    * a value that is not an object with only `burn`, rejects construction with `INVALID_SIGNING_REQUEST`.
    */
-  readonly tokenWallet?: BackendOptions<
+  readonly tokenWallet?: CantonPrivyBackendOptions<
     CantonPrivyServerCaller<TApp>
   >["tokenWallet"];
   readonly limits?: {
@@ -165,7 +162,7 @@ export interface CantonPrivyServerOptions<TApp = unknown> {
     | {
         readonly ledger?: CantonPartyPort;
         readonly authorizeParty?: NonNullable<
-          BackendOptions<CantonPrivyServerCaller<TApp>>["onboarding"]
+          CantonPrivyBackendOptions<CantonPrivyServerCaller<TApp>>["onboarding"]
         >["authorizeParty"];
         /**
          * The app's critical section around the ledger allocation (lock, recheck, `await input.allocate()`, persist).
@@ -286,7 +283,7 @@ export async function createCantonPrivyServer<TApp = unknown>(
   }
 
   const ledger = options.ledger;
-  let onboarding: BackendOptions<Caller>["onboarding"];
+  let onboarding: CantonPrivyBackendOptions<Caller>["onboarding"];
   let recordsParties = false;
   if (options.onboarding !== false) {
     const settings = options.onboarding ?? {};

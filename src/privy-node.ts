@@ -29,7 +29,11 @@ export {
 export {
   type PrivyNodeOrganizationQuorum,
   createPrivyNodeOrganizationQuorum,
+  type PrivyNodeOrganizationQuorumOptions,
 } from "./privy-node/organization-quorum.js";
-export { privyNodeAuthorizationKey } from "./privy-node/authorization-key.js";
+export {
+  privyNodeAuthorizationKey,
+  type PrivyNodeAuthorizationKeyOptions,
+} from "./privy-node/authorization-key.js";
 
 // ---- H4: dx ----

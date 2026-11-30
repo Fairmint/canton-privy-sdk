@@ -12,6 +12,7 @@ export type { Cip103Provider } from "./provider/core.js";
 // ---- H3: privy ----
 export {
   verifyCantonPrivyOrganizationTicket,
+  type VerifyCantonPrivyOrganizationTicketOptions,
   type CantonPrivyOrganizationIntent,
   type CantonPrivyOrganizationTicketCheck,
   type CantonPrivyOrganizationTicketRefusal,
@@ -30,11 +31,18 @@ export {
   hasLinkedPrivyCantonEmbeddedWallet,
   pickPrivyCantonWallet,
   createCantonPrivyUserWallet,
+  type CantonPrivyUserWalletOptions,
   createCantonPrivyProvider,
+  type CantonPrivyProviderOptions,
   listCantonPrivyParties,
+  type ListCantonPrivyPartiesOptions,
   onboardCantonPrivyParty,
+  type OnboardCantonPrivyPartyOptions,
 } from "./browser/user-wallet.js";
-export { createCantonPrivyFetchTransport } from "./browser/transport.js";
+export {
+  createCantonPrivyFetchTransport,
+  type CantonPrivyFetchTransportOptions,
+} from "./browser/transport.js";
 export { createCantonPrivySession } from "./browser/session/create.js";
 export {
   type CantonPrivyTransportPurpose,
@@ -56,11 +64,25 @@ export {
 } from "./browser/session/types.js";
 export {
   createCantonPrivyConfirmQueue,
+  type CantonPrivyConfirmQueueOptions,
   type CantonPrivyConfirmQueue,
   type CantonPrivyConfirmRequest,
 } from "./browser/confirm-queue.js";
 export {
   createPrivyIdentityTokenReader,
+  type PrivyIdentityTokenReaderOptions,
   type PrivyIdentityTokenReader,
 } from "./browser/identity-token.js";
 export type { CantonPrivyStorageLike } from "./internal/observable.js";
+export {
+  cantonPrivyCreatePartyBlocker,
+  type CantonPrivyCreatePartyBlockerOptions,
+  cantonPrivyPartyChoices,
+  type CantonPrivyPartyChoicesOptions,
+  preferredCantonPrivyParty,
+  type PreferredCantonPrivyPartyOptions,
+  validateCantonPrivyPartyHint,
+  type CantonPrivyPartyChoice,
+  type CantonPrivyPartyHintError,
+  type CantonPrivyPartyPolicy,
+} from "./internal/party-choice.js";

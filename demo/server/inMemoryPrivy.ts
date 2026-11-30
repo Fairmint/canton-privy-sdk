@@ -11,11 +11,13 @@ import {
   normalizeEd25519PublicKeyForCanton,
 } from "@fairmint/canton-protocol/party";
 import type {
-  NonEmptyStrings,
   PrivyAuthorizationKeyRef,
   PrivyServerWalletRecord,
   CantonPrivyServerWalletAdapter,
 } from "@fairmint/canton-privy-sdk/server";
+
+/** A non-empty list of strings (Privy policy IDs). */
+type NonEmptyStrings = readonly [string, ...string[]];
 
 interface StoredManagedWallet {
   readonly wallet: PrivyServerWalletRecord;

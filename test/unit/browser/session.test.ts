@@ -8,7 +8,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CantonProviderError,
   type CantonPrivyTransport,
-  type CantonPrivyPartyPolicy,
 } from "../../../src/index.js";
 import {
   createCantonPrivyFetchTransport,
@@ -40,6 +39,7 @@ import {
   createTestPartyLedger,
   type TestKey,
 } from "../../support/index.js";
+import { type CantonPrivyPartyPolicy } from "../../../src/browser.js";
 
 const NETWORK_ID = "canton:devnet";
 

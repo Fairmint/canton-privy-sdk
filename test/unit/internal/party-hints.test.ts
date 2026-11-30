@@ -6,18 +6,14 @@
  */
 import { describe, expect, it } from "vitest";
 
-import {
-  CANTON_PRIVY_DEFAULT_PARTY_HINT,
-  CANTON_PRIVY_MAX_NEW_PARTY_HINT_LENGTH,
-  suggestCantonPrivyPartyHint,
-  validateCantonPrivyPartyHint,
-} from "../../../src/index.js";
+import { suggestCantonPrivyPartyHint } from "../../../src/index.js";
 import {
   DEFAULT_PARTY_HINT,
   MAX_NEW_PARTY_HINT_LENGTH,
   suggestPartyHint,
   validateNewPartyHint,
 } from "../../../src/internal/party-hints.js";
+import { validateCantonPrivyPartyHint } from "../../../src/browser.js";
 
 describe("party hint policy: new hints", () => {
   it("validates new hints as node-sdk 0.0.298 did", () => {
@@ -73,8 +69,6 @@ describe("party hint policy: new hints", () => {
 
   it("keeps node-sdk 0.0.298's constants", () => {
     expect(DEFAULT_PARTY_HINT).toBe("wallet");
-    expect(CANTON_PRIVY_DEFAULT_PARTY_HINT).toBe("wallet");
     expect(MAX_NEW_PARTY_HINT_LENGTH).toBe(40);
-    expect(CANTON_PRIVY_MAX_NEW_PARTY_HINT_LENGTH).toBe(40);
   });
 });

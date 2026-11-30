@@ -126,6 +126,11 @@ export interface CantonKnownTransferOffer {
   readonly memo?: string | null;
 }
 
+/** The options of {@link describeCantonPrivySigningIntent}. */
+export interface DescribeCantonPrivySigningIntentOptions {
+  readonly knownContracts?: CantonKnownContracts;
+}
+
 /**
  * A plain-language prompt for a signing intent, for the app's own approval dialog (`appConfirm`, the only consent: Privy
  * shows no approval UI for a `canton` wallet's raw-hash signature). Every token-wallet action `@fairmint/canton-node-sdk` builds is
@@ -139,7 +144,7 @@ export interface CantonKnownTransferOffer {
  */
 export function describeCantonPrivySigningIntent(
   intent: CantonPrivySigningIntent,
-  options: { readonly knownContracts?: CantonKnownContracts } = {},
+  options: DescribeCantonPrivySigningIntentOptions = {},
 ): CantonPrivyIntentDescription {
   // Every value shown, in the description and in `details`, goes through one lossless function: nothing is trimmed,
   // collapsed or cut, so two different signed commands or messages never read the same. A value too large to show in

@@ -28,9 +28,9 @@ const requestedNodeSdkVersion =
 let tarballPath;
 
 /**
- * Both wallet kinds' providers in the real node-sdk wallets. User-signed: an ownership proof the root
+ * Both wallet kinds' providers in the real node-sdk wallets. User wallet: an ownership proof the root
  * `verifyWalletOwnership` accepts, a holdings read, a transfer-offer accept, and `createWallet(...).acceptMintOffer`
- * (the drop-in path) through the backend over the fetch client and its token-wallet command rules. Privy-managed: the
+ * (the drop-in path) through the backend over the fetch transport and its token-wallet command rules. Server wallet: the
  * party onboarded through the same backend (in memory), then the same ownership proof, holdings read and
  * `mintOffer.accept`, with the backend called in-process.
  */
@@ -38,7 +38,6 @@ const RUNTIME_SMOKE = `
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { createRequire } from "node:module";
-import { bytesToBase64 } from "@fairmint/canton-privy-sdk";
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
   createCantonPrivyFetchTransport,
@@ -63,6 +62,7 @@ import { PreparedTransaction, TopologyTransaction } from "@canton-network/core-l
 import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
 
 const require = createRequire(import.meta.url);
+const bytesToBase64 = (bytes) => Buffer.from(bytes).toString("base64");
 const Wallets = require("@fairmint/canton-node-sdk/wallets");
 const { verifyWalletOwnership } = require("@fairmint/canton-node-sdk");
 

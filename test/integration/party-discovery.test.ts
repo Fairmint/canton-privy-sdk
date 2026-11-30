@@ -6,11 +6,8 @@ import { CantonProtocolError } from "@fairmint/canton-protocol/party";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  RPC_PROTOCOL,
   PROTOCOL_VERSION,
   CantonProviderError,
-  bytesToBase64,
-  deriveCantonPrivyPartyId,
   suggestCantonPrivyPartyHint,
   type Cip103Account,
   type CantonPrivyTransport,
@@ -43,6 +40,9 @@ import {
   privyCantonWallet,
   signRawHashWith,
 } from "../support/index.js";
+import { RPC_PROTOCOL } from "../../src/core/wire.js";
+import { bytesToBase64 } from "../../src/core/encoding.js";
+import { deriveCantonPrivyPartyId } from "../../src/core/party.js";
 
 type PartyLedger = ReturnType<typeof createTestPartyLedger>;
 

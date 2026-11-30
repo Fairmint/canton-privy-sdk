@@ -19,7 +19,6 @@ import {
 import * as root from "../../../../src/index.js";
 import {
   CantonPrivyError,
-  bytesToBase64,
   toSafeCantonPrivyError,
   type Cip103Command,
 } from "../../../../src/index.js";
@@ -40,6 +39,7 @@ import {
 import { CAPTURED_PREPARED_TRANSACTIONS } from "../../../vectors/prepared-transactions.js";
 import { SYNCHRONIZER, createEd25519Key } from "../../../support/index.js";
 import { TEST_PARTICIPANT_UID } from "../../../support/topology.js";
+import { bytesToBase64 } from "../../../../src/core/encoding.js";
 
 const MINT_OFFER =
   "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer";

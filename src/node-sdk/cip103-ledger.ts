@@ -50,6 +50,17 @@ export interface CantonPrivyNodeSdkLedgerClient {
   getPartyId?(): string;
 }
 
+/** The options of {@link createNodeSdkLedgerPort}. */
+export interface CantonPrivyNodeSdkLedgerPortOptions {
+  readonly ledgerClient: CantonPrivyNodeSdkLedgerClient;
+  readonly userId: string;
+  /**
+   * The party `/v2/state/connected-synchronizers` is asked about (the Ledger JSON API requires one), for a backend
+   * given no `synchronizerId`. Defaults to `ledgerClient.getPartyId()`, node-sdk's configured party.
+   */
+  readonly synchronizerParty?: string;
+}
+
 /**
  * The backend's {@link CantonLedgerPort} over `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, ready to use:
  *
@@ -67,15 +78,9 @@ export interface CantonPrivyNodeSdkLedgerClient {
  * `userId` is the participant user both calls run as, which must hold `actAs` rights for the parties the app hosts;
  * the same user for prepare and execute is what makes command deduplication apply.
  */
-export function createNodeSdkLedgerPort(options: {
-  readonly ledgerClient: CantonPrivyNodeSdkLedgerClient;
-  readonly userId: string;
-  /**
-   * The party `/v2/state/connected-synchronizers` is asked about (the Ledger JSON API requires one), for a backend
-   * given no `synchronizerId`. Defaults to `ledgerClient.getPartyId()`, node-sdk's configured party.
-   */
-  readonly synchronizerParty?: string;
-}): Required<CantonLedgerPort> {
+export function createNodeSdkLedgerPort(
+  options: CantonPrivyNodeSdkLedgerPortOptions,
+): Required<CantonLedgerPort> {
   // Unknown options are refused, not ignored: a caller who meant one (a hashing scheme, say) must not get a default.
   if (
     !isRecord(options) ||

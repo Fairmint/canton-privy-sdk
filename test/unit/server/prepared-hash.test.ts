@@ -7,19 +7,12 @@ import {
 } from "@fairmint/canton-protocol/transaction";
 import { describe, expect, it, vi } from "vitest";
 
-import {
-  RPC_PROTOCOL,
-  PROTOCOL_VERSION,
-  MAX_BINDING_TOKEN_LENGTH,
-  bytesToBase64,
-  type Cip103Command,
-} from "../../../src/index.js";
+import { PROTOCOL_VERSION, type Cip103Command } from "../../../src/index.js";
 import {
   createCantonPrivyProvider,
   createCantonPrivyFetchTransport,
 } from "../../../src/browser.js";
 import {
-  CLOCK_SKEW_MS,
   createCantonPrivyProvider as createManagedProvider,
   createInMemoryCantonPrivyReplayStore,
   type CantonPrivyBackendErrorEvent,
@@ -50,6 +43,10 @@ import {
   type TestHashingScheme,
   type TestKey,
 } from "../../support/index.js";
+import { RPC_PROTOCOL } from "../../../src/core/wire.js";
+import { MAX_BINDING_TOKEN_LENGTH } from "../../../src/internal/schemas.js";
+import { bytesToBase64 } from "../../../src/core/encoding.js";
+import { CLOCK_SKEW_MS } from "../../../src/server/backend/options.js";
 
 type PrepareInput = Parameters<CantonLedgerPort["prepareSubmission"]>[0];
 

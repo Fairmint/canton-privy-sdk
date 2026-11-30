@@ -3,12 +3,8 @@ import { PreparedTransaction } from "@canton-network/core-ledger-proto";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  RPC_PROTOCOL,
   PROTOCOL_VERSION,
   DEFAULT_PREPARED_TTL_MS,
-  MAX_PREPARED_TTL_MS,
-  base64ToBytes,
-  bytesToBase64,
   describeCantonPrivySigningIntent,
   parseCantonTokenCommand,
   type Cip103Account,
@@ -16,7 +12,6 @@ import {
   type CantonPrivySigningIntent,
 } from "../../../src/index.js";
 import {
-  DEDUPLICATION_MARGIN_MS,
   TOKEN_WALLET_ACTIONS,
   allowChoices,
   tokenStandardPolicy,
@@ -34,6 +29,10 @@ import {
   fromHex,
   type TestKey,
 } from "../../support/index.js";
+import { RPC_PROTOCOL } from "../../../src/core/wire.js";
+import { MAX_PREPARED_TTL_MS } from "../../../src/internal/lifetime.js";
+import { base64ToBytes, bytesToBase64 } from "../../../src/core/encoding.js";
+import { DEDUPLICATION_MARGIN_MS } from "../../../src/server/backend/options.js";
 
 const NOW = Date.parse("2026-11-20T12:00:00.000Z");
 const iso = (offsetMs: number) => new Date(NOW + offsetMs).toISOString();

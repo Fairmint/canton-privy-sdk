@@ -10,12 +10,7 @@ import {
 } from "@fairmint/canton-protocol/topology";
 import { describe, expect, it, vi } from "vitest";
 
-import {
-  RPC_PROTOCOL,
-  PROTOCOL_VERSION,
-  base64ToBytes,
-  bytesToBase64,
-} from "../../../src/index.js";
+import { PROTOCOL_VERSION } from "../../../src/index.js";
 import { createCantonPrivyOperationIssuer } from "../../../src/internal/issuer.js";
 import {
   createCantonPrivyBackend,
@@ -56,6 +51,8 @@ import {
   type PartyTopologyInput,
   type ProtoField,
 } from "../../support/topology.js";
+import { RPC_PROTOCOL } from "../../../src/core/wire.js";
+import { base64ToBytes, bytesToBase64 } from "../../../src/core/encoding.js";
 
 const hex = (base64: string) => Buffer.from(base64, "base64").toString("hex");
 const EXPECTED: ExpectedPartyTopology = {

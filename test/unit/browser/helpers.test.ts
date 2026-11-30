@@ -6,15 +6,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   CIP103_ERROR_CODES,
-  CANTON_PRIVY_MAX_NEW_PARTY_HINT_LENGTH,
   CantonProviderError,
   CantonPrivyError,
-  cantonPrivyCreatePartyBlocker,
-  cantonPrivyPartyChoices,
   describeCantonPrivySigningIntent,
   isCantonPrivyUserRejection,
-  preferredCantonPrivyParty,
-  validateCantonPrivyPartyHint,
   type Cip103Account,
 } from "../../../src/index.js";
 import {
@@ -31,6 +26,13 @@ import {
   privyCantonWallet,
   signRawHashWith,
 } from "../../support/index.js";
+import { MAX_NEW_PARTY_HINT_LENGTH } from "../../../src/internal/party-hints.js";
+import {
+  cantonPrivyCreatePartyBlocker,
+  cantonPrivyPartyChoices,
+  preferredCantonPrivyParty,
+  validateCantonPrivyPartyHint,
+} from "../../../src/browser.js";
 
 const FP = `1220${"ab".repeat(32)}`;
 const OTHER_FP = `1220${"cd".repeat(32)}`;
@@ -55,9 +57,7 @@ describe("validateCantonPrivyPartyHint", () => {
     expect(validateCantonPrivyPartyHint("wallet-2")).toBeNull();
     expect(validateCantonPrivyPartyHint(" My_Party ")).toBeNull();
     expect(
-      validateCantonPrivyPartyHint(
-        "x".repeat(CANTON_PRIVY_MAX_NEW_PARTY_HINT_LENGTH),
-      ),
+      validateCantonPrivyPartyHint("x".repeat(MAX_NEW_PARTY_HINT_LENGTH)),
     ).toBeNull();
   });
 

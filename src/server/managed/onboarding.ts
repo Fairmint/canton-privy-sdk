@@ -29,23 +29,8 @@ import {
   validateManagedSpec,
 } from "./wallet.js";
 
-/**
- * Creates or recovers the external party whose key is a Privy-managed wallet (`wallet.kind: "server"`), finding
- * the wallet or, only when `allowCreate` is true, creating it. Server only. `partyHint` is required and checked before
- * any Privy, policy or ledger call. Calls `backend` in-process with `auth`:
- * backend `findParty` first, and a party the participant already has is returned as `recovered` with no policy call
- * and no Privy signature. Otherwise backend `prepareParty`, the policy's approval of the topology, Privy raw signing
- * (verified here), backend `allocateParty`.
- *
- * A `keyQuorum` (organization) wallet's party, when every approval is at hand in this one call, is onboarded as an
- * organization's: `prepareParty` and `allocateParty` are marked `organization`, so the backend (which needs
- * `organization`, and so an explicit replay store) asks `organization.authorizeActor` for `propose` and then `execute`
- * (kind `party`) exactly as for {@link proposeCantonPrivyOrganizationParty}, and claims the allocation once: a lost
- * allocation answer is -32002, and onboarding again recovers the party. Such a wallet is never created here
- * (`allowCreate: true` with `keyQuorum` is `INVALID_SIGNING_REQUEST` before Privy is asked): create it with
- * {@link createCantonPrivyOrganizationWallet}.
- */
-export async function onboardCantonPrivyParty<TAuth>(options: {
+/** The options of {@link onboardCantonPrivyParty}. */
+export interface OnboardCantonPrivyServerPartyOptions<TAuth> {
   readonly wallet: CantonPrivyServerWalletSpec;
   /**
    * Required. True only for a new lifecycle: a wallet that is not found is created. False for an existing or uncertain
@@ -72,7 +57,27 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
   readonly signal?: AbortSignal;
-}): Promise<CantonPrivyPartyResult> {
+}
+
+/**
+ * Creates or recovers the external party whose key is a Privy-managed wallet (`wallet.kind: "server"`), finding
+ * the wallet or, only when `allowCreate` is true, creating it. Server only. `partyHint` is required and checked before
+ * any Privy, policy or ledger call. Calls `backend` in-process with `auth`:
+ * backend `findParty` first, and a party the participant already has is returned as `recovered` with no policy call
+ * and no Privy signature. Otherwise backend `prepareParty`, the policy's approval of the topology, Privy raw signing
+ * (verified here), backend `allocateParty`.
+ *
+ * A `keyQuorum` (organization) wallet's party, when every approval is at hand in this one call, is onboarded as an
+ * organization's: `prepareParty` and `allocateParty` are marked `organization`, so the backend (which needs
+ * `organization`, and so an explicit replay store) asks `organization.authorizeActor` for `propose` and then `execute`
+ * (kind `party`) exactly as for {@link proposeCantonPrivyOrganizationParty}, and claims the allocation once: a lost
+ * allocation answer is -32002, and onboarding again recovers the party. Such a wallet is never created here
+ * (`allowCreate: true` with `keyQuorum` is `INVALID_SIGNING_REQUEST` before Privy is asked): create it with
+ * {@link createCantonPrivyOrganizationWallet}.
+ */
+export async function onboardCantonPrivyParty<TAuth>(
+  options: OnboardCantonPrivyServerPartyOptions<TAuth>,
+): Promise<CantonPrivyPartyResult> {
   requireWalletKind(options.wallet, "server");
   if (typeof options.allowCreate !== "boolean") {
     throw new CantonPrivyError(

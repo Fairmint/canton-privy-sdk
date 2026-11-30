@@ -1,12 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import {
-  RPC_PROTOCOL,
-  PROTOCOL_VERSION,
-  type Cip103Account,
-} from "../../../src/index.js";
+import { PROTOCOL_VERSION, type Cip103Account } from "../../../src/index.js";
 import { createCantonPrivyFetchTransport } from "../../../src/browser.js";
 import { createEd25519Key } from "../../support/index.js";
+import { RPC_PROTOCOL } from "../../../src/core/wire.js";
 
 async function account(): Promise<Cip103Account> {
   const key = await createEd25519Key();

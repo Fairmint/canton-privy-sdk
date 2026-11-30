@@ -2,7 +2,6 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  bytesToBase64,
   type Cip103Account,
   type Cip103Command,
 } from "../../../../src/index.js";
@@ -24,6 +23,7 @@ import {
   fromHex,
   type TestKey,
 } from "../../../support/index.js";
+import { bytesToBase64 } from "../../../../src/core/encoding.js";
 
 const MINT_OFFER =
   "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer";

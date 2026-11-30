@@ -8,8 +8,10 @@
 - `createPrivyNodeServerWalletAdapter` (function)
 - `privyNodeAuthorizationKey` (function)
 
-## Type exports (3)
+## Type exports (5)
 
+- `PrivyNodeAuthorizationKeyOptions`
 - `PrivyNodeClient`
 - `PrivyNodeOrganizationQuorum`
+- `PrivyNodeOrganizationQuorumOptions`
 - `PrivyNodeServerWalletAdapterOptions`

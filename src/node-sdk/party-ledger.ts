@@ -23,6 +23,31 @@ const CONFIG: CantonPrivyNodeSdkRequestConfig = Object.freeze({
   includeBearerToken: true,
 });
 
+/** The options of {@link createNodeSdkPartyPort}. */
+export interface CantonPrivyNodeSdkPartyPortOptions {
+  readonly ledgerClient: CantonPrivyNodeSdkLedgerClient;
+  /** The identity provider the party is allocated under. Defaults to "" (the participant's default). */
+  readonly identityProviderId?: string;
+  /**
+   * The participant user that gets `CanActAs` on each newly allocated party: the user that prepares and executes its
+   * transactions (`createCantonPrivyServer` passes its `userId`). Omitted or "" grants no rights, Canton's default.
+   * Only a new allocation grants it: a party that already existed keeps the rights it has.
+   */
+  readonly userId?: string;
+  /** Parties per `GET /v2/parties` page for `listParties`. Defaults to 1000; 1 to 10000. */
+  readonly listPageSize?: number;
+  /** Pages one `listParties` scan reads at most. Defaults to 10; 1 to 1000. */
+  readonly listMaxPages?: number;
+  /** How long one `listParties` scan may take, in milliseconds, a stalled page included. Defaults to 10 seconds; 100 to 120000. */
+  readonly listTimeoutMs?: number;
+  /**
+   * How long one complete participant scan answers `listParties` for every key, in milliseconds. Defaults to 30 seconds;
+   * 0 (no cache) to 600000. An incomplete scan is never cached.
+   */
+  readonly listCacheMs?: number;
+  readonly now?: () => number;
+}
+
 /**
  * The backend's {@link CantonPartyPort} over `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, ready to use:
  *
@@ -54,29 +79,9 @@ const CONFIG: CantonPrivyNodeSdkRequestConfig = Object.freeze({
  * `CantonProtocolError` (node-sdk >= 0.0.301): an unreadable answer becomes `TRANSPORT_INVALID_RESPONSE`, an abort
  * `TRANSPORT_FAILED`, and a failed scan request its client's error.
  */
-export function createNodeSdkPartyPort(options: {
-  readonly ledgerClient: CantonPrivyNodeSdkLedgerClient;
-  /** The identity provider the party is allocated under. Defaults to "" (the participant's default). */
-  readonly identityProviderId?: string;
-  /**
-   * The participant user that gets `CanActAs` on each newly allocated party: the user that prepares and executes its
-   * transactions (`createCantonPrivyServer` passes its `userId`). Omitted or "" grants no rights, Canton's default.
-   * Only a new allocation grants it: a party that already existed keeps the rights it has.
-   */
-  readonly userId?: string;
-  /** Parties per `GET /v2/parties` page for `listParties`. Defaults to 1000; 1 to 10000. */
-  readonly listPageSize?: number;
-  /** Pages one `listParties` scan reads at most. Defaults to 10; 1 to 1000. */
-  readonly listMaxPages?: number;
-  /** How long one `listParties` scan may take, in milliseconds, a stalled page included. Defaults to 10 seconds; 100 to 120000. */
-  readonly listTimeoutMs?: number;
-  /**
-   * How long one complete participant scan answers `listParties` for every key, in milliseconds. Defaults to 30 seconds;
-   * 0 (no cache) to 600000. An incomplete scan is never cached.
-   */
-  readonly listCacheMs?: number;
-  readonly now?: () => number;
-}): Required<CantonPartyPort> {
+export function createNodeSdkPartyPort(
+  options: CantonPrivyNodeSdkPartyPortOptions,
+): Required<CantonPartyPort> {
   const { ledgerClient } = options;
   if (
     !isRecord(ledgerClient) ||

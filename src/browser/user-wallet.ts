@@ -38,6 +38,11 @@ export type CantonPrivyAppConfirm = (
  * {@link privyCantonEmbeddedWallets} lists them.
  */
 export interface PrivyCantonBrowserWallet {
+  /**
+   * Privy's wallet ID (`WalletWithMetadata.id`), when Privy gives one: the `walletId` Privy's server APIs (signers,
+   * policies, intents) take for this wallet. Kept as given; the SDK never derives it.
+   */
+  readonly id?: string | null;
   /** Privy's `canton` address: the Canton fingerprint of the wallet's key (`1220` and 64 lowercase hex characters). */
   readonly address: string;
   /**
@@ -95,9 +100,16 @@ export interface CantonPrivyUserWallet<
   readonly signingTimeoutMs?: number;
 }
 
+/** The options of {@link createCantonPrivyUserWallet}: the wallet's fields, without `kind`. */
+export type CantonPrivyUserWalletOptions<
+  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
+> = Omit<CantonPrivyUserWallet<TWallet>, "kind">;
+
 /** The fields of a Privy linked account that say whether it is a Privy `canton` embedded wallet. */
 export interface PrivyLinkedAccountLike {
   readonly type?: string;
+  /** The wallet's Privy ID (Privy's `WalletWithMetadata.id`). */
+  readonly id?: string | null;
   /** The wallet's address (Privy's `WalletWithMetadata.address`). */
   readonly address?: string;
   /** The wallet's public key (Privy's `WalletWithMetadata.publicKey`). */
@@ -182,23 +194,15 @@ export function pickPrivyCantonWallet<TWallet extends PrivyCantonBrowserWallet>(
 export function createCantonPrivyUserWallet<
   TWallet extends PrivyCantonBrowserWallet,
 >(
-  options: Omit<CantonPrivyUserWallet<TWallet>, "kind">,
+  options: CantonPrivyUserWalletOptions<TWallet>,
 ): CantonPrivyUserWallet<TWallet> {
   return Object.freeze({ ...options, kind: "user" as const });
 }
 
-/**
- * A CIP-0103 provider whose party's key is the user's Privy `canton` wallet (`wallet.kind: "user"`). Drop it
- * into `@fairmint/canton-node-sdk`'s `createWallet({ provider, partyId, network })` (node-sdk 0.0.286). It reaches the
- * app's server, the Canton node hosting the party, through `transport` (usually {@link createCantonPrivyFetchTransport}).
- *
- * A write is: backend `prepare`, the user's approval of the prepared operation (`appConfirm`), Privy's raw-hash
- * Ed25519 signature over the prepared hash (verified here against the party's key), backend `execute`. See the README
- * for the error codes.
- */
-export async function createCantonPrivyProvider<
-  TWallet extends PrivyCantonBrowserWallet,
->(options: {
+/** The options of {@link createCantonPrivyProvider}. */
+export interface CantonPrivyProviderOptions<
+  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
+> {
   readonly wallet: CantonPrivyUserWallet<TWallet>;
   /** The backend's binding audience. */
   readonly audience: string;
@@ -215,7 +219,20 @@ export async function createCantonPrivyProvider<
    */
   readonly maxPreparedTtlMs?: number;
   readonly now?: () => number;
-}): Promise<Cip103Provider> {
+}
+
+/**
+ * A CIP-0103 provider whose party's key is the user's Privy `canton` wallet (`wallet.kind: "user"`). Drop it
+ * into `@fairmint/canton-node-sdk`'s `createWallet({ provider, partyId, network })` (node-sdk 0.0.286). It reaches the
+ * app's server, the Canton node hosting the party, through `transport` (usually {@link createCantonPrivyFetchTransport}).
+ *
+ * A write is: backend `prepare`, the user's approval of the prepared operation (`appConfirm`), Privy's raw-hash
+ * Ed25519 signature over the prepared hash (verified here against the party's key), backend `execute`. See the README
+ * for the error codes.
+ */
+export async function createCantonPrivyProvider<
+  TWallet extends PrivyCantonBrowserWallet,
+>(options: CantonPrivyProviderOptions<TWallet>): Promise<Cip103Provider> {
   requireWalletKind(options.wallet, "user");
   const now = options.now ?? Date.now;
   return createCip103ProviderCore({
@@ -234,6 +251,16 @@ export async function createCantonPrivyProvider<
   });
 }
 
+/** The options of {@link listCantonPrivyParties}. */
+export interface ListCantonPrivyPartiesOptions<
+  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
+> {
+  readonly wallet: CantonPrivyUserWallet<TWallet>;
+  readonly transport: CantonPrivyTransport;
+  readonly hintBase?: string;
+  readonly signal?: AbortSignal;
+}
+
 /**
  * Every party of the user's Privy wallet key that this participant knows (`partyId`, `partyHint`, `hostedHere`), and a
  * short `suggestedHint` the backend confirmed free, before any onboarding: show the parties as "found" and offer
@@ -248,12 +275,9 @@ export async function createCantonPrivyProvider<
  */
 export async function listCantonPrivyParties<
   TWallet extends PrivyCantonBrowserWallet,
->(options: {
-  readonly wallet: CantonPrivyUserWallet<TWallet>;
-  readonly transport: CantonPrivyTransport;
-  readonly hintBase?: string;
-  readonly signal?: AbortSignal;
-}): Promise<CantonPrivyPartyDiscovery> {
+>(
+  options: ListCantonPrivyPartiesOptions<TWallet>,
+): Promise<CantonPrivyPartyDiscovery> {
   requireWalletKind(options.wallet, "user");
   return listPartiesCore({
     client: options.transport,
@@ -261,6 +285,31 @@ export async function listCantonPrivyParties<
     ...(options.hintBase !== undefined ? { hintBase: options.hintBase } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
   });
+}
+
+/** The options of {@link onboardCantonPrivyParty}. */
+export interface OnboardCantonPrivyPartyOptions<
+  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
+> {
+  readonly wallet: CantonPrivyUserWallet<TWallet>;
+  readonly audience: string;
+  readonly transport: CantonPrivyTransport;
+  /** The client's idempotency key for this onboarding. Defaults to a stable ID of the audience and party. */
+  readonly requestId?: string;
+  /**
+   * The party ID's hint: the part before `::`. Defaults to an existing hosted party, else a short new hint when the
+   * participant's list is complete (see above).
+   */
+  readonly partyHint?: string;
+  /**
+   * The base of the new hint when `partyHint` is left out. Defaults to `wallet`. The hint is public and permanent on
+   * the ledger: an app label or a user-picked nickname, never personal data.
+   */
+  readonly hintBase?: string;
+  /** The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours. */
+  readonly maxPreparedTtlMs?: number;
+  readonly now?: () => number;
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -286,27 +335,9 @@ export async function listCantonPrivyParties<
  */
 export async function onboardCantonPrivyParty<
   TWallet extends PrivyCantonBrowserWallet,
->(options: {
-  readonly wallet: CantonPrivyUserWallet<TWallet>;
-  readonly audience: string;
-  readonly transport: CantonPrivyTransport;
-  /** The client's idempotency key for this onboarding. Defaults to a stable ID of the audience and party. */
-  readonly requestId?: string;
-  /**
-   * The party ID's hint: the part before `::`. Defaults to an existing hosted party, else a short new hint when the
-   * participant's list is complete (see above).
-   */
-  readonly partyHint?: string;
-  /**
-   * The base of the new hint when `partyHint` is left out. Defaults to `wallet`. The hint is public and permanent on
-   * the ledger: an app label or a user-picked nickname, never personal data.
-   */
-  readonly hintBase?: string;
-  /** The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours. */
-  readonly maxPreparedTtlMs?: number;
-  readonly now?: () => number;
-  readonly signal?: AbortSignal;
-}): Promise<CantonPrivyPartyResult> {
+>(
+  options: OnboardCantonPrivyPartyOptions<TWallet>,
+): Promise<CantonPrivyPartyResult> {
   requireWalletKind(options.wallet, "user");
   const now = options.now ?? Date.now;
   return runOnboardingCore({

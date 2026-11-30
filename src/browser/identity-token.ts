@@ -28,6 +28,18 @@ export interface PrivyIdentityTokenReader {
   userChanged(userId?: string | null): void;
 }
 
+/** The options of {@link createPrivyIdentityTokenReader}. */
+export interface PrivyIdentityTokenReaderOptions {
+  /** `useIdentityToken().identityToken`, through a ref. */
+  readonly current: () => string | null;
+  /** `getIdentityToken` from `@privy-io/react-auth`. */
+  readonly fetch: () => Promise<string | null>;
+  /** `usePrivy().user?.id`, through a ref. */
+  readonly userId: () => string | null;
+  /** How long one fetch may run before it answers null: 1 to 2147483647 ms (default 15 000 ms). */
+  readonly timeoutMs?: number;
+}
+
 /**
  * Reads Privy's identity token the cheap way: the hook's cached token first (`current`, `useIdentityToken()`'s
  * `identityToken` through a ref). With none, one `fetch()` (`getIdentityToken`, which refetches the user) at a time is
@@ -52,16 +64,9 @@ export interface PrivyIdentityTokenReader {
  * Throws `INVALID_SIGNING_REQUEST` when `timeoutMs` is not a whole number of milliseconds from 1 to 2147483647 (the
  * timer limit).
  */
-export function createPrivyIdentityTokenReader(input: {
-  /** `useIdentityToken().identityToken`, through a ref. */
-  readonly current: () => string | null;
-  /** `getIdentityToken` from `@privy-io/react-auth`. */
-  readonly fetch: () => Promise<string | null>;
-  /** `usePrivy().user?.id`, through a ref. */
-  readonly userId: () => string | null;
-  /** How long one fetch may run before it answers null: 1 to 2147483647 ms (default 15 000 ms). */
-  readonly timeoutMs?: number;
-}): PrivyIdentityTokenReader {
+export function createPrivyIdentityTokenReader(
+  input: PrivyIdentityTokenReaderOptions,
+): PrivyIdentityTokenReader {
   const requestedTimeout = input.timeoutMs;
   if (
     requestedTimeout !== undefined &&

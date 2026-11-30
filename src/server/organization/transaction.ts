@@ -230,6 +230,12 @@ export async function prepareCantonPrivyOrganizationTransaction<TAuth>(
   });
 }
 
+/** The options of {@link openCantonPrivyOrganizationIntent}. */
+export type OpenCantonPrivyOrganizationIntentOptions<TAuth> =
+  CantonPrivyOrganizationOptions<TAuth> & {
+    readonly draft: CantonPrivyOrganizationDraft;
+  };
+
 /**
  * Opens the Privy raw-sign intent for a stored draft (from {@link prepareCantonPrivyOrganizationTransaction}), which
  * the quorum's members then approve in their own time (Privy's dashboard, or
@@ -246,9 +252,7 @@ export async function prepareCantonPrivyOrganizationTransaction<TAuth>(
  * and store the ticket.
  */
 export async function openCantonPrivyOrganizationIntent<TAuth>(
-  options: CantonPrivyOrganizationOptions<TAuth> & {
-    readonly draft: CantonPrivyOrganizationDraft;
-  },
+  options: OpenCantonPrivyOrganizationIntentOptions<TAuth>,
 ): Promise<CantonPrivyOrganizationStatus> {
   const org = await openOrganization(options, [
     "createRawSignIntent",
@@ -298,6 +302,12 @@ export async function openCantonPrivyOrganizationIntent<TAuth>(
   return organizationStatus(org, ticket, record, options.signal);
 }
 
+/** The options of {@link resumeCantonPrivyOrganizationTransaction}. */
+export type ResumeCantonPrivyOrganizationTransactionOptions<TAuth> =
+  CantonPrivyOrganizationOptions<TAuth> & {
+    readonly ticket: CantonPrivyOrganizationTicket;
+  };
+
 /**
  * Reads the organization's transaction from Privy and, once the quorum approved it and Privy signed it, executes it:
  * the signature is verified against the party's key over the exact prepared hash, then backend `execute` (asking
@@ -318,9 +328,7 @@ export async function openCantonPrivyOrganizationIntent<TAuth>(
  * again). An operation already claimed (it executed before the change, its answer lost) is -32002 instead.
  */
 export async function resumeCantonPrivyOrganizationTransaction<TAuth>(
-  options: CantonPrivyOrganizationOptions<TAuth> & {
-    readonly ticket: CantonPrivyOrganizationTicket;
-  },
+  options: ResumeCantonPrivyOrganizationTransactionOptions<TAuth>,
 ): Promise<CantonPrivyOrganizationStatus> {
   const org = await openOrganization(options, ["getIntent"]);
   // The operation as the binding token authenticates it (expired or not): every later decision reads it, never the
@@ -335,6 +343,13 @@ export async function resumeCantonPrivyOrganizationTransaction<TAuth>(
   return organizationStatus(org, ticket, record, options.signal);
 }
 
+/** The options of {@link approveCantonPrivyOrganizationTransaction}. */
+export type ApproveCantonPrivyOrganizationTransactionOptions<TAuth> =
+  CantonPrivyOrganizationOptions<TAuth> & {
+    readonly ticket: CantonPrivyOrganizationTicket;
+    readonly approval: CantonPrivyOrganizationApproval;
+  };
+
 /**
  * One member's approval of a proposed transaction, then {@link resumeCantonPrivyOrganizationTransaction}'s answer (so
  * the approval that meets the threshold also executes it). The backend's `organization.authorizeActor` must allow
@@ -347,10 +362,7 @@ export async function resumeCantonPrivyOrganizationTransaction<TAuth>(
  * access token (`{ userId, jwt }`; Privy checks the token is that member's). The token goes to the adapter only.
  */
 export async function approveCantonPrivyOrganizationTransaction<TAuth>(
-  options: CantonPrivyOrganizationOptions<TAuth> & {
-    readonly ticket: CantonPrivyOrganizationTicket;
-    readonly approval: CantonPrivyOrganizationApproval;
-  },
+  options: ApproveCantonPrivyOrganizationTransactionOptions<TAuth>,
 ): Promise<CantonPrivyOrganizationStatus> {
   const org = await openOrganization(options, ["getIntent", "authorizeIntent"]);
   const stored = parseOrganizationTicket(options.ticket, org);
@@ -428,6 +440,12 @@ export async function authorizeIntentFor(
   return record;
 }
 
+/** The options of {@link rejectCantonPrivyOrganizationTransaction}. */
+export type RejectCantonPrivyOrganizationTransactionOptions<TAuth> =
+  CantonPrivyOrganizationOptions<TAuth> & {
+    readonly ticket: CantonPrivyOrganizationTicket;
+  };
+
 /**
  * Rejects a proposed transaction at Privy, so it can never be signed, and closes the operation at the backend, so it can
  * never be executed either. -32002 (outcome unknown) when the intent was already signed, or the operation was already
@@ -436,9 +454,7 @@ export async function authorizeIntentFor(
  * intent must be that operation's (wallet and exact hash). Server only.
  */
 export async function rejectCantonPrivyOrganizationTransaction<TAuth>(
-  options: CantonPrivyOrganizationOptions<TAuth> & {
-    readonly ticket: CantonPrivyOrganizationTicket;
-  },
+  options: RejectCantonPrivyOrganizationTransactionOptions<TAuth>,
 ): Promise<void> {
   const org = await openOrganization(options, ["getIntent", "rejectIntent"]);
   const { ticket, claimed } = await authenticateOrganizationTicket(

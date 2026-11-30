@@ -1,18 +1,14 @@
 import { describe, expect, it } from "vitest";
-import {
-  bytesToBase64,
-  type CantonPrivyPreparedOperation,
-} from "../../../src/index.js";
+import { type CantonPrivyPreparedOperation } from "../../../src/index.js";
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
-import {
-  DEFAULT_PREPARED_TTL_MS,
-  MAX_PREPARED_TTL_MS,
-} from "../../../src/index.js";
+import { DEFAULT_PREPARED_TTL_MS } from "../../../src/index.js";
 import { createInMemoryCantonPrivyReplayStore } from "../../../src/server.js";
 import {
   createCantonPrivyOperationIssuer,
   type CantonPrivyOperationIssuer,
 } from "../../../src/internal/issuer.js";
+import { bytesToBase64 } from "../../../src/core/encoding.js";
+import { MAX_PREPARED_TTL_MS } from "../../../src/internal/lifetime.js";
 
 const SECRET = "test-binding-secret-with-32-bytes!!";
 const START = Date.parse("2026-11-13T12:00:00.000Z");

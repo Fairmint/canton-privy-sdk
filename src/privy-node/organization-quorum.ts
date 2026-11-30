@@ -35,6 +35,28 @@ const MAX_ORGANIZATION_ID = 256;
 /** How many characters of the organization ID's hash the quorum's display name carries (60 bits). */
 const ORGANIZATION_SUFFIX_LENGTH = 10;
 
+/** The options of {@link createPrivyNodeOrganizationQuorum}. */
+export interface PrivyNodeOrganizationQuorumOptions {
+  readonly client: Pick<PrivyNodeClient, "keyQuorums" | "policies">;
+  /** The members' Privy user IDs (DIDs), distinct. */
+  readonly userIds: readonly string[];
+  readonly threshold: number;
+  /**
+   * The app's own stable, unique ID for the organization (at most 256 characters, no surrounding whitespace). Its hash
+   * ends the quorum's display name, and it is part of the policy's idempotency key.
+   */
+  readonly organizationId: string;
+  /**
+   * The organization's name for Privy's dashboard, at most 50 characters; shortened so the organization's suffix fits
+   * (see the result's `displayName`).
+   */
+  readonly displayName: string;
+  /** The policy's name in Privy's dashboard, at most 100 characters. */
+  readonly policyName: string;
+  /** A quorum this call created before for this organization, whose policy could not be created: resume with it. */
+  readonly keyQuorumId?: string;
+}
+
 /**
  * Creates an organization's Privy key quorum of users (`keyQuorums.create({ user_ids, authorization_threshold,
  * display_name })`) and a `canton` policy that quorum owns, which allows every signature: Privy cannot judge a canton
@@ -59,26 +81,9 @@ const ORGANIZATION_SUFFIX_LENGTH = 10;
  * create carries an idempotency key of the quorum, `organizationId` and `policyName`, so a retry within Privy's 24
  * hours answers the same policy.
  */
-export async function createPrivyNodeOrganizationQuorum(input: {
-  readonly client: Pick<PrivyNodeClient, "keyQuorums" | "policies">;
-  /** The members' Privy user IDs (DIDs), distinct. */
-  readonly userIds: readonly string[];
-  readonly threshold: number;
-  /**
-   * The app's own stable, unique ID for the organization (at most 256 characters, no surrounding whitespace). Its hash
-   * ends the quorum's display name, and it is part of the policy's idempotency key.
-   */
-  readonly organizationId: string;
-  /**
-   * The organization's name for Privy's dashboard, at most 50 characters; shortened so the organization's suffix fits
-   * (see the result's `displayName`).
-   */
-  readonly displayName: string;
-  /** The policy's name in Privy's dashboard, at most 100 characters. */
-  readonly policyName: string;
-  /** A quorum this call created before for this organization, whose policy could not be created: resume with it. */
-  readonly keyQuorumId?: string;
-}): Promise<PrivyNodeOrganizationQuorum> {
+export async function createPrivyNodeOrganizationQuorum(
+  input: PrivyNodeOrganizationQuorumOptions,
+): Promise<PrivyNodeOrganizationQuorum> {
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
   if (

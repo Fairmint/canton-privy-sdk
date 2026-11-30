@@ -1,16 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_PREPARED_TTL_MS,
-  MAX_PREPARED_TTL_MS,
   CantonProviderError,
   CantonPrivyError,
-  base64ToBytes,
-  bytesToBase64,
   deriveCantonPrivyStableId,
   isCantonPrivyUserRejection,
   describeCantonPrivySigningIntent,
-  normalizePrivySignatureBytes,
-  privyCantonPublicKeyToDer,
   privyCantonWalletPublicKeyDer,
   toSafeCantonPrivyError,
   type CantonPrivyTransport,
@@ -59,6 +54,12 @@ import {
 } from "../support/index.js";
 import { PRIVY_DECLINES, PRIVY_FAILURES } from "../support/privy-errors.js";
 import { generatedTopology } from "../support/topology.js";
+import { MAX_PREPARED_TTL_MS } from "../../src/internal/lifetime.js";
+import { base64ToBytes, bytesToBase64 } from "../../src/core/encoding.js";
+import {
+  normalizePrivySignatureBytes,
+  privyCantonPublicKeyToDer,
+} from "../../src/core/privy-keys.js";
 
 type GeneratedTopology = Awaited<
   ReturnType<CantonPartyPort["generateTopology"]>

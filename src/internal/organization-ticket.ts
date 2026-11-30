@@ -146,6 +146,24 @@ const mismatch = (
   cause?: Error,
 ) => refuse("SIGNER_PARTY_MISMATCH", reason, message, cause);
 
+/** The options of {@link verifyCantonPrivyOrganizationTicket}. */
+export interface VerifyCantonPrivyOrganizationTicketOptions {
+  /**
+   * The ticket the proposal returned (`CantonPrivyOrganizationTicket` or `CantonPrivyOrganizationPartyTicket` from
+   * `@fairmint/canton-privy-sdk/server`), as JSON from the app's server: untrusted, checked here.
+   */
+  readonly ticket: unknown;
+  /** The intent the member is about to approve, as read from Privy. */
+  readonly intent: CantonPrivyOrganizationIntent;
+  /** The organization's wallet, as the app knows it. */
+  readonly walletId: string;
+  /** The organization's party (for a party ticket, the party being created), as the app knows it. */
+  readonly partyId: string;
+  /** The participant that must host a party being created (`name::1220…`): required for a party ticket. */
+  readonly participantUid?: string;
+  readonly now?: () => number;
+}
+
 /**
  * Checks an organization proposal's ticket against the Privy intent a member is about to approve, before the member
  * approves it, and returns what the approval signs: for a transaction ticket (`proposeCantonPrivyOrganizationTransaction`)
@@ -173,22 +191,9 @@ const mismatch = (
  *
  * Needs WebCrypto's `crypto.subtle.digest` (a secure context in a browser) for a transaction ticket.
  */
-export async function verifyCantonPrivyOrganizationTicket(input: {
-  /**
-   * The ticket the proposal returned (`CantonPrivyOrganizationTicket` or `CantonPrivyOrganizationPartyTicket` from
-   * `@fairmint/canton-privy-sdk/server`), as JSON from the app's server: untrusted, checked here.
-   */
-  readonly ticket: unknown;
-  /** The intent the member is about to approve, as read from Privy. */
-  readonly intent: CantonPrivyOrganizationIntent;
-  /** The organization's wallet, as the app knows it. */
-  readonly walletId: string;
-  /** The organization's party (for a party ticket, the party being created), as the app knows it. */
-  readonly partyId: string;
-  /** The participant that must host a party being created (`name::1220…`): required for a party ticket. */
-  readonly participantUid?: string;
-  readonly now?: () => number;
-}): Promise<CantonPrivyOrganizationTicketCheck> {
+export async function verifyCantonPrivyOrganizationTicket(
+  input: VerifyCantonPrivyOrganizationTicketOptions,
+): Promise<CantonPrivyOrganizationTicketCheck> {
   const walletId = identifier(input.walletId, "walletId");
   const partyId = identifier(input.partyId, "partyId");
   const intent = readIntent(input.intent);

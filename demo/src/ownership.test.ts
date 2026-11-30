@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { bytesToBase64 } from "@fairmint/canton-privy-sdk";
+import { bytesToBase64 } from "./base64.js";
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
   buildWalletOwnershipMessage,

@@ -1,28 +1,20 @@
 /**
  * Pure party-step helpers for an app's own party picker: checking a new party's hint, and turning `listParties`'
  * answer plus the app's own party policy into rows and a returning visit's pick. No I/O, no UI copy: codes only.
- * Browser-safe; re-exported from the root entry.
+ * Browser-safe; re-exported from the `/browser` entry.
  */
 import {
   parsePartyId,
   readPartyNamespace,
 } from "@fairmint/canton-protocol/party";
-import {
-  MAX_NEW_PARTY_HINT_LENGTH,
-  validateNewPartyHint,
-  type NewPartyHintError,
-} from "./party-hints.js";
+import { validateNewPartyHint, type NewPartyHintError } from "./party-hints.js";
 import type { CantonPrivyKnownParty } from "../core/wire.js";
-
-/** The longest new party hint {@link validateCantonPrivyPartyHint} accepts. */
-export const CANTON_PRIVY_MAX_NEW_PARTY_HINT_LENGTH: number =
-  MAX_NEW_PARTY_HINT_LENGTH;
 
 /**
  * Why a new party hint is refused:
  *
  * - `empty`: nothing but whitespace.
- * - `too-long`: more than {@link CANTON_PRIVY_MAX_NEW_PARTY_HINT_LENGTH} characters.
+ * - `too-long`: more than 40 characters.
  * - `charset`: not a letter or digit followed by letters, digits, `-` and `_`.
  * - `taken`: one of the key's parties already has it (use that party instead).
  */
@@ -103,17 +95,22 @@ function unlistedStoredParty(
   };
 }
 
+/** The options of {@link cantonPrivyPartyChoices}. */
+export interface CantonPrivyPartyChoicesOptions {
+  readonly parties: readonly CantonPrivyKnownParty[];
+  readonly publicKeyFingerprint: string;
+  readonly currentPartyId?: string | null;
+  readonly partyPolicy?: CantonPrivyPartyPolicy;
+}
+
 /**
  * The party step's rows: `parties` in the order given (`listParties` sorts by hint), then the app's stored party when
  * the list left it out. `publicKeyFingerprint` is the wallet key's fingerprint (`fingerprintEd25519PublicKey`),
  * which keeps another key's stored party out.
  */
-export function cantonPrivyPartyChoices(input: {
-  readonly parties: readonly CantonPrivyKnownParty[];
-  readonly publicKeyFingerprint: string;
-  readonly currentPartyId?: string | null;
-  readonly partyPolicy?: CantonPrivyPartyPolicy;
-}): CantonPrivyPartyChoice[] {
+export function cantonPrivyPartyChoices(
+  input: CantonPrivyPartyChoicesOptions,
+): CantonPrivyPartyChoice[] {
   const storedPartyId = storedPartyOfKey(
     input.partyPolicy,
     input.publicKeyFingerprint,
@@ -141,18 +138,23 @@ export function cantonPrivyPartyChoices(input: {
   return rows;
 }
 
+/** The options of {@link preferredCantonPrivyParty}. */
+export interface PreferredCantonPrivyPartyOptions {
+  readonly parties: readonly CantonPrivyKnownParty[];
+  readonly publicKeyFingerprint: string;
+  readonly rememberedHint?: string | null;
+  readonly partyPolicy?: CantonPrivyPartyPolicy;
+}
+
 /**
  * The party a returning visit can recover on its own (recovery only reads: no approval, no signature), or null to wait
  * for the user's choice: the app's stored party first (listed and hosted here, or left out of a list cut short), so the
  * app and its record agree; else the hint this wallet used last time (`rememberedHint`), when it is listed and hosted
  * here.
  */
-export function preferredCantonPrivyParty(input: {
-  readonly parties: readonly CantonPrivyKnownParty[];
-  readonly publicKeyFingerprint: string;
-  readonly rememberedHint?: string | null;
-  readonly partyPolicy?: CantonPrivyPartyPolicy;
-}): CantonPrivyKnownParty | null {
+export function preferredCantonPrivyParty(
+  input: PreferredCantonPrivyPartyOptions,
+): CantonPrivyKnownParty | null {
   const storedPartyId = storedPartyOfKey(
     input.partyPolicy,
     input.publicKeyFingerprint,
@@ -169,15 +171,20 @@ export function preferredCantonPrivyParty(input: {
   );
 }
 
+/** The options of {@link cantonPrivyCreatePartyBlocker}. */
+export interface CantonPrivyCreatePartyBlockerOptions {
+  readonly hint: string;
+  readonly choices: readonly Pick<CantonPrivyKnownParty, "partyHint">[];
+  readonly partyPolicy?: CantonPrivyPartyPolicy;
+}
+
 /**
  * Why "create party" with `hint` waits, or null: `policy` while the app's `choiceBlocker` is set (show it), else
  * {@link validateCantonPrivyPartyHint} against every row's hint (`taken` when the key already has it: use that row).
  */
-export function cantonPrivyCreatePartyBlocker(input: {
-  readonly hint: string;
-  readonly choices: readonly Pick<CantonPrivyKnownParty, "partyHint">[];
-  readonly partyPolicy?: CantonPrivyPartyPolicy;
-}): CantonPrivyPartyHintError | "policy" | null {
+export function cantonPrivyCreatePartyBlocker(
+  input: CantonPrivyCreatePartyBlockerOptions,
+): CantonPrivyPartyHintError | "policy" | null {
   const blocker = input.partyPolicy?.choiceBlocker;
   if (typeof blocker === "string" && blocker !== "") return "policy";
   return validateCantonPrivyPartyHint(

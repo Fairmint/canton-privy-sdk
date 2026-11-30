@@ -6,17 +6,14 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  RPC_PROTOCOL,
   PROTOCOL_VERSION,
   CantonProviderError,
   CantonPrivyError,
-  bytesToBase64,
   deriveCantonPrivyStableId,
   type Cip103Account,
   type Cip103Command,
 } from "../../../../src/index.js";
 import {
-  DEDUPLICATION_MARGIN_MS,
   approveCantonPrivyOrganizationTransaction,
   createCantonPrivyBackend,
   createCantonPrivyProvider,
@@ -55,6 +52,9 @@ import {
   setup,
   type Auth,
 } from "../../../support/privy-organization.js";
+import { RPC_PROTOCOL } from "../../../../src/core/wire.js";
+import { bytesToBase64 } from "../../../../src/core/encoding.js";
+import { DEDUPLICATION_MARGIN_MS } from "../../../../src/server/backend/options.js";
 
 const MINT_OFFER =
   "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer";

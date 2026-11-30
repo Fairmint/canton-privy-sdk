@@ -8,8 +8,7 @@ import {
   computeMultiHashForTopology,
   computeSha256CantonHash,
 } from "@canton-network/core-tx-visualizer";
-
-import { base64ToBytes, bytesToBase64 } from "../../src/index.js";
+import { base64ToBytes, bytesToBase64 } from "../../src/core/encoding.js";
 
 /** One encoded field: a varint, or a length-delimited value. */
 export type ProtoField =

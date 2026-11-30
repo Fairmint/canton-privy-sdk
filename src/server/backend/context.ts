@@ -5,7 +5,10 @@ import type {
   CantonPrivyJsonValue,
   CantonPrivyOperationIssuer,
 } from "../../internal/issuer.js";
-import type { BackendOptions, CantonPrivyOperation } from "./options.js";
+import type {
+  CantonPrivyBackendOptions,
+  CantonPrivyOperation,
+} from "./options.js";
 import type { CantonHashingScheme, CantonLedgerPort } from "./ports.js";
 import type { CantonPrivyReplayStore } from "./replay-store.js";
 
@@ -27,11 +30,11 @@ export interface Cip103SubmissionState {
  * validated options and their defaults, the operation issuers, the error helpers and the synchronizer cache.
  */
 export interface BackendContext<TAuth> {
-  readonly options: BackendOptions<TAuth>;
+  readonly options: CantonPrivyBackendOptions<TAuth>;
   readonly replayStore: CantonPrivyReplayStore;
   readonly hashingSchemeVersion: CantonHashingScheme;
-  readonly onboarding: BackendOptions<TAuth>["onboarding"];
-  readonly organization: BackendOptions<TAuth>["organization"];
+  readonly onboarding: CantonPrivyBackendOptions<TAuth>["onboarding"];
+  readonly organization: CantonPrivyBackendOptions<TAuth>["organization"];
   readonly organizationMaxTtlMs: number;
   readonly organizationPartyMaxTtlMs: number;
   readonly maxPageSize: number;
@@ -47,7 +50,7 @@ export interface BackendContext<TAuth> {
     readonly expiresAt: string;
   }) => number;
   readonly authorizeCommand: NonNullable<
-    BackendOptions<TAuth>["authorizeCommand"]
+    CantonPrivyBackendOptions<TAuth>["authorizeCommand"]
   >;
   /** What threw behind an error the backend answers, for `onError`. */
   readonly causes: WeakMap<CantonProviderError, unknown>;

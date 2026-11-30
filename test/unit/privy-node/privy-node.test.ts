@@ -21,7 +21,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CantonPrivyError,
   deriveCantonPrivyStableId,
-  privyCantonPublicKeyToDer,
   type Cip103Account,
   type Cip103Command,
 } from "../../../src/index.js";
@@ -69,6 +68,7 @@ import {
   type TestAuth,
   type TestKey,
 } from "../../support/index.js";
+import { privyCantonPublicKeyToDer } from "../../../src/core/privy-keys.js";
 
 const APP_ID = "test-app";
 const APP_SECRET = "privy-app-secret-0123456789abcdef-never-logged";

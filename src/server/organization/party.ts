@@ -121,6 +121,20 @@ export interface CantonPrivyOrganizationPartyOptions<TAuth> {
   readonly signal?: AbortSignal;
 }
 
+/** The options of {@link proposeCantonPrivyOrganizationParty}. */
+export type ProposeCantonPrivyOrganizationPartyOptions<TAuth> =
+  CantonPrivyOrganizationPartyOptions<TAuth> & {
+    /** How long the members have to approve: the proposal's lifetime and the intent's expiry. */
+    readonly ttlMs: number;
+    /**
+     * Required: the party ID's hint, the part before `::`, checked before any Privy, policy or ledger call. It is public
+     * and permanent on the Canton ledger: use an app label (`"treasury"`), never personal data.
+     */
+    readonly partyHint: string;
+    /** Defaults to a random ID. Give each proposal its own. */
+    readonly requestId?: string;
+  };
+
 /**
  * Proposes the organization wallet's party for its members' approval over time: backend `findParty` first (a party the
  * participant already has is returned `allocated` with outcome `recovered`, and nothing is proposed), then backend
@@ -138,17 +152,7 @@ export interface CantonPrivyOrganizationPartyOptions<TAuth> {
  * `MANAGED_WALLET_REQUIRES_RECOVERY`, and nothing is created.
  */
 export async function proposeCantonPrivyOrganizationParty<TAuth>(
-  options: CantonPrivyOrganizationPartyOptions<TAuth> & {
-    /** How long the members have to approve: the proposal's lifetime and the intent's expiry. */
-    readonly ttlMs: number;
-    /**
-     * Required: the party ID's hint, the part before `::`, checked before any Privy, policy or ledger call. It is public
-     * and permanent on the Canton ledger: use an app label (`"treasury"`), never personal data.
-     */
-    readonly partyHint: string;
-    /** Defaults to a random ID. Give each proposal its own. */
-    readonly requestId?: string;
-  },
+  options: ProposeCantonPrivyOrganizationPartyOptions<TAuth>,
 ): Promise<CantonPrivyOrganizationPartyStatus> {
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
@@ -260,6 +264,12 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
   return organizationPartyStatus(org, ticket, record, options.signal);
 }
 
+/** The options of {@link resumeCantonPrivyOrganizationParty}. */
+export type ResumeCantonPrivyOrganizationPartyOptions<TAuth> =
+  CantonPrivyOrganizationPartyOptions<TAuth> & {
+    readonly ticket: CantonPrivyOrganizationPartyTicket;
+  };
+
 /**
  * Reads the organization's party proposal from Privy and, once the quorum approved it and Privy signed it, allocates
  * the party: the signature is verified against the wallet's key over the exact topology multi-hash, then backend
@@ -275,9 +285,7 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
  * it.
  */
 export async function resumeCantonPrivyOrganizationParty<TAuth>(
-  options: CantonPrivyOrganizationPartyOptions<TAuth> & {
-    readonly ticket: CantonPrivyOrganizationPartyTicket;
-  },
+  options: ResumeCantonPrivyOrganizationPartyOptions<TAuth>,
 ): Promise<CantonPrivyOrganizationPartyStatus> {
   const { org, ticket: stored } = await openOrganizationParty(options, [
     "getIntent",
@@ -295,6 +303,13 @@ export async function resumeCantonPrivyOrganizationParty<TAuth>(
   });
 }
 
+/** The options of {@link approveCantonPrivyOrganizationParty}. */
+export type ApproveCantonPrivyOrganizationPartyOptions<TAuth> =
+  CantonPrivyOrganizationPartyOptions<TAuth> & {
+    readonly ticket: CantonPrivyOrganizationPartyTicket;
+    readonly approval: CantonPrivyOrganizationApproval;
+  };
+
 /**
  * One member's approval of a party proposal, then {@link resumeCantonPrivyOrganizationParty}'s answer (so the
  * approval that meets the threshold also allocates the party). The backend's `organization.authorizeActor` must allow
@@ -303,10 +318,7 @@ export async function resumeCantonPrivyOrganizationParty<TAuth>(
  * against it (wallet and exact multi-hash) before Privy is asked to count the approval. Server only.
  */
 export async function approveCantonPrivyOrganizationParty<TAuth>(
-  options: CantonPrivyOrganizationPartyOptions<TAuth> & {
-    readonly ticket: CantonPrivyOrganizationPartyTicket;
-    readonly approval: CantonPrivyOrganizationApproval;
-  },
+  options: ApproveCantonPrivyOrganizationPartyOptions<TAuth>,
 ): Promise<CantonPrivyOrganizationPartyStatus> {
   const { org, ticket: stored } = await openOrganizationParty(options, [
     "getIntent",
@@ -336,6 +348,12 @@ export async function approveCantonPrivyOrganizationParty<TAuth>(
   });
 }
 
+/** The options of {@link rejectCantonPrivyOrganizationParty}. */
+export type RejectCantonPrivyOrganizationPartyOptions<TAuth> =
+  CantonPrivyOrganizationPartyOptions<TAuth> & {
+    readonly ticket: CantonPrivyOrganizationPartyTicket;
+  };
+
 /**
  * Rejects a party proposal at Privy, so it can never be signed, and closes it at the backend, so it can never be
  * allocated either. As {@link rejectCantonPrivyOrganizationTransaction}: -32002 when the intent was already signed or
@@ -343,9 +361,7 @@ export async function approveCantonPrivyOrganizationParty<TAuth>(
  * backend's `organization.authorizeActor` must allow `reject` (kind `party`) for `auth` first. Server only.
  */
 export async function rejectCantonPrivyOrganizationParty<TAuth>(
-  options: CantonPrivyOrganizationPartyOptions<TAuth> & {
-    readonly ticket: CantonPrivyOrganizationPartyTicket;
-  },
+  options: RejectCantonPrivyOrganizationPartyOptions<TAuth>,
 ): Promise<void> {
   const { org, ticket: stored } = await openOrganizationParty(options, [
     "getIntent",

@@ -47,16 +47,8 @@ import {
   validateManagedSpec,
 } from "./wallet.js";
 
-/**
- * A CIP-0103 provider whose party's key is a Privy-managed wallet (`wallet.kind: "server"`). Server only. It
- * runs the same path as the user provider, calling `backend` in-process with `auth`: backend `prepare`, the
- * policy's approval of the prepared operation, Privy raw signing (verified here), backend `execute`.
- *
- * It never creates a wallet (a missing one is `MANAGED_WALLET_REQUIRES_RECOVERY`: onboard first), and `partyId`'s
- * namespace must be the wallet key's fingerprint (`WALLET_PUBLIC_KEY_MISMATCH` otherwise). A policy denial is 4001
- * with `data.backendCode: "MANAGED_POLICY_DENIED"`; a policy failure is -32000.
- */
-export async function createCantonPrivyProvider<TAuth>(options: {
+/** The options of {@link createCantonPrivyProvider}. */
+export interface CantonPrivyServerProviderOptions<TAuth> {
   readonly wallet: CantonPrivyServerWalletSpec;
   /** The backend's binding audience. */
   readonly audience: string;
@@ -82,7 +74,20 @@ export async function createCantonPrivyProvider<TAuth>(options: {
   readonly now?: () => number;
   /** Aborting it disconnects the provider. */
   readonly signal?: AbortSignal;
-}): Promise<Cip103Provider> {
+}
+
+/**
+ * A CIP-0103 provider whose party's key is a Privy-managed wallet (`wallet.kind: "server"`). Server only. It
+ * runs the same path as the user provider, calling `backend` in-process with `auth`: backend `prepare`, the
+ * policy's approval of the prepared operation, Privy raw signing (verified here), backend `execute`.
+ *
+ * It never creates a wallet (a missing one is `MANAGED_WALLET_REQUIRES_RECOVERY`: onboard first), and `partyId`'s
+ * namespace must be the wallet key's fingerprint (`WALLET_PUBLIC_KEY_MISMATCH` otherwise). A policy denial is 4001
+ * with `data.backendCode: "MANAGED_POLICY_DENIED"`; a policy failure is -32000.
+ */
+export async function createCantonPrivyProvider<TAuth>(
+  options: CantonPrivyServerProviderOptions<TAuth>,
+): Promise<Cip103Provider> {
   requireWalletKind(options.wallet, "server");
   const spec = validateManagedSpec(options.wallet);
   const quorumApprovals = validateQuorumApprovals(spec, options.approvals);

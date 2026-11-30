@@ -22,7 +22,7 @@ import type { BackendContext } from "./context.js";
 import { createHandle } from "./dispatch.js";
 import { DEFAULT_MAX_PAGE_SIZE, MIN_MAX_PAGE_SIZE } from "./ledger-api.js";
 import {
-  type BackendOptions,
+  type CantonPrivyBackendOptions,
   DEDUPLICATION_MARGIN_MS,
   ORGANIZATION_MAX_TTL_MS,
   ORGANIZATION_PARTY_MAX_TTL_MS,
@@ -31,8 +31,24 @@ import {
 import type { CantonHashingScheme } from "./ports.js";
 import { createInMemoryCantonPrivyReplayStore } from "./replay-store.js";
 
+/**
+ * The server half of every provider, for both wallet kinds: mount `handle` on one POST route, after authenticating
+ * the caller (a `user` provider reaches it over HTTP); a `server` provider calls it in-process with its
+ * own `auth`, so both kinds pass the same checks.
+ *
+ * Every call is pinned to the account the caller claimed and `resolveAccount` confirmed: `prepare` acts as that party
+ * only, `execute` accepts only that party's own prepared operations (once, through the replay store), `ledgerApi`
+ * forwards only ledger-end and active-contract reads filtered to that party, and `prepareParty` / `allocateParty`
+ * (with `onboarding`) create only that party. `allocateParty` is not claimed in the replay store: a repeat of the same
+ * signed topology reaches `allocate` again, which must report the existing party as `already-existed`. The exception
+ * is an organization's party proposal (`organization: true`), claimed once per proposal, so a rejected or expired
+ * proposal is never allocated and an approved one is allocated at most once.
+ *
+ * Prepared operations are bound with an HMAC-SHA256 token over `secret`, so any instance holding it can verify a
+ * submission.
+ */
 export async function createCantonPrivyBackend<TAuth>(
-  options: BackendOptions<TAuth>,
+  options: CantonPrivyBackendOptions<TAuth>,
 ): Promise<CantonPrivyBackend<TAuth>> {
   const invalidOption = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);

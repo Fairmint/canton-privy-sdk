@@ -34,16 +34,21 @@ export function privyCantonPublicKeyToDer(publicKey: string): string {
   return canonicalCantonPublicKey(bytesToBase64(raw));
 }
 
+/** The options of {@link privyCantonWalletPublicKeyDer}. */
+export interface PrivyCantonWalletPublicKeyDerOptions {
+  readonly address: string;
+  readonly publicKey?: string | null | undefined;
+}
+
 /**
  * A Privy `canton` wallet's Ed25519 key (canonical DER base64), checked against its address: Privy's `canton` address is
  * the key's Canton fingerprint (`1220` and a 32-byte SHA-256 digest, lowercase hex), so the address must equal the
  * key's fingerprint (`fingerprintEd25519PublicKey` in `@fairmint/canton-protocol/party`) exactly. A missing key is
  * `INVALID_SIGNING_REQUEST`; a key whose fingerprint is not the address is `WALLET_PUBLIC_KEY_MISMATCH`.
  */
-export function privyCantonWalletPublicKeyDer(wallet: {
-  readonly address: string;
-  readonly publicKey?: string | null | undefined;
-}): string {
+export function privyCantonWalletPublicKeyDer(
+  wallet: PrivyCantonWalletPublicKeyDerOptions,
+): string {
   if (!isRecord(wallet) || typeof wallet.address !== "string") {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",

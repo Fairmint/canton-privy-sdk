@@ -1,10 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  MAX_PREPARED_TTL_MS,
   CANTON_PRIVY_SDK_VERSION,
   CantonProviderError,
-  base64ToBytes,
-  bytesToBase64,
   isCantonPrivyProvider,
   toSafeCantonPrivyError,
   type Cip103Account,
@@ -62,6 +59,8 @@ import {
   managedWallet,
   type TestAuth,
 } from "../support/index.js";
+import { MAX_PREPARED_TTL_MS } from "../../src/internal/lifetime.js";
+import { base64ToBytes, bytesToBase64 } from "../../src/core/encoding.js";
 
 const packageJson = JSON.parse(
   readFileSync(new URL("../../package.json", import.meta.url), "utf8"),

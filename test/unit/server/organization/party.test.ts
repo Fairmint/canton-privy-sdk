@@ -6,15 +6,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  RPC_PROTOCOL,
   PROTOCOL_VERSION,
   CantonProviderError,
-  bytesToBase64,
   deriveCantonPrivyStableId,
 } from "../../../../src/index.js";
 import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-protocol/party";
 import {
-  ORGANIZATION_PARTY_MAX_TTL_MS,
   CantonPrivyPartyRefusedError,
   approveCantonPrivyOrganizationParty,
   createCantonPrivyBackend,
@@ -51,6 +48,9 @@ import {
   TEST_PARTICIPANT_UID,
   generatedTopology,
 } from "../../../support/topology.js";
+import { RPC_PROTOCOL } from "../../../../src/core/wire.js";
+import { bytesToBase64 } from "../../../../src/core/encoding.js";
+import { ORGANIZATION_PARTY_MAX_TTL_MS } from "../../../../src/server/backend/options.js";
 
 const DAY = 24 * HOUR;
 /** A declaration of the signers for a backend that is only constructed. */

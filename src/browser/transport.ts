@@ -50,6 +50,17 @@ function raceAbort<T>(
   });
 }
 
+/** The options of {@link createCantonPrivyFetchTransport}. */
+export interface CantonPrivyFetchTransportOptions {
+  readonly url: string;
+  readonly getHeaders?: HeaderSource;
+  readonly fetch?: typeof fetch;
+  /** Per-call deadline in milliseconds, from dispatch to the answer read. Unbounded by default. */
+  readonly timeoutMs?: number;
+  /** Aborts every call of this client. */
+  readonly signal?: AbortSignal;
+}
+
 /**
  * A {@link CantonPrivyTransport} that POSTs every call (the CIP-0103 ops and the onboarding ops) to the backend's
  * one route. Errors are `CantonProviderError`s: the code in the response body when there is one, else -32005 for
@@ -60,15 +71,9 @@ function raceAbort<T>(
  * - `signal` aborts every call of this client (for example when the app rebuilds its wallet), on top of each call's own
  *   signal. An abort before a call is sent rejects it as not submitted, like a call's own signal.
  */
-export function createCantonPrivyFetchTransport(options: {
-  readonly url: string;
-  readonly getHeaders?: HeaderSource;
-  readonly fetch?: typeof fetch;
-  /** Per-call deadline in milliseconds, from dispatch to the answer read. Unbounded by default. */
-  readonly timeoutMs?: number;
-  /** Aborts every call of this client. */
-  readonly signal?: AbortSignal;
-}): CantonPrivyTransport {
+export function createCantonPrivyFetchTransport(
+  options: CantonPrivyFetchTransportOptions,
+): CantonPrivyTransport {
   const fetchImplementation = resolveFetch(options.fetch);
   const url = validateIdentifier(options.url, "url");
   const timeoutMs = options.timeoutMs;

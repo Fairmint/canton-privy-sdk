@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import {
-  bytesToBase64,
-  type CantonPrivySigningIntent,
-} from "@fairmint/canton-privy-sdk";
+import { type CantonPrivySigningIntent } from "@fairmint/canton-privy-sdk";
+import { bytesToBase64 } from "./base64.js";
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import type {
   CantonPrivyUserWallet,

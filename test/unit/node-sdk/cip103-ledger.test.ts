@@ -1,12 +1,7 @@
 /** `createNodeSdkLedgerPort`: the node-sdk ledger port (moved from the token-wallet suite; deleted with `/node-sdk`). */
 import { describe, expect, it } from "vitest";
 
-import {
-  RPC_PROTOCOL,
-  PROTOCOL_VERSION,
-  bytesToBase64,
-  type Cip103Command,
-} from "../../../src/index.js";
+import { PROTOCOL_VERSION, type Cip103Command } from "../../../src/index.js";
 import {
   createNodeSdkLedgerPort,
   type CantonPrivyNodeSdkLedgerClient,
@@ -18,6 +13,8 @@ import {
   fromHex,
   type TestKey,
 } from "../../support/index.js";
+import { RPC_PROTOCOL } from "../../../src/core/wire.js";
+import { bytesToBase64 } from "../../../src/core/encoding.js";
 
 const NOW = Date.parse("2026-11-20T12:00:00.000Z");
 const iso = (offsetMs: number) => new Date(NOW + offsetMs).toISOString();

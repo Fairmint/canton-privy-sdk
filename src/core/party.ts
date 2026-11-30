@@ -3,10 +3,7 @@
 import { buildExternalPartyId } from "@fairmint/canton-protocol/party";
 import { normalizeIdentifier } from "../internal/identifier.js";
 import { asInputError, cantonPublicKeyFingerprint } from "../internal/keys.js";
-import {
-  DEFAULT_PARTY_HINT,
-  suggestPartyHint,
-} from "../internal/party-hints.js";
+import { suggestPartyHint } from "../internal/party-hints.js";
 import { CantonPrivyError } from "./errors.js";
 import type {
   CantonPrivyOperationReceipt,
@@ -57,8 +54,11 @@ export interface CantonPrivyPartyDiscovery extends CantonPrivyPartyList {
   readonly suggestedHint: string;
 }
 
-/** The hint `suggestCantonPrivyPartyHint` uses when the app gives no base name. */
-export const CANTON_PRIVY_DEFAULT_PARTY_HINT: string = DEFAULT_PARTY_HINT;
+/** The options of {@link suggestCantonPrivyPartyHint}. */
+export interface SuggestCantonPrivyPartyHintOptions {
+  readonly base?: string;
+  readonly taken?: Iterable<string>;
+}
 
 /**
  * A short, readable party hint, unique among the key's parties: `base` reduced to lowercase letters, digits and dashes
@@ -69,10 +69,7 @@ export const CANTON_PRIVY_DEFAULT_PARTY_HINT: string = DEFAULT_PARTY_HINT;
  * name, email or other personal data.
  */
 export function suggestCantonPrivyPartyHint(
-  options: {
-    readonly base?: string;
-    readonly taken?: Iterable<string>;
-  } = {},
+  options: SuggestCantonPrivyPartyHintOptions = {},
 ): string {
   return suggestPartyHint({
     ...(typeof options.base === "string" ? { base: options.base } : {}),

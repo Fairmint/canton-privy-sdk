@@ -1,20 +1,15 @@
 // ---- H1: ledger ----
 export { isCantonPrivyProvider } from "./internal/registry.js";
-/** Prepared-operation lifetime: the 5-minute default and the 24-hour ceiling (CIP-0107's end-user CC window). */
-export {
-  DEFAULT_PREPARED_TTL_MS,
-  MAX_PREPARED_TTL_MS,
-} from "./internal/lifetime.js";
-export { MAX_REASON_LENGTH } from "./internal/reason.js";
+export { DEFAULT_PREPARED_TTL_MS } from "./internal/lifetime.js";
 export type { Cip103Provider } from "./provider/core.js";
 export {
   type CantonSigningPurpose,
   type CantonPrivyPreparedOperation,
   type CantonPrivyOperationReceipt,
   type CantonPrivySignedSubmission,
-  RPC_PROTOCOL,
   PROTOCOL_VERSION,
   type CantonPrivyRpcOps,
+  type CantonPrivyRpcRequest,
   type CantonPrivyKnownParty,
   type CantonPrivyPartyList,
   type CantonPrivyTransport,
@@ -27,11 +22,6 @@ export {
   isCantonPrivyError,
   toSafeCantonPrivyError,
 } from "./core/errors.js";
-/**
- * Upper bound for an opaque binding token. The backend may carry its own signed state (for example a prepared Canton
- * transaction) in the token, so the bound is generous.
- */
-export { MAX_BINDING_TOKEN_LENGTH } from "./internal/schemas.js";
 export {
   CIP103_ERROR_CODES,
   isCip103ErrorCode,
@@ -49,9 +39,8 @@ export {
   type CantonPrivyWalletKind,
   type CantonPrivyPartyResult,
   type CantonPrivyPartyDiscovery,
-  CANTON_PRIVY_DEFAULT_PARTY_HINT,
   suggestCantonPrivyPartyHint,
-  deriveCantonPrivyPartyId,
+  type SuggestCantonPrivyPartyHintOptions,
 } from "./core/party.js";
 
 // ---- H2: protocol ----
@@ -70,26 +59,15 @@ export {
   type CantonKnownContracts,
   type CantonKnownTransferOffer,
   describeCantonPrivySigningIntent,
+  type DescribeCantonPrivySigningIntentOptions,
 } from "./core/intent.js";
-export { bytesToBase64, base64ToBytes, hexToBytes } from "./core/encoding.js";
 
 // ---- H3: privy ----
 export {
-  privyCantonPublicKeyToDer,
   privyCantonWalletPublicKeyDer,
-  normalizePrivySignatureBytes,
+  type PrivyCantonWalletPublicKeyDerOptions,
   deriveCantonPrivyStableId,
 } from "./core/privy-keys.js";
 
 // ---- H4: dx ----
-export {
-  CANTON_PRIVY_MAX_NEW_PARTY_HINT_LENGTH,
-  cantonPrivyCreatePartyBlocker,
-  cantonPrivyPartyChoices,
-  preferredCantonPrivyParty,
-  validateCantonPrivyPartyHint,
-  type CantonPrivyPartyChoice,
-  type CantonPrivyPartyHintError,
-  type CantonPrivyPartyPolicy,
-} from "./internal/party-choice.js";
 export { CANTON_PRIVY_SDK_VERSION } from "./core/version.js";

@@ -11,7 +11,6 @@ import {
   type Cip103Command,
 } from "../../../../src/index.js";
 import {
-  ORGANIZATION_SIGNERS_MAX_TTL_MS,
   approveCantonPrivyOrganizationSigners,
   approveCantonPrivyOrganizationTransaction,
   proposeCantonPrivyOrganizationSigners,
@@ -45,6 +44,7 @@ import {
   setup,
   type OrganizationEnv,
 } from "../../../support/privy-organization.js";
+import { ORGANIZATION_SIGNERS_MAX_TTL_MS } from "../../../../src/server/organization/signers.js";
 
 const DAVE = "did:privy:dave";
 const MINT_OFFER =

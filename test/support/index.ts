@@ -4,11 +4,7 @@ import { PreparedTransaction } from "@canton-network/core-ledger-proto";
 import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
 import { vi } from "vitest";
 
-import {
-  bytesToBase64,
-  base64ToBytes,
-  type Cip103Account,
-} from "../../src/index.js";
+import { type Cip103Account } from "../../src/index.js";
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
   TOKEN_WALLET_ACTIONS,
@@ -24,6 +20,7 @@ import {
   type CantonPrivyServerWalletAdapter,
 } from "../../src/server.js";
 import { TEST_PARTICIPANT_UID, generatedTopology } from "./topology.js";
+import { bytesToBase64, base64ToBytes } from "../../src/core/encoding.js";
 
 export { TEST_PARTICIPANT_UID } from "./topology.js";
 

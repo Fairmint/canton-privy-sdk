@@ -4,7 +4,6 @@ import { PreparedTransaction } from "@canton-network/core-ledger-proto";
 import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
 import { describe, expect, it } from "vitest";
 
-import { base64ToBytes } from "@fairmint/canton-privy-sdk";
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
   createCantonPrivyProvider,
@@ -304,7 +303,7 @@ describe("SimulationRuntime", () => {
       maxRecordTime,
     });
     expect(prepared.hashingSchemeVersion).toBe("HASHING_SCHEME_VERSION_V3");
-    const bytes = base64ToBytes(prepared.preparedTransaction);
+    const bytes = Buffer.from(prepared.preparedTransaction, "base64");
     expect(PreparedTransaction.fromBinary(bytes).metadata?.maxRecordTime).toBe(
       BigInt(Date.parse(maxRecordTime)) * 1_000n,
     );
