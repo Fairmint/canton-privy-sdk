@@ -332,7 +332,6 @@ async function proposeTransaction(env: OrganizationEnv) {
 async function proposeParty(env: OrganizationEnv) {
   const status = await proposeCantonPrivyOrganizationParty({
     ...env.partyBase(ALICE),
-    allowCreate: false,
     partyHint: "acme",
     ttlMs: 2 * 24 * HOUR,
   });
