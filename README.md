@@ -16,7 +16,8 @@ The package has three core entry points and two optional ones:
 - `@fairmint/canton-privy-sdk/browser`: the `user-signed` wallet kind (the provider, party onboarding and the fetch
   client)
 - `@fairmint/canton-privy-sdk/server`: the CIP-0103 backend, the `privy-managed` wallet kind (the provider and party
-  onboarding), [organization wallets](#organization-wallets-key-quorums) and linked-identity checks
+  onboarding), [organization wallets](#organization-wallets-key-quorums) (including changing their signers) and
+  linked-identity checks
 - `@fairmint/canton-privy-sdk/node-sdk` (optional, server only): the ledger and party ports over
   `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, and `createNodeSdkCantonPrivyServer`. It needs the optional peer
   dependency `@fairmint/canton-node-sdk` (>= 0.0.297); the three core entries never import it.
@@ -1307,6 +1308,105 @@ await rejectCantonPrivyOrganizationParty({
   of them could allocate it. That is harmless: they all create the same party, and a second allocation reports
   `already-existed`.
 
+**Changing the signers.** An organization changes who approves (users, keys and threshold) on the same wallet, so its
+key and its party stay the same: the current signers approve a Privy key-quorum update intent, and the app adopts the
+new quorum only once Privy applied it.
+
+```ts
+import {
+  approveCantonPrivyOrganizationSigners,
+  proposeCantonPrivyOrganizationSigners,
+  recoverCantonPrivyOrganizationSigners,
+  rejectCantonPrivyOrganizationSigners,
+  resumeCantonPrivyOrganizationSigners,
+} from "@fairmint/canton-privy-sdk/server";
+
+const signers = {
+  wallet, // keyQuorum: the organization's signers as the app declares them now
+  // Required, deny by default: the app's own signer policy. Exactly true allows; anything else is MANAGED_POLICY_DENIED.
+  authorizeActor: async ({ action, from, to, approval }) =>
+    mayChangeSigners(session.userId, action, from, to, approval),
+};
+
+const { ticket } = await proposeCantonPrivyOrganizationSigners({
+  ...signers,
+  to: {
+    threshold: 2,
+    userIds: ["did:privy:alice", "did:privy:carol", "did:privy:dave"], // Bob replaced by Dave
+    authorizationPublicKeysDerBase64: [], // the whole end state: keys too (the app's own key may be one)
+  },
+  ttlMs: 3 * 24 * 60 * 60_000, // required: from 1 minute to 7 days
+});
+// Store the ticket. Each current signer approves (or in Privy's dashboard):
+const status = await approveCantonPrivyOrganizationSigners({
+  ...signers,
+  ticket,
+  approval: { userId: "did:privy:alice", jwt: aliceAccessToken }, // a member of ticket.from
+});
+if (status.status === "executed") {
+  // Only now: store status.keyQuorum (=== ticket.to) as the organization's keyQuorum.
+}
+await resumeCantonPrivyOrganizationSigners({ ...signers, ticket }); // polls; adopts once executed
+await rejectCantonPrivyOrganizationSigners({ ...signers, ticket }); // the app secret rejects it at Privy
+```
+
+- **The SDK enforces no signer policy.** Who may propose, approve or reject, whether one member may veto alone, a
+  minimum threshold or a backup signer: `authorizeActor` decides, for every action (`propose`, `approve`, `reject`,
+  `resume`), with `from`, `to`, the intent and, for an approval, the member (never the token). It is asked before any
+  Privy write. **A single signer is discouraged**, as is a threshold that every member must meet: the party's key can
+  never be rotated, so losing signers below the threshold loses the wallet, its party and everything it holds (see
+  the recovery outline below). The SDK refuses only what can never work: an invalid quorum (1 to 64 distinct members,
+  threshold 1 to the member count), no change, and exactly one key with no users at threshold 1 (Privy's wallet would
+  then read as a single-key owner).
+- **Approvals.** A member of `ticket.from` approves: a user with their Privy access token, or the app's key
+  (`{ authorizationKey: true }`) when it is a member. A member being added cannot approve their own addition. The token
+  goes to the adapter only. The intent is read and must be exactly the ticket's update (the same quorum, threshold,
+  users and keys, no nested quorum, no display name) before anything is approved, rejected or adopted
+  (`SIGNER_PARTY_MISMATCH` otherwise).
+- **Adoption.** `executed` only when Privy reports the update executed with a 2xx and the wallet, read back from Privy,
+  is owned by exactly `ticket.to` (every other wallet check as on opening). Privy still reporting `from` is
+  `PRIVY_INVALID_RESPONSE` (retryable); a wallet owned by neither is `WALLET_OWNERSHIP_MISMATCH` and is never adopted.
+  A rejected, expired, failed or dismissed change is thrown (`USER_REJECTED`, `SIGNING_REQUEST_EXPIRED`,
+  `PRIVY_SIGNING_FAILED`): the signers are unchanged, keep `from`. Until the app stores `to`, every organization call
+  with the old declaration fails closed (`WALLET_OWNERSHIP_MISMATCH`); a resume with `to` already stored answers
+  `executed` again.
+- **Intents opened under the old signers are superseded.** Whether Privy still counts an approval a removed member
+  gave an intent opened before the change is unverified, so adopting a change (a call that answers `executed` while the
+  declaration is still `from`) first rejects at Privy every pending intent on the wallet, its key quorum and its
+  policies, and returns their IDs as `supersededIntentIds`: other proposals of the organization, to propose again
+  (their own resume then reports `USER_REJECTED`). And a signed transaction or party intent executes only when the
+  wallet's current signers' approvals (the user and key members Privy reports as signed) meet the current threshold,
+  or one of its additional signers met its own: an intent the old signers approved is `STATE_CONFLICT`, never
+  submitted. An adapter must therefore report who signed (`signedUserIds`, `signedAuthorizationPublicKeysDerBase64`).
+- **Recovery.** `recoverCantonPrivyOrganizationSigners({ wallet })` reads Privy's intents on the quorum and returns the
+  tickets the app has none for: when Privy's signers are the declaration, every pending whole-state update; when they
+  differ, the executed update that explains them (resume it to adopt). Privy's signers that no executed update explains
+  are `WALLET_OWNERSHIP_MISMATCH`: a change made outside the SDK, for a person to look at. Members can approve an
+  intent the app never stored (they list their own pending intents at Privy), so run it when a proposal's answer was
+  lost and on any `WALLET_OWNERSHIP_MISMATCH`.
+- **Unverified on Privy, checked by `scripts/live-check-signers.mjs`** (the owner runs it with the dev app's secret and
+  three test users' tokens; CI does not): that the app secret alone cannot update a quorum, change the wallet's owner
+  or sign; the PATCH semantics of `updateKeyQuorum` (the SDK always sends the whole end state, so either reading is
+  safe); whether a removed member's earlier approval still counts (the SDK supersedes either way); that an executed
+  intent still carries who signed; and the longest `request_expiry`.
+
+**Departed signers (guidance; the policy is the app's).** Privy lets only the quorum change the quorum (assumed until
+the live check confirms it), and the party's key is the wallet's, so nobody can rotate it. When the remaining signers
+can no longer meet the threshold:
+
+1. Freeze new proposals for the organization and record the incident.
+2. A member who lost access but still exists (a lost device) recovers their own Privy login: their user ID is
+   unchanged, so they can approve again, then approve a signers change that replaces whoever is gone.
+3. A departed member whose login the company controls (a company Google account or email): under a policy the app
+   sets beforehand (HR and legal sign-off, two people, an audit record), someone signs in as that user and approves the
+   signers change that replaces them, then the account is retired.
+4. Otherwise ask Privy support whether any administrative key-quorum override exists (and treat one as an attack
+   path). Failing that, create a new organization (quorum, wallet, party) and settle the old one's assets per
+   instrument: an administered asset's registrar can follow its lost-holder procedure and reissue; a non-administered
+   asset (Canton Coin) is lost.
+5. Prevent it: no single signer, a backup signer (threshold below the member count), company-controlled logins,
+   periodic liveness checks, and "change the signers before deactivating a leaver's account" on the offboarding list.
+
 **Over `@privy-io/node`.** `/privy-node` creates the organization's key quorum of users and a `canton` policy the
 quorum owns (so the app secret alone cannot change it), and its adapter implements every organization method:
 
@@ -1351,12 +1451,19 @@ const wallet = {
 - `rawSign` with `quorum` sends exactly `user_jwts` and the authorization context of each key reference the core
   names (the app's key only when it is a member); no approvals, or an unknown key reference, is refused before any
   request.
-- `createRawSignIntent` sends `request_expiry` (Privy offers no idempotency key for intents); `authorizeIntent` takes
-  one member, a `userJwt` or an `authorizationKeyRef`, exactly one (`INVALID_SIGNING_REQUEST` otherwise). Each intent
-  answer must be a `RAW_SIGN` intent with a known status and a numeric `expires_at` (milliseconds); an executed one
-  carries its signature at `action_result.response_body.data.signature`. Anything else is `PRIVY_INVALID_RESPONSE`,
-  never a closed intent. Privy may report the owner quorum as one approval entry whose single member is the
-  `key_quorum`; its approvals are read through to that quorum's threshold and members.
+- `createRawSignIntent` sends `request_expiry` (Privy offers no idempotency key for intents);
+  `createKeyQuorumUpdateIntent` sends `updateKeyQuorum` with the whole end state (`authorization_threshold`,
+  `user_ids`, `public_keys`, `key_quorum_ids: []`, never `display_name`) and `request_expiry`; `listIntents` reads
+  every page of `intents.list` by `resource_id`, `status` and `intent_type` (more than 1,000 intents is refused);
+  `authorizeIntent` takes one member, a `userJwt` or an `authorizationKeyRef`, exactly one (`INVALID_SIGNING_REQUEST`
+  otherwise). Every intent answer needs an ID, a resource, a known status and a numeric `expires_at` (milliseconds). A
+  `RAW_SIGN` intent's executed answer carries its signature at `action_result.response_body.data.signature`; a
+  `KEY_QUORUM` `PATCH` whose body holds only an update's fields is a key-quorum update (executed only with a 2xx
+  `action_result.status_code`); anything else (a wallet or policy intent, a key-quorum delete, a body with other
+  fields) is an `OTHER` record, which never matches a ticket. A malformed answer is `PRIVY_INVALID_RESPONSE`, never a
+  closed intent. Privy may report the owner quorum as one approval entry whose single member is the `key_quorum`; its
+  approvals are read through to that quorum's ID, threshold and members, and name who signed (user IDs, key members'
+  public keys).
 - An organization quorum of exactly one authorization key and nobody else reads as a single-key owner, so a
   `keyQuorum` wallet refuses it (fail-safe).
 - What ran live is apiv2's own organization adapter, not `/privy-node`: it verified on Privy's DevNet the request

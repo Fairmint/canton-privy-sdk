@@ -13,10 +13,10 @@ import {
   type CantonPrivyManagedWallet,
   type CantonPrivyOrganizationActorInput,
   type CantonPrivyReplayStore,
+  type PrivyIntentRecord,
   type PrivyKeyQuorumOwner,
   type PrivyManagedWalletAdapter,
   type PrivyManagedWalletRecord,
-  type PrivyRawSignIntentRecord,
 } from "../src/server.js";
 import {
   AUDIENCE,
@@ -48,12 +48,23 @@ export type Auth = { readonly userId: string };
 /** One intent as the fake Privy keeps it. */
 export interface StoredIntent {
   intentId: string;
+  /** `RAW_SIGN` (the default), a key-quorum update, or any other intent (`privyIntentType`). */
+  type?: "RAW_SIGN" | "KEY_QUORUM" | "OTHER";
+  /** The resource: the wallet for a raw sign, the key quorum for an update, anything for another intent. */
   walletId: string;
   hashHex: string;
-  status: PrivyRawSignIntentRecord["status"];
+  /** A key-quorum update's end state. */
+  update?: {
+    readonly threshold: number;
+    readonly userIds: readonly string[];
+    readonly authorizationPublicKeysDerBase64: readonly string[];
+  };
+  privyIntentType?: string;
+  status: PrivyIntentRecord["status"];
   expiresAtMs: number;
   signers: Set<string>;
   signatureHex?: string;
+  actionStatusCode?: number;
 }
 
 /**
@@ -103,9 +114,46 @@ export function createFakePrivyOrganization(input: {
     policyIds: ["policy-1"],
   });
   const intents = new Map<string, StoredIntent>();
-  const view = (intent: StoredIntent): PrivyRawSignIntentRecord => {
+  const view = (intent: StoredIntent): PrivyIntentRecord => {
     if (intent.status === "pending" && clock() >= intent.expiresAtMs) {
       intent.status = "expired";
+    }
+    const approvals = [
+      {
+        threshold: quorum.threshold,
+        approved: intent.signers.size,
+        keyQuorumId: quorum.keyQuorumId,
+        signedUserIds: [...intent.signers].filter(
+          (signer) => signer !== "app-key",
+        ),
+        signedAuthorizationPublicKeysDerBase64: intent.signers.has("app-key")
+          ? [appKey.publicKeyDerBase64]
+          : [],
+      },
+    ];
+    if (intent.type === "OTHER") {
+      return {
+        intentId: intent.intentId,
+        intentType: "OTHER",
+        privyIntentType: intent.privyIntentType ?? "WALLET",
+        resourceId: intent.walletId,
+        status: intent.status,
+        expiresAtMs: intent.expiresAtMs,
+      };
+    }
+    if (intent.type === "KEY_QUORUM") {
+      return {
+        intentId: intent.intentId,
+        intentType: "KEY_QUORUM",
+        keyQuorumId: intent.walletId,
+        update: { ...intent.update },
+        status: intent.status,
+        expiresAtMs: intent.expiresAtMs,
+        ...(intent.actionStatusCode !== undefined
+          ? { actionStatusCode: intent.actionStatusCode }
+          : {}),
+        approvals,
+      };
     }
     return {
       intentId: intent.intentId,
@@ -117,9 +165,7 @@ export function createFakePrivyOrganization(input: {
       ...(intent.signatureHex !== undefined
         ? { signatureHex: intent.signatureHex }
         : {}),
-      approvals: [
-        { threshold: quorum.threshold, approved: intent.signers.size },
-      ],
+      approvals,
     };
   };
   const find = (intentId: string): StoredIntent => {
@@ -202,7 +248,20 @@ export function createFakePrivyOrganization(input: {
       intent.signers.add(signer);
       if (intent.signers.size >= quorum.threshold) {
         intent.status = "executed";
-        intent.signatureHex = `0x${await signingKey.signHex(intent.hashHex.slice(2))}`;
+        if (intent.type === "KEY_QUORUM" && intent.update) {
+          // Privy applies the PATCH: the quorum (and so the wallet's owner) is now the update's end state.
+          intent.actionStatusCode = 200;
+          quorum = {
+            keyQuorumId: quorum.keyQuorumId,
+            threshold: intent.update.threshold,
+            userIds: [...intent.update.userIds],
+            authorizationPublicKeysDerBase64: [
+              ...intent.update.authorizationPublicKeysDerBase64,
+            ],
+          };
+        } else {
+          intent.signatureHex = `0x${await signingKey.signHex(intent.hashHex.slice(2))}`;
+        }
       }
       return view(intent);
     }),
@@ -213,10 +272,54 @@ export function createFakePrivyOrganization(input: {
         return view(intent);
       },
     ),
+    createKeyQuorumUpdateIntent: vi.fn<
+      NonNullable<PrivyManagedWalletAdapter["createKeyQuorumUpdateIntent"]>
+    >(async (request) => {
+      const intentId = `intent-${String(intents.size + 1)}`;
+      const intent: StoredIntent = {
+        intentId,
+        type: "KEY_QUORUM",
+        walletId: request.keyQuorumId,
+        hashHex: "",
+        update: {
+          threshold: request.threshold,
+          userIds: [...request.userIds],
+          authorizationPublicKeysDerBase64: [
+            ...request.authorizationPublicKeysDerBase64,
+          ],
+        },
+        status: "pending",
+        expiresAtMs: Date.parse(request.expiresAt),
+        signers: new Set(),
+      };
+      intents.set(intentId, intent);
+      return view(intent);
+    }),
+    listIntents: vi.fn<NonNullable<PrivyManagedWalletAdapter["listIntents"]>>(
+      async ({ resourceId, status, intentType }) =>
+        [...intents.values()]
+          .map(view)
+          .filter(
+            (record) =>
+              (record.intentType === "RAW_SIGN"
+                ? record.walletId
+                : record.intentType === "KEY_QUORUM"
+                  ? record.keyQuorumId
+                  : record.resourceId) === resourceId &&
+              (status === undefined || record.status === status) &&
+              (intentType === undefined || record.intentType === intentType),
+          ),
+    ),
   };
   return {
     adapter,
     intents,
+    /** Privy's key quorum now. */
+    quorum: () => quorum,
+    /** Adds an intent the SDK did not create (another proposal, or one opened at Privy directly). */
+    addIntent: (intent: Omit<StoredIntent, "signers">) => {
+      intents.set(intent.intentId, { ...intent, signers: new Set() });
+    },
     setQuorum: (next: typeof quorum) => {
       quorum = next;
     },
