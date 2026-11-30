@@ -122,6 +122,8 @@ function createFakePrivyApi(key: TestKey) {
     signWith: TestKey;
     /** Rewrites every intent Privy answers with (a malformed or unexpected answer). */
     transformIntent?: (intent: Record<string, unknown>) => unknown;
+    /** Replaces Privy's answer after the request took effect (a write that succeeded, then a failed response). */
+    replaceResponse?: (request: RecordedRequest) => Response | undefined;
   } = { signWith: key };
   let ids = 0;
 
@@ -219,6 +221,15 @@ function createFakePrivyApi(key: TestKey) {
   };
 
   const fetch = async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const response = await respond(input, init);
+    const request = requests.at(-1);
+    return (request && state.replaceResponse?.(request)) ?? response;
+  };
+
+  const respond = async (
     input: string | URL | Request,
     init?: RequestInit,
   ): Promise<Response> => {
@@ -334,6 +345,21 @@ function createFakePrivyApi(key: TestKey) {
       ) {
         return json(400, { error: "Invalid key quorum request" });
       }
+      // As Privy does (seen live by apiv2): a create identical to an earlier one answers the earlier quorum.
+      const sameMembers = (a: readonly string[], b: readonly string[]) =>
+        a.length === b.length && a.every((entry) => b.includes(entry));
+      const earlier = [...quorums.values()].find(
+        (candidate) =>
+          candidate.authorization_threshold === threshold &&
+          candidate.display_name ===
+            ((displayName as string | undefined) ?? null) &&
+          sameMembers(candidate.user_ids ?? [], userIds as string[]) &&
+          sameMembers(
+            candidate.authorization_keys.map(({ public_key }) => public_key),
+            publicKeys as string[],
+          ),
+      );
+      if (earlier) return json(200, earlier);
       ids += 1;
       const quorum: KeyQuorum = {
         id: `kq-${ids}`,
@@ -615,6 +641,38 @@ async function hpkeSeal(recipientSpkiBase64: string, plaintext: string) {
 }
 
 type FakePrivyApi = ReturnType<typeof createFakePrivyApi>;
+
+/**
+ * For each signature in a raw-sign request's `privy-authorization-signature`, the names of the `candidates` keys (base64
+ * DER SPKI) it verifies against, over the request as the fake verifies it. Independent of @privy-io/node's caches.
+ */
+function rawSignSigners(
+  request: RecordedRequest | undefined,
+  candidates: Readonly<Record<string, string>>,
+): string[][] {
+  if (!request) throw new Error("no request");
+  const idempotencyKey = request.headers.get("privy-idempotency-key");
+  const expiry = request.headers.get("privy-request-expiry");
+  const payload = formatRequestForAuthorizationSignature({
+    version: 1,
+    method: "POST",
+    url: request.url,
+    body: request.body,
+    headers: {
+      "privy-app-id": APP_ID,
+      ...(idempotencyKey ? { "privy-idempotency-key": idempotencyKey } : {}),
+      ...(expiry ? { "privy-request-expiry": expiry } : {}),
+    },
+  });
+  return (request.headers.get("privy-authorization-signature") ?? "")
+    .split(",")
+    .filter(Boolean)
+    .map((signature) =>
+      Object.entries(candidates)
+        .filter(([, publicKey]) => verifies(publicKey, payload, signature))
+        .map(([name]) => name),
+    );
+}
 
 const managedAuth = (account: CantonPrivyCip103Account): TestAuth => ({
   type: "managed",
@@ -1034,6 +1092,28 @@ describe("createPrivyNodeManagedWalletAdapter over a fake Privy API", () => {
     expect(s.api.calls("POST", /.*/u)).toHaveLength(0);
   });
 
+  it("refuses a wallet derived from another wallet (parent_wallet_id) before any signing", async () => {
+    const s = await setup();
+    seedWallet(s.api, s.key, s.authorizationKey.publicKeyDerBase64, {
+      external_id: s.externalId,
+      parent_wallet_id: "wallet-hd-root",
+    });
+    for (const attempt of [() => s.onboard(), () => s.provider()]) {
+      await expect(attempt()).rejects.toMatchObject({
+        code: "WALLET_OWNERSHIP_MISMATCH",
+        phase: "wallet",
+        message:
+          "The managed Privy wallet has no owner quorum, or its key was exported, imported or derived from another wallet.",
+      });
+    }
+    expect(s.api.calls("POST", /.*/u)).toHaveLength(0);
+    // Not derived (null) is the ordinary wallet.
+    s.api.wallets[0]!.parent_wallet_id = null;
+    await expect(s.onboard()).resolves.toMatchObject({
+      partyId: s.key.partyId,
+    });
+  });
+
   it("refuses a wallet without a canton public key as PRIVY_INVALID_RESPONSE", async () => {
     const s = await setup();
     const wallet = seedWallet(
@@ -1389,12 +1469,17 @@ function authenticatedJwts(api: FakePrivyApi): Set<unknown> {
   );
 }
 
+const ORGANIZATION_ID = "0b6f2c1e-acme-4c1d-9f00-000000000001";
+
 /**
  * An organization over the fake Privy API: `users` Privy users, a key quorum of them and its policy (created by
  * `createPrivyNodeOrganizationQuorum`), the adapter over a real `PrivyClient`, and a backend with `organization`. The
- * app's own authorization key is never a member.
+ * app's own authorization key is a member only with `appKeyMember` (added to the quorum at Privy, with a threshold of
+ * every member, and declared on the wallet's `keyQuorum`).
  */
-async function orgSetup(options: { readonly users?: 1 | 2 | 3 } = {}) {
+async function orgSetup(
+  options: { readonly users?: 1 | 2 | 3; readonly appKeyMember?: boolean } = {},
+) {
   const key = await createEd25519Key("acme");
   const api = createFakePrivyApi(key);
   const members: FakeUser[] = [];
@@ -1427,9 +1512,23 @@ async function orgSetup(options: { readonly users?: 1 | 2 | 3 } = {}) {
     client,
     userIds: members.map((member) => member.userId),
     threshold: members.length,
+    organizationId: ORGANIZATION_ID,
     displayName: "Acme",
     policyName: "Acme canton signatures",
   });
+  let keyQuorum = organization.keyQuorum;
+  if (options.appKeyMember) {
+    const quorum = api.quorums.get(keyQuorum.keyQuorumId)!;
+    quorum.authorization_keys = [
+      { public_key: authorizationKey.publicKeyDerBase64, display_name: null },
+    ];
+    quorum.authorization_threshold = members.length + 1;
+    keyQuorum = {
+      ...keyQuorum,
+      threshold: members.length + 1,
+      authorizationPublicKeysDerBase64: [authorizationKey.publicKeyDerBase64],
+    };
+  }
   const ledger = createTestLedger();
   const partyLedger = createTestPartyLedger();
   const backend = await createCantonPrivyCip103Backend<OrgAuth>({
@@ -1452,7 +1551,7 @@ async function orgSetup(options: { readonly users?: 1 | 2 | 3 } = {}) {
     authorizationKey,
     privy,
     policy: allowAllPolicy({ privyPolicyIds: [organization.policyId] }),
-    keyQuorum: organization.keyQuorum,
+    keyQuorum,
   };
   const base = (userId: string, walletOverride = wallet) => ({
     wallet: walletOverride,
@@ -1539,8 +1638,11 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
     expect(s.api.calls("POST", /^\/v1\/key_quorums$/u)[0]?.body).toEqual({
       user_ids: [alice.userId, bob.userId],
       authorization_threshold: 2,
-      display_name: "Acme",
+      display_name: s.organization.displayName,
     });
+    // The name, then a short hash of the organization's own ID, so Privy never answers another organization's quorum.
+    expect(s.organization.displayName).toMatch(/^Acme · [A-Za-z0-9_-]{10}$/u);
+    expect(s.organization.displayName).not.toContain(ORGANIZATION_ID);
     const policy = s.api.calls("POST", /^\/v1\/policies$/u);
     expect(policy).toHaveLength(1);
     expect(policy[0]?.body).toEqual({
@@ -1564,8 +1666,12 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
         },
       ],
     });
-    expect(policy[0]?.headers.get("privy-idempotency-key")).toMatch(
-      /^privy_org_policy_/u,
+    expect(policy[0]?.headers.get("privy-idempotency-key")).toBe(
+      deriveCantonPrivyStableId("privy_org_policy", [
+        "kq-1",
+        ORGANIZATION_ID,
+        "Acme canton signatures",
+      ]),
     );
     expect(s.organization).toEqual({
       keyQuorum: {
@@ -1575,6 +1681,7 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
         authorizationPublicKeysDerBase64: [],
       },
       policyId: "policy-2",
+      displayName: s.organization.displayName,
     });
 
     await expect(s.onboard()).resolves.toMatchObject({
@@ -1787,6 +1894,32 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
       }),
     ],
     [
+      "a wrapped owner quorum whose members include a nested quorum",
+      (intent: Record<string, unknown>) => ({
+        ...intent,
+        authorization_details: [
+          {
+            threshold: 1,
+            members: [
+              {
+                type: "key_quorum",
+                key_quorum_id: "kq-1",
+                threshold: 1,
+                threshold_met: true,
+                members: [
+                  {
+                    type: "key_quorum",
+                    key_quorum_id: "kq-nested",
+                    threshold_met: true,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    ],
+    [
       "an unknown approval member",
       (intent: Record<string, unknown>) => ({
         ...intent,
@@ -1908,6 +2041,195 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
     // Only the proposal with the configured signers wrote anything (its intent).
     expect(afterProposal - before).toBe(1);
     expect(posts()).toBe(afterProposal);
+  });
+
+  it("refuses a quorum-owned wallet derived from another wallet (parent_wallet_id) before any signing", async () => {
+    const s = await orgSetup({ users: 2 });
+    seedWallet(s.api, s.key, s.authorizationKey.publicKeyDerBase64, {
+      external_id: s.externalId,
+      owner_id: s.organization.keyQuorum.keyQuorumId,
+      policy_ids: [s.organization.policyId],
+      parent_wallet_id: "wallet-hd-root",
+    });
+    const before = s.api.calls("POST", /.*/u).length;
+    for (const attempt of [() => s.onboard(), () => s.propose("org-cmd-d")]) {
+      await expect(attempt()).rejects.toMatchObject({
+        code: "WALLET_OWNERSHIP_MISMATCH",
+        message:
+          "The managed Privy wallet has no owner quorum, or its key was exported, imported or derived from another wallet.",
+      });
+    }
+    // No wallet creation, raw signature, intent or JWT exchange.
+    expect(s.api.calls("POST", /.*/u)).toHaveLength(before);
+    expect(s.partyLedger.allocate).not.toHaveBeenCalled();
+  });
+
+  it("refuses an additional signer with its own policy override, and accepts one without (empty or absent)", async () => {
+    const s = await orgSetup({ users: 2 });
+    await s.onboard();
+    const wallet = s.api.wallets[0]!;
+    const withSigner = { ...s.wallet, additionalSignerIds: ["kq-y"] };
+    const posts = () => s.api.calls("POST", /.*/u).length;
+    const before = posts();
+
+    wallet.additional_signers = [
+      { signer_id: "kq-y", override_policy_ids: ["policy-other"] },
+    ];
+    await expect(s.propose("org-cmd-o1", withSigner)).rejects.toMatchObject({
+      code: "WALLET_OWNERSHIP_MISMATCH",
+      message:
+        "The managed Privy wallet has an additional signer with its own policy override.",
+    });
+    for (const malformed of ["policy-other", [""], [42], {}]) {
+      wallet.additional_signers = [
+        { signer_id: "kq-y", override_policy_ids: malformed as never },
+      ];
+      await expect(
+        s.propose("org-cmd-o1", withSigner),
+        JSON.stringify(malformed),
+      ).rejects.toMatchObject({
+        code: "PRIVY_INVALID_RESPONSE",
+        message: "Privy returned invalid managed-wallet metadata.",
+      });
+    }
+    expect(posts()).toBe(before);
+
+    wallet.additional_signers = [
+      { signer_id: "kq-y", override_policy_ids: [] },
+    ];
+    await expect(s.propose("org-cmd-o2", withSigner)).resolves.toMatchObject({
+      status: "pending",
+    });
+    wallet.additional_signers = [{ signer_id: "kq-y" }];
+    await expect(s.propose("org-cmd-o3", withSigner)).resolves.toMatchObject({
+      status: "pending",
+    });
+    // Each accepted proposal created its intent, nothing else.
+    expect(posts()).toBe(before + 2);
+  });
+
+  it("2-of-2 quorum of the app's key and a user: the key approval and the member's approval execute the intent", async () => {
+    const s = await orgSetup({ users: 1, appKeyMember: true });
+    const [alice] = s.members as [FakeUser];
+    const appKey = s.authorizationKey.publicKeyDerBase64;
+    await expect(s.onboard()).resolves.toMatchObject({ outcome: "created" });
+    // The synchronous onboarding signature: alice's JWT and the app's key, which the core names as a member.
+    expect(
+      rawSignSigners(
+        s.api.calls("POST", /^\/v1\/wallets\/[^/]+\/raw_sign$/u).at(-1),
+        { app: appKey, alice: alice.publicKey },
+      ).sort(),
+    ).toEqual([["alice"], ["app"]]);
+    s.authorizationContext.mockClear();
+
+    const ticket = await pendingTicket(s.propose("org-cmd-k"));
+    const authenticateBefore = s.api.calls(
+      "POST",
+      /^\/v1\/wallets\/authenticate$/u,
+    ).length;
+    await expect(
+      approveCantonPrivyOrganizationTransaction({
+        ...s.base("job"),
+        ticket,
+        approval: { authorizationKey: true },
+      }),
+    ).resolves.toMatchObject({
+      status: "pending",
+      approvals: [{ threshold: 2, approved: 1 }],
+    });
+    const authorizations = s.api.calls(
+      "POST",
+      /^\/v1\/intents\/[^/]+\/authorize$/u,
+    );
+    expect(authorizations).toHaveLength(1);
+    // Exactly one authorization signature, the app key's, and no JWT exchange for it.
+    expect(String(authorizations[0]?.body?.signature).split(",")).toHaveLength(
+      1,
+    );
+    expect(s.api.intents.get(ticket.intentId)?.signers).toEqual(
+      new Set([`key:${appKey}`]),
+    );
+    expect(s.api.calls("POST", /^\/v1\/wallets\/authenticate$/u)).toHaveLength(
+      authenticateBefore,
+    );
+    expect(s.authorizationContext).toHaveBeenCalledTimes(1);
+    expect(s.authorizationContext).toHaveBeenCalledWith("stage");
+    expect(s.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+
+    await expect(approve(s, ticket, alice)).resolves.toMatchObject({
+      status: "executed",
+      commandId: "org-cmd-k",
+    });
+    expect(s.api.intents.get(ticket.intentId)?.signers).toEqual(
+      new Set([`key:${appKey}`, alice.userId]),
+    );
+    expect(s.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    // The member's approval never used the app's key.
+    expect(s.authorizationContext).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses the app key's approval with no /authorize request when the app's key is not a quorum member", async () => {
+    const s = await orgSetup({ users: 2 });
+    await s.onboard();
+    const ticket = await pendingTicket(s.propose("org-cmd-k2"));
+    await expect(
+      approveCantonPrivyOrganizationTransaction({
+        ...s.base("job"),
+        ticket,
+        approval: { authorizationKey: true },
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      message:
+        "The app's authorization key is not a member of the wallet's key quorum.",
+    });
+    expect(s.api.calls("POST", /\/authorize$/u)).toHaveLength(0);
+    expect(s.authorizationContext).not.toHaveBeenCalled();
+    expect(s.api.intents.get(ticket.intentId)?.status).toBe("pending");
+  });
+
+  it("reads flat authorization_details entries: users and keys by signed_at, nested quorums by threshold_met", async () => {
+    const s = await orgSetup({ users: 1 });
+    await s.onboard();
+    const ticket = await pendingTicket(s.propose("org-cmd-f"));
+    s.api.state.transformIntent = (intent) => ({
+      ...intent,
+      authorization_details: [
+        {
+          threshold: 2,
+          members: [
+            { type: "user", user_id: "did:privy:a", signed_at: 1_700_000_000 },
+            { type: "key", public_key: "pk-1", signed_at: null },
+            { type: "user", user_id: "did:privy:b", signed_at: null },
+          ],
+        },
+        {
+          threshold: 2,
+          members: [
+            { type: "key_quorum", key_quorum_id: "kq-a", threshold_met: true },
+            { type: "key_quorum", key_quorum_id: "kq-b", threshold_met: false },
+            { type: "key", public_key: "pk-2", signed_at: 1_700_000_001 },
+          ],
+        },
+        {
+          threshold: 1,
+          members: [
+            { type: "key_quorum", key_quorum_id: "kq-c", threshold_met: false },
+            { type: "user", user_id: "did:privy:c", signed_at: null },
+          ],
+        },
+      ],
+    });
+    const expected = [
+      { threshold: 2, approved: 1 },
+      { threshold: 2, approved: 2 },
+      { threshold: 1, approved: 0 },
+    ];
+    const record = await s.privy.getIntent!({ intentId: ticket.intentId });
+    expect(record.approvals).toEqual(expected);
+    await expect(
+      resumeCantonPrivyOrganizationTransaction({ ...s.base("job"), ticket }),
+    ).resolves.toMatchObject({ status: "pending", approvals: expected });
   });
 
   it("reads a quorum of exactly one authorization key as a single-key owner, so a keyQuorum wallet refuses it (fail-safe)", async () => {
@@ -2041,6 +2363,13 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
     expect(
       refused[0]?.headers.get("privy-authorization-signature")?.split(","),
     ).toHaveLength(1);
+    const memberKeys = {
+      app: s.authorizationKey.publicKeyDerBase64,
+      alice: alice.publicKey,
+      bob: bob.publicKey,
+    };
+    // That one signature is alice's key, never bob's (named in the onboarding) or the app's.
+    expect(rawSignSigners(refused[0], memberKeys)).toEqual([["alice"]]);
     expect(s.authorizationContext).not.toHaveBeenCalled();
 
     // A quorum of the app's key and alice (2-of-2): the key reference the core names and alice's JWT, merged.
@@ -2065,12 +2394,12 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
     ).toHaveLength(2);
     expect(s.authorizationContext).toHaveBeenCalledTimes(1);
     expect(s.authorizationContext).toHaveBeenCalledWith("stage");
-    // Bob's token was exchanged only for the onboarding, which named him.
-    const afterOnboarding = s.api
-      .calls("POST", /^\/v1\/wallets\/authenticate$/u)
-      .slice(2)
-      .map((request) => request.body?.user_jwt);
-    expect(afterOnboarding).not.toContain(bob.jwt);
+    // Each signature verifies against exactly one member key: the app's and alice's, never bob's. (@privy-io/node caches
+    // a JWT's exchanged key, so the authenticate requests alone could not show this.)
+    expect(rawSignSigners(last, memberKeys).sort()).toEqual([
+      ["alice"],
+      ["app"],
+    ]);
   });
 
   describe("never surfaces a JWT, the app secret or Privy's error body", () => {
@@ -2186,6 +2515,7 @@ describe("createPrivyNodeOrganizationQuorum", () => {
         client,
         userIds: ["did:privy:alice", "did:privy:bob"],
         threshold: 2,
+        organizationId: ORGANIZATION_ID,
         displayName: "Acme",
         policyName: "Acme canton signatures",
         ...overrides,
@@ -2209,6 +2539,12 @@ describe("createPrivyNodeOrganizationQuorum", () => {
       { policyName: "line\nbreak" },
       { keyQuorumId: " " },
       { client: {} as PrivyNodeClient },
+      { organizationId: undefined },
+      { organizationId: "" },
+      { organizationId: 42 },
+      { organizationId: " org-1" },
+      { organizationId: "org\n1" },
+      { organizationId: "o".repeat(257) },
     ]) {
       await expect(
         s.create(overrides as never),
@@ -2216,10 +2552,55 @@ describe("createPrivyNodeOrganizationQuorum", () => {
       ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     }
     expect(s.api.requests).toHaveLength(0);
-    // The limits themselves are accepted.
+    // The limits themselves are accepted; the name is shortened so the organization's suffix fits Privy's 50.
+    const longest = await s.create({
+      organizationId: "o".repeat(256),
+      displayName: "x".repeat(50),
+      policyName: "y".repeat(100),
+    });
+    expect(longest).toMatchObject({ keyQuorum: { threshold: 2 } });
+    expect(longest.displayName).toMatch(/^x{37} · [A-Za-z0-9_-]{10}$/u);
+    expect(longest.displayName).toHaveLength(50);
+    // Never cut inside a character (a surrogate pair).
+    const emoji = await s.create({
+      organizationId: "org-emoji",
+      displayName: "😀".repeat(25),
+    });
+    expect(emoji.displayName).toMatch(/^(😀){18} · [A-Za-z0-9_-]{10}$/u);
+  });
+
+  it("gives two organizations with the same name, members and threshold two quorums and two policies (Privy deduplicates creates)", async () => {
+    const s = await quorumSetup();
+    // Two IDs sharing a long prefix (not UUIDs): the suffix is a hash, so they still differ.
+    const first = await s.create({ organizationId: "organization-0001-a" });
+    const second = await s.create({ organizationId: "organization-0001-b" });
+    expect(first.displayName).not.toBe(second.displayName);
+    expect(first.keyQuorum.keyQuorumId).not.toBe(second.keyQuorum.keyQuorumId);
+    expect(first.policyId).not.toBe(second.policyId);
+    expect(s.api.quorums.size).toBe(2);
+    expect(s.api.policies.size).toBe(2);
+    // The same organization again: Privy answers its own quorum, and the policy's idempotency key its own policy.
     await expect(
-      s.create({ displayName: "x".repeat(50), policyName: "y".repeat(100) }),
-    ).resolves.toMatchObject({ keyQuorum: { threshold: 2 } });
+      s.create({ organizationId: "organization-0001-a" }),
+    ).resolves.toEqual(first);
+    expect(s.api.quorums.size).toBe(2);
+    expect(s.api.policies.size).toBe(2);
+    const keys = s.api
+      .calls("POST", /^\/v1\/policies$/u)
+      .map((request) => request.headers.get("privy-idempotency-key"));
+    expect(keys).toEqual([
+      deriveCantonPrivyStableId("privy_org_policy", [
+        first.keyQuorum.keyQuorumId,
+        "organization-0001-a",
+        "Acme canton signatures",
+      ]),
+      deriveCantonPrivyStableId("privy_org_policy", [
+        second.keyQuorum.keyQuorumId,
+        "organization-0001-b",
+        "Acme canton signatures",
+      ]),
+      keys[0],
+    ]);
   });
 
   it("names the created quorum when its policy fails, and resumes with it without creating another", async () => {
@@ -2246,10 +2627,42 @@ describe("createPrivyNodeOrganizationQuorum", () => {
         authorizationPublicKeysDerBase64: [],
       },
       policyId: "policy-2",
+      displayName: s.api.quorums.get("kq-1")?.display_name,
     });
     expect(s.api.calls("POST", /^\/v1\/key_quorums$/u)).toHaveLength(1);
     expect(s.api.calls("GET", /^\/v1\/key_quorums\/kq-1$/u)).toHaveLength(1);
     expect(s.api.policies.get("policy-2")).toMatchObject({ owner_id: "kq-1" });
+  });
+
+  it("resumes after Privy created the policy but answered 503, with no second policy", async () => {
+    const s = await quorumSetup();
+    s.api.state.replaceResponse = (request) =>
+      request.path === "/v1/policies"
+        ? json(503, { error: `${APP_SECRET} ${BASIC}` })
+        : undefined;
+    const error = await s.create().catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      code: "PRIVY_UNAVAILABLE",
+      retryable: true,
+      safeContext: { keyQuorumId: "kq-1", privyStatus: 503 },
+    });
+    expectNoSecrets(error, [APP_SECRET, btoa(`${APP_ID}:${APP_SECRET}`)]);
+    // The policy exists at Privy although the answer failed.
+    expect(s.api.policies.size).toBe(1);
+    delete s.api.state.replaceResponse;
+
+    const resumed = await s.create({ keyQuorumId: "kq-1" });
+    expect(resumed.keyQuorum.keyQuorumId).toBe("kq-1");
+    expect(s.api.policies.size).toBe(1);
+    expect(resumed.policyId).toBe([...s.api.policies.keys()][0]);
+    const policyRequests = s.api.calls("POST", /^\/v1\/policies$/u);
+    expect(policyRequests).toHaveLength(2);
+    const [firstKey, secondKey] = policyRequests.map((request) =>
+      request.headers.get("privy-idempotency-key"),
+    );
+    expect(firstKey).toMatch(/^privy_org_policy_/u);
+    expect(secondKey).toBe(firstKey);
+    expect(s.api.calls("POST", /^\/v1\/key_quorums$/u)).toHaveLength(1);
   });
 
   it("refuses to resume with a quorum of other users or another threshold", async () => {
@@ -2275,6 +2688,49 @@ describe("createPrivyNodeOrganizationQuorum", () => {
       },
     );
     expect(s.api.calls("POST", /^\/v1\/policies$/u)).toHaveLength(policies);
+  });
+
+  it("refuses to resume with a quorum that has keys, nests quorums or belongs to another organization, with no policy request", async () => {
+    const s = await quorumSetup();
+    const created = await s.create();
+    const quorum = s.api.quorums.get(created.keyQuorum.keyQuorumId)!;
+    const policies = () => s.api.calls("POST", /^\/v1\/policies$/u).length;
+    const before = policies();
+    const other = await generateP256KeyPair();
+    const resume = (overrides = {}) =>
+      s.create({ keyQuorumId: quorum.id, ...overrides });
+
+    quorum.authorization_keys = [
+      { public_key: other.publicKey, display_name: null },
+    ];
+    await expect(resume()).rejects.toMatchObject({
+      code: "WALLET_OWNERSHIP_MISMATCH",
+      message:
+        "The key quorum does not have exactly these users and threshold, and no other members.",
+      safeContext: { keyQuorumId: quorum.id },
+    });
+    quorum.authorization_keys = [];
+
+    quorum.key_quorum_ids = ["kq-nested"];
+    await expect(resume()).rejects.toMatchObject({
+      code: "WALLET_OWNERSHIP_MISMATCH",
+      message:
+        "The key quorum does not have exactly these users and threshold, and no other members.",
+      safeContext: { keyQuorumId: quorum.id },
+    });
+    delete quorum.key_quorum_ids;
+
+    // Same name, users and threshold, but built for another organization.
+    await expect(
+      resume({ organizationId: "another-organization" }),
+    ).rejects.toMatchObject({
+      code: "WALLET_OWNERSHIP_MISMATCH",
+      message: "The key quorum was not created for this organization.",
+      safeContext: { keyQuorumId: quorum.id },
+    });
+    expect(policies()).toBe(before);
+    // Its own organization still resumes.
+    await expect(resume()).resolves.toEqual(created);
   });
 
   it("a quorum creation failure carries no quorum ID and no secret", async () => {

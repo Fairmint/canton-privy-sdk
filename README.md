@@ -1016,8 +1016,12 @@ of key, address, external ID, owner key or quorum, additional signers, policy se
   no users and no nested quorums is a single-key owner; anything else is reported as the owner quorum (an
   [organization wallet](#organization-wallets-key-quorums)), with Privy's `additional_signers`. The core checks either
   exactly against the wallet's config (`WALLET_OWNERSHIP_MISMATCH`), so a quorum-owned wallet is refused for a
-  single-key config and the reverse, before any signing. A wallet whose key was ever exported or imported, or with no
-  owner, is `WALLET_OWNERSHIP_MISMATCH` too; an owner quorum or signer list it cannot read is `PRIVY_INVALID_RESPONSE`.
+  single-key config and the reverse, before any signing. The wallet's key must not be shared with another wallet: a
+  wallet whose key was ever exported or imported, one derived from another wallet (Privy's `parent_wallet_id`, an HD
+  wallet sharing its root's seed, whose owner may differ), or one with no owner, is `WALLET_OWNERSHIP_MISMATCH` too. So
+  is an additional signer with a non-empty `override_policy_ids`: Privy enforces that policy for the signer instead of
+  the wallet's `policy_ids`, so the core's exact policy check would not cover it (the core's config has no overrides).
+  An owner quorum or signer list it cannot read is `PRIVY_INVALID_RESPONSE`.
   `public_key` (hex, `00` and the 32-byte key) is converted with `privyCantonPublicKeyToBase64`.
 - `createWallet` calls `wallets().create` with `chain_type: "canton"`, the external ID, `owner: { public_key }`, the
   policy IDs and the SDK's idempotency key; `createKeyQuorumWallet` the same with `owner_id` (the quorum) and
@@ -1313,13 +1317,15 @@ import {
 } from "@fairmint/canton-privy-sdk/privy-node";
 
 const client = new PrivyClient({ appId, appSecret });
-const { keyQuorum, policyId } = await createPrivyNodeOrganizationQuorum({
-  client,
-  userIds: ["did:privy:alice", "did:privy:bob"], // members only: the app's key is never one here
-  threshold: 2,
-  displayName: "Acme", // at most 50 characters
-  policyName: "Acme canton signatures", // at most 100 characters
-});
+const { keyQuorum, policyId, displayName } =
+  await createPrivyNodeOrganizationQuorum({
+    client,
+    userIds: ["did:privy:alice", "did:privy:bob"], // members only: the app's key is never one here
+    threshold: 2,
+    organizationId: organization.id, // the app's own stable, unique ID for the organization
+    displayName: "Acme", // at most 50 characters; Privy's name is "Acme · " and a hash of organizationId
+    policyName: "Acme canton signatures", // at most 100 characters
+  });
 // Store keyQuorum and policyId with the organization, then:
 const wallet = {
   kind: "privy-managed",
@@ -1332,9 +1338,16 @@ const wallet = {
 } as const;
 ```
 
+- Privy deduplicates key quorum creates: a create identical to an earlier one (same users, threshold and display
+  name) answers the earlier quorum (seen live by apiv2, with two organizations named "Acme Inc."). So `organizationId`
+  (the app's own stable, unique ID for the organization) is required: Privy's display name is `displayName`, shortened
+  to fit Privy's 50 characters, then `·` and a short hash of `organizationId` (returned as `displayName`). Two
+  organizations with the same name, members and threshold get two quorums and two policies, never one shared quorum.
 - Privy has no idempotency key for key quorums. If the policy fails after the quorum was created, the error's
-  `safeContext.keyQuorumId` names the quorum: pass it back as `keyQuorumId` to resume with it (checked against
-  `userIds` and `threshold`) instead of creating another. The policy create carries an idempotency key.
+  `safeContext.keyQuorumId` names the quorum: pass it back as `keyQuorumId` to resume with it instead of creating
+  another. It is checked against `userIds`, `threshold`, no keys or nested quorums, and the display name this
+  organization's call builds, so another organization's quorum is `WALLET_OWNERSHIP_MISMATCH`. The policy create
+  carries an idempotency key of the quorum, `organizationId` and `policyName`.
 - `rawSign` with `quorum` sends exactly `user_jwts` and the authorization context of each key reference the core
   names (the app's key only when it is a member); no approvals, or an unknown key reference, is refused before any
   request.
@@ -1346,8 +1359,12 @@ const wallet = {
   `key_quorum`; its approvals are read through to that quorum's threshold and members.
 - An organization quorum of exactly one authorization key and nobody else reads as a single-key owner, so a
   `keyQuorum` wallet refuses it (fail-safe).
-- The intent path (party and transaction proposals, approvals with members' tokens) has run against Privy's live
-  DevNet API; the synchronous quorum `rawSign` is tested against a fake Privy only.
+- What ran live is apiv2's own organization adapter, not `/privy-node`: it verified on Privy's DevNet the request
+  shapes and these response facts: the signature at `action_result.response_body.data.signature`, `expires_at` in
+  milliseconds equal to the requested expiry, intent type `RAW_SIGN`, the approvals read through the owner
+  `key_quorum` entry, the quorum-owned policy shape and key-quorum create deduplication. `/privy-node` itself,
+  including the synchronous quorum `rawSign` and the key-reference `authorizeIntent`, is tested against a fake Privy
+  only until it runs on DevNet.
 
 ## Errors
 

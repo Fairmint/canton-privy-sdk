@@ -117,8 +117,11 @@ export interface PrivyNodeManagedWalletAdapterOptions {
  *   wallets for one ID are `PRIVY_INVALID_RESPONSE`; an archived wallet is `WALLET_OWNERSHIP_MISMATCH` (restored in
  *   Privy, never replaced).
  * - A wallet of any chain type but `canton` is `PRIVY_INVALID_RESPONSE`, before any signing (the core's exact address
- *   check refuses one too). A wallet whose key was ever exported or imported, or with no owner, is
- *   `WALLET_OWNERSHIP_MISMATCH`.
+ *   check refuses one too). A wallet whose key was ever exported or imported, one derived from another wallet (Privy's
+ *   `parent_wallet_id`: an HD wallet sharing its root's seed, whose owner may differ), or one with no owner, is
+ *   `WALLET_OWNERSHIP_MISMATCH`: the wallet's key must not be shared with another wallet. So is an additional signer
+ *   with a non-empty `override_policy_ids` (a policy Privy enforces for that signer instead of the wallet's, which the
+ *   core's exact policy check would not cover); a malformed one is `PRIVY_INVALID_RESPONSE`.
  * - The owner is read from the wallet's key quorum (`owner_id`): exactly one authorization key, threshold 1 (or none),
  *   no users and no nested quorums is a single-key owner (`ownerAuthorizationPublicKeyDerBase64`); anything else is
  *   reported as `ownerKeyQuorum` (ID, threshold, user IDs, keys, nested quorum IDs), and Privy's `additional_signers`
@@ -131,14 +134,19 @@ export interface PrivyNodeManagedWalletAdapterOptions {
  * - `rawSign` sends `{ hash: "0x" + payloadHex }` (no rehash, no prefix) with the idempotency key, the request expiry and
  *   an authorization context: the wallet key reference's for a single-key wallet; for a key quorum exactly the
  *   approvals the core gives (`user_jwts`, plus the context of each quorum key reference, never the wallet's own key
- *   otherwise), refused before any request when there are none. Privy's synchronous quorum signature has not been
- *   exercised against Privy's live API (the intents below have, on DevNet).
+ *   otherwise), refused before any request when there are none.
  * - The intent methods: `createRawSignIntent` (`intents.rawSign` with the expiry as `request_expiry`; Privy offers no
  *   idempotency key for intents), `getIntent`, `authorizeIntent` (one member: a user's access token or a key
  *   reference's context, exactly one) and `rejectIntent`. Each answer must be a `RAW_SIGN` intent with a known status
  *   and a numeric `expires_at` (milliseconds); an executed one carries its signature at
  *   `action_result.response_body.data.signature`. Anything else is `PRIVY_INVALID_RESPONSE`, never a closed intent.
  * - A Privy failure is `PRIVY_UNAVAILABLE` with `safeContext.privyStatus` (the HTTP status) only, and no `cause`.
+ *
+ * What ran live: apiv2's own organization adapter (not this one) verified on Privy's DevNet the request shapes and
+ * these response facts: the signature at `action_result.response_body.data.signature`, `expires_at` in milliseconds
+ * equal to the requested expiry, intent type `RAW_SIGN`, the approvals read through the owner `key_quorum` entry, the
+ * quorum-owned policy shape and key-quorum create deduplication. This adapter itself, including the synchronous quorum
+ * `rawSign` and the key-reference `authorizeIntent`, is tested against a fake Privy only until it runs on DevNet.
  */
 export function createPrivyNodeManagedWalletAdapter(
   options: PrivyNodeManagedWalletAdapterOptions,
@@ -195,22 +203,47 @@ export function createPrivyNodeManagedWalletAdapter(
     // response, never an affirmative "no signers".
     const additionalSigners: unknown = wallet.additional_signers;
     if (!Array.isArray(additionalSigners)) throw invalidWallet();
+    let signerOverridesPolicy = false;
     const additionalSignerIds = additionalSigners.map((signer: unknown) => {
       const signerId = isRecord(signer) ? signer.signer_id : undefined;
       if (typeof signerId !== "string" || !signerId) throw invalidWallet();
+      // A signer's `override_policy_ids` is the policy Privy enforces for that signer instead of the wallet's
+      // `policy_ids`, so the core's exact policy check would not cover it. The core's config has no overrides.
+      const overrides: unknown = (signer as Record<string, unknown>)
+        .override_policy_ids;
+      if (overrides != null) {
+        if (
+          !Array.isArray(overrides) ||
+          !overrides.every(
+            (policyId: unknown) => typeof policyId === "string" && policyId,
+          )
+        ) {
+          throw invalidWallet();
+        }
+        if (overrides.length > 0) signerOverridesPolicy = true;
+      }
       return signerId;
     });
+    if (signerOverridesPolicy) {
+      throw new CantonPrivyError(
+        "WALLET_OWNERSHIP_MISMATCH",
+        "wallet",
+        "The managed Privy wallet has an additional signer with its own policy override.",
+      );
+    }
     if (
       typeof wallet.owner_id !== "string" ||
       !wallet.owner_id ||
       // The key left (or came from outside) Privy's custody, where its policies do not bind it.
       wallet.exported_at != null ||
-      wallet.imported_at != null
+      wallet.imported_at != null ||
+      // An HD-derived wallet shares its seed with the root wallet, whose owner and policies may differ.
+      wallet.parent_wallet_id != null
     ) {
       throw new CantonPrivyError(
         "WALLET_OWNERSHIP_MISMATCH",
         "wallet",
-        "The managed Privy wallet has no owner quorum, or its key was exported or imported.",
+        "The managed Privy wallet has no owner quorum, or its key was exported, imported or derived from another wallet.",
       );
     }
     // An archived wallet is still the resource's wallet: refuse it rather than let the core create a replacement (a
@@ -469,12 +502,18 @@ export interface PrivyNodeOrganizationQuorum {
   readonly keyQuorum: PrivyKeyQuorumOwner;
   /** The Privy policy the quorum owns: the wallet policy's `privyPolicyIds: [policyId]`. */
   readonly policyId: string;
+  /** The quorum's display name at Privy: the caller's `displayName`, shortened to fit, then the organization's suffix. */
+  readonly displayName: string;
 }
 
 /** The longest key quorum display name Privy accepted (apiv2's organizations, DevNet). */
 const MAX_QUORUM_DISPLAY_NAME = 50;
 /** Privy's limit for a policy name. */
 const MAX_POLICY_NAME = 100;
+/** The longest `organizationId` accepted. */
+const MAX_ORGANIZATION_ID = 256;
+/** How many characters of the organization ID's hash the quorum's display name carries (60 bits). */
+const ORGANIZATION_SUFFIX_LENGTH = 10;
 
 /**
  * Creates an organization's Privy key quorum of users (`keyQuorums.create({ user_ids, authorization_threshold,
@@ -484,22 +523,37 @@ const MAX_POLICY_NAME = 100;
  * `CantonPrivyManagedWallet` (`keyQuorum`, `policy.privyPolicyIds: [policyId]`), whose wallet
  * `onboardCantonPrivyParty` or `proposeCantonPrivyOrganizationParty` then creates with `allowCreate`.
  *
- * Users only: the app's authorization key is never a member here. `threshold` is from 1 to the number of users. Privy
- * has no idempotency key for key quorums: when the policy cannot be created after the quorum was, the error's
- * `safeContext.keyQuorumId` names the quorum, and passing it back as `keyQuorumId` resumes with that quorum (checked
- * against `userIds` and `threshold`) instead of creating another. The policy create carries an idempotency key of the
- * quorum and `policyName`, so a retry within Privy's 24 hours answers the same policy.
+ * Users only: the app's authorization key is never a member here. `threshold` is from 1 to the number of users.
+ *
+ * Privy deduplicates key quorum creates: a create identical to an earlier one (same users, threshold and display name)
+ * answers the earlier quorum (seen live by apiv2). So `organizationId`, the app's own stable and unique ID for the
+ * organization, is required: Privy's display name is `displayName` (shortened to fit Privy's 50 characters) then
+ * ` · ` and a short hash of `organizationId`, so two organizations with the same name, users and threshold get two
+ * quorums, never one shared quorum, and a retry for one organization answers its own quorum. When the policy cannot be
+ * created after the quorum was, the error's `safeContext.keyQuorumId` names the quorum, and passing it back as
+ * `keyQuorumId` resumes with that quorum (checked against `userIds`, `threshold`, no keys or nested quorums, and the
+ * display name this call builds, so another organization's quorum is refused) instead of creating another. The policy
+ * create carries an idempotency key of the quorum, `organizationId` and `policyName`, so a retry within Privy's 24
+ * hours answers the same policy.
  */
 export async function createPrivyNodeOrganizationQuorum(input: {
   readonly client: Pick<PrivyNodeClient, "keyQuorums" | "policies">;
   /** The members' Privy user IDs (DIDs), distinct. */
   readonly userIds: readonly string[];
   readonly threshold: number;
-  /** The quorum's name in Privy's dashboard, at most 50 characters. */
+  /**
+   * The app's own stable, unique ID for the organization (at most 256 characters, no surrounding whitespace). Its hash
+   * ends the quorum's display name, and it is part of the policy's idempotency key.
+   */
+  readonly organizationId: string;
+  /**
+   * The organization's name for Privy's dashboard, at most 50 characters; shortened so the organization's suffix fits
+   * (see the result's `displayName`).
+   */
   readonly displayName: string;
   /** The policy's name in Privy's dashboard, at most 100 characters. */
   readonly policyName: string;
-  /** A quorum this call created before, whose policy could not be created: resume with it. */
+  /** A quorum this call created before for this organization, whose policy could not be created: resume with it. */
   readonly keyQuorumId?: string;
 }): Promise<PrivyNodeOrganizationQuorum> {
   const invalid = (message: string) =>
@@ -535,10 +589,21 @@ export async function createPrivyNodeOrganizationQuorum(input: {
       "threshold must be an integer from 1 to the number of users.",
     );
   }
-  const displayName = boundedName(
-    input.displayName,
-    MAX_QUORUM_DISPLAY_NAME,
-    "displayName",
+  const organizationId: unknown = input.organizationId;
+  if (
+    typeof organizationId !== "string" ||
+    !organizationId ||
+    organizationId.trim() !== organizationId ||
+    organizationId.length > MAX_ORGANIZATION_ID ||
+    /[\r\n]/u.test(organizationId)
+  ) {
+    throw invalid(
+      `organizationId must be the organization's own ID: 1 to ${String(MAX_ORGANIZATION_ID)} characters on one line, without surrounding whitespace.`,
+    );
+  }
+  const displayName = organizationQuorumName(
+    boundedName(input.displayName, MAX_QUORUM_DISPLAY_NAME, "displayName"),
+    organizationId,
   );
   const policyName = boundedName(
     input.policyName,
@@ -574,7 +639,16 @@ export async function createPrivyNodeOrganizationQuorum(input: {
       throw new CantonPrivyError(
         "WALLET_OWNERSHIP_MISMATCH",
         "wallet",
-        "The key quorum does not have exactly these users and threshold.",
+        "The key quorum does not have exactly these users and threshold, and no other members.",
+        { safeContext: { keyQuorumId } },
+      );
+    }
+    // Privy's display name carries the organization's suffix: a quorum built for another organization is not this one's.
+    if (!isRecord(quorum) || quorum.display_name !== displayName) {
+      throw new CantonPrivyError(
+        "WALLET_OWNERSHIP_MISMATCH",
+        "wallet",
+        "The key quorum was not created for this organization.",
         { safeContext: { keyQuorumId } },
       );
     }
@@ -621,6 +695,7 @@ export async function createPrivyNodeOrganizationQuorum(input: {
       ],
       idempotency_key: deriveCantonPrivyStableId("privy_org_policy", [
         keyQuorumId,
+        organizationId,
         policyName,
       ]),
     });
@@ -636,7 +711,7 @@ export async function createPrivyNodeOrganizationQuorum(input: {
       { safeContext: { keyQuorumId } },
     );
   }
-  return Object.freeze({ keyQuorum, policyId });
+  return Object.freeze({ keyQuorum, policyId, displayName });
 }
 
 /**
@@ -904,8 +979,9 @@ function toIntentRecord(raw: unknown): PrivyRawSignIntentRecord {
 /**
  * Privy's `authorization_details`, per quorum: its threshold and how many members approved. Privy may report the
  * wallet's owner quorum as one entry whose single member is that `key_quorum`; such an entry is read through to the
- * quorum's own threshold and members (the "1 of 2" a page shows). A nested quorum member counts once its threshold is
- * met.
+ * quorum's own threshold and members (the "1 of 2" a page shows); a nested quorum among that owner quorum's members is
+ * `PRIVY_INVALID_RESPONSE`, since the core refuses a wallet whose quorum nests quorums. In any other entry a nested
+ * quorum member counts once its threshold is met.
  */
 function intentApprovals(
   details: unknown,
@@ -962,6 +1038,30 @@ function field(value: unknown, ...path: readonly string[]): unknown {
     current = isRecord(current) ? current[key] : undefined;
   }
   return current;
+}
+
+/**
+ * The key quorum's Privy display name: `name` shortened (never inside a character) so that ` · ` and a short hash of
+ * `organizationId` fit Privy's 50 characters. The hash, not the ID itself, so an ID of any shape gives a distinct suffix.
+ */
+function organizationQuorumName(name: string, organizationId: string): string {
+  const prefix = "org_";
+  const hash = deriveCantonPrivyStableId("org", [organizationId]).slice(
+    prefix.length,
+    prefix.length + ORGANIZATION_SUFFIX_LENGTH,
+  );
+  const suffix = ` · ${hash}`;
+  let head = "";
+  for (const character of name) {
+    if (
+      head.length + character.length >
+      MAX_QUORUM_DISPLAY_NAME - suffix.length
+    ) {
+      break;
+    }
+    head += character;
+  }
+  return `${head.trim()}${suffix}`;
 }
 
 function boundedName(value: unknown, max: number, name: string): string {
