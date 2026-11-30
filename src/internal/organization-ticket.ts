@@ -245,13 +245,22 @@ async function checkTransaction(
 ): Promise<CantonPrivyOrganizationTicketCheck> {
   const { preparedTransaction, hashingSchemeVersion, commandId } = state;
   if (
+    // The backend also keeps the command, disclosed contracts and the caller's synchronizer and package preference,
+    // which its execute checks again. They are not covered by the hash, so nothing shown here is read from them: the
+    // prompt comes from the prepared transaction alone. A state without them could never execute.
     !hasOnlyKeys(state, [
       "preparedTransaction",
       "hashingSchemeVersion",
       "commandId",
       "organization",
+      "command",
+      "disclosedContracts",
+      "requestedSynchronizerId",
+      "packageIdSelectionPreference",
     ]) ||
     state["organization"] !== true ||
+    !isRecord(state["command"]) ||
+    !Array.isArray(state["disclosedContracts"]) ||
     typeof preparedTransaction !== "string" ||
     typeof commandId !== "string" ||
     !isHashingScheme(hashingSchemeVersion) ||

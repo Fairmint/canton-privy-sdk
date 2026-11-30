@@ -830,6 +830,31 @@ describe("transaction tickets", () => {
       );
     });
 
+    it("refuses a token whose state lost the command its execute checks again", async () => {
+      const { env, ticket, check } = await proposed();
+      for (const key of ["command", "disclosedContracts"]) {
+        const forged = forge(ticket, (body) => {
+          delete body.state[key];
+        });
+        await expectRefused(
+          env,
+          check({ ticket: forged }),
+          "INVALID_SIGNING_REQUEST",
+          "ticket",
+        );
+      }
+      // An unknown state key is refused too.
+      const extra = forge(ticket, (body) => {
+        body.state["shown"] = "100";
+      });
+      await expectRefused(
+        env,
+        check({ ticket: extra }),
+        "INVALID_SIGNING_REQUEST",
+        "ticket",
+      );
+    });
+
     it("refuses a payload that is not the hash of the transaction the token carries", async () => {
       const { env, ticket, check } = await proposed();
       // A server that swaps the transaction behind a hash the members approve.
