@@ -23,6 +23,7 @@ import type {
   PrivyIntentRecord,
   PrivyRawSignIntentRecord,
 } from "../managed/types.js";
+import { canonicalPrivyUserId } from "../../core/privy-keys.js";
 import { canonicalP256Spki } from "../managed/wallet.js";
 import { approvalCounts, assertIntentMatches } from "./intent.js";
 import type {
@@ -102,10 +103,10 @@ export async function organizationPartyStatus(
     case "failed":
     case "dismissed":
       await closeOrganizationOperation(org, ticket, record, signal, "party");
-      throw new CantonPrivyError(
-        "PRIVY_SIGNING_FAILED",
-        "raw-sign",
-        `Privy ${record.status === "failed" ? "failed to sign" : "dismissed"} the party topology; nothing was allocated, and this proposal can no longer be.`,
+      throw rawSignIntentFailed(
+        record,
+        "the party topology",
+        "nothing was allocated, and this proposal can no longer be.",
       );
     case "executed":
       break;
@@ -238,7 +239,12 @@ function currentSignersApproved(
       entry.approved >= entry.threshold,
   );
   if (bySigner) return true;
-  const users = new Set(approvals.flatMap((entry) => entry.signedUserIds));
+  // Privy names a member without `did:privy:` in an intent and with it in the quorum (seen live on DevNet): user IDs
+  // are compared in one form, keys as canonical SPKI. Each current member counts once, and a signer who is not a
+  // current member (removed since the proposal, or never one) never counts.
+  const users = new Set(
+    approvals.flatMap((entry) => entry.signedUserIds.map(canonicalPrivyUserId)),
+  );
   const keys = new Set(
     approvals.flatMap((entry) =>
       entry.signedAuthorizationPublicKeysDer.map(
@@ -246,10 +252,43 @@ function currentSignersApproved(
       ),
     ),
   );
+  const members = new Set(quorum.userIds.map(canonicalPrivyUserId));
   const approved =
-    quorum.userIds.filter((userId) => users.has(userId)).length +
+    [...members].filter((userId) => users.has(userId)).length +
     quorum.authorizationPublicKeysDer.filter((key) => keys.has(key)).length;
   return approved >= quorum.threshold;
+}
+
+/**
+ * The error for a raw-sign intent Privy `failed` or `dismissed`; nothing was signed. A `failed` intent whose action
+ * answered HTTP 400 is Privy's policy for the wallet (its `policy_ids`) refusing the signature, as seen live on DevNet:
+ * `PRIVY_POLICY_DENIED`, never a transient failure. Any other is `PRIVY_SIGNING_FAILED`. Neither is retryable, and
+ * `safeContext` carries Privy's intent status and the action's HTTP status when Privy gave one.
+ */
+function rawSignIntentFailed(
+  record: PrivyRawSignIntentRecord,
+  subject: string,
+  outcome: string,
+): CantonPrivyError {
+  const status = record.actionStatusCode;
+  const safeContext = {
+    intentStatus: record.status,
+    ...(status !== undefined ? { privyStatus: status } : {}),
+  };
+  if (record.status === "failed" && status === 400) {
+    return new CantonPrivyError(
+      "PRIVY_POLICY_DENIED",
+      "raw-sign",
+      `Privy's policy for the wallet refused to sign ${subject} (HTTP 400); ${outcome}`,
+      { safeContext },
+    );
+  }
+  return new CantonPrivyError(
+    "PRIVY_SIGNING_FAILED",
+    "raw-sign",
+    `Privy ${record.status === "failed" ? "failed to sign" : "dismissed"} ${subject}; ${outcome}`,
+    { safeContext },
+  );
 }
 
 /**
@@ -372,10 +411,10 @@ export async function organizationStatus(
     case "failed":
     case "dismissed":
       await closeOrganizationOperation(org, ticket, record, signal);
-      throw new CantonPrivyError(
-        "PRIVY_SIGNING_FAILED",
-        "raw-sign",
-        `Privy ${record.status === "failed" ? "failed to sign" : "dismissed"} the transaction; nothing was submitted, and it can no longer be.`,
+      throw rawSignIntentFailed(
+        record,
+        "the transaction",
+        "nothing was submitted, and it can no longer be.",
       );
     case "executed":
       break;

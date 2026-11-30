@@ -303,11 +303,14 @@ export class InMemoryPrivyOrganizations implements CantonPrivyServerWalletAdapte
     this.#expire(intent);
     const quorum = this.#quorum(intent.keyQuorumId);
     const approvals: readonly PrivyIntentApproval[] = [
+      // As the /privy-node adapter reads Privy on DevNet: one entry for the owner quorum, no quorum ID, and the
+      // members' user IDs without did:privy: (the quorum's own user IDs carry it; the SDK compares both as one).
       {
         threshold: quorum.threshold,
         approved: intent.signers.size,
-        keyQuorumId: intent.keyQuorumId,
-        signedUserIds: [...intent.signers],
+        signedUserIds: [...intent.signers].map((userId) =>
+          userId.replace(/^did:privy:/u, ""),
+        ),
         signedAuthorizationPublicKeysDer: [],
       },
     ];

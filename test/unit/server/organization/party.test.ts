@@ -68,7 +68,7 @@ const DECLARED = {
 /** Proposes the party `acme` (the env's `partyId`), and returns its ticket as the app would store and read it back. */
 async function proposeParty(
   env: OrganizationEnv,
-  ttlMs = 7 * DAY,
+  ttlMs = 3 * DAY,
   requestId?: string,
 ): Promise<CantonPrivyOrganizationPartyTicket> {
   const status = await proposeCantonPrivyOrganizationParty({
@@ -119,7 +119,7 @@ describe("organization party: approval over time", () => {
       prepared: {
         purpose: "external-party-topology",
         partyId: env.partyId,
-        expiresAt: new Date(NOW + 7 * DAY).toISOString(),
+        expiresAt: new Date(NOW + 3 * DAY).toISOString(),
       },
     });
     // The wallet's policy judged the exact topology; Privy's intent is over its multi-hash and expires with it.
@@ -136,7 +136,7 @@ describe("organization party: approval over time", () => {
       expect.objectContaining({
         walletId: "org-wallet",
         payloadHex: ticket.prepared.payloadHex,
-        expiresAtMs: NOW + 7 * DAY,
+        expiresAtMs: NOW + 3 * DAY,
       }),
     );
     expect(env.authorizeParty).toHaveBeenCalledTimes(1);
@@ -160,8 +160,8 @@ describe("organization party: approval over time", () => {
       status: "pending",
       approvals: [{ threshold: 2, approved: 1 }],
     });
-    // Carol signs in three days later, on the other instance: her approval meets the threshold and allocates.
-    env.advance(3 * DAY);
+    // Carol signs in a day later still, on the other instance: her approval meets the threshold and allocates.
+    env.advance(DAY);
     const allocated = await approve(env, ticket, CAROL, { backend: other });
     expect(allocated).toMatchObject({
       status: "allocated",
@@ -376,8 +376,8 @@ describe("organization party: unsigned ends", () => {
     expect(env.partyLedger.allocate).not.toHaveBeenCalled();
   });
 
-  it("bounds the lifetime: 7 days at most, and the backend's maxPartyTtlMs", async () => {
-    const env = await setup({ appKeyMember: false, maxPartyTtlMs: 3 * DAY });
+  it("bounds the lifetime: 72 hours at most (Privy's intent expiry cap), and the backend's maxPartyTtlMs", async () => {
+    const env = await setup({ appKeyMember: false, maxPartyTtlMs: 2 * DAY });
     for (const ttlMs of [
       59_000,
       ORGANIZATION_PARTY_MAX_TTL_MS + 1,
@@ -395,11 +395,11 @@ describe("organization party: unsigned ends", () => {
       proposeCantonPrivyOrganizationParty({
         ...env.partyBase(ALICE),
         partyHint: "acme",
-        ttlMs: 4 * DAY,
+        ttlMs: 60 * HOUR,
       }),
     ).rejects.toMatchObject({ code: -32602 });
     expect(env.privy.adapter.createRawSignIntent).not.toHaveBeenCalled();
-    await expect(proposeParty(env, 3 * DAY)).resolves.toBeDefined();
+    await expect(proposeParty(env, 2 * DAY)).resolves.toBeDefined();
 
     for (const maxPartyTtlMs of [
       14 * 60_000,
@@ -543,7 +543,7 @@ describe("organization party: refusals", () => {
         ...ticket,
         prepared: {
           ...ticket.prepared,
-          expiresAt: new Date(NOW + 6 * DAY).toISOString(),
+          expiresAt: new Date(NOW + 2 * DAY).toISOString(),
         },
       }),
     ).rejects.toMatchObject({ code: "SIGNER_PARTY_MISMATCH" });
@@ -1008,9 +1008,9 @@ describe("organization party under the backend's topology checks", () => {
     });
   });
 
-  it("refuses a 7-day proposal sent through the plain allocateParty as an organization's (verified, then refused)", async () => {
+  it("refuses a 3-day proposal sent through the plain allocateParty as an organization's (verified, then refused)", async () => {
     const env = await setup({ appKeyMember: false });
-    const ticket = await proposeParty(env, 7 * DAY);
+    const ticket = await proposeParty(env, 3 * DAY);
     const response = await env.backend.handle(
       {
         protocol: RPC_PROTOCOL,

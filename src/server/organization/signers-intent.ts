@@ -8,7 +8,12 @@ import {
   throwIfAborted,
 } from "../../provider/seam.js";
 import { validateRequiredString } from "../ledger-shared.js";
-import { assertManagedWallet, sameStrings } from "../managed/records.js";
+import { canonicalPrivyUserId } from "../../core/privy-keys.js";
+import {
+  assertManagedWallet,
+  sameStrings,
+  sameUserIds,
+} from "../managed/records.js";
 import { validateQuorumApprovalUsers } from "../managed/seam.js";
 import type {
   ServerWalletConfig,
@@ -287,8 +292,8 @@ export function updateTarget(
 }
 
 /**
- * A key quorum's digest (SHA-256 hex over its ID, threshold and members, keys canonical and members sorted): what an
- * organization operation's binding token keeps of the signers it was prepared under.
+ * A key quorum's digest (SHA-256 hex over its ID, threshold and members, user IDs without `did:privy:`, keys canonical
+ * and members sorted): what an organization operation's binding token keeps of the signers it was prepared under.
  */
 export async function keyQuorumDigest(
   quorum: PrivyKeyQuorumOwner,
@@ -296,7 +301,8 @@ export async function keyQuorumDigest(
   const canonical = JSON.stringify([
     quorum.keyQuorumId,
     quorum.threshold,
-    [...quorum.userIds].sort(),
+    // User IDs without `did:privy:`, so a quorum read back from Privy and the app's declaration digest alike.
+    quorum.userIds.map(canonicalPrivyUserId).sort(),
     quorum.authorizationPublicKeysDer
       .map((key) => canonicalP256Spki(key) ?? key)
       .sort(),
@@ -308,7 +314,10 @@ export async function keyQuorumDigest(
   return bytesToHex(new Uint8Array(digest));
 }
 
-/** Two quorums with the same ID, threshold and members (keys compared canonically), neither nesting quorums. */
+/**
+ * Two quorums with the same ID, threshold and members (user IDs with or without `did:privy:`, keys as canonical SPKI),
+ * neither nesting quorums.
+ */
 export function sameQuorum(
   left: PrivyKeyQuorumOwner & {
     readonly nestedKeyQuorumIds?: readonly string[];
@@ -326,7 +335,7 @@ export function sameQuorum(
     left.threshold === right.threshold &&
     (left.nestedKeyQuorumIds ?? []).length === 0 &&
     (right.nestedKeyQuorumIds ?? []).length === 0 &&
-    sameStrings(left.userIds, right.userIds) &&
+    sameUserIds(left.userIds, right.userIds) &&
     sameStrings(keys(left), keys(right))
   );
 }

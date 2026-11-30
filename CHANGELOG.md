@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+### Fixed: live checks on DevNet (30 November 2026)
+
+Organization wallets ran end to end on Privy's dev app and Canton DevNet through apiv2's organizations (preview 1871):
+party allocation, 1-of-n and 2-of-2 transactions, a signers change and an organization accepting a CNTN mint offer. The
+README's organization section lists what was verified ("Verified on DevNet").
+
+- **Every organization approval that met its threshold was refused as superseded** (`STATE_CONFLICT`): Privy names an
+  intent's members without `did:privy:` (`authorization_details[].members[].user_id`) while the key quorum's
+  `user_ids` carry it, and the SDK compared them exactly, counting no approval. Privy user IDs are now compared with and
+  without that exact prefix as one wherever members or approvers meet the quorum: the approval count before a signed
+  intent executes, the signers-change quorum comparison and its binding digest, the wallet-open owner check, the
+  approval users and `createPrivyNodeOrganizationQuorum`'s resume. A signer who is not a current member still never
+  counts, and a quorum naming one user in both forms is refused (`INVALID_SIGNING_REQUEST`).
+- **Approvals are read in Privy's live shape**: one entry `{ threshold, members, display_name }` with no
+  `threshold_met` and no `key_quorum_id`, members `{ type: "user", user_id, signed_at }`. A `signed_at` that is `null`
+  or absent is unsigned alike, and the owner quorum's approvals are counted from `signed_at` only, never from a
+  `threshold_met`. The tests' fake Privy now answers this shape.
+- **`rejectIntent` (`/privy-node`) always failed with HTTP 415**: `@privy-io/node` 0.42's `intents.reject` posts no
+  body, which Privy refuses. The adapter now sends an empty JSON body. A 415 from Privy is reported as a request-shape
+  error (`INVALID_SIGNING_REQUEST`, category `schema`, outcome `not-submitted`, not retryable), never as transient.
+  The JSON body has not yet run live.
+- **Privy policy refusals are `PRIVY_POLICY_DENIED`** (the reserved code): a synchronous raw sign Privy answers with
+  400, and an organization's raw-sign intent that ends `failed` with `action_result.status_code` 400 (Privy enforces a
+  wallet's `policy_ids` on canton raw signing). Not retryable, nothing was signed; `safeContext.privyStatus` is 400.
+  `PrivyRawSignIntentRecord` gains the optional `actionStatusCode`. A provider reports it as -32000 with
+  `backendCode: "PRIVY_POLICY_DENIED"` and `category: "not-allowed"`.
+- **No intent expiry beyond 72 hours.** Privy honoured 24 and 72 hours exactly and refused 7 and 30 days with 400.
+  `organization.maxPartyTtlMs` and a party proposal's `ttlMs` (was up to 7 days) and a signers proposal's `ttlMs` (was
+  up to 7 days) are now at most 72 hours. The `/privy-node` adapter refuses an intent expiry more than 72 hours away
+  before any request, and reports a 400 on an intent's creation as `INVALID_SIGNING_REQUEST` (nothing was created).
+- **`createPrivyNodeOrganizationQuorum` failed for a `policyName` of 51 to 100 characters**: it reused the name for the
+  policy's rule, which Privy caps at 50. The rule name is now `policyName` shortened to 50 characters, or the new
+  optional `policyRuleName` (at most 50).
+
 ### Ledger-neutral core
 
 ### Protocol and semantics

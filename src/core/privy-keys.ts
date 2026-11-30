@@ -157,3 +157,17 @@ export function deriveCantonPrivyStableId(
   const digest = bytesToBase64Url(sha256(input));
   return `${normalizedPrefix}_${digest}`;
 }
+
+const PRIVY_DID_PREFIX = "did:privy:";
+
+/**
+ * A Privy user ID in one form: without its `did:privy:` prefix. Privy names a user `did:privy:<id>` in a key quorum's
+ * `user_ids`, but an intent's `authorization_details` names the same member without the prefix (seen live on DevNet,
+ * 30 November 2026), so every comparison of user IDs goes through this form. Only that exact, case-sensitive prefix is
+ * removed: two different IDs never compare equal.
+ */
+export function canonicalPrivyUserId(userId: string): string {
+  return userId.startsWith(PRIVY_DID_PREFIX)
+    ? userId.slice(PRIVY_DID_PREFIX.length)
+    : userId;
+}

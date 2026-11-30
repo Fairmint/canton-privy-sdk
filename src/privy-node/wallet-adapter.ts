@@ -14,10 +14,12 @@ import type {
   CantonPrivyServerWalletAdapter,
   PrivyServerWalletRecord,
 } from "../server/managed/types.js";
+import { PRIVY_INTENT_MAX_TTL_MS } from "../core/privy-limits.js";
 import type { PrivyNodeClient } from "./client.js";
 import {
   isRecord,
   MAX_LISTED_INTENTS,
+  privyErrorStatus,
   privyFailure,
   readKeyQuorum,
   readQuorumApprovals,
@@ -78,13 +80,22 @@ export interface PrivyNodeServerWalletAdapterOptions {
  *   `action_result.status_code`); any other intent (a wallet or policy intent, a key-quorum delete, an update body with
  *   other fields) to an `OTHER` record, which never matches a ticket. Approvals name who signed: user IDs and key
  *   members' public keys. Anything else is `PRIVY_INVALID_RESPONSE`, never a closed intent.
- * - A Privy failure is `PRIVY_UNAVAILABLE` with `safeContext.privyStatus` (the HTTP status) only, and no `cause`.
+ * - Intent expiries: `createRawSignIntent` and `createKeyQuorumUpdateIntent` refuse an `expiresAtMs` more than 72 hours
+ *   away (`INVALID_SIGNING_REQUEST`, before any request): Privy honoured 72 hours and refused 7 days on DevNet. A 400
+ *   on an intent's creation is `INVALID_SIGNING_REQUEST` too (nothing was created), never transient.
+ * - `rejectIntent` sends an empty JSON body: without one Privy answers 415, which `@privy-io/node` 0.42's
+ *   `intents.reject` provokes by default.
+ * - A synchronous `rawSign` Privy refuses with 400 is `PRIVY_POLICY_DENIED` (Privy enforces the wallet's `policy_ids` on
+ *   canton raw signing). A 415 anywhere is `INVALID_SIGNING_REQUEST` with category `schema` (a request-shape bug, not
+ *   retryable). Any other Privy failure is `PRIVY_UNAVAILABLE` with `safeContext.privyStatus` (the HTTP status) only,
+ *   and no `cause`.
  *
- * What ran live: apiv2's own organization adapter (not this one) verified on Privy's DevNet the request shapes and
- * these response facts: the signature at `action_result.response_body.data.signature`, `expires_at` in milliseconds
- * equal to the requested expiry, intent type `RAW_SIGN`, the approvals read through the owner `key_quorum` entry, the
- * quorum-owned policy shape and key-quorum create deduplication. This adapter itself, including the synchronous quorum
- * `rawSign` and the key-reference `authorizeIntent`, is tested against a fake Privy only until it runs on DevNet.
+ * What ran live (Privy's dev app and Canton DevNet, 30 November 2026, through apiv2's organizations on this adapter):
+ * party allocation, 1-of-n and 2-of-2 transactions, a signers change (add, remove, raise the threshold) and an
+ * organization accepting a CNTN mint offer; the approvals' shape (one entry `{ threshold, members, display_name }`,
+ * members `{ type: "user", user_id, signed_at }` with `user_id` without `did:privy:`), the policy refusal as 400, the
+ * expiry cap and the reject's 415. The reject's JSON body and the synchronous quorum `rawSign` are tested against a fake
+ * Privy only until they run live.
  */
 export function createPrivyNodeServerWalletAdapter(
   options: PrivyNodeServerWalletAdapterOptions,
@@ -238,15 +249,44 @@ export function createPrivyNodeServerWalletAdapter(
     call: () => PromiseLike<IntentResponse>,
     action: string,
     signFnFailed: () => boolean = () => false,
+    creation = false,
   ): Promise<PrivyIntentRecord> {
     let raw: unknown;
     try {
       raw = await call();
     } catch (error) {
       if (signFnFailed()) throw signFnFailure();
+      // Privy refused to open the intent (an expiry beyond its cap answers 400): nothing was created, never transient.
+      if (creation && privyErrorStatus(error) === 400) {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          `Privy refused the ${action} request (HTTP 400); no intent was created.`,
+          { safeContext: { privyStatus: 400 } },
+        );
+      }
       throw privyFailure(error, "raw-sign", action);
     }
     return toIntentRecord(raw);
+  }
+
+  /** The intent's `request_expiry`: whole Unix milliseconds, at most {@link PRIVY_INTENT_MAX_TTL_MS} from now. */
+  function intentExpiry(expiresAtMs: unknown): number {
+    if (typeof expiresAtMs !== "number" || !Number.isSafeInteger(expiresAtMs)) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        "expiresAtMs must be a whole number of Unix milliseconds.",
+      );
+    }
+    if (expiresAtMs > Date.now() + PRIVY_INTENT_MAX_TTL_MS) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        "expiresAtMs is more than 72 hours away: Privy refuses longer intent expiries (it refused 7 days on DevNet).",
+      );
+    }
+    return expiresAtMs;
   }
 
   return {
@@ -347,6 +387,16 @@ export function createPrivyNodeServerWalletAdapter(
         // @privy-io/node calls the context's `sign_fns` (a KMS key) before any HTTP request. No cause: a KMS error may
         // name its key handle.
         if (tracked.failed()) throw signFnFailure();
+        // Privy enforces the wallet's `policy_ids` on canton raw signing and answers a refusal with 400 (seen live on
+        // DevNet): nothing was signed, and retrying cannot change the answer.
+        if (privyErrorStatus(error) === 400) {
+          throw new CantonPrivyError(
+            "PRIVY_POLICY_DENIED",
+            "raw-sign",
+            "Privy refused to sign (HTTP 400): the wallet's Privy policy denied the signature, or Privy found the request invalid. Not a transient failure.",
+            { safeContext: { privyStatus: 400 } },
+          );
+        }
         throw privyFailure(error, "raw-sign", "raw signing");
       }
       if (
@@ -364,14 +414,7 @@ export function createPrivyNodeServerWalletAdapter(
     },
 
     async createRawSignIntent({ walletId, payloadHex, expiresAtMs }) {
-      const requestExpiry = expiresAtMs;
-      if (!Number.isSafeInteger(requestExpiry)) {
-        throw new CantonPrivyError(
-          "INVALID_SIGNING_REQUEST",
-          "input",
-          "expiresAtMs must be a whole number of Unix milliseconds.",
-        );
-      }
+      const requestExpiry = intentExpiry(expiresAtMs);
       // Privy's intent create takes no abort signal or idempotency key; the core races the abort itself.
       return intentCall(
         () =>
@@ -380,6 +423,8 @@ export function createPrivyNodeServerWalletAdapter(
             request_expiry: requestExpiry,
           }),
         "intent creation",
+        undefined,
+        true,
       );
     },
 
@@ -425,9 +470,12 @@ export function createPrivyNodeServerWalletAdapter(
     },
 
     async rejectIntent({ intentId, signal }) {
+      // An empty JSON body: without one, @privy-io/node 0.42 sends no body and Privy answers 415 (seen live on DevNet).
       return intentCall(
         () =>
-          client.intents().reject(intentId, signal ? { signal } : undefined),
+          client
+            .intents()
+            .reject(intentId, { body: {}, ...(signal ? { signal } : {}) }),
         "intent rejection",
       );
     },
@@ -439,14 +487,7 @@ export function createPrivyNodeServerWalletAdapter(
       authorizationPublicKeysDer,
       expiresAtMs,
     }) {
-      const requestExpiry = expiresAtMs;
-      if (!Number.isSafeInteger(requestExpiry)) {
-        throw new CantonPrivyError(
-          "INVALID_SIGNING_REQUEST",
-          "input",
-          "expiresAtMs must be a whole number of Unix milliseconds.",
-        );
-      }
+      const requestExpiry = intentExpiry(expiresAtMs);
       // The whole end state, so the update means the same whatever Privy's PATCH keeps; never `display_name`, which the
       // app may use to tell its organizations apart. Privy's intent create takes no abort signal; the core races it.
       return intentCall(
@@ -459,6 +500,8 @@ export function createPrivyNodeServerWalletAdapter(
             request_expiry: requestExpiry,
           }),
         "key quorum intent creation",
+        undefined,
+        true,
       );
     },
 

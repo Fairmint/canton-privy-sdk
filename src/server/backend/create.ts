@@ -240,7 +240,7 @@ export async function createCantonPrivyServer<TCaller>(
     organizationPartyMaxTtlMs > ORGANIZATION_PARTY_MAX_TTL_MS
   ) {
     throw invalidOption(
-      "organization.maxPartyTtlMs must be between 15 minutes and 7 days.",
+      "organization.maxPartyTtlMs must be between 15 minutes and 72 hours (Privy's longest intent expiry).",
     );
   }
   const maxPageSize = options.maxPageSize ?? DEFAULT_MAX_PAGE_SIZE;

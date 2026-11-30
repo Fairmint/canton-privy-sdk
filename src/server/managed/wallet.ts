@@ -7,7 +7,10 @@ import {
   type CantonPrivyErrorCode,
   type CantonPrivyErrorPhase,
 } from "../../core/errors.js";
-import { deriveCantonPrivyStableId } from "../../core/privy-keys.js";
+import {
+  canonicalPrivyUserId,
+  deriveCantonPrivyStableId,
+} from "../../core/privy-keys.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { throwIfAborted } from "../../provider/seam.js";
 import type { CantonPrivyBackend } from "../backend/options.js";
@@ -116,6 +119,10 @@ export function validateKeyQuorumOwner(
     `${label}.keyQuorumId`,
   );
   const userIds = validateIdList(value["userIds"], `${label}.userIds`);
+  // One user named in both forms (with and without `did:privy:`) is one member, never two.
+  if (new Set(userIds.map(canonicalPrivyUserId)).size !== userIds.length) {
+    throw invalid(`${label}.userIds names one user twice.`);
+  }
   const keys = value["authorizationPublicKeysDer"];
   if (!Array.isArray(keys)) {
     throw invalid(`${label}.authorizationPublicKeysDer must be a list.`);

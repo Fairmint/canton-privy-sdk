@@ -1103,6 +1103,37 @@ Two runnable examples take every step against an in-memory Privy and participant
 functions: `npm --prefix demo run org:one-signer` and `npm --prefix demo run org:m-of-n`
 ([`demo/server/organization`](demo/server/organization), see [Demo](#demo)).
 
+### Verified on DevNet
+
+Checked live on Privy's dev app and Canton DevNet on 30 November 2026, through apiv2's organizations (preview 1871):
+
+- **Passed end to end:** party allocation on the approval that met the threshold; a 1-of-n transaction; a signers change
+  (add a member, remove one, raise the threshold to 2), each executing once the current threshold approved and the
+  wallet reading back as exactly the new signers, with the same wallet, key and party; a 2-of-2 transaction pending at
+  one approval and executing at two; and an organization accepting a CNTN mint offer.
+- **Approvals.** An executed raw-sign intent's `authorization_details` is one entry `{ threshold, members,
+display_name }`, with no `threshold_met` and no `key_quorum_id`. Each member is `{ type: "user", user_id,
+signed_at }`: `user_id` **without** `did:privy:` while the quorum's `user_ids` carry it, `signed_at` a number once
+  signed and `null` before. The SDK compares user IDs with and without that exact prefix as one, counts approvals from
+  `signed_at` only, and refuses a quorum that names one user in both forms.
+- **Removed members.** A member removed from the quorum who approves an intent opened before the change gets HTTP 400
+  and the intent does not execute. Privy does **not** close open intents when the quorum changes: they stay pending
+  until they expire, so the SDK still closes and refuses an intent its current signers did not approve.
+- **Expiries.** Privy honours an intent `request_expiry` exactly at 24 and 72 hours and refuses 7 and 30 days with 400
+  (its cap lies somewhere from 72 hours up to 7 days). The SDK never requests more than 72 hours: a party or signers
+  proposal is at most 72 hours, an organization transaction at most 24 hours (Canton's preparation tolerance).
+- **Policies.** Privy enforces a wallet's `policy_ids` on canton raw signing. A refusal is HTTP 400 on a synchronous
+  raw sign, or an intent ending `failed` with `action_result.status_code` 400; both are `PRIVY_POLICY_DENIED`, not a
+  transient failure. A policy rule name is at most 50 characters (a policy name 100), so
+  `createPrivyNodeOrganizationQuorum` shortens `policyName` for its rule unless `policyRuleName` is given.
+- **The app secret alone** cannot act for a quorum-owned wallet: a raw sign, a quorum update and a policy update or
+  delete get 401, an owner change 403. A key-quorum update is a `PATCH` (omitted fields are kept), and authorization-key
+  members are base64 DER SPKI, returned byte for byte.
+- **Rejecting an intent** needs a JSON body: Privy answers 415 to `POST /v1/intents/:id/reject` without one, which is
+  what `@privy-io/node` 0.42's `intents.reject` sends by default. The `/privy-node` adapter sends `{}`; a 415 is reported
+  as a request-shape error (`INVALID_SIGNING_REQUEST`, category `schema`), never as transient. This fix has not yet run
+  live.
+
 ### Who owns what
 
 - **The SDK owns Canton and CNTN:** the party topology and its multi-hash, the prepared transaction and its hash,
@@ -1195,7 +1226,7 @@ const server = await createCantonPrivyServer({
     keyQuorum: async ({ account }) =>
       (await findOrganizationByParty(account.partyId)).keyQuorum,
     // maxTtlMs: 24 * 60 * 60_000, // the default and the maximum
-    // maxPartyTtlMs: 7 * 24 * 60 * 60_000, // party proposals: the default and the maximum
+    // maxPartyTtlMs: 72 * 60 * 60_000, // party proposals: the default and the maximum (Privy's intent expiry cap)
   },
 });
 ```
@@ -1339,7 +1370,8 @@ await org.rejectTransaction({ caller: { userId: "did:privy:alice" }, ticket });
   when no execute was ever accepted, and stops any later one. A still `pending` or `processing` intent closes it only
   once the authenticated operation expired by the backend's own clock, so a live operation is never closed. Only then is a rejected intent `USER_REJECTED`, an
   expired one (or an unsigned one past the prepared operation's expiry) `SIGNING_REQUEST_EXPIRED`, a failed or
-  dismissed one `PRIVY_SIGNING_FAILED`: nothing was submitted and nothing can be, so the organization may propose
+  dismissed one `PRIVY_SIGNING_FAILED` (`PRIVY_POLICY_DENIED` when Privy's policy for the wallet refused the signature:
+  the intent `failed` with HTTP 400): nothing was submitted and nothing can be, so the organization may propose
   again. When the operation was already claimed, the answer is -32002 (outcome unknown): the store cannot tell an
   execute from an earlier close, so **keep the first answer**; a later resume, approval or rejection of a closed
   operation is -32002 as well. `org.rejectTransaction` closes the operation too. It is -32002 when the
@@ -1535,7 +1567,7 @@ await org.createWallet();
 const proposal = await org.proposeParty({
   caller: { userId: "did:privy:alice" },
   partyHint: "acme", // required: an app label, checked before Privy is asked
-  ttlMs: 3 * 24 * 60 * 60_000, // required: from 1 minute to organization.maxPartyTtlMs (7 days at most)
+  ttlMs: 3 * 24 * 60 * 60_000, // required: from 1 minute to organization.maxPartyTtlMs (72 hours at most)
 });
 if (proposal.status === "pending") await db.saveProposal(proposal.ticket); // plain JSON, no secret
 
@@ -1557,11 +1589,11 @@ await org.rejectParty({ caller: { userId: "did:privy:alice" }, ticket });
 - **Party ID.** `ticket.prepared.partyId` (and `status.partyId`): `partyHint::fingerprint` of the wallet's key. The
   calls after the proposal take no `partyId`: the ticket names it, and it must be in the wallet key's namespace.
 - **Lifetime.** `ttlMs` is the proposal's lifetime and the intent's expiry, capped by the backend's
-  `organization.maxPartyTtlMs` (default and maximum 7 days). Canton sets no deadline between generating a party's
+  `organization.maxPartyTtlMs` (default and maximum 72 hours). Canton sets no deadline between generating a party's
   topology and allocating it: `generateExternalPartyTopology` builds a serial-1 `Replace` transaction with no timestamp,
   and `allocateExternalParty` checks only that serial and the synchronizer's current protocol version. So the bound is
-  Privy's intent expiry. Privy defaults it to 72 hours and documents no maximum. If Privy refuses a longer
-  `request_expiry`, lower `ttlMs`. A synchronizer upgrade between the proposal and the allocation makes the allocation
+  Privy's intent expiry, which Privy honoured at 72 hours and refused at 7 days on DevNet
+  ([Verified on DevNet](#verified-on-devnet)); the SDK never requests more than 72 hours. A synchronizer upgrade between the proposal and the allocation makes the allocation
   fail; the organization then proposes again.
 - **The topology is the backend's, checked.** The proposal looks the party up first (`findParty`; a failing lookup is
   the proposal's error, never a proposal without one), and the backend's `prepareParty` checks the participant's
@@ -1579,7 +1611,7 @@ await org.rejectParty({ caller: { userId: "did:privy:alice" }, ticket });
   through plain onboarding.
 - **Outcomes.** `pending` (with Privy's `approvals`), or `allocated` with outcome `created` or `already-existed`
   (this call allocated it). A rejected, expired, failed or dismissed proposal is closed in the replay store first, then
-  reported as `USER_REJECTED`, `SIGNING_REQUEST_EXPIRED` or `PRIVY_SIGNING_FAILED`: nothing was allocated, and this
+  reported as `USER_REJECTED`, `SIGNING_REQUEST_EXPIRED`, `PRIVY_POLICY_DENIED` or `PRIVY_SIGNING_FAILED`: nothing was allocated, and this
   proposal can never be. Propose the party again; the new proposal is claimed apart. A second resume or approval
   after the allocation allocates nothing: the proposal is already claimed. When the backend's `findParty` finds the party
   on the participant, the answer is `allocated` with outcome `recovered`; when the lookup fails or does not find it, it
@@ -1651,7 +1683,7 @@ const { ticket } = await org.proposeSigners({
     userIds: ["did:privy:alice", "did:privy:carol", "did:privy:dave"], // Bob replaced by Dave
     authorizationPublicKeysDer: [], // the whole end state: keys too (the app's own key may be one)
   },
-  ttlMs: 3 * 24 * 60 * 60_000, // required: from 1 minute to 7 days
+  ttlMs: 3 * 24 * 60 * 60_000, // required: from 1 minute to 72 hours
 });
 // Store the ticket. Each current signer approves (or in Privy's dashboard):
 const status = await org.approveSigners({
@@ -1753,7 +1785,7 @@ const { keyQuorum, policyId, displayName } =
     threshold: 2,
     organizationId: organization.id, // the app's own stable, unique ID for the organization
     displayName: "Acme", // at most 50 characters; Privy's name is "Acme · " and a hash of organizationId
-    policyName: "Acme canton signatures", // at most 100 characters
+    policyName: "Acme canton signatures", // at most 100 characters; its rule name is shortened to 50 (or pass policyRuleName)
   });
 // Store keyQuorum and policyId with the organization, then:
 const wallet = {

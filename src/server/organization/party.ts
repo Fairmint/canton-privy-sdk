@@ -145,8 +145,8 @@ export type ProposeCantonPrivyOrganizationPartyOptions<TAuth> =
  * allocates the party. Server only.
  *
  * Returns `pending` with the ticket to store. `ttlMs` is required, from 1 minute to the backend's
- * `organization.maxPartyTtlMs` (7 days at most), and is also the intent's expiry. Canton sets no deadline on a party
- * topology, so the bound is only how long the members may take. Nothing is signed or allocated yet.
+ * `organization.maxPartyTtlMs` (72 hours at most: Privy refused a 7-day intent expiry on DevNet), and is also the
+ * intent's expiry. Canton sets no deadline on a party topology, so the bound is only how long the members may take. Nothing is signed or allocated yet.
  *
  * The wallet must exist: create it first with `server.organization(spec).createWallet()`. A missing one is
  * `MANAGED_WALLET_REQUIRES_RECOVERY`, and nothing is created.
@@ -163,7 +163,9 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
     ttlMs < MIN_ORGANIZATION_TTL_MS ||
     ttlMs > ORGANIZATION_PARTY_MAX_TTL_MS
   ) {
-    throw invalid("ttlMs must be an integer from 1 minute to 7 days.");
+    throw invalid(
+      "ttlMs must be an integer from 1 minute to 72 hours (Privy's longest intent expiry).",
+    );
   }
   // Before any Privy, policy or ledger call, as for a synchronous managed onboarding.
   const partyHint = readManagedPartyHint(options.partyHint);
@@ -277,8 +279,8 @@ export type ResumeCantonPrivyOrganizationPartyOptions<TAuth> =
  * proposal in the replay store so it is allocated at most once. Server only; any instance holding the backend's
  * secret can resume any ticket.
  *
- * Returns `pending` until then, or `allocated`. Throws `USER_REJECTED`, `SIGNING_REQUEST_EXPIRED` or
- * `PRIVY_SIGNING_FAILED` as `server.organization(spec).resumeTransaction()` does: nothing was allocated by this
+ * Returns `pending` until then, or `allocated`. Throws `USER_REJECTED`, `SIGNING_REQUEST_EXPIRED`,
+ * `PRIVY_POLICY_DENIED` or `PRIVY_SIGNING_FAILED` as `server.organization(spec).resumeTransaction()` does: nothing was allocated by this
  * proposal, and it can no longer be, so the organization may propose again. A resume after the allocation never
  * allocates again: the proposal is already claimed, so it is `allocated` with outcome `recovered` when the backend's
  * `findParty` finds the party on the participant, and -32002 (outcome unknown) when the lookup fails or does not find

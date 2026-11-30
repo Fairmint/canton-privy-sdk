@@ -51,9 +51,16 @@ export interface PrivyNodeClient {
       intentId: string,
       input: PrivyIntentsService.AuthorizeInput,
     ): PromiseLike<IntentResponse>;
+    /**
+     * `POST /v1/intents/:id/reject`. Privy answers 415 to a request without a JSON body (seen live on DevNet), which
+     * `@privy-io/node` 0.42 sends unless `options.body` is given; the adapter passes `{}`.
+     */
     reject(
       intentId: string,
-      options?: { signal?: AbortSignal },
+      options?: {
+        body?: Readonly<Record<string, never>>;
+        signal?: AbortSignal;
+      },
     ): PromiseLike<IntentResponse>;
     updateKeyQuorum(
       keyQuorumId: string,

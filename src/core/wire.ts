@@ -115,7 +115,7 @@ export interface CantonPrivyRpcOps {
       /**
        * An organization's party proposal (a key-quorum wallet's party, approved over time): the backend asks its
        * `policy.organization.actor` hook (`propose`, kind `party`), and `ttlMs` may be up to its
-       * `organization.maxPartyTtlMs` (7 days at most). Refused by a backend without `organization`, and required for
+       * `organization.maxPartyTtlMs` (72 hours at most). Refused by a backend without `organization`, and required for
        * an account the backend's `policy.account` marks an organization's.
        */
       readonly organization?: { readonly ttlMs?: number };

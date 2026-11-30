@@ -189,6 +189,7 @@ function codeForRpc(error: CantonProviderError): CantonPrivyErrorCode {
   if (error.code === CODES.disconnected) return "SIGNING_ABORTED";
   const backendCode = error.data?.["backendCode"];
   if (backendCode === "MANAGED_POLICY_DENIED") return "MANAGED_POLICY_DENIED";
+  if (backendCode === "PRIVY_POLICY_DENIED") return "PRIVY_POLICY_DENIED";
   if (backendCode === "QUORUM_APPROVALS_INSUFFICIENT") {
     return "QUORUM_APPROVALS_INSUFFICIENT";
   }

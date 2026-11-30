@@ -169,12 +169,26 @@ export function toIntentRecord(raw: unknown): PrivyIntentRecord {
       if (typeof signature !== "string" || !signature) throw invalidIntent();
       signatureHex = signature;
     }
+    // A `failed` intent whose action answered 400 is Privy's policy refusing the signature (seen live on DevNet).
+    const actionStatusCode: unknown = field(
+      raw,
+      "action_result",
+      "status_code",
+    );
+    if (
+      actionStatusCode !== undefined &&
+      (typeof actionStatusCode !== "number" ||
+        !Number.isSafeInteger(actionStatusCode))
+    ) {
+      throw invalidIntent();
+    }
     return {
       ...common,
       intentType: "RAW_SIGN",
       walletId: resourceId,
       hashHex,
       ...(signatureHex !== undefined ? { signatureHex } : {}),
+      ...(typeof actionStatusCode === "number" ? { actionStatusCode } : {}),
       ...approvals(),
     };
   }
@@ -278,11 +292,20 @@ function keyQuorumUpdate(
 
 /**
  * Privy's `authorization_details`, per quorum: its threshold, how many members approved, and who (user IDs and key
- * members' public keys with a `signed_at`). Privy may report the wallet's owner quorum as one entry whose single member
- * is that `key_quorum`; such an entry is read through to the quorum's own ID, threshold and members (the "1 of 2" a page
- * shows); a nested quorum among that owner quorum's members is `PRIVY_INVALID_RESPONSE`, since the core refuses a
- * wallet whose quorum nests quorums. In any other entry a nested quorum member counts once its threshold is met, and
- * names nobody.
+ * members' public keys with a numeric `signed_at`).
+ *
+ * The shape Privy answered on DevNet (30 November 2026, every executed and pending raw-sign intent read): one entry
+ * `{ threshold, members, display_name }` for the wallet's owner quorum, with no `threshold_met` and no
+ * `key_quorum_id`; each member `{ type: "user", user_id, signed_at }`, its `user_id` without `did:privy:` (the quorum's
+ * `user_ids` carry it; the core compares both forms as one) and `signed_at` a number once that member signed, `null`
+ * before. A `signed_at` that is `null` or absent is unsigned alike. Who approved is counted from `signed_at` only, never
+ * from a `threshold_met`.
+ *
+ * Also read, for other answers Privy may give: a key member `{ type: "key", public_key, signed_at }`; an entry whose
+ * single member is the owner `key_quorum`, read through to that quorum's threshold and members (a nested quorum among
+ * them is `PRIVY_INVALID_RESPONSE`, since the core refuses a wallet whose quorum nests quorums); in any other entry a
+ * nested quorum member, counted from its own members' `signed_at` against its threshold when it lists them, else from
+ * its `threshold_met`, naming nobody.
  */
 function intentApprovals(details: unknown): PrivyIntentApproval[] {
   if (!Array.isArray(details)) throw invalidIntent();
@@ -296,18 +319,41 @@ function intentApprovals(details: unknown): PrivyIntentApproval[] {
     if (!Array.isArray(value) || !value.every(isRecord)) throw invalidIntent();
     return value as Record<string, unknown>[];
   };
+  /** A user or key member: signed once `signed_at` is a number; `null` and absent are unsigned alike. */
+  const signedMember = (member: Record<string, unknown>): boolean => {
+    if (
+      member.signed_at != null &&
+      (typeof member.signed_at !== "number" ||
+        !Number.isFinite(member.signed_at))
+    ) {
+      throw invalidIntent();
+    }
+    const id = member.type === "user" ? member.user_id : member.public_key;
+    if (typeof id !== "string" || !id) throw invalidIntent();
+    return typeof member.signed_at === "number";
+  };
   const signed = (member: Record<string, unknown>): boolean => {
     if (member.type === "user" || member.type === "key") {
-      if (member.signed_at !== null && typeof member.signed_at !== "number") {
-        throw invalidIntent();
-      }
-      const id = member.type === "user" ? member.user_id : member.public_key;
-      if (typeof id !== "string" || !id) throw invalidIntent();
-      return typeof member.signed_at === "number";
+      return signedMember(member);
     }
     if (member.type === "key_quorum") {
-      if (typeof member.threshold_met !== "boolean") throw invalidIntent();
-      return member.threshold_met;
+      if (member.members !== undefined) {
+        const inner = membersOf(member.members);
+        if (
+          inner.some((entry) => entry.type !== "user" && entry.type !== "key")
+        ) {
+          throw invalidIntent();
+        }
+        const needed = threshold(member.threshold ?? 1);
+        return inner.filter(signedMember).length >= Math.max(needed, 1);
+      }
+      if (
+        member.threshold_met !== undefined &&
+        typeof member.threshold_met !== "boolean"
+      ) {
+        throw invalidIntent();
+      }
+      return member.threshold_met === true;
     }
     throw invalidIntent();
   };
@@ -343,10 +389,17 @@ function intentApprovals(details: unknown): PrivyIntentApproval[] {
         throw invalidIntent();
       }
       const keyQuorumId: unknown = only.key_quorum_id;
-      if (typeof keyQuorumId !== "string" || !keyQuorumId) {
+      if (
+        keyQuorumId !== undefined &&
+        (typeof keyQuorumId !== "string" || !keyQuorumId)
+      ) {
         throw invalidIntent();
       }
-      return tally(threshold(only.threshold), inner, keyQuorumId);
+      return tally(
+        threshold(only.threshold),
+        inner,
+        typeof keyQuorumId === "string" ? keyQuorumId : undefined,
+      );
     }
     return tally(threshold(entry.threshold), members);
   });
@@ -361,9 +414,23 @@ export function field(value: unknown, ...path: readonly string[]): unknown {
   return current;
 }
 
+/** The HTTP status of a Privy API error (`@privy-io/node`'s `APIError`), or undefined for anything else. */
+export function privyErrorStatus(error: unknown): number | undefined {
+  return isRecord(error) &&
+    "status" in error &&
+    "headers" in error &&
+    typeof error.status === "number"
+    ? error.status
+    : undefined;
+}
+
 /**
- * A Privy failure as `PRIVY_UNAVAILABLE`, without Privy's error: its message echoes the response body, and it carries
- * the response headers. Retryable for a connection failure, 408, 429 and 5xx.
+ * A Privy failure, without Privy's error: its message echoes the response body, and it carries the response headers.
+ *
+ * - HTTP 415 (Unsupported Media Type) is a request whose shape Privy does not accept: an SDK bug or a version mismatch
+ *   with Privy's API, never transient. `INVALID_SIGNING_REQUEST` with category `schema`, outcome `not-submitted` (Privy
+ *   refused the request before acting on it), not retryable. Seen live on DevNet: `intents.reject` without a JSON body.
+ * - Anything else is `PRIVY_UNAVAILABLE`, retryable for a connection failure, 408, 429 and 5xx.
  */
 export function privyFailure(
   error: unknown,
@@ -373,8 +440,19 @@ export function privyFailure(
 ): CantonPrivyError {
   if (error instanceof CantonPrivyError) return error;
   const isApiError = isRecord(error) && "status" in error && "headers" in error;
-  const status =
-    isApiError && typeof error.status === "number" ? error.status : undefined;
+  const status = privyErrorStatus(error);
+  if (status === 415) {
+    return new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      phase,
+      `Privy refused the ${action} request's format (HTTP 415): a request-shape bug or a mismatch with Privy's API, not a transient failure.`,
+      {
+        category: "schema",
+        outcome: "not-submitted",
+        safeContext: { ...context, privyStatus: status },
+      },
+    );
+  }
   const retryable =
     status === undefined
       ? isApiError // a connection failure or timeout; a local error is not retried

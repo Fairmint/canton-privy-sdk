@@ -2,7 +2,10 @@
 
 import { CantonPrivyError } from "../../core/errors.js";
 import type { CantonPrivySigningIntent } from "../../core/intent.js";
-import { deriveCantonPrivyStableId } from "../../core/privy-keys.js";
+import {
+  canonicalPrivyUserId,
+  deriveCantonPrivyStableId,
+} from "../../core/privy-keys.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { canonicalCantonPublicKey } from "../../internal/keys.js";
 import type { Cip103SigningSeam } from "../../provider/core.js";
@@ -107,7 +110,12 @@ export function validateQuorumApprovalUsers(
       throw invalid("approvals.users must be { userId, jwt } with a JWT.");
     }
     const userId = validateRequiredString(user["userId"], "approvals userId");
-    if (!quorum.userIds.includes(userId) || userIds.includes(userId)) {
+    // Compared without `did:privy:`, which Privy writes in some answers and not in others.
+    const member = canonicalPrivyUserId(userId);
+    if (
+      !quorum.userIds.some((id) => canonicalPrivyUserId(id) === member) ||
+      userIds.some((id) => canonicalPrivyUserId(id) === member)
+    ) {
       throw invalid(
         "approvals.users must name distinct members of the wallet's key quorum.",
       );

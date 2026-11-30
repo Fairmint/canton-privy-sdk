@@ -51,6 +51,11 @@ import {
   type OrganizationEnv,
 } from "../../../support/privy-organization.js";
 import { ORGANIZATION_SIGNERS_MAX_TTL_MS } from "../../../../src/server/organization/signers.js";
+import {
+  keyQuorumDigest,
+  sameQuorum,
+} from "../../../../src/server/organization/signers-intent.js";
+import { validateKeyQuorumOwner } from "../../../../src/server/managed/wallet.js";
 
 const DAVE = "did:privy:dave";
 const MINT_OFFER =
@@ -342,7 +347,7 @@ describe("proposeCantonPrivyOrganizationSigners", () => {
         },
       ],
       ["a TTL under a minute", { ttlMs: 59_999 }],
-      ["a TTL over 7 days", { ttlMs: ORGANIZATION_SIGNERS_MAX_TTL_MS + 1 }],
+      ["a TTL over 72 hours", { ttlMs: ORGANIZATION_SIGNERS_MAX_TTL_MS + 1 }],
       ["no authorizeActor", { authorizeActor: undefined }],
       [
         "a wallet without keyQuorum",
@@ -1501,5 +1506,43 @@ describe("secrets", () => {
       });
       for (const jwt of Object.values(JWTS)) expect(shown).not.toContain(jwt);
     }
+  });
+});
+
+describe("Privy user IDs with and without did:privy:", () => {
+  // Privy's key quorum names a user `did:privy:<id>`; an intent's authorization_details names the same user without
+  // the prefix (seen live on DevNet, 30 November 2026).
+  const prefixed = {
+    keyQuorumId: "kq-acme",
+    threshold: 2,
+    userIds: ["did:privy:alice", "did:privy:bob"],
+    authorizationPublicKeysDer: [],
+  } as const;
+  const bare = { ...prefixed, userIds: ["bob", "alice"] } as const;
+
+  it("compares quorums and their binding digests as one, but never two different users", async () => {
+    expect(sameQuorum(prefixed, bare)).toBe(true);
+    await expect(keyQuorumDigest(bare)).resolves.toBe(
+      await keyQuorumDigest(prefixed),
+    );
+    const other = { ...prefixed, userIds: ["did:privy:alice", "carol"] };
+    expect(sameQuorum(prefixed, other)).toBe(false);
+    // Only the exact prefix is removed.
+    expect(
+      sameQuorum(prefixed, {
+        ...prefixed,
+        userIds: ["DID:PRIVY:alice", "did:privy:bob"],
+      }),
+    ).toBe(false);
+  });
+
+  it("refuses a declared quorum naming one user in both forms", () => {
+    expect(() =>
+      validateKeyQuorumOwner({
+        ...prefixed,
+        userIds: ["did:privy:alice", "alice"],
+      }),
+    ).toThrow(expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }));
+    expect(validateKeyQuorumOwner(bare).userIds).toEqual(["bob", "alice"]);
   });
 });

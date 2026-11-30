@@ -96,7 +96,10 @@ export interface PrivyIntentApproval {
   readonly approved: number;
   /** The key quorum this entry is, when Privy names it (the wallet's owner quorum or one of its additional signers). */
   readonly keyQuorumId?: string;
-  /** The user members that approved (a `signed_at`). */
+  /**
+   * The user members that approved (a numeric `signed_at`), as Privy names them: an intent's `authorization_details`
+   * names a user without `did:privy:` (seen live on DevNet), the quorum with it. The core compares both forms as one.
+   */
   readonly signedUserIds: readonly string[];
   /** The key members that approved (a `signed_at`), P-256 SPKI DER base64. */
   readonly signedAuthorizationPublicKeysDer: readonly string[];
@@ -118,6 +121,11 @@ export interface PrivyRawSignIntentRecord {
   readonly createdAtMs: number;
   /** `action_result.response_body.data.signature` once `executed`. */
   readonly signatureHex?: string;
+  /**
+   * `action_result.status_code` once Privy ran the request (`executed` or `failed`). A `failed` intent with a 400 is
+   * Privy's policy for the wallet refusing the signature (seen live on DevNet): `PRIVY_POLICY_DENIED`, never transient.
+   */
+  readonly actionStatusCode?: number;
   /**
    * `authorization_details`, per quorum, with who signed. Required: a signed intent executes only once the core counted
    * these against the wallet's current signers, and an answer without them is `PRIVY_INVALID_RESPONSE`.

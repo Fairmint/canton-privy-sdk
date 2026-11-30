@@ -1,5 +1,6 @@
 /** `createCantonPrivyServer`'s options, the server it returns, and the types they take. */
 
+import { PRIVY_INTENT_MAX_TTL_MS } from "../../core/privy-limits.js";
 import type { Cip103Account } from "../../core/cip103-types.js";
 import type { CantonPrivyErrorCategory } from "../../core/errors.js";
 import type {
@@ -64,12 +65,13 @@ export interface CantonPrivyBackend<TAuth> {
 export const ORGANIZATION_MAX_TTL_MS = MAX_PREPARED_TTL_MS;
 
 /**
- * The longest an organization's party proposal may wait for approval: 7 days, the backend's default and maximum
+ * The longest an organization's party proposal may wait for approval: 72 hours, the backend's default and maximum
  * `organization.maxPartyTtlMs`. Canton sets no deadline between generating an external party's topology and allocating
  * it (the topology is a serial-1 `Replace` transaction with no timestamp; `allocateExternalParty` checks only that
- * serial and the synchronizer's protocol version), so the bound is the app's: how long Privy's intent stays open.
+ * serial and the synchronizer's protocol version), so the bound is how long Privy's intent may stay open: Privy refused
+ * a 7-day `request_expiry` on DevNet and honoured 72 hours ({@link PRIVY_INTENT_MAX_TTL_MS}).
  */
-export const ORGANIZATION_PARTY_MAX_TTL_MS = 7 * 24 * 60 * 60_000;
+export const ORGANIZATION_PARTY_MAX_TTL_MS = PRIVY_INTENT_MAX_TTL_MS;
 
 /** What the server's `onError` receives for each error it answers. */
 export interface CantonPrivyServerErrorEvent {
@@ -129,7 +131,7 @@ export interface CantonPrivyServerOrganizationOptions<TCaller> {
   readonly maxTtlMs?: number;
   /**
    * The longest lifetime an organization's party proposal may ask for. Defaults to and at most
-   * {@link ORGANIZATION_PARTY_MAX_TTL_MS} (7 days); at least 15 minutes. A party proposal needs `parties` too.
+   * {@link ORGANIZATION_PARTY_MAX_TTL_MS} (72 hours, Privy's longest verified intent expiry); at least 15 minutes. A party proposal needs `parties` too.
    */
   readonly maxPartyTtlMs?: number;
 }

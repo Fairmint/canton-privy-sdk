@@ -269,12 +269,21 @@ function parseIntentRecord(
       if (signatureHex !== undefined && typeof signatureHex !== "string") {
         throw invalid();
       }
+      const actionStatusCode = value["actionStatusCode"];
+      if (
+        actionStatusCode !== undefined &&
+        (typeof actionStatusCode !== "number" ||
+          !Number.isSafeInteger(actionStatusCode))
+      ) {
+        throw invalid();
+      }
       return Object.freeze({
         ...common,
         intentType: "RAW_SIGN",
         walletId: text(value["walletId"]),
         hashHex: text(value["hashHex"]),
         ...(signatureHex !== undefined ? { signatureHex } : {}),
+        ...(actionStatusCode !== undefined ? { actionStatusCode } : {}),
         approvals: readApprovals(),
       });
     }

@@ -2,7 +2,10 @@
 
 import type { KeyQuorum, Policy } from "@privy-io/node";
 import { CantonPrivyError } from "../core/errors.js";
-import { deriveCantonPrivyStableId } from "../core/privy-keys.js";
+import {
+  canonicalPrivyUserId,
+  deriveCantonPrivyStableId,
+} from "../core/privy-keys.js";
 import type { PrivyKeyQuorumOwner } from "../server/managed/types.js";
 import type { PrivyNodeClient } from "./client.js";
 import {
@@ -29,6 +32,9 @@ const MAX_QUORUM_DISPLAY_NAME = 50;
 /** Privy's limit for a policy name. */
 const MAX_POLICY_NAME = 100;
 
+/** Privy's limit for a policy rule name: a 54-character rule name was refused live on DevNet (30 November 2026). */
+const MAX_POLICY_RULE_NAME = 50;
+
 /** The longest `organizationId` accepted. */
 const MAX_ORGANIZATION_ID = 256;
 
@@ -53,6 +59,11 @@ export interface PrivyNodeOrganizationQuorumOptions {
   readonly displayName: string;
   /** The policy's name in Privy's dashboard, at most 100 characters. */
   readonly policyName: string;
+  /**
+   * The name of the policy's one rule, at most 50 characters (Privy's limit for a rule name, lower than a policy
+   * name's). Defaults to `policyName` shortened to 50 characters (never inside a character).
+   */
+  readonly policyRuleName?: string;
   /** A quorum this call created before for this organization, whose policy could not be created: resume with it. */
   readonly keyQuorumId?: string;
 }
@@ -102,7 +113,9 @@ export async function createPrivyNodeOrganizationQuorum(
     !userIds.every(
       (id: unknown) => typeof id === "string" && id.trim() === id && id !== "",
     ) ||
-    new Set(userIds).size !== userIds.length
+    // One user with and without `did:privy:` is one user (Privy writes both forms).
+    new Set(userIds.map((id: string) => canonicalPrivyUserId(id))).size !==
+      userIds.length
   ) {
     throw invalid("userIds must be distinct, non-empty Privy user IDs.");
   }
@@ -138,6 +151,14 @@ export async function createPrivyNodeOrganizationQuorum(
     MAX_POLICY_NAME,
     "policyName",
   );
+  const policyRuleName =
+    input.policyRuleName === undefined
+      ? shortenName(policyName, MAX_POLICY_RULE_NAME)
+      : boundedName(
+          input.policyRuleName,
+          MAX_POLICY_RULE_NAME,
+          "policyRuleName",
+        );
   if (
     input.keyQuorumId !== undefined &&
     (typeof input.keyQuorumId !== "string" || !input.keyQuorumId.trim())
@@ -162,7 +183,12 @@ export async function createPrivyNodeOrganizationQuorum(
       found.authorizationPublicKeysDer.length > 0 ||
       (found.nestedKeyQuorumIds ?? []).length > 0 ||
       found.userIds.length !== members.length ||
-      !members.every((id) => found.userIds.includes(id))
+      !members.every((id) =>
+        found.userIds.some(
+          (foundId) =>
+            canonicalPrivyUserId(foundId) === canonicalPrivyUserId(id),
+        ),
+      )
     ) {
       throw new CantonPrivyError(
         "WALLET_OWNERSHIP_MISMATCH",
@@ -207,7 +233,7 @@ export async function createPrivyNodeOrganizationQuorum(
       owner_id: keyQuorumId,
       rules: [
         {
-          name: policyName,
+          name: policyRuleName,
           method: "*",
           action: "ALLOW",
           // Privy requires a condition; this one always holds.
@@ -264,6 +290,16 @@ function organizationQuorumName(name: string, organizationId: string): string {
     head += character;
   }
   return `${head.trim()}${suffix}`;
+}
+
+/** `name` cut to at most `max` UTF-16 units, never inside a character, without trailing whitespace. */
+function shortenName(name: string, max: number): string {
+  let head = "";
+  for (const character of name) {
+    if (head.length + character.length > max) break;
+    head += character;
+  }
+  return head.trimEnd();
 }
 
 function boundedName(value: unknown, max: number, name: string): string {

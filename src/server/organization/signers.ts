@@ -4,6 +4,7 @@
  */
 
 import { CantonPrivyError } from "../../core/errors.js";
+import { PRIVY_INTENT_MAX_TTL_MS } from "../../core/privy-limits.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { requireWalletKind } from "../../provider/seam.js";
 import { assertManagedWallet } from "../managed/records.js";
@@ -140,10 +141,10 @@ export interface CantonPrivyOrganizationSignersOptions {
 }
 
 /**
- * The longest a signers change may wait for approval: 7 days. Nothing on the ledger bounds it; Privy's longest
- * `request_expiry` for a key-quorum intent is unverified (`scripts/live-check-signers.mjs` measures it).
+ * The longest a signers change may wait for approval: 72 hours ({@link PRIVY_INTENT_MAX_TTL_MS}). Nothing on the ledger
+ * bounds it; Privy honoured a 72-hour intent `request_expiry` on DevNet and refused 7 days with HTTP 400.
  */
-export const ORGANIZATION_SIGNERS_MAX_TTL_MS = 7 * 24 * 60 * 60_000;
+export const ORGANIZATION_SIGNERS_MAX_TTL_MS = PRIVY_INTENT_MAX_TTL_MS;
 
 /** The options of `server.organization(spec).proposeSigners()`. */
 export type ProposeCantonPrivyOrganizationSignersOptions =
@@ -158,7 +159,7 @@ export type ProposeCantonPrivyOrganizationSignersOptions =
  * intent with the whole end state, which the current signers approve in their own time (Privy's dashboard, or
  * `server.organization(spec).approveSigners()`). Server only.
  *
- * `ttlMs` (from 1 minute to 7 days) is the intent's expiry. Refused before Privy is asked: a `to` equal to the current
+ * `ttlMs` (from 1 minute to 72 hours) is the intent's expiry. Refused before Privy is asked: a `to` equal to the current
  * signers, invalid members or threshold, and a quorum of exactly one key and no users at threshold 1 (Privy's wallet
  * then reads as a single-key owner, which an organization wallet can never adopt). Returns `pending` with the ticket to
  * store; the change applies at Privy once the current quorum's threshold approved it. Keep the declaration (`from`)
@@ -182,7 +183,9 @@ export async function proposeCantonPrivyOrganizationSigners(
     ttlMs < MIN_ORGANIZATION_TTL_MS ||
     ttlMs > ORGANIZATION_SIGNERS_MAX_TTL_MS
   ) {
-    throw invalid("ttlMs must be an integer from 1 minute to 7 days.");
+    throw invalid(
+      "ttlMs must be an integer from 1 minute to 72 hours (Privy's longest intent expiry).",
+    );
   }
   const to: unknown = options.to;
   if (

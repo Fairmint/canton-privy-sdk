@@ -319,8 +319,9 @@ export type ResumeCantonPrivyOrganizationTransactionOptions<TAuth> =
  * Server only; any instance holding the backend's secret can resume any ticket.
  *
  * Returns `pending` until then, or `executed`. Throws `USER_REJECTED` when the intent was rejected,
- * `SIGNING_REQUEST_EXPIRED` when it (or the prepared operation) expired unsigned, and `PRIVY_SIGNING_FAILED` when Privy
- * failed or dismissed it: none of these submitted anything, so the organization may propose again. Once executed, a
+ * `SIGNING_REQUEST_EXPIRED` when it (or the prepared operation) expired unsigned, `PRIVY_POLICY_DENIED` when Privy's
+ * policy for the wallet refused the signature (the intent `failed` with HTTP 400), and `PRIVY_SIGNING_FAILED` when Privy
+ * otherwise failed or dismissed it: none of these submitted anything, so the organization may propose again. Once executed, a
  * second resume is the backend's -32002 (already submitted): look the command up by `ticket.prepared.requestId`.
  *
  * An intent signed with approvals the wallet's current signers do not meet (its signers changed since it was

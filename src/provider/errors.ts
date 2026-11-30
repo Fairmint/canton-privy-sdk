@@ -29,7 +29,8 @@ const NOT_SUBMITTED_CODES: ReadonlySet<number> = new Set([
 /**
  * A failure before the signature reached the backend: nothing was submitted. 4001 (declined), 4900 (disconnected) and the request/params codes pass through; anything else (a backend, policy, Privy
  * or network failure, a rate limit) becomes -32000 with its message, so the dApp knows it may prepare again. A server
- * wallet's policy denial is -32000 with `category: "not-allowed"` and `backendCode: "MANAGED_POLICY_DENIED"`.
+ * wallet's policy denial is -32000 with `category: "not-allowed"` and `backendCode: "MANAGED_POLICY_DENIED"` (the app's
+ * policy) or `"PRIVY_POLICY_DENIED"` (Privy's policy for the wallet, HTTP 400 on its raw sign).
  */
 export function beforeSubmitError<TContext>(
   ctx: ProviderContext<TContext>,
@@ -67,6 +68,7 @@ export function beforeSubmitError<TContext>(
       case "USER_REJECTED":
         return fail(CODES.userRejected, error.message, unsubmitted);
       case "MANAGED_POLICY_DENIED":
+      case "PRIVY_POLICY_DENIED":
         return fail(CODES.invalidInput, error.message, {
           ...unsubmitted,
           category: "not-allowed",
@@ -153,6 +155,7 @@ export function signingError<TContext>(
       case "USER_REJECTED":
         return fail(CODES.userRejected, error.message);
       case "MANAGED_POLICY_DENIED":
+      case "PRIVY_POLICY_DENIED":
         return fail(CODES.invalidInput, error.message, {
           category: "not-allowed",
           backendCode: error.code,

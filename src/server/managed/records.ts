@@ -7,6 +7,7 @@ import {
   type CantonPrivyErrorPhase,
 } from "../../core/errors.js";
 import { isRecord } from "../../internal/cip103.js";
+import { canonicalPrivyUserId } from "../../core/privy-keys.js";
 import { cantonPublicKeyFingerprint } from "../../internal/keys.js";
 import { validateRequiredString } from "../ledger-shared.js";
 import type {
@@ -91,7 +92,7 @@ export function assertManagedWallet(
       );
     }
     if (
-      !sameStrings(owner.userIds, quorum.userIds) ||
+      !sameUserIds(owner.userIds, quorum.userIds) ||
       !sameStrings(
         owner.authorizationPublicKeysDer,
         quorum.authorizationPublicKeysDer,
@@ -220,6 +221,17 @@ export function normalizeNonEmptyStrings(
 
 function normalizeBase64(value: string): string {
   return value.trim().replace(/\s/gu, "").replace(/=+$/u, "");
+}
+
+/** The same Privy users, each ID compared in {@link canonicalPrivyUserId}'s form. */
+export function sameUserIds(
+  left: readonly string[],
+  right: readonly string[],
+): boolean {
+  return sameStrings(
+    left.map(canonicalPrivyUserId),
+    right.map(canonicalPrivyUserId),
+  );
 }
 
 export function sameStrings(
