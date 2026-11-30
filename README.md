@@ -19,7 +19,7 @@ The package has three core entry points and two optional ones:
   onboarding), [organization wallets](#organization-wallets-key-quorums) and linked-identity checks
 - `@fairmint/canton-privy-sdk/node-sdk` (optional, server only): the ledger and party ports over
   `@fairmint/canton-node-sdk`'s `LedgerJsonApiClient`, and `createNodeSdkCantonPrivyServer`. It needs the optional peer
-  dependency `@fairmint/canton-node-sdk` (>= 0.0.297); the three core entries never import it.
+  dependency `@fairmint/canton-node-sdk` (>= 0.0.301); the three core entries never import it.
 - `@fairmint/canton-privy-sdk/privy-node` (optional, server only): a ready-made `PrivyManagedWalletAdapter` over
   `@privy-io/node`'s `PrivyClient`, for the `privy-managed` kind (see [Privy-managed (server)](#privy-managed-server)).
   It uses the optional peer dependency `@privy-io/node` (tested range `>=0.42.0 <0.43.0`) for its types only: the app
@@ -252,7 +252,7 @@ signature, and the one to drive in end-to-end tests. Privy may still show its ow
   approval spends the prepared operation's lifetime: 5 minutes by default (`CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS`), or
   `ttlMs` on the backend up to 24 hours (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`, CIP-0107's window for end-user CC
   transactions); raise the providers' `maxPreparedTtlMs` with it, since a provider refuses a longer-lived operation. The
-  expiry is clamped to a transfer's or burn request's `executeBefore`. Only hashing scheme V3 signs `maxRecordTime`, so
+  expiry is clamped to a transfer's or burn request's `executeBefore`, and to 5 minutes before a transfer's `requestedAt` turns 24 hours old (Splice 0.10.x refuses an older one). Only hashing scheme V3 signs `maxRecordTime`, so
   the backend's `hashingSchemeVersion` (on `createCantonPrivyCip103Backend` and `createCantonPrivyServer`; default
   `HASHING_SCHEME_VERSION_V2`) decides the ledger's bound. Under V3 the backend sends the expiry as the prepare
   request's `maxRecordTime`, requires the prepared transaction to carry one, refuses a later one, and clamps the
@@ -1476,8 +1476,8 @@ before.
 The examples import `createWallet` from `@fairmint/canton-node-sdk/wallets`, node-sdk's browser-safe wallets entry,
 which needs `@fairmint/canton-node-sdk` >= 0.0.288 (earlier versions have no `./wallets` export). The token-wallet
 rules match the commands node-sdk builds from 0.0.286 on. The `/node-sdk` entry needs `@fairmint/canton-node-sdk`
-0.0.297 or later (the first release with `./external-parties`, which `createNodeSdkPartyLedger` uses); the peer range
-is `>=0.0.297 <0.1.0`. `npm run check:node-sdk-compat` defaults to the pinned node-sdk and imports it only through its
+0.0.301 or later (the first release whose `./external-parties` directory, which `createNodeSdkPartyLedger` uses, throws
+canton-protocol's `CantonProtocolError`); the peer range is `>=0.0.301 <0.1.0`. `npm run check:node-sdk-compat` defaults to the pinned node-sdk and imports it only through its
 public entry points (never its `build/` files); it checks that node-sdk's `LedgerJsonApiClient` fits
 `createNodeSdkCip103Ledger`, constructs `createNodeSdkCantonPrivyServer`, and runs both wallet kinds through the real
 wallets (set `CANTON_NODE_SDK_VERSION` to check another version).

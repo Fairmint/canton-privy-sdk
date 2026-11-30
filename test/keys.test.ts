@@ -220,10 +220,16 @@ describe("keys: error mapping", () => {
       new CantonProtocolError("LIST_FAILED", "down"),
       new Error("plain"),
       { name: "CantonProtocolError", code: "INVALID_INPUT", message: "x" },
-      // node-sdk's ExternalPartyError carries another brand: it is not canton-protocol's error.
+      // canton-protocol's brand set to anything but true is not its error.
       Object.defineProperty(
         Object.assign(new Error("x"), { code: "INVALID_INPUT" }),
-        Symbol.for("@fairmint/canton-node-sdk/ExternalPartyError"),
+        Symbol.for("@fairmint/canton-protocol/CantonProtocolError"),
+        { value: "true" },
+      ),
+      // Another package's brand is not canton-protocol's error either.
+      Object.defineProperty(
+        Object.assign(new Error("x"), { code: "INVALID_INPUT" }),
+        Symbol.for("@fairmint/canton-protocol/OtherError"),
         { value: true },
       ),
       "x",

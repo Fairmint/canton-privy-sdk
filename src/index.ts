@@ -413,7 +413,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 // CIP-0103 (Canton dApp API): types and codes the browser provider and the server backend share.
 
 /** This package's version, reported by the CIP-0103 provider's `status`. */
-export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.18";
+export const CANTON_PRIVY_SDK_VERSION = "0.1.0-rc.19";
 
 /** CIP-0103 error codes (EIP-1193 and EIP-1474), as `ProviderRpcError.code`. */
 export const CANTON_PRIVY_CIP103_ERROR_CODES = {

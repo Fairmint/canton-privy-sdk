@@ -50,6 +50,17 @@ export const MAX_PREAPPROVAL_INSTRUMENTS = 10;
 /** node-sdk's `BURN_REFERENCE_PATTERN`: no personal data (DA's operator and the registrar see it). */
 export const BURN_REFERENCE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/u;
 
+/**
+ * Splice 0.10.x (`ExternalPartyAmuletRules.daml`) refuses a Token Standard transfer or allocation whose `requestedAt` is
+ * more than 24 hours old when the ledger processes it.
+ */
+export const SPLICE_REQUESTED_AT_MAX_AGE_MS = 24 * 60 * 60_000;
+/**
+ * Kept clear of {@link SPLICE_REQUESTED_AT_MAX_AGE_MS}: an operation's approval window ends this long before the
+ * transfer's `requestedAt` turns 24 hours old, leaving time to submit and for clock skew.
+ */
+export const SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS = 5 * 60_000;
+
 /** The token-wallet actions, named after `@fairmint/canton-node-sdk`'s wallet methods. */
 export type CantonPrivyTokenWalletAction =
   | "transfer"
