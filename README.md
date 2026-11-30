@@ -252,7 +252,7 @@ signature, and the one to drive in end-to-end tests. Privy may still show its ow
   approval spends the prepared operation's lifetime: 5 minutes by default (`CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS`), or
   `ttlMs` on the backend up to 24 hours (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`, CIP-0107's window for end-user CC
   transactions); raise the providers' `maxPreparedTtlMs` with it, since a provider refuses a longer-lived operation. The
-  expiry is clamped to a transfer's or burn request's `executeBefore`. Only hashing scheme V3 signs `maxRecordTime`, so
+  expiry is clamped to a transfer's or burn request's `executeBefore`, and to 5 minutes before a transfer's `requestedAt` turns 24 hours old (Splice 0.10.x refuses an older one). Only hashing scheme V3 signs `maxRecordTime`, so
   the backend's `hashingSchemeVersion` (on `createCantonPrivyCip103Backend` and `createCantonPrivyServer`; default
   `HASHING_SCHEME_VERSION_V2`) decides the ledger's bound. Under V3 the backend sends the expiry as the prepare
   request's `maxRecordTime`, requires the prepared transaction to carry one, refuses a later one, and clamps the

@@ -18,6 +18,8 @@ import {
   DA_BURN_REQUEST_TEMPLATE,
   DA_MINT_OFFER_TEMPLATE,
   DA_TRANSFER_PREAPPROVAL_TEMPLATE,
+  SPLICE_REQUESTED_AT_MAX_AGE_MS,
+  SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS,
   TRANSFER_FACTORY_INTERFACE,
   TRANSFER_INSTRUCTION_INTERFACE,
   parseCantonPrivyTokenWalletCommand,
@@ -95,15 +97,25 @@ function parsed<A extends CantonPrivyTokenWalletAction>(
     : null;
 }
 
-/** `requestedAt` is not in the future (beyond skew) and `executeBefore` is ahead, within a year. */
+/**
+ * `requestedAt` is not in the future (beyond skew) and `executeBefore` is ahead, within a year. With
+ * `requireFreshRequestedAt` (a transfer, which Splice 0.10.x refuses once `requestedAt` is over 24 hours old),
+ * `requestedAt` must also be young enough to leave an approval window before then.
+ */
 function saneTimes(
   requestedAt: string,
   executeBefore: string,
   now: number,
+  requireFreshRequestedAt = false,
 ): boolean {
   const requested = Date.parse(requestedAt);
   const deadline = Date.parse(executeBefore);
   return (
+    (!requireFreshRequestedAt ||
+      requested +
+        SPLICE_REQUESTED_AT_MAX_AGE_MS -
+        SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS >
+        now) &&
     requested <= now + REQUESTED_AT_SKEW_MS &&
     deadline > now &&
     deadline <= now + MAX_EXECUTE_BEFORE_MS &&
@@ -129,7 +141,7 @@ export const CANTON_PRIVY_CIP103_TOKEN_WALLET_ACTION_RULES: Readonly<
         transfer !== null &&
         transfer.sender === input.account.partyId &&
         transfer.expectedAdmin === transfer.instrumentId.admin &&
-        saneTimes(transfer.requestedAt, transfer.executeBefore, input.now)
+        saneTimes(transfer.requestedAt, transfer.executeBefore, input.now, true)
       );
     },
   }),

@@ -338,6 +338,25 @@ describe("token-wallet rules", () => {
     for (const command of refused) expect(allowed(command)).toBe(false);
   });
 
+  it("refuse a transfer whose requestedAt leaves no approval window before Splice's 24-hour limit", () => {
+    const margin = 5 * 60_000;
+    // Without a clock the rules read the real one: pin it to NOW for the boundary.
+    const policy = cantonPrivyTokenWalletPolicy({ now: () => NOW });
+    const check = (requestedAt: string) =>
+      policy({
+        command: nodeSdk.transfer({
+          transfer: { requestedAt, executeBefore: iso(DAY) },
+        }),
+        account: ACCOUNT,
+      });
+    return Promise.all([
+      expect(check(iso(-DAY + margin + 1))).resolves.toBe(true),
+      expect(check(iso(-DAY + margin))).resolves.toBe(false),
+      expect(check(iso(-DAY))).resolves.toBe(false),
+      expect(check(iso(-2 * DAY))).resolves.toBe(false),
+    ]);
+  });
+
   it("refuse extra transfer meta keys, an oversized memo and a non-empty ExtraArgs.meta", () => {
     const memoKey = "splice.lfdecentralizedtrust.org/reason";
     const refused = [
@@ -3622,6 +3641,101 @@ describe("prepared-operation lifetime", () => {
       ),
     );
     expect(later.expiresAt).toBe(iso(HOUR));
+  });
+
+  it("clamps the expiry to 24 hours after a transfer's requestedAt, less a safety margin (Splice 0.10.x)", async () => {
+    const key = await createEd25519Key();
+    const { backend, ledger } = await createTestBackend({
+      ttlMs: DAY,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+      now: () => NOW,
+      authorizeCommand: async () => true,
+    });
+    // node-sdk stamps requestedAt at now - 60 s: a full 24-hour window would end 1 minute after the limit.
+    const transfer = resultOf(
+      await prepareWith(
+        backend,
+        key,
+        nodeSdk.transfer({
+          transfer: {
+            sender: key.partyId,
+            requestedAt: iso(-60_000),
+            executeBefore: iso(2 * DAY),
+          },
+        }),
+        "transfer-fresh",
+      ),
+    );
+    const limit = NOW - 60_000 + DAY - 5 * 60_000;
+    expect(transfer.expiresAt).toBe(new Date(limit).toISOString());
+    expect(Date.parse(transfer.expiresAt)).toBeLessThan(NOW - 60_000 + DAY);
+    expect(ledger.prepareSubmission).toHaveBeenLastCalledWith(
+      expect.objectContaining({ maxRecordTime: new Date(limit).toISOString() }),
+    );
+    // A shorter ttlMs or executeBefore still wins.
+    const short = resultOf(
+      await prepareWith(
+        backend,
+        key,
+        nodeSdk.transfer({
+          transfer: {
+            sender: key.partyId,
+            requestedAt: iso(-60_000),
+            executeBefore: iso(HOUR),
+          },
+        }),
+        "transfer-short",
+      ),
+    );
+    expect(short.expiresAt).toBe(iso(HOUR));
+    // A burn request is not a Splice transfer: its expiry ignores requestedAt.
+    const burn = resultOf(
+      await prepareWith(
+        backend,
+        key,
+        nodeSdk.requestBurn({
+          burn: {
+            holder: key.partyId,
+            requestedAt: iso(-60_000),
+            executeBefore: iso(2 * DAY),
+          },
+        }),
+        "burn-old",
+      ),
+    );
+    expect(burn.expiresAt).toBe(iso(DAY));
+  });
+
+  it("refuses a transfer whose requestedAt is too old to approve, even under a permissive policy", async () => {
+    const key = await createEd25519Key();
+    const { backend, ledger } = await createTestBackend({
+      ttlMs: DAY,
+      now: () => NOW,
+      authorizeCommand: async () => true,
+    });
+    // Inside the safety margin of the 24-hour limit, or past it.
+    for (const requestedAt of [iso(-DAY + 5 * 60_000), iso(-DAY - 1)]) {
+      await expect(
+        prepareWith(
+          backend,
+          key,
+          nodeSdk.transfer({
+            transfer: { sender: key.partyId, requestedAt },
+          }),
+        ),
+      ).resolves.toMatchObject({
+        status: 400,
+        body: {
+          error: {
+            code: -32602,
+            message:
+              "The transfer's requestedAt is too old to sign or approve it.",
+            data: { submitted: false },
+          },
+        },
+      });
+    }
+    expect(ledger.prepareSubmission).not.toHaveBeenCalled();
   });
 
   it("refuses a past executeBefore before preparing, even under a permissive policy", async () => {
