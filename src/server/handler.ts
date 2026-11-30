@@ -11,19 +11,21 @@ import {
   CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
 } from "../core/wire.js";
 import { isBoundedIdentifier, isRecord } from "../internal/cip103.js";
-import {
-  assertPrivyIdentityLinkedCantonKey,
-  cantonPrivyCip103HttpStatus,
-  createCantonPrivyCip103Backend,
-  type CantonPrivyCip103ErrorEvent,
-  type CantonPrivyCip103HashingScheme,
-  type CantonPrivyCip103Ledger,
-  type CantonPrivyCip103Op,
-  type CantonPrivyPartyAllocateInput,
-  type CantonPrivyPartyAllocatedEvent,
-  type CantonPrivyPartyLedger,
-  type CantonPrivyReplayStore,
-} from "../server.js";
+import { createCantonPrivyCip103Backend } from "./backend/create.js";
+import { cantonPrivyCip103HttpStatus } from "./backend/errors.js";
+import type {
+  CantonPrivyCip103ErrorEvent,
+  CantonPrivyCip103Op,
+  CantonPrivyPartyAllocatedEvent,
+  CantonPrivyPartyAllocateInput,
+} from "./backend/options.js";
+import type {
+  CantonPrivyCip103HashingScheme,
+  CantonPrivyCip103Ledger,
+  CantonPrivyPartyLedger,
+} from "./backend/ports.js";
+import type { CantonPrivyReplayStore } from "./backend/replay-store.js";
+import { assertPrivyIdentityLinkedCantonKey } from "./identity.js";
 import {
   createInMemoryCantonPrivyRateLimiter,
   type CantonPrivyRateLimiter,

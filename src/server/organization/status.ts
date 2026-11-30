@@ -1,0 +1,487 @@
+/** An organization proposal's status from its Privy intent, and closing it. */
+
+import { bytesToBase64 } from "../../core/encoding.js";
+import { CantonPrivyError } from "../../core/errors.js";
+import {
+  CantonPrivyCip103Error,
+  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+} from "../../core/rpc-errors.js";
+import type {
+  CantonPrivyOperationReceipt,
+  CantonPrivyPreparedOperation,
+} from "../../core/wire.js";
+import { isRecord } from "../../internal/cip103.js";
+import { parseCantonPrivyOperationReceipt } from "../../internal/operation.js";
+import {
+  throwIfAborted,
+  wasAbortedBeforeDispatch,
+} from "../../internal/provider.js";
+import { verifyHashSignature } from "../../internal/signature.js";
+import type { CantonPrivyOrganizationOperationKind } from "../backend/options.js";
+import { signatureHexToBytes } from "../managed/seam.js";
+import type {
+  PrivyIntentRecord,
+  PrivyRawSignIntentRecord,
+} from "../managed/types.js";
+import { canonicalP256Spki } from "../managed/wallet.js";
+import { approvalCounts, assertIntentMatches } from "./intent.js";
+import type {
+  CantonPrivyOrganizationPartyStatus,
+  CantonPrivyOrganizationPartyTicket,
+} from "./party.js";
+import type { CantonPrivyOrganizationTicket } from "./ticket.js";
+import type { OrganizationContext } from "./wallet.js";
+
+/** Where an organization's transaction stands. A rejected, expired or failed one is thrown instead (see below). */
+export type CantonPrivyOrganizationStatus =
+  | {
+      readonly status: "pending";
+      readonly ticket: CantonPrivyOrganizationTicket;
+      /** Privy's status: `pending` (waiting for approvals) or `processing` (signing). */
+      readonly intentStatus: "pending" | "processing";
+      /** When the prepared operation (and Privy's intent) expire. */
+      readonly expiresAt: string;
+      /** Per quorum Privy asks, its threshold and the approvals it has so far. */
+      readonly approvals: readonly {
+        readonly threshold: number;
+        readonly approved: number;
+      }[];
+    }
+  | {
+      readonly status: "executed";
+      readonly ticket: CantonPrivyOrganizationTicket;
+      readonly commandId: string;
+      readonly updateId: string;
+      readonly completionOffset: number;
+    };
+
+/** The status the party proposal's intent stands at: pending, or allocated (allocating it now), or the refusal. */
+export async function organizationPartyStatus(
+  org: OrganizationContext,
+  ticket: CantonPrivyOrganizationPartyTicket,
+  record: PrivyIntentRecord,
+  signal: AbortSignal | undefined,
+): Promise<CantonPrivyOrganizationPartyStatus> {
+  assertIntentMatches(record, org, ticket);
+  const { prepared } = ticket;
+  // As for a transaction: an unsigned end is reported only once the backend closed the proposal (its replay claim was
+  // the first, so it was never allocated and never can be); otherwise the close is -32002 (outcome unknown).
+  switch (record.status) {
+    case "pending":
+    case "processing":
+      if (org.now() >= Date.parse(prepared.expiresAt)) {
+        await closeOrganizationOperation(org, ticket, record, signal, "party");
+        throw new CantonPrivyError(
+          "SIGNING_REQUEST_EXPIRED",
+          "raw-sign",
+          "The organization did not approve its party in time; nothing was allocated, and this proposal can no longer be.",
+        );
+      }
+      return Object.freeze({
+        status: "pending",
+        ticket,
+        partyId: prepared.partyId,
+        intentStatus: record.status,
+        expiresAt: prepared.expiresAt,
+        approvals: approvalCounts(record.approvals),
+      });
+    case "rejected":
+      await closeOrganizationOperation(org, ticket, record, signal, "party");
+      throw new CantonPrivyError(
+        "USER_REJECTED",
+        "raw-sign",
+        "The organization rejected its party; nothing was allocated, and this proposal can no longer be.",
+      );
+    case "expired":
+      await closeOrganizationOperation(org, ticket, record, signal, "party");
+      throw new CantonPrivyError(
+        "SIGNING_REQUEST_EXPIRED",
+        "raw-sign",
+        "The organization did not approve its party in time; nothing was allocated, and this proposal can no longer be.",
+      );
+    case "failed":
+    case "dismissed":
+      await closeOrganizationOperation(org, ticket, record, signal, "party");
+      throw new CantonPrivyError(
+        "PRIVY_SIGNING_FAILED",
+        "raw-sign",
+        `Privy ${record.status === "failed" ? "failed to sign" : "dismissed"} the party topology; nothing was allocated, and this proposal can no longer be.`,
+      );
+    case "executed":
+      break;
+  }
+  if (record.signatureHex === undefined) {
+    throw new CantonPrivyError(
+      "PRIVY_INVALID_RESPONSE",
+      "raw-sign",
+      "Privy reported the intent executed without its signature.",
+    );
+  }
+  // Only the wallet's current signers' approval allocates (a signers change since the proposal supersedes it).
+  if (!currentSignersApproved(org, record)) {
+    return refuseUnapprovedSigners(org, ticket, record, signal, "party");
+  }
+  const signatureBase64 = bytesToBase64(
+    signatureHexToBytes(record.signatureHex),
+  );
+  // Verified here against the wallet's key over the exact multi-hash, and again by the backend.
+  if (
+    !(await verifyHashSignature({
+      publicKeyBase64: org.account.publicKeyBase64,
+      payloadHex: prepared.payloadHex,
+      signatureBase64,
+    }))
+  ) {
+    throw new CantonPrivyError(
+      "PRIVY_SIGNATURE_INVALID",
+      "verify",
+      "Privy returned a signature that does not match the wallet.",
+      { safeContext: { operationId: prepared.operationId } },
+    );
+  }
+  throwIfAborted(signal, "raw-sign");
+  let allocated: unknown;
+  try {
+    allocated = await org.client.call(
+      "allocateParty",
+      org.account,
+      {
+        operationId: prepared.operationId,
+        requestId: prepared.requestId,
+        bindingToken: prepared.bindingToken,
+        publicKeyBase64: org.account.publicKeyBase64,
+        signatureBase64,
+        // Only an organization's proposal, so the backend asks `organization.authorizeActor` and claims it once.
+        organization: true,
+      },
+      signal ? { signal } : {},
+    );
+  } catch (error) {
+    if (isSupersededRefusal(error)) {
+      throw signersSuperseded(prepared.operationId, "party");
+    }
+    throw organizationAllocationFailure(error, prepared.partyId);
+  }
+  let receipt: CantonPrivyOperationReceipt | undefined;
+  try {
+    receipt = parseCantonPrivyOperationReceipt(allocated);
+  } catch {
+    receipt = undefined;
+  }
+  if (
+    receipt === undefined ||
+    receipt.operationId !== prepared.operationId ||
+    receipt.requestId !== prepared.requestId ||
+    receipt.partyId !== prepared.partyId
+  ) {
+    throw new CantonPrivyCip103Error(
+      CODES.resourceUnavailable,
+      "The backend returned an invalid allocation receipt; the outcome is unknown.",
+      { partyId: prepared.partyId },
+    );
+  }
+  return Object.freeze({
+    status: "allocated",
+    partyId: prepared.partyId,
+    publicKeyBase64: org.account.publicKeyBase64,
+    outcome: receipt.outcome,
+    ticket,
+    receipt,
+  });
+}
+
+/**
+ * A failed organization `allocateParty`, as the caller should read it. It stays as it is when nothing was sent (the
+ * client found the abort before dispatch), when it is already -32002, or when the backend refused it before the ledger
+ * (`submitted: false`). Anything else, a cancellation or transport failure after dispatch included, may have allocated
+ * the party: -32002, outcome unknown.
+ */
+function organizationAllocationFailure(
+  error: unknown,
+  partyId: string,
+): unknown {
+  if (wasAbortedBeforeDispatch(error)) return error;
+  if (
+    error instanceof CantonPrivyCip103Error &&
+    (error.code === CODES.resourceUnavailable ||
+      error.data?.["submitted"] === false)
+  ) {
+    return error;
+  }
+  return new CantonPrivyCip103Error(
+    CODES.resourceUnavailable,
+    "The party allocation's outcome is unknown: it may have been allocated.",
+    { partyId },
+  );
+}
+
+/**
+ * Did the wallet's key quorum, as the app declares it now (and Privy confirmed it on opening the wallet), approve this
+ * signed intent? Its user and key members who signed must meet its threshold, or one of the wallet's additional signers
+ * must have met its own. After a signers change, an intent approved under the old signers (a removed member's approval
+ * included, whether or not Privy still counts it) is not: it is closed and refused (see
+ * {@link refuseUnapprovedSigners}), never executed.
+ */
+function currentSignersApproved(
+  org: OrganizationContext,
+  record: PrivyRawSignIntentRecord,
+): boolean {
+  const quorum = org.spec.keyQuorum;
+  const { approvals } = record;
+  const bySigner = approvals.some(
+    (entry) =>
+      entry.keyQuorumId !== undefined &&
+      org.spec.additionalSignerIds.includes(entry.keyQuorumId) &&
+      entry.threshold > 0 &&
+      entry.approved >= entry.threshold,
+  );
+  if (bySigner) return true;
+  const users = new Set(approvals.flatMap((entry) => entry.signedUserIds));
+  const keys = new Set(
+    approvals.flatMap((entry) =>
+      entry.signedAuthorizationPublicKeysDerBase64.map(
+        (key) => canonicalP256Spki(key) ?? "",
+      ),
+    ),
+  );
+  const approved =
+    quorum.userIds.filter((userId) => users.has(userId)).length +
+    quorum.authorizationPublicKeysDerBase64.filter((key) => keys.has(key))
+      .length;
+  return approved >= quorum.threshold;
+}
+
+/**
+ * A signed intent the current signers did not approve: the backend closes its operation (`close` with the executed
+ * intent), and only that first claim reports `STATE_CONFLICT`, nothing submitted, propose it again. An operation already
+ * claimed (it executed before the signers changed, its answer lost) is the backend's -32002, never "not submitted"; a
+ * close the backend refuses (its `authorizeActor` for `close`, when the organization's signers did not change) is
+ * thrown as it is, and the operation stays open and unsubmitted.
+ */
+async function refuseUnapprovedSigners(
+  org: OrganizationContext,
+  ticket: { readonly prepared: CantonPrivyPreparedOperation },
+  record: PrivyRawSignIntentRecord,
+  signal: AbortSignal | undefined,
+  kind: CantonPrivyOrganizationOperationKind,
+): Promise<never> {
+  await closeOrganizationOperation(org, ticket, record, signal, kind);
+  throw signersSuperseded(ticket.prepared.operationId, kind);
+}
+
+/** `STATE_CONFLICT` for an operation closed because the current signers did not (or could not) approve it. */
+function signersSuperseded(
+  operationId: string,
+  kind: CantonPrivyOrganizationOperationKind,
+): CantonPrivyError {
+  return new CantonPrivyError(
+    "STATE_CONFLICT",
+    "raw-sign",
+    kind === "party"
+      ? "The wallet's current signers did not approve this party proposal, or they changed since it was proposed; nothing was allocated, and this proposal can no longer be. Propose the party again."
+      : "The wallet's current signers did not approve this intent, or they changed since it was proposed; nothing was submitted, and it can no longer be. Propose it again.",
+    { safeContext: { operationId } },
+  );
+}
+
+/** The backend closed the operation because the organization's signers changed since prepare (`superseded: true`). */
+function isSupersededRefusal(error: unknown): boolean {
+  return (
+    error instanceof CantonPrivyCip103Error &&
+    error.data?.["superseded"] === true &&
+    error.data["submitted"] === false
+  );
+}
+
+/**
+ * Asks the backend to close the ticket's operation after its intent ended unsigned (`organizationAction` `close`, with
+ * the hash the intent was over). Returns once the backend's replay claim was the first; any other answer (-32002 when
+ * the operation was already claimed, -32602 when the intent is not over its payload) is thrown as it is.
+ */
+export async function closeOrganizationOperation(
+  org: OrganizationContext,
+  ticket: { readonly prepared: CantonPrivyPreparedOperation },
+  record: PrivyRawSignIntentRecord,
+  signal: AbortSignal | undefined,
+  kind: CantonPrivyOrganizationOperationKind = "transaction",
+): Promise<void> {
+  throwIfAborted(signal, "raw-sign");
+  await org.client.call(
+    "organizationAction",
+    org.account,
+    {
+      action: "close",
+      ...(kind === "party" ? { kind } : {}),
+      operationId: ticket.prepared.operationId,
+      requestId: ticket.prepared.requestId,
+      bindingToken: ticket.prepared.bindingToken,
+      payloadHex: record.hashHex.toLowerCase().replace(/^0x/u, ""),
+      // An unsigned intent, or an executed one the current signers did not approve (never submitted by this SDK).
+      intentStatus: record.status,
+    },
+    signal ? { signal } : {},
+  );
+}
+
+/** The status the intent stands at: pending, or executed (submitting it now), or the refusal for any other end. */
+export async function organizationStatus(
+  org: OrganizationContext,
+  ticket: CantonPrivyOrganizationTicket,
+  record: PrivyIntentRecord,
+  signal: AbortSignal | undefined,
+): Promise<CantonPrivyOrganizationStatus> {
+  assertIntentMatches(record, org, ticket);
+  const { prepared } = ticket;
+  // One intent's unsigned end does not prove the operation was never submitted: another signature of the same
+  // payload (a duplicate intent) may have executed it, and a pending answer may be stale. Each such end is reported
+  // only once the backend closed the operation (its replay claim was the first, so no execute was ever accepted and
+  // none can be); otherwise the close is -32002 (outcome unknown).
+  switch (record.status) {
+    case "pending":
+    case "processing":
+      if (org.now() >= Date.parse(prepared.expiresAt)) {
+        await closeOrganizationOperation(org, ticket, record, signal);
+        throw new CantonPrivyError(
+          "SIGNING_REQUEST_EXPIRED",
+          "raw-sign",
+          "The organization did not approve the transaction in time; nothing was submitted, and it can no longer be.",
+        );
+      }
+      return Object.freeze({
+        status: "pending",
+        ticket,
+        intentStatus: record.status,
+        expiresAt: prepared.expiresAt,
+        approvals: approvalCounts(record.approvals),
+      });
+    case "rejected":
+      await closeOrganizationOperation(org, ticket, record, signal);
+      throw new CantonPrivyError(
+        "USER_REJECTED",
+        "raw-sign",
+        "The organization rejected the transaction; nothing was submitted, and it can no longer be.",
+      );
+    case "expired":
+      await closeOrganizationOperation(org, ticket, record, signal);
+      throw new CantonPrivyError(
+        "SIGNING_REQUEST_EXPIRED",
+        "raw-sign",
+        "The organization did not approve the transaction in time; nothing was submitted, and it can no longer be.",
+      );
+    case "failed":
+    case "dismissed":
+      await closeOrganizationOperation(org, ticket, record, signal);
+      throw new CantonPrivyError(
+        "PRIVY_SIGNING_FAILED",
+        "raw-sign",
+        `Privy ${record.status === "failed" ? "failed to sign" : "dismissed"} the transaction; nothing was submitted, and it can no longer be.`,
+      );
+    case "executed":
+      break;
+  }
+  if (record.signatureHex === undefined) {
+    throw new CantonPrivyError(
+      "PRIVY_INVALID_RESPONSE",
+      "raw-sign",
+      "Privy reported the intent executed without its signature.",
+    );
+  }
+  // Only the wallet's current signers' approval executes (a signers change since the proposal supersedes it).
+  if (!currentSignersApproved(org, record)) {
+    return refuseUnapprovedSigners(org, ticket, record, signal, "transaction");
+  }
+  const signatureBase64 = bytesToBase64(
+    signatureHexToBytes(record.signatureHex),
+  );
+  // Verified here against the party's key over the exact prepared hash, and again by the backend.
+  if (
+    !(await verifyHashSignature({
+      publicKeyBase64: org.account.publicKeyBase64,
+      payloadHex: prepared.payloadHex,
+      signatureBase64,
+    }))
+  ) {
+    throw new CantonPrivyError(
+      "PRIVY_SIGNATURE_INVALID",
+      "verify",
+      "Privy returned a signature that does not match the wallet.",
+      { safeContext: { operationId: prepared.operationId } },
+    );
+  }
+  throwIfAborted(signal, "raw-sign");
+  let executed: unknown;
+  try {
+    executed = await org.client.call(
+      "execute",
+      org.account,
+      {
+        operationId: prepared.operationId,
+        requestId: prepared.requestId,
+        bindingToken: prepared.bindingToken,
+        publicKeyBase64: org.account.publicKeyBase64,
+        signatureBase64,
+        // Only an organization operation's token, so the backend asks `organization.authorizeActor` for `execute`.
+        organization: true,
+      },
+      signal ? { signal } : {},
+    );
+  } catch (error) {
+    // The backend's own check: the organization's signers changed since prepare, and it closed the operation.
+    if (isSupersededRefusal(error)) {
+      throw signersSuperseded(prepared.operationId, "transaction");
+    }
+    throw organizationExecuteFailure(error, prepared.operationId);
+  }
+  const updateId = isRecord(executed) ? executed["updateId"] : undefined;
+  const completionOffset = isRecord(executed)
+    ? executed["completionOffset"]
+    : undefined;
+  const commandId = isRecord(executed) ? executed["commandId"] : undefined;
+  if (
+    typeof commandId !== "string" ||
+    typeof updateId !== "string" ||
+    updateId.length === 0 ||
+    typeof completionOffset !== "number" ||
+    !Number.isSafeInteger(completionOffset) ||
+    completionOffset < 0
+  ) {
+    throw new CantonPrivyCip103Error(
+      CODES.resourceUnavailable,
+      "The backend returned an invalid execution result; the outcome is unknown.",
+    );
+  }
+  return Object.freeze({
+    status: "executed",
+    ticket,
+    commandId,
+    updateId,
+    completionOffset,
+  });
+}
+
+/**
+ * A failed organization `execute`, as the caller should read it. It stays as it is when nothing was sent (the client
+ * found the abort before dispatch), when the ledger rejected it (-32003), or when the backend refused it before the
+ * ledger (`submitted: false`). Anything else, a cancellation or transport failure after dispatch included, may have
+ * submitted the transaction, so it is -32002 outcome unknown and must not be proposed again automatically.
+ */
+function organizationExecuteFailure(
+  error: unknown,
+  operationId: string,
+): unknown {
+  if (wasAbortedBeforeDispatch(error)) return error;
+  if (error instanceof CantonPrivyCip103Error) {
+    if (
+      error.code === CODES.resourceUnavailable ||
+      error.code === CODES.transactionRejected ||
+      error.data?.["submitted"] === false
+    ) {
+      return error;
+    }
+  }
+  return new CantonPrivyCip103Error(
+    CODES.resourceUnavailable,
+    "The transaction outcome is unknown; do not automatically resubmit.",
+    { operationId },
+  );
+}

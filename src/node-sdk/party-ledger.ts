@@ -10,7 +10,7 @@ import { CantonPrivyError } from "../core/errors.js";
 import { isRecord } from "../internal/cip103.js";
 import { classifyLedgerFailure } from "../internal/ledger-errors.js";
 import { bytesToHex } from "../internal/provider.js";
-import type { CantonPrivyPartyLedger } from "../server.js";
+import type { CantonPrivyPartyLedger } from "../server/backend/ports.js";
 import type {
   CantonPrivyNodeSdkLedgerClient,
   CantonPrivyNodeSdkRequestConfig,

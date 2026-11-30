@@ -40,15 +40,17 @@ import {
   SPLICE_REQUESTED_AT_MAX_AGE_MS,
   SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS,
 } from "../internal/token-wallet.js";
+import { CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS } from "../server/backend/options.js";
+import { createCantonPrivyCip103Provider } from "../server/managed/provider.js";
+import type {
+  CantonPrivyOrganizationTokenAction,
+  CantonPrivyOrganizationTokenActions,
+} from "../server/organization/token-actions.js";
 import {
-  CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS,
-  createCantonPrivyCip103Provider,
-  prepareCantonPrivyOrganizationTransaction,
-  type CantonPrivyOrganizationTokenActions,
   type CantonPrivyOrganizationDraft,
   type CantonPrivyOrganizationOptions,
-  type CantonPrivyOrganizationTokenAction,
-} from "../server.js";
+  prepareCantonPrivyOrganizationTransaction,
+} from "../server/organization/transaction.js";
 
 /** The shortest approval window a proposal gets (the organization functions' own minimum). */
 const MIN_PROPOSAL_TTL_MS = 60_000;

@@ -53,7 +53,7 @@ import type {
   PrivyManagedAuthorizationKeyRef,
   PrivyManagedWalletAdapter,
   PrivyManagedWalletRecord,
-} from "./server.js";
+} from "./server/managed/types.js";
 
 /** The part of `@privy-io/node`'s `PrivyClient` this entry calls. A `PrivyClient` is one. */
 export interface PrivyNodeClient {

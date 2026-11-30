@@ -33,7 +33,7 @@
  */
 import type { PreparedTransactionMetadata } from "@fairmint/canton-protocol/transaction";
 
-import type { CantonPrivyCip103HashingScheme } from "../server.js";
+import type { CantonPrivyCip103HashingScheme } from "./backend/ports.js";
 
 export {
   checkPreparedTransaction,

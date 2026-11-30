@@ -1,0 +1,547 @@
+/** `prepare`: an interactive submission prepared, checked and bound to the caller. */
+
+import type {
+  CantonPrivyCip103Account,
+  CantonPrivyCip103DisclosedContract,
+} from "../../core/cip103-types.js";
+import { CantonPrivyError } from "../../core/errors.js";
+import {
+  CantonPrivyCip103Error,
+  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+} from "../../core/rpc-errors.js";
+import type { CantonPrivyCip103Wire } from "../../core/wire.js";
+import {
+  hasOnlyKeys,
+  isBoundedIdentifier,
+  isCip103CommandId,
+  isRecord,
+  parseCip103Command,
+  parseCip103DisclosedContracts,
+} from "../../internal/cip103.js";
+import type { CantonPrivyJsonValue } from "../../internal/issuer.js";
+import { cantonPrivyPolicyRefusalCause } from "../../internal/rules.js";
+import {
+  type CantonPrivyTokenWalletCommand,
+  parseCantonPrivyTokenWalletCommand,
+  SPLICE_REQUESTED_AT_MAX_AGE_MS,
+  SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS,
+} from "../../internal/token-wallet.js";
+import { HASHING_SCHEMES } from "../ledger-shared.js";
+import {
+  checkPreparedTransaction,
+  checkPreparedTransactionTimes,
+} from "../prepared-hash.js";
+import type { BackendContext, Cip103SubmissionState } from "./context.js";
+import { ledgerFailure } from "./errors.js";
+import {
+  CANTON_PRIVY_CIP103_CLOCK_SKEW_MS,
+  type CantonPrivyCip103AuthorizeInput,
+} from "./options.js";
+import { assertActor, currentSignersDigest } from "./organization-op.js";
+import type { CantonPrivyCip103Ledger } from "./ports.js";
+
+/** A Canton prepared-transaction hash: SHA-256, 32 bytes, as hex. */
+const PREPARED_HASH_HEX = /^[0-9a-fA-F]{64}$/u;
+
+/** How long a backend keeps the ledger's connected synchronizer. */
+const SYNCHRONIZER_CACHE_MS = 60_000;
+
+export async function prepare<TAuth>(
+  ctx: BackendContext<TAuth>,
+  account: CantonPrivyCip103Account,
+  params: unknown,
+  auth: TAuth,
+): Promise<CantonPrivyCip103Wire["prepare"]["result"]> {
+  const {
+    hashingSchemeVersion,
+    organization,
+    organizationMaxTtlMs,
+    issuer,
+    ledger,
+    now,
+    ttlMs,
+    fail,
+    badParams,
+  } = ctx;
+  if (
+    !isRecord(params) ||
+    !hasOnlyKeys(params, [
+      "commandId",
+      "command",
+      "disclosedContracts",
+      "synchronizerId",
+      "packageIdSelectionPreference",
+      "organization",
+    ])
+  ) {
+    throw badParams(
+      "prepare takes { commandId, command, disclosedContracts?, synchronizerId?, packageIdSelectionPreference?, organization? }.",
+    );
+  }
+  const commandId = params["commandId"];
+  if (!isCip103CommandId(commandId)) {
+    throw badParams("commandId is invalid.");
+  }
+  const command = parseCip103Command(params["command"]);
+  if (!command) {
+    throw badParams("command must be exactly one Ledger API command.");
+  }
+  const disclosedContracts =
+    params["disclosedContracts"] === undefined
+      ? []
+      : parseCip103DisclosedContracts(params["disclosedContracts"]);
+  if (!disclosedContracts) throw badParams("disclosedContracts is invalid.");
+  const requested = params["synchronizerId"];
+  if (requested !== undefined && !isBoundedIdentifier(requested)) {
+    throw badParams("synchronizerId is invalid.");
+  }
+  const preference = params["packageIdSelectionPreference"];
+  if (
+    preference !== undefined &&
+    (!Array.isArray(preference) ||
+      preference.length > 100 ||
+      !preference.every(isBoundedIdentifier))
+  ) {
+    throw badParams("packageIdSelectionPreference is invalid.");
+  }
+  const organizationParam = params["organization"];
+  let requestedTtlMs: number | undefined;
+  let signers: string | undefined;
+  if (organizationParam !== undefined) {
+    if (!organization) {
+      throw fail(CODES.invalidParams, "Organization approval is not offered.", {
+        submitted: false,
+      });
+    }
+    if (
+      !isRecord(organizationParam) ||
+      !hasOnlyKeys(organizationParam, ["ttlMs"]) ||
+      (organizationParam["ttlMs"] !== undefined &&
+        (typeof organizationParam["ttlMs"] !== "number" ||
+          !Number.isSafeInteger(organizationParam["ttlMs"]) ||
+          organizationParam["ttlMs"] < 1_000 ||
+          organizationParam["ttlMs"] > organizationMaxTtlMs))
+    ) {
+      throw badParams(
+        `organization takes { ttlMs? }, from 1 second to ${String(organizationMaxTtlMs)} ms.`,
+      );
+    }
+    requestedTtlMs = organizationParam["ttlMs"] as number | undefined;
+    // Deny by default, before the command policy and its reads.
+    await assertActor(ctx, organization, {
+      auth,
+      account,
+      action: "propose",
+      kind: "transaction",
+    });
+    // The signers it is prepared under: its execute is refused once they change.
+    signers = await currentSignersDigest(
+      ctx,
+      organization,
+      auth,
+      account,
+      "transaction",
+    );
+  }
+
+  const synchronizerAndPreference = {
+    ...(requested !== undefined ? { synchronizerId: requested as string } : {}),
+    ...(preference !== undefined
+      ? {
+          packageIdSelectionPreference: Object.freeze([
+            ...(preference as string[]),
+          ]),
+        }
+      : {}),
+  };
+  // Read once: the app's `authorize` sees it, and a transfer's or burn request's `executeBefore` bounds the lifetime.
+  let action: CantonPrivyTokenWalletCommand | null;
+  try {
+    action = parseCantonPrivyTokenWalletCommand(command);
+  } catch {
+    action = null;
+  }
+  await assertCommandAllowed(ctx, {
+    auth,
+    account,
+    command,
+    disclosedContracts,
+    ...synchronizerAndPreference,
+    action,
+    organization: organizationParam !== undefined,
+  });
+
+  const synchronizerId = await resolveSynchronizer(
+    ctx,
+    requested,
+    disclosedContracts,
+  );
+  // Lifetime: min(ttlMs (or an organization operation's own `ttlMs`), the command's executeBefore, the maxRecordTime
+  // the prepared transaction carries), never more than CANTON_PRIVY_MAX_PREPARED_TTL_MS. Under hashing scheme V3 the
+  // expiry goes to the participant as maxRecordTime and the transaction must carry it, so the synchronizer refuses the
+  // transaction after it too. The issuer cuts it again at issuance, from the `issuedAt` it stamps, so time spent
+  // preparing never carries the expiry past any of these bounds.
+  const lifetimeMs = requestedTtlMs ?? ttlMs;
+  const preparedAtMs = now();
+  let notAfterMs = preparedAtMs + lifetimeMs;
+  let boundByExecuteBefore = false;
+  if (action?.action === "transfer" || action?.action === "requestBurn") {
+    const deadline = Date.parse(action.executeBefore);
+    if (Number.isFinite(deadline) && deadline <= notAfterMs) {
+      notAfterMs = deadline;
+      boundByExecuteBefore = true;
+    }
+  }
+  // Splice 0.10.x refuses a transfer whose requestedAt is over 24 hours old when the ledger processes it, and
+  // node-sdk stamps requestedAt before the approval window opens: the operation must expire safely before then.
+  let boundByRequestedAt = false;
+  if (action?.action === "transfer") {
+    const requestedAtDeadline =
+      Date.parse(action.requestedAt) +
+      SPLICE_REQUESTED_AT_MAX_AGE_MS -
+      SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS;
+    if (
+      Number.isFinite(requestedAtDeadline) &&
+      requestedAtDeadline <= notAfterMs
+    ) {
+      notAfterMs = requestedAtDeadline;
+      boundByRequestedAt = true;
+      boundByExecuteBefore = false;
+    }
+  }
+  // The issuer's own floor: an operation must stay signable for at least a second. The default token-wallet policy
+  // already refuses a past executeBefore; this guards a custom `authorizeCommand`.
+  if (notAfterMs < preparedAtMs + 1_000) {
+    throw fail(
+      CODES.invalidParams,
+      boundByRequestedAt
+        ? "The transfer's requestedAt is too old to sign or approve it."
+        : "The command's executeBefore leaves no time to sign or approve it.",
+      { submitted: false },
+    );
+  }
+  let prepared: Awaited<
+    ReturnType<CantonPrivyCip103Ledger["prepareSubmission"]>
+  >;
+  try {
+    const common = {
+      partyId: account.partyId,
+      commandId,
+      command,
+      disclosedContracts,
+      synchronizerId,
+      ...(preference !== undefined
+        ? { packageIdSelectionPreference: preference as string[] }
+        : {}),
+    };
+    // maxRecordTime exactly under V3, whose hash covers it.
+    prepared = await ledger.prepareSubmission(
+      hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
+        ? {
+            ...common,
+            hashingSchemeVersion,
+            maxRecordTime: new Date(notAfterMs).toISOString(),
+          }
+        : { ...common, hashingSchemeVersion },
+    );
+  } catch (error) {
+    throw ledgerFailure(
+      ctx,
+      error,
+      "The ledger could not prepare the command.",
+      {
+        submitted: false,
+      },
+    );
+  }
+  if (
+    !isRecord(prepared) ||
+    typeof prepared.preparedTransaction !== "string" ||
+    prepared.preparedTransaction.length === 0 ||
+    typeof prepared.preparedTransactionHashHex !== "string" ||
+    !PREPARED_HASH_HEX.test(prepared.preparedTransactionHashHex) ||
+    !HASHING_SCHEMES.includes(prepared.hashingSchemeVersion)
+  ) {
+    throw fail(
+      CODES.internalError,
+      "The ledger returned an invalid prepared transaction.",
+    );
+  }
+  // The backend chose the scheme; the participant does not get to pick a weaker one (V2 carries no maxRecordTime).
+  if (prepared.hashingSchemeVersion !== hashingSchemeVersion) {
+    throw fail(
+      CODES.internalError,
+      "The prepared transaction is not the requested command's; nothing was signed.",
+      { submitted: false },
+      new Error(
+        "The prepared transaction's hashingSchemeVersion differs from the request's.",
+      ),
+    );
+  }
+  // Never the participant's word for what the party signs: the backend recomputes the hash from the transaction
+  // bytes, refuses a mismatch before any signature (user-signed or managed), and issues its own hash. The hash only
+  // proves the participant hashed the bytes it returned. The bytes must also be this request's: acting as this party
+  // only, under this command id, on this synchronizer (checked with the hash), prepared during this call, and (under
+  // V3) expiring no later than the operation. The transaction's nodes are not compared with the approved command; the
+  // participant is trusted for its ledger effects (see the README). The subject is checked before the times.
+  const checked = await checkPreparedTransaction(
+    prepared.preparedTransaction,
+    hashingSchemeVersion,
+    prepared.preparedTransactionHashHex,
+    { partyId: account.partyId, commandId, synchronizerId },
+  );
+  if (!checked.ok) {
+    if (checked.reason === "subject") {
+      throw fail(
+        CODES.internalError,
+        "The prepared transaction is not the requested command's; nothing was signed.",
+        { submitted: false },
+        new Error(
+          `The prepared transaction's ${checked.field} differs from the request's.`,
+        ),
+      );
+    }
+    throw fail(
+      CODES.internalError,
+      "The prepared transaction hash could not be verified against the transaction; nothing was signed.",
+      { submitted: false },
+      checked.cause,
+    );
+  }
+  const { metadata } = checked;
+  const times = checkPreparedTransactionTimes(metadata, {
+    scheme: hashingSchemeVersion,
+    requestedNotAfterMs: notAfterMs,
+    preparedAtMs,
+    checkedAtMs: now(),
+    clockSkewMs: CANTON_PRIVY_CIP103_CLOCK_SKEW_MS,
+  });
+  if (!times.ok) {
+    if (times.reason === "later") {
+      throw fail(
+        CODES.internalError,
+        "The prepared transaction's maxRecordTime is later than requested; nothing was signed.",
+        { submitted: false },
+      );
+    }
+    if (times.reason === "no-time") {
+      throw fail(
+        CODES.internalError,
+        "The prepared transaction's maxRecordTime leaves no time to sign; nothing was signed.",
+        { submitted: false },
+      );
+    }
+    const detail =
+      times.reason === "missing"
+        ? ` It carries none under ${hashingSchemeVersion}.`
+        : times.reason === "not-after-preparation"
+          ? " It is not after the transaction's preparationTime."
+          : ` It is ${metadata.preparationTimeMicros.toString()}µs, outside the prepare call.`;
+    throw fail(
+      CODES.internalError,
+      "The prepared transaction is not the requested command's; nothing was signed.",
+      { submitted: false },
+      new Error(
+        `The prepared transaction's ${times.field} differs from the request's.${detail}`,
+      ),
+    );
+  }
+  try {
+    return await issuer.issue<Cip103SubmissionState>({
+      requestId: commandId,
+      purpose: "interactive-submission",
+      partyId: account.partyId,
+      publicKeyBase64: account.publicKeyBase64,
+      synchronizerId,
+      payloadHex: checked.hashHex,
+      context: {
+        commandId,
+        hashingSchemeVersion,
+      },
+      state: {
+        preparedTransaction: prepared.preparedTransaction,
+        hashingSchemeVersion,
+        commandId,
+        // An organization operation keeps what its execute checks again: the command policy in force then decides.
+        ...(organizationParam !== undefined && signers !== undefined
+          ? {
+              organization: true,
+              signers,
+              command: command as unknown as CantonPrivyJsonValue,
+              disclosedContracts:
+                disclosedContracts as unknown as CantonPrivyJsonValue,
+              ...(requested !== undefined
+                ? { requestedSynchronizerId: requested as string }
+                : {}),
+              ...(preference !== undefined
+                ? {
+                    packageIdSelectionPreference: [...(preference as string[])],
+                  }
+                : {}),
+            }
+          : {}),
+      },
+      ...(requestedTtlMs !== undefined ? { ttlMs: requestedTtlMs } : {}),
+      // The requested bound, clamped to the transaction's own maxRecordTime.
+      notAfterMs: times.notAfterMs,
+    });
+  } catch (error) {
+    if (
+      error instanceof CantonPrivyError &&
+      error.code === "SIGNING_REQUEST_EXPIRED"
+    ) {
+      // Preparation used up what remained of the window; nothing was issued.
+      throw boundByRequestedAt && times.notAfterMs === notAfterMs
+        ? fail(
+            CODES.invalidParams,
+            "The transfer's requestedAt leaves no time to approve it.",
+            { submitted: false },
+          )
+        : boundByExecuteBefore && times.notAfterMs === notAfterMs
+          ? fail(
+              CODES.invalidParams,
+              "The command's executeBefore leaves no time to approve it.",
+              { submitted: false },
+            )
+          : fail(
+              CODES.internalError,
+              "Preparing the transaction used up its lifetime; nothing was signed.",
+              { submitted: false },
+            );
+    }
+    throw fail(
+      CODES.internalError,
+      "The prepared transaction could not be issued.",
+    );
+  }
+}
+
+/**
+ * The app's `authorize` hook (when given), then the command policy: both must return exactly true. A denial is -32000
+ * (`category: "not-allowed"`), a throw -32603, each with `submitted: false`. `refusal` replaces the denial's error (an
+ * organization's execute answers 4100).
+ */
+export async function assertCommandAllowed<TAuth>(
+  ctx: BackendContext<TAuth>,
+  input: CantonPrivyCip103AuthorizeInput<TAuth>,
+  refusal?: () => CantonPrivyCip103Error,
+): Promise<void> {
+  const { authorizeCommand, fail, options } = ctx;
+  const denied = (cause?: unknown) =>
+    refusal?.() ??
+    fail(
+      CODES.invalidInput,
+      "Command not allowed.",
+      { category: "not-allowed", submitted: false },
+      cause,
+    );
+  let allowed: unknown;
+  if (options.authorize) {
+    try {
+      allowed = await options.authorize(Object.freeze({ ...input }));
+    } catch (error) {
+      throw fail(
+        CODES.internalError,
+        "The command policy failed.",
+        { submitted: false },
+        error,
+      );
+    }
+    // Deny wins: the command policy (and its coverage read) runs only once the app's check said exactly true.
+    if (allowed !== true) throw denied();
+  }
+  const { action: _action, ...policyInput } = input;
+  try {
+    allowed = await authorizeCommand(policyInput);
+  } catch (error) {
+    throw fail(
+      CODES.internalError,
+      "The command policy failed.",
+      { submitted: false },
+      error,
+    );
+  }
+  if (allowed !== true) {
+    // The default policy's reason when it refused for lack of an answer (a failed coverage read).
+    throw denied(cantonPrivyPolicyRefusalCause(policyInput));
+  }
+}
+
+export async function resolveSynchronizer<TAuth>(
+  ctx: BackendContext<TAuth>,
+  requested: string | undefined,
+  disclosed: readonly CantonPrivyCip103DisclosedContract[],
+): Promise<string> {
+  const { badParams } = ctx;
+  if (requested !== undefined) return requested;
+  const named = new Set(
+    disclosed
+      .map((contract) => contract.synchronizerId)
+      .filter((value): value is string => value !== undefined),
+  );
+  if (named.size > 1) {
+    throw badParams(
+      "The disclosed contracts name different synchronizers; pass synchronizerId.",
+    );
+  }
+  const [shared] = named;
+  if (shared !== undefined) return shared;
+  return defaultSynchronizer(ctx);
+}
+
+export async function defaultSynchronizer<TAuth>(
+  ctx: BackendContext<TAuth>,
+): Promise<string> {
+  const { ledger, now, fail, options, synchronizerCache } = ctx;
+  const notConfigured = (cause: unknown) =>
+    fail(
+      CODES.internalError,
+      "No synchronizer is configured.",
+      { submitted: false },
+      cause,
+    );
+  if (options.synchronizerId !== undefined) {
+    let configured: unknown;
+    try {
+      configured =
+        typeof options.synchronizerId === "function"
+          ? await options.synchronizerId()
+          : options.synchronizerId;
+    } catch (error) {
+      throw notConfigured(error);
+    }
+    if (!isBoundedIdentifier(configured)) {
+      throw notConfigured(new Error("synchronizerId gave no synchronizer."));
+    }
+    return configured;
+  }
+  const at = now();
+  if (
+    synchronizerCache.connected !== undefined &&
+    at - synchronizerCache.connected.at < SYNCHRONIZER_CACHE_MS
+  ) {
+    return synchronizerCache.connected.id;
+  }
+  let ids: unknown;
+  try {
+    ids = await ledger.connectedSynchronizers?.();
+  } catch (error) {
+    throw notConfigured(error);
+  }
+  const unique = Array.isArray(ids)
+    ? [...new Set(ids as unknown[])]
+    : undefined;
+  if (
+    unique === undefined ||
+    unique.length !== 1 ||
+    !isBoundedIdentifier(unique[0])
+  ) {
+    throw notConfigured(
+      new Error(
+        `The participant is connected to ${String(unique?.length ?? 0)} synchronizers; pass synchronizerId.`,
+      ),
+    );
+  }
+  synchronizerCache.connected = { id: unique[0], at };
+  return unique[0];
+}

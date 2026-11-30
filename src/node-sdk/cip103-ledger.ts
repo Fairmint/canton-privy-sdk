@@ -9,7 +9,7 @@ import { bytesToHex } from "../internal/provider.js";
 import type {
   CantonPrivyCip103HashingScheme,
   CantonPrivyCip103Ledger,
-} from "../server.js";
+} from "../server/backend/ports.js";
 import {
   HASHING_SCHEMES,
   READ_REQUEST,

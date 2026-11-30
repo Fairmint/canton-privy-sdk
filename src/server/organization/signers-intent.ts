@@ -1,0 +1,560 @@
+/** The signers change's ticket, key-quorum update intent, status and read-back. */
+
+import { CantonPrivyError } from "../../core/errors.js";
+import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
+import {
+  bytesToHex,
+  requireWalletKind,
+  throwIfAborted,
+} from "../../internal/provider.js";
+import { validateRequiredString } from "../ledger-shared.js";
+import { assertManagedWallet, sameStrings } from "../managed/records.js";
+import { validateQuorumApprovalUsers } from "../managed/seam.js";
+import type {
+  CantonPrivyManagedWallet,
+  ManagedSpec,
+  PrivyIntentRecord,
+  PrivyKeyQuorumOwner,
+  PrivyKeyQuorumUpdateIntentRecord,
+  PrivyManagedWalletAdapter,
+  PrivyManagedWalletRecord,
+} from "../managed/types.js";
+import {
+  canonicalP256Spki,
+  findManagedWallet,
+  raceAbortSignal,
+  validateKeyQuorumOwner,
+  validateManagedSpec,
+} from "../managed/wallet.js";
+import {
+  approvalCounts,
+  callIntentAdapter,
+  type IntentAdapterMethod,
+  listIntents,
+} from "./intent.js";
+import type {
+  CantonPrivyOrganizationSignersActorInput,
+  CantonPrivyOrganizationSignersOptions,
+  CantonPrivyOrganizationSignersStatus,
+  CantonPrivyOrganizationSignersTicket,
+} from "./signers.js";
+
+interface SignersContext {
+  readonly spec: ManagedSpec & { readonly keyQuorum: PrivyKeyQuorumOwner };
+  readonly adapter: PrivyManagedWalletAdapter;
+  readonly authorizeActor: CantonPrivyOrganizationSignersOptions["authorizeActor"];
+  readonly now: () => number;
+}
+
+/** The wallet (it must have `keyQuorum`) and the adapter's methods, checked before Privy is asked anything. */
+export function organizationSpec(
+  wallet: CantonPrivyManagedWallet,
+  methods: readonly IntentAdapterMethod[],
+): SignersContext["spec"] {
+  const spec = validateManagedSpec(wallet);
+  if (spec.keyQuorum === undefined) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "An organization operation needs a wallet with keyQuorum.",
+    );
+  }
+  const missing = methods.filter(
+    (method) => typeof spec.privy[method] !== "function",
+  );
+  if (missing.length > 0) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      `wallet.privy must implement ${missing.join(", ")}.`,
+    );
+  }
+  return spec as SignersContext["spec"];
+}
+
+export function openSigners(
+  options: CantonPrivyOrganizationSignersOptions,
+  methods: readonly IntentAdapterMethod[],
+): SignersContext {
+  requireWalletKind(options.wallet, "privy-managed");
+  const spec = organizationSpec(options.wallet, methods);
+  if (typeof options.authorizeActor !== "function") {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "authorizeActor is required: the app's own decision who may change the organization's signers.",
+    );
+  }
+  return {
+    spec,
+    adapter: spec.privy,
+    authorizeActor: options.authorizeActor,
+    now: options.now ?? Date.now,
+  };
+}
+
+/** The app's `authorizeActor`: exactly true, or `MANAGED_POLICY_DENIED` (its own error is not carried). */
+export async function authorizeSignersActor(
+  ctx: SignersContext,
+  input: CantonPrivyOrganizationSignersActorInput,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const denied = () =>
+    new CantonPrivyError(
+      "MANAGED_POLICY_DENIED",
+      "policy",
+      "The caller may not change this organization's signers.",
+      { safeContext: { action: input.action } },
+    );
+  throwIfAborted(signal, "policy");
+  let allowed: unknown;
+  try {
+    allowed = await raceAbortSignal(
+      () =>
+        ctx.authorizeActor(
+          Object.freeze({ ...input }),
+          signal ? { signal } : {},
+        ),
+      signal,
+      "policy",
+    );
+  } catch {
+    throwIfAborted(signal, "policy");
+    throw denied();
+  }
+  throwIfAborted(signal, "policy");
+  if (allowed !== true) throw denied();
+}
+
+/**
+ * A stored signers ticket, checked again: its shape, both quorums (valid, the declared quorum ID, and different), and,
+ * when `declared` is true, that the app's declaration is `from` or `to` (`STATE_CONFLICT` otherwise).
+ */
+export function parseSignersTicket(
+  value: unknown,
+  ctx: SignersContext,
+  declared: boolean,
+): CantonPrivyOrganizationSignersTicket {
+  const invalid = (message: string) =>
+    new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      "version",
+      "kind",
+      "walletId",
+      "intentId",
+      "from",
+      "to",
+    ]) ||
+    value["version"] !== 1 ||
+    value["kind"] !== "signers"
+  ) {
+    throw invalid("The organization signers ticket is invalid.");
+  }
+  const walletId = validateRequiredString(value["walletId"], "ticket.walletId");
+  const intentId = validateRequiredString(value["intentId"], "ticket.intentId");
+  const from = validateKeyQuorumOwner(value["from"], "ticket.from");
+  const to = validateKeyQuorumOwner(value["to"], "ticket.to");
+  const declaration = ctx.spec.keyQuorum;
+  if (
+    from.keyQuorumId !== declaration.keyQuorumId ||
+    to.keyQuorumId !== declaration.keyQuorumId
+  ) {
+    throw invalid("The organization signers ticket names another key quorum.");
+  }
+  if (sameQuorum(from, to)) {
+    throw invalid("The organization signers ticket changes nothing.");
+  }
+  if (
+    declared &&
+    !sameQuorum(declaration, from) &&
+    !sameQuorum(declaration, to)
+  ) {
+    throw new CantonPrivyError(
+      "STATE_CONFLICT",
+      "state",
+      "The wallet's declared signers are neither the ticket's from nor its to.",
+      { safeContext: { intentId } },
+    );
+  }
+  return Object.freeze({
+    version: 1,
+    kind: "signers",
+    walletId,
+    intentId,
+    from,
+    to,
+  });
+}
+
+/** One approval of a signers change: the app's key, or a distinct member of `from` with a JWT (never quoted). */
+export function readSignersApproval(
+  ctx: SignersContext,
+  from: PrivyKeyQuorumOwner,
+  value: unknown,
+):
+  | { readonly authorizationKey: true }
+  | { readonly userId: string; readonly jwt: string } {
+  if (
+    isRecord(value) &&
+    hasOnlyKeys(value, ["authorizationKey"]) &&
+    value["authorizationKey"] === true
+  ) {
+    return { authorizationKey: true };
+  }
+  const users = validateQuorumApprovalUsers({ ...ctx.spec, keyQuorum: from }, [
+    value,
+  ]);
+  return {
+    userId: users.userIds[0] as string,
+    jwt: users.userJwts[0] as string,
+  };
+}
+
+export async function readSignersIntent(
+  ctx: SignersContext,
+  ticket: CantonPrivyOrganizationSignersTicket,
+  signal: AbortSignal | undefined,
+): Promise<PrivyKeyQuorumUpdateIntentRecord> {
+  const record = await callIntentAdapter(
+    () =>
+      ctx.adapter.getIntent!.call(ctx.spec.privy, {
+        intentId: ticket.intentId,
+        ...(signal ? { signal } : {}),
+      }),
+    signal,
+    "The Privy intent could not be read.",
+    "wallet",
+  );
+  assertSignersIntentMatches(record, ticket);
+  return record;
+}
+
+/**
+ * The intent must be the ticket's change: the same ID, a key-quorum update of the ticket's quorum whose body sets
+ * exactly `to` (threshold, users, keys, no nested quorums, no display name). `SIGNER_PARTY_MISMATCH` otherwise, before
+ * anything is approved, rejected or adopted.
+ */
+export function assertSignersIntentMatches(
+  record: PrivyIntentRecord,
+  ticket: CantonPrivyOrganizationSignersTicket,
+): asserts record is PrivyKeyQuorumUpdateIntentRecord {
+  const target =
+    record.intentType === "KEY_QUORUM" ? updateTarget(record) : undefined;
+  if (
+    record.intentType !== "KEY_QUORUM" ||
+    record.intentId !== ticket.intentId ||
+    target === undefined ||
+    !sameQuorum(target, ticket.to)
+  ) {
+    throw new CantonPrivyError(
+      "SIGNER_PARTY_MISMATCH",
+      "wallet",
+      "The Privy intent is not this key quorum's update to the ticket's signers.",
+      { safeContext: { intentId: ticket.intentId } },
+    );
+  }
+}
+
+/**
+ * The key quorum a whole-state update intent moves to (threshold, users and keys all set, no nested quorums, no display
+ * name), checked as a configured quorum; undefined for any other update.
+ */
+export function updateTarget(
+  record: PrivyKeyQuorumUpdateIntentRecord,
+): PrivyKeyQuorumOwner | undefined {
+  const { update } = record;
+  if (
+    update.threshold === undefined ||
+    update.userIds === undefined ||
+    update.authorizationPublicKeysDerBase64 === undefined ||
+    (update.nestedKeyQuorumIds ?? []).length > 0 ||
+    update.displayName !== undefined
+  ) {
+    return undefined;
+  }
+  try {
+    return validateKeyQuorumOwner({
+      keyQuorumId: record.keyQuorumId,
+      threshold: update.threshold,
+      userIds: update.userIds,
+      authorizationPublicKeysDerBase64: update.authorizationPublicKeysDerBase64,
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A key quorum's digest (SHA-256 hex over its ID, threshold and members, keys canonical and members sorted): what an
+ * organization operation's binding token keeps of the signers it was prepared under.
+ */
+export async function keyQuorumDigest(
+  quorum: PrivyKeyQuorumOwner,
+): Promise<string> {
+  const canonical = JSON.stringify([
+    quorum.keyQuorumId,
+    quorum.threshold,
+    [...quorum.userIds].sort(),
+    quorum.authorizationPublicKeysDerBase64
+      .map((key) => canonicalP256Spki(key) ?? key)
+      .sort(),
+  ]);
+  const digest = await globalThis.crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(canonical),
+  );
+  return bytesToHex(new Uint8Array(digest));
+}
+
+/** Two quorums with the same ID, threshold and members (keys compared canonically), neither nesting quorums. */
+export function sameQuorum(
+  left: PrivyKeyQuorumOwner & {
+    readonly nestedKeyQuorumIds?: readonly string[];
+  },
+  right: PrivyKeyQuorumOwner & {
+    readonly nestedKeyQuorumIds?: readonly string[];
+  },
+): boolean {
+  const keys = (quorum: PrivyKeyQuorumOwner) =>
+    quorum.authorizationPublicKeysDerBase64.map(
+      (key) => canonicalP256Spki(key) ?? key,
+    );
+  return (
+    left.keyQuorumId === right.keyQuorumId &&
+    left.threshold === right.threshold &&
+    (left.nestedKeyQuorumIds ?? []).length === 0 &&
+    (right.nestedKeyQuorumIds ?? []).length === 0 &&
+    sameStrings(left.userIds, right.userIds) &&
+    sameStrings(keys(left), keys(right))
+  );
+}
+
+export function requireFoundWallet(
+  wallet: PrivyManagedWalletRecord | null,
+): PrivyManagedWalletRecord {
+  if (wallet === null) {
+    throw new CantonPrivyError(
+      "MANAGED_WALLET_REQUIRES_RECOVERY",
+      "wallet",
+      "The organization wallet does not exist; create it first with createCantonPrivyOrganizationWallet.",
+    );
+  }
+  return wallet;
+}
+
+export function assertSignersWallet(
+  wallet: PrivyManagedWalletRecord,
+  ticket: CantonPrivyOrganizationSignersTicket,
+): void {
+  if (wallet.walletId !== ticket.walletId) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "The organization signers ticket names another wallet.",
+    );
+  }
+}
+
+/** The status a signers change's intent stands at: pending, or executed (adopting it now), or the refusal. */
+export async function signersStatus(
+  ctx: SignersContext,
+  ticket: CantonPrivyOrganizationSignersTicket,
+  record: PrivyIntentRecord,
+  signal: AbortSignal | undefined,
+): Promise<CantonPrivyOrganizationSignersStatus> {
+  assertSignersIntentMatches(record, ticket);
+  switch (record.status) {
+    case "pending":
+    case "processing":
+      if (!sameQuorum(ctx.spec.keyQuorum, ticket.from)) {
+        throw new CantonPrivyError(
+          "STATE_CONFLICT",
+          "state",
+          "The signers change is still pending at Privy, but the wallet's declared signers are its to.",
+          { safeContext: { intentId: ticket.intentId } },
+        );
+      }
+      return Object.freeze({
+        status: "pending",
+        ticket,
+        intentStatus: record.status,
+        expiresAt: new Date(record.expiresAtMs).toISOString(),
+        approvals: approvalCounts(record.approvals),
+      });
+    case "rejected":
+      throw new CantonPrivyError(
+        "USER_REJECTED",
+        "wallet",
+        "The signers change was rejected; the signers are unchanged.",
+        { safeContext: { intentId: ticket.intentId } },
+      );
+    case "expired":
+      throw new CantonPrivyError(
+        "SIGNING_REQUEST_EXPIRED",
+        "wallet",
+        "The signers change was not approved in time; the signers are unchanged.",
+        { safeContext: { intentId: ticket.intentId } },
+      );
+    case "failed":
+    case "dismissed":
+      throw new CantonPrivyError(
+        "PRIVY_SIGNING_FAILED",
+        "wallet",
+        `Privy ${record.status === "failed" ? "failed to apply" : "dismissed"} the signers change; the signers are unchanged.`,
+        { safeContext: { intentId: ticket.intentId } },
+      );
+    case "executed":
+      break;
+  }
+  const code = record.actionStatusCode;
+  if (code === undefined || code < 200 || code > 299) {
+    throw new CantonPrivyError(
+      "PRIVY_INVALID_RESPONSE",
+      "wallet",
+      "Privy reported the signers change executed without a successful update.",
+      { safeContext: { intentId: ticket.intentId } },
+    );
+  }
+  const wallet = await readBackSigners(ctx, ticket, signal);
+  let supersededIntentIds: readonly string[] = Object.freeze([]);
+  // Adopting from the old declaration: the app has not stored `to` yet, so this is the adoption.
+  if (sameQuorum(ctx.spec.keyQuorum, ticket.from)) {
+    supersededIntentIds = await supersedeOldIntents(
+      ctx,
+      ticket,
+      wallet,
+      record.executedAtMs,
+      signal,
+    );
+    // Nothing the superseding raced (another update, a wallet change) may have moved Privy off `to`.
+    await readBackSigners(ctx, ticket, signal);
+  }
+  return Object.freeze({
+    status: "executed",
+    ticket,
+    keyQuorum: ticket.to,
+    supersededIntentIds,
+  });
+}
+
+/**
+ * The wallet read back from Privy after its signers change executed: owned by exactly `ticket.to`, and every other check
+ * as on opening. Still `from` is Privy lagging (`PRIVY_INVALID_RESPONSE`, retryable); anything else is
+ * `WALLET_OWNERSHIP_MISMATCH`, never adopted.
+ */
+async function readBackSigners(
+  ctx: SignersContext,
+  ticket: CantonPrivyOrganizationSignersTicket,
+  signal: AbortSignal | undefined,
+): Promise<PrivyManagedWalletRecord> {
+  const found = await findManagedWallet(ctx.spec, signal);
+  const wallet = requireFoundWallet(found.wallet);
+  const owner = wallet.ownerKeyQuorum;
+  if (owner !== undefined && sameQuorum(owner, ticket.to)) {
+    assertManagedWallet(wallet, {
+      externalId: found.externalId,
+      authorizationKey: found.authorizationKey,
+      policyIds: ctx.spec.policyIds,
+      keyQuorum: ticket.to,
+      additionalSignerIds: ctx.spec.additionalSignerIds,
+    });
+    assertSignersWallet(wallet, ticket);
+    return wallet;
+  }
+  if (owner !== undefined && sameQuorum(owner, ticket.from)) {
+    throw new CantonPrivyError(
+      "PRIVY_INVALID_RESPONSE",
+      "wallet",
+      "Privy reports the signers change executed but still holds the old signers; try again.",
+      { retryable: true, safeContext: { intentId: ticket.intentId } },
+    );
+  }
+  throw new CantonPrivyError(
+    "WALLET_OWNERSHIP_MISMATCH",
+    "wallet",
+    "The organization wallet is owned by neither the ticket's from nor its to; it is not adopted.",
+    { safeContext: { intentId: ticket.intentId } },
+  );
+}
+
+/**
+ * Rejects at Privy every pending intent opened under the old signers: on the wallet, its key quorum and each of its
+ * policies, but the change's own. An intent Privy created after the change executed (`executedAtMs`, Privy's own
+ * clock) was opened under the new signers and is left alone, so a resume with a stale declaration never rejects a
+ * proposal made since; without `executedAtMs`, every pending intent is superseded (the safe side: proposing again). A
+ * rejection Privy refuses is read again: an intent that is no longer pending is left as it is, one still pending fails
+ * the adoption (retry it).
+ */
+async function supersedeOldIntents(
+  ctx: SignersContext,
+  ticket: CantonPrivyOrganizationSignersTicket,
+  wallet: PrivyManagedWalletRecord,
+  executedAtMs: number | undefined,
+  signal: AbortSignal | undefined,
+): Promise<readonly string[]> {
+  const superseded: string[] = [];
+  const resources = [
+    wallet.walletId,
+    ticket.to.keyQuorumId,
+    ...ctx.spec.policyIds,
+  ];
+  for (const resourceId of resources) {
+    const records = await listIntents(
+      ctx.spec,
+      { resourceId, status: "pending" },
+      signal,
+    );
+    for (const record of records) {
+      if (
+        record.intentId === ticket.intentId ||
+        record.status !== "pending" ||
+        (executedAtMs !== undefined && record.createdAtMs > executedAtMs)
+      ) {
+        continue;
+      }
+      let answer: PrivyIntentRecord;
+      try {
+        answer = await callIntentAdapter(
+          () =>
+            ctx.adapter.rejectIntent!.call(ctx.spec.privy, {
+              intentId: record.intentId,
+              ...(signal ? { signal } : {}),
+            }),
+          signal,
+          "Privy could not reject an intent opened under the old signers.",
+          "wallet",
+        );
+      } catch (error) {
+        const reread = await callIntentAdapter(
+          () =>
+            ctx.adapter.getIntent!.call(ctx.spec.privy, {
+              intentId: record.intentId,
+              ...(signal ? { signal } : {}),
+            }),
+          signal,
+          "The Privy intent could not be read.",
+          "wallet",
+        );
+        if (
+          reread.intentId !== record.intentId ||
+          reread.status === "pending"
+        ) {
+          throw error;
+        }
+        answer = reread;
+      }
+      if (answer.intentId !== record.intentId || answer.status === "pending") {
+        throw new CantonPrivyError(
+          "PRIVY_INVALID_RESPONSE",
+          "wallet",
+          "Privy did not reject an intent opened under the old signers; try again.",
+          { retryable: true, safeContext: { intentId: record.intentId } },
+        );
+      }
+      if (answer.status === "rejected") superseded.push(record.intentId);
+    }
+  }
+  return Object.freeze(superseded);
+}

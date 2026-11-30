@@ -1,0 +1,204 @@
+/** Organization wallets: a `canton` wallet owned by a Privy key quorum, and the context its operations share. */
+
+import { readPartyNamespace } from "@fairmint/canton-protocol/party";
+import type { CantonPrivyCip103Account } from "../../core/cip103-types.js";
+import { CantonPrivyError } from "../../core/errors.js";
+import type { CantonPrivyCip103Client } from "../../core/wire.js";
+import { isBoundedIdentifier } from "../../internal/cip103.js";
+import {
+  canonicalCantonPublicKey,
+  cantonPublicKeyFingerprint,
+} from "../../internal/keys.js";
+import {
+  requireWalletKind,
+  validateIdentifier,
+} from "../../internal/provider.js";
+import type { CantonPrivyCip103Backend } from "../backend/options.js";
+import { createInProcessCip103Client } from "../managed/provider.js";
+import type {
+  CantonPrivyManagedAuth,
+  CantonPrivyManagedWallet,
+  ManagedSpec,
+  PrivyKeyQuorumOwner,
+  PrivyManagedWalletAdapter,
+  PrivyManagedWalletRecord,
+} from "../managed/types.js";
+import {
+  resolveManagedAuth,
+  resolveManagedWallet,
+  validateBackend,
+  validateManagedSpec,
+} from "../managed/wallet.js";
+import type { IntentAdapterMethod } from "./intent.js";
+import { organizationSpec } from "./signers-intent.js";
+import type { CantonPrivyOrganizationOptions } from "./transaction.js";
+
+/** The organization wallet {@link createCantonPrivyOrganizationWallet} found or created, checked. */
+export interface CantonPrivyOrganizationWallet {
+  /** Privy's wallet ID. */
+  readonly walletId: string;
+  /** The wallet's Ed25519 key, base64: every party of the organization is in its namespace. */
+  readonly publicKeyBase64: string;
+  /** The key's Canton fingerprint (`1220…`), the namespace of the organization's party IDs (`partyHint::fingerprint`). */
+  readonly publicKeyFingerprint: string;
+}
+
+/**
+ * Finds or creates an organization's wallet: a Privy `canton` wallet owned by `wallet.keyQuorum`, with exactly
+ * `additionalSignerIds` and the policy's Privy policies (the adapter's `createKeyQuorumWallet`). Server only. Call it
+ * once the app decided to create the organization (its members, threshold, signers and policies come from the app's
+ * server configuration, never from request input), then store the result and propose the party
+ * ({@link proposeCantonPrivyOrganizationParty}), which never creates a wallet.
+ *
+ * Safe to repeat: the wallet is found by the external ID the SDK derives from `resourceKey` (never derive it yourself),
+ * and a create carries an idempotency key derived from it, so a retry after a lost answer or a crash finds or gets the
+ * same wallet. Whether found or created, the wallet is checked exactly (key and address, external ID, owner quorum,
+ * signers, policies): a difference is `WALLET_OWNERSHIP_MISMATCH` or `WALLET_POLICY_MISMATCH`. It asks no backend, no
+ * policy and no hook: there is no party yet, and nothing is signed. `INVALID_SIGNING_REQUEST` without `keyQuorum` or
+ * without the adapter's `createKeyQuorumWallet`, before Privy is asked.
+ */
+export async function createCantonPrivyOrganizationWallet(options: {
+  /** A `privy-managed` wallet with `keyQuorum`, and an adapter with `createKeyQuorumWallet`. */
+  readonly wallet: CantonPrivyManagedWallet;
+  readonly signal?: AbortSignal;
+}): Promise<CantonPrivyOrganizationWallet> {
+  requireWalletKind(options.wallet, "privy-managed");
+  const spec = validateManagedSpec(options.wallet);
+  if (spec.keyQuorum === undefined) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "An organization wallet needs keyQuorum.",
+    );
+  }
+  if (typeof spec.privy.createKeyQuorumWallet !== "function") {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "wallet.privy must implement createKeyQuorumWallet.",
+    );
+  }
+  const { wallet } = await resolveManagedWallet(spec, {
+    allowCreate: true,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+  const publicKeyBase64 = canonicalCantonPublicKey(wallet.publicKeyBase64);
+  return Object.freeze({
+    walletId: wallet.walletId,
+    publicKeyBase64,
+    publicKeyFingerprint: cantonPublicKeyFingerprint(publicKeyBase64),
+  });
+}
+
+export interface OrganizationContext {
+  readonly spec: ManagedSpec & { readonly keyQuorum: PrivyKeyQuorumOwner };
+  readonly adapter: PrivyManagedWalletAdapter;
+  readonly wallet: PrivyManagedWalletRecord;
+  /** The app's validated (trimmed) authorization key reference. */
+  readonly authorizationKeyRef: string;
+  /** Whether the app's validated authorization key is a member of the wallet's key quorum. */
+  readonly appKeyIsQuorumMember: boolean;
+  readonly audience: string;
+  readonly account: CantonPrivyCip103Account;
+  readonly client: CantonPrivyCip103Client;
+  readonly now: () => number;
+}
+
+/** An organization wallet found and checked at Privy, before its party is known. */
+interface OrganizationWallet<TAuth> {
+  readonly spec: OrganizationContext["spec"];
+  readonly wallet: PrivyManagedWalletRecord;
+  readonly authorizationKeyRef: string;
+  readonly appKeyIsQuorumMember: boolean;
+  readonly publicKeyBase64: string;
+  readonly backend: CantonPrivyCip103Backend<TAuth>;
+  readonly audience: string;
+  readonly now: () => number;
+}
+
+/**
+ * Checks the wallet (it must have `keyQuorum`) and the adapter, and finds and checks the wallet at Privy. It never
+ * creates one: a missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY` ({@link createCantonPrivyOrganizationWallet}
+ * creates it).
+ */
+export async function openOrganizationWallet<TAuth>(
+  options: {
+    readonly wallet: CantonPrivyManagedWallet;
+    readonly audience: string;
+    readonly backend: CantonPrivyCip103Backend<TAuth>;
+    readonly now?: () => number;
+    readonly signal?: AbortSignal;
+  },
+  methods: readonly IntentAdapterMethod[],
+): Promise<OrganizationWallet<TAuth>> {
+  requireWalletKind(options.wallet, "privy-managed");
+  const spec = organizationSpec(options.wallet, methods);
+  const backend = validateBackend(options.backend);
+  const audience = validateIdentifier(options.audience, "audience");
+  const now = options.now ?? Date.now;
+  const { wallet, authorizationKeyRef, appKeyIsQuorumMember } =
+    await resolveManagedWallet(spec, {
+      allowCreate: false,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+  return {
+    spec,
+    wallet,
+    authorizationKeyRef,
+    appKeyIsQuorumMember,
+    publicKeyBase64: canonicalCantonPublicKey(wallet.publicKeyBase64),
+    backend,
+    audience,
+    now,
+  };
+}
+
+/** The organization context for `partyId`, whose namespace must be the wallet key's fingerprint. */
+export function organizationContext<TAuth>(
+  opened: OrganizationWallet<TAuth>,
+  partyId: unknown,
+  auth: CantonPrivyManagedAuth<TAuth>,
+): OrganizationContext {
+  if (
+    typeof partyId !== "string" ||
+    !isBoundedIdentifier(partyId) ||
+    readPartyNamespace(partyId) !==
+      cantonPublicKeyFingerprint(opened.publicKeyBase64)
+  ) {
+    throw new CantonPrivyError(
+      "WALLET_PUBLIC_KEY_MISMATCH",
+      "wallet",
+      "partyId's namespace is not the organization wallet key's fingerprint.",
+    );
+  }
+  const account = Object.freeze({
+    partyId,
+    publicKeyBase64: opened.publicKeyBase64,
+  });
+  return {
+    spec: opened.spec,
+    adapter: opened.spec.privy,
+    wallet: opened.wallet,
+    authorizationKeyRef: opened.authorizationKeyRef,
+    appKeyIsQuorumMember: opened.appKeyIsQuorumMember,
+    audience: opened.audience,
+    account,
+    client: createInProcessCip103Client(
+      opened.backend,
+      resolveManagedAuth(auth, account),
+    ),
+    now: opened.now,
+  };
+}
+
+/** Checks the wallet (it must have `keyQuorum`) and the adapter, finds and checks the wallet at Privy, and the party. */
+export async function openOrganization<TAuth>(
+  options: CantonPrivyOrganizationOptions<TAuth>,
+  methods: readonly IntentAdapterMethod[],
+): Promise<OrganizationContext> {
+  return organizationContext(
+    await openOrganizationWallet(options, methods),
+    options.partyId,
+    options.auth,
+  );
+}

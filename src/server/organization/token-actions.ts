@@ -4,20 +4,23 @@
  * check before a Privy intent) and the backend's command policy (checked at `prepare` and again at an organization's
  * `execute`), so the two can never disagree. Server only; re-exported by `../server.ts`.
  */
-import { CantonPrivyError } from "../core/errors.js";
-import { isRecord } from "../internal/cip103.js";
+import { CantonPrivyError } from "../../core/errors.js";
+import { isRecord } from "../../internal/cip103.js";
 import {
   cantonPrivyTokenWalletPolicy,
   type CantonPrivyBurnPolicy,
   type CantonPrivyCip103CommandCheckInput,
   type CantonPrivyCip103LedgerReader,
-} from "../internal/rules.js";
+} from "../../internal/rules.js";
 import {
   parseCantonPrivyTokenWalletCommand,
   type CantonPrivyTokenWalletAction,
   type CantonPrivyTokenWalletCommand,
-} from "../internal/token-wallet.js";
-import type { NonEmptyStrings, PrivyManagedCantonPolicy } from "../server.js";
+} from "../../internal/token-wallet.js";
+import type {
+  NonEmptyStrings,
+  PrivyManagedCantonPolicy,
+} from "../managed/types.js";
 
 /**
  * The token-wallet actions an organization may take: every CNTN action of `@fairmint/canton-node-sdk`'s wallet (offers,
