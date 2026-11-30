@@ -19,6 +19,11 @@
   an abort (`ABORTED`) is `TRANSPORT_FAILED` (and drops the shared scan), and a failed scan request (`LIST_FAILED`) is
   the ledger client's own error, for the backend to classify.
 
+### Dependencies
+
+- The `@fairmint/canton-node-sdk` devDependency (and the demo's) is 0.0.301 (was 0.0.298), which
+  `npm run check:node-sdk-compat` checks against.
+
 ## 0.1.0-rc.17
 
 Canton's formats and cryptography now come from `@fairmint/canton-protocol` 0.1.0, a new runtime dependency, instead of
