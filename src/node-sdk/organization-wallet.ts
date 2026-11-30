@@ -1,5 +1,5 @@
 /**
- * `createNodeSdkCantonPrivyOrganizationWallet`: an organization (key-quorum) wallet's CNTN token actions through
+ * `createNodeSdkCantonPrivyOrganizationTokenWallet`: an organization (key-quorum) wallet's CNTN token actions through
  * `@fairmint/canton-node-sdk`'s own wallet. Each action is built by node-sdk exactly as for a personal wallet (fresh
  * reads, DA's choice context and disclosed contracts), caught before anything is signed, checked against what was asked,
  * and prepared as an organization proposal: the app never names a template. Server only; re-exported by
@@ -36,7 +36,7 @@ import {
   CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS,
   createCantonPrivyCip103Provider,
   prepareCantonPrivyOrganizationTransaction,
-  type CantonPrivyOrganizationActions,
+  type CantonPrivyOrganizationTokenActions,
   type CantonPrivyOrganizationDraft,
   type CantonPrivyOrganizationOptions,
   type CantonPrivyOrganizationTokenAction,
@@ -58,8 +58,8 @@ const DEFAULT_BURN_WINDOW_MS = 7 * 24 * 60 * 60_000;
  */
 export const CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS = 60 * 60_000;
 
-/** Each organization token action's fields, beside its `type` (see {@link CantonPrivyOrganizationWalletAction}). */
-export interface CantonPrivyOrganizationWalletActionFields {
+/** Each organization token action's fields, beside its `type` (see {@link CantonPrivyOrganizationTokenWalletAction}). */
+export interface CantonPrivyOrganizationTokenWalletActionFields {
   readonly acceptTransferOffer: { readonly transferOfferCid: string };
   readonly rejectTransferOffer: { readonly transferOfferCid: string };
   /** One of the party's own offers. */
@@ -105,13 +105,13 @@ export interface CantonPrivyOrganizationWalletActionFields {
  * One organization token action, as {@link CantonPrivyOrganizationTokenWallet.propose} takes it: `{ type, ...fields }`
  * for each of the actions `A` (every one by default), for example `{ type: "acceptMintOffer", mintOfferCid }`.
  */
-export type CantonPrivyOrganizationWalletAction<
+export type CantonPrivyOrganizationTokenWalletAction<
   A extends CantonPrivyOrganizationTokenAction =
     CantonPrivyOrganizationTokenAction,
 > = {
   readonly [K in A]: {
     readonly type: K;
-  } & CantonPrivyOrganizationWalletActionFields[K];
+  } & CantonPrivyOrganizationTokenWalletActionFields[K];
 }[A];
 
 /** What a proposal shows its members: the describer's prompt, and the facts an app's own view needs. */
@@ -153,7 +153,7 @@ export interface CantonPrivyOrganizationProposal {
   readonly summary: CantonPrivyOrganizationProposalSummary;
 }
 
-/** {@link createNodeSdkCantonPrivyOrganizationWallet}'s answer. */
+/** {@link createNodeSdkCantonPrivyOrganizationTokenWallet}'s answer. */
 export interface CantonPrivyOrganizationTokenWallet<
   A extends CantonPrivyOrganizationTokenAction,
 > {
@@ -167,18 +167,18 @@ export interface CantonPrivyOrganizationTokenWallet<
    * and the wallet's policy), with no Privy write: no intent exists until the draft is opened.
    */
   propose(
-    action: CantonPrivyOrganizationWalletAction<A>,
+    action: CantonPrivyOrganizationTokenWalletAction<A>,
     options?: { readonly signal?: AbortSignal },
   ): Promise<CantonPrivyOrganizationProposal>;
 }
 
-/** What {@link createNodeSdkCantonPrivyOrganizationWallet} takes. */
-export type CantonPrivyNodeSdkOrganizationWalletOptions<
+/** What {@link createNodeSdkCantonPrivyOrganizationTokenWallet} takes. */
+export type CantonPrivyNodeSdkOrganizationTokenWalletOptions<
   A extends CantonPrivyOrganizationTokenAction,
   TAuth,
 > = Omit<CantonPrivyOrganizationOptions<TAuth>, "signal"> & {
-  /** The declared actions (`cantonPrivyOrganizationActions`): the only ones `propose` takes. */
-  readonly actions: CantonPrivyOrganizationActions<A>;
+  /** The declared actions (`cantonPrivyOrganizationTokenActions`): the only ones `propose` takes. */
+  readonly actions: CantonPrivyOrganizationTokenActions<A>;
   /** The DA network the participant is on. */
   readonly network: WalletOptions["network"];
   /** `canton:<name>`, for example `canton:devnet`. */
@@ -227,16 +227,18 @@ interface Captured {
  * pass through unchanged; a submission node-sdk built that is not exactly the action asked for is
  * `INVALID_SIGNING_REQUEST`, and nothing is prepared.
  */
-export async function createNodeSdkCantonPrivyOrganizationWallet<
+export async function createNodeSdkCantonPrivyOrganizationTokenWallet<
   const A extends CantonPrivyOrganizationTokenAction,
   TAuth,
 >(
-  options: CantonPrivyNodeSdkOrganizationWalletOptions<A, TAuth>,
+  options: CantonPrivyNodeSdkOrganizationTokenWalletOptions<A, TAuth>,
 ): Promise<CantonPrivyOrganizationTokenWallet<A>> {
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
   if (!isRecord(options as unknown)) {
-    throw invalid("createNodeSdkCantonPrivyOrganizationWallet takes options.");
+    throw invalid(
+      "createNodeSdkCantonPrivyOrganizationTokenWallet takes options.",
+    );
   }
   const declared: unknown = isRecord(options.actions as unknown)
     ? options.actions.actions
@@ -247,7 +249,7 @@ export async function createNodeSdkCantonPrivyOrganizationWallet<
     !declared.every((action) => typeof action === "string")
   ) {
     throw invalid(
-      "actions must be the organization's declared actions (cantonPrivyOrganizationActions).",
+      "actions must be the organization's declared actions (cantonPrivyOrganizationTokenActions).",
     );
   }
   const actions = Object.freeze([...(declared as A[])]);
@@ -295,7 +297,7 @@ export async function createNodeSdkCantonPrivyOrganizationWallet<
   });
 
   async function propose(
-    action: CantonPrivyOrganizationWalletAction<A>,
+    action: CantonPrivyOrganizationTokenWalletAction<A>,
     callOptions: { readonly signal?: AbortSignal } = {},
   ): Promise<CantonPrivyOrganizationProposal> {
     const request = readAction(action, actions);

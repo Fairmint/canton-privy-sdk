@@ -1018,6 +1018,7 @@ function toIntentRecord(raw: unknown): PrivyIntentRecord {
   const { intent_id: intentId, resource_id: resourceId, status } = raw;
   const intentType: unknown = raw.intent_type;
   const expiresAtMs: unknown = raw.expires_at;
+  const createdAtMs: unknown = raw.created_at;
   if (
     typeof intentId !== "string" ||
     !intentId ||
@@ -1029,7 +1030,9 @@ function toIntentRecord(raw: unknown): PrivyIntentRecord {
     // A status this does not know is an invalid answer, never a closed intent.
     !INTENT_STATUSES.has(status) ||
     typeof expiresAtMs !== "number" ||
-    !Number.isFinite(expiresAtMs)
+    !Number.isFinite(expiresAtMs) ||
+    typeof createdAtMs !== "number" ||
+    !Number.isFinite(createdAtMs)
   ) {
     throw invalidIntent();
   }
@@ -1037,10 +1040,12 @@ function toIntentRecord(raw: unknown): PrivyIntentRecord {
     intentId,
     status: status as PrivyIntentStatus,
     expiresAtMs,
+    createdAtMs,
   };
-  const details: unknown = raw.authorization_details;
-  const approvals =
-    details !== undefined ? { approvals: intentApprovals(details) } : {};
+  // Who approved: required on the intents the core reads (a raw sign, a key-quorum update), never "nobody".
+  const approvals = () => ({
+    approvals: intentApprovals(raw.authorization_details),
+  });
   if (intentType === "RAW_SIGN") {
     const hashHex = field(raw, "request_details", "body", "params", "hash");
     if (typeof hashHex !== "string") throw invalidIntent();
@@ -1062,7 +1067,7 @@ function toIntentRecord(raw: unknown): PrivyIntentRecord {
       walletId: resourceId,
       hashHex,
       ...(signatureHex !== undefined ? { signatureHex } : {}),
-      ...approvals,
+      ...approvals(),
     };
   }
   const update =
@@ -1088,13 +1093,21 @@ function toIntentRecord(raw: unknown): PrivyIntentRecord {
   ) {
     throw invalidIntent();
   }
+  const executedAtMs: unknown = field(raw, "action_result", "executed_at");
+  if (
+    executedAtMs !== undefined &&
+    (typeof executedAtMs !== "number" || !Number.isFinite(executedAtMs))
+  ) {
+    throw invalidIntent();
+  }
   return {
     ...common,
     intentType: "KEY_QUORUM",
     keyQuorumId: resourceId,
     update,
     ...(statusCode !== undefined ? { actionStatusCode: statusCode } : {}),
-    ...approvals,
+    ...(executedAtMs !== undefined ? { executedAtMs } : {}),
+    ...approvals(),
   };
 }
 

@@ -1,6 +1,9 @@
 /**
  * `@fairmint/canton-privy-sdk/node-sdk`: the backend's ledger and party ports over `@fairmint/canton-node-sdk`'s
- * `LedgerJsonApiClient`, and {@link createNodeSdkCantonPrivyServer}, the one-call server over them. Server only.
+ * `LedgerJsonApiClient`, {@link createNodeSdkCantonPrivyServer}, the one-call server over them, and
+ * {@link createNodeSdkCantonPrivyOrganizationTokenWallet}, an organization's CNTN token actions as proposals built by
+ * node-sdk's wallet (it creates nothing at Privy: create the organization's wallet first with `/server`'s
+ * `createCantonPrivyOrganizationWallet`). Server only.
  *
  * Needs the optional peer dependency `@fairmint/canton-node-sdk` (>= 0.0.297, the first release with
  * `@fairmint/canton-node-sdk/external-parties`): `npm install @fairmint/canton-node-sdk`. The root, `/browser` and
@@ -18,11 +21,11 @@ export {
 } from "./node-sdk/server.js";
 export {
   CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS,
-  createNodeSdkCantonPrivyOrganizationWallet,
-  type CantonPrivyNodeSdkOrganizationWalletOptions,
+  createNodeSdkCantonPrivyOrganizationTokenWallet,
+  type CantonPrivyNodeSdkOrganizationTokenWalletOptions,
   type CantonPrivyOrganizationProposal,
   type CantonPrivyOrganizationProposalSummary,
   type CantonPrivyOrganizationTokenWallet,
-  type CantonPrivyOrganizationWalletAction,
-  type CantonPrivyOrganizationWalletActionFields,
+  type CantonPrivyOrganizationTokenWalletAction,
+  type CantonPrivyOrganizationTokenWalletActionFields,
 } from "./node-sdk/organization-wallet.js";

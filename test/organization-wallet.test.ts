@@ -5,7 +5,36 @@
  * of `organization-support.ts`; the participant and DA's registry are answered in memory.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isWalletError } from "@fairmint/canton-node-sdk/wallets";
+import {
+  WalletSubmitError,
+  isWalletError,
+  type Cip103Provider,
+} from "@fairmint/canton-node-sdk/wallets";
+
+/**
+ * node-sdk's real `createWallet`, which a test can wrap to stand for a node-sdk that builds something other than the
+ * action asked for: `provider` rewrites what each wallet sends, `wallet` wraps the wallet it returns.
+ */
+const nodeSdk = vi.hoisted(() => ({
+  provider: undefined as
+    ((provider: Cip103Provider) => Cip103Provider) | undefined,
+  wallet: undefined as (<W extends object>(wallet: W) => W) | undefined,
+}));
+vi.mock("@fairmint/canton-node-sdk/wallets", async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import("@fairmint/canton-node-sdk/wallets")>();
+  return {
+    ...real,
+    createWallet: (options: Parameters<typeof real.createWallet>[0]) => {
+      const wallet = real.createWallet(
+        nodeSdk.provider
+          ? { ...options, provider: nodeSdk.provider(options.provider) }
+          : options,
+      );
+      return nodeSdk.wallet ? nodeSdk.wallet(wallet) : wallet;
+    },
+  };
+});
 
 import {
   CantonPrivyCip103Error,
@@ -14,7 +43,7 @@ import {
 } from "../src/index.js";
 import {
   approveCantonPrivyOrganizationTransaction,
-  cantonPrivyOrganizationActions,
+  cantonPrivyOrganizationTokenActions,
   openCantonPrivyOrganizationIntent,
   prepareCantonPrivyOrganizationTransaction,
   proposeCantonPrivyOrganizationTransaction,
@@ -24,9 +53,9 @@ import {
 } from "../src/server.js";
 import {
   CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS,
-  createNodeSdkCantonPrivyOrganizationWallet,
+  createNodeSdkCantonPrivyOrganizationTokenWallet,
   type CantonPrivyOrganizationProposal,
-  type CantonPrivyOrganizationWalletAction,
+  type CantonPrivyOrganizationTokenWalletAction,
 } from "../src/node-sdk.js";
 import {
   bindingMatches,
@@ -55,7 +84,7 @@ const RECEIVER = `receiver::1220${"6".repeat(64)}`;
 const CNTN = { admin: REGISTRAR, id: "CNTN" } as const;
 const FACTORY_CID = "00fa";
 
-const EVERY_ACTION = cantonPrivyOrganizationActions({
+const EVERY_ACTION = cantonPrivyOrganizationTokenActions({
   transfer: true,
   acceptTransferOffer: true,
   rejectTransferOffer: true,
@@ -67,7 +96,7 @@ const EVERY_ACTION = cantonPrivyOrganizationActions({
   createTransferPreapproval: true,
   removeTransferPreapproval: true,
 });
-const OFFERS_ONLY = cantonPrivyOrganizationActions({
+const OFFERS_ONLY = cantonPrivyOrganizationTokenActions({
   acceptTransferOffer: true,
   rejectTransferOffer: true,
 });
@@ -284,7 +313,7 @@ async function organization(
       .map(([, entry]) => entry),
   );
   const da = registry();
-  const wallet = await createNodeSdkCantonPrivyOrganizationWallet({
+  const wallet = await createNodeSdkCantonPrivyOrganizationTokenWallet({
     ...env.base(ALICE),
     actions: EVERY_ACTION,
     network: "devnet",
@@ -338,11 +367,13 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  nodeSdk.provider = undefined;
+  nodeSdk.wallet = undefined;
 });
 
-describe("createNodeSdkCantonPrivyOrganizationWallet", () => {
+describe("createNodeSdkCantonPrivyOrganizationTokenWallet", () => {
   const cases: readonly [
-    CantonPrivyOrganizationWalletAction,
+    CantonPrivyOrganizationTokenWalletAction,
     (party: string) => Record<string, unknown>,
   ][] = [
     [
@@ -572,7 +603,7 @@ describe("createNodeSdkCantonPrivyOrganizationWallet", () => {
 
   it("refuses an undeclared or malformed action before anything is read or prepared", async () => {
     const env = await setup();
-    const wallet = await createNodeSdkCantonPrivyOrganizationWallet({
+    const wallet = await createNodeSdkCantonPrivyOrganizationTokenWallet({
       ...env.base(ALICE),
       actions: OFFERS_ONLY,
       network: "devnet",
@@ -596,7 +627,7 @@ describe("createNodeSdkCantonPrivyOrganizationWallet", () => {
     ]) {
       await expect(
         wallet.propose(
-          action as unknown as CantonPrivyOrganizationWalletAction<"acceptTransferOffer">,
+          action as unknown as CantonPrivyOrganizationTokenWalletAction<"acceptTransferOffer">,
         ),
       ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     }
@@ -645,7 +676,9 @@ describe("createNodeSdkCantonPrivyOrganizationWallet", () => {
       },
     ]) {
       await expect(
-        every.propose(action as unknown as CantonPrivyOrganizationWalletAction),
+        every.propose(
+          action as unknown as CantonPrivyOrganizationTokenWalletAction,
+        ),
       ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     }
     expect(other.ledger.prepareSubmission).not.toHaveBeenCalled();
@@ -692,7 +725,7 @@ describe("createNodeSdkCantonPrivyOrganizationWallet", () => {
     const env = await setup();
     env.privy.setQuorum({ ...env.quorum, threshold: 1 });
     await expect(
-      createNodeSdkCantonPrivyOrganizationWallet({
+      createNodeSdkCantonPrivyOrganizationTokenWallet({
         ...env.base(ALICE),
         actions: EVERY_ACTION,
         network: "devnet",
@@ -707,7 +740,7 @@ describe("createNodeSdkCantonPrivyOrganizationWallet", () => {
       { wallet: { ...env.wallet, keyQuorum: undefined } },
     ]) {
       await expect(
-        createNodeSdkCantonPrivyOrganizationWallet({
+        createNodeSdkCantonPrivyOrganizationTokenWallet({
           ...env.base(ALICE),
           actions: EVERY_ACTION,
           network: "devnet",
@@ -735,7 +768,7 @@ describe("createNodeSdkCantonPrivyOrganizationWallet", () => {
         OFFERS_ONLY.commandPolicy({ ledger, now: () => NOW }),
     });
     serveReads(env, () => Object.values(contractsOf(env.partyId)));
-    const wallet = await createNodeSdkCantonPrivyOrganizationWallet({
+    const wallet = await createNodeSdkCantonPrivyOrganizationTokenWallet({
       ...env.base(ALICE),
       actions: EVERY_ACTION,
       network: "devnet",
@@ -767,7 +800,7 @@ describe("createNodeSdkCantonPrivyOrganizationWallet", () => {
     serveReads(walletOnly, () =>
       Object.values(contractsOf(walletOnly.partyId)),
     );
-    const narrow = await createNodeSdkCantonPrivyOrganizationWallet({
+    const narrow = await createNodeSdkCantonPrivyOrganizationTokenWallet({
       ...walletOnly.base(ALICE),
       actions: EVERY_ACTION,
       network: "devnet",
@@ -778,6 +811,167 @@ describe("createNodeSdkCantonPrivyOrganizationWallet", () => {
       narrow.propose({ type: "acceptMintOffer", mintOfferCid: "00d1" }),
     ).rejects.toMatchObject({ code: "MANAGED_POLICY_DENIED" });
     expect(walletOnly.privy.adapter.createRawSignIntent).not.toHaveBeenCalled();
+  });
+});
+
+describe("what node-sdk built, checked before anything is prepared", () => {
+  /** node-sdk sends `edit`'s submission instead of its own. */
+  function rewriteSubmission(
+    edit: (params: Record<string, unknown>) => Record<string, unknown>,
+  ) {
+    nodeSdk.provider = (provider) => ({
+      ...provider,
+      request: (args) =>
+        provider.request(
+          args.method === "prepareExecuteAndWait"
+            ? ({
+                ...args,
+                params: edit(args.params as unknown as Record<string, unknown>),
+              } as unknown as typeof args)
+            : args,
+        ),
+    });
+  }
+  /** Replaces text in the submitted command (JSON), leaving the rest of the submission as node-sdk built it. */
+  const inCommands =
+    (from: string, to: string) => (params: Record<string, unknown>) => ({
+      ...params,
+      commands: JSON.parse(
+        JSON.stringify(params["commands"]).split(from).join(to),
+      ) as unknown,
+    });
+  /** node-sdk's wallet, with `method` wrapped. */
+  function wrapMethod(
+    method: string,
+    wrap: (
+      real: (...args: unknown[]) => Promise<unknown>,
+    ) => (...args: unknown[]) => Promise<unknown>,
+  ) {
+    nodeSdk.wallet = <W extends object>(wallet: W): W =>
+      new Proxy(wallet, {
+        get(target, property, receiver) {
+          const value = Reflect.get(target, property, receiver) as unknown;
+          if (typeof value !== "function") return value;
+          const bound = (
+            value as (...args: unknown[]) => Promise<unknown>
+          ).bind(target);
+          return property === method ? wrap(bound) : bound;
+        },
+      });
+  }
+  function expectNothingPrepared(env: OrganizationEnv) {
+    expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
+    expect(env.privy.adapter.createRawSignIntent).not.toHaveBeenCalled();
+    expect(env.privy.adapter.rawSign).not.toHaveBeenCalled();
+  }
+
+  for (const [label, action, from, to] of [
+    [
+      "accept X but the command is for Y",
+      { type: "acceptMintOffer", mintOfferCid: "00d1" },
+      '"00d1"',
+      '"00e1"',
+    ],
+    [
+      "a transfer for another amount",
+      {
+        type: "transfer",
+        receiver: RECEIVER,
+        instrumentId: CNTN,
+        amount: "1.5",
+      },
+      '"1.5000000000"',
+      '"2.5000000000"',
+    ],
+    [
+      "a transfer to another receiver",
+      {
+        type: "transfer",
+        receiver: RECEIVER,
+        instrumentId: CNTN,
+        amount: "1.5",
+      },
+      RECEIVER,
+      SENDER,
+    ],
+    [
+      "a transfer with another deadline",
+      {
+        type: "transfer",
+        receiver: RECEIVER,
+        instrumentId: CNTN,
+        amount: "1.5",
+      },
+      '"executeBefore":"2026-11-26T12:00:00.000Z"',
+      '"executeBefore":"2026-11-27T12:00:00.000Z"',
+    ],
+    [
+      "a preapproval for other instruments",
+      {
+        type: "createTransferPreapproval",
+        instrumentAdmin: REGISTRAR,
+        instrumentIds: ["OTHER"],
+      },
+      '"OTHER"',
+      '"ELSE"',
+    ],
+  ] as const) {
+    it(`refuses a command that is not the action asked for (${label})`, async () => {
+      const { env, wallet } = await organization();
+      rewriteSubmission(inCommands(from, to));
+      await expect(wallet.propose(action)).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        message: expect.stringContaining("not the action asked for") as unknown,
+      });
+      expectNothingPrepared(env);
+    });
+  }
+
+  it("passes node-sdk's own error through when it fails after the capture with anything but its submit error", async () => {
+    const { env, wallet } = await organization();
+    const later = new Error("a later node-sdk step failed");
+    wrapMethod("acceptMintOffer", (real) => async (...args) => {
+      await real(...args).catch(() => undefined);
+      throw later;
+    });
+    await expect(
+      wallet.propose({ type: "acceptMintOffer", mintOfferCid: "00d1" }),
+    ).rejects.toBe(later);
+    expectNothingPrepared(env);
+  });
+
+  it("passes a submit error for another command through", async () => {
+    const { env, wallet } = await organization();
+    const elsewhere = new WalletSubmitError("failed", "another submission", {
+      commandId: "another-command",
+    });
+    wrapMethod("acceptMintOffer", (real) => async (...args) => {
+      await real(...args).catch(() => undefined);
+      throw elsewhere;
+    });
+    await expect(
+      wallet.propose({ type: "acceptMintOffer", mintOfferCid: "00d1" }),
+    ).rejects.toBe(elsewhere);
+    expectNothingPrepared(env);
+  });
+
+  it("refuses a submission the capture refused (a synchronizer node-sdk named) with the reason, not node-sdk's error", async () => {
+    const { env, wallet } = await organization();
+    rewriteSubmission((params) => ({
+      ...params,
+      synchronizerId: SYNCHRONIZER,
+    }));
+    const error = await wallet
+      .propose({ type: "acceptMintOffer", mintOfferCid: "00d1" })
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      message: expect.stringContaining(
+        "unexpected submission fields",
+      ) as unknown,
+    });
+    expect(isWalletError(error)).toBe(false);
+    expectNothingPrepared(env);
   });
 });
 

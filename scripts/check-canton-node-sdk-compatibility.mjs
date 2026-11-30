@@ -736,7 +736,7 @@ import type { createCantonPrivyCip103Provider as createUserSignedProvider } from
 import type { createCantonPrivyCip103Provider as createManagedProvider } from "@fairmint/canton-privy-sdk/server";
 import type {
   CantonPrivyNodeSdkLedgerClient,
-  CantonPrivyNodeSdkOrganizationWalletOptions,
+  CantonPrivyNodeSdkOrganizationTokenWalletOptions,
   CantonPrivyOrganizationTokenWallet,
 } from "@fairmint/canton-privy-sdk/node-sdk";
 import type { LedgerJsonApiClient } from "@fairmint/canton-node-sdk";
@@ -756,7 +756,7 @@ type OrganizationStateIsNodeSdkState = Assert<
   IsAssignable<Awaited<ReturnType<CantonPrivyOrganizationTokenWallet<"acceptMintOffer">["loadState"]>>, WalletState>
 >;
 type OrganizationTakesNodeSdkRegistry = Assert<
-  IsAssignable<DaRegistryOptions, NonNullable<CantonPrivyNodeSdkOrganizationWalletOptions<"acceptMintOffer", unknown>["registry"]>>
+  IsAssignable<DaRegistryOptions, NonNullable<CantonPrivyNodeSdkOrganizationTokenWalletOptions<"acceptMintOffer", unknown>["registry"]>>
 >;
 `
     : ""

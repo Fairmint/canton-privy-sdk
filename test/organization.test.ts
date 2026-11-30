@@ -1585,26 +1585,42 @@ describe("approval over time (Privy intents)", () => {
         ticket,
       });
       const other = { ...ticket, intentId: duplicate.intentId };
-      const resumed = resumeCantonPrivyOrganizationTransaction({
-        ...env.base("job"),
-        ticket: other,
-      });
-      const approved = approveCantonPrivyOrganizationTransaction({
-        ...env.base(ALICE),
-        ticket: other,
-        approval: { userId: ALICE, jwt: JWTS[ALICE] as string },
-      });
+      // Both run at once, and both are settled before anything is asserted: a rejection of either is always handled,
+      // whichever finishes first.
+      const [resumed, approved] = await Promise.allSettled([
+        resumeCantonPrivyOrganizationTransaction({
+          ...env.base("job"),
+          ticket: other,
+        }),
+        approveCantonPrivyOrganizationTransaction({
+          ...env.base(ALICE),
+          ticket: other,
+          approval: { userId: ALICE, jwt: JWTS[ALICE] as string },
+        }),
+      ]);
       if (readable) {
-        await expect(resumed).rejects.toMatchObject({
-          code: -32002,
-          message:
-            "This operation was already closed or submitted; its outcome is unknown.",
+        expect(resumed).toMatchObject({
+          status: "rejected",
+          reason: {
+            code: -32002,
+            message:
+              "This operation was already closed or submitted; its outcome is unknown.",
+          },
         });
-        await expect(approved).rejects.toMatchObject({ code: -32002 });
+        expect(approved).toMatchObject({
+          status: "rejected",
+          reason: { code: -32002 },
+        });
         expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
       } else {
-        await expect(resumed).resolves.toMatchObject({ status: "pending" });
-        await expect(approved).resolves.toMatchObject({ status: "pending" });
+        expect(resumed).toMatchObject({
+          status: "fulfilled",
+          value: { status: "pending" },
+        });
+        expect(approved).toMatchObject({
+          status: "fulfilled",
+          value: { status: "pending" },
+        });
       }
       expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
     }
@@ -2267,7 +2283,7 @@ describe("organization backend", () => {
         ledger: env.ledger,
         resolveAccount: async (_auth, claimed) => claimed,
         synchronizerId: SYNCHRONIZER,
-        organization: { authorizeActor: () => true },
+        organization: { authorizeActor: () => true, keyQuorum: env.keyQuorum },
       }),
     ).rejects.toThrowError(/organization needs replayStore/u);
   });
@@ -2275,10 +2291,21 @@ describe("organization backend", () => {
   it("refuses an invalid organization option at construction", async () => {
     const env = await setup();
     for (const organization of [
-      { authorizeActor: "yes" },
-      { authorizeActor: () => true, maxTtlMs: 25 * HOUR },
-      { authorizeActor: () => true, maxTtlMs: 60_000 },
-      { authorizeActor: () => true, extra: true },
+      { authorizeActor: "yes", keyQuorum: env.keyQuorum },
+      // The app's declaration of the signers is required: the backend's own check of whose approval executes.
+      { authorizeActor: () => true },
+      { authorizeActor: () => true, keyQuorum: env.quorum },
+      {
+        authorizeActor: () => true,
+        keyQuorum: env.keyQuorum,
+        maxTtlMs: 25 * HOUR,
+      },
+      {
+        authorizeActor: () => true,
+        keyQuorum: env.keyQuorum,
+        maxTtlMs: 60_000,
+      },
+      { authorizeActor: () => true, keyQuorum: env.keyQuorum, extra: true },
     ]) {
       await expect(
         createCantonPrivyCip103Backend<Auth>({
@@ -2561,9 +2588,11 @@ describe("organization accounts that resolveAccount marks (an organization backe
       ...claimed,
       organization: true,
     }),
+    options: Omit<Parameters<typeof setup>[0], "resolveAccount"> = {},
   ) {
     const marked = { value: true };
     const env = await setup({
+      ...options,
       resolveAccount: async (_auth, claimed) =>
         (marked.value
           ? resolved(claimed)
@@ -2702,6 +2731,241 @@ describe("organization accounts that resolveAccount marks (an organization backe
     marked.value = false;
     expect(await call("execute", submission)).toMatchObject({
       result: { commandId: "cmd-plain" },
+    });
+  });
+
+  it("tells the command policy an organization operation from another account's command", async () => {
+    const authorize = vi.fn(
+      (_input: { readonly organization: boolean }) => true,
+    );
+    const authorizeCommand = vi.fn(
+      (_input: { readonly organization: boolean }) => true,
+    );
+    const { call, signed } = await markedSetup(undefined, {
+      authorize,
+      authorizeCommand,
+    });
+    const prepared = await call("prepare", {
+      commandId: "cmd-org",
+      command: mintOfferCommand(),
+      organization: {},
+    });
+    expect(
+      await call("execute", {
+        ...(await signed(prepared.result!)),
+        organization: true,
+      }),
+    ).toMatchObject({ result: { commandId: "cmd-org" } });
+    // Asked at prepare and again at execute, each time as an organization operation.
+    expect(authorize.mock.calls.map(([input]) => input.organization)).toEqual([
+      true,
+      true,
+    ]);
+    expect(
+      authorizeCommand.mock.calls.map(([input]) => input.organization),
+    ).toEqual([true, true]);
+    const personal = await markedSetup((claimed) => ({ ...claimed }), {
+      authorize,
+      authorizeCommand,
+    });
+    authorize.mockClear();
+    authorizeCommand.mockClear();
+    expect(
+      await personal.call("prepare", {
+        commandId: "cmd-personal",
+        command: mintOfferCommand(),
+      }),
+    ).toMatchObject({ result: { operationId: expect.any(String) } });
+    expect(authorize).toHaveBeenCalledWith(
+      expect.objectContaining({ organization: false }),
+    );
+    expect(authorizeCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ organization: false }),
+    );
+  });
+
+  describe("the signers an operation was prepared under (organization.keyQuorum)", () => {
+    const REPLACED: PrivyKeyQuorumOwner = {
+      keyQuorumId: "kq-acme",
+      threshold: 2,
+      userIds: [ALICE, CAROL, MALLORY],
+      authorizationPublicKeysDerBase64: [],
+    };
+
+    it("closes a transaction prepared under other signers at execute, whoever submits its signature, before any hook or the ledger", async () => {
+      const { env, call, signed } = await markedSetup();
+      const prepared = await call("prepare", {
+        commandId: "cmd-old-signers",
+        command: mintOfferCommand(),
+        organization: {},
+      });
+      const submission = {
+        ...(await signed(prepared.result!)),
+        organization: true,
+      };
+      // The signers change: Bob is removed. A current member (Alice) holds a signature produced under the old ones.
+      env.declare(REPLACED);
+      env.authorizeActor.mockClear();
+      expect(await call("execute", submission)).toMatchObject({
+        error: {
+          code: -32000,
+          message: expect.stringContaining("nothing was submitted"),
+          data: {
+            superseded: true,
+            submitted: false,
+            operationId: prepared.result!["operationId"],
+          },
+        },
+      });
+      expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+      expect(env.authorizeActor).not.toHaveBeenCalled();
+      // Closed for good: even back under the old signers it never executes, and a repeat is outcome unknown.
+      env.declare(env.quorum);
+      expect(await call("execute", submission)).toMatchObject({
+        error: { code: -32002 },
+      });
+      expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    });
+
+    it("executes under the signers it was prepared under, whatever order the app lists them in", async () => {
+      const { env, call, signed } = await markedSetup();
+      const prepared = await call("prepare", {
+        commandId: "cmd-same-signers",
+        command: mintOfferCommand(),
+        organization: {},
+      });
+      env.declare({
+        ...env.quorum,
+        userIds: [...env.quorum.userIds].reverse(),
+      });
+      expect(
+        await call("execute", {
+          ...(await signed(prepared.result!)),
+          organization: true,
+        }),
+      ).toMatchObject({ result: { commandId: "cmd-same-signers" } });
+      expect(env.keyQuorum).toHaveBeenCalledWith({
+        auth: { userId: ALICE },
+        account: expect.objectContaining({ partyId: env.partyId }) as unknown,
+        kind: "transaction",
+      });
+    });
+
+    it("closes a party proposal made under other signers at allocateParty, before the actor hook or the ledger", async () => {
+      const { env, call, signed } = await markedSetup();
+      const prepared = await call("prepareParty", {
+        requestId: "party-old-signers",
+        partyHint: "acme",
+        organization: {},
+      });
+      const submission = {
+        ...(await signed(prepared.result!)),
+        organization: true,
+      };
+      env.declare(REPLACED);
+      env.authorizeActor.mockClear();
+      expect(await call("allocateParty", submission)).toMatchObject({
+        error: { code: -32000, data: { superseded: true, submitted: false } },
+      });
+      expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+      expect(env.authorizeActor).not.toHaveBeenCalled();
+      env.declare(env.quorum);
+      expect(await call("allocateParty", submission)).toMatchObject({
+        error: { code: -32002 },
+      });
+      expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+    });
+
+    it("refuses with submitted: false and claims nothing when the app's declaration cannot be read", async () => {
+      const { env, call, signed } = await markedSetup();
+      for (const answer of [
+        () => {
+          throw new Error("database down");
+        },
+        () => ({ ...env.quorum, threshold: 9 }),
+        () => "kq-acme",
+      ]) {
+        env.keyQuorum.mockImplementationOnce(
+          answer as () => PrivyKeyQuorumOwner,
+        );
+        expect(
+          await call("prepare", {
+            commandId: "cmd-unread",
+            command: mintOfferCommand(),
+            organization: {},
+          }),
+        ).toMatchObject({
+          error: { code: -32603, data: { submitted: false } },
+        });
+      }
+      expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
+      const prepared = await call("prepare", {
+        commandId: "cmd-unread",
+        command: mintOfferCommand(),
+        organization: {},
+      });
+      const submission = {
+        ...(await signed(prepared.result!)),
+        organization: true,
+      };
+      env.keyQuorum.mockImplementationOnce(() => {
+        throw new Error("database down");
+      });
+      expect(await call("execute", submission)).toMatchObject({
+        error: { code: -32603, data: { submitted: false } },
+      });
+      expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+      // Unclaimed: once the declaration reads again, it executes.
+      expect(await call("execute", submission)).toMatchObject({
+        result: { commandId: "cmd-unread" },
+      });
+    });
+
+    it("closes an executed intent without the actor once the signers changed, and asks it otherwise", async () => {
+      const { env, call } = await markedSetup();
+      const close = (
+        prepared: Readonly<Record<string, unknown>>,
+        userId: string,
+      ) =>
+        call(
+          "organizationAction",
+          {
+            action: "close",
+            operationId: prepared["operationId"],
+            requestId: prepared["requestId"],
+            bindingToken: prepared["bindingToken"],
+            payloadHex: prepared["payloadHex"],
+            intentStatus: "executed",
+          },
+          userId,
+        );
+      const first = await call("prepare", {
+        commandId: "cmd-close-1",
+        command: mintOfferCommand(),
+        organization: {},
+      });
+      // Unchanged signers: the caller's word, so the actor hook decides (Mallory is refused, nothing is claimed).
+      expect(await close(first.result!, MALLORY)).toMatchObject({
+        error: { code: 4100 },
+      });
+      expect(env.authorizeActor).toHaveBeenLastCalledWith(
+        expect.objectContaining({ action: "close", auth: { userId: MALLORY } }),
+      );
+      expect(await close(first.result!, ALICE)).toMatchObject({
+        result: { action: "close" },
+      });
+      const second = await call("prepare", {
+        commandId: "cmd-close-2",
+        command: mintOfferCommand(),
+        organization: {},
+      });
+      env.declare(REPLACED);
+      env.authorizeActor.mockClear();
+      // Changed signers: it can never execute, so it closes without asking, even for a caller the hook refuses.
+      expect(await close(second.result!, MALLORY)).toMatchObject({
+        result: { action: "close" },
+      });
+      expect(env.authorizeActor).not.toHaveBeenCalled();
     });
   });
 

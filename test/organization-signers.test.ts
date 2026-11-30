@@ -6,6 +6,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  CantonPrivyCip103Error,
   CantonPrivyError,
   type CantonPrivyCip103Command,
 } from "../src/index.js";
@@ -19,7 +20,13 @@ import {
   rejectCantonPrivyOrganizationSigners,
   resumeCantonPrivyOrganizationSigners,
   resumeCantonPrivyOrganizationTransaction,
+  createInMemoryCantonPrivyReplayStore,
+  proposeCantonPrivyOrganizationParty,
+  resumeCantonPrivyOrganizationParty,
   type CantonPrivyManagedWallet,
+  type CantonPrivyOrganizationPartyTicket,
+  type CantonPrivyReplayStore,
+  type PrivyIntentRecord,
   type CantonPrivyOrganizationSigners,
   type CantonPrivyOrganizationSignersActorInput,
   type CantonPrivyOrganizationSignersTicket,
@@ -57,8 +64,18 @@ function mintOfferCommand(contractId = "00d1"): CantonPrivyCip103Command {
 }
 
 /** A 2-of-3 user quorum (Alice, Bob, Carol), the app's key not a member unless asked. */
-async function signersSetup(options: { readonly appKeyMember?: boolean } = {}) {
-  const env = await setup({ appKeyMember: options.appKeyMember ?? false });
+async function signersSetup(
+  options: {
+    readonly appKeyMember?: boolean;
+    readonly replayStore?: CantonPrivyReplayStore;
+  } = {},
+) {
+  const env = await setup({
+    appKeyMember: options.appKeyMember ?? false,
+    ...(options.replayStore !== undefined
+      ? { replayStore: options.replayStore }
+      : {}),
+  });
   const authorizeActor = vi.fn(
     (
       _input: CantonPrivyOrganizationSignersActorInput,
@@ -142,6 +159,57 @@ async function proposeTransaction(
   });
   expect(status.status).toBe("pending");
   return status.ticket;
+}
+
+async function proposeParty(
+  env: SignersEnv,
+): Promise<CantonPrivyOrganizationPartyTicket> {
+  const status = await proposeCantonPrivyOrganizationParty({
+    ...env.partyBase(ALICE),
+    partyHint: "acme",
+    ttlMs: 2 * 24 * HOUR,
+  });
+  if (status.status !== "pending") throw new Error("not pending");
+  return status.ticket;
+}
+
+/** Members approve an intent at Privy directly (their own client), without the SDK. */
+async function authorizeAtPrivy(
+  env: SignersEnv,
+  intentId: string,
+  userIds: readonly string[],
+): Promise<void> {
+  for (const userId of userIds) {
+    await env.privy.adapter.authorizeIntent({
+      intentId,
+      userJwt: JWTS[userId] as string,
+    });
+  }
+}
+
+/** Replaces Bob by Dave (adopted, with the old declaration), and returns the new declaration. */
+async function replaceBob(env: SignersEnv): Promise<PrivyKeyQuorumOwner> {
+  const ticket = await propose(env);
+  await approve(env, ticket, ALICE);
+  await expect(approve(env, ticket, CAROL)).resolves.toMatchObject({
+    status: "executed",
+  });
+  return target(env, REPLACE_BOB);
+}
+
+/** Every raw-sign intent the adapter reads back reports these approvals instead of Privy's. */
+function reportApprovals(
+  env: SignersEnv,
+  approvals: Extract<
+    PrivyIntentRecord,
+    { intentType: "RAW_SIGN" }
+  >["approvals"],
+): void {
+  const real = env.privy.adapter.getIntent.getMockImplementation()!;
+  env.privy.adapter.getIntent.mockImplementation(async (input) => {
+    const record = await real(input);
+    return record.intentType === "RAW_SIGN" ? { ...record, approvals } : record;
+  });
 }
 
 describe("proposeCantonPrivyOrganizationSigners", () => {
@@ -360,6 +428,8 @@ describe("proposeCantonPrivyOrganizationSigners", () => {
         },
         status: "pending",
         expiresAtMs: NOW + HOUR,
+        createdAtMs: NOW,
+        approvals: [],
       }),
     );
     env.privy.addIntent({
@@ -826,6 +896,7 @@ describe("resumeCantonPrivyOrganizationSigners", () => {
         resourceId: "another-wallet",
         status: "pending",
         expiresAtMs: NOW + HOUR,
+        createdAtMs: NOW,
       },
     ]);
     await expect(
@@ -923,18 +994,173 @@ describe("intents opened under the old signers", () => {
       supersededIntentIds: [],
     });
     const to = target(env, REPLACE_BOB);
-    // Of the current signers only Alice approved: below the threshold of 2, so it is never submitted.
-    await expect(
+    // Of the current signers only Alice approved: below the threshold of 2, so it is never submitted. The backend
+    // closed the operation first (its claim was the first), which is what lets the answer say nothing was submitted.
+    const resume = () =>
       resumeCantonPrivyOrganizationTransaction({
         ...env.base("job"),
         wallet: { ...env.wallet, keyQuorum: to },
         ticket: transaction,
-      }),
-    ).rejects.toMatchObject({
+      });
+    await expect(resume()).rejects.toMatchObject({
       code: "STATE_CONFLICT",
+      message: expect.stringContaining("nothing was submitted") as unknown,
       safeContext: { operationId: transaction.prepared.operationId },
     });
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    expect(
+      env.authorizeActor.mock.calls.some(
+        ([input]) => input.action === "execute",
+      ),
+    ).toBe(false);
+    // Closed: a second resume is the backend's -32002, never a submission.
+    await expect(resume()).rejects.toMatchObject({ code: -32002 });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("an intent that executed on the ledger before the signers change (its answer lost) resumes as outcome unknown, never 'propose it again'", async () => {
+    // A shared store without the optional isClaimed: the resume's inspect cannot tell the operation was claimed.
+    const store = createInMemoryCantonPrivyReplayStore();
+    const env = await signersSetup({
+      replayStore: { claim: (input) => store.claim(input) },
+    });
+    const transaction = await proposeTransaction(env);
+    await approveCantonPrivyOrganizationTransaction({
+      ...env.base(ALICE),
+      ticket: transaction,
+      approval: { userId: ALICE, jwt: JWTS[ALICE] as string },
+    });
+    // Bob's approval executes it on the ledger; the app never records the answer.
+    await approveCantonPrivyOrganizationTransaction({
+      ...env.base(BOB),
+      ticket: transaction,
+      approval: { userId: BOB, jwt: JWTS[BOB] as string },
+    });
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    const to = await replaceBob(env);
+    // Of the current signers only Alice approved it, but it was submitted: -32002, so the app does not propose (and
+    // pay) it again.
+    const error = await resumeCantonPrivyOrganizationTransaction({
+      ...env.base("job"),
+      wallet: { ...env.wallet, keyQuorum: to },
+      ticket: transaction,
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(CantonPrivyCip103Error);
+    expect(error).toMatchObject({ code: -32002 });
+    expect(String((error as Error).message)).not.toMatch(/nothing was/u);
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("an organization party approved by the old signers is never allocated after the change (the SDK's own check)", async () => {
+    const env = await signersSetup();
+    const party = await proposeParty(env);
+    await authorizeAtPrivy(env, party.intentId, [ALICE, BOB]);
+    expect(env.privy.intents.get(party.intentId)?.status).toBe("executed");
+    const to = await replaceBob(env);
+    // The backend's app has not recorded the change yet: only the SDK's count of the approvals refuses it.
+    env.declare(env.quorum);
+    env.authorizeActor.mockClear();
+    const resume = () =>
+      resumeCantonPrivyOrganizationParty({
+        ...env.partyBase("job"),
+        wallet: { ...env.wallet, keyQuorum: to },
+        ticket: party,
+      });
+    await expect(resume()).rejects.toMatchObject({
+      code: "STATE_CONFLICT",
+      message: expect.stringContaining("nothing was allocated") as unknown,
+      safeContext: { operationId: party.prepared.operationId },
+    });
+    expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+    expect(
+      env.authorizeActor.mock.calls.map(([input]) => input.action),
+    ).toEqual(expect.not.arrayContaining(["execute"]));
+    expect(env.authorizeActor).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "close", kind: "party" }),
+    );
+    await expect(resume()).rejects.toMatchObject({ code: -32002 });
+    expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+  });
+
+  it("an organization party approved by the old signers is never allocated once the backend's app recorded the change", async () => {
+    const env = await signersSetup();
+    const party = await proposeParty(env);
+    await authorizeAtPrivy(env, party.intentId, [ALICE, BOB]);
+    const to = await replaceBob(env);
+    // Even an approval the SDK would count (Privy reporting the new signers) is refused by the backend's own record
+    // of the signers it was proposed under.
+    reportApprovals(env, [
+      {
+        threshold: 2,
+        approved: 2,
+        keyQuorumId: "kq-acme",
+        signedUserIds: [ALICE, DAVE],
+        signedAuthorizationPublicKeysDerBase64: [],
+      },
+    ]);
+    await expect(
+      resumeCantonPrivyOrganizationParty({
+        ...env.partyBase("job"),
+        wallet: { ...env.wallet, keyQuorum: to },
+        ticket: party,
+      }),
+    ).rejects.toMatchObject({
+      code: "STATE_CONFLICT",
+      safeContext: { operationId: party.prepared.operationId },
+    });
+    expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+  });
+
+  it("refuses an executed party proposal whose approvals name nobody", async () => {
+    const env = await signersSetup();
+    const party = await proposeParty(env);
+    await authorizeAtPrivy(env, party.intentId, [ALICE, BOB]);
+    reportApprovals(env, [
+      {
+        threshold: 2,
+        approved: 2,
+        signedUserIds: [],
+        signedAuthorizationPublicKeysDerBase64: [],
+      },
+    ]);
+    await expect(
+      resumeCantonPrivyOrganizationParty({
+        ...env.partyBase("job"),
+        ticket: party,
+      }),
+    ).rejects.toMatchObject({
+      code: "STATE_CONFLICT",
+      safeContext: { operationId: party.prepared.operationId },
+    });
+    expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+  });
+
+  it("refuses an intent whose adapter answer leaves out who approved (PRIVY_INVALID_RESPONSE), with nothing closed or submitted", async () => {
+    const env = await signersSetup();
+    const transaction = await proposeTransaction(env);
+    await authorizeAtPrivy(env, transaction.intentId, [ALICE, BOB]);
+    const real = env.privy.adapter.getIntent.getMockImplementation()!;
+    env.privy.adapter.getIntent.mockImplementation(async (input) => {
+      const { approvals: _approvals, ...record } = (await real(
+        input,
+      )) as Extract<PrivyIntentRecord, { intentType: "RAW_SIGN" }>;
+      return record as unknown as PrivyIntentRecord;
+    });
+    await expect(
+      resumeCantonPrivyOrganizationTransaction({
+        ...env.base("job"),
+        ticket: transaction,
+      }),
+    ).rejects.toMatchObject({ code: "PRIVY_INVALID_RESPONSE" });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    // Nothing was closed: with a well-formed answer, it executes.
+    env.privy.adapter.getIntent.mockImplementation(real);
+    await expect(
+      resumeCantonPrivyOrganizationTransaction({
+        ...env.base("job"),
+        ticket: transaction,
+      }),
+    ).resolves.toMatchObject({ status: "executed" });
   });
 
   it("refuses an executed intent whose approvals name nobody", async () => {
@@ -1006,6 +1232,116 @@ describe("intents opened under the old signers", () => {
       }),
     ).resolves.toMatchObject({ status: "executed" });
   });
+
+  it("refuses an additional signer below its own threshold when the owner quorum did not approve", async () => {
+    const env = await signersSetup();
+    env.privy.setAdditionalSigners(["kq-delegate"]);
+    const wallet = { ...env.wallet, additionalSignerIds: ["kq-delegate"] };
+    const transaction = await proposeTransaction(env, wallet);
+    const stored = env.privy.intents.get(transaction.intentId)!;
+    stored.status = "executed";
+    stored.signatureHex = `0x${await env.key.signHex(transaction.prepared.payloadHex)}`;
+    reportApprovals(env, [
+      {
+        threshold: 2,
+        approved: 1,
+        keyQuorumId: "kq-delegate",
+        signedUserIds: ["did:privy:delegate"],
+        signedAuthorizationPublicKeysDerBase64: [],
+      },
+      {
+        threshold: 2,
+        approved: 0,
+        keyQuorumId: "kq-acme",
+        signedUserIds: [],
+        signedAuthorizationPublicKeysDerBase64: [],
+      },
+    ]);
+    await expect(
+      resumeCantonPrivyOrganizationTransaction({
+        ...env.base("job"),
+        wallet,
+        ticket: transaction,
+      }),
+    ).rejects.toMatchObject({
+      code: "STATE_CONFLICT",
+      safeContext: { operationId: transaction.prepared.operationId },
+    });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+});
+
+describe("superseding on adoption", () => {
+  it("a resume with a stale declaration never rejects a proposal opened under the new signers", async () => {
+    const env = await signersSetup();
+    const ticket = await propose(env);
+    await approve(env, ticket, ALICE);
+    await approve(env, ticket, CAROL);
+    const to = target(env, REPLACE_BOB);
+    // The app committed `to`; a minute later the members open a new proposal under it.
+    env.advance(60_000);
+    const fresh = await proposeTransaction(
+      env,
+      { ...env.wallet, keyQuorum: to },
+      "org-cmd-new",
+    );
+    // An instance that read the organization before the commit (still `from`) resumes the executed change.
+    env.privy.adapter.rejectIntent.mockClear();
+    await expect(
+      resumeCantonPrivyOrganizationSigners({ ...env.signers(), ticket }),
+    ).resolves.toMatchObject({ status: "executed", supersededIntentIds: [] });
+    expect(env.privy.adapter.rejectIntent).not.toHaveBeenCalled();
+    expect(env.privy.intents.get(fresh.intentId)?.status).toBe("pending");
+  });
+
+  it("supersedes every pending intent when Privy does not say when the change executed (the safe side)", async () => {
+    const env = await signersSetup();
+    const ticket = await propose(env);
+    await approve(env, ticket, ALICE);
+    await approve(env, ticket, CAROL);
+    const to = target(env, REPLACE_BOB);
+    env.advance(60_000);
+    const fresh = await proposeTransaction(
+      env,
+      { ...env.wallet, keyQuorum: to },
+      "org-cmd-new",
+    );
+    const real = env.privy.adapter.getIntent.getMockImplementation()!;
+    env.privy.adapter.getIntent.mockImplementation(async (input) => {
+      const record = await real(input);
+      if (record.intentType !== "KEY_QUORUM") return record;
+      const { executedAtMs: _executedAtMs, ...rest } = record;
+      return rest;
+    });
+    await expect(
+      resumeCantonPrivyOrganizationSigners({ ...env.signers(), ticket }),
+    ).resolves.toMatchObject({
+      status: "executed",
+      supersededIntentIds: [fresh.intentId],
+    });
+  });
+
+  it("never answers executed when Privy moved off to while it superseded", async () => {
+    const env = await signersSetup();
+    const transaction = await proposeTransaction(env);
+    const ticket = await propose(env);
+    await approve(env, ticket, ALICE);
+    const real = env.privy.adapter.rejectIntent.getMockImplementation()!;
+    env.privy.adapter.rejectIntent.mockImplementation(async (input) => {
+      // An out-of-band update lands while the old intents are rejected.
+      env.privy.setQuorum({
+        ...target(env, REPLACE_BOB),
+        userIds: [ALICE, MALLORY],
+      });
+      return real(input);
+    });
+    await expect(approve(env, ticket, CAROL)).rejects.toMatchObject({
+      code: "WALLET_OWNERSHIP_MISMATCH",
+    });
+    expect(env.privy.intents.get(transaction.intentId)?.status).toBe(
+      "rejected",
+    );
+  });
 });
 
 describe("recoverCantonPrivyOrganizationSigners", () => {
@@ -1065,6 +1401,46 @@ describe("recoverCantonPrivyOrganizationSigners", () => {
       status: "executed",
       keyQuorum: target(env, REPLACE_BOB),
     });
+  });
+
+  it("picks the executed change that explains Privy's signers now, not an older one", async () => {
+    const env = await signersSetup();
+    // A to B (Bob replaced by Dave), then B to C (Dave removed), both executed at Privy; the app still declares A.
+    const first = await proposeCantonPrivyOrganizationSigners({
+      ...env.signers(),
+      to: REPLACE_BOB,
+      ttlMs: HOUR,
+    });
+    await authorizeAtPrivy(env, first.ticket.intentId, [ALICE, BOB]);
+    const c = {
+      keyQuorumId: env.quorum.keyQuorumId,
+      threshold: 2,
+      userIds: [ALICE, CAROL],
+      authorizationPublicKeysDerBase64: [],
+    };
+    const second = await env.privy.adapter.createKeyQuorumUpdateIntent({
+      ...c,
+      expiresAt: new Date(NOW + HOUR).toISOString(),
+    });
+    await authorizeAtPrivy(env, second.intentId, [ALICE, CAROL]);
+    expect(env.privy.quorum()).toEqual(c);
+    await expect(
+      recoverCantonPrivyOrganizationSigners({ wallet: env.wallet }),
+    ).resolves.toEqual([
+      {
+        version: 1,
+        kind: "signers",
+        walletId: "org-wallet",
+        intentId: second.intentId,
+        from: env.quorum,
+        to: c,
+      },
+    ]);
+    // Neither explains signers Privy holds now: refused, never the older ticket.
+    env.privy.setQuorum({ ...c, userIds: [ALICE, MALLORY] });
+    await expect(
+      recoverCantonPrivyOrganizationSigners({ wallet: env.wallet }),
+    ).rejects.toMatchObject({ code: "WALLET_OWNERSHIP_MISMATCH" });
   });
 
   it("refuses signers no executed change explains, and a wallet owned by another quorum", async () => {

@@ -75,6 +75,8 @@ export interface CantonPrivyCip103CommandCheckInput {
   readonly command: CantonPrivyCip103Command;
   readonly disclosedContracts?: readonly CantonPrivyCip103DisclosedContract[];
   readonly packageIdSelectionPreference?: readonly string[];
+  /** True for an organization operation (the backend's input always says; see `CantonPrivyCip103AuthorizeInput`). */
+  readonly organization?: boolean;
 }
 
 /** How far a `requestedAt` may be ahead of the backend's clock (node-sdk writes now - 60 s). */

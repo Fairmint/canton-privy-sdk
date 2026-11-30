@@ -50,6 +50,13 @@ import {
 import { TEST_PARTICIPANT_UID, generatedTopology } from "./topology.js";
 
 const DAY = 24 * HOUR;
+/** A declaration of the signers for a backend that is only constructed. */
+const DECLARED = {
+  keyQuorumId: "kq-acme",
+  threshold: 1,
+  userIds: [ALICE],
+  authorizationPublicKeysDerBase64: [],
+} as const;
 
 /** Proposes the party `acme` (the env's `partyId`), and returns its ticket as the app would store and read it back. */
 async function proposeParty(
@@ -401,7 +408,11 @@ describe("organization party: unsigned ends", () => {
           ledger: createTestLedger(),
           resolveAccount: async (_auth, claimed) => claimed,
           synchronizerId: SYNCHRONIZER,
-          organization: { authorizeActor: () => true, maxPartyTtlMs },
+          organization: {
+            authorizeActor: () => true,
+            keyQuorum: () => DECLARED,
+            maxPartyTtlMs,
+          },
         }),
       ).rejects.toThrow(/maxPartyTtlMs/u);
     }
@@ -655,7 +666,7 @@ describe("organization party: refusals", () => {
       ledger: createTestLedger(),
       resolveAccount: async (_auth, claimed) => claimed,
       synchronizerId: SYNCHRONIZER,
-      organization: { authorizeActor: () => true },
+      organization: { authorizeActor: () => true, keyQuorum: env.keyQuorum },
     });
     await expect(
       resumeCantonPrivyOrganizationParty({
@@ -1029,6 +1040,7 @@ describe("organization party under the backend's topology checks", () => {
         },
         organization: {
           authorizeActor: () => true,
+          keyQuorum: () => DECLARED,
           maxPartyTtlMs: 15 * 60_000,
         },
       }),

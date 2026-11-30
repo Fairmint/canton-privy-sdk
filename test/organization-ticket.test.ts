@@ -38,7 +38,7 @@ import {
   type OrganizationEnv,
 } from "./organization-support.js";
 import { CAPTURED_PREPARED_TRANSACTIONS } from "./fixtures/prepared-transactions.js";
-import { SYNCHRONIZER } from "./support.js";
+import { SYNCHRONIZER, createEd25519Key } from "./support.js";
 import { TEST_PARTICIPANT_UID } from "./topology.js";
 
 const MINT_OFFER =
@@ -800,6 +800,33 @@ describe("transaction tickets", () => {
       );
     });
 
+    it("refuses a token that keeps the party but swaps the operation's key (the party is not its key's)", async () => {
+      const { env, ticket, check } = await proposed();
+      const other = await createEd25519Key("other");
+      await expectRefused(
+        env,
+        check({
+          ticket: forge(ticket, (body) => {
+            body.operation["publicKeyBase64"] = other.publicKeyBase64;
+            body.operation["publicKeyFingerprint"] = other.fingerprint;
+          }),
+        }),
+        "SIGNER_PARTY_MISMATCH",
+        "party",
+      );
+      // The key kept, only its fingerprint swapped.
+      await expectRefused(
+        env,
+        check({
+          ticket: forge(ticket, (body) => {
+            body.operation["publicKeyFingerprint"] = other.fingerprint;
+          }),
+        }),
+        "SIGNER_PARTY_MISMATCH",
+        "party",
+      );
+    });
+
     it("refuses an intent over another hash", async () => {
       const { env, ticket, check } = await proposed();
       await expectRefused(
@@ -830,9 +857,9 @@ describe("transaction tickets", () => {
       );
     });
 
-    it("refuses a token whose state lost the command its execute checks again", async () => {
+    it("refuses a token whose state lost the command its execute checks again, or the signers it was prepared under", async () => {
       const { env, ticket, check } = await proposed();
-      for (const key of ["command", "disclosedContracts"]) {
+      for (const key of ["command", "disclosedContracts", "signers"]) {
         const forged = forge(ticket, (body) => {
           delete body.state[key];
         });
@@ -1217,6 +1244,37 @@ describe("party tickets", () => {
         },
         "INVALID_SIGNING_REQUEST",
         "ticket",
+      ],
+      [
+        {
+          ticket: forge(
+            ticket,
+            (body) => {
+              // A hint the token agrees on everywhere, but not the party's own: its ID is not hint::fingerprint.
+              body.state["partyHint"] = "other";
+              body.operation["context"] = {
+                ...(body.operation["context"] as Record<string, unknown>),
+                partyHint: "other",
+              };
+            },
+            true,
+          ),
+        },
+        "INVALID_SIGNING_REQUEST",
+        "ticket",
+      ],
+      [
+        {
+          ticket: await (async () => {
+            const other = await createEd25519Key("other");
+            return forge(ticket, (body) => {
+              body.operation["publicKeyBase64"] = other.publicKeyBase64;
+              body.operation["publicKeyFingerprint"] = other.fingerprint;
+            });
+          })(),
+        },
+        "SIGNER_PARTY_MISMATCH",
+        "party",
       ],
       [
         { now: () => Date.parse(ticket.prepared.expiresAt) + 1 },

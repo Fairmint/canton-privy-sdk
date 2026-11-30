@@ -1631,7 +1631,8 @@ async function orgSetup(
     ),
     synchronizerId: SYNCHRONIZER,
     onboarding: { ledger: partyLedger, authorizeParty: () => true },
-    organization: { authorizeActor: () => true },
+    // The app's declaration of the signers: the wallet's, as the SDK calls are given it.
+    organization: { authorizeActor: () => true, keyQuorum: () => keyQuorum },
   });
   const wallet: CantonPrivyManagedWallet = {
     kind: "privy-managed",
@@ -1972,6 +1973,17 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
         ...intent,
         expires_at: "1700000000",
       }),
+    ],
+    [
+      "no created_at",
+      ({ created_at: _created, ...intent }: Record<string, unknown>) => intent,
+    ],
+    [
+      "no authorization_details (who approved)",
+      ({
+        authorization_details: _details,
+        ...intent
+      }: Record<string, unknown>) => intent,
     ],
     [
       "no hash",
@@ -2740,6 +2752,7 @@ describe("organization signers over a fake Privy API", () => {
       },
       status: "pending",
       expiresAtMs: s.at + HOUR,
+      createdAtMs: 1_700_000_000_000,
       approvals: [
         {
           threshold: 2,
@@ -2757,6 +2770,7 @@ describe("organization signers over a fake Privy API", () => {
       resourceId,
       status: "pending",
       expiresAtMs: s.at + HOUR,
+      createdAtMs: 1_700_000_000_000,
     });
     for (const [label, transform, expected] of [
       [
@@ -2824,6 +2838,26 @@ describe("organization signers over a fake Privy API", () => {
         "no resource",
         ({ resource_id: _resource, ...intent }: Record<string, unknown>) =>
           intent,
+      ],
+      [
+        "no created_at",
+        ({ created_at: _created, ...intent }: Record<string, unknown>) =>
+          intent,
+      ],
+      [
+        "no authorization_details (who approved)",
+        ({
+          authorization_details: _details,
+          ...intent
+        }: Record<string, unknown>) => intent,
+      ],
+      [
+        "an executed_at that is not a number",
+        (intent: Record<string, unknown>) => ({
+          ...intent,
+          status: "executed",
+          action_result: { status_code: 200, executed_at: "later" },
+        }),
       ],
     ] as const) {
       s.api.state.transformIntent = transform;

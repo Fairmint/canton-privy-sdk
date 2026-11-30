@@ -59,7 +59,7 @@ export type CantonPrivyTokenWalletCommandOf<
  * organization's own party, node-sdk's exact shape); a predicate narrows it further (for example a preapproval only for
  * one issuer). Deny by default: only exactly `true`, returned or resolved, allows; anything else or a throw denies.
  */
-export type CantonPrivyOrganizationActionRule<
+export type CantonPrivyOrganizationTokenActionRule<
   A extends CantonPrivyOrganizationTokenAction,
 > =
   | true
@@ -69,8 +69,8 @@ export type CantonPrivyOrganizationActionRule<
       readonly command: CantonPrivyTokenWalletCommandOf<A>;
     }) => boolean | Promise<boolean>);
 
-/** {@link cantonPrivyOrganizationActions}'s answer: the declared list, and the two policies built from it. */
-export interface CantonPrivyOrganizationActions<
+/** {@link cantonPrivyOrganizationTokenActions}'s answer: the declared list, and the two policies built from it. */
+export interface CantonPrivyOrganizationTokenActions<
   A extends CantonPrivyOrganizationTokenAction,
 > {
   /** The declared actions (frozen), for the app's own route validation. */
@@ -89,9 +89,18 @@ export interface CantonPrivyOrganizationActions<
     readonly partyId: string | null;
   }): PrivyManagedCantonPolicy;
   /**
-   * The backend's `authorizeCommand`: {@link cantonPrivyTokenWalletPolicy} narrowed to the declared actions, with each
-   * action's rule. The backend asks it at `prepare` and again at an organization's `execute`, so removing an action
-   * from the list (or a rule that now denies) fails proposals still pending.
+   * The backend's `authorizeCommand`: for an organization operation (`organization: true` in the backend's input),
+   * {@link cantonPrivyTokenWalletPolicy} narrowed to the declared actions, with each action's rule. The backend asks it
+   * at `prepare` and again at an organization's `execute`, so removing an action from the list (or a rule that now
+   * denies) fails proposals still pending. Every other account's command (a personal wallet's, on a backend that serves
+   * both) goes to `personal`, and is denied without it:
+   *
+   * ```ts
+   * authorizeCommand: ORG_ACTIONS.commandPolicy({
+   *   ledger,
+   *   personal: cantonPrivyTokenWalletPolicy({ ledger }),
+   * }),
+   * ```
    */
   commandPolicy(input: {
     /** The preapproval coverage read (a duplicate `TransferPreapproval` create is refused); the backend's ledger. */
@@ -99,17 +108,25 @@ export interface CantonPrivyOrganizationActions<
     /** Narrows burn requests, as the default policy's `tokenWallet.burn`. */
     readonly burn?: CantonPrivyBurnPolicy;
     readonly now?: () => number;
+    /**
+     * The policy for every command that is not an organization operation's, for a backend that also serves personal
+     * accounts (for example `cantonPrivyTokenWalletPolicy({ ledger })`, the backend's default). Without it, they are
+     * denied. Only exactly true allows.
+     */
+    readonly personal?: (
+      input: CantonPrivyCip103CommandCheckInput,
+    ) => boolean | Promise<boolean>;
   }): (input: CantonPrivyCip103CommandCheckInput) => Promise<boolean>;
 }
 
 /**
  * Declares the token actions an organization wallet may take, each `true` or a rule (see
- * {@link CantonPrivyOrganizationActionRule}), and builds the wallet's policy and the backend's command policy from that
+ * {@link CantonPrivyOrganizationTokenActionRule}), and builds the wallet's policy and the backend's command policy from that
  * one list. An empty list, an unknown action (`releaseExpiredLock` included) or a rule that is neither `true` nor a
  * function throws `INVALID_SIGNING_REQUEST`.
  *
  * ```ts
- * const ORG_ACTIONS = cantonPrivyOrganizationActions({
+ * const ORG_ACTIONS = cantonPrivyOrganizationTokenActions({
  *   acceptTransferOffer: true,
  *   acceptMintOffer: true,
  *   createTransferPreapproval: ({ partyId, command }) =>
@@ -117,11 +134,11 @@ export interface CantonPrivyOrganizationActions<
  * });
  * ```
  */
-export function cantonPrivyOrganizationActions<
+export function cantonPrivyOrganizationTokenActions<
   const A extends CantonPrivyOrganizationTokenAction,
 >(rules: {
-  readonly [K in A]: CantonPrivyOrganizationActionRule<K>;
-}): CantonPrivyOrganizationActions<A> {
+  readonly [K in A]: CantonPrivyOrganizationTokenActionRule<K>;
+}): CantonPrivyOrganizationTokenActions<A> {
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
   if (!isRecord(rules)) {
@@ -133,7 +150,7 @@ export function cantonPrivyOrganizationActions<
   }
   const table = new Map<
     CantonPrivyOrganizationTokenAction,
-    CantonPrivyOrganizationActionRule<CantonPrivyOrganizationTokenAction>
+    CantonPrivyOrganizationTokenActionRule<CantonPrivyOrganizationTokenAction>
   >();
   for (const key of declared) {
     if (
@@ -151,7 +168,7 @@ export function cantonPrivyOrganizationActions<
     }
     table.set(
       key as CantonPrivyOrganizationTokenAction,
-      rule as CantonPrivyOrganizationActionRule<CantonPrivyOrganizationTokenAction>,
+      rule as CantonPrivyOrganizationTokenActionRule<CantonPrivyOrganizationTokenAction>,
     );
   }
   // node-sdk's order, whatever the object's.
@@ -185,7 +202,7 @@ export function cantonPrivyOrganizationActions<
     }
   };
 
-  const built: CantonPrivyOrganizationActions<A> = {
+  const built: CantonPrivyOrganizationTokenActions<A> = {
     actions,
     walletPolicy(input) {
       if (
@@ -250,16 +267,26 @@ export function cantonPrivyOrganizationActions<
         typeof input.ledger.read !== "function"
       ) {
         throw invalid(
-          "commandPolicy takes { ledger, burn?, now? }, with the backend's ledger (it has read).",
+          "commandPolicy takes { ledger, burn?, now?, personal? }, with the backend's ledger (it has read).",
         );
       }
-      return cantonPrivyTokenWalletPolicy({
+      const { personal } = input;
+      if (personal !== undefined && typeof personal !== "function") {
+        throw invalid("commandPolicy's personal must be a policy function.");
+      }
+      const organizationPolicy = cantonPrivyTokenWalletPolicy({
         actions,
         ledger: input.ledger,
         ...(input.burn !== undefined ? { burn: input.burn } : {}),
         ...(input.now !== undefined ? { now: input.now } : {}),
         authorize: ({ account, action }) => allows(account.partyId, action),
       });
+      return async (check) => {
+        if (check.organization === true) return organizationPolicy(check);
+        // Not an organization operation: the app's own policy for its other accounts, or denied.
+        if (personal === undefined) return false;
+        return (await personal(check)) === true;
+      };
     },
   };
   return Object.freeze(built);

@@ -1,4 +1,4 @@
-/** `cantonPrivyOrganizationActions`: one declared list of an organization's token actions, two policies built from it. */
+/** `cantonPrivyOrganizationTokenActions`: one declared list of an organization's token actions, two policies built from it. */
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -9,7 +9,7 @@ import {
 } from "../src/index.js";
 import {
   CANTON_PRIVY_ORGANIZATION_TOKEN_ACTIONS,
-  cantonPrivyOrganizationActions,
+  cantonPrivyOrganizationTokenActions,
   type CantonPrivyCip103Read,
   type CantonPrivyOrganizationTokenAction,
 } from "../src/server.js";
@@ -122,9 +122,9 @@ function transactionIntent(
   };
 }
 
-describe("cantonPrivyOrganizationActions", () => {
+describe("cantonPrivyOrganizationTokenActions", () => {
   it("declares only CNTN token actions, in node-sdk's order", () => {
-    const actions = cantonPrivyOrganizationActions({
+    const actions = cantonPrivyOrganizationTokenActions({
       createTransferPreapproval: true,
       acceptMintOffer: true,
     });
@@ -142,8 +142,8 @@ describe("cantonPrivyOrganizationActions", () => {
   it("refuses an empty list, an unknown action and a rule that is neither true nor a function", () => {
     const refuses = (rules: unknown) => {
       expect(() =>
-        cantonPrivyOrganizationActions(
-          rules as Parameters<typeof cantonPrivyOrganizationActions>[0],
+        cantonPrivyOrganizationTokenActions(
+          rules as Parameters<typeof cantonPrivyOrganizationTokenActions>[0],
         ),
       ).toThrow(
         expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }) as Error,
@@ -159,7 +159,7 @@ describe("cantonPrivyOrganizationActions", () => {
   });
 
   it("types: only declared actions, and each rule sees its own command", () => {
-    const actions = cantonPrivyOrganizationActions({
+    const actions = cantonPrivyOrganizationTokenActions({
       createTransferPreapproval: ({ partyId, command }) =>
         // Narrowed: a preapproval create has a receiver and an instrument admin.
         command.receiver === partyId && command.instrumentAdmin === ADMIN,
@@ -172,10 +172,10 @@ describe("cantonPrivyOrganizationActions", () => {
     expect(declared).toHaveLength(3);
     const build = () => {
       // @ts-expect-error releaseExpiredLock is not an organization action.
-      return cantonPrivyOrganizationActions({ releaseExpiredLock: true });
+      return cantonPrivyOrganizationTokenActions({ releaseExpiredLock: true });
     };
     expect(build).toThrow(CantonPrivyError);
-    cantonPrivyOrganizationActions({
+    cantonPrivyOrganizationTokenActions({
       // @ts-expect-error a mint offer accept has no receiver.
       acceptMintOffer: ({ command }) => command.receiver === ORG,
     });
@@ -185,7 +185,7 @@ describe("cantonPrivyOrganizationActions", () => {
   });
 
   describe("walletPolicy", () => {
-    const actions = cantonPrivyOrganizationActions({
+    const actions = cantonPrivyOrganizationTokenActions({
       acceptMintOffer: true,
       createTransferPreapproval: ({ partyId, command }) =>
         command.receiver === partyId && command.instrumentAdmin === ADMIN,
@@ -272,7 +272,7 @@ describe("cantonPrivyOrganizationActions", () => {
         undefined,
         Promise.resolve("yes"),
       ] as unknown[]) {
-        const loose = cantonPrivyOrganizationActions({
+        const loose = cantonPrivyOrganizationTokenActions({
           acceptMintOffer: (() => answer) as unknown as () => boolean,
         }).walletPolicy({
           id: "p",
@@ -284,7 +284,7 @@ describe("cantonPrivyOrganizationActions", () => {
           loose.authorize(transactionIntent(commands.acceptMintOffer()), {}),
         ).resolves.toMatchObject({ allow: false });
       }
-      const throwing = cantonPrivyOrganizationActions({
+      const throwing = cantonPrivyOrganizationTokenActions({
         acceptMintOffer: () => {
           throw new Error("rule failed");
         },
@@ -297,7 +297,7 @@ describe("cantonPrivyOrganizationActions", () => {
       await expect(
         throwing.authorize(transactionIntent(commands.acceptMintOffer()), {}),
       ).resolves.toMatchObject({ allow: false });
-      const async = cantonPrivyOrganizationActions({
+      const async = cantonPrivyOrganizationTokenActions({
         acceptMintOffer: async () => true,
       }).walletPolicy({
         id: "p",
@@ -321,7 +321,7 @@ describe("cantonPrivyOrganizationActions", () => {
         command: { receiver: string };
       }) => command.receiver === partyId,
     );
-    const actions = cantonPrivyOrganizationActions({
+    const actions = cantonPrivyOrganizationTokenActions({
       acceptMintOffer: true,
       transfer: true,
       createTransferPreapproval: rule,
@@ -331,13 +331,25 @@ describe("cantonPrivyOrganizationActions", () => {
       const ledger = emptyLedger();
       const allowed = actions.commandPolicy({ ledger, now: () => NOW });
       await expect(
-        allowed({ account: ACCOUNT, command: commands.acceptMintOffer() }),
+        allowed({
+          organization: true,
+          account: ACCOUNT,
+          command: commands.acceptMintOffer(),
+        }),
       ).resolves.toBe(true);
       await expect(
-        allowed({ account: ACCOUNT, command: commands.transfer() }),
+        allowed({
+          organization: true,
+          account: ACCOUNT,
+          command: commands.transfer(),
+        }),
       ).resolves.toBe(true);
       await expect(
-        allowed({ account: ACCOUNT, command: commands.createPreapproval() }),
+        allowed({
+          organization: true,
+          account: ACCOUNT,
+          command: commands.createPreapproval(),
+        }),
       ).resolves.toBe(true);
       expect(rule).toHaveBeenCalledWith({
         partyId: ORG,
@@ -367,7 +379,9 @@ describe("cantonPrivyOrganizationActions", () => {
           packageIdSelectionPreference: ["pkg-1"],
         },
       ]) {
-        await expect(allowed(input)).resolves.toBe(false);
+        await expect(allowed({ ...input, organization: true })).resolves.toBe(
+          false,
+        );
       }
     });
 
@@ -397,18 +411,89 @@ describe("cantonPrivyOrganizationActions", () => {
       };
       await expect(
         actions.commandPolicy({ ledger: covered, now: () => NOW })({
+          organization: true,
           account: ACCOUNT,
           command: commands.createPreapproval(),
         }),
       ).resolves.toBe(false);
-      const throwing = cantonPrivyOrganizationActions({
+      const throwing = cantonPrivyOrganizationTokenActions({
         acceptMintOffer: () => {
           throw new Error("rule failed");
         },
       }).commandPolicy({ ledger: emptyLedger() });
       await expect(
-        throwing({ account: ACCOUNT, command: commands.acceptMintOffer() }),
+        throwing({
+          organization: true,
+          account: ACCOUNT,
+          command: commands.acceptMintOffer(),
+        }),
       ).resolves.toBe(false);
+    });
+
+    it("sends every other account's command to personal, and denies it without one", async () => {
+      const ledger = emptyLedger();
+      rule.mockClear();
+      const organizationOnly = actions.commandPolicy({
+        ledger,
+        now: () => NOW,
+      });
+      // A personal account's command (no organization flag), even one the organization's list allows.
+      for (const organization of [false, undefined]) {
+        for (const command of [
+          commands.acceptMintOffer(),
+          commands.createPreapproval(),
+        ]) {
+          await expect(
+            organizationOnly({
+              ...(organization !== undefined ? { organization } : {}),
+              account: ACCOUNT,
+              command,
+            }),
+          ).resolves.toBe(false);
+        }
+      }
+      // The organization's rules are never asked about another account's command.
+      expect(rule).not.toHaveBeenCalled();
+      expect(ledger.read).not.toHaveBeenCalled();
+      const personal = vi.fn(
+        async (input: { readonly organization?: boolean }) =>
+          input.organization === false,
+      );
+      const both = actions.commandPolicy({ ledger, now: () => NOW, personal });
+      // The organization's rules never apply to a personal account: an undeclared action is the personal policy's call.
+      await expect(
+        both({
+          organization: false,
+          account: ACCOUNT,
+          command: commands.releaseExpiredLock(),
+        }),
+      ).resolves.toBe(true);
+      expect(personal).toHaveBeenCalledTimes(1);
+      // An organization operation never reaches it.
+      await expect(
+        both({
+          organization: true,
+          account: ACCOUNT,
+          command: commands.releaseExpiredLock(),
+        }),
+      ).resolves.toBe(false);
+      expect(personal).toHaveBeenCalledTimes(1);
+      // Only exactly true allows.
+      const truthy = actions.commandPolicy({
+        ledger,
+        personal: (() => "yes") as unknown as () => boolean,
+      });
+      await expect(
+        truthy({ account: ACCOUNT, command: commands.acceptMintOffer() }),
+      ).resolves.toBe(false);
+      expect(() =>
+        actions.commandPolicy({
+          ledger,
+          personal: "allow" as unknown as () => boolean,
+        }),
+      ).toThrow(
+        expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }) as Error,
+      );
     });
 
     it("needs the backend's ledger", () => {

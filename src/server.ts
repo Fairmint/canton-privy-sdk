@@ -275,22 +275,6 @@ export interface PrivyIntentApproval {
   readonly signedAuthorizationPublicKeysDerBase64: readonly string[];
 }
 
-/**
- * One quorum Privy asks to approve an intent (`authorization_details`): its threshold, how many of its members approved
- * so far, and which. The core counts `signedUserIds` and `signedAuthorizationPublicKeysDerBase64` against the wallet's
- * current key quorum before it executes a signed intent, so an adapter must report them (empty when nobody signed).
- */
-export interface PrivyIntentApproval {
-  readonly threshold: number;
-  readonly approved: number;
-  /** The key quorum this entry is, when Privy names it (the wallet's owner quorum or one of its additional signers). */
-  readonly keyQuorumId?: string;
-  /** The user members that approved (a `signed_at`). */
-  readonly signedUserIds: readonly string[];
-  /** The key members that approved (a `signed_at`), P-256 SPKI DER base64. */
-  readonly signedAuthorizationPublicKeysDerBase64: readonly string[];
-}
-
 /** A Privy raw-sign intent, as a {@link PrivyManagedWalletAdapter} maps Privy's `RawSignIntentResponse`. */
 export interface PrivyRawSignIntentRecord {
   /** `intent_id`. */
@@ -303,10 +287,15 @@ export interface PrivyRawSignIntentRecord {
   readonly status: PrivyIntentStatus;
   /** `expires_at`, milliseconds since the epoch. */
   readonly expiresAtMs: number;
+  /** `created_at`, milliseconds since the epoch. */
+  readonly createdAtMs: number;
   /** `action_result.response_body.data.signature` once `executed`. */
   readonly signatureHex?: string;
-  /** `authorization_details`, per quorum. */
-  readonly approvals?: readonly PrivyIntentApproval[];
+  /**
+   * `authorization_details`, per quorum, with who signed. Required: a signed intent executes only once the core counted
+   * these against the wallet's current signers, and an answer without them is `PRIVY_INVALID_RESPONSE`.
+   */
+  readonly approvals: readonly PrivyIntentApproval[];
 }
 
 /**
@@ -334,9 +323,18 @@ export interface PrivyKeyQuorumUpdateIntentRecord {
   readonly status: PrivyIntentStatus;
   /** `expires_at`, milliseconds since the epoch. */
   readonly expiresAtMs: number;
+  /** `created_at`, milliseconds since the epoch. */
+  readonly createdAtMs: number;
   /** `action_result.status_code` once Privy ran the update (`executed` or `failed`). */
   readonly actionStatusCode?: number;
-  readonly approvals?: readonly PrivyIntentApproval[];
+  /**
+   * `action_result.executed_at` once Privy ran the update, milliseconds since the epoch. Adopting the change supersedes
+   * only the intents created before it (an intent created later was opened under the new signers); without it, every
+   * pending intent is superseded.
+   */
+  readonly executedAtMs?: number;
+  /** `authorization_details`, per quorum, with who signed. Required, as for a raw-sign intent. */
+  readonly approvals: readonly PrivyIntentApproval[];
 }
 
 /**
@@ -352,6 +350,8 @@ export interface PrivyOtherIntentRecord {
   readonly resourceId: string;
   readonly status: PrivyIntentStatus;
   readonly expiresAtMs: number;
+  /** `created_at`, milliseconds since the epoch. */
+  readonly createdAtMs: number;
 }
 
 /** A Privy intent, as a {@link PrivyManagedWalletAdapter} maps Privy's `IntentResponse`. */
@@ -1109,6 +1109,11 @@ export async function openCantonPrivyOrganizationIntent<TAuth>(
  * `SIGNING_REQUEST_EXPIRED` when it (or the prepared operation) expired unsigned, and `PRIVY_SIGNING_FAILED` when Privy
  * failed or dismissed it: none of these submitted anything, so the organization may propose again. Once executed, a
  * second resume is the backend's -32002 (already submitted): look the command up by `ticket.prepared.requestId`.
+ *
+ * An intent signed with approvals the wallet's current signers do not meet (its signers changed since it was
+ * proposed), or prepared under signers the backend's `organization.keyQuorum` no longer declares, is never submitted:
+ * the backend closes its operation, and only that first claim answers `STATE_CONFLICT` (nothing submitted, propose it
+ * again). An operation already claimed (it executed before the change, its answer lost) is -32002 instead.
  */
 export async function resumeCantonPrivyOrganizationTransaction<TAuth>(
   options: CantonPrivyOrganizationOptions<TAuth> & {
@@ -1846,7 +1851,9 @@ async function organizationPartyStatus(
     );
   }
   // Only the wallet's current signers' approval allocates (a signers change since the proposal supersedes it).
-  assertCurrentSignersApproved(org, record, prepared.operationId);
+  if (!currentSignersApproved(org, record)) {
+    return refuseUnapprovedSigners(org, ticket, record, signal, "party");
+  }
   const signatureBase64 = bytesToBase64(
     signatureHexToBytes(record.signatureHex),
   );
@@ -1883,6 +1890,9 @@ async function organizationPartyStatus(
       signal ? { signal } : {},
     );
   } catch (error) {
+    if (isSupersededRefusal(error)) {
+      throw signersSuperseded(prepared.operationId, "party");
+    }
     throw organizationAllocationFailure(error, prepared.partyId);
   }
   let receipt: CantonPrivyOperationReceipt | undefined;
@@ -2694,6 +2704,26 @@ function updateTarget(
   }
 }
 
+/**
+ * A key quorum's digest (SHA-256 hex over its ID, threshold and members, keys canonical and members sorted): what an
+ * organization operation's binding token keeps of the signers it was prepared under.
+ */
+async function keyQuorumDigest(quorum: PrivyKeyQuorumOwner): Promise<string> {
+  const canonical = JSON.stringify([
+    quorum.keyQuorumId,
+    quorum.threshold,
+    [...quorum.userIds].sort(),
+    quorum.authorizationPublicKeysDerBase64
+      .map((key) => canonicalP256Spki(key) ?? key)
+      .sort(),
+  ]);
+  const digest = await globalThis.crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(canonical),
+  );
+  return bytesToHex(new Uint8Array(digest));
+}
+
 /** Two quorums with the same ID, threshold and members (keys compared canonically), neither nesting quorums. */
 function sameQuorum(
   left: PrivyKeyQuorumOwner & {
@@ -2724,7 +2754,7 @@ function requireFoundWallet(
     throw new CantonPrivyError(
       "MANAGED_WALLET_REQUIRES_RECOVERY",
       "wallet",
-      "The organization wallet does not exist.",
+      "The organization wallet does not exist; create it first with createCantonPrivyOrganizationWallet.",
     );
   }
   return wallet;
@@ -2811,6 +2841,7 @@ async function signersStatus(
       ctx,
       ticket,
       wallet,
+      record.executedAtMs,
       signal,
     );
     // Nothing the superseding raced (another update, a wallet change) may have moved Privy off `to`.
@@ -2866,13 +2897,17 @@ async function readBackSigners(
 
 /**
  * Rejects at Privy every pending intent opened under the old signers: on the wallet, its key quorum and each of its
- * policies, but the change's own. A rejection Privy refuses is read again: an intent that is no longer pending is left
- * as it is, one still pending fails the adoption (retry it).
+ * policies, but the change's own. An intent Privy created after the change executed (`executedAtMs`, Privy's own
+ * clock) was opened under the new signers and is left alone, so a resume with a stale declaration never rejects a
+ * proposal made since; without `executedAtMs`, every pending intent is superseded (the safe side: proposing again). A
+ * rejection Privy refuses is read again: an intent that is no longer pending is left as it is, one still pending fails
+ * the adoption (retry it).
  */
 async function supersedeOldIntents(
   ctx: SignersContext,
   ticket: CantonPrivyOrganizationSignersTicket,
   wallet: PrivyManagedWalletRecord,
+  executedAtMs: number | undefined,
   signal: AbortSignal | undefined,
 ): Promise<readonly string[]> {
   const superseded: string[] = [];
@@ -2888,7 +2923,11 @@ async function supersedeOldIntents(
       signal,
     );
     for (const record of records) {
-      if (record.intentId === ticket.intentId || record.status !== "pending") {
+      if (
+        record.intentId === ticket.intentId ||
+        record.status !== "pending" ||
+        (executedAtMs !== undefined && record.createdAtMs > executedAtMs)
+      ) {
         continue;
       }
       let answer: PrivyIntentRecord;
@@ -3392,31 +3431,32 @@ function parseIntentRecord(
     if (!Array.isArray(field) || field.length > 1_000) throw invalid();
     return Object.freeze(field.map(text));
   };
+  const time = (field: unknown): number => {
+    if (typeof field !== "number" || !Number.isFinite(field)) throw invalid();
+    return field;
+  };
   const status = value["status"];
-  const expiresAtMs = value["expiresAtMs"];
-  if (
-    typeof status !== "string" ||
-    !INTENT_STATUSES.has(status) ||
-    typeof expiresAtMs !== "number" ||
-    !Number.isFinite(expiresAtMs)
-  ) {
+  if (typeof status !== "string" || !INTENT_STATUSES.has(status)) {
     throw invalid();
   }
   const common = {
     intentId: text(value["intentId"]),
     status: status as PrivyIntentStatus,
-    expiresAtMs,
+    expiresAtMs: time(value["expiresAtMs"]),
+    createdAtMs: time(value["createdAtMs"]),
   };
-  const approvalsValue = value["approvals"];
-  let approvals: readonly PrivyIntentApproval[] | undefined;
-  if (approvalsValue !== undefined) {
+  // Who approved, per quorum: required for a raw-sign or key-quorum intent (the core counts it against the current
+  // signers before it executes a signed intent), so an adapter that leaves it out is refused here, never read as
+  // "nobody approved".
+  const readApprovals = (): readonly PrivyIntentApproval[] => {
+    const approvalsValue = value["approvals"];
     if (
       !Array.isArray(approvalsValue) ||
       approvalsValue.length > MAX_QUORUM_MEMBERS
     ) {
       throw invalid();
     }
-    approvals = Object.freeze(
+    return Object.freeze(
       approvalsValue.map((entry: unknown): PrivyIntentApproval => {
         if (
           !isRecord(entry) ||
@@ -3441,8 +3481,7 @@ function parseIntentRecord(
         });
       }),
     );
-  }
-  const withApprovals = approvals !== undefined ? { approvals } : {};
+  };
   switch (value["intentType"]) {
     case "RAW_SIGN": {
       const signatureHex = value["signatureHex"];
@@ -3455,7 +3494,7 @@ function parseIntentRecord(
         walletId: text(value["walletId"]),
         hashHex: text(value["hashHex"]),
         ...(signatureHex !== undefined ? { signatureHex } : {}),
-        ...withApprovals,
+        approvals: readApprovals(),
       });
     }
     case "KEY_QUORUM": {
@@ -3491,6 +3530,7 @@ function parseIntentRecord(
       ) {
         throw invalid();
       }
+      const executedAtMs = value["executedAtMs"];
       const optional = (key: string) =>
         update[key] === undefined ? {} : { [key]: ids(update[key]) };
       return Object.freeze({
@@ -3505,7 +3545,10 @@ function parseIntentRecord(
           ...(displayName !== undefined ? { displayName } : {}),
         }),
         ...(actionStatusCode !== undefined ? { actionStatusCode } : {}),
-        ...withApprovals,
+        ...(executedAtMs !== undefined
+          ? { executedAtMs: time(executedAtMs) }
+          : {}),
+        approvals: readApprovals(),
       });
     }
     case "OTHER":
@@ -3534,10 +3577,10 @@ function intentResourceId(record: PrivyIntentRecord): string {
 
 /** Privy's approvals as a status shows them: per quorum, its threshold and how many approved. */
 function approvalCounts(
-  approvals: readonly PrivyIntentApproval[] | undefined,
+  approvals: readonly PrivyIntentApproval[],
 ): readonly { readonly threshold: number; readonly approved: number }[] {
   return Object.freeze(
-    (approvals ?? []).map(({ threshold, approved }) =>
+    approvals.map(({ threshold, approved }) =>
       Object.freeze({ threshold, approved }),
     ),
   );
@@ -3574,19 +3617,18 @@ function assertIntentMatches(
 }
 
 /**
- * A signed intent executes only when the wallet's key quorum, as the app declares it now (and Privy confirmed it on
- * opening the wallet), approved it: its user and key members who signed meet its threshold, or one of the wallet's
- * additional signers met its own. After a signers change, an intent approved under the old signers (a removed member's
- * approval included, whether or not Privy still counts it) is refused, never executed: `STATE_CONFLICT`, propose it
- * again. An intent without the approvals' signer identities is refused too.
+ * Did the wallet's key quorum, as the app declares it now (and Privy confirmed it on opening the wallet), approve this
+ * signed intent? Its user and key members who signed must meet its threshold, or one of the wallet's additional signers
+ * must have met its own. After a signers change, an intent approved under the old signers (a removed member's approval
+ * included, whether or not Privy still counts it) is not: it is closed and refused (see
+ * {@link refuseUnapprovedSigners}), never executed.
  */
-function assertCurrentSignersApproved(
+function currentSignersApproved(
   org: OrganizationContext,
   record: PrivyRawSignIntentRecord,
-  operationId: string,
-): void {
+): boolean {
   const quorum = org.spec.keyQuorum;
-  const approvals = record.approvals ?? [];
+  const { approvals } = record;
   const bySigner = approvals.some(
     (entry) =>
       entry.keyQuorumId !== undefined &&
@@ -3594,7 +3636,7 @@ function assertCurrentSignersApproved(
       entry.threshold > 0 &&
       entry.approved >= entry.threshold,
   );
-  if (bySigner) return;
+  if (bySigner) return true;
   const users = new Set(approvals.flatMap((entry) => entry.signedUserIds));
   const keys = new Set(
     approvals.flatMap((entry) =>
@@ -3607,14 +3649,49 @@ function assertCurrentSignersApproved(
     quorum.userIds.filter((userId) => users.has(userId)).length +
     quorum.authorizationPublicKeysDerBase64.filter((key) => keys.has(key))
       .length;
-  if (approved < quorum.threshold) {
-    throw new CantonPrivyError(
-      "STATE_CONFLICT",
-      "raw-sign",
-      "The wallet's current signers did not approve this intent (its signers changed after it was approved); nothing was submitted. Propose it again.",
-      { safeContext: { operationId } },
-    );
-  }
+  return approved >= quorum.threshold;
+}
+
+/**
+ * A signed intent the current signers did not approve: the backend closes its operation (`close` with the executed
+ * intent), and only that first claim reports `STATE_CONFLICT`, nothing submitted, propose it again. An operation already
+ * claimed (it executed before the signers changed, its answer lost) is the backend's -32002, never "not submitted"; a
+ * close the backend refuses (its `authorizeActor` for `close`, when the organization's signers did not change) is
+ * thrown as it is, and the operation stays open and unsubmitted.
+ */
+async function refuseUnapprovedSigners(
+  org: OrganizationContext,
+  ticket: { readonly prepared: CantonPrivyPreparedOperation },
+  record: PrivyRawSignIntentRecord,
+  signal: AbortSignal | undefined,
+  kind: CantonPrivyOrganizationOperationKind,
+): Promise<never> {
+  await closeOrganizationOperation(org, ticket, record, signal, kind);
+  throw signersSuperseded(ticket.prepared.operationId, kind);
+}
+
+/** `STATE_CONFLICT` for an operation closed because the current signers did not (or could not) approve it. */
+function signersSuperseded(
+  operationId: string,
+  kind: CantonPrivyOrganizationOperationKind,
+): CantonPrivyError {
+  return new CantonPrivyError(
+    "STATE_CONFLICT",
+    "raw-sign",
+    kind === "party"
+      ? "The wallet's current signers did not approve this party proposal, or they changed since it was proposed; nothing was allocated, and this proposal can no longer be. Propose the party again."
+      : "The wallet's current signers did not approve this intent, or they changed since it was proposed; nothing was submitted, and it can no longer be. Propose it again.",
+    { safeContext: { operationId } },
+  );
+}
+
+/** The backend closed the operation because the organization's signers changed since prepare (`superseded: true`). */
+function isSupersededRefusal(error: unknown): boolean {
+  return (
+    error instanceof CantonPrivyCip103Error &&
+    error.data?.["superseded"] === true &&
+    error.data["submitted"] === false
+  );
 }
 
 /**
@@ -3640,8 +3717,8 @@ async function closeOrganizationOperation(
       requestId: ticket.prepared.requestId,
       bindingToken: ticket.prepared.bindingToken,
       payloadHex: record.hashHex.toLowerCase().replace(/^0x/u, ""),
-      // Only an unsigned intent is closed (organizationStatus never calls this for an executed one).
-      intentStatus: record.status as Exclude<PrivyIntentStatus, "executed">,
+      // An unsigned intent, or an executed one the current signers did not approve (never submitted by this SDK).
+      intentStatus: record.status,
     },
     signal ? { signal } : {},
   );
@@ -3711,7 +3788,9 @@ async function organizationStatus(
     );
   }
   // Only the wallet's current signers' approval executes (a signers change since the proposal supersedes it).
-  assertCurrentSignersApproved(org, record, prepared.operationId);
+  if (!currentSignersApproved(org, record)) {
+    return refuseUnapprovedSigners(org, ticket, record, signal, "transaction");
+  }
   const signatureBase64 = bytesToBase64(
     signatureHexToBytes(record.signatureHex),
   );
@@ -3748,6 +3827,10 @@ async function organizationStatus(
       signal ? { signal } : {},
     );
   } catch (error) {
+    // The backend's own check: the organization's signers changed since prepare, and it closed the operation.
+    if (isSupersededRefusal(error)) {
+      throw signersSuperseded(prepared.operationId, "transaction");
+    }
     throw organizationExecuteFailure(error, prepared.operationId);
   }
   const updateId = isRecord(executed) ? executed["updateId"] : undefined;
@@ -5115,6 +5198,12 @@ export interface CantonPrivyCip103AuthorizeInput<TAuth> {
   readonly packageIdSelectionPreference?: readonly string[];
   /** The token-wallet action the command is, or null for anything else. */
   readonly action: CantonPrivyTokenWalletCommand | null;
+  /**
+   * True for an organization operation (a `prepare` with the `organization` flag, which `resolveAccount`'s
+   * `organization: true` marker requires, and its `execute` re-check); false for any other account's command. One
+   * backend can so serve personal and organization accounts with different policies.
+   */
+  readonly organization: boolean;
 }
 
 export interface CantonPrivyCip103Response {
@@ -5158,9 +5247,9 @@ export {
 
 export {
   CANTON_PRIVY_ORGANIZATION_TOKEN_ACTIONS,
-  cantonPrivyOrganizationActions,
-  type CantonPrivyOrganizationActionRule,
-  type CantonPrivyOrganizationActions,
+  cantonPrivyOrganizationTokenActions,
+  type CantonPrivyOrganizationTokenActionRule,
+  type CantonPrivyOrganizationTokenActions,
   type CantonPrivyOrganizationTokenAction,
   type CantonPrivyTokenWalletCommandOf,
 } from "./server/organization-actions.js";
@@ -5527,8 +5616,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
    * `@fairmint/canton-node-sdk`'s token-wallet actions, with their argument checks and the preapproval coverage read.
    * It receives `auth`, so managed parties can get a narrower allowlist; keep managed rules at least as narrow as
    * user-signed ones. For an organization operation it is asked again at `execute` (with the executing caller's
-   * `auth`, before the replay claim), so the policy in force then decides: `cantonPrivyOrganizationActions(...)
-   * .commandPolicy` is built for this.
+   * `auth`, before the replay claim), so the policy in force then decides: `cantonPrivyOrganizationTokenActions(...)
+   * .commandPolicy` is built for this. `organization` tells an organization operation from any other account's
+   * command (that policy takes `personal` for the others, and denies them without it).
    */
   readonly authorizeCommand?: (input: {
     readonly auth: TAuth;
@@ -5542,6 +5632,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
      * a `#pkg:Module:Entity` reference resolves to; {@link allowCantonPrivyCip103Choices} refuses any.
      */
     readonly packageIdSelectionPreference?: readonly string[];
+    /** True for an organization operation, false otherwise (see {@link CantonPrivyCip103AuthorizeInput}). */
+    readonly organization: boolean;
   }) => Promise<boolean> | boolean;
   /**
    * Options of the default token-wallet policy: `burn` narrows burn requests, for example
@@ -5605,6 +5697,24 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     readonly authorizeActor: (
       input: CantonPrivyOrganizationActorInput<TAuth>,
     ) => boolean | Promise<boolean>;
+    /**
+     * The organization's signers as the app declares them now: the same key quorum the SDK's `wallet.keyQuorum`
+     * carries for `account` (the organization's party; for a party proposal, the party to create). Required, and
+     * the backend's own record of whose approval an operation needs: an organization `prepare` or `prepareParty`
+     * keeps a digest of it in the binding token, and `execute` and `allocateParty` ask again before the replay claim.
+     * An operation prepared under other signers is then closed (claimed, so it can never execute) and refused with
+     * `submitted: false` (-32000, `data.superseded: true`); one already claimed is -32002. So a signers change fails
+     * every operation prepared under the old ones, whoever submits a signature and however, an organization backend
+     * served over HTTP included (the SDK's own check of whose approvals produced a signature runs only in its resume
+     * and approve calls). A throw or an answer that is not a valid key quorum refuses the call (-32603,
+     * `submitted: false`) and leaves the operation unclaimed. `organizationAction` `close` of an executed intent
+     * (the SDK's, after the current signers did not approve it) asks it too.
+     */
+    readonly keyQuorum: (input: {
+      readonly auth: TAuth;
+      readonly account: CantonPrivyCip103Account;
+      readonly kind: CantonPrivyOrganizationOperationKind;
+    }) => PrivyKeyQuorumOwner | Promise<PrivyKeyQuorumOwner>;
     /**
      * The longest lifetime an organization `prepare` may ask for (`organization.ttlMs`), so that several people can
      * approve one prepared operation. Defaults to and at most {@link CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS} (24 hours);
@@ -5771,13 +5881,15 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     (!isRecord(organization) ||
       !hasOnlyKeys(organization, [
         "authorizeActor",
+        "keyQuorum",
         "maxTtlMs",
         "maxPartyTtlMs",
       ]) ||
-      typeof organization.authorizeActor !== "function")
+      typeof organization.authorizeActor !== "function" ||
+      typeof organization.keyQuorum !== "function")
   ) {
     throw invalidOption(
-      "organization must be { authorizeActor, maxTtlMs?, maxPartyTtlMs? }.",
+      "organization must be { authorizeActor, keyQuorum, maxTtlMs?, maxPartyTtlMs? }.",
     );
   }
   if (organization !== undefined && options.replayStore === undefined) {
@@ -6314,6 +6426,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     }
     const organizationParam = params["organization"];
     let requestedTtlMs: number | undefined;
+    let signers: string | undefined;
     if (organizationParam !== undefined) {
       if (!organization) {
         throw fail(
@@ -6343,6 +6456,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         action: "propose",
         kind: "transaction",
       });
+      // The signers it is prepared under: its execute is refused once they change.
+      signers = await currentSignersDigest(
+        organization,
+        auth,
+        account,
+        "transaction",
+      );
     }
 
     const synchronizerAndPreference = {
@@ -6371,6 +6491,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       disclosedContracts,
       ...synchronizerAndPreference,
       action,
+      organization: organizationParam !== undefined,
     });
 
     const synchronizerId = await resolveSynchronizer(
@@ -6540,9 +6661,10 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           hashingSchemeVersion,
           commandId,
           // An organization operation keeps what its execute checks again: the command policy in force then decides.
-          ...(organizationParam !== undefined
+          ...(organizationParam !== undefined && signers !== undefined
             ? {
                 organization: true,
+                signers,
                 command: command as unknown as CantonPrivyJsonValue,
                 disclosedContracts:
                   disclosedContracts as unknown as CantonPrivyJsonValue,
@@ -6660,6 +6782,105 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         { submitted: false },
       );
     }
+  }
+
+  /**
+   * The digest of the organization's signers as the app declares them now (`organization.keyQuorum`). A throw or an
+   * invalid answer is -32603 with `submitted: false`: nothing is issued or claimed.
+   */
+  async function currentSignersDigest(
+    org: NonNullable<typeof organization>,
+    auth: TAuth,
+    account: CantonPrivyCip103Account,
+    kind: CantonPrivyOrganizationOperationKind,
+  ): Promise<string> {
+    let declared: unknown;
+    try {
+      declared = await org.keyQuorum(Object.freeze({ auth, account, kind }));
+    } catch (error) {
+      throw fail(
+        CODES.internalError,
+        "The organization's signers could not be read.",
+        { submitted: false },
+        error,
+      );
+    }
+    let quorum: PrivyKeyQuorumOwner;
+    try {
+      quorum = validateKeyQuorumOwner(declared, "organization.keyQuorum");
+    } catch (error) {
+      throw fail(
+        CODES.internalError,
+        "The organization's signers are invalid.",
+        { submitted: false },
+        error,
+      );
+    }
+    return keyQuorumDigest(quorum);
+  }
+
+  /** Were the organization's signers changed since the operation was prepared (its state's `signers` digest)? */
+  async function signersChanged(
+    org: NonNullable<typeof organization>,
+    auth: TAuth,
+    account: CantonPrivyCip103Account,
+    kind: CantonPrivyOrganizationOperationKind,
+    state: unknown,
+  ): Promise<boolean> {
+    const recorded = isRecord(state) ? state["signers"] : undefined;
+    // An operation without the digest was not prepared under any signers this backend knows: changed.
+    return recorded !== (await currentSignersDigest(org, auth, account, kind));
+  }
+
+  /**
+   * Closes an organization operation whose signers changed since it was prepared, and refuses its execute or
+   * allocation: closed (the first claim) is -32000 with `submitted: false` and `superseded: true`, the only answer that
+   * says nothing was submitted; already claimed (executed through another signature, or closed) is -32002.
+   */
+  async function supersededOperation(
+    target: ReturnType<typeof organizationTarget>,
+    account: CantonPrivyCip103Account,
+    params: {
+      readonly operationId: string;
+      readonly requestId: string;
+      readonly bindingToken: string;
+    },
+  ): Promise<never> {
+    let result: { readonly closed: boolean };
+    try {
+      result = await target.issuer.close<CantonPrivyJsonValue | undefined>(
+        {
+          operationId: params.operationId,
+          requestId: params.requestId,
+          bindingToken: params.bindingToken,
+        },
+        {
+          purpose: target.purpose,
+          partyId: account.partyId,
+          publicKeyBase64: account.publicKeyBase64,
+        },
+        () => undefined,
+      );
+    } catch (error) {
+      throw verificationFailure(error);
+    }
+    if (!result.closed) {
+      throw outcomeUnknown(
+        undefined,
+        "This operation was already closed or submitted; its outcome is unknown.",
+        { operationId: params.operationId },
+      );
+    }
+    throw fail(
+      CODES.invalidInput,
+      "The organization's signers changed after this operation was prepared; nothing was submitted, and it can no longer be. Propose it again.",
+      {
+        category: "not-allowed",
+        superseded: true,
+        operationId: params.operationId,
+        submitted: false,
+      },
+    );
   }
 
   /**
@@ -6831,9 +7052,10 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       intentStatus !== "rejected" &&
       intentStatus !== "expired" &&
       intentStatus !== "failed" &&
-      intentStatus !== "dismissed"
+      intentStatus !== "dismissed" &&
+      intentStatus !== "executed"
     ) {
-      throw badParams("close takes the unsigned intent's status.");
+      throw badParams("close takes the intent's status.");
     }
     let refusal: unknown;
     let result: {
@@ -6868,7 +7090,25 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
             );
           }
           if (refusal !== undefined) throw refusal;
-          if (now() < Date.parse(operation.expiresAt)) {
+          // An executed intent the SDK refused to submit (the current signers did not approve it): once the
+          // organization's signers changed since prepare, it can never execute (`execute` would close it too), so it
+          // closes without asking, as an expired one does. Otherwise it is the caller's word, as below.
+          let changed = false;
+          if (intentStatus === "executed") {
+            try {
+              changed = await signersChanged(
+                org,
+                auth,
+                account,
+                target.kind,
+                state,
+              );
+            } catch (error) {
+              refusal = error;
+              throw error;
+            }
+          }
+          if (!changed && now() < Date.parse(operation.expiresAt)) {
             // A live operation ended unsigned on the caller's word alone (the backend cannot ask Privy): the
             // deny-by-default hook decides, before anything is claimed.
             try {
@@ -7144,6 +7384,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           }
         : {}),
       action,
+      organization: true,
     };
   }
 
@@ -7171,6 +7412,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     const submission = readSubmission(submitted);
     let verified: VerifiedCantonPrivySubmission<Cip103SubmissionState>;
     let actorRefusal: CantonPrivyCip103Error | undefined;
+    /** Set when the organization's signers changed since prepare: the operation is closed instead. */
+    let superseded: CantonPrivyCip103Error | undefined;
     try {
       // The caller's own operations only, checked before the replay claim: a refused submission leaves it unclaimed.
       verified = await issuer.verifySubmission<Cip103SubmissionState>(
@@ -7199,6 +7442,29 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
                 "Organization approval is not offered.",
               );
               throw actorRefusal;
+            }
+            // Whose approval the signature carries is Privy's record, which the backend cannot read: only the signers
+            // it was prepared under may have approved it, so a signers change since then closes it (below), whoever
+            // submits it, before any hook decides.
+            let changed: boolean;
+            try {
+              changed = await signersChanged(
+                organization,
+                auth,
+                account,
+                "transaction",
+                state,
+              );
+            } catch (error) {
+              actorRefusal =
+                error instanceof CantonPrivyCip103Error
+                  ? error
+                  : unauthorized(undefined, error);
+              throw actorRefusal;
+            }
+            if (changed) {
+              superseded = badParams("superseded");
+              throw superseded;
             }
             try {
               await assertActor(organization, {
@@ -7231,6 +7497,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       );
     } catch (error) {
       if (actorRefusal !== undefined && error === actorRefusal) throw error;
+      if (superseded !== undefined && error === superseded) {
+        return supersededOperation(
+          organizationTarget("transaction"),
+          account,
+          submission,
+        );
+      }
       throw verificationFailure(error);
     }
     const { operation, state, signatureBase64 } = verified;
@@ -7397,6 +7670,7 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     // An organization's party proposal: the organization's actor hook first (deny by default), then the party policy.
     const organizationParam = params["organization"];
     let requestedTtlMs: number | undefined;
+    let signers: string | undefined;
     if (organizationParam !== undefined) {
       if (!organization) {
         throw fail(
@@ -7425,6 +7699,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         action: "propose",
         kind: "party",
       });
+      // The signers it is proposed under: its allocation is refused once they change.
+      signers = await currentSignersDigest(
+        organization,
+        auth,
+        account,
+        "party",
+      );
     }
     let allowed: unknown;
     try {
@@ -7515,8 +7796,11 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         state: {
           topologyTransactions: [...topology.topologyTransactions],
           partyHint,
-          // Allocated only through `allocateParty` with `organization: true`, which asks the actor hook and claims it.
-          ...(organizationParam !== undefined ? { organization: true } : {}),
+          // Allocated only through `allocateParty` with `organization: true`, which asks the actor hook and claims it,
+          // and only while the organization's signers are still these.
+          ...(organizationParam !== undefined && signers !== undefined
+            ? { organization: true, signers }
+            : {}),
         },
         ...(requestedTtlMs !== undefined ? { ttlMs: requestedTtlMs } : {}),
       });
@@ -7748,6 +8032,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     /** An organization's proposal is claimed only just before the ledger is asked (see `ledgerAllocate`). */
     let claimBeforeDispatch: (() => Promise<void>) | undefined;
     let refusal: CantonPrivyCip103Error | undefined;
+    /** Set when the organization's signers changed since the proposal: it is closed instead. */
+    let superseded: CantonPrivyCip103Error | undefined;
     const expected = {
       purpose: "external-party-topology",
       partyId: account.partyId,
@@ -7770,6 +8056,27 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
                     "The prepared party is not an organization's.",
                   );
                   throw refusal;
+                }
+                // As for a transaction: only the signers it was proposed under may have approved it.
+                let changed: boolean;
+                try {
+                  changed = await signersChanged(
+                    organization!,
+                    auth,
+                    account,
+                    "party",
+                    state,
+                  );
+                } catch (error) {
+                  refusal =
+                    error instanceof CantonPrivyCip103Error
+                      ? error
+                      : unauthorized(undefined, error);
+                  throw refusal;
+                }
+                if (changed) {
+                  superseded = badParams("superseded");
+                  throw superseded;
                 }
                 try {
                   await assertActor(organization!, {
@@ -7819,6 +8126,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       }
     } catch (error) {
       if (refusal !== undefined && error === refusal) throw error;
+      if (superseded !== undefined && error === superseded) {
+        return supersededOperation(
+          organizationTarget("party"),
+          account,
+          submission,
+        );
+      }
       throw verificationFailure(error);
     }
     const { operation, state, signatureBase64 } = verified;

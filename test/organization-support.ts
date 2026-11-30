@@ -68,6 +68,10 @@ export interface StoredIntent {
   privyIntentType?: string;
   status: PrivyIntentRecord["status"];
   expiresAtMs: number;
+  /** When the fake Privy created it (its clock). */
+  createdAtMs: number;
+  /** When a key-quorum update executed (its clock). */
+  executedAtMs?: number;
   signers: Set<string>;
   signatureHex?: string;
   actionStatusCode?: number;
@@ -145,6 +149,7 @@ export function createFakePrivyOrganization(input: {
         resourceId: intent.walletId,
         status: intent.status,
         expiresAtMs: intent.expiresAtMs,
+        createdAtMs: intent.createdAtMs,
       };
     }
     if (intent.type === "KEY_QUORUM") {
@@ -155,8 +160,12 @@ export function createFakePrivyOrganization(input: {
         update: { ...intent.update },
         status: intent.status,
         expiresAtMs: intent.expiresAtMs,
+        createdAtMs: intent.createdAtMs,
         ...(intent.actionStatusCode !== undefined
           ? { actionStatusCode: intent.actionStatusCode }
+          : {}),
+        ...(intent.executedAtMs !== undefined
+          ? { executedAtMs: intent.executedAtMs }
           : {}),
         approvals,
       };
@@ -168,6 +177,7 @@ export function createFakePrivyOrganization(input: {
       hashHex: intent.hashHex,
       status: intent.status,
       expiresAtMs: intent.expiresAtMs,
+      createdAtMs: intent.createdAtMs,
       ...(intent.signatureHex !== undefined
         ? { signatureHex: intent.signatureHex }
         : {}),
@@ -222,6 +232,7 @@ export function createFakePrivyOrganization(input: {
         hashHex: `0x${request.payloadHex}`,
         status: "pending",
         expiresAtMs: Date.parse(request.expiresAt),
+        createdAtMs: clock(),
         signers: new Set(),
       };
       intents.set(intentId, intent);
@@ -257,6 +268,7 @@ export function createFakePrivyOrganization(input: {
         if (intent.type === "KEY_QUORUM" && intent.update) {
           // Privy applies the PATCH: the quorum (and so the wallet's owner) is now the update's end state.
           intent.actionStatusCode = 200;
+          intent.executedAtMs = clock();
           quorum = {
             keyQuorumId: quorum.keyQuorumId,
             threshold: intent.update.threshold,
@@ -296,6 +308,7 @@ export function createFakePrivyOrganization(input: {
         },
         status: "pending",
         expiresAtMs: Date.parse(request.expiresAt),
+        createdAtMs: clock(),
         signers: new Set(),
       };
       intents.set(intentId, intent);
@@ -323,8 +336,16 @@ export function createFakePrivyOrganization(input: {
     /** Privy's key quorum now. */
     quorum: () => quorum,
     /** Adds an intent the SDK did not create (another proposal, or one opened at Privy directly). */
-    addIntent: (intent: Omit<StoredIntent, "signers">) => {
-      intents.set(intent.intentId, { ...intent, signers: new Set() });
+    addIntent: (
+      intent: Omit<StoredIntent, "signers" | "createdAtMs"> & {
+        readonly createdAtMs?: number;
+      },
+    ) => {
+      intents.set(intent.intentId, {
+        ...intent,
+        createdAtMs: intent.createdAtMs ?? clock(),
+        signers: new Set(),
+      });
     },
     setQuorum: (next: typeof quorum) => {
       quorum = next;
@@ -403,6 +424,11 @@ export async function setup(
       ((input: CantonPrivyOrganizationActorInput<Auth>) =>
         users.includes(input.auth.userId) || input.auth.userId === "job"),
   );
+  /** The app's declaration of the signers, as the backend's `organization.keyQuorum` reads it: Privy's, by default. */
+  let declared: PrivyKeyQuorumOwner | undefined;
+  const keyQuorum = vi.fn(
+    (): PrivyKeyQuorumOwner => declared ?? privy.quorum(),
+  );
   const makeBackend = (replayStore?: CantonPrivyReplayStore) =>
     createCantonPrivyCip103Backend<Auth>({
       audience: AUDIENCE,
@@ -428,6 +454,7 @@ export async function setup(
       },
       organization: {
         authorizeActor,
+        keyQuorum,
         ...(options.maxPartyTtlMs !== undefined
           ? { maxPartyTtlMs: options.maxPartyTtlMs }
           : {}),
@@ -476,6 +503,12 @@ export async function setup(
     authorizeActor,
     authorizeParty,
     resolveAccount,
+    /** The backend's `organization.keyQuorum` hook. */
+    keyQuorum,
+    /** Sets the signers the backend's app declares (instead of following Privy's). */
+    declare: (next: PrivyKeyQuorumOwner) => {
+      declared = next;
+    },
     policy,
     wallet,
     partyId,

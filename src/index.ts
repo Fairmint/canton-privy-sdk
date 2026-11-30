@@ -677,8 +677,11 @@ export interface CantonPrivyCip103Wire {
       /** For `close` only: the hash Privy's intent was over, which must be the operation's payload. */
       readonly payloadHex?: string;
       /**
-       * For `close` only: the unsigned intent's status. A `pending` or `processing` one closes the operation only once
-       * the authenticated operation expired by the backend's clock.
+       * For `close` only: the intent's status. A `pending` or `processing` one closes the operation only once the
+       * authenticated operation expired by the backend's clock. An `executed` one is a signed intent the SDK refused to
+       * submit (the wallet's current signers did not approve it): it closes without asking `authorizeActor` once the
+       * organization's signers (`organization.keyQuorum`) changed since the operation was prepared, and otherwise as
+       * any live close.
        */
       readonly intentStatus?:
         | "pending"
@@ -686,7 +689,8 @@ export interface CantonPrivyCip103Wire {
         | "rejected"
         | "expired"
         | "failed"
-        | "dismissed";
+        | "dismissed"
+        | "executed";
     };
     readonly result: {
       readonly operationId: string;

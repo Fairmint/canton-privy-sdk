@@ -2,29 +2,72 @@
 
 ## Unreleased
 
-Organization wallets take CNTN token actions without the app naming a template: one declared action list feeds both
-content checks, node-sdk builds each action, and a proposal can be stored before its Privy intent exists.
+Organization wallets are complete: an organization creates its wallet, onboards its party, takes CNTN token actions
+without the app naming a template, changes its signers, and lets members check a ticket in the browser before they
+approve. Every write of an organization's account goes through the backend's actor hook, also when the backend is served
+over HTTP, and the backend refuses every operation prepared under signers that have since changed.
 
 ### Added
 
-- **`cantonPrivyOrganizationActions(rules)`** (`/server`): declares the CNTN token actions an organization may take
+- **`createCantonPrivyOrganizationWallet({ wallet, signal? })`** (`/server`): finds or creates the quorum-owned Privy
+  wallet (the adapter's `createKeyQuorumWallet`) by the SDK's own external ID and idempotency key, checks it exactly,
+  asks no backend, and returns `{ walletId, publicKeyBase64, publicKeyFingerprint }`.
+- **Signer changes** (`/server`): `proposeCantonPrivyOrganizationSigners`, `approveCantonPrivyOrganizationSigners`,
+  `resumeCantonPrivyOrganizationSigners`, `rejectCantonPrivyOrganizationSigners` and
+  `recoverCantonPrivyOrganizationSigners` change an organization wallet's key quorum (users, keys and threshold) through
+  a Privy key-quorum update intent its current signers approve, with `CANTON_PRIVY_ORGANIZATION_SIGNERS_MAX_TTL_MS` (7
+  days). A required, deny-by-default `authorizeActor` receives `from`, `to` and the approving member (never the token)
+  before any Privy write; the SDK enforces no signer policy (a single signer is discouraged in the docs, as a
+  disaster-recovery risk). The change is adopted only once Privy executed it with a 2xx and the wallet reads back as
+  exactly `to`. Adopting it rejects every pending intent Privy created before the change executed
+  (`supersededIntentIds`). `scripts/live-check-signers.mjs` checks the Privy facts this relies on against the dev app
+  (not run by CI).
+- **`verifyCantonPrivyOrganizationTicket`** (`/browser` only): checks an organization ticket against the Privy intent
+  before a member approves (recomputes the prepared transaction's hash or the party topology's multi-hash, compares it
+  with the ticket and the intent) and returns what the transaction does, read from the hash-covered transaction.
+- **`resolveAccount` may mark an organization's account** (`CantonPrivyCip103ResolvedAccount.organization: true`): the
+  backend then refuses that account's `prepare`, `prepareParty` and `allocateParty` without the organization flag, and
+  an `execute` of an operation not prepared as an organization's (-32602, `submitted: false`), so a client of a backend
+  served over HTTP cannot skip `organization.authorizeActor`. A marker that is not a boolean is 4100.
+- **`cantonPrivyOrganizationTokenActions(rules)`** (`/server`): declares the CNTN token actions an organization may take
   (every node-sdk wallet action but `releaseExpiredLock`), each `true` or a rule of `{ partyId, command }`, and builds
   the wallet's `walletPolicy({ id, privyPolicyIds, partyHint, partyId })` and the backend's
-  `commandPolicy({ ledger, burn?, now? })` (`cantonPrivyTokenWalletPolicy` narrowed to the list) from it. Also
-  `CANTON_PRIVY_ORGANIZATION_TOKEN_ACTIONS` and the types `CantonPrivyOrganizationTokenAction`,
-  `CantonPrivyOrganizationActionRule`, `CantonPrivyOrganizationActions` and `CantonPrivyTokenWalletCommandOf`.
+  `commandPolicy({ ledger, burn?, now?, personal? })` from it: for an organization operation,
+  `cantonPrivyTokenWalletPolicy` narrowed to the list; every other account's command goes to `personal` and is denied
+  without it. Also `CANTON_PRIVY_ORGANIZATION_TOKEN_ACTIONS` and the types `CantonPrivyOrganizationTokenAction`,
+  `CantonPrivyOrganizationTokenActionRule`, `CantonPrivyOrganizationTokenActions` and `CantonPrivyTokenWalletCommandOf`.
 - **`prepareCantonPrivyOrganizationTransaction`** (no Privy write; returns a `CantonPrivyOrganizationDraft` to persist)
   and **`openCantonPrivyOrganizationIntent({ ..., draft })`** (checks the draft, then creates the Privy intent).
   `proposeCantonPrivyOrganizationTransaction` is now exactly the two. `CantonPrivyOrganizationTransactionOptions` names
   their options.
-- **`createNodeSdkCantonPrivyOrganizationWallet`** (`/node-sdk`): an organization's node-sdk wallet whose
+- **`createNodeSdkCantonPrivyOrganizationTokenWallet`** (`/node-sdk`): an organization's node-sdk token wallet whose
   `propose(action)` runs the node-sdk action, catches its one submission before anything is signed, checks it is
   exactly the action asked for, and prepares it, returning the draft, the parsed command, lock keys and a summary.
   Approval windows follow the offer's deadline; transfers and burns get a deadline past the approval window
-  (`CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS`).
+  (`CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS`). It creates nothing at Privy (create the wallet first with
+  `createCantonPrivyOrganizationWallet`). Types: `CantonPrivyNodeSdkOrganizationTokenWalletOptions`,
+  `CantonPrivyOrganizationTokenWallet`, `CantonPrivyOrganizationTokenWalletAction`,
+  `CantonPrivyOrganizationTokenWalletActionFields`, `CantonPrivyOrganizationProposal`,
+  `CantonPrivyOrganizationProposalSummary`.
+- **`organizationAction` `close` takes an `executed` intent**: a signed intent the SDK refused to submit. It closes
+  without asking `authorizeActor` once the organization's signers changed since prepare, and otherwise as any live close.
 
 ### Breaking
 
+- **The backend's `organization` needs `keyQuorum`**: `({ auth, account, kind }) => PrivyKeyQuorumOwner`, the
+  organization's signers as the app declares them now. An organization `prepare` or `prepareParty` keeps its digest in
+  the binding token (state `signers`), and `execute` and `allocateParty` ask again before the replay claim: an
+  operation prepared under other signers is closed and refused (-32000, `data.superseded: true`, `submitted: false`;
+  -32002 when already claimed), whoever submits its signature. A throw or an invalid answer is -32603,
+  `submitted: false`. Construction without it throws `INVALID_SIGNING_REQUEST`. Binding tokens issued before this
+  change no longer execute as an organization's.
+- **An executed organization intent the current signers did not approve is closed, not just refused.** The SDK first
+  closes the operation through the backend, so `STATE_CONFLICT` (nothing submitted, propose it again) is answered only
+  when that claim was the first; an operation already claimed (it executed before a signers change and its answer was
+  lost) is -32002 instead of `STATE_CONFLICT`. The backend's own superseded refusal is reported as `STATE_CONFLICT` too.
+- **The command policy and `authorize` receive `organization: boolean`** (`CantonPrivyCip103AuthorizeInput`, the
+  `authorizeCommand` input, and optionally `CantonPrivyCip103CommandCheckInput`): true for an organization operation.
+  `commandPolicy` denies every other account's command unless given `personal`.
 - **An organization operation's execute asks the command policy again.** Its binding token now carries the command,
   the disclosed contracts and the caller's synchronizer and package preference, and the backend's `execute` asks
   `authorize` and `authorizeCommand` again after `organization.authorizeActor`, before the replay claim, with the
@@ -34,6 +77,27 @@ content checks, node-sdk builds each action, and a proposal can be stored before
 - **`proposeCantonPrivyOrganizationTransaction` checks the wallet against Privy twice** (once to prepare, once to open)
   and asks the backend to authenticate the prepared operation (`organizationAction` `inspect`) before the intent is
   created.
+- **Organization onboarding.** `onboardCantonPrivyParty` refuses `allowCreate: true` for a `keyQuorum` wallet
+  (`INVALID_SIGNING_REQUEST`, before Privy is asked), and `proposeCantonPrivyOrganizationParty` no longer takes
+  `allowCreate` (a missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY`): create the wallet with
+  `createCantonPrivyOrganizationWallet`. A `keyQuorum` wallet's onboarding is an organization's party proposal decided
+  in one call, so its backend needs `organization` (and so an explicit `replayStore`), and asks `authorizeActor` for
+  `propose` and `execute` (kind `party`). The in-process client's option is `organization?: { ttlMs? }`.
+- **Adapter port (`PrivyManagedWalletAdapter`).**
+  - The intent methods (`getIntent`, `authorizeIntent`, `rejectIntent`, `listIntents`) return the `PrivyIntentRecord`
+    union: `PrivyRawSignIntentRecord` (`intentType: "RAW_SIGN"`), `PrivyKeyQuorumUpdateIntentRecord` and
+    `PrivyOtherIntentRecord`. New methods `createKeyQuorumUpdateIntent` and `listIntents` (signer changes).
+  - Every intent record needs `createdAtMs` (Privy's `created_at`); a key-quorum update carries `executedAtMs`
+    (`action_result.executed_at`) once executed.
+  - `approvals` is required on raw-sign and key-quorum records (an answer without it is `PRIVY_INVALID_RESPONSE`, never
+    "nobody approved"), and each `PrivyIntentApproval` needs `signedUserIds` and
+    `signedAuthorizationPublicKeysDerBase64`.
+  - `/privy-node`: `PrivyNodeClient.intents()` needs `updateKeyQuorum` and `list`; an intent that is not a raw sign is
+    mapped to `OTHER` (or a key-quorum update) instead of `PRIVY_INVALID_RESPONSE`; an intent without `created_at` or
+    `authorization_details` is `PRIVY_INVALID_RESPONSE`.
+- **`@canton-network/core-ledger-proto` 1.17.0 is a runtime dependency again** (the browser ticket check reads prepared
+  transactions), reversing rc.17's move to a dev dependency. It is pinned to exactly `@fairmint/canton-protocol`'s pin,
+  so one copy installs.
 
 ## 0.1.0-rc.17
 
