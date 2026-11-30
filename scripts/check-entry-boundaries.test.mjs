@@ -668,7 +668,8 @@ test("the built entries pass the graph and dependency checks", (context) => {
     allowedPackages: ALLOWED_CORE_DEPENDENCIES,
     forbiddenSpecifiers: forbiddenSpecifiersFor("privy-node"),
   });
-  assert.ok(runtime.modules.includes("index.js"));
+  // It reaches the shared core modules (the entries themselves are export-only), never the server entry.
+  assert.ok(runtime.modules.some((module) => module.startsWith("core/")));
   assert.ok(!runtime.modules.includes("server.js"));
 });
 

@@ -5,13 +5,9 @@
 import { z } from "zod";
 import { readPartyNamespace } from "@fairmint/canton-protocol/party";
 
-import {
-  CantonPrivyError,
-  base64ToBytes,
-  bytesToBase64,
-  hexToBytes,
-  type CantonSigningPurpose,
-} from "../index.js";
+import { base64ToBytes, bytesToBase64, hexToBytes } from "../core/encoding.js";
+import { CantonPrivyError } from "../core/errors.js";
+import type { CantonSigningPurpose } from "../core/wire.js";
 import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,

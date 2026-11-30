@@ -8,7 +8,7 @@
  */
 import { verifyCantonHashSignature } from "@fairmint/canton-protocol/signature";
 
-import { base64ToBytes, hexToBytes } from "../index.js";
+import { base64ToBytes, hexToBytes } from "../core/encoding.js";
 import { decodeCantonPublicKey } from "./keys.js";
 
 const SIGNATURE_LENGTH = 64;

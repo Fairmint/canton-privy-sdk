@@ -2,7 +2,8 @@
  * A ready ledger port over `@fairmint/canton-node-sdk`'s Ledger JSON API client. Server only; re-exported by
  * `@fairmint/canton-privy-sdk/node-sdk`. Structural: it imports nothing from node-sdk.
  */
-import { CantonPrivyError, base64ToBytes } from "../index.js";
+import { base64ToBytes } from "../core/encoding.js";
+import { CantonPrivyError } from "../core/errors.js";
 import { hasOnlyKeys, isRecord } from "../internal/cip103.js";
 import { bytesToHex } from "../internal/provider.js";
 import type {

@@ -13,17 +13,21 @@ import {
   type WalletOptions,
   type WalletState,
 } from "@fairmint/canton-node-sdk/wallets";
+import type {
+  CantonPrivyCip103Command,
+  CantonPrivyCip103DisclosedContract,
+} from "../core/cip103-types.js";
+import { CantonPrivyError } from "../core/errors.js";
+import { describeCantonPrivySigningIntent } from "../core/intent.js";
 import {
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
   CantonPrivyCip103Error,
-  CantonPrivyError,
-  describeCantonPrivySigningIntent,
-  parseCantonPrivyTokenWalletCommand,
-  type CantonPrivyCip103Command,
-  type CantonPrivyCip103DisclosedContract,
+  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+} from "../core/rpc-errors.js";
+import {
   type CantonPrivyInstrumentId,
   type CantonPrivyTokenWalletCommand,
-} from "../index.js";
+  parseCantonPrivyTokenWalletCommand,
+} from "../internal/token-wallet.js";
 import {
   hasOnlyKeys,
   isBoundedIdentifier,

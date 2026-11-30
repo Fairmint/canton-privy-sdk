@@ -3,7 +3,7 @@
  * `LedgerJsonApiClient`, with the node-sdk ledger and party ports. Server only; re-exported by
  * `@fairmint/canton-privy-sdk/node-sdk`.
  */
-import { CantonPrivyError } from "../index.js";
+import { CantonPrivyError } from "../core/errors.js";
 import { isRecord } from "../internal/cip103.js";
 import {
   createCantonPrivyServer,

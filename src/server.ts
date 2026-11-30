@@ -3,33 +3,40 @@
  * `privy-managed` wallet kind (a wallet Privy holds and signs with for the server, under the app's policy), and the
  * identity checks for `user-signed` callers.
  */
+import type {
+  CantonPrivyCip103Account,
+  CantonPrivyCip103Command,
+  CantonPrivyCip103DisclosedContract,
+} from "./core/cip103-types.js";
+import { base64ToBytes, bytesToBase64 } from "./core/encoding.js";
 import {
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
-  CANTON_PRIVY_CIP103_PROTOCOL,
-  CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
-  CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH,
-  CantonPrivyCip103Error,
   CantonPrivyError,
-  base64ToBytes,
-  bytesToBase64,
-  deriveCantonPrivyStableId,
-  isCantonPrivyCip103ErrorCode,
-  type CantonPrivyCip103Account,
-  type CantonPrivyCip103Client,
-  type CantonPrivyCip103Command,
-  type CantonPrivyCip103DisclosedContract,
-  type CantonPrivyCip103ErrorCategory,
-  type CantonPrivyCip103Wire,
   type CantonPrivyErrorCode,
   type CantonPrivyErrorPhase,
+} from "./core/errors.js";
+import type { CantonPrivySigningIntent } from "./core/intent.js";
+import type { CantonPrivyPartyResult } from "./core/party.js";
+import { deriveCantonPrivyStableId } from "./core/privy-keys.js";
+import {
+  CantonPrivyCip103Error,
+  type CantonPrivyCip103ErrorCategory,
+  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+  isCantonPrivyCip103ErrorCode,
+} from "./core/rpc-errors.js";
+import {
+  CANTON_PRIVY_CIP103_PROTOCOL,
+  CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+  type CantonPrivyCip103Client,
+  type CantonPrivyCip103Wire,
   type CantonPrivyOperationReceipt,
-  type CantonPrivyPartyResult,
-  type CantonPrivySignedSubmission,
   type CantonPrivyPreparedOperation,
-  type CantonPrivySigningIntent,
+  type CantonPrivySignedSubmission,
+} from "./core/wire.js";
+import { CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH } from "./internal/schemas.js";
+import {
   type CantonPrivyTokenWalletCommand,
   parseCantonPrivyTokenWalletCommand,
-} from "./index.js";
+} from "./internal/token-wallet.js";
 import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,

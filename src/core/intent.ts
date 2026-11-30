@@ -1,0 +1,360 @@
+/** Signing intents and the plain-language approval prompt the SDK writes for each. */
+
+import {
+  type CantonPrivyInstrumentId,
+  parseCantonPrivyTokenWalletCommand,
+} from "../internal/token-wallet.js";
+import type {
+  CantonPrivyCip103Command,
+  CantonPrivyCip103DisclosedContract,
+} from "./cip103-types.js";
+import { CantonPrivyError } from "./errors.js";
+import {
+  lossless,
+  type Marks,
+  MAX_MESSAGE_DISPLAY_LENGTH,
+  type Show,
+} from "./intent-text.js";
+import { describeTokenWalletCommand } from "./intent-token-wallet.js";
+import type { CantonPrivyPreparedOperation } from "./wire.js";
+
+export interface CantonPrivyApprovalPrompt {
+  readonly title: string;
+  readonly description: string;
+  readonly buttonText: string;
+  /** The description's facts as labelled lines, for the app's own dialog. */
+  readonly details?: readonly CantonPrivyApprovalDetail[];
+}
+
+/**
+ * What one signature is for, shown to whoever approves it: the user (`user-signed`) or the app's policy
+ * (`privy-managed`). Transactions and parties are approved after the backend prepared them, so `prepared` is the exact
+ * operation that will be signed.
+ */
+export type CantonPrivySigningIntent =
+  | {
+      readonly kind: "transaction";
+      readonly partyId: string;
+      readonly commandId: string;
+      /** Exactly one command (Canton's interactive submission takes one). */
+      readonly command: CantonPrivyCip103Command;
+      readonly disclosedContracts: readonly CantonPrivyCip103DisclosedContract[];
+      /** The synchronizer the caller asked for, when it named one. */
+      readonly synchronizerId?: string;
+      /**
+       * The vetted package IDs the caller asked the ledger to prefer, when it named any. A preference can pin which
+       * vetted version a `#pkg:Module:Entity` reference resolves to, so a policy that does not expect one should deny.
+       */
+      readonly packageIdSelectionPreference?: readonly string[];
+      readonly prepared: Omit<CantonPrivyPreparedOperation, "bindingToken">;
+    }
+  | {
+      readonly kind: "message";
+      readonly partyId: string;
+      readonly message: string;
+    }
+  | {
+      readonly kind: "party";
+      /** The party being created: `partyHint::fingerprint`. */
+      readonly partyId: string;
+      readonly partyHint: string;
+      readonly publicKeyBase64: string;
+      readonly prepared: Omit<CantonPrivyPreparedOperation, "bindingToken">;
+    };
+
+/** One labelled line of an approval prompt, for an app's own dialog. */
+export interface CantonPrivyApprovalDetail {
+  readonly label: string;
+  readonly value: string;
+}
+
+/**
+ * What {@link describeCantonPrivySigningIntent} returns: the prompt, always with `details`, and the same lines as
+ * `[label, value]` pairs for a dialog that renders rows. Every value is shown in full (never shortened): the app's
+ * dialog is the only consent, so render each value whole. A label may repeat (a `Warning` line); the order is
+ * fixed.
+ */
+export interface CantonPrivyIntentDescription extends CantonPrivyApprovalPrompt {
+  readonly details: readonly CantonPrivyApprovalDetail[];
+  readonly lines: readonly (readonly [label: string, value: string])[];
+}
+
+/**
+ * Contracts the app already read, so an approval that only names a contract (accept, reject, withdraw, cancel) can say
+ * what it is. Structurally `@fairmint/canton-node-sdk`'s `WalletState` (`await wallet.loadState()`); any part may be
+ * left out.
+ */
+export interface CantonPrivyKnownContracts {
+  readonly mintOffers?: readonly {
+    readonly contractId: string;
+    readonly amount: string;
+    readonly instrumentId: CantonPrivyInstrumentId;
+    readonly reference?: string;
+  }[];
+  readonly transferOffers?: {
+    readonly incoming?: readonly CantonPrivyKnownTransferOffer[];
+    readonly outgoing?: readonly CantonPrivyKnownTransferOffer[];
+  };
+  readonly burnRequests?: readonly {
+    readonly contractId: string;
+    readonly amount: string;
+    readonly instrumentId: CantonPrivyInstrumentId;
+    readonly reference: string;
+  }[];
+  readonly transferPreapprovals?: readonly {
+    readonly contractId: string;
+    readonly instrumentAdmin: string;
+    readonly instrumentIds: readonly string[];
+  }[];
+  /**
+   * The party's holdings (node-sdk's `WalletState.holdings`): a locked one describes the release of its expired lock
+   * (`reclaimLockedTokens`) by its amount and expiry.
+   */
+  readonly holdings?: readonly {
+    readonly contractId: string;
+    readonly owner: string;
+    readonly amount: string;
+    readonly instrumentId: CantonPrivyInstrumentId;
+    readonly locked: boolean;
+    readonly lockExpiresAt?: string;
+  }[];
+}
+
+export interface CantonPrivyKnownTransferOffer {
+  readonly contractId: string;
+  readonly sender: string;
+  readonly receiver: string;
+  readonly amount: string;
+  readonly instrumentId: CantonPrivyInstrumentId;
+  readonly memo?: string | null;
+}
+
+/**
+ * A plain-language prompt for a signing intent, for the app's own approval dialog (`appConfirm`, the only consent: Privy
+ * shows no approval UI for a `canton` wallet's raw-hash signature). Every token-wallet action `@fairmint/canton-node-sdk` builds is
+ * described with what it moves and to whom: amounts, instruments (with their admin), the sender or receiver in full,
+ * the memo or burn reference, a preapproval's admin and instruments. Pass `knownContracts` (node-sdk's
+ * `wallet.loadState()`) to describe an accept, reject, withdraw, cancel or lock release by the contract it acts on.
+ * Any other command shows its raw JSON, so an unrecognized command is never shown as something harmless.
+ *
+ * `details` has the same content as labelled lines, for an app's own dialog, and `lines` the same again as
+ * `[label, value]` pairs.
+ */
+export function describeCantonPrivySigningIntent(
+  intent: CantonPrivySigningIntent,
+  options: { readonly knownContracts?: CantonPrivyKnownContracts } = {},
+): CantonPrivyIntentDescription {
+  // Every value shown, in the description and in `details`, goes through one lossless function: nothing is trimmed,
+  // collapsed or cut, so two different signed commands or messages never read the same. A value too large to show in
+  // full is refused instead. Anything marked adds a `Warning` line. `details` opens with an `Action` line (the title), so
+  // an app's dialog built from `details` alone still tells accepting an offer from rejecting or withdrawing it.
+  const marks: Marks = { hidden: false, escaped: false, marked: false };
+  const show: Show = (value, options) => lossless(value, marks, options);
+  if (intent.kind === "message") {
+    // The wallet signs the message's UTF-8 bytes, and UTF-8 has no lone surrogate (it is encoded as U+FFFD), so such a
+    // message would show code points it does not sign: it is refused.
+    if (/\p{Cs}/u.test(intent.message)) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        "The message is not well-formed text (it has a lone surrogate), so it cannot be approved.",
+      );
+    }
+    // The wallet signs the exact bytes, so a message too large to show in full is refused instead of cut.
+    if (intent.message.length > MAX_MESSAGE_DISPLAY_LENGTH) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        "The message is too large to show in full, so it cannot be approved.",
+      );
+    }
+    const party = show(intent.partyId);
+    return prompt(
+      "Sign a message",
+      `Sign this message as ${party}. It is not a transaction.`,
+      [
+        { label: "Party", value: party },
+        {
+          label: "Message",
+          value: lossless(intent.message, marks, {
+            multiline: true,
+            max: MAX_MESSAGE_DISPLAY_LENGTH,
+          }),
+        },
+      ],
+      "Sign message",
+      marks,
+    );
+  }
+  if (intent.kind === "party") {
+    return prompt(
+      "Create Canton party",
+      "Create a Canton party controlled by this wallet's key.",
+      [
+        { label: "Party", value: show(intent.partyId) },
+        { label: "Party hint", value: show(intent.partyHint) },
+      ],
+      "Create party",
+      marks,
+    );
+  }
+  const described = describeTokenWalletCommand(
+    parseCantonPrivyTokenWalletCommand(intent.command),
+    intent.partyId,
+    options.knownContracts,
+    show,
+  );
+  if (described) {
+    return prompt(
+      described.title,
+      described.summary,
+      [
+        ...described.details,
+        ...submissionLines(intent, show),
+        { label: "Party", value: show(intent.partyId) },
+        { label: "Expires", value: show(intent.prepared.expiresAt) },
+      ],
+      described.buttonText,
+      marks,
+    );
+  }
+  let raw: string;
+  try {
+    raw = JSON.stringify(intent.command) ?? "null";
+  } catch {
+    raw = "(unreadable command)";
+  }
+  // The whole command is shown (in the description and in `details`), with hidden characters and unusual whitespace
+  // marked. A command too large to show in full is refused (`lossless` throws).
+  const command = lossless(raw, marks, {
+    max: MAX_GENERIC_COMMAND_LENGTH,
+    tooLarge:
+      "The command is too large to show in full, so it cannot be approved.",
+  });
+  return prompt(
+    "Approve Canton transaction",
+    marks.hidden
+      ? "The wallet cannot describe this command, and it contains hidden characters (shown as \\u{...}). Review it before you approve."
+      : "The wallet cannot describe this command. Review it before you approve.",
+    [
+      { label: "Party", value: show(intent.partyId) },
+      { label: "Command", value: command },
+      {
+        label: "Disclosed contracts",
+        value: String(intent.disclosedContracts.length),
+      },
+      ...submissionLines(intent, show),
+      { label: "Expires", value: show(intent.prepared.expiresAt) },
+    ],
+    "Approve",
+    marks,
+  );
+}
+
+/**
+ * The parts of a transaction intent besides its command that change what is signed: each disclosed contract (its
+ * contract id, required, authenticates its blob), the synchronizer and the package preference, when the caller named them.
+ */
+function submissionLines(
+  intent: Extract<CantonPrivySigningIntent, { readonly kind: "transaction" }>,
+  show: Show,
+): CantonPrivyApprovalDetail[] {
+  // A blob is named by the contract id that authenticates it; a blob without one would read like any other blob.
+  for (const { contractId } of intent.disclosedContracts as readonly {
+    readonly contractId?: unknown;
+  }[]) {
+    if (typeof contractId !== "string" || contractId.length === 0) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        "A disclosed contract has no contract id, so it cannot be approved.",
+      );
+    }
+  }
+  return [
+    ...intent.disclosedContracts.map(
+      ({ contractId, templateId, synchronizerId }, index) => ({
+        label: `Disclosed contract ${String(index + 1)}`,
+        value: show(JSON.stringify({ contractId, templateId, synchronizerId })),
+      }),
+    ),
+    ...(intent.synchronizerId !== undefined
+      ? [{ label: "Synchronizer", value: show(intent.synchronizerId) }]
+      : []),
+    ...(intent.packageIdSelectionPreference !== undefined &&
+    intent.packageIdSelectionPreference.length > 0
+      ? [
+          {
+            label: "Package preference",
+            value: show(JSON.stringify(intent.packageIdSelectionPreference)),
+          },
+        ]
+      : []),
+  ];
+}
+
+/** The registry's choice context, shown in full when it is not empty (it is signed). */
+export function contextLines(
+  show: Show,
+  context: Readonly<Record<string, unknown>>,
+): CantonPrivyApprovalDetail[] {
+  if (Object.keys(context).length === 0) return [];
+  const json = JSON.stringify(context) as string | undefined;
+  return [
+    {
+      label: "Choice context",
+      value: show(json ?? "null", {
+        max: MAX_GENERIC_COMMAND_LENGTH,
+        tooLarge:
+          "The command is too large to show in full, so it cannot be approved.",
+      }),
+    },
+  ];
+}
+
+function prompt(
+  title: string,
+  summary: string,
+  details: readonly CantonPrivyApprovalDetail[],
+  buttonText: string,
+  marks: Marks,
+): CantonPrivyIntentDescription {
+  const lines = [
+    { label: "Action", value: title },
+    ...(marks.hidden
+      ? [{ label: "Warning", value: HIDDEN_WARNING }]
+      : marks.escaped
+        ? [{ label: "Warning", value: ESCAPED_WARNING }]
+        : marks.marked
+          ? [{ label: "Warning", value: MARKED_WARNING }]
+          : []),
+    ...details,
+  ];
+  return {
+    title,
+    // A multi-line value (a message) continues on indented lines. `lossless` marks every space that leads a line, so
+    // no line of a value starts with one, and its text cannot pose as another `Label: value` line.
+    description: [
+      summary,
+      "",
+      ...lines.map(
+        ({ label, value }) => `${label}: ${value.replace(/\n/gu, "\n  ")}`,
+      ),
+    ].join("\n"),
+    buttonText,
+    details: Object.freeze(lines.map((detail) => Object.freeze(detail))),
+    lines: Object.freeze(
+      lines.map(({ label, value }) => Object.freeze([label, value] as const)),
+    ),
+  };
+}
+
+/** The longest unrecognised command shown in full; a larger one is refused rather than cut. */
+const MAX_GENERIC_COMMAND_LENGTH = 16_384;
+
+const HIDDEN_WARNING = "Contains hidden characters";
+
+const MARKED_WARNING = "Contains marked whitespace";
+
+const ESCAPED_WARNING =
+  "Contains right-to-left, look-alike or non-ASCII characters, or quotes (shown as \\u{...})";

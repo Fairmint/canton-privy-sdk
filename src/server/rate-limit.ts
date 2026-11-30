@@ -1,5 +1,5 @@
 /** Per-identity request budgets for {@link createCantonPrivyServer}. Server only; re-exported by `/server`. */
-import { CantonPrivyError } from "../index.js";
+import { CantonPrivyError } from "../core/errors.js";
 
 /**
  * A request budget. `consume` records one request for `key` and `kind` and answers true while the key has made fewer

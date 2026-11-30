@@ -2,17 +2,15 @@
  * The binding issuer: wraps a prepared Canton payload, and the backend's state, in an HMAC-signed binding token, and
  * verifies the signed submission once. Server only (the CIP-0103 backend uses it); not a package entry point.
  */
-import {
-  CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH,
-  CantonPrivyError,
-  base64ToBytes,
-  bytesToBase64,
-  deriveCantonPrivyStableId,
-  hexToBytes,
-  type CantonPrivyPreparedOperation,
-  type CantonPrivySignedSubmission,
-  type CantonSigningPurpose,
-} from "../index.js";
+import { base64ToBytes, bytesToBase64, hexToBytes } from "../core/encoding.js";
+import { CantonPrivyError } from "../core/errors.js";
+import { deriveCantonPrivyStableId } from "../core/privy-keys.js";
+import type {
+  CantonPrivyPreparedOperation,
+  CantonPrivySignedSubmission,
+  CantonSigningPurpose,
+} from "../core/wire.js";
+import { CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
 import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,

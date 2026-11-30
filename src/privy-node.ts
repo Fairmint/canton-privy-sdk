@@ -32,15 +32,16 @@ import type {
   KeyQuorumUpdateIntentResponse,
 } from "@privy-io/node/resources";
 
+import { base64ToBytes, bytesToBase64 } from "./core/encoding.js";
 import {
   CantonPrivyError,
-  base64ToBytes,
-  bytesToBase64,
-  deriveCantonPrivyStableId,
-  privyCantonPublicKeyToBase64,
   type CantonPrivyErrorPhase,
   type CantonPrivySafeContext,
-} from "./index.js";
+} from "./core/errors.js";
+import {
+  deriveCantonPrivyStableId,
+  privyCantonPublicKeyToBase64,
+} from "./core/privy-keys.js";
 import type {
   NonEmptyStrings,
   PrivyIntentApproval,

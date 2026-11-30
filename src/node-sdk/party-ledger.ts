@@ -5,7 +5,8 @@
 import { createExternalPartyDirectory } from "@fairmint/canton-node-sdk/external-parties";
 import { isCantonProtocolError } from "@fairmint/canton-protocol/party";
 import { isParticipantUid } from "@fairmint/canton-protocol/topology";
-import { CantonPrivyError, base64ToBytes } from "../index.js";
+import { base64ToBytes } from "../core/encoding.js";
+import { CantonPrivyError } from "../core/errors.js";
 import { isRecord } from "../internal/cip103.js";
 import { classifyLedgerFailure } from "../internal/ledger-errors.js";
 import { bytesToHex } from "../internal/provider.js";

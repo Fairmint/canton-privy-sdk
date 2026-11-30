@@ -4,11 +4,11 @@
  */
 import { z } from "zod";
 
-import {
-  CantonPrivyError,
-  type CantonPrivyOperationReceipt,
-  type CantonPrivyPreparedOperation,
-} from "../index.js";
+import { CantonPrivyError } from "../core/errors.js";
+import type {
+  CantonPrivyOperationReceipt,
+  CantonPrivyPreparedOperation,
+} from "../core/wire.js";
 import {
   CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH,
   boundedIdentifierSchema,

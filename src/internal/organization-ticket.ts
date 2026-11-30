@@ -11,17 +11,18 @@
  */
 import { readPartyNamespace } from "@fairmint/canton-protocol/party";
 
+import type { CantonPrivyCip103Command } from "../core/cip103-types.js";
+import { base64ToBytes } from "../core/encoding.js";
+import { CantonPrivyError, type CantonPrivyErrorCode } from "../core/errors.js";
 import {
-  CantonPrivyError,
-  base64ToBytes,
-  describeCantonPrivySigningIntent,
-  parseCantonPrivyTokenWalletCommand,
-  type CantonPrivyCip103Command,
-  type CantonPrivyErrorCode,
   type CantonPrivyIntentDescription,
-  type CantonPrivyPreparedOperation,
+  describeCantonPrivySigningIntent,
+} from "../core/intent.js";
+import type { CantonPrivyPreparedOperation } from "../core/wire.js";
+import {
   type CantonPrivyTokenWalletCommand,
-} from "../index.js";
+  parseCantonPrivyTokenWalletCommand,
+} from "./token-wallet.js";
 import { hasOnlyKeys, isRecord } from "./cip103.js";
 import { cantonPublicKeyFingerprint } from "./keys.js";
 import { parseCantonPrivyPreparedOperation } from "./operation.js";

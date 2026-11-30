@@ -4,19 +4,21 @@
  * page pushes Privy's hook outputs in with `update()` and renders `getSnapshot()`; every result and snapshot field is a
  * code, never English. Browser-safe; re-exported from `@fairmint/canton-privy-sdk/browser`.
  */
+import type {
+  CantonPrivyPartyDiscovery,
+  CantonPrivyPartyResult,
+} from "../core/party.js";
+import { privyCantonWalletPublicKeyBase64 } from "../core/privy-keys.js";
+import type { CantonPrivyCip103Client } from "../core/wire.js";
 import {
   cantonPrivyCreatePartyBlocker,
-  cantonPrivyPartyChoices,
-  preferredCantonPrivyParty,
-  privyCantonWalletPublicKeyBase64,
-  type CantonPrivyCip103Client,
-  type CantonPrivyCip103Provider,
   type CantonPrivyPartyChoice,
-  type CantonPrivyPartyDiscovery,
+  cantonPrivyPartyChoices,
   type CantonPrivyPartyHintError,
   type CantonPrivyPartyPolicy,
-  type CantonPrivyPartyResult,
-} from "../index.js";
+  preferredCantonPrivyParty,
+} from "./party-choice.js";
+import type { CantonPrivyCip103Provider } from "./provider.js";
 import { cantonPublicKeyFingerprint } from "./keys.js";
 import {
   createCantonPrivyCip103Provider,

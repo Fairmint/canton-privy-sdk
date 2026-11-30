@@ -3,9 +3,9 @@
  * with `settle(request.id, approved)`. Browser-safe; re-exported from `@fairmint/canton-privy-sdk/browser`.
  */
 import {
-  describeCantonPrivySigningIntent,
   type CantonPrivyKnownContracts,
-} from "../index.js";
+  describeCantonPrivySigningIntent,
+} from "../core/intent.js";
 import type { CantonPrivyAppConfirm } from "../browser.js";
 import { notifyListeners } from "./observable.js";
 

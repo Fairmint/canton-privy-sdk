@@ -3,13 +3,13 @@
  * authentication, deny-by-default writes, per-identity rate limits and body limits. Server only; re-exported by
  * `@fairmint/canton-privy-sdk/server`.
  */
+import type { CantonPrivyCip103Account } from "../core/cip103-types.js";
+import { CantonPrivyError } from "../core/errors.js";
+import { CANTON_PRIVY_CIP103_ERROR_CODES as CODES } from "../core/rpc-errors.js";
 import {
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
   CANTON_PRIVY_CIP103_PROTOCOL,
   CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
-  CantonPrivyError,
-  type CantonPrivyCip103Account,
-} from "../index.js";
+} from "../core/wire.js";
 import { isBoundedIdentifier, isRecord } from "../internal/cip103.js";
 import {
   assertPrivyIdentityLinkedCantonKey,

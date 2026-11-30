@@ -18,7 +18,7 @@ import {
   verifyPartyOnboardingTopology,
 } from "@fairmint/canton-protocol/topology";
 
-import { base64ToBytes } from "../index.js";
+import { base64ToBytes } from "../core/encoding.js";
 
 /** A generated onboarding topology is a few hundred bytes: anything longer is refused before decoding. */
 export const MAX_TOPOLOGY_TRANSACTION_BASE64_LENGTH = 4096;

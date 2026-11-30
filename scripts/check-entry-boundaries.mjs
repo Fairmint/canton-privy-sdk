@@ -83,6 +83,17 @@ export const STRUCTURAL_PEERS = Object.freeze(["@privy-io/react-auth"]);
  */
 export const TYPE_ONLY_PEER_ENTRIES = Object.freeze(["privy-node"]);
 
+/**
+ * The built directories (under `dist/`, recursively) whose modules the root and browser entries share: each must be
+ * browser-safe ({@link assertSafeEntrySource}). Server code lives under `server/` only.
+ */
+export const BROWSER_SAFE_DIRS = Object.freeze([
+  "core",
+  "internal",
+  "provider",
+  "browser",
+]);
+
 /** The core entries: they reach no optional entry and import only `dependencies`. */
 export const CORE_ENTRIES = Object.freeze(["index", "browser", "server"]);
 
@@ -369,10 +380,17 @@ export function checkBuiltEntryBoundaries() {
   );
 
   const read = (path) => readFileSync(join(distDir, path), "utf8");
-  // Shared modules the browser entry imports must be browser-safe too.
-  const internal = readdirSync(join(distDir, "internal"))
-    .filter((name) => name.endsWith(".js"))
-    .map((name) => [`internal/${name}`, read(`internal/${name}`)]);
+  // Every built module under `dir` (recursively), as [path, source] pairs; none when the directory is not built.
+  const modulesUnder = (dir) =>
+    existsSync(join(distDir, dir))
+      ? readdirSync(join(distDir, dir), { recursive: true })
+          .map((name) => String(name).split(sep).join("/"))
+          .filter((name) => name.endsWith(".js"))
+          .sort()
+          .map((name) => [`${dir}/${name}`, read(`${dir}/${name}`)])
+      : [];
+  // Shared modules the root and browser entries import must be browser-safe too.
+  const internal = BROWSER_SAFE_DIRS.flatMap(modulesUnder);
 
   const browser = read("browser.js");
   for (const [label, source] of [
@@ -383,11 +401,7 @@ export function checkBuiltEntryBoundaries() {
     assertSafeEntrySource(label, source);
   }
   // The server entry and its modules may hold managed-wallet code, but import no optional entry or peer either.
-  const serverModules = existsSync(join(distDir, "server"))
-    ? readdirSync(join(distDir, "server"))
-        .filter((name) => name.endsWith(".js"))
-        .map((name) => [`server/${name}`, read(`server/${name}`)])
-    : [];
+  const serverModules = modulesUnder("server");
   for (const [label, source] of [
     ["server", read("server.js")],
     ...serverModules,

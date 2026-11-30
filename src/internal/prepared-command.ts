@@ -27,12 +27,12 @@ import {
   type Value,
 } from "@canton-network/core-ledger-proto";
 
-import {
-  base64ToBytes,
-  type CantonPrivyCip103Command,
-  type CantonPrivyKnownContracts,
-  type CantonPrivyKnownTransferOffer,
-} from "../index.js";
+import type { CantonPrivyCip103Command } from "../core/cip103-types.js";
+import { base64ToBytes } from "../core/encoding.js";
+import type {
+  CantonPrivyKnownContracts,
+  CantonPrivyKnownTransferOffer,
+} from "../core/intent.js";
 import { isRecord, parseCip103Command } from "./cip103.js";
 import {
   DA_BURN_REQUEST_TEMPLATE,

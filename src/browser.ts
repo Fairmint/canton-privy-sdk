@@ -3,18 +3,22 @@
  * the app's own dialog for every signature. A `privy-managed` wallet is server-only
  * (`@fairmint/canton-privy-sdk/server`); this entry refuses it.
  */
+import { CantonPrivyError } from "./core/errors.js";
+import type { CantonPrivySigningIntent } from "./core/intent.js";
+import type {
+  CantonPrivyPartyDiscovery,
+  CantonPrivyPartyResult,
+} from "./core/party.js";
+import { privyCantonWalletPublicKeyBase64 } from "./core/privy-keys.js";
+import {
+  CantonPrivyCip103Error,
+  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+} from "./core/rpc-errors.js";
 import {
   CANTON_PRIVY_CIP103_PROTOCOL,
   CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
-  CantonPrivyCip103Error,
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
-  CantonPrivyError,
-  privyCantonWalletPublicKeyBase64,
   type CantonPrivyCip103Client,
-  type CantonPrivyPartyDiscovery,
-  type CantonPrivyPartyResult,
-  type CantonPrivySigningIntent,
-} from "./index.js";
+} from "./core/wire.js";
 import { decodeCip103Response, isRecord } from "./internal/cip103.js";
 import {
   abortPromise,

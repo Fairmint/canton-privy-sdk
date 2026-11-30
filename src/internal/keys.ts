@@ -11,7 +11,8 @@ import {
   normalizeEd25519PublicKeyForCanton,
 } from "@fairmint/canton-protocol/party";
 
-import { CantonPrivyError, base64ToBytes } from "../index.js";
+import { base64ToBytes } from "../core/encoding.js";
+import { CantonPrivyError } from "../core/errors.js";
 
 /**
  * The raw 32-byte key of a raw or DER Ed25519 public key in base64, refusing a non-canonical, off-curve or small-order

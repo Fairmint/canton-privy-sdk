@@ -3,12 +3,12 @@
  * exact arguments. Re-exported by `./server`; not a package entry point. Pure: it reads the ledger only through the
  * port it is given.
  */
-import {
-  CantonPrivyError,
-  type CantonPrivyCip103Account,
-  type CantonPrivyCip103Command,
-  type CantonPrivyCip103DisclosedContract,
-} from "../index.js";
+import type {
+  CantonPrivyCip103Account,
+  CantonPrivyCip103Command,
+  CantonPrivyCip103DisclosedContract,
+} from "../core/cip103-types.js";
+import { CantonPrivyError } from "../core/errors.js";
 import { cip103CommandParts, isRecord } from "./cip103.js";
 import {
   AMULET_LOCKED_AMULET_TEMPLATE,

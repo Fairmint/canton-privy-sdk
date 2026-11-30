@@ -1,5 +1,5 @@
 /** Privy's identity token for an app's backend headers, read without hammering Privy. Browser-safe. */
-import { CantonPrivyError } from "../index.js";
+import { CantonPrivyError } from "../core/errors.js";
 
 /**
  * What {@link createPrivyIdentityTokenReader} returns: call it to read the token, and call `userChanged(userId)` from the

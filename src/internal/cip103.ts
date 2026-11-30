@@ -2,16 +2,20 @@
  * Pure helpers the browser and server entries share. Not a package entry point: import them through `./browser` or
  * `./server`. Browser-safe: nothing here may import server code.
  */
+import type {
+  CantonPrivyCip103Command,
+  CantonPrivyCip103CommandKind,
+  CantonPrivyCip103DisclosedContract,
+} from "../core/cip103-types.js";
+import { CantonPrivyError } from "../core/errors.js";
 import {
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
   CantonPrivyCip103Error,
-  CantonPrivyError,
-  type CantonPrivyCip103Command,
-  type CantonPrivyCip103CommandKind,
-  type CantonPrivyCip103DisclosedContract,
-  type CantonPrivyPreparedOperation,
-  type CantonSigningPurpose,
-} from "../index.js";
+  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+} from "../core/rpc-errors.js";
+import type {
+  CantonPrivyPreparedOperation,
+  CantonSigningPurpose,
+} from "../core/wire.js";
 import { parsePartyId } from "@fairmint/canton-protocol/party";
 import { canonicalCantonPublicKey } from "./keys.js";
 import { parseCantonPrivyPreparedOperation } from "./operation.js";

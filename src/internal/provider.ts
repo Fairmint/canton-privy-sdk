@@ -4,31 +4,37 @@
  * the wallet signs); everything else (prepare, the checks on what the backend returned, signature verification,
  * execute, events and error codes) is this one path.
  */
+import type { CantonPrivyCip103Account } from "../core/cip103-types.js";
+import { base64ToBytes, bytesToBase64, hexToBytes } from "../core/encoding.js";
 import {
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
-  CANTON_PRIVY_SDK_VERSION,
-  CantonPrivyCip103Error,
   CantonPrivyError,
-  base64ToBytes,
-  bytesToBase64,
-  deriveCantonPrivyPartyId,
-  deriveCantonPrivyStableId,
-  suggestCantonPrivyPartyHint,
-  hexToBytes,
-  isCantonPrivyCip103ErrorCode,
-  normalizePrivySignatureBytes,
-  type CantonPrivyCip103Account,
-  type CantonPrivyCip103Client,
-  type CantonPrivyCip103ErrorCategory,
   type CantonPrivyErrorPhase,
-  type CantonPrivyKnownParty,
+} from "../core/errors.js";
+import type { CantonPrivySigningIntent } from "../core/intent.js";
+import {
   type CantonPrivyPartyDiscovery,
-  type CantonPrivyPartyList,
   type CantonPrivyPartyResult,
-  type CantonPrivyPreparedOperation,
-  type CantonPrivySigningIntent,
   type CantonPrivyWalletKind,
-} from "../index.js";
+  deriveCantonPrivyPartyId,
+  suggestCantonPrivyPartyHint,
+} from "../core/party.js";
+import {
+  deriveCantonPrivyStableId,
+  normalizePrivySignatureBytes,
+} from "../core/privy-keys.js";
+import {
+  CantonPrivyCip103Error,
+  type CantonPrivyCip103ErrorCategory,
+  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
+  isCantonPrivyCip103ErrorCode,
+} from "../core/rpc-errors.js";
+import { CANTON_PRIVY_SDK_VERSION } from "../core/version.js";
+import type {
+  CantonPrivyCip103Client,
+  CantonPrivyKnownParty,
+  CantonPrivyPartyList,
+  CantonPrivyPreparedOperation,
+} from "../core/wire.js";
 import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,

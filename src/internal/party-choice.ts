@@ -12,7 +12,7 @@ import {
   validateNewPartyHint,
   type NewPartyHintError,
 } from "./party-hints.js";
-import type { CantonPrivyKnownParty } from "../index.js";
+import type { CantonPrivyKnownParty } from "../core/wire.js";
 
 /** The longest new party hint {@link validateCantonPrivyPartyHint} accepts. */
 export const CANTON_PRIVY_MAX_NEW_PARTY_HINT_LENGTH: number =
