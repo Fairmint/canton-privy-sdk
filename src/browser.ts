@@ -795,3 +795,9 @@ export {
   type PrivyIdentityTokenReader,
 } from "./internal/identity-token.js";
 export type { StorageLike } from "./internal/observable.js";
+export {
+  verifyCantonPrivyOrganizationTicket,
+  type CantonPrivyOrganizationIntent,
+  type CantonPrivyOrganizationTicketCheck,
+  type CantonPrivyOrganizationTicketRefusal,
+} from "./internal/organization-ticket.js";

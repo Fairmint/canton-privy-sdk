@@ -24,13 +24,12 @@ const OPTIONAL_PEERS = [
   ...STRUCTURAL_PEERS,
 ];
 /**
- * Every package the installed production tree may hold: the core dependencies and what `@fairmint/canton-protocol`
- * depends on (`@canton-network/core-tx-hashing` and `core-ledger-proto` for its server-only `/transaction` entry, and
- * their protobuf runtime).
+ * Every package the installed production tree may hold: the core dependencies (`@canton-network/core-ledger-proto`
+ * among them) and what `@fairmint/canton-protocol` depends on (`@canton-network/core-tx-hashing` and `core-ledger-proto`
+ * for its `/transaction` entry, and their protobuf runtime).
  */
 const PRODUCTION_TREE_PACKAGES = Object.freeze([
   ...ALLOWED_CORE_DEPENDENCIES,
-  "@canton-network/core-ledger-proto",
   "@canton-network/core-tx-hashing",
   "@protobuf-ts/runtime",
   "@protobuf-ts/runtime-rpc",
@@ -104,21 +103,22 @@ try {
       `The production tree holds ${unexpected.sort().join(", ")}, outside ${PRODUCTION_TREE_PACKAGES.join(", ")}.`,
     );
   }
-  const nobleVersions = new Set(
-    [...walkTree(tree)]
-      .filter(
-        ([name, node]) =>
-          name === "@noble/hashes" && typeof node.version === "string",
-      )
-      .map(([, node]) => node.version),
-  );
-  if (
-    nobleVersions.size !== 1 ||
-    !nobleVersions.has(pkg.dependencies["@noble/hashes"])
-  ) {
-    throw new Error(
-      `Expected one @noble/hashes at ${pkg.dependencies["@noble/hashes"]}; found ${[...nobleVersions].join(", ") || "none"}.`,
+  // One version each of @noble/hashes and @canton-network/core-ledger-proto, canton-protocol's pins (this package pins
+  // the same: SHA-256, and the messages the browser reads back from the bytes canton-protocol hashed).
+  for (const name of ["@noble/hashes", "@canton-network/core-ledger-proto"]) {
+    const versions = new Set(
+      [...walkTree(tree)]
+        .filter(
+          ([installed, node]) =>
+            installed === name && typeof node.version === "string",
+        )
+        .map(([, node]) => node.version),
     );
+    if (versions.size !== 1 || !versions.has(pkg.dependencies[name])) {
+      throw new Error(
+        `Expected one ${name} at ${pkg.dependencies[name]}; found ${[...versions].join(", ") || "none"}.`,
+      );
+    }
   }
   const installedPeers = [...walkTree(tree)].filter(
     ([name, node]) =>
@@ -170,6 +170,7 @@ try {
       '    "createCantonPrivySession",',
       '    "createCantonPrivyConfirmQueue",',
       '    "createPrivyIdentityTokenReader",',
+      '    "verifyCantonPrivyOrganizationTicket",',
       "  ],",
       "  server: [",
       '    "CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS",',
@@ -254,6 +255,8 @@ try {
       'const { readFileSync } = await import("node:fs");',
       'const installed = JSON.parse(readFileSync("node_modules/@fairmint/canton-privy-sdk/package.json", "utf8"));',
       'if (root.CANTON_PRIVY_SDK_VERSION !== installed.version) throw new Error("CANTON_PRIVY_SDK_VERSION does not match package.json.");',
+      "// The organization-ticket check loads the prepared-transaction stack: the browser entry only, never the root.",
+      'if ("verifyCantonPrivyOrganizationTicket" in root) throw new Error("The root exports verifyCantonPrivyOrganizationTicket.");',
       "",
       "// The browser entry refuses a privy-managed wallet: it is server-only.",
       "const refused = await browser",
