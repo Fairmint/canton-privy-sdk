@@ -215,7 +215,7 @@ describe("organization party: approval over time", () => {
     void (() =>
       proposeCantonPrivyOrganizationParty({
         ...env.partyBase(ALICE),
-        // @ts-expect-error allowCreate was removed: create the wallet with createCantonPrivyOrganizationWallet.
+        // @ts-expect-error allowCreate was removed: create the wallet with server.organization(spec).createWallet().
         allowCreate: true,
         partyHint: "acme",
         ttlMs: DAY,

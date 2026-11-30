@@ -18,7 +18,7 @@ import {
   rememberedHint,
   rememberHint,
   sync,
-  userSignedWallet,
+  sessionUserWallet,
 } from "./contexts.js";
 import {
   authenticated,
@@ -200,7 +200,7 @@ export async function listInto<TWallet extends PrivyCantonBrowserWallet>(
 ): Promise<CantonPrivyPartyDiscovery> {
   const listed = await scope.guard(
     session.deps.listParties({
-      wallet: userSignedWallet(session, wallet),
+      wallet: sessionUserWallet(session, wallet),
       transport: session.input.transport({
         purpose: "list-parties",
         signal: scope.signal,
@@ -226,7 +226,7 @@ export async function onboardHint<TWallet extends PrivyCantonBrowserWallet>(
   scope.markSubmitted();
   const result = await scope.guard(
     session.deps.onboard({
-      wallet: userSignedWallet(session, wallet),
+      wallet: sessionUserWallet(session, wallet),
       audience: ctx.audience,
       transport: session.input.transport({
         purpose: "create-party",

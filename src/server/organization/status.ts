@@ -111,10 +111,12 @@ export async function organizationPartyStatus(
       break;
   }
   if (record.signatureHex === undefined) {
+    // Signed at Privy, and the operation stays open: another resume (or instance) can still run it.
     throw new CantonPrivyError(
       "PRIVY_INVALID_RESPONSE",
       "raw-sign",
-      "Privy reported the intent executed without its signature.",
+      "Privy reported the intent executed without its signature; its outcome is unknown.",
+      { outcome: "unknown" },
     );
   }
   // Only the wallet's current signers' approval allocates (a signers change since the proposal supersedes it).
@@ -254,7 +256,7 @@ function currentSignersApproved(
  * A signed intent the current signers did not approve: the backend closes its operation (`close` with the executed
  * intent), and only that first claim reports `STATE_CONFLICT`, nothing submitted, propose it again. An operation already
  * claimed (it executed before the signers changed, its answer lost) is the backend's -32002, never "not submitted"; a
- * close the backend refuses (its `authorizeActor` for `close`, when the organization's signers did not change) is
+ * close the backend refuses (its `policy.organization.actor` for `close`, when the organization's signers did not change) is
  * thrown as it is, and the operation stays open and unsubmitted.
  */
 async function refuseUnapprovedSigners(
@@ -379,10 +381,12 @@ export async function organizationStatus(
       break;
   }
   if (record.signatureHex === undefined) {
+    // Signed at Privy, and the operation stays open: another resume (or instance) can still run it.
     throw new CantonPrivyError(
       "PRIVY_INVALID_RESPONSE",
       "raw-sign",
-      "Privy reported the intent executed without its signature.",
+      "Privy reported the intent executed without its signature; its outcome is unknown.",
+      { outcome: "unknown" },
     );
   }
   // Only the wallet's current signers' approval executes (a signers change since the proposal supersedes it).

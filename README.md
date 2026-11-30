@@ -14,7 +14,7 @@ The package has three core entry points and two optional ones:
 
 - `@fairmint/canton-privy-sdk`: shared types and pure helpers (wire protocol, signing intents, keys, errors)
 - `@fairmint/canton-privy-sdk/browser`: the `user` wallet kind (the provider, party onboarding and the fetch
-  client)
+  transport)
 - `@fairmint/canton-privy-sdk/server`: the CIP-0103 backend, the `server` wallet kind (the provider and party
   onboarding), [organization wallets](#organization-wallets-key-quorums) (including changing their signers) and
   linked-identity checks
@@ -23,7 +23,7 @@ The package has three core entry points and two optional ones:
   `createNodeSdkCantonPrivyOrganizationTokenWallet` (an organization's CNTN token actions as proposals). It needs the optional peer
   dependency `@fairmint/canton-node-sdk` (>= 0.0.301); the three core entries never import it.
 - `@fairmint/canton-privy-sdk/privy-node` (optional, server only): a ready-made `CantonPrivyServerWalletAdapter` over
-  `@privy-io/node`'s `PrivyClient`, for the `server` kind (see [Privy-managed (server)](#server-server)).
+  `@privy-io/node`'s `PrivyClient`, for the `server` kind (see [Server wallets](#server-wallets)).
   It uses the optional peer dependency `@privy-io/node` (tested range `>=0.42.0 <0.43.0`) for its types only: the app
   passes its own client. The three core entries never import it. It supports
   [organization wallets](#organization-wallets-key-quorums) too, and `createPrivyNodeOrganizationQuorum` creates an
@@ -249,10 +249,10 @@ signature, and the one to drive in end-to-end tests. Privy may still show its ow
 
 ## Two kinds of Privy wallet
 
-| `kind`   | Who holds the key                                                             | Who approves each signature                                                 | Entry      | Provider reaches the backend  |
-| -------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------- | ---------- | ----------------------------- |
-| `user`   | The user's Privy `canton` embedded wallet, in the browser                     | The user, in the app's own dialog (`appConfirm`)                            | `/browser` | Over HTTP (the fetch client)  |
-| `server` | Privy (a `canton` wallet), for the app's server, under a policy and owner key | The app's policy (`PrivyServerWalletPolicy.authorize`); no user in the loop | `/server`  | In-process, with its `caller` |
+| `kind`   | Who holds the key                                                             | Who approves each signature                                                 | Entry      | Provider reaches the backend    |
+| -------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------- | ---------- | ------------------------------- |
+| `user`   | The user's Privy `canton` embedded wallet, in the browser                     | The user, in the app's own dialog (`appConfirm`)                            | `/browser` | Over HTTP (the fetch transport) |
+| `server` | Privy (a `canton` wallet), for the app's server, under a policy and owner key | The app's policy (`PrivyServerWalletPolicy.authorize`); no user in the loop | `/server`  | In-process, with its `caller`   |
 
 - `wallet.kind` is required by every provider and onboarding call, and checked: a missing, unknown or wrongly cased
   kind is refused with `WALLET_KIND_UNSUPPORTED`, and so is the other kind (`/browser` refuses `server`,
@@ -543,7 +543,7 @@ What the backend enforces, and what the app must add:
 - The binding token is MAC'd, not encrypted: it carries the prepared transaction to the browser, which may see what it
   signs. The backend puts no secrets in it.
 
-## User-signed (browser)
+## User wallets (browser)
 
 ```ts
 import { createWallet } from "@fairmint/canton-node-sdk/wallets";
@@ -924,7 +924,7 @@ again; a late answer still records the wallet and the hold returns. A create Pri
 the hold. Logout ends every hold, and so does another user `id` seen by `update()`, which the session handles like a
 logout: a same-user login is offered `create` until Privy lists the wallet again.
 
-## Privy-managed (server)
+## Server wallets
 
 `npm install @privy-io/node` (0.42.x, the first release with the `canton` chain type) for the ready-made adapter in
 `/privy-node`.
@@ -1020,7 +1020,7 @@ await createWallet({ provider, partyId, network: "devnet" }).acceptMintOffer(
 - `signMessage` is denied unless `allowMessage` allows the message and the policy authorizes it.
 - Its optional `signal` disconnects it. An abort before the signed `execute` was handed to the backend (including from a
   `txChanged` `"signed"` listener) is 4900; once `execute` is handed over it is -32002, because the execute keeps
-  running. Only the SDK's own clients (the fetch client and the in-process client) can tell that their `execute` was not
+  running. Only the SDK's own transports (the fetch transport and the in-process transport) can tell that their `execute` was not
   yet sent; an abort a custom `CantonPrivyTransport` reports from `execute` is -32002, like its other `execute`
   failures, unless it carries `data.submitted: false` (-32000) or is a ledger rejection (-32003).
 - Raw-sign idempotency keys cover the wallet, the operation, the policy, the payload and its expiry, so a re-prepared
@@ -1811,7 +1811,10 @@ failure reaches it wrapped, with the backend's CIP-0103 code as `rpcCode` and th
 `safeContext`. Both carry the same typed fields:
 
 - `outcome`: `not-submitted` (nothing reached the ledger: prepare again), `unknown` (it may have executed: never
-  resubmit automatically) or `rejected` (the ledger refused it).
+  resubmit automatically) or `rejected` (the ledger refused it). A `CantonPrivyError` whose answer was lost or
+  unreadable (`PRIVY_UNAVAILABLE`, `PRIVY_INVALID_RESPONSE`, `TRANSPORT_FAILED`, `TRANSPORT_INVALID_RESPONSE`,
+  `BACKEND_REFUSED`) is `unknown` unless the SDK knows nothing was signed or submitted; so is any failure of an
+  organization approval once Privy was asked to count it, since that approval may have met the threshold.
 - `category`: one of `CANTON_PRIVY_ERROR_CATEGORIES` (`invalid-input`, `not-allowed`, `user-rejected`, `aborted`,
   `identity`, `integrity`, `expired`, `conflict`, `invalid-command`, `ledger-rejected`, `duplicate`, `rate-limited`,
   `timeout`, `unavailable`, `schema`, `unknown`).
@@ -1829,7 +1832,7 @@ One provider code means one thing:
 | Code   | When                                                                                                                                                                                                                                                                                                                                                                                                                                   | Submitted?                          |
 | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
 | 4001   | The user declined (in the app's `appConfirm`, or by cancelling Privy's MFA step). Never anything else                                                                                                                                                                                                                                                                                                                                  | No                                  |
-| 4900   | `disconnect` (or the managed provider's `signal`) aborted the request before the signed `execute` was sent to the backend (with a custom client, before the provider called its `execute`)                                                                                                                                                                                                                                             | No                                  |
+| 4900   | `disconnect` (or the managed provider's `signal`) aborted the request before the signed `execute` was sent to the backend (with a custom transport, before the provider called its `execute`)                                                                                                                                                                                                                                          | No                                  |
 | -32602 | Invalid parameters (including `actAs`/`readAs` naming another party)                                                                                                                                                                                                                                                                                                                                                                   | No                                  |
 | -32000 | Refused before the backend executed it: another request is awaiting approval, the command policy, a server wallet's policy denial (`category: "not-allowed"`, `backendCode: "MANAGED_POLICY_DENIED"`) or failure, a backend, network, rate-limit or Privy failure, or a backend `execute` refusal found before the ledger was asked (bad signature or token, another account's operation); `data.backendCode` keeps the backend's code | No                                  |
 | -32003 | The ledger rejected the transaction                                                                                                                                                                                                                                                                                                                                                                                                    | Yes, and rejected: nothing happened |
@@ -1851,7 +1854,7 @@ A refusal can carry the app's reason in `data.reason` (see `CantonPrivyPartyRefu
 
 `createCantonPrivyFetchTransport({ url, getHeaders, fetch, timeoutMs, signal })`: `timeoutMs` bounds each call from
 dispatch until its answer is read; a call that runs out is aborted and rejects with -32603 and
-`data.transport: "timeout"` (it was sent, so a write's outcome is unknown). `signal` aborts every call of the client
+`data.transport: "timeout"` (it was sent, so a write's outcome is unknown). `signal` aborts every call of the transport
 (for example when the app rebuilds its wallet), on top of each call's own signal; an abort before a call is sent
 submits nothing.
 

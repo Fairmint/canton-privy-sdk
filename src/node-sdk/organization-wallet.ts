@@ -151,7 +151,7 @@ export interface CantonPrivyOrganizationProposalSummary {
 
 /** A prepared organization proposal: the draft to persist, the command it carries, its locks and its summary. */
 export interface CantonPrivyOrganizationProposal {
-  /** Store it, then open its intent with `openCantonPrivyOrganizationIntent`. */
+  /** Store it, then open its intent with `server.organization(spec).openIntent()`. */
   readonly draft: CantonPrivyOrganizationDraft;
   /** The prepared command, read back (`parseCantonTokenCommand`). */
   readonly command: CantonTokenCommand;

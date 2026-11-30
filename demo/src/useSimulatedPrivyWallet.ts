@@ -166,7 +166,7 @@ export function useSimulatedPrivyWallet(options: {
     [settleConfirm],
   );
 
-  const userSignedWallet =
+  const userWallet =
     useMemo((): CantonPrivyUserWallet<PrivyCantonBrowserWallet> | null => {
       if (!wallet) return null;
       return {
@@ -195,7 +195,7 @@ export function useSimulatedPrivyWallet(options: {
     }, [wallet, confirm]);
 
   return {
-    wallet: userSignedWallet,
+    wallet: userWallet,
     address: wallet?.address ?? null,
     publicKeyDer: wallet?.publicKeyDer ?? null,
     loading,

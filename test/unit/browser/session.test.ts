@@ -17,7 +17,7 @@ import {
   type CantonPrivyHookState,
   type CantonPrivySession,
   type CantonPrivySessionContext,
-  type CantonPrivySessionInput,
+  type CantonPrivySessionOptions,
   type CantonPrivyWriteLatch,
   type PrivyCantonBrowserWallet,
   type PrivyCantonSignRawHashInput,
@@ -114,7 +114,7 @@ async function setup(
     readonly list?: { readonly complete: boolean };
     readonly partyPolicy?: CantonPrivySessionContext["partyPolicy"];
     readonly storage?: CantonPrivyStorageLike | null;
-    readonly session?: Partial<CantonPrivySessionInput>;
+    readonly session?: Partial<CantonPrivySessionOptions>;
     readonly deps?: Partial<CantonPrivySessionDeps>;
   } = {},
 ) {
@@ -153,7 +153,7 @@ async function setup(
     }),
   );
   const confirm = vi.fn(async () => true);
-  const input: CantonPrivySessionInput = {
+  const input: CantonPrivySessionOptions = {
     transport: ({ purpose, signal }) => {
       purposes.push(purpose);
       signals.push({ purpose, signal });
@@ -1559,7 +1559,7 @@ describe("load and the returning visit", () => {
   it("stores a failure with its step, and a new step clears it", async () => {
     const failure = new Error("no synchronizer");
     const loadContext = vi
-      .fn<CantonPrivySessionInput["loadContext"]>()
+      .fn<CantonPrivySessionOptions["loadContext"]>()
       .mockRejectedValueOnce(failure)
       .mockResolvedValue({ audience: AUDIENCE, networkId: NETWORK_ID });
     const t = await setup({ session: { loadContext } });
@@ -2628,7 +2628,7 @@ describe("the write latch", () => {
       run: vi.fn(async () => ({ status: "refused", reason: "busy" })),
     };
     for (const latch of [disposedLatch, busyLatch]) {
-      const loadContext = vi.fn<CantonPrivySessionInput["loadContext"]>();
+      const loadContext = vi.fn<CantonPrivySessionOptions["loadContext"]>();
       const t = await setup({ session: { latch, loadContext } });
       t.session.asWalletOption().live.restore();
       t.session.update(t.hook());

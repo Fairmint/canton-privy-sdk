@@ -3,7 +3,7 @@
  * `LedgerJsonApiClient`, {@link createNodeSdkCantonPrivyServer}, the one-call server over them, and
  * {@link createNodeSdkCantonPrivyOrganizationTokenWallet}, an organization's CNTN token actions as proposals built by
  * node-sdk's wallet (it creates nothing at Privy: create the organization's wallet first with `/server`'s
- * `createCantonPrivyOrganizationWallet`). Server only.
+ * `server.organization(spec).createWallet()`). Server only.
  *
  * Needs the optional peer dependency `@fairmint/canton-node-sdk` (>= 0.0.301, the first release whose
  * `@fairmint/canton-node-sdk/external-parties` directory throws canton-protocol's `CantonProtocolError`):

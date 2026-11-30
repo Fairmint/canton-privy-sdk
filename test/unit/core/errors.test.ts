@@ -66,6 +66,23 @@ describe("error codes, phases, categories and outcomes", () => {
     expect(
       new CantonPrivyError("LEDGER_REJECTED", "backend", "x").outcome,
     ).toBe("rejected");
+    // An answer lost or unreadable: the service may have acted (Privy signed, the participant executed).
+    for (const code of [
+      "PRIVY_UNAVAILABLE",
+      "PRIVY_INVALID_RESPONSE",
+      "TRANSPORT_FAILED",
+      "TRANSPORT_INVALID_RESPONSE",
+      "BACKEND_REFUSED",
+    ] as const) {
+      expect(new CantonPrivyError(code, "wallet", "x").outcome, code).toBe(
+        "unknown",
+      );
+    }
+    expect(
+      new CantonPrivyError("PRIVY_UNAVAILABLE", "wallet", "x", {
+        outcome: "not-submitted",
+      }).outcome,
+    ).toBe("not-submitted");
     const own = new CantonPrivyError("PRIVY_RATE_LIMITED", "transport", "x", {
       outcome: "unknown",
       category: "timeout",
@@ -93,6 +110,7 @@ describe("error codes, phases, categories and outcomes", () => {
     const safe = toSafeCantonPrivyError(
       new CantonPrivyError("BACKEND_REFUSED", "backend", "Refused.", {
         rpcCode: -32000,
+        outcome: "not-submitted",
         category: "invalid-input",
         cause,
       }),

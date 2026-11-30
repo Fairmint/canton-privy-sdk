@@ -43,7 +43,7 @@
 - `CantonPrivySessionChoice`
 - `CantonPrivySessionContext`
 - `CantonPrivySessionErrorPhase`
-- `CantonPrivySessionInput`
+- `CantonPrivySessionOptions`
 - `CantonPrivySessionPartyChoice`
 - `CantonPrivySessionPhase`
 - `CantonPrivySessionRefusal`

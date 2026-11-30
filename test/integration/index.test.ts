@@ -28,7 +28,7 @@ import { parseCantonPrivyPreparedOperation } from "../../src/internal/operation.
 import { validatePreparedOperation } from "../../src/internal/cip103.js";
 import {
   createCantonPrivyFetchTransport,
-  onboardCantonPrivyParty as onboardUserSignedParty,
+  onboardCantonPrivyParty as onboardUserParty,
   type CantonPrivyAppConfirm,
 } from "../../src/browser.js";
 import {
@@ -655,7 +655,7 @@ describe("root protocol", () => {
 const MANAGED: TestAuth = { type: "managed", publicKeyDer: "" };
 
 /** A backend served over the fetch client, as a browser reaches it. */
-async function userSignedSetup(
+async function userSetup(
   options: {
     readonly privyWallet?: Record<string, unknown>;
     readonly confirm?: CantonPrivyAppConfirm;
@@ -705,7 +705,7 @@ async function userSignedSetup(
     appConfirm: confirm,
   };
   const onboard = (input: { requestId?: string; partyHint?: string } = {}) =>
-    onboardUserSignedParty({
+    onboardUserParty({
       wallet,
       audience: AUDIENCE,
       transport: options.client ? options.client(inner) : inner,
@@ -719,8 +719,7 @@ async function userSignedSetup(
 describe("user onboarding", () => {
   it("refuses a topology the backend cannot bind to the request before the app or Privy sees it", async () => {
     for (const [why, tamper] of TAMPERED_TOPOLOGIES) {
-      const { signRawHash, confirm, partyLedger, onboard } =
-        await userSignedSetup();
+      const { signRawHash, confirm, partyLedger, onboard } = await userSetup();
       tamperTopology(partyLedger, tamper);
       await expect(onboard(), why).rejects.toMatchObject({
         message: expect.stringMatching(/nothing was signed/u),
@@ -733,7 +732,7 @@ describe("user onboarding", () => {
 
   it("asks the app, raw-signs the topology hash with Privy's canton wallet, verifies it and allocates the party", async () => {
     const { key, signRawHash, confirm, partyLedger, onboard } =
-      await userSignedSetup();
+      await userSetup();
     const result = await onboard();
     expect(result).toMatchObject({
       walletKind: "user",
@@ -798,7 +797,7 @@ describe("user onboarding", () => {
   it("reports an allocation whose response was lost as outcome unknown, and a retry as already-existed", async () => {
     // The same multi-hash for the same party, so the retry is the same operation (and signature) as the lost one.
     let lose = true;
-    const { key, partyLedger, onboard } = await userSignedSetup({
+    const { key, partyLedger, onboard } = await userSetup({
       partyLedger: createTestPartyLedger(),
       client: (inner) => ({
         call: async (op, account, params, options) => {
@@ -843,7 +842,7 @@ describe("user onboarding", () => {
     const refusal = new CantonProviderError(-32602, "Bad signature.", {
       submitted: false,
     });
-    const { partyLedger, onboard } = await userSignedSetup({
+    const { partyLedger, onboard } = await userSetup({
       client: (inner) => ({
         call: async (op, account, params, options) => {
           if (op === "allocateParty") throw refusal;
@@ -864,7 +863,7 @@ describe("user onboarding", () => {
   });
 
   it("asks the app with the prepared topology before Privy signs", async () => {
-    const { key, signRawHash, confirm, onboard } = await userSignedSetup();
+    const { key, signRawHash, confirm, onboard } = await userSetup();
     await onboard();
     expect(confirm).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -893,7 +892,7 @@ describe("user onboarding", () => {
       { chainType: "stellar" },
       { walletClientType: "phantom" },
     ]) {
-      const { signRawHash, partyLedger, onboard } = await userSignedSetup({
+      const { signRawHash, partyLedger, onboard } = await userSetup({
         privyWallet,
       });
       await expect(
@@ -907,23 +906,23 @@ describe("user onboarding", () => {
 
   it("refuses a canton wallet whose address is not its key's fingerprint, or that has no key", async () => {
     const other = await createEd25519Key("mallory");
-    const mismatched = await userSignedSetup({
+    const mismatched = await userSetup({
       privyWallet: { publicKey: other.privyPublicKey },
     });
     await expect(mismatched.onboard()).rejects.toMatchObject({
       code: "WALLET_PUBLIC_KEY_MISMATCH",
     });
     expect(mismatched.signRawHash).not.toHaveBeenCalled();
-    const keyless = await userSignedSetup({ privyWallet: { publicKey: null } });
+    const keyless = await userSetup({ privyWallet: { publicKey: null } });
     await expect(keyless.onboard()).rejects.toMatchObject({
       code: "INVALID_SIGNING_REQUEST",
     });
   });
 
   it("requires appConfirm: Privy shows no approval UI for a raw-hash signature", async () => {
-    const { wallet, signRawHash } = await userSignedSetup();
+    const { wallet, signRawHash } = await userSetup();
     await expect(
-      onboardUserSignedParty({
+      onboardUserParty({
         wallet: { ...wallet, appConfirm: undefined as never },
         audience: AUDIENCE,
         transport: { call: vi.fn() },
@@ -934,7 +933,7 @@ describe("user onboarding", () => {
   });
 
   it("refuses a raw signature that is not 64 bytes of 0x hex", async () => {
-    const { signRawHash, partyLedger, onboard } = await userSignedSetup();
+    const { signRawHash, partyLedger, onboard } = await userSetup();
     signRawHash.mockResolvedValueOnce({
       signature: "not-a-signature" as `0x${string}`,
     });
@@ -945,7 +944,7 @@ describe("user onboarding", () => {
   });
 
   it("reports a decline as USER_REJECTED and allocates nothing", async () => {
-    const { signRawHash, partyLedger, onboard } = await userSignedSetup({
+    const { signRawHash, partyLedger, onboard } = await userSetup({
       confirm: async () => false,
     });
     await expect(onboard()).rejects.toMatchObject({ code: "USER_REJECTED" });
@@ -954,7 +953,7 @@ describe("user onboarding", () => {
   });
 
   it("says where the user declined: the app's appConfirm resolving false", async () => {
-    const { onboard } = await userSignedSetup({ confirm: async () => false });
+    const { onboard } = await userSetup({ confirm: async () => false });
     await expect(onboard()).rejects.toMatchObject({
       code: "USER_REJECTED",
       retryable: false,
@@ -965,7 +964,7 @@ describe("user onboarding", () => {
   it.each(PRIVY_DECLINES)(
     "%s in Privy is USER_REJECTED (declined in %s) and allocates nothing",
     async (_name, make, declinedIn) => {
-      const { signRawHash, partyLedger, onboard } = await userSignedSetup();
+      const { signRawHash, partyLedger, onboard } = await userSetup();
       signRawHash.mockRejectedValueOnce(make() as never);
       const error: unknown = await onboard().catch((caught: unknown) => caught);
       expect(error).toBeInstanceOf(CantonPrivyError);
@@ -985,7 +984,7 @@ describe("user onboarding", () => {
   it.each(PRIVY_FAILURES)(
     "%s in Privy is PRIVY_SIGNING_FAILED, not a decline, and allocates nothing",
     async (_name, make) => {
-      const { signRawHash, partyLedger, onboard } = await userSignedSetup();
+      const { signRawHash, partyLedger, onboard } = await userSetup();
       const cause = make();
       signRawHash.mockRejectedValueOnce(cause as never);
       const error: unknown = await onboard().catch((caught: unknown) => caught);
@@ -1007,7 +1006,7 @@ describe("user onboarding", () => {
   ])(
     "appConfirm resolving %s is PRIVY_SIGNING_FAILED, not a decline, and nothing is signed",
     async (_name, value) => {
-      const { signRawHash, partyLedger, onboard } = await userSignedSetup({
+      const { signRawHash, partyLedger, onboard } = await userSetup({
         confirm: (async () => value) as unknown as CantonPrivyAppConfirm,
       });
       const error: unknown = await onboard().catch((caught: unknown) => caught);
@@ -1023,7 +1022,7 @@ describe("user onboarding", () => {
 
   it("fails closed on a wrong signature", async () => {
     const other = await createEd25519Key("mallory");
-    const { partyLedger, onboard } = await userSignedSetup({
+    const { partyLedger, onboard } = await userSetup({
       sign: other.sign,
     });
     await expect(onboard()).rejects.toMatchObject({
@@ -1034,7 +1033,7 @@ describe("user onboarding", () => {
 
   it("rechecks expiry after the user finishes approving", async () => {
     let now = Date.now();
-    const { signRawHash, onboard } = await userSignedSetup({
+    const { signRawHash, onboard } = await userSetup({
       now: () => now,
       confirm: async () => {
         now += 6 * 60_000;
@@ -1050,7 +1049,7 @@ describe("user onboarding", () => {
   it("rechecks expiry after browser signature verification", async () => {
     let now = Date.now();
     const key = await createEd25519Key();
-    const { partyLedger, onboard } = await userSignedSetup({
+    const { partyLedger, onboard } = await userSetup({
       now: () => now,
       sign: async (message) => {
         now += 6 * 60_000;
@@ -1071,7 +1070,7 @@ describe("user onboarding", () => {
       { requestId: "another-request" },
       { audience: "another-app" },
     ]) {
-      const { signRawHash, onboard } = await userSignedSetup({
+      const { signRawHash, onboard } = await userSetup({
         client: (inner) => ({
           async call(op, account, params, callOptions) {
             const result = await inner.call(op, account, params, callOptions);
@@ -1091,7 +1090,7 @@ describe("user onboarding", () => {
   });
 
   it("rejects a reserved Canton party separator before preparing", async () => {
-    const { partyLedger, onboard } = await userSignedSetup();
+    const { partyLedger, onboard } = await userSetup();
     await expect(onboard({ partyHint: "alice::bob" })).rejects.toThrowError(
       /separator/u,
     );
@@ -1099,7 +1098,7 @@ describe("user onboarding", () => {
   });
 
   it("rejects a receipt for another operation", async () => {
-    const { onboard } = await userSignedSetup({
+    const { onboard } = await userSetup({
       client: (inner) => ({
         async call(op, account, params, callOptions) {
           const result = await inner.call(op, account, params, callOptions);

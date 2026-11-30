@@ -198,11 +198,27 @@ const DEFAULT_CATEGORY: Readonly<
   BACKEND_REFUSED: "unknown",
 };
 
-/** Each code's outcome, unless the error names its own: nothing was submitted, except where the code says otherwise. */
+/**
+ * The codes whose answer was lost or unreadable: the service may have acted (Privy signed an intent, a participant
+ * executed), so their outcome is `unknown` unless the throw site proves nothing was signed or submitted.
+ */
+const OUTCOME_UNKNOWN_CODES: ReadonlySet<CantonPrivyErrorCode> =
+  new Set<CantonPrivyErrorCode>([
+    "LEDGER_OUTCOME_UNKNOWN",
+    "PRIVY_UNAVAILABLE",
+    "PRIVY_INVALID_RESPONSE",
+    "TRANSPORT_FAILED",
+    "TRANSPORT_INVALID_RESPONSE",
+    "BACKEND_REFUSED",
+  ]);
+
+/**
+ * Each code's outcome, unless the error names its own: `rejected` for `LEDGER_REJECTED`, `unknown` for a code whose
+ * answer was lost or unreadable ({@link OUTCOME_UNKNOWN_CODES}), else `not-submitted`.
+ */
 function defaultOutcome(code: CantonPrivyErrorCode): CantonPrivyErrorOutcome {
-  if (code === "LEDGER_OUTCOME_UNKNOWN") return "unknown";
   if (code === "LEDGER_REJECTED") return "rejected";
-  return "not-submitted";
+  return OUTCOME_UNKNOWN_CODES.has(code) ? "unknown" : "not-submitted";
 }
 
 export type CantonPrivySafeContext = Readonly<
@@ -214,7 +230,11 @@ export interface CantonPrivyErrorOptions {
   readonly retryable?: boolean;
   readonly safeContext?: CantonPrivySafeContext;
   readonly cause?: unknown;
-  /** Defaults to the code's outcome (`not-submitted` for most codes). */
+  /**
+   * Defaults to the code's outcome: `unknown` for `LEDGER_OUTCOME_UNKNOWN`, `PRIVY_UNAVAILABLE`,
+   * `PRIVY_INVALID_RESPONSE`, `TRANSPORT_FAILED`, `TRANSPORT_INVALID_RESPONSE` and `BACKEND_REFUSED` (an answer lost or
+   * unreadable: the service may have acted), `rejected` for `LEDGER_REJECTED`, `not-submitted` for every other code.
+   */
   readonly outcome?: CantonPrivyErrorOutcome;
   /** Defaults to the code's category. */
   readonly category?: CantonPrivyErrorCategory;

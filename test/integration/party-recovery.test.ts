@@ -16,7 +16,7 @@ import {
 } from "@fairmint/canton-protocol/party";
 import {
   createCantonPrivyFetchTransport,
-  onboardCantonPrivyParty as onboardUserSignedParty,
+  onboardCantonPrivyParty as onboardUserParty,
 } from "../../src/browser.js";
 import {
   type CantonPrivyOperation,
@@ -343,7 +343,7 @@ describe("backend findParty", () => {
 });
 
 describe("onboarding with recovery", () => {
-  async function userSignedSetup(
+  async function userSetup(
     options: {
       readonly partyLedger?: ReturnType<typeof createTestPartyLedger>;
       readonly client?: (inner: CantonPrivyTransport) => CantonPrivyTransport;
@@ -382,7 +382,7 @@ describe("onboarding with recovery", () => {
         readonly signal?: AbortSignal;
       } = {},
     ) =>
-      onboardUserSignedParty({
+      onboardUserParty({
         wallet,
         audience: AUDIENCE,
         transport: backendClient,
@@ -400,7 +400,7 @@ describe("onboarding with recovery", () => {
   }
 
   it("user: recovers an existing party without approving or signing anything", async () => {
-    const setup = await userSignedSetup();
+    const setup = await userSetup();
     setup.partyLedger.parties.add(setup.key.partyId);
     await expect(setup.onboard({ partyHint: "alice" })).resolves.toEqual({
       walletKind: "user",
@@ -415,7 +415,7 @@ describe("onboarding with recovery", () => {
   });
 
   it("user: creates an absent party, then recovers it on the next run", async () => {
-    const setup = await userSignedSetup();
+    const setup = await userSetup();
     const created = await setup.onboard({ partyHint: "alice" });
     expect(created).toMatchObject({
       outcome: "created",
@@ -433,7 +433,7 @@ describe("onboarding with recovery", () => {
 
   it("never creates after a failed lookup: -32601 from findParty, a ledger failure or a transport failure", async () => {
     // A backend answering findParty with -32601 is a failed lookup, not "no lookup": nothing is prepared or signed.
-    const noLookup = await userSignedSetup({
+    const noLookup = await userSetup({
       client: (inner) => ({
         call: async (op, account, params, options) => {
           if (op === "findParty") {
@@ -458,7 +458,7 @@ describe("onboarding with recovery", () => {
     expect(noLookup.partyLedger.generateTopology).not.toHaveBeenCalled();
     expect(noLookup.partyLedger.allocate).not.toHaveBeenCalled();
 
-    const failing = await userSignedSetup();
+    const failing = await userSetup();
     failing.partyLedger.findPartyMock.mockRejectedValueOnce({ status: 503 });
     await expect(failing.onboard({ partyHint: "alice" })).rejects.toMatchObject(
       {
@@ -472,7 +472,7 @@ describe("onboarding with recovery", () => {
     expect(failing.ops).toEqual(["findParty"]);
 
     // A transport failure of the lookup is marked not submitted, and creates nothing either.
-    const unreachable = await userSignedSetup({
+    const unreachable = await userSetup({
       client: (inner) => ({
         call: async (op, account, params, options) => {
           if (op === "findParty") {
@@ -497,7 +497,7 @@ describe("onboarding with recovery", () => {
   });
 
   it("creates a short default hint with a stable request ID when they are omitted", async () => {
-    const setup = await userSignedSetup({
+    const setup = await userSetup({
       partyLedger: createTestPartyLedger(),
     });
     // The first run's allocation answer is lost: the second run must send the same request.
@@ -521,7 +521,7 @@ describe("onboarding with recovery", () => {
   });
 
   it("aborts before the lookup with SIGNING_ABORTED", async () => {
-    const setup = await userSignedSetup();
+    const setup = await userSetup();
     const controller = new AbortController();
     controller.abort();
     await expect(
@@ -532,7 +532,7 @@ describe("onboarding with recovery", () => {
 
   it("rejects as cancelled when the signal aborts while the lookup is pending, even if the party exists", async () => {
     let answer: ((value: unknown) => void) | undefined;
-    const setup = await userSignedSetup({
+    const setup = await userSetup({
       client: (inner) => ({
         call: (op, account, params, options) =>
           op === "findParty"
@@ -561,7 +561,7 @@ describe("onboarding with recovery", () => {
 
   it("rejects as cancelled when the signal aborts and the pending lookup then rejects", async () => {
     let fail: ((reason: unknown) => void) | undefined;
-    const setup = await userSignedSetup({
+    const setup = await userSetup({
       client: (inner) => ({
         call: (op, account, params, options) =>
           op === "findParty"
@@ -586,7 +586,7 @@ describe("onboarding with recovery", () => {
   });
 
   it("trims the hint exactly as deriveCantonPrivyPartyId does, and refuses the hints it refuses", async () => {
-    const setup = await userSignedSetup();
+    const setup = await userSetup();
     const derived = deriveCantonPrivyPartyId(setup.key.publicKeyDer, " alice ");
     expect(derived).toBe(setup.key.partyId);
     await expect(

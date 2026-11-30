@@ -54,7 +54,7 @@ import {
   createNodeSdkLedgerPort,
   createNodeSdkPartyPort,
 } from "@fairmint/canton-privy-sdk/node-sdk";
-import { onboardCantonPrivyParty as onboardUserSignedParty } from "@fairmint/canton-privy-sdk/browser";
+import { onboardCantonPrivyParty as onboardUserParty } from "@fairmint/canton-privy-sdk/browser";
 import { PreparedTransaction, TopologyTransaction } from "@canton-network/core-ledger-proto";
 import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
 
@@ -523,13 +523,13 @@ const serverWallet = {
   signRawHash: signRawHashWith(serverPair.privateKey, serverAddress),
   appConfirm: async () => true,
 };
-const onboarded = await onboardUserSignedParty({ wallet: serverWallet, audience: "compat-server", transport: serverBackend });
+const onboarded = await onboardUserParty({ wallet: serverWallet, audience: "compat-server", transport: serverBackend });
 assert.equal(onboarded.outcome, "created");
 assert.equal(onboarded.partyId, "wallet::" + fingerprintEd25519PublicKey(serverKey));
 // Default onboarding lists the key's parties first, then looks the chosen one up exactly.
 assert.deepEqual(serverOps, ["listParties", "findParty", "prepareParty", "allocateParty"]);
 serverOps.length = 0;
-const recoveredUser = await onboardUserSignedParty({ wallet: serverWallet, audience: "compat-server", transport: serverBackend });
+const recoveredUser = await onboardUserParty({ wallet: serverWallet, audience: "compat-server", transport: serverBackend });
 assert.equal(recoveredUser.outcome, "recovered");
 assert.deepEqual(serverOps, ["listParties", "findParty"]);
 serverOps.length = 0;
@@ -727,7 +727,7 @@ ${
   hasWallets
     ? `
 import type { Cip103Provider, DaRegistryOptions, WalletState } from "@fairmint/canton-node-sdk/wallets";
-import type { createCantonPrivyProvider as createUserSignedProvider } from "@fairmint/canton-privy-sdk/browser";
+import type { createCantonPrivyProvider as createUserProvider } from "@fairmint/canton-privy-sdk/browser";
 import type { CantonPrivyServerWallet } from "@fairmint/canton-privy-sdk/server";
 import type {
   CantonPrivyNodeSdkLedgerClient,
@@ -739,8 +739,8 @@ import type { LedgerJsonApiClient } from "@fairmint/canton-node-sdk";
 // createNodeSdkLedgerPort takes node-sdk's own client, with no cast.
 type LedgerClientFitsTheNodeSdkPort = Assert<IsAssignable<LedgerJsonApiClient, CantonPrivyNodeSdkLedgerClient>>;
 
-type UserSignedProviderImplementsNodeSdkProvider = Assert<
-  IsAssignable<Awaited<ReturnType<typeof createUserSignedProvider>>, Cip103Provider>
+type UserProviderImplementsNodeSdkProvider = Assert<
+  IsAssignable<Awaited<ReturnType<typeof createUserProvider>>, Cip103Provider>
 >;
 type ManagedProviderImplementsNodeSdkProvider = Assert<
   IsAssignable<Awaited<ReturnType<CantonPrivyServerWallet<unknown>["provider"]>>, Cip103Provider>

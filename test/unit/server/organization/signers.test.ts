@@ -1348,6 +1348,19 @@ describe("superseding on adoption", () => {
 });
 
 describe("recoverCantonPrivyOrganizationSigners", () => {
+  it("refuses a missing wallet, naming the public call that creates it", async () => {
+    const env = await signersSetup();
+    env.privy.adapter.findWalletByExternalId.mockResolvedValueOnce(null);
+    await expect(
+      recoverCantonPrivyOrganizationSigners({ wallet: env.wallet }),
+    ).rejects.toMatchObject({
+      code: "MANAGED_WALLET_REQUIRES_RECOVERY",
+      message: expect.stringContaining(
+        "server.organization(spec).createWallet()",
+      ) as unknown,
+    });
+  });
+
   it("finds a pending change the app never stored, as a ticket from the declaration", async () => {
     const env = await signersSetup();
     const status = await proposeCantonPrivyOrganizationSigners({

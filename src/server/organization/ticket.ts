@@ -17,7 +17,7 @@ import type { OrganizationContext } from "./wallet.js";
 
 /**
  * What a proposal leaves with the app, to store (in its own database, next to the proposal) and pass back to
- * {@link resumeCantonPrivyOrganizationTransaction} from any instance. It holds no secret: the prepared operation is the
+ * `server.organization(spec).resumeTransaction()` from any instance. It holds no secret: the prepared operation is the
  * backend's signed binding token (which carries the prepared transaction), and every field is checked again on resume,
  * against the backend's secret, the wallet and Privy's intent.
  */

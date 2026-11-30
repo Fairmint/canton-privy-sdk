@@ -164,8 +164,8 @@ export interface VerifyCantonPrivyOrganizationTicketOptions {
 
 /**
  * Checks an organization proposal's ticket against the Privy intent a member is about to approve, before the member
- * approves it, and returns what the approval signs: for a transaction ticket (`proposeCantonPrivyOrganizationTransaction`)
- * the command and its approval prompt, for a party ticket (`proposeCantonPrivyOrganizationParty`) the party. Never
+ * approves it, and returns what the approval signs: for a transaction ticket (`server.organization(spec).proposeTransaction()`)
+ * the command and its approval prompt, for a party ticket (`server.organization(spec).proposeParty()`) the party. Never
  * calls the network or Privy. Show `description` to the member, then let them approve the intent at Privy.
  *
  * In order, refusing at the first failure (`safeContext.reason`, see {@link CantonPrivyOrganizationTicketRefusal}):

@@ -46,7 +46,7 @@ import {
 } from "./steps.js";
 import type {
   CantonPrivySession,
-  CantonPrivySessionInput,
+  CantonPrivySessionOptions,
   CantonPrivyWriteLatch,
 } from "./types.js";
 import { createWallet, notifyUserChanged } from "./wallet-create.js";
@@ -71,7 +71,7 @@ const DEFAULT_DEPS: CantonPrivySessionDeps = {
  */
 export function createCantonPrivySession<
   TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
->(input: CantonPrivySessionInput): CantonPrivySession<TWallet> {
+>(input: CantonPrivySessionOptions): CantonPrivySession<TWallet> {
   return createCantonPrivySessionCore<TWallet>(input, DEFAULT_DEPS);
 }
 
@@ -79,7 +79,7 @@ export function createCantonPrivySession<
 export function createCantonPrivySessionCore<
   TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
 >(
-  input: CantonPrivySessionInput,
+  input: CantonPrivySessionOptions,
   deps: CantonPrivySessionDeps,
 ): CantonPrivySession<TWallet> {
   const listeners = new Set<() => void>();

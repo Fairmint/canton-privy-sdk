@@ -29,7 +29,7 @@ export interface OrganizationActionWire {
     /**
      * For `close` only: the intent's status. A `pending` or `processing` one closes the operation only once the
      * authenticated operation expired by the backend's clock. An `executed` one is a signed intent the SDK refused to
-     * submit (the wallet's current signers did not approve it): it closes without asking `authorizeActor` once the
+     * submit (the wallet's current signers did not approve it): it closes without asking `policy.organization.actor` once the
      * organization's signers (`organization.keyQuorum`) changed since the operation was prepared, and otherwise as
      * any live close.
      */

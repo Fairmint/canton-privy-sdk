@@ -51,7 +51,7 @@ export {
   type CantonPrivySessionChoice,
   type CantonPrivySessionContext,
   type CantonPrivySessionErrorPhase,
-  type CantonPrivySessionInput,
+  type CantonPrivySessionOptions,
   type CantonPrivySessionPartyChoice,
   type CantonPrivySessionPhase,
   type CantonPrivySessionRefusal,

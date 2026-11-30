@@ -17,7 +17,7 @@ import {
   resolveManagedWallet,
   validateKeyQuorumOwner,
 } from "../managed/wallet.js";
-import { callIntentAdapter, listIntents } from "./intent.js";
+import { authorizeAtPrivy, callIntentAdapter, listIntents } from "./intent.js";
 import {
   assertSignersIntentMatches,
   assertSignersWallet,
@@ -145,7 +145,7 @@ export interface CantonPrivyOrganizationSignersOptions {
  */
 export const ORGANIZATION_SIGNERS_MAX_TTL_MS = 7 * 24 * 60 * 60_000;
 
-/** The options of {@link proposeCantonPrivyOrganizationSigners}. */
+/** The options of `server.organization(spec).proposeSigners()`. */
 export type ProposeCantonPrivyOrganizationSignersOptions =
   CantonPrivyOrganizationSignersOptions & {
     readonly to: CantonPrivyOrganizationSigners;
@@ -156,7 +156,7 @@ export type ProposeCantonPrivyOrganizationSignersOptions =
  * Proposes a change of an organization wallet's signers (users, keys and threshold): checks Privy holds the app's
  * declaration (`wallet.keyQuorum`) now, asks `authorizeActor` for `propose`, then creates Privy's key-quorum update
  * intent with the whole end state, which the current signers approve in their own time (Privy's dashboard, or
- * {@link approveCantonPrivyOrganizationSigners}). Server only.
+ * `server.organization(spec).approveSigners()`). Server only.
  *
  * `ttlMs` (from 1 minute to 7 days) is the intent's expiry. Refused before Privy is asked: a `to` equal to the current
  * signers, invalid members or threshold, and a quorum of exactly one key and no users at threshold 1 (Privy's wallet
@@ -260,7 +260,7 @@ export async function proposeCantonPrivyOrganizationSigners(
   return signersStatus(ctx, ticket, record, signal);
 }
 
-/** The options of {@link approveCantonPrivyOrganizationSigners}. */
+/** The options of `server.organization(spec).approveSigners()`. */
 export type ApproveCantonPrivyOrganizationSignersOptions =
   CantonPrivyOrganizationSignersOptions & {
     readonly ticket: CantonPrivyOrganizationSignersTicket;
@@ -268,7 +268,7 @@ export type ApproveCantonPrivyOrganizationSignersOptions =
   };
 
 /**
- * One current signer's approval of a signers change, then {@link resumeCantonPrivyOrganizationSigners}'s answer (so the
+ * One current signer's approval of a signers change, then `server.organization(spec).resumeSigners()`'s answer (so the
  * approval that meets the threshold also adopts the change). `approval` is a member of `ticket.from`: a user's Privy
  * access token (`{ userId, jwt }`; a member being added cannot approve their own addition) or the app's key
  * (`{ authorizationKey: true }`, only when it is a member). `authorizeActor` is asked for `approve` before Privy is
@@ -334,21 +334,23 @@ export async function approveCantonPrivyOrganizationSigners(
     }
     approver = { authorizationKeyRef: resolved.authorizationKeyRef };
   }
-  const record = await callIntentAdapter(
-    () =>
-      ctx.adapter.authorizeIntent!.call(ctx.spec.privy, {
-        intentId: ticket.intentId,
-        ...approver,
-        ...(signal ? { signal } : {}),
-      }),
-    signal,
-    "Privy could not record the approval.",
-    "wallet",
+  const record = await authorizeAtPrivy(signal, "wallet", () =>
+    callIntentAdapter(
+      () =>
+        ctx.adapter.authorizeIntent!.call(ctx.spec.privy, {
+          intentId: ticket.intentId,
+          ...approver,
+          ...(signal ? { signal } : {}),
+        }),
+      signal,
+      "Privy could not record the approval.",
+      "wallet",
+    ),
   );
   return signersStatus(ctx, ticket, record, signal);
 }
 
-/** The options of {@link resumeCantonPrivyOrganizationSigners}. */
+/** The options of `server.organization(spec).resumeSigners()`. */
 export type ResumeCantonPrivyOrganizationSignersOptions =
   CantonPrivyOrganizationSignersOptions & {
     readonly ticket: CantonPrivyOrganizationSignersTicket;
@@ -395,7 +397,7 @@ export async function resumeCantonPrivyOrganizationSigners(
   return signersStatus(ctx, ticket, record, signal);
 }
 
-/** The options of {@link rejectCantonPrivyOrganizationSigners}. */
+/** The options of `server.organization(spec).rejectSigners()`. */
 export type RejectCantonPrivyOrganizationSignersOptions =
   CantonPrivyOrganizationSignersOptions & {
     readonly ticket: CantonPrivyOrganizationSignersTicket;
@@ -450,7 +452,7 @@ export async function rejectCantonPrivyOrganizationSigners(
   if (record.status !== "rejected") throw ended(record.status);
 }
 
-/** The options of {@link recoverCantonPrivyOrganizationSigners}. */
+/** The options of `server.organization(spec).recoverSigners()`. */
 export interface RecoverCantonPrivyOrganizationSignersOptions {
   readonly wallet: ServerWalletConfig;
   readonly signal?: AbortSignal;

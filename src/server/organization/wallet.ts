@@ -30,7 +30,7 @@ import type { IntentAdapterMethod } from "./intent.js";
 import { organizationSpec } from "./signers-intent.js";
 import type { CantonPrivyOrganizationOptions } from "./transaction.js";
 
-/** The organization wallet {@link createCantonPrivyOrganizationWallet} found or created, checked. */
+/** The organization wallet `server.organization(spec).createWallet()` found or created, checked. */
 export interface CantonPrivyOrganizationWallet {
   /** Privy's wallet ID. */
   readonly walletId: string;
@@ -40,7 +40,7 @@ export interface CantonPrivyOrganizationWallet {
   readonly publicKeyFingerprint: string;
 }
 
-/** The options of {@link createCantonPrivyOrganizationWallet}. */
+/** The options of `server.organization(spec).createWallet()`. */
 export interface CantonPrivyOrganizationWalletOptions {
   /** A `server` wallet with `keyQuorum`, and an adapter with `createKeyQuorumWallet`. */
   readonly wallet: ServerWalletConfig;
@@ -52,7 +52,7 @@ export interface CantonPrivyOrganizationWalletOptions {
  * `additionalSignerIds` and the policy's Privy policies (the adapter's `createKeyQuorumWallet`). Server only. Call it
  * once the app decided to create the organization (its members, threshold, signers and policies come from the app's
  * server configuration, never from request input), then store the result and propose the party
- * ({@link proposeCantonPrivyOrganizationParty}), which never creates a wallet.
+ * (`server.organization(spec).proposeParty()`), which never creates a wallet.
  *
  * Safe to repeat: the wallet is found by the external ID the SDK derives from `resourceKey` (never derive it yourself),
  * and a create carries an idempotency key derived from it, so a retry after a lost answer or a crash finds or gets the
@@ -120,7 +120,7 @@ interface OrganizationWallet<TAuth> {
 
 /**
  * Checks the wallet (it must have `keyQuorum`) and the adapter, and finds and checks the wallet at Privy. It never
- * creates one: a missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY` ({@link createCantonPrivyOrganizationWallet}
+ * creates one: a missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY` (`server.organization(spec).createWallet()`
  * creates it).
  */
 export async function openOrganizationWallet<TAuth>(

@@ -1,5 +1,5 @@
 /**
- * End to end over the real pieces: the SDK's CIP-0103 backend (`createCantonPrivyBackend`, through the runtime's
+ * End to end over the real pieces: the SDK's CIP-0103 backend (`createCantonPrivyServer`, through the runtime's
  * HTTP route), the user CIP-0103 provider, and node-sdk's `createWallet` against the simulated registry. Only
  * the participant, the registry and the Privy wallet are simulated.
  */

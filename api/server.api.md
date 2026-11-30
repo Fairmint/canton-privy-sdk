@@ -16,7 +16,7 @@
 - `findPrivyIdentityLinkedCantonKey` (function)
 - `tokenStandardPolicy` (function)
 
-## Type exports (74)
+## Type exports (88)
 
 - `AllowChoicesOptions`
 - `AssertPrivyIdentityLinkedCantonKeyOptions`
@@ -36,15 +36,29 @@
 - `CantonPrivyOrganizationAction`
 - `CantonPrivyOrganizationActorInput`
 - `CantonPrivyOrganizationApproval`
-- `CantonPrivyOrganizationCallOptions`
+- `CantonPrivyOrganizationApprovePartyOptions`
+- `CantonPrivyOrganizationApproveSignersOptions`
+- `CantonPrivyOrganizationApproveTransactionOptions`
+- `CantonPrivyOrganizationCreateWalletOptions`
 - `CantonPrivyOrganizationDraft`
+- `CantonPrivyOrganizationOpenIntentOptions`
 - `CantonPrivyOrganizationOperationKind`
 - `CantonPrivyOrganizationPartyStatus`
 - `CantonPrivyOrganizationPartyTicket`
+- `CantonPrivyOrganizationPrepareTransactionOptions`
+- `CantonPrivyOrganizationProposePartyOptions`
+- `CantonPrivyOrganizationProposeSignersOptions`
+- `CantonPrivyOrganizationProposeTransactionOptions`
+- `CantonPrivyOrganizationRecoverSignersOptions`
+- `CantonPrivyOrganizationRejectPartyOptions`
+- `CantonPrivyOrganizationRejectSignersOptions`
+- `CantonPrivyOrganizationRejectTransactionOptions`
+- `CantonPrivyOrganizationResumePartyOptions`
+- `CantonPrivyOrganizationResumeSignersOptions`
+- `CantonPrivyOrganizationResumeTransactionOptions`
 - `CantonPrivyOrganizationSigners`
 - `CantonPrivyOrganizationSignersAction`
 - `CantonPrivyOrganizationSignersActorInput`
-- `CantonPrivyOrganizationSignersCallOptions`
 - `CantonPrivyOrganizationSignersStatus`
 - `CantonPrivyOrganizationSignersTicket`
 - `CantonPrivyOrganizationSpec`

@@ -16,7 +16,7 @@ import type { WalletKey, WalletOwner } from "./helpers.js";
 import type {
   CantonPrivySessionChoice,
   CantonPrivySessionContext,
-  CantonPrivySessionInput,
+  CantonPrivySessionOptions,
   CantonPrivySessionPartyChoice,
   CantonPrivySessionSnapshot,
   CantonPrivySessionStep,
@@ -46,7 +46,7 @@ export interface CantonPrivySessionDeps {
  * session's mutable state, read and written by its steps.
  */
 export interface SessionContext<TWallet extends PrivyCantonBrowserWallet> {
-  readonly input: CantonPrivySessionInput;
+  readonly input: CantonPrivySessionOptions;
   readonly deps: CantonPrivySessionDeps;
   readonly listeners: Set<() => void>;
   readonly latchLabel: string;

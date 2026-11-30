@@ -225,7 +225,7 @@ export interface CantonPrivyServerWalletAdapter {
     };
   }) => Promise<{ readonly signatureHex: string }>;
   /**
-   * Creates a `canton` wallet owned by a key quorum (`owner_id`), for {@link createCantonPrivyOrganizationWallet}.
+   * Creates a `canton` wallet owned by a key quorum (`owner_id`), for `server.organization(spec).createWallet()`.
    * Optional: without it, an organization wallet must already exist.
    */
   readonly createKeyQuorumWallet?: (input: {
@@ -238,7 +238,7 @@ export interface CantonPrivyServerWalletAdapter {
     readonly signal?: AbortSignal;
   }) => Promise<PrivyServerWalletRecord>;
   /**
-   * Organization approval over time (Privy intents), for `proposeCantonPrivyOrganizationTransaction` and the calls that
+   * Organization approval over time (Privy intents), for `server.organization(spec).proposeTransaction()` and the calls that
    * follow it. `createRawSignIntent` is `intents.rawSign(walletId, { params: { hash: "0x" + payloadHex },
    * request_expiry })`; Privy offers no idempotency key for intents, so a retry may create a second intent for the same
    * bytes (harmless: both sign one operation, which executes once).
@@ -272,7 +272,7 @@ export interface CantonPrivyServerWalletAdapter {
     readonly signal?: AbortSignal;
   }) => Promise<PrivyIntentRecord>;
   /**
-   * A signers change of an organization wallet ({@link proposeCantonPrivyOrganizationSigners}):
+   * A signers change of an organization wallet (`server.organization(spec).proposeSigners()`):
    * `intents.updateKeyQuorum(keyQuorumId, { authorization_threshold, user_ids, public_keys, key_quorum_ids: [],
    * request_expiry })`, always the quorum's whole end state and never `display_name`.
    */

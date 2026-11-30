@@ -338,7 +338,7 @@ export function requireFoundWallet(
     throw new CantonPrivyError(
       "MANAGED_WALLET_REQUIRES_RECOVERY",
       "wallet",
-      "The organization wallet does not exist; create it first with createCantonPrivyOrganizationWallet.",
+      "The organization wallet does not exist; create it first with server.organization(spec).createWallet().",
     );
   }
   return wallet;

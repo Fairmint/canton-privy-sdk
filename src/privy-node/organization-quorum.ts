@@ -63,7 +63,7 @@ export interface PrivyNodeOrganizationQuorumOptions {
  * signature, so the content check is the wallet's `policy` and the backend's command policy, and owning the policy
  * means the app secret alone cannot change it. Returns the `keyQuorum` and the policy ID for the organization's
  * `CantonPrivyServerWalletSpec` (`keyQuorum`, `policy.privyPolicyIds: [policyId]`), whose wallet
- * `createCantonPrivyOrganizationWallet` then creates.
+ * `server.organization(spec).createWallet()` then creates.
  *
  * Users only: the app's authorization key is never a member here. `threshold` is from 1 to the number of users.
  * One user at threshold 1 is accepted and discouraged, as is a threshold every user must meet: the party's key can

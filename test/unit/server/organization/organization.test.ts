@@ -461,7 +461,9 @@ describe("organization wallet creation", () => {
       }),
     ).rejects.toMatchObject({
       code: "INVALID_SIGNING_REQUEST",
-      message: expect.stringContaining("createCantonPrivyOrganizationWallet"),
+      message: expect.stringContaining(
+        "server.organization(spec).createWallet()",
+      ),
     });
     expect(env.privy.adapter.findWalletByExternalId).not.toHaveBeenCalled();
     expect(env.privy.adapter.createKeyQuorumWallet).not.toHaveBeenCalled();
@@ -3198,6 +3200,128 @@ describe("server.organization(spec)", () => {
       outcome: "not-submitted",
       safeContext: { submitted: false },
     });
+  });
+
+  /** Proposes through the facade and records ALICE's approval: CAROL's is the one that meets the threshold. */
+  async function proposedWithOneApproval(
+    env: Awaited<ReturnType<typeof setup>>,
+  ) {
+    const org = env.server.organization({
+      wallet: env.spec,
+      partyId: env.partyId,
+    });
+    const status = await org.proposeTransaction({
+      caller: { userId: ALICE },
+      now: env.now,
+      ttlMs: HOUR,
+      command: mintOfferCommand(),
+    });
+    if (status.status !== "pending") throw new Error("expected pending");
+    const { ticket } = status;
+    await org.approveTransaction({
+      caller: { userId: ALICE },
+      now: env.now,
+      ticket,
+      approval: { userId: ALICE, jwt: JWTS[ALICE] as string },
+    });
+    return { org, ticket };
+  }
+
+  it("reports a lost authorizeIntent answer as outcome unknown, never not-submitted: Privy may have signed", async () => {
+    const env = await setup({ appKeyMember: false });
+    const { org, ticket } = await proposedWithOneApproval(env);
+    const authorize = env.privy.adapter.authorizeIntent.getMockImplementation();
+    if (authorize === undefined) throw new Error("no fake authorizeIntent");
+    // Privy counts the approval (the threshold is met, so it signs), and the answer is lost on the way back.
+    env.privy.adapter.authorizeIntent.mockImplementationOnce(async (input) => {
+      await authorize(input);
+      throw new Error("socket hang up");
+    });
+    const error = await org
+      .approveTransaction({
+        caller: { userId: CAROL },
+        now: env.now,
+        ticket,
+        approval: { userId: CAROL, jwt: JWTS[CAROL] as string },
+      })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(CantonPrivyError);
+    expect(error).toMatchObject({
+      code: "PRIVY_UNAVAILABLE",
+      outcome: "unknown",
+    });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    // The intent was signed: a resume runs it once; proposing again would have made a second executable operation.
+    await expect(
+      org.resumeTransaction({
+        caller: { userId: "job" },
+        now: env.now,
+        ticket,
+      }),
+    ).resolves.toMatchObject({ status: "executed" });
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports an approval cancelled while Privy is asked as outcome unknown, and one cancelled before as not-submitted", async () => {
+    const env = await setup({ appKeyMember: false });
+    const { org, ticket } = await proposedWithOneApproval(env);
+    const authorize = env.privy.adapter.authorizeIntent.getMockImplementation();
+    if (authorize === undefined) throw new Error("no fake authorizeIntent");
+    const before = new AbortController();
+    before.abort();
+    await expect(
+      org.approveTransaction({
+        caller: { userId: CAROL },
+        now: env.now,
+        ticket,
+        approval: { userId: CAROL, jwt: JWTS[CAROL] as string },
+        signal: before.signal,
+      }),
+    ).rejects.toMatchObject({
+      code: "SIGNING_ABORTED",
+      outcome: "not-submitted",
+    });
+    const during = new AbortController();
+    env.privy.adapter.authorizeIntent.mockImplementationOnce(async (input) => {
+      const record = await authorize(input);
+      during.abort();
+      return record;
+    });
+    await expect(
+      org.approveTransaction({
+        caller: { userId: CAROL },
+        now: env.now,
+        ticket,
+        approval: { userId: CAROL, jwt: JWTS[CAROL] as string },
+        signal: during.signal,
+      }),
+    ).rejects.toMatchObject({ code: "SIGNING_ABORTED", outcome: "unknown" });
+  });
+
+  it("reports an intent Privy calls executed without its signature as outcome unknown", async () => {
+    const env = await setup({ appKeyMember: false });
+    const { org, ticket } = await proposedWithOneApproval(env);
+    const authorize = env.privy.adapter.authorizeIntent.getMockImplementation();
+    if (authorize === undefined) throw new Error("no fake authorizeIntent");
+    env.privy.adapter.authorizeIntent.mockImplementationOnce(async (input) => {
+      const record = await authorize(input);
+      if (!("signatureHex" in record))
+        throw new Error("expected a raw-sign intent");
+      const { signatureHex: _signature, ...unsigned } = record;
+      return unsigned;
+    });
+    await expect(
+      org.approveTransaction({
+        caller: { userId: CAROL },
+        now: env.now,
+        ticket,
+        approval: { userId: CAROL, jwt: JWTS[CAROL] as string },
+      }),
+    ).rejects.toMatchObject({
+      code: "PRIVY_INVALID_RESPONSE",
+      outcome: "unknown",
+    });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 
   it("refuses a transaction call without the spec's partyId, and a spec that is not { wallet, partyId? }", async () => {

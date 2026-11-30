@@ -112,7 +112,7 @@ export interface CantonPrivyWriteLatch {
 }
 
 /** What {@link createCantonPrivySession} takes. */
-export interface CantonPrivySessionInput {
+export interface CantonPrivySessionOptions {
   /** A transport per call purpose. `signal` aborts when the wallet, party or session changes. */
   readonly transport: (input: {
     readonly purpose: CantonPrivyTransportPurpose;

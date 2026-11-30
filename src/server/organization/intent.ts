@@ -106,6 +106,50 @@ export async function callIntentAdapter(
   );
 }
 
+/**
+ * Asks Privy to count one approval (`authorizeIntent`). Once the request may have left (the signal had not aborted
+ * before it), the approval can have met the threshold and Privy can have signed, so no failure of it is `not-submitted`:
+ * a lost answer, a cancellation mid-call or an answer that fails its checks is `unknown` (read the intent again with a
+ * resume before proposing anything again).
+ */
+export async function authorizeAtPrivy<T>(
+  signal: AbortSignal | undefined,
+  phase: "raw-sign" | "wallet",
+  call: () => Promise<T>,
+): Promise<T> {
+  throwIfAborted(signal, phase);
+  try {
+    return await call();
+  } catch (error) {
+    throw approvalOutcomeUnknown(error);
+  }
+}
+
+/** `error` with outcome `unknown` when it said `not-submitted`; anything else unchanged. */
+function approvalOutcomeUnknown(error: unknown): unknown {
+  if (
+    !(error instanceof CantonPrivyError) ||
+    error.outcome !== "not-submitted"
+  ) {
+    return error;
+  }
+  return new CantonPrivyError(error.code, error.phase, error.message, {
+    retryable: error.retryable,
+    safeContext: error.safeContext,
+    category: error.category,
+    outcome: "unknown",
+    ...(error.rpcCode !== undefined ? { rpcCode: error.rpcCode } : {}),
+    ...(error.cantonErrorId !== undefined
+      ? { cantonErrorId: error.cantonErrorId }
+      : {}),
+    ...(error.reason !== undefined ? { reason: error.reason } : {}),
+    ...(error.retryAfterMs !== undefined
+      ? { retryAfterMs: error.retryAfterMs }
+      : {}),
+    cause: error,
+  });
+}
+
 /** Calls one intent method of the adapter: its raw answer, or `PRIVY_UNAVAILABLE` with the cause. */
 async function callIntentAdapterRaw(
   call: () => Promise<unknown>,

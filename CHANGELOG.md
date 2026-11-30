@@ -92,11 +92,14 @@ merged since rc.18 is described after the list, in the names it was written with
   `CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS`. The party-picker helpers (`validateCantonPrivyPartyHint`,
   `cantonPrivyPartyChoices`, `preferredCantonPrivyParty`, `cantonPrivyCreatePartyBlocker`, `CantonPrivyPartyChoice`,
   `CantonPrivyPartyHintError`, `CantonPrivyPartyPolicy`) move from the root to `/browser`. Every public function that
-  takes options has an exported `...Options` type.
+  takes options has an exported `...Options` type: `CantonPrivySessionInput` is `CantonPrivySessionOptions`, and each
+  `server.organization(spec)` method has its own (`CantonPrivyOrganizationApproveTransactionOptions`, ...).
 - **One error model.** `CantonProviderError` (a numeric CIP-0103 code) is thrown only from `provider.request`;
   onboarding, listing, the session, server wallets and organizations throw only `CantonPrivyError`, wrapping a backend
   failure with its `rpcCode`. Both carry `outcome` (`"not-submitted" | "unknown" | "rejected"`), `category`, and
-  optionally `cantonErrorId`, `reason` and `retryAfterMs`. `CANTON_PRIVY_ERROR_CODES`, `CANTON_PRIVY_ERROR_PHASES`,
+  optionally `cantonErrorId`, `reason` and `retryAfterMs`. A lost or unreadable answer (`PRIVY_UNAVAILABLE`,
+  `PRIVY_INVALID_RESPONSE`, `TRANSPORT_*`, `BACKEND_REFUSED`) defaults to `unknown`, and an organization approval that
+  fails once Privy was asked to count it is `unknown`, since it may have met the threshold. `CANTON_PRIVY_ERROR_CODES`, `CANTON_PRIVY_ERROR_PHASES`,
   `CANTON_PRIVY_ERROR_CATEGORIES` and `CANTON_PRIVY_ERROR_OUTCOMES` are exported `as const` arrays (append-only), with
   the codes reserved for 1.0 and the phase `"backend"`. `CantonPrivyErrorCategory` (was
   `CantonPrivyCip103ErrorCategory`) lives with them. A server wallet's policy denial is `MANAGED_POLICY_DENIED`; hash and

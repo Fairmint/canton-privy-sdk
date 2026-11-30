@@ -96,8 +96,22 @@ export type {
 export type {
   CantonPrivyOrganization,
   CantonPrivyOrganizationSpec,
-  CantonPrivyOrganizationCallOptions,
-  CantonPrivyOrganizationSignersCallOptions,
+  CantonPrivyOrganizationCreateWalletOptions,
+  CantonPrivyOrganizationProposeTransactionOptions,
+  CantonPrivyOrganizationPrepareTransactionOptions,
+  CantonPrivyOrganizationOpenIntentOptions,
+  CantonPrivyOrganizationResumeTransactionOptions,
+  CantonPrivyOrganizationApproveTransactionOptions,
+  CantonPrivyOrganizationRejectTransactionOptions,
+  CantonPrivyOrganizationProposePartyOptions,
+  CantonPrivyOrganizationResumePartyOptions,
+  CantonPrivyOrganizationApprovePartyOptions,
+  CantonPrivyOrganizationRejectPartyOptions,
+  CantonPrivyOrganizationProposeSignersOptions,
+  CantonPrivyOrganizationApproveSignersOptions,
+  CantonPrivyOrganizationResumeSignersOptions,
+  CantonPrivyOrganizationRejectSignersOptions,
+  CantonPrivyOrganizationRecoverSignersOptions,
 } from "./server/organization/facade.js";
 export type { CantonPrivyOrganizationWallet } from "./server/organization/wallet.js";
 export type { CantonPrivyOrganizationTicket } from "./server/organization/ticket.js";

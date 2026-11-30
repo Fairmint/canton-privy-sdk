@@ -61,7 +61,7 @@ export interface CantonPrivyServerProviderOptions<TAuth> {
    * A `keyQuorum` wallet's approvals for every signature this provider makes, with the app's key when it is a member:
    * together they must meet the threshold, or a signature is refused before the policy or Privy is asked (-32000 with
    * `data.backendCode: "QUORUM_APPROVALS_INSUFFICIENT"`). When they cannot, use
-   * {@link proposeCantonPrivyOrganizationTransaction}.
+   * `server.organization(spec).proposeTransaction()`.
    */
   readonly approvals?: PrivyKeyQuorumApprovals;
   /**

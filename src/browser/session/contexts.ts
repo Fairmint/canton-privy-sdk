@@ -219,7 +219,7 @@ export function syncProvider<TWallet extends PrivyCantonBrowserWallet>(
   let started: Promise<Cip103Provider>;
   try {
     started = session.deps.buildProvider({
-      wallet: userSignedWallet(session, wallet),
+      wallet: sessionUserWallet(session, wallet),
       audience: ctx.audience,
       partyId: party,
       networkId: ctx.networkId,
@@ -307,7 +307,7 @@ export function sync<TWallet extends PrivyCantonBrowserWallet>(
   publish(session);
 }
 
-export function userSignedWallet<TWallet extends PrivyCantonBrowserWallet>(
+export function sessionUserWallet<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
   privyWallet: TWallet,
 ): CantonPrivyUserWallet<TWallet> {

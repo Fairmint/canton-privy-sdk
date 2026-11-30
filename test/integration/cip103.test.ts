@@ -44,7 +44,7 @@ import {
 } from "../support/privy-errors.js";
 import { createCantonPrivyProvider as createManagedProvider } from "../../src/server/managed/provider.js";
 import { onboardCantonPrivyParty as onboardManagedParty } from "../../src/server/managed/onboarding.js";
-import { onboardCantonPrivyParty as onboardUserSignedParty } from "../../src/browser.js";
+import { onboardCantonPrivyParty as onboardUserParty } from "../../src/browser.js";
 import {
   allowAllPolicy,
   buildPreparedTransaction,
@@ -265,7 +265,7 @@ function privyWallet(key: Key, overrides: Record<string, unknown> = {}) {
 
 const APPROVE: CantonPrivyAppConfirm = async () => true;
 
-function userSignedWallet(
+function userWallet(
   privy: ReturnType<typeof privyWallet>,
   confirm: CantonPrivyAppConfirm = APPROVE,
   signingTimeoutMs?: number,
@@ -314,7 +314,7 @@ async function setup(
   });
   const provider = await createCantonPrivyProvider({
     audience: AUDIENCE,
-    wallet: userSignedWallet(privy, options.confirm, options.signingTimeoutMs),
+    wallet: userWallet(privy, options.confirm, options.signingTimeoutMs),
     partyId: key.partyId,
     networkId: "canton:devnet",
     transport: options.client ? options.client(inner) : inner,
@@ -423,7 +423,7 @@ describe("CIP-0103 provider", () => {
     const privy = privyWallet(key);
     const base = {
       audience: AUDIENCE,
-      wallet: userSignedWallet(privy),
+      wallet: userWallet(privy),
       partyId: key.partyId,
       networkId: "canton:devnet",
       transport: { call: vi.fn() } as unknown as CantonPrivyTransport,
@@ -443,7 +443,7 @@ describe("CIP-0103 provider", () => {
       await expect(
         createCantonPrivyProvider({
           ...base,
-          wallet: userSignedWallet(privyWallet(key, overrides)),
+          wallet: userWallet(privyWallet(key, overrides)),
         }),
         JSON.stringify(overrides),
       ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
@@ -456,14 +456,14 @@ describe("CIP-0103 provider", () => {
       await expect(
         createCantonPrivyProvider({
           ...base,
-          wallet: userSignedWallet(privyWallet(key, overrides)),
+          wallet: userWallet(privyWallet(key, overrides)),
         }),
       ).rejects.toMatchObject({ code: "WALLET_PUBLIC_KEY_MISMATCH" });
     }
     await expect(
       createCantonPrivyProvider({
         ...base,
-        wallet: { ...userSignedWallet(privy), appConfirm: undefined as never },
+        wallet: { ...userWallet(privy), appConfirm: undefined as never },
       }),
     ).rejects.toThrow(/appConfirm is required/u);
     expect(privy.signRawHash).not.toHaveBeenCalled();
@@ -3174,7 +3174,7 @@ describe("wallet kind", () => {
     const adapter = createManagedAdapter(key, authorizationKey, {
       existing: true,
     });
-    const userSigned = userSignedWallet(privy);
+    const user = userWallet(privy);
     const managed = managedWallet(authorizationKey, adapter);
     const { backend } = await createTestBackend();
     const client = { call: vi.fn() } as unknown as CantonPrivyTransport;
@@ -3196,7 +3196,7 @@ describe("wallet kind", () => {
           transport: client,
         }),
       (wallet: unknown) =>
-        onboardUserSignedParty({
+        onboardUserParty({
           wallet: wallet as never,
           audience: AUDIENCE,
           transport: client,
@@ -3227,9 +3227,9 @@ describe("wallet kind", () => {
     ];
     for (const entry of browserEntries) {
       for (const wallet of [
-        withoutKind(userSigned),
+        withoutKind(user),
         managed,
-        { ...userSigned, kind: "User-Signed" },
+        { ...user, kind: "User-Signed" },
         undefined,
       ]) {
         await expect(entry(wallet)).rejects.toMatchObject({
@@ -3241,7 +3241,7 @@ describe("wallet kind", () => {
     for (const entry of serverEntries) {
       for (const wallet of [
         withoutKind(managed),
-        userSigned,
+        user,
         { ...managed, kind: "Privy-Managed" },
         undefined,
       ]) {
@@ -3575,7 +3575,7 @@ describe("app approval and Privy raw-hash signing", () => {
     const { backend, ledger } = await createBackend();
     const privy = privyWallet(key, privyOverrides);
     const wallet = {
-      ...userSignedWallet(privy),
+      ...userWallet(privy),
       ...walletOptions,
     } as Parameters<typeof createCantonPrivyProvider>[0]["wallet"];
     const create = () =>
