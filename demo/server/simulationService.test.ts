@@ -397,7 +397,7 @@ describe("SimulationRuntime", () => {
           kind: "transaction",
           partyId: "p::1220",
           commandId: "c",
-          command: noteCommand("someone-else::1220", "hi"),
+          commands: [noteCommand("someone-else::1220", "hi")],
           disclosedContracts: [],
           prepared,
         },

@@ -661,3 +661,50 @@ describe("createNodeSdkLedgerPort", () => {
     );
   });
 });
+
+describe("createNodeSdkLedgerPort connectedSynchronizers (node-sdk's configured party)", () => {
+  function client(
+    answer: unknown,
+    party?: () => string,
+  ): CantonPrivyNodeSdkLedgerClient & { gets: string[] } {
+    const gets: string[] = [];
+    return {
+      gets,
+      getApiUrl: () => "https://participant.example",
+      makeGetRequest: async <T>(url: string) => {
+        gets.push(url);
+        return answer as T;
+      },
+      makePostRequest: async <T>() => ({}) as T,
+      ...(party ? { getPartyId: party } : {}),
+    };
+  }
+
+  it("falls back to node-sdk's configured party, and needs one", async () => {
+    const configured = client(
+      { connectedSynchronizers: [{ synchronizerId: "s::1220" }] },
+      () => "operator::1220ab",
+    );
+    await expect(
+      createNodeSdkLedgerPort({
+        ledgerClient: configured,
+        userId: "u",
+      }).connectedSynchronizers(),
+    ).resolves.toEqual(["s::1220"]);
+    expect(configured.gets[0]).toContain("party=operator%3A%3A1220ab");
+    for (const ledgerClient of [
+      client({ connectedSynchronizers: [] }),
+      client({ connectedSynchronizers: [] }, () => {
+        throw new Error("Party ID not configured.");
+      }),
+    ]) {
+      await expect(
+        createNodeSdkLedgerPort({
+          ledgerClient,
+          userId: "u",
+        }).connectedSynchronizers(),
+      ).rejects.toThrowError(/synchronizerParty/u);
+      expect(ledgerClient.gets).toEqual([]);
+    }
+  });
+});

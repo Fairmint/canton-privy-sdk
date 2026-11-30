@@ -534,7 +534,7 @@ describe("CIP-0103 provider", () => {
       expect.objectContaining({
         kind: "transaction",
         commandId: "c-2",
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
       }),
       expect.objectContaining({ signal: expect.any(AbortSignal) as unknown }),
     );
@@ -961,7 +961,9 @@ describe("CIP-0103 provider", () => {
         preference[0] = "pkg-b";
         expect(Object.isFrozen(request)).toBe(true);
         if (request.kind === "transaction") {
-          expect(Object.isFrozen(request.command.ExerciseCommand)).toBe(true);
+          expect(Object.isFrozen(request.commands[0].ExerciseCommand)).toBe(
+            true,
+          );
         }
         approved = request;
         return true;
@@ -1054,9 +1056,9 @@ describe("CIP-0103 provider", () => {
       authorizeCommand: () => true,
       confirm: async (request) => {
         if (request.kind === "transaction") {
-          seen = (request.command.ExerciseCommand as Record<string, unknown>)[
-            "choiceArgument"
-          ] as Record<string, unknown>;
+          seen = (
+            request.commands[0].ExerciseCommand as Record<string, unknown>
+          )["choiceArgument"] as Record<string, unknown>;
         }
         return true;
       },
@@ -2635,7 +2637,7 @@ describe("server provider", () => {
       kind: "transaction",
       partyId: setup.key.partyId,
       commandId: "cmd-m",
-      command: mintOfferCommand(),
+      commands: [mintOfferCommand()],
       prepared: { purpose: "interactive-submission", requestId: "cmd-m" },
     });
     expect(

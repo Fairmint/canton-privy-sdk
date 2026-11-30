@@ -60,6 +60,7 @@ import {
   type CantonPrivyOrganizationTokenWalletAction,
 } from "../../../src/node-sdk.js";
 import { createCapturingProvider } from "../../../src/node-sdk/organization-wallet.js";
+import { CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS } from "../../../src/server/organization/token-actions.js";
 import { SYNCHRONIZER, decide, type DecideInput } from "../../support/index.js";
 import {
   ALICE,
@@ -1167,5 +1168,153 @@ describe("the capture", () => {
         params: { requestMethod: "get", resource: "/v2/state/ledger-end" },
       }),
     ).resolves.toEqual({ offset: 1 });
+  });
+});
+
+const MINUTE = 60_000;
+const lifetimeOf = (draft: CantonPrivyOrganizationDraft) =>
+  Date.parse(draft.prepared.expiresAt) - Date.parse(draft.prepared.issuedAt);
+
+describe("createNodeSdkCantonPrivyOrganizationTokenWallet deadlines", () => {
+  it("keeps the offer's deadline: a minute short of it, and refuses an offer too close to it", async () => {
+    const soon = await organization({ offerDeadline: NOW + 2 * HOUR });
+    const accept = await soon.wallet.propose({
+      type: "mintOffer.accept",
+      mintOfferCid: "00d1",
+    });
+    expect(lifetimeOf(accept.draft)).toBe(2 * HOUR - MINUTE);
+    expect(accept.summary.executeBefore).toBe(iso(NOW + 2 * HOUR));
+    // A reject does not depend on the deadline.
+    const reject = await soon.wallet.propose({
+      type: "mintOffer.reject",
+      mintOfferCid: "00d1",
+    });
+    expect(lifetimeOf(reject.draft)).toBe(DAY);
+
+    const tooSoon = await organization({ offerDeadline: NOW + 90_000 });
+    await expect(
+      tooSoon.wallet.propose({
+        type: "mintOffer.accept",
+        mintOfferCid: "00d1",
+      }),
+    ).rejects.toMatchObject({ code: "SIGNING_REQUEST_EXPIRED" });
+    await expect(
+      tooSoon.wallet.propose({
+        type: "transfer.accept",
+        transferOfferCid: "00e1",
+      }),
+    ).rejects.toMatchObject({ code: "SIGNING_REQUEST_EXPIRED" });
+    expect(tooSoon.env.ledger.prepareSubmission).not.toHaveBeenCalled();
+
+    const expired = await organization({ offerDeadline: NOW - MINUTE });
+    await expect(
+      expired.wallet.propose({
+        type: "transfer.accept",
+        transferOfferCid: "00e1",
+      }),
+    ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
+    expect(expired.env.ledger.prepareSubmission).not.toHaveBeenCalled();
+    expect(
+      expired.env.privy.adapter.createRawSignIntent,
+    ).not.toHaveBeenCalled();
+  });
+
+  it("gives a transfer and a burn a deadline past the approval window, and refuses one that leaves too little", async () => {
+    const { env, wallet } = await organization({ maxTtlMs: 4 * HOUR });
+    const transfer = await wallet.propose({
+      type: "transfer",
+      receiver: RECEIVER,
+      instrumentId: CNTN,
+      amount: "1",
+    });
+    expect(lifetimeOf(transfer.draft)).toBe(4 * HOUR);
+    // node-sdk's 24 hours, counted from the end of the approval window.
+    expect(transfer.summary.executeBefore).toBe(iso(NOW + 4 * HOUR + DAY));
+    const burn = await wallet.propose({
+      type: "burn.request",
+      instrumentId: CNTN,
+      amount: "1",
+    });
+    expect(lifetimeOf(burn.draft)).toBe(4 * HOUR);
+    expect(burn.summary.executeBefore).toBe(iso(NOW + 4 * HOUR + 7 * DAY));
+    expect(burn.summary.reference).toMatch(/^holder-burn-/u);
+
+    // A given deadline shortens the window so an hour of settlement stays.
+    const short = await wallet.propose({
+      type: "transfer",
+      receiver: RECEIVER,
+      instrumentId: CNTN,
+      amount: "1",
+      executeBefore: new Date(NOW + 3 * HOUR),
+    });
+    expect(lifetimeOf(short.draft)).toBe(
+      3 * HOUR - CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS,
+    );
+    expect(short.summary.executeBefore).toBe(iso(NOW + 3 * HOUR));
+
+    const prepares = env.ledger.prepareSubmission.mock.calls.length;
+    for (const action of [
+      {
+        type: "transfer",
+        receiver: RECEIVER,
+        instrumentId: CNTN,
+        amount: "1",
+        executeBefore: new Date(NOW + HOUR + 30_000),
+      },
+      {
+        type: "burn.request",
+        instrumentId: CNTN,
+        amount: "1",
+        executeBefore: new Date(NOW + HOUR),
+      },
+    ] as const) {
+      await expect(wallet.propose(action)).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+      });
+    }
+    expect(env.ledger.prepareSubmission).toHaveBeenCalledTimes(prepares);
+  });
+
+  it("ends a transfer's approval window before Splice 0.10.x's 24-hour requestedAt limit", async () => {
+    const { env, wallet } = await organization();
+    const transfer = await wallet.propose({
+      type: "transfer",
+      receiver: RECEIVER,
+      instrumentId: CNTN,
+      amount: "1",
+    });
+    // node-sdk stamps requestedAt at now - 60 s; the window ends 5 minutes before it turns 24 hours old.
+    expect(transfer.command).toMatchObject({ requestedAt: iso(NOW - MINUTE) });
+    expect(transfer.draft.prepared.expiresAt).toBe(
+      iso(NOW - MINUTE + DAY - 5 * MINUTE),
+    );
+    expect(env.ledger.prepareSubmission).toHaveBeenCalledTimes(1);
+    // The default deadline counts node-sdk's 24 hours from the end of that window (asked before requestedAt exists).
+    expect(transfer.summary.executeBefore).toBe(
+      iso(NOW + DAY - 5 * MINUTE + DAY),
+    );
+    // A burn request is not a Splice transfer: its window is the full maxTtlMs.
+    const burn = await wallet.propose({
+      type: "burn.request",
+      instrumentId: CNTN,
+      amount: "1",
+    });
+    expect(lifetimeOf(burn.draft)).toBe(DAY);
+
+    // A node-sdk whose clock is a day behind stamps a requestedAt too old to approve: refused before preparing.
+    vi.setSystemTime(NOW - DAY + 5 * MINUTE);
+    await expect(
+      wallet.propose({
+        type: "transfer",
+        receiver: RECEIVER,
+        instrumentId: CNTN,
+        amount: "1",
+        executeBefore: new Date(NOW + 2 * HOUR),
+      }),
+    ).rejects.toMatchObject({
+      code: "SIGNING_REQUEST_EXPIRED",
+      message: expect.stringContaining("requestedAt is too old") as unknown,
+    });
+    expect(env.ledger.prepareSubmission).toHaveBeenCalledTimes(2);
   });
 });

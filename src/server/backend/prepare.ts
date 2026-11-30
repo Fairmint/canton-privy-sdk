@@ -24,11 +24,11 @@ import type { CantonPrivyJsonValue } from "../../internal/issuer.js";
 import { readCip103Reason } from "../../internal/reason.js";
 import { cantonPrivyPolicyRefusalCause } from "../../internal/rules.js";
 import {
-  type CantonTokenCommand,
   parseCantonTokenCommand,
   SPLICE_REQUESTED_AT_MAX_AGE_MS,
   SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS,
 } from "../../internal/token-wallet.js";
+import type { CantonTokenCommand } from "../../core/token-actions.js";
 import { HASHING_SCHEMES } from "../ledger-shared.js";
 import {
   checkPreparedTransaction,

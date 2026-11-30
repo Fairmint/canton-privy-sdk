@@ -397,8 +397,10 @@ signal? }`, where `account.organization` says whether the operation is an organi
   Canton Coin, unlocked. The holders' `LockedAmulet_UnlockV2` and the deprecated V1 choice stay refused. With
   `knownContracts.holdings` (node-sdk's `WalletState.holdings`) the approval shows the amount and when the lock
   expired.
-- `parseCantonTokenCommand(command)` (root entry) reads a command back as `{ action, ... }` with its amount,
-  parties and instrument, or null: the same reader the rules and the describer use.
+- `parseCantonTokenCommand(command)` (root entry) reads a command back as a `CantonTokenCommand`, `{ action, ... }`
+  with its amount, parties and instrument (a transfer also with its `standard`), or null: the same reader the rules
+  and the describer use. The action names (`CantonTokenAction`) and the lists `CNTN_TOKEN_ACTIONS` and
+  `DEFAULT_TOKEN_ACTIONS` are root exports.
 
 `handle(request, { caller? })`:
 
@@ -969,7 +971,7 @@ const treasury = server.serverWallet({
       // The treasury party onboarding below, and mint acceptances; nothing else.
       (intent.kind === "party" && intent.partyHint === "treasury") ||
       (intent.kind === "transaction" &&
-        isMintAccept(intent.command) &&
+        intent.commands.every(isMintAccept) &&
         intent.packageIdSelectionPreference === undefined)
         ? { allow: true, decisionId: crypto.randomUUID() }
         : { allow: false, reason: "not a treasury action" },
@@ -1430,7 +1432,7 @@ const server = await createCantonPrivyServer({
 });
 ```
 
-- The actions are every CNTN action of node-sdk's wallet: `transfer.accept`, `transfer.reject`,
+- The actions are every CNTN action (`CNTN_TOKEN_ACTIONS`, root entry): `transfer.accept`, `transfer.reject`,
   `transfer.withdraw`, `mintOffer.accept`, `mintOffer.reject`, `preapproval.create`,
   `preapproval.remove`, `transfer`, `burn.request`, `burn.cancel` (`lock.release`, Canton Coin's own
   lock release, is not one). An empty list, an unknown action or a rule that is neither `true` nor a function throws

@@ -18,7 +18,6 @@ import { cip103CommandParts, isRecord } from "./cip103.js";
 import {
   AMULET_LOCKED_AMULET_TEMPLATE,
   AMULET_OWNER_EXPIRE_LOCK_CHOICE,
-  DEFAULT_TOKEN_ACTIONS,
   DA_ALLOCATION_FACTORY_TEMPLATE,
   DA_BURN_REQUEST_TEMPLATE,
   DA_MINT_OFFER_TEMPLATE,
@@ -28,9 +27,13 @@ import {
   TRANSFER_FACTORY_INTERFACE,
   TRANSFER_INSTRUCTION_INTERFACE,
   parseCantonTokenCommand,
+} from "./token-wallet.js";
+import {
+  DEFAULT_TOKEN_ACTIONS,
   type CantonTokenAction,
   type CantonTokenCommand,
-} from "./token-wallet.js";
+  type CantonTokenCommandOf,
+} from "../core/token-actions.js";
 
 /** The only ledger reads the backend forwards. The adapter receives these constants, never the browser's string. */
 export type CantonLedgerRead =
@@ -92,13 +95,20 @@ const REQUESTED_AT_SKEW_MS = 5 * 60_000;
 /** The furthest `executeBefore` a token-wallet rule accepts (node-sdk's defaults are 24 hours and 7 days). */
 const MAX_EXECUTE_BEFORE_MS = 366 * 24 * 60 * 60_000;
 
+/** An action with a published rule: every action of {@link DEFAULT_TOKEN_ACTIONS}. */
+type DefaultTokenAction = (typeof DEFAULT_TOKEN_ACTIONS)[number];
+
+function isDefaultTokenAction(action: unknown): action is DefaultTokenAction {
+  return (DEFAULT_TOKEN_ACTIONS as readonly unknown[]).includes(action);
+}
+
 function parsed<A extends CantonTokenAction>(
   input: CantonRuleInput,
   action: A,
-): Extract<CantonTokenCommand, { readonly action: A }> | null {
+): CantonTokenCommandOf<A> | null {
   const command = parseCantonTokenCommand(input.command);
   return command?.action === action
-    ? (command as Extract<CantonTokenCommand, { readonly action: A }>)
+    ? (command as CantonTokenCommandOf<A>)
     : null;
 }
 
@@ -133,7 +143,7 @@ function saneTimes(
  * exact shape node-sdk builds, acting for the caller's own party.
  */
 export const TOKEN_WALLET_ACTIONS: Readonly<
-  Record<CantonTokenAction, CantonRule>
+  Record<DefaultTokenAction, CantonRule>
 > = Object.freeze({
   // The sender is the caller, and it names its own inputs, so a replayed transfer fails on archived holdings instead
   // of the registry picking fresh ones.
@@ -145,6 +155,7 @@ export const TOKEN_WALLET_ACTIONS: Readonly<
       return (
         transfer !== null &&
         transfer.sender === input.account.partyId &&
+        transfer.standard === "v1" &&
         transfer.expectedAdmin === transfer.instrumentId.admin &&
         saneTimes(transfer.requestedAt, transfer.executeBefore, input.now, true)
       );
@@ -221,7 +232,7 @@ export const TOKEN_WALLET_ACTIONS: Readonly<
     choice: AMULET_OWNER_EXPIRE_LOCK_CHOICE,
     allows: (input: CantonRuleInput) => parsed(input, "lock.release") !== null,
   }),
-} satisfies Record<CantonTokenAction, CantonRule>);
+} satisfies Record<DefaultTokenAction, CantonRule>);
 
 /** Every token-wallet rule (see {@link TOKEN_WALLET_ACTIONS}). */
 const TOKEN_WALLET_RULES: readonly CantonRule[] = Object.freeze(
@@ -488,15 +499,16 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
 export function tokenStandardPolicy<TCaller = unknown>(
   options: TokenStandardPolicyOptions<TCaller> = {},
 ): CantonPrivyCommandPolicy<TCaller> {
-  const actions = options.actions ?? DEFAULT_TOKEN_ACTIONS;
-  for (const action of actions) {
-    if (!DEFAULT_TOKEN_ACTIONS.includes(action)) {
+  const actions: DefaultTokenAction[] = [];
+  for (const action of options.actions ?? DEFAULT_TOKEN_ACTIONS) {
+    if (!isDefaultTokenAction(action)) {
       throw new CantonPrivyError(
         "INVALID_SIGNING_REQUEST",
         "input",
         `Unknown token-wallet action: ${String(action)}.`,
       );
     }
+    actions.push(action);
   }
   if (
     options.authorize !== undefined &&

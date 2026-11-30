@@ -19,15 +19,13 @@ import {
   describeCantonPrivySigningIntent,
 } from "../core/intent.js";
 import type { CantonPrivyPreparedOperation } from "../core/wire.js";
-import {
-  type CantonTokenCommand,
-  parseCantonTokenCommand,
-} from "./token-wallet.js";
+import { parseCantonTokenCommand } from "./token-wallet.js";
+import type { CantonTokenCommand } from "../core/token-actions.js";
 import { hasOnlyKeys, isRecord } from "./cip103.js";
 import { cantonPublicKeyFingerprint } from "./keys.js";
 import { parseCantonPrivyPreparedOperation } from "./operation.js";
 import { checkPartyTopology } from "./party-topology.js";
-import { readPreparedCommand } from "./prepared-command.js";
+import { readPreparedCommands } from "./prepared-command.js";
 import { checkPreparedTransaction } from "./prepared-transaction.js";
 import { BINDING_TOKEN_PREFIX, MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
 
@@ -313,20 +311,22 @@ async function checkTransaction(
     }
   }
   assertUnexpired(input, operation);
-  const read = readPreparedCommand(preparedTransaction);
-  if (!read) {
+  const read = readPreparedCommands(preparedTransaction);
+  // An organization transaction carries exactly one command.
+  if (!read || read.commands.length !== 1) {
     throw invalid(
       "command",
       "The prepared transaction is not one command that can be shown.",
     );
   }
+  const [command] = read.commands;
   const { bindingToken: _bindingToken, ...shown } = operation;
   const description = describeCantonPrivySigningIntent(
     {
       kind: "transaction",
       partyId: operation.partyId,
       commandId,
-      command: read.command,
+      commands: read.commands,
       disclosedContracts: [],
       synchronizerId: checked.metadata.synchronizerId,
       prepared: shown,
@@ -347,8 +347,8 @@ async function checkTransaction(
     ...(maxRecordTime !== undefined
       ? { maxRecordTimeMs: msOfMicros(maxRecordTime) }
       : {}),
-    command: read.command,
-    tokenWalletCommand: parseCantonTokenCommand(read.command),
+    command,
+    tokenWalletCommand: parseCantonTokenCommand(command),
     description,
   });
 }

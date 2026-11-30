@@ -43,14 +43,16 @@ describe("intentSummary", () => {
       kind: "transaction",
       partyId: "p::1220",
       commandId: "cmd-1",
-      command: {
-        ExerciseCommand: {
-          templateId: "#pkg:Mod:Offer",
-          contractId: "00offer",
-          choice: "Offer_Accept",
-          choiceArgument: {},
+      commands: [
+        {
+          ExerciseCommand: {
+            templateId: "#pkg:Mod:Offer",
+            contractId: "00offer",
+            choice: "Offer_Accept",
+            choiceArgument: {},
+          },
         },
-      },
+      ],
       disclosedContracts: [
         { contractId: "00disclosed", createdEventBlob: "blob" },
       ],
@@ -71,25 +73,27 @@ describe("intentSummary", () => {
       kind: "transaction",
       partyId: "p::1220",
       commandId: "cmd-3",
-      command: {
-        ExerciseCommand: {
-          templateId: "#pkg:Mod:TransferFactory",
-          contractId: "00factory",
-          choice: "TransferFactory_Transfer",
-          choiceArgument: {
-            transfer: {
-              sender: "p::1220",
-              receiver: "alice::1220",
-              amount: "2.5",
-              instrumentId: { admin: "registrar::1220", id: "DEMO" },
-              meta: {
-                values: { "splice.lfdecentralizedtrust.org/reason": "Lunch" },
+      commands: [
+        {
+          ExerciseCommand: {
+            templateId: "#pkg:Mod:TransferFactory",
+            contractId: "00factory",
+            choice: "TransferFactory_Transfer",
+            choiceArgument: {
+              transfer: {
+                sender: "p::1220",
+                receiver: "alice::1220",
+                amount: "2.5",
+                instrumentId: { admin: "registrar::1220", id: "DEMO" },
+                meta: {
+                  values: { "splice.lfdecentralizedtrust.org/reason": "Lunch" },
+                },
+                inputHoldingCids: ["00h1"],
               },
-              inputHoldingCids: ["00h1"],
             },
           },
         },
-      },
+      ],
       disclosedContracts: [],
       prepared,
     });
@@ -106,9 +110,11 @@ describe("intentSummary", () => {
       kind: "transaction",
       partyId: "p::1220",
       commandId: "cmd-2",
-      command: {
-        CreateCommand: { templateId: "#pkg:Mod:Note", createArguments: {} },
-      },
+      commands: [
+        {
+          CreateCommand: { templateId: "#pkg:Mod:Note", createArguments: {} },
+        },
+      ],
       disclosedContracts: [],
       prepared,
     });
@@ -120,12 +126,14 @@ describe("intentSummary", () => {
           kind: "transaction",
           partyId: "p::1220",
           commandId: "cmd-4",
-          command: {
-            CreateCommand: {
-              templateId: "#pkg:Mod:Note",
-              createArguments: { owner: "p::1220", text: "Hello" },
+          commands: [
+            {
+              CreateCommand: {
+                templateId: "#pkg:Mod:Note",
+                createArguments: { owner: "p::1220", text: "Hello" },
+              },
             },
-          },
+          ],
           disclosedContracts: [],
           prepared,
         }).rows,

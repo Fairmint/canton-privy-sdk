@@ -24,10 +24,7 @@ import {
   createCantonPrivyServer,
   type CantonPrivyPartyAllocateInput,
 } from "../../src/server.js";
-import {
-  createNodeSdkPartyPort,
-  type CantonPrivyNodeSdkLedgerClient,
-} from "../../src/node-sdk.js";
+import { createTestPartyPort, type TestLedgerApi } from "../support/ledger.js";
 import {
   AUDIENCE,
   SECRET,
@@ -1514,27 +1511,40 @@ describe("onboarding allocate hook", () => {
   });
 });
 
-describe("createNodeSdkPartyPort listParties", () => {
-  function pagedClient(pages: readonly Record<string, unknown>[]) {
+describe("createTestPartyPort listParties", () => {
+  /** The participant answering GETs with `get` and POSTs with `post` (an empty object by default). */
+  function participant(answers: {
+    readonly get?: (path: string, signal?: AbortSignal) => unknown;
+    readonly post?: (path: string, body: unknown) => unknown;
+  }): TestLedgerApi {
+    return async (request) =>
+      request.method === "get"
+        ? ((await answers.get?.(request.path, request.signal)) ?? {})
+        : ((await answers.post?.(request.path, request.body)) ?? {});
+  }
+
+  function pagedLedgerApi(
+    pages: readonly Record<string, unknown>[],
+    post?: (path: string, body: unknown) => unknown,
+  ) {
     const gets: string[] = [];
     let index = 0;
-    const client: CantonPrivyNodeSdkLedgerClient = {
-      getApiUrl: () => "https://participant.example",
-      makeGetRequest: async <T>(url: string) => {
-        gets.push(url);
+    const ledgerApi = participant({
+      get: (path) => {
+        gets.push(path);
         const page = pages[Math.min(index, pages.length - 1)];
         index += 1;
-        return page as T;
+        return page;
       },
-      makePostRequest: async <T>() => ({}) as T,
-    };
-    return { client, gets };
+      ...(post !== undefined ? { post } : {}),
+    });
+    return { ledgerApi, gets };
   }
 
   it("pages GET /v2/parties and keeps the key's parties only", async () => {
     const key = await createEd25519Key();
     const other = await createEd25519Key();
-    const { client, gets } = pagedClient([
+    const { ledgerApi, gets } = pagedLedgerApi([
       {
         partyDetails: [
           { party: `a::${key.fingerprint}`, isLocal: true },
@@ -1548,8 +1558,8 @@ describe("createNodeSdkPartyPort listParties", () => {
         nextPageToken: "",
       },
     ]);
-    const port = createNodeSdkPartyPort({
-      ledgerClient: client,
+    const port = createTestPartyPort({
+      ledgerApi,
       identityProviderId: "idp",
       listPageSize: 2,
     });
@@ -1566,46 +1576,41 @@ describe("createNodeSdkPartyPort listParties", () => {
       complete: true,
     });
     expect(gets).toEqual([
-      "https://participant.example/v2/parties?pageSize=2&identity-provider-id=idp",
-      "https://participant.example/v2/parties?pageSize=2&pageToken=p2&identity-provider-id=idp",
+      "/v2/parties?pageSize=2&identity-provider-id=idp",
+      "/v2/parties?pageSize=2&pageToken=p2&identity-provider-id=idp",
     ]);
   });
 
   it("stops at listMaxPages or listTimeoutMs and answers complete: false", async () => {
     const key = await createEd25519Key();
     let token = 0;
-    const endless: CantonPrivyNodeSdkLedgerClient = {
-      getApiUrl: () => "https://participant.example",
-      makeGetRequest: async <T>() => {
+    const endless = participant({
+      get: () => {
         token += 1;
         return {
           partyDetails: [
             { party: `p${token}::${key.fingerprint}`, isLocal: true },
           ],
           nextPageToken: `t${token}`,
-        } as T;
+        };
       },
-      makePostRequest: async <T>() => ({}) as T,
-    };
+    });
     const input = {
       publicKeyDer: key.publicKeyDer,
       publicKeyFingerprint: key.fingerprint,
     };
-    const byPages = await createNodeSdkPartyPort({
-      ledgerClient: endless,
+    const byPages = await createTestPartyPort({
+      ledgerApi: endless,
       listMaxPages: 3,
     }).listParties(input);
     expect(byPages.complete).toBe(false);
     expect(byPages.parties).toHaveLength(3);
 
     let clock = 0;
-    const byTime = createNodeSdkPartyPort({
-      ledgerClient: {
-        ...endless,
-        makeGetRequest: async <T>(url: string) => {
-          clock += 600;
-          return endless.makeGetRequest<T>(url, {});
-        },
+    const byTime = createTestPartyPort({
+      ledgerApi: (request) => {
+        clock += 600;
+        return endless(request);
       },
       listTimeoutMs: 1_000,
       now: () => clock,
@@ -1618,24 +1623,18 @@ describe("createNodeSdkPartyPort listParties", () => {
   it("bounds a stalled page by listTimeoutMs and stops a caller's wait on abort", async () => {
     const key = await createEd25519Key();
     const signals: (AbortSignal | undefined)[] = [];
-    const stalled: CantonPrivyNodeSdkLedgerClient = {
-      getApiUrl: () => "https://participant.example",
-      makeGetRequest: <T>(
-        _url: string,
-        _config?: unknown,
-        options?: { readonly signal?: AbortSignal },
-      ) => {
-        signals.push(options?.signal);
-        return new Promise<T>(() => undefined);
+    const stalled = participant({
+      get: (_path, signal) => {
+        signals.push(signal);
+        return new Promise(() => undefined);
       },
-      makePostRequest: async <T>() => ({}) as T,
-    };
+    });
     const input = {
       publicKeyDer: key.publicKeyDer,
       publicKeyFingerprint: key.fingerprint,
     };
-    const port = createNodeSdkPartyPort({
-      ledgerClient: stalled,
+    const port = createTestPartyPort({
+      ledgerApi: stalled,
       listTimeoutMs: 100,
       listCacheMs: 0,
     });
@@ -1647,8 +1646,8 @@ describe("createNodeSdkPartyPort listParties", () => {
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(signals[0]?.aborted).toBe(true);
 
-    const slow = createNodeSdkPartyPort({
-      ledgerClient: stalled,
+    const slow = createTestPartyPort({
+      ledgerApi: stalled,
       listTimeoutMs: 60_000,
     });
     const controller = new AbortController();
@@ -1660,21 +1659,20 @@ describe("createNodeSdkPartyPort listParties", () => {
   it("serves every key from one cached scan, shares a scan in flight, and adds parties it allocates", async () => {
     const key = await createEd25519Key();
     const other = await createEd25519Key();
-    const { client, gets } = pagedClient([
-      {
-        partyDetails: [
-          { party: `a::${key.fingerprint}`, isLocal: true },
-          { party: `b::${other.fingerprint}`, isLocal: true },
-        ],
-      },
-    ]);
+    const { ledgerApi, gets } = pagedLedgerApi(
+      [
+        {
+          partyDetails: [
+            { party: `a::${key.fingerprint}`, isLocal: true },
+            { party: `b::${other.fingerprint}`, isLocal: true },
+          ],
+        },
+      ],
+      () => ({ partyId: `new::${key.fingerprint}` }),
+    );
     let clock = 1_000;
-    const port = createNodeSdkPartyPort({
-      ledgerClient: {
-        ...client,
-        makePostRequest: async <T>() =>
-          ({ partyId: `new::${key.fingerprint}` }) as T,
-      },
+    const port = createTestPartyPort({
+      ledgerApi,
       now: () => clock,
     });
     const inputOf = (k: TestKey) => ({
@@ -1727,11 +1725,10 @@ describe("createNodeSdkPartyPort listParties", () => {
     });
     let token = 0;
     // An endless party store: listMaxPages stops every scan, so each answer is complete: false.
-    const port = createNodeSdkPartyPort({
-      ledgerClient: {
-        getApiUrl: () => "https://participant.example",
-        makeGetRequest: async <T>(url: string) => {
-          gets.push(url);
+    const port = createTestPartyPort({
+      ledgerApi: participant({
+        get: async (path) => {
+          gets.push(path);
           await gate;
           token += 1;
           return {
@@ -1739,11 +1736,10 @@ describe("createNodeSdkPartyPort listParties", () => {
               { party: `p${token}::${key.fingerprint}`, isLocal: true },
             ],
             nextPageToken: `t${token}`,
-          } as T;
+          };
         },
-        makePostRequest: async <T>() =>
-          ({ partyId: `new::${key.fingerprint}` }) as T,
-      },
+        post: () => ({ partyId: `new::${key.fingerprint}` }),
+      }),
       listMaxPages: 1,
       now: () => 1_000,
     });
@@ -1815,20 +1811,16 @@ describe("createNodeSdkPartyPort listParties", () => {
   it("answers the listParties after an incomplete scan (onboarding's rescan) from a new scan, and caches a complete one", async () => {
     const key = await createEd25519Key();
     const gets: string[] = [];
-    const port = createNodeSdkPartyPort({
-      ledgerClient: {
-        getApiUrl: () => "https://participant.example",
-        makeGetRequest: async <T>(url: string) => {
-          gets.push(url);
+    const port = createTestPartyPort({
+      ledgerApi: participant({
+        get: (path) => {
+          gets.push(path);
           // The first scan stops at listMaxPages; the rescan reads the whole (empty) store.
-          return (
-            gets.length === 1
-              ? { partyDetails: [], nextPageToken: "more" }
-              : { partyDetails: [], nextPageToken: "" }
-          ) as T;
+          return gets.length === 1
+            ? { partyDetails: [], nextPageToken: "more" }
+            : { partyDetails: [], nextPageToken: "" };
         },
-        makePostRequest: async <T>() => ({}) as T,
-      },
+      }),
       listMaxPages: 1,
     });
     const input = {
@@ -1852,14 +1844,11 @@ describe("createNodeSdkPartyPort listParties", () => {
   it("lists a party it allocated even when a later scan's pages do not hold it yet", async () => {
     const key = await createEd25519Key();
     let clock = 0;
-    const port = createNodeSdkPartyPort({
-      ledgerClient: {
-        getApiUrl: () => "https://participant.example",
-        makeGetRequest: async <T>() =>
-          ({ partyDetails: [], nextPageToken: "" }) as T,
-        makePostRequest: async <T>() =>
-          ({ partyId: `fresh::${key.fingerprint}` }) as T,
-      },
+    const port = createTestPartyPort({
+      ledgerApi: participant({
+        get: () => ({ partyDetails: [], nextPageToken: "" }),
+        post: () => ({ partyId: `fresh::${key.fingerprint}` }),
+      }),
       listCacheMs: 1_000,
       listTimeoutMs: 1_000,
       now: () => clock,
@@ -1891,15 +1880,14 @@ describe("createNodeSdkPartyPort listParties", () => {
     const key = await createEd25519Key();
     let clock = 0;
     let allocated = 0;
-    const port = createNodeSdkPartyPort({
-      ledgerClient: {
-        getApiUrl: () => "https://participant.example",
-        makeGetRequest: async <T>() => ({ partyDetails: [] }) as T,
-        makePostRequest: async <T>() => {
+    const port = createTestPartyPort({
+      ledgerApi: participant({
+        get: () => ({ partyDetails: [] }),
+        post: () => {
           allocated += 1;
-          return { partyId: `p${allocated}::${key.fingerprint}` } as T;
+          return { partyId: `p${allocated}::${key.fingerprint}` };
         },
-      },
+      }),
       listCacheMs: 1_000,
       listTimeoutMs: 1_000,
       now: () => clock,
@@ -1930,24 +1918,24 @@ describe("createNodeSdkPartyPort listParties", () => {
 
   it("refuses an invalid answer and invalid bounds", async () => {
     const key = await createEd25519Key();
-    const { client } = pagedClient([{ partyDetails: "nope" }]);
+    const { ledgerApi } = pagedLedgerApi([{ partyDetails: "nope" }]);
     await expect(
-      createNodeSdkPartyPort({ ledgerClient: client }).listParties({
+      createTestPartyPort({ ledgerApi }).listParties({
         publicKeyDer: key.publicKeyDer,
         publicKeyFingerprint: key.fingerprint,
       }),
     ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
     expect(() =>
-      createNodeSdkPartyPort({ ledgerClient: client, listPageSize: 0 }),
+      createTestPartyPort({ ledgerApi, listPageSize: 0 }),
     ).toThrowError(/listPageSize/u);
     expect(() =>
-      createNodeSdkPartyPort({ ledgerClient: client, listMaxPages: 1.5 }),
+      createTestPartyPort({ ledgerApi, listMaxPages: 1.5 }),
     ).toThrowError(/listMaxPages/u);
     expect(() =>
-      createNodeSdkPartyPort({ ledgerClient: client, listTimeoutMs: 10 }),
+      createTestPartyPort({ ledgerApi, listTimeoutMs: 10 }),
     ).toThrowError(/listTimeoutMs/u);
     expect(() =>
-      createNodeSdkPartyPort({ ledgerClient: client, listCacheMs: -1 }),
+      createTestPartyPort({ ledgerApi, listCacheMs: -1 }),
     ).toThrowError(/listCacheMs/u);
   });
 });

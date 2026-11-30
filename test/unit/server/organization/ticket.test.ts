@@ -22,7 +22,7 @@ import {
   toSafeCantonPrivyError,
   type Cip103Command,
 } from "../../../../src/index.js";
-import { readPreparedCommand } from "../../../../src/internal/prepared-command.js";
+import { readPreparedCommands } from "../../../../src/internal/prepared-command.js";
 import {
   type CantonPrivyOrganizationPartyTicket,
   type CantonPrivyOrganizationTicket,
@@ -1326,7 +1326,7 @@ describe("reading a prepared transaction back", () => {
         },
       ],
     });
-    return readPreparedCommand(bytesToBase64(bytes));
+    return readPreparedCommands(bytesToBase64(bytes));
   }
 
   it("writes every Daml value in the Ledger JSON API's encoding", async () => {
@@ -1354,7 +1354,7 @@ describe("reading a prepared transaction back", () => {
         },
       }),
     );
-    expect(result?.command).toEqual({
+    expect(result?.commands[0]).toEqual({
       ExerciseCommand: {
         templateId: "#pkg:Mod:T",
         contractId: OFFER_CID,
@@ -1379,7 +1379,7 @@ describe("reading a prepared transaction back", () => {
       },
     });
     const proto = (
-      result?.command.ExerciseCommand?.["choiceArgument"] as Record<
+      result?.commands[0].ExerciseCommand?.["choiceArgument"] as Record<
         string,
         unknown
       >
@@ -1390,8 +1390,8 @@ describe("reading a prepared transaction back", () => {
 
   it("reads a real participant's transactions (Canton 3.5.10): labelled records, the root exercise", () => {
     for (const captured of CAPTURED_PREPARED_TRANSACTIONS) {
-      const result = readPreparedCommand(captured.preparedTransaction);
-      expect(result?.command, captured.id).toEqual({
+      const result = readPreparedCommands(captured.preparedTransaction);
+      expect(result?.commands[0], captured.id).toEqual({
         ExerciseCommand: {
           templateId: "#hash-vectors:HashVectors:Plain",
           contractId: expect.stringMatching(/^00[0-9a-f]+$/u) as unknown,
@@ -1423,9 +1423,8 @@ describe("reading a prepared transaction back", () => {
       ],
     });
     expect(
-      readPreparedCommand(built.preparedTransaction)?.command.ExerciseCommand?.[
-        "templateId"
-      ],
+      readPreparedCommands(built.preparedTransaction)?.commands[0]
+        .ExerciseCommand?.["templateId"],
     ).toBe(`${"cd".repeat(32)}:Some.Iface:Thing`);
   });
 
@@ -1454,6 +1453,6 @@ describe("reading a prepared transaction back", () => {
     ]) {
       expect(await read(argument)).toBeNull();
     }
-    expect(readPreparedCommand("not base64!")).toBeNull();
+    expect(readPreparedCommands("not base64!")).toBeNull();
   });
 });

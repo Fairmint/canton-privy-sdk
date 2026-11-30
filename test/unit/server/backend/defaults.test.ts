@@ -14,9 +14,9 @@ import {
   type CantonPrivyServerOptions,
 } from "../../../../src/server.js";
 import {
-  createNodeSdkLedgerPort,
-  type CantonPrivyNodeSdkLedgerClient,
-} from "../../../../src/node-sdk.js";
+  createTestLedgerPort,
+  type TestLedgerApi,
+} from "../../../support/ledger.js";
 import {
   AUDIENCE,
   SECRET,
@@ -481,26 +481,18 @@ describe("backend command policy", () => {
   });
 });
 
-describe("createNodeSdkLedgerPort connectedSynchronizers", () => {
-  function client(
-    answer: unknown,
-    party?: () => string,
-  ): CantonPrivyNodeSdkLedgerClient & { gets: string[] } {
+describe("createTestLedgerPort connectedSynchronizers", () => {
+  function participant(answer: unknown) {
     const gets: string[] = [];
-    return {
-      gets,
-      getApiUrl: () => "https://participant.example",
-      makeGetRequest: async <T>(url: string) => {
-        gets.push(url);
-        return answer as T;
-      },
-      makePostRequest: async <T>() => ({}) as T,
-      ...(party ? { getPartyId: party } : {}),
+    const ledgerApi: TestLedgerApi = (request) => {
+      if (request.method === "get") gets.push(request.path);
+      return request.method === "get" ? answer : {};
     };
+    return { ledgerApi, gets };
   }
 
   it("asks for the given party's synchronizers, encoded, and returns their unique IDs", async () => {
-    const ledgerClient = client({
+    const { ledgerApi, gets } = participant({
       connectedSynchronizers: [
         {
           synchronizerAlias: "global",
@@ -511,8 +503,8 @@ describe("createNodeSdkLedgerPort connectedSynchronizers", () => {
         { synchronizerAlias: "other", synchronizerId: "b::1220" },
       ],
     });
-    const ledger = createNodeSdkLedgerPort({
-      ledgerClient,
+    const ledger = createTestLedgerPort({
+      ledgerApi,
       userId: "app-user",
       synchronizerParty: "operator::1220ab&x=1",
     });
@@ -520,62 +512,47 @@ describe("createNodeSdkLedgerPort connectedSynchronizers", () => {
       "a::1220",
       "b::1220",
     ]);
-    expect(ledgerClient.gets).toEqual([
-      "https://participant.example/v2/state/connected-synchronizers?party=operator%3A%3A1220ab%26x%3D1",
+    expect(gets).toEqual([
+      "/v2/state/connected-synchronizers?party=operator%3A%3A1220ab%26x%3D1",
     ]);
   });
 
-  it("falls back to node-sdk's configured party, and needs one", async () => {
-    const configured = client(
-      { connectedSynchronizers: [{ synchronizerId: "s::1220" }] },
-      () => "operator::1220ab",
-    );
+  it("needs a synchronizer party, and refuses an answer of another shape", async () => {
+    const none = participant({ connectedSynchronizers: [] });
     await expect(
-      createNodeSdkLedgerPort({
-        ledgerClient: configured,
+      createTestLedgerPort({
+        ledgerApi: none.ledgerApi,
         userId: "u",
       }).connectedSynchronizers(),
-    ).resolves.toEqual(["s::1220"]);
-    expect(configured.gets[0]).toContain("party=operator%3A%3A1220ab");
-    for (const ledgerClient of [
-      client({ connectedSynchronizers: [] }),
-      client({ connectedSynchronizers: [] }, () => {
-        throw new Error("Party ID not configured.");
-      }),
-    ]) {
-      await expect(
-        createNodeSdkLedgerPort({
-          ledgerClient,
-          userId: "u",
-        }).connectedSynchronizers(),
-      ).rejects.toThrowError(/synchronizerParty/u);
-      expect(ledgerClient.gets).toEqual([]);
-    }
+    ).rejects.toThrowError(/synchronizerParty/u);
+    expect(none.gets).toEqual([]);
     await expect(
-      createNodeSdkLedgerPort({
-        ledgerClient: client({ unexpected: true }, () => "p::1220"),
+      createTestLedgerPort({
+        ledgerApi: participant({ unexpected: true }).ledgerApi,
         userId: "u",
+        synchronizerParty: "p::1220",
       }).connectedSynchronizers(),
     ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
   });
 
   it("serves a backend with no synchronizerId, which refuses several synchronizers", async () => {
     const key = await createEd25519Key();
-    const ledgerClient = client(
-      {
-        connectedSynchronizers: [
-          { synchronizerId: "a::1220" },
-          { synchronizerId: "b::1220" },
-        ],
-      },
-      () => "operator::1220ab",
-    );
-    const nodeSdk = createNodeSdkLedgerPort({ ledgerClient, userId: "u" });
+    const { ledgerApi } = participant({
+      connectedSynchronizers: [
+        { synchronizerId: "a::1220" },
+        { synchronizerId: "b::1220" },
+      ],
+    });
+    const ledger = createTestLedgerPort({
+      ledgerApi,
+      userId: "u",
+      synchronizerParty: "operator::1220ab",
+    });
     const backend = await backendFor<string>({
       networkId: NETWORK_ID,
       audience: AUDIENCE,
       secret: SECRET,
-      ledger: nodeSdk,
+      ledger,
       policy: {
         writes: () => true,
         account: async (_auth, claimed) => claimed,

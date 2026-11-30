@@ -81,7 +81,10 @@ export const managedPolicy: PrivyServerWalletPolicy = {
       };
     }
     if (intent.kind === "transaction") {
-      const note = readNoteCommand(intent.command);
+      const note =
+        intent.commands.length === 1
+          ? readNoteCommand(intent.commands[0])
+          : null;
       if (note && note.owner === intent.partyId) {
         return {
           allow: true,

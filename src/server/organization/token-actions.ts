@@ -15,48 +15,24 @@ import {
   type CantonBurnPolicy,
 } from "../../internal/rules.js";
 import {
+  SPLICE_REQUESTED_AT_MAX_AGE_MS,
+  SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS,
   parseCantonTokenCommand,
-  type CantonTokenAction,
-  type CantonTokenCommand,
 } from "../../internal/token-wallet.js";
+import {
+  CNTN_TOKEN_ACTIONS,
+  type CantonInstrumentId,
+  type CantonTokenCommand,
+  type CantonTokenCommandOf,
+} from "../../core/token-actions.js";
 import type {
   NonEmptyStrings,
   PrivyServerWalletPolicy,
 } from "../managed/types.js";
 
-/**
- * The token-wallet actions an organization may take: every CNTN action of `@fairmint/canton-node-sdk`'s wallet (offers,
- * mint offers, preapprovals, transfers and burns). `lock.release` (Canton Coin's own lock release) is not one.
- */
-export type CantonPrivyOrganizationTokenAction = Exclude<
-  CantonTokenAction,
-  "lock.release"
->;
-
-/** Every {@link CantonPrivyOrganizationTokenAction}, in node-sdk's order. */
-export const CNTN_TOKEN_ACTIONS: readonly CantonPrivyOrganizationTokenAction[] =
-  Object.freeze([
-    "transfer",
-    "transfer.accept",
-    "transfer.reject",
-    "transfer.withdraw",
-    "mintOffer.accept",
-    "mintOffer.reject",
-    "burn.request",
-    "burn.cancel",
-    "preapproval.create",
-    "preapproval.remove",
-  ]);
-
-/** The token-wallet command of one action, read back (`parseCantonTokenCommand`), narrowed to `A`. */
-export type CantonTokenCommandOf<A extends CantonTokenAction> =
-  CantonTokenCommand extends infer C
-    ? C extends { readonly action: infer K }
-      ? A extends K
-        ? Omit<C, "action"> & { readonly action: A }
-        : never
-      : never
-    : never;
+/** The token actions an organization may take: every CNTN action ({@link CNTN_TOKEN_ACTIONS}), never `lock.release`. */
+export type CantonPrivyOrganizationTokenAction =
+  (typeof CNTN_TOKEN_ACTIONS)[number];
 
 /**
  * One declared action's rule: `true` allows every command of the action that the published argument check accepts (the
@@ -244,15 +220,19 @@ export function cantonPrivyOrganizationTokenActions<
           ) {
             return deny("A package preference is not allowed.");
           }
-          let command: CantonTokenCommand | null;
-          try {
-            command = parseCantonTokenCommand(intent.command);
-          } catch {
-            command = null;
+          // Every command of the submission must be a declared action its rule allows.
+          for (const submitted of intent.commands) {
+            let command: CantonTokenCommand | null;
+            try {
+              command = parseCantonTokenCommand(submitted);
+            } catch {
+              command = null;
+            }
+            if (!(await allows(partyId, command))) {
+              return deny("Not one of the organization's allowed actions.");
+            }
           }
-          return (await allows(partyId, command))
-            ? allow()
-            : deny("Not one of the organization's allowed actions.");
+          return allow();
         },
       };
       return Object.freeze(policy);
@@ -293,4 +273,240 @@ export function cantonPrivyOrganizationTokenActions<
     },
   };
   return Object.freeze(built);
+}
+
+// ---- Deadlines and binding of an organization token action (moved unchanged from node-sdk's organization wallet) ----
+
+/** The shortest approval window a proposal gets (the organization functions' own minimum). */
+export const MIN_PROPOSAL_TTL_MS = 60_000;
+/** An accepted offer's proposal ends this long before the offer does, so no approval lands on an offer past its deadline. */
+export const OFFER_DEADLINE_MARGIN_MS = 60_000;
+/** node-sdk's default transfer offer window (24 hours), counted from the end of the approval window. */
+export const DEFAULT_TRANSFER_WINDOW_MS = 24 * 60 * 60_000;
+/** node-sdk's default burn request window (7 days), counted from the end of the approval window. */
+export const DEFAULT_BURN_WINDOW_MS = 7 * 24 * 60 * 60_000;
+/**
+ * The longest approval window a transfer gets: the backend expires a transfer's operation this long after its
+ * `requestedAt` (Splice 0.10.x refuses a transfer whose `requestedAt` is over 24 hours old), and the builder stamps
+ * `requestedAt` before the window opens.
+ */
+export const TRANSFER_MAX_TTL_MS =
+  SPLICE_REQUESTED_AT_MAX_AGE_MS - SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS;
+
+/**
+ * The shortest time a transfer or burn request keeps after the members' approval window, for the receiver to accept
+ * the offer (or the registrar the burn): an `executeBefore` that leaves less, after at least 1 minute of approval, is
+ * refused. The proposal's lifetime is shortened (down to 1 minute) to keep this much.
+ */
+export const CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS = 60 * 60_000;
+
+/** An organization token action as asked, checked, with its defaults filled in: what {@link bindingMatches} binds to. */
+export type OrganizationTokenActionRequest =
+  | {
+      readonly type:
+        "transfer.accept" | "transfer.reject" | "transfer.withdraw";
+      readonly transferOfferCid: string;
+    }
+  | {
+      readonly type: "mintOffer.accept" | "mintOffer.reject";
+      readonly mintOfferCid: string;
+    }
+  | {
+      readonly type: "preapproval.create";
+      readonly instrumentAdmin: string;
+      readonly instrumentIds: readonly string[];
+    }
+  | {
+      readonly type: "preapproval.remove";
+      readonly preapprovalCid: string;
+    }
+  | { readonly type: "burn.cancel"; readonly burnRequestCid: string }
+  | {
+      readonly type: "burn.request";
+      readonly instrumentId: CantonInstrumentId;
+      readonly amount: string;
+      readonly reference?: string;
+      readonly executeBefore?: Date;
+    }
+  | {
+      readonly type: "transfer";
+      readonly receiver: string;
+      readonly instrumentId: CantonInstrumentId;
+      readonly amount: string;
+      readonly memo?: string;
+      readonly requirePreapproval: boolean;
+      readonly executeBefore?: Date;
+    };
+
+/** An expired offer (or other target): `STATE_CONFLICT`. */
+export function expiredTarget(what: string): CantonPrivyError {
+  return new CantonPrivyError(
+    "STATE_CONFLICT",
+    "state",
+    `That ${what} has expired, so it can no longer be accepted.`,
+  );
+}
+
+/**
+ * An accept's approval window: `maxTtlMs`, ending a minute before the offer's deadline. An expired offer is
+ * `STATE_CONFLICT`; less than a minute of approval left is `SIGNING_REQUEST_EXPIRED`.
+ */
+export function offerTtl(
+  executeBefore: string,
+  at: number,
+  maxTtlMs: number,
+  what: string,
+): number {
+  const deadline = Date.parse(executeBefore);
+  if (!Number.isFinite(deadline) || deadline <= at) throw expiredTarget(what);
+  const left = deadline - OFFER_DEADLINE_MARGIN_MS - at;
+  if (left < MIN_PROPOSAL_TTL_MS) {
+    throw new CantonPrivyError(
+      "SIGNING_REQUEST_EXPIRED",
+      "state",
+      `That ${what} expires too soon for the members to approve accepting it.`,
+    );
+  }
+  return Math.min(maxTtlMs, Math.floor(left));
+}
+
+/**
+ * A transfer's or burn's approval window and deadline: the deadline defaults to the window's end plus `defaultWindowMs`;
+ * a given one shortens the window so {@link CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS} stays after it, and one that
+ * cannot keep it after a minute of approval is `INVALID_SIGNING_REQUEST`.
+ */
+export function settlementWindow(
+  given: Date | undefined,
+  at: number,
+  maxTtlMs: number,
+  defaultWindowMs: number,
+): { readonly ttlMs: number; readonly executeBefore: Date } {
+  if (given === undefined) {
+    return {
+      ttlMs: maxTtlMs,
+      executeBefore: new Date(at + maxTtlMs + defaultWindowMs),
+    };
+  }
+  const left =
+    given.getTime() - at - CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS;
+  if (left < MIN_PROPOSAL_TTL_MS) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "executeBefore leaves too little time for the members to approve and then to settle (at least a minute, then an hour).",
+    );
+  }
+  return { ttlMs: Math.min(maxTtlMs, Math.floor(left)), executeBefore: given };
+}
+
+/**
+ * A transfer's approval window: at most `ttlMs`, ending {@link SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS} before the
+ * transfer's `requestedAt` turns {@link SPLICE_REQUESTED_AT_MAX_AGE_MS} old, as the backend expires it. Less than a
+ * minute of approval left is `SIGNING_REQUEST_EXPIRED`.
+ */
+export function transferTtl(
+  requestedAt: string,
+  at: number,
+  ttlMs: number,
+): number {
+  const left = Date.parse(requestedAt) + TRANSFER_MAX_TTL_MS - at;
+  if (!Number.isFinite(left) || left < MIN_PROPOSAL_TTL_MS) {
+    throw new CantonPrivyError(
+      "SIGNING_REQUEST_EXPIRED",
+      "state",
+      "The transfer's requestedAt is too old for the members to approve it before Splice's 24-hour limit.",
+    );
+  }
+  return Math.min(ttlMs, Math.floor(left));
+}
+
+/** The command is exactly the action asked for: the same contract, party, receiver, amount, instrument and deadline. */
+export function bindingMatches(
+  command: CantonTokenCommand,
+  request: OrganizationTokenActionRequest,
+  partyId: string,
+  executeBefore: Date | undefined,
+): boolean {
+  if (command.action !== request.type) return false;
+  const sameDeadline = (iso: string) =>
+    executeBefore !== undefined && Date.parse(iso) === executeBefore.getTime();
+  switch (request.type) {
+    case "transfer.accept":
+    case "transfer.reject":
+    case "transfer.withdraw":
+      return (
+        "contractId" in command &&
+        command.contractId === request.transferOfferCid
+      );
+    case "mintOffer.accept":
+    case "mintOffer.reject":
+      return (
+        "contractId" in command && command.contractId === request.mintOfferCid
+      );
+    case "burn.cancel":
+      return (
+        "contractId" in command && command.contractId === request.burnRequestCid
+      );
+    case "preapproval.remove":
+      return (
+        command.action === "preapproval.remove" &&
+        command.contractId === request.preapprovalCid &&
+        command.actor === partyId
+      );
+    case "preapproval.create":
+      return (
+        command.action === "preapproval.create" &&
+        command.receiver === partyId &&
+        command.instrumentAdmin === request.instrumentAdmin &&
+        sameSet(command.instrumentIds, request.instrumentIds)
+      );
+    case "transfer":
+      return (
+        command.action === "transfer" &&
+        command.sender === partyId &&
+        command.receiver === request.receiver &&
+        sameInstrument(command.instrumentId, request.instrumentId) &&
+        sameAmount(command.amount, request.amount) &&
+        sameDeadline(command.executeBefore) &&
+        command.memo === request.memo
+      );
+    case "burn.request":
+      return (
+        command.action === "burn.request" &&
+        command.holder === partyId &&
+        sameInstrument(command.instrumentId, request.instrumentId) &&
+        sameAmount(command.amount, request.amount) &&
+        sameDeadline(command.executeBefore) &&
+        (request.reference === undefined ||
+          command.reference === request.reference)
+      );
+  }
+}
+
+function sameInstrument(
+  left: CantonInstrumentId,
+  right: CantonInstrumentId,
+): boolean {
+  return left.admin === right.admin && left.id === right.id;
+}
+
+function sameSet(left: readonly string[], right: readonly string[]): boolean {
+  return (
+    left.length === right.length && left.every((item) => right.includes(item))
+  );
+}
+
+/** A positive decimal with at most 10 places, in units of 10^-10, or null. */
+export function decimalUnits(value: string): bigint | null {
+  const match = /^(\d{1,28})(?:\.(\d{1,10}))?$/u.exec(value.trim());
+  if (!match) return null;
+  const units =
+    BigInt(match[1] as string) * 10_000_000_000n +
+    BigInt((match[2] ?? "").padEnd(10, "0"));
+  return units > 0n ? units : null;
+}
+
+function sameAmount(left: string, right: string): boolean {
+  const a = decimalUnits(left);
+  return a !== null && a === decimalUnits(right);
 }

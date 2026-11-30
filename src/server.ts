@@ -118,13 +118,11 @@ export type {
   CantonPrivyOrganizationSignersActorInput,
 } from "./server/organization/signers.js";
 export {
-  CNTN_TOKEN_ACTIONS,
   cantonPrivyOrganizationTokenActions,
   type CantonPrivyOrganizationTokenActionsOptions,
   type CantonPrivyOrganizationTokenActionRule,
   type CantonPrivyOrganizationTokenActions,
   type CantonPrivyOrganizationTokenAction,
-  type CantonTokenCommandOf,
 } from "./server/organization/token-actions.js";
 
 // ---- H4: dx ----

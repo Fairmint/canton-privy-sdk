@@ -35,9 +35,23 @@ export function intentSummary(intent: CantonPrivySigningIntent): IntentSummary {
       ],
     };
   }
-  const kinds = Object.keys(intent.command);
+  const [command, ...more] = intent.commands;
+  if (more.length > 0) {
+    return {
+      title: "Approve a transaction",
+      rows: [
+        ["Party", intent.partyId],
+        ["Command ID", intent.commandId],
+        ["Disclosed contracts", String(intent.disclosedContracts.length)],
+        ["Hash", `${intent.prepared.payloadHex.slice(0, 16)}…`],
+        // Every command in full, so nothing the operation does is hidden from the only consent.
+        ["Commands", JSON.stringify(intent.commands, null, 2)],
+      ],
+    };
+  }
+  const kinds = Object.keys(command);
   const kind = kinds.length === 1 ? kinds[0] : undefined;
-  const commands = intent.command as Readonly<
+  const commands = command as Readonly<
     Record<string, Readonly<Record<string, unknown>> | undefined>
   >;
   const body = (kind === undefined ? undefined : commands[kind]) ?? {};

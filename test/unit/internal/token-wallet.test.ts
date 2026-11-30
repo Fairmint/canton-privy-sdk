@@ -23,7 +23,6 @@ import {
 } from "../../../src/server.js";
 import { ruleCheck } from "../../../src/internal/rules.js";
 import { classifyLedgerFailure } from "../../../src/internal/ledger-errors.js";
-import { MINT_OFFER_REJECT_REASON } from "../../../src/internal/token-wallet.js";
 import {
   createEd25519Key,
   buildPreparedTransaction,
@@ -615,14 +614,31 @@ describe("token-wallet rules", () => {
     expect(parseCantonTokenCommand(nodeSdk.transfer())).not.toBeNull();
   });
 
-  it("refuse a mint offer rejection with any reason but node-sdk's", () => {
-    expect(MINT_OFFER_REJECT_REASON).toBe("Rejected by the holder");
+  it("allow a mint offer rejection with any bounded reason an approval can show", () => {
     expect(allowed(nodeSdk.rejectMintOffer())).toBe(true);
     expect(
       allowed(
         nodeSdk.rejectMintOffer({ reason: "Changed my mind", extraArgs: null }),
       ),
-    ).toBe(false);
+    ).toBe(true);
+    expect(
+      allowed(
+        nodeSdk.rejectMintOffer({ reason: "x".repeat(280), extraArgs: null }),
+      ),
+    ).toBe(true);
+    for (const reason of [
+      "",
+      "x".repeat(281),
+      "hidden\u200bspace",
+      "E\u0301",
+      7,
+      null,
+    ]) {
+      expect([
+        reason,
+        allowed(nodeSdk.rejectMintOffer({ reason, extraArgs: null })),
+      ]).toEqual([reason, false]);
+    }
   });
 
   it("refuse other shapes of the instruction, mint, burn and preapproval commands", () => {
@@ -1596,7 +1612,7 @@ describe("describeCantonPrivySigningIntent", () => {
       kind: "transaction",
       partyId: ALICE,
       commandId: "cmd-1",
-      command,
+      commands: [command],
       disclosedContracts: [],
       prepared: {
         protocol: "canton-privy-rpc",

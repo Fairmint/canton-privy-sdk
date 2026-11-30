@@ -52,12 +52,14 @@ export {
 
 // ---- H2: protocol ----
 export {
+  CNTN_TOKEN_ACTIONS,
   DEFAULT_TOKEN_ACTIONS,
-  parseCantonTokenCommand,
   type CantonInstrumentId,
   type CantonTokenAction,
   type CantonTokenCommand,
-} from "./internal/token-wallet.js";
+  type CantonTokenCommandOf,
+} from "./core/token-actions.js";
+export { parseCantonTokenCommand } from "./internal/token-wallet.js";
 export {
   type CantonPrivyApprovalPrompt,
   type CantonPrivySigningIntent,

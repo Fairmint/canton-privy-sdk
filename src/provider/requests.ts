@@ -201,7 +201,7 @@ export async function prepareExecuteAndWait<TContext>(
         kind: "transaction",
         partyId,
         commandId,
-        command,
+        commands: [command],
         disclosedContracts,
         ...(synchronizerId !== undefined ? { synchronizerId } : {}),
         ...(preference !== undefined

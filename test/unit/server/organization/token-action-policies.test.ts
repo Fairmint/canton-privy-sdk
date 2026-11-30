@@ -6,9 +6,9 @@ import {
   type Cip103Account,
   type Cip103Command,
   type CantonPrivySigningIntent,
+  CNTN_TOKEN_ACTIONS,
 } from "../../../../src/index.js";
 import {
-  CNTN_TOKEN_ACTIONS,
   cantonPrivyOrganizationTokenActions,
   type CantonLedgerRead,
   type CantonLedgerReader,
@@ -115,7 +115,7 @@ function transactionIntent(
     kind: "transaction",
     partyId: ORG,
     commandId: "org-1",
-    command,
+    commands: [command],
     disclosedContracts: [],
     prepared: {} as Extract<
       CantonPrivySigningIntent,
@@ -228,6 +228,29 @@ describe("cantonPrivyOrganizationTokenActions", () => {
       for (const intent of denied) {
         await expect(decide(intent)).resolves.toMatchObject({ allow: false });
       }
+    });
+
+    it("allows a list only when every command is a declared action its rule allows", async () => {
+      await expect(
+        decide(
+          transactionIntent(commands.acceptMintOffer(), {
+            commands: [
+              commands.acceptMintOffer(),
+              commands.createPreapproval(),
+            ],
+          }),
+        ),
+      ).resolves.toMatchObject({ allow: true });
+      await expect(
+        decide(
+          transactionIntent(commands.acceptMintOffer(), {
+            commands: [
+              commands.acceptMintOffer(),
+              commands.acceptTransferOffer(),
+            ],
+          }),
+        ),
+      ).resolves.toMatchObject({ allow: false });
     });
 
     it("denies every transaction while the party is not known, and allows only this party's topology", async () => {

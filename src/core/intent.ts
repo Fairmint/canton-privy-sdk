@@ -1,9 +1,7 @@
 /** Signing intents and the plain-language approval prompt the SDK writes for each. */
 
-import {
-  type CantonInstrumentId,
-  parseCantonTokenCommand,
-} from "../internal/token-wallet.js";
+import { parseCantonTokenCommand } from "../internal/token-wallet.js";
+import type { CantonInstrumentId } from "./token-actions.js";
 import type { Cip103Command, Cip103DisclosedContract } from "./cip103-types.js";
 import { CantonPrivyError } from "./errors.js";
 import {
@@ -33,8 +31,8 @@ export type CantonPrivySigningIntent =
       readonly kind: "transaction";
       readonly partyId: string;
       readonly commandId: string;
-      /** Exactly one command (Canton's interactive submission takes one). */
-      readonly command: Cip103Command;
+      /** The submission's commands, in order: at least one, at most 8. Today's backend submits exactly one. */
+      readonly commands: readonly [Cip103Command, ...Cip103Command[]];
       readonly disclosedContracts: readonly Cip103DisclosedContract[];
       /** The synchronizer the caller asked for, when it named one. */
       readonly synchronizerId?: string;
@@ -200,12 +198,17 @@ export function describeCantonPrivySigningIntent(
       marks,
     );
   }
-  const described = describeTokenWalletCommand(
-    parseCantonTokenCommand(intent.command),
-    intent.partyId,
-    options.knownContracts,
-    show,
-  );
+  // One command is described by what it does. A list is shown raw for now, in order.
+  const [only, ...rest] = intent.commands;
+  const described =
+    rest.length === 0
+      ? describeTokenWalletCommand(
+          parseCantonTokenCommand(only),
+          intent.partyId,
+          options.knownContracts,
+          show,
+        )
+      : null;
   if (described) {
     return prompt(
       described.title,
@@ -222,7 +225,7 @@ export function describeCantonPrivySigningIntent(
   }
   let raw: string;
   try {
-    raw = JSON.stringify(intent.command) ?? "null";
+    raw = JSON.stringify(rest.length === 0 ? only : intent.commands) ?? "null";
   } catch {
     raw = "(unreadable command)";
   }
@@ -240,7 +243,7 @@ export function describeCantonPrivySigningIntent(
       : "The wallet cannot describe this command. Review it before you approve.",
     [
       { label: "Party", value: show(intent.partyId) },
-      { label: "Command", value: command },
+      { label: rest.length === 0 ? "Command" : "Commands", value: command },
       {
         label: "Disclosed contracts",
         value: String(intent.disclosedContracts.length),

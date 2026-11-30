@@ -3,7 +3,7 @@
 import type {
   CantonInstrumentId,
   CantonTokenCommand,
-} from "../internal/token-wallet.js";
+} from "./token-actions.js";
 import type { Show } from "./intent-text.js";
 import {
   type CantonPrivyApprovalDetail,
@@ -28,8 +28,14 @@ export function describeTokenWalletCommand(
   const party = (value: string) => (value === partyId ? "you" : show(value));
   switch (command.action) {
     case "transfer": {
-      // The factory checks the admin it is asked to expect; one that is not the instrument's is shown raw.
-      if (command.expectedAdmin !== command.instrumentId.admin) return null;
+      // The factory checks the admin it is asked to expect; one that is not the instrument's is shown raw, and so is a
+      // transfer in another version of the standard.
+      if (
+        command.standard !== "v1" ||
+        command.expectedAdmin !== command.instrumentId.admin
+      ) {
+        return null;
+      }
       // "Your own" only when the signer is both sender and receiver; tokens of another sender are named as theirs.
       const mine = command.sender === partyId;
       const self = mine && command.receiver === partyId;
@@ -256,6 +262,11 @@ export function describeTokenWalletCommand(
         ],
       };
     }
+    case "allocation.allocate":
+    case "allocation.withdraw":
+    case "allocation.execute":
+      // No describer yet: the raw command is shown.
+      return null;
   }
 }
 

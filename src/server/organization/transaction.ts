@@ -213,7 +213,7 @@ export async function prepareCantonPrivyOrganizationTransaction<TAuth>(
       kind: "transaction",
       partyId: org.account.partyId,
       commandId,
-      command,
+      commands: [command],
       disclosedContracts,
       ...(synchronizerId !== undefined ? { synchronizerId } : {}),
       ...(preference !== undefined

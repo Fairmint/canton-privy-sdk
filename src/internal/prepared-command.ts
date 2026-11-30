@@ -7,7 +7,7 @@
  * Call it only on a transaction whose hash was recomputed and matched (`checkPreparedTransaction`): the hashing library
  * refuses any field its scheme does not cover, so everything read here is what the party signs.
  *
- * - The command is the transaction's single root node: an exercise as an `ExerciseCommand`, a create as a
+ * - The commands are the transaction's root nodes, in order (today exactly one root): an exercise as an `ExerciseCommand`, a create as a
  *   `CreateCommand`, with the node's own arguments in the Ledger JSON API's encoding. A template is named
  *   `#<package name>:<module>:<entity>` (the node carries its package name). An interface exercise is named by the
  *   interface, as node-sdk's commands name it: a token-standard interface the token-wallet reader knows by its
@@ -41,8 +41,8 @@ import {
   TRANSFER_FACTORY_INTERFACE,
   TRANSFER_INSTRUCTION_INTERFACE,
   TRANSFER_REASON_META_KEY,
-  type CantonInstrumentId,
 } from "./token-wallet.js";
+import type { CantonInstrumentId } from "../core/token-actions.js";
 
 /** DA's transfer offer (a token-standard `TransferInstruction`), node-sdk's `DA_REGISTRY_TEMPLATES.transferOffer`. */
 const DA_TRANSFER_OFFER_TEMPLATE =
@@ -63,22 +63,23 @@ const MAX_DATE_DAYS = 2_932_896;
 type Json =
   string | boolean | null | readonly Json[] | { readonly [key: string]: Json };
 
-/** What a transaction says: its command, and the registry contracts it consumes. */
-export interface PreparedCommand {
-  readonly command: Cip103Command;
+/** What a transaction says: its commands (one per root node, in order), and the registry contracts it consumes. */
+export interface PreparedCommands {
+  readonly commands: readonly [Cip103Command, ...Cip103Command[]];
   readonly knownContracts: CantonKnownContracts;
 }
 
 class Unreadable extends Error {}
 
 /**
- * The prepared transaction (the JSON API's base64) read back as one command and the known contracts it consumes, or
- * null when it is not one root create or exercise whose values read (a record field without its label, a time out of
- * Daml's range, deeper than {@link MAX_VALUE_DEPTH}, larger than a command the backend accepts). Never throws.
+ * The prepared transaction (the JSON API's base64) read back as its commands and the known contracts it consumes, or
+ * null when it is not exactly one root create or exercise whose values read (a record field without its label, a time
+ * out of Daml's range, deeper than {@link MAX_VALUE_DEPTH}, larger than a command the backend accepts). Today a
+ * transaction with more than one root is refused (null). Never throws.
  */
-export function readPreparedCommand(
+export function readPreparedCommands(
   preparedTransaction: string,
-): PreparedCommand | null {
+): PreparedCommands | null {
   try {
     const decoded = PreparedTransaction.fromBinary(
       base64ToBytes(preparedTransaction),
@@ -120,7 +121,7 @@ export function readPreparedCommand(
     const parsed = parseCip103Command(command);
     if (!parsed) return null;
     return Object.freeze({
-      command: parsed,
+      commands: Object.freeze([parsed] as const),
       knownContracts: knownContractsOf(decoded.metadata?.inputContracts ?? []),
     });
   } catch {

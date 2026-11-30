@@ -2,12 +2,133 @@
 
 ## Unreleased
 
+### Ledger-neutral core
+
+### Protocol and semantics
+
+### Privy capabilities
+
+### Developer experience
+
+## 0.2.0-rc.0
+
+The 1.0 contract (Phase 0): every public name is final, the surface is cut to what 1.0 keeps, errors follow one model,
+one server constructor takes the app's decisions in one `policy` object, and the token actions, the command union and
+the signing intent's command list are frozen. Nothing old is kept under another name. The organization wallets work
+merged since rc.18 is described after the list, in the names it was written with; the list says what each is now.
+
+### Breaking
+
+- **One wire protocol, `canton-privy-rpc` version 1**, in every request envelope and prepared operation (was
+  `canton-privy-cip103` and `canton-privy`): `CantonPrivyRpcOps`, `CantonPrivyRpcRequest`, `CantonPrivyRpcResponse`,
+  `CantonPrivyOperation`, `PROTOCOL_VERSION` (were `CantonPrivyCip103Op`, `CantonPrivyCip103Wire`,
+  `CantonPrivyCip103Response`, `CANTON_PRIVY_CIP103_PROTOCOL` and `CANTON_PRIVY_CIP103_PROTOCOL_VERSION`).
+  `cantonPrivyRpcHttpStatus` (was `cantonPrivyCip103HttpStatus`).
+- **Browser client**: `CantonPrivyTransport`, `createCantonPrivyFetchTransport` (options
+  `CantonPrivyFetchTransportOptions`) and the option `transport` everywhere in `/browser` and the session (were
+  `CantonPrivyCip103Client`, `createCantonPrivyFetchClient` and `backend`); `CantonPrivyTransportPurpose` (was
+  `CantonPrivyBackendPurpose`).
+- **Standard CIP-0103 names**: `Cip103Command`, `Cip103CommandKind`, `Cip103Account`, `Cip103DisclosedContract`,
+  `Cip103Provider`, `CIP103_ERROR_CODES`, `isCip103ErrorCode` (were `CantonPrivyCip103Command`, `...CommandKind`,
+  `...Account`, `...DisclosedContract`, `...Provider`, `CANTON_PRIVY_CIP103_ERROR_CODES`,
+  `isCantonPrivyCip103ErrorCode`); `CantonProviderError` (was `CantonPrivyCip103Error`). `createCantonPrivyProvider`
+  (`/browser`, options `CantonPrivyProviderOptions`) was `createCantonPrivyCip103Provider`.
+- **Ledger ports**: `CantonLedgerPort`, `CantonPartyPort`, `CantonLedgerReader`, `CantonLedgerRead`,
+  `CantonHashingScheme` (were `CantonPrivyCip103Ledger`, `CantonPrivyPartyLedger`, `CantonPrivyCip103LedgerReader`,
+  `CantonPrivyCip103Read`, `CantonPrivyCip103HashingScheme`). `/node-sdk`: `createNodeSdkLedgerPort` and
+  `createNodeSdkPartyPort`, with `CantonPrivyNodeSdkLedgerPortOptions` and `CantonPrivyNodeSdkPartyPortOptions` (were
+  `createNodeSdkCip103Ledger` and `createNodeSdkPartyLedger`).
+- **Wallet kinds `"user"` and `"server"`** (were `"user-signed"` and `"privy-managed"`); an organization is a `"server"`
+  wallet whose owner is a key quorum. `createCantonPrivyUserWallet`, `CantonPrivyUserWallet`,
+  `CantonPrivyUserWalletOptions` (were `createCantonPrivyUserSignedWallet`, `CantonPrivyUserSignedWallet`); the
+  server-wallet names `CantonPrivyServerWalletSpec`, `CantonPrivyServerWallet`, `CantonPrivyServerWalletAuth`,
+  `CantonPrivyServerWalletAdapter`, `PrivyServerWalletRecord`, `PrivyServerWalletPolicy`,
+  `PrivyServerWalletPolicyDecision`, `PrivyAuthorizationKeyRef` (were `CantonPrivyManagedWallet`,
+  `CantonPrivyManagedAuth`, `PrivyManagedWalletAdapter`, `PrivyManagedWalletRecord`, `PrivyManagedCantonPolicy`,
+  `PrivyManagedPolicyDecision`, `PrivyManagedAuthorizationKeyRef`); `/privy-node`'s
+  `createPrivyNodeServerWalletAdapter` and `PrivyNodeServerWalletAdapterOptions` (were
+  `createPrivyNodeManagedWalletAdapter` and `PrivyNodeManagedWalletAdapterOptions`).
+- **`networkId` everywhere** (the server took `network`).
+- **Keys are named by their encoding**: `publicKeyDer` (base64 DER SPKI; was `publicKeyBase64` and
+  `publicKeyDerBase64`), and `privyCantonWalletPublicKeyDer` (was `privyCantonWalletPublicKeyBase64`).
+- **Times are `...AtMs` numbers in the API** (`expiresAtMs`, `maxRecordTimeMs` on the server-wallet adapter, the
+  organization statuses and the browser ticket check); ISO strings stay on the wire only.
+- **Protocol-generic types take the `Canton` prefix, and nothing is prefix-less**: `CantonInstrumentId`,
+  `CantonKnownContracts`, `CantonKnownTransferOffer` (were `CantonPrivyInstrumentId`, ...);
+  `hasLinkedPrivyCantonEmbeddedWallet` (was `hasLinkedCantonEmbeddedWallet`), `CantonPrivyStorageLike` (was
+  `StorageLike`).
+- **Token actions are the frozen `CantonTokenAction` names** (`transfer`, `transfer.accept`, `transfer.reject`,
+  `transfer.withdraw`, `mintOffer.accept`, `mintOffer.reject`, `burn.request`, `burn.cancel`, `preapproval.create`,
+  `preapproval.remove`, `lock.release`, and the opt-in `allocation.allocate`, `allocation.withdraw`,
+  `allocation.execute`; were node-sdk's method names), exported from the root with `CantonTokenCommand`,
+  `CantonTokenCommandOf`, `parseCantonTokenCommand`, `DEFAULT_TOKEN_ACTIONS` and `CNTN_TOKEN_ACTIONS` (were
+  `CantonPrivyTokenWalletAction`, `CantonPrivyTokenWalletCommand`, `CantonPrivyTokenWalletCommandOf` on `/server`,
+  `parseCantonPrivyTokenWalletCommand`, `CANTON_PRIVY_TOKEN_WALLET_ACTIONS` and `/server`'s
+  `CANTON_PRIVY_ORGANIZATION_TOKEN_ACTIONS`). `CantonTokenCommand` has one variant per action, so
+  `CantonTokenCommandOf<A>` is `Extract<CantonTokenCommand, { action: A }>`. Both lists are frozen `as const` tuples.
+- **A transfer command says its standard**: `standard: "v1" | "v2"`, `expectedAdmin` only for V1 (now optional on the
+  type), `actors` for V2. The reader reads V1 today; the rules and the describer accept only V1.
+- **A mint offer rejection may carry any reason** an approval can show exactly (bounded text, at most 280 characters,
+  no hidden characters, in NFC), no longer only node-sdk's fixed `"Rejected by the holder"`; the rules allow it and the
+  prompt shows it. `MINT_OFFER_REJECT_REASON` is gone.
+- **The signing intent carries a command list**: a transaction intent has `commands` (a non-empty list, at most 8, in
+  order) instead of `command`. A server wallet's or organization's policy reads `intent.commands`; today's backend still
+  submits one command. One command is described as before; a list is shown as raw JSON, in order.
+- **Command rules**: one `TOKEN_WALLET_ACTIONS` map (the `CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES` array and
+  `..._ACTION_RULES` map are gone), `CantonRule`, `CantonRuleInput`, `CantonBurnPolicy`, `allowChoices` (options
+  `AllowChoicesOptions`) and `tokenStandardPolicy` (options `TokenStandardPolicyOptions`) (were
+  `CantonPrivyCip103CommandRule`, `CantonPrivyCip103RuleInput`, `CantonPrivyBurnPolicy`, `allowCantonPrivyCip103Choices`
+  and `cantonPrivyTokenWalletPolicy`). Both policies return a `CantonPrivyCommandPolicy` and read the ledger from the
+  policy's input.
+- **Surface cut.** The root no longer exports `bytesToBase64`, `base64ToBytes`, `hexToBytes`,
+  `deriveCantonPrivyPartyId` (use `@fairmint/canton-protocol`'s `buildExternalPartyId`), `normalizePrivySignatureBytes`,
+  `privyCantonPublicKeyToBase64` (the one key helper is `privyCantonWalletPublicKeyDer`), or the tuning constants
+  (`CANTON_PRIVY_MAX_PREPARED_TTL_MS`, `CANTON_PRIVY_CIP103_MAX_REASON_LENGTH`, `CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH`,
+  `CANTON_PRIVY_MAX_NEW_PARTY_HINT_LENGTH`, `CANTON_PRIVY_DEFAULT_PARTY_HINT`); it keeps `DEFAULT_PREPARED_TTL_MS` (was
+  `CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS`) and `PROTOCOL_VERSION`. `/server` no longer exports
+  `CANTON_PRIVY_CIP103_CLOCK_SKEW_MS`, `CANTON_PRIVY_CIP103_DEDUPLICATION_MARGIN_MS`,
+  `CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS`, `CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS`,
+  `CANTON_PRIVY_ORGANIZATION_SIGNERS_MAX_TTL_MS` or `NonEmptyStrings`; `/node-sdk` no longer exports
+  `CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS`. The party-picker helpers (`validateCantonPrivyPartyHint`,
+  `cantonPrivyPartyChoices`, `preferredCantonPrivyParty`, `cantonPrivyCreatePartyBlocker`, `CantonPrivyPartyChoice`,
+  `CantonPrivyPartyHintError`, `CantonPrivyPartyPolicy`) move from the root to `/browser`. Every public function that
+  takes options has an exported `...Options` type.
+- **One error model.** `CantonProviderError` (a numeric CIP-0103 code) is thrown only from `provider.request`;
+  onboarding, listing, the session, server wallets and organizations throw only `CantonPrivyError`, wrapping a backend
+  failure with its `rpcCode`. Both carry `outcome` (`"not-submitted" | "unknown" | "rejected"`), `category`, and
+  optionally `cantonErrorId`, `reason` and `retryAfterMs`. `CANTON_PRIVY_ERROR_CODES`, `CANTON_PRIVY_ERROR_PHASES`,
+  `CANTON_PRIVY_ERROR_CATEGORIES` and `CANTON_PRIVY_ERROR_OUTCOMES` are exported `as const` arrays (append-only), with
+  the codes reserved for 1.0 and the phase `"backend"`. `CantonPrivyErrorCategory` (was
+  `CantonPrivyCip103ErrorCategory`) lives with them. A server wallet's policy denial is `MANAGED_POLICY_DENIED`; hash and
+  content refusals carry `data.category: "integrity"`; a 429 carries `data.retryAfterMs`.
+- **One server constructor.** `createCantonPrivyServer(options)` (`CantonPrivyServerOptions`) replaces
+  `createCantonPrivyCip103Backend` (`CantonPrivyCip103Backend` is gone) and the old request handler
+  (`CantonPrivyServerCaller` and `CantonPrivyServerAllocateInput` are gone), and returns `{ handle(request, { caller? }),
+call(body, caller), serverWallet(spec), organization(spec) }`; a given `caller` skips `authenticate`. The free functions of server wallets and organizations
+  (`createCantonPrivyCip103Provider` and `onboardCantonPrivyParty` on `/server`, `createCantonPrivyOrganizationWallet`,
+  and the `propose`, `approve`, `reject`, `resume`, `recover`, `prepare` and `open` functions of organization
+  transactions, parties and signers) are reached only through `server.serverWallet(spec)` and
+  `server.organization(spec)` (`CantonPrivyOrganizationSpec`, `CantonPrivyOrganization`).
+- **The app's decisions are one `policy` object** (`CantonPrivyPolicy`), with the same semantics: `writes`, `account`
+  (was `resolveAccount`; `CantonPrivyAccount` keeps the organization marker, was `CantonPrivyCip103ResolvedAccount`),
+  `commands` (one `CantonPrivyCommandPolicy.check` over the whole command list, answering allow, deny, or allow with
+  `replaceDisclosedContracts`; replaces `authorizeCommand` and `authorize`, and `CantonPrivyCip103AuthorizeInput` and
+  `CantonPrivyCip103CommandCheckInput` become `CantonPrivyCommandCheckInput`), `party` (`allow`, `allocate`,
+  `onAllocated`; were `onboarding.authorizeParty`, `allocate`, `onAllocated`) and `organization.actor` (was
+  `organization.authorizeActor`). The burn hook (`tokenWallet.burn`) is only `tokenStandardPolicy({ burn })`. The server
+  forwards a policy's `replaceDisclosedContracts` to the ledger port. `privy` is the server-wallet adapter option.
+  `onError` receives a `CantonPrivyServerErrorEvent` (`CantonPrivyCip103ErrorEvent` is gone).
+- **The prepared-transaction reader returns a list** (internal, used by the browser's organization-ticket check): one
+  command per root node, still refusing more than one root.
+
+### Organization wallets
+
 Organization wallets are complete: an organization creates its wallet, onboards its party, takes CNTN token actions
 without the app naming a template, changes its signers, and lets members check a ticket in the browser before they
 approve. Every write of an organization's account goes through the backend's actor hook, also when the backend is served
 over HTTP, and the backend refuses every operation prepared under signers that have since changed.
 
-### Added
+#### Added
 
 - **`createCantonPrivyOrganizationWallet({ wallet, signal? })`** (`/server`): finds or creates the quorum-owned Privy
   wallet (the adapter's `createKeyQuorumWallet`) by the SDK's own external ID and idempotency key, checks it exactly,
@@ -54,7 +175,7 @@ over HTTP, and the backend refuses every operation prepared under signers that h
 - **`organizationAction` `close` takes an `executed` intent**: a signed intent the SDK refused to submit. It closes
   without asking `authorizeActor` once the organization's signers changed since prepare, and otherwise as any live close.
 
-### Breaking
+#### Breaking
 
 - **The backend's `organization` needs `keyQuorum`**: `({ auth, account, kind }) => PrivyKeyQuorumOwner`, the
   organization's signers as the app declares them now. An organization `prepare` or `prepareParty` keeps its digest in

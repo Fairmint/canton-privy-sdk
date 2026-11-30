@@ -25,9 +25,10 @@ import {
 } from "../../src/server.js";
 import { onboardCantonPrivyParty as onboardManagedParty } from "../../src/server/managed/onboarding.js";
 import {
-  createNodeSdkPartyPort,
-  type CantonPrivyNodeSdkLedgerClient,
-} from "../../src/node-sdk.js";
+  createTestPartyPort,
+  testLedgerApiError,
+  type TestLedgerApi,
+} from "../support/ledger.js";
 import {
   AUDIENCE,
   SECRET,
@@ -821,32 +822,28 @@ describe("party hint helpers", () => {
   });
 });
 
-describe("createNodeSdkPartyPort", () => {
-  function fakeClient(
-    answers: {
-      readonly post?: (url: string, body: unknown) => unknown;
-      readonly get?: (url: string) => unknown;
+describe("createTestPartyPort", () => {
+  function fakeLedgerApi(
+    initial: {
+      readonly post?: (path: string, body: unknown) => unknown;
+      readonly get?: (path: string) => unknown;
     } = {},
   ) {
-    const posts: { url: string; body: unknown; options: unknown }[] = [];
+    const posts: { path: string; body: unknown }[] = [];
     const gets: string[] = [];
-    const client: CantonPrivyNodeSdkLedgerClient = {
-      getApiUrl: () => "https://participant.example",
-      makeGetRequest: async <T>(url: string) => {
-        gets.push(url);
-        return (answers.get?.(url) ?? {}) as T;
-      },
-      makePostRequest: async <T, Body = unknown>(
-        url: string,
-        body: Body,
-        _config?: unknown,
-        options?: unknown,
-      ) => {
-        posts.push({ url, body, options });
-        return (answers.post?.(url, body) ?? {}) as T;
-      },
+    const answers: {
+      post?: (path: string, body: unknown) => unknown;
+      get?: (path: string) => unknown;
+    } = { ...initial };
+    const ledgerApi: TestLedgerApi = async (request) => {
+      if (request.method === "get") {
+        gets.push(request.path);
+        return answers.get?.(request.path) ?? {};
+      }
+      posts.push({ path: request.path, body: request.body });
+      return answers.post?.(request.path, request.body) ?? {};
     };
-    return { client, posts, gets };
+    return { ledgerApi, posts, gets, answers };
   }
 
   async function partyInput() {
@@ -861,9 +858,9 @@ describe("createNodeSdkPartyPort", () => {
     };
   }
 
-  it("generates the topology for the DER key as a read, and returns the multi-hash as hex", async () => {
+  it("generates the topology for the DER key, and returns the multi-hash as hex", async () => {
     const input = await partyInput();
-    const { client, posts } = fakeClient({
+    const { ledgerApi, posts } = fakeLedgerApi({
       post: () => ({
         partyId: input.partyId,
         publicKeyFingerprint: input.publicKeyFingerprint,
@@ -871,14 +868,14 @@ describe("createNodeSdkPartyPort", () => {
         multiHash: bytesToBase64(new Uint8Array([0x12, 0x20, 0xab])),
       }),
     });
-    const ledger = createNodeSdkPartyPort({ ledgerClient: client });
+    const ledger = createTestPartyPort({ ledgerApi: ledgerApi });
     await expect(ledger.generateTopology(input)).resolves.toEqual({
       partyId: input.partyId,
       multiHashHex: "1220ab",
       topologyTransactions: ["dHgx", "dHgy"],
     });
     expect(posts[0]).toEqual({
-      url: "https://participant.example/v2/parties/external/generate-topology",
+      path: "/v2/parties/external/generate-topology",
       body: {
         synchronizer: "sync::1220",
         partyHint: "alice",
@@ -890,13 +887,12 @@ describe("createNodeSdkPartyPort", () => {
         localParticipantObservationOnly: false,
         confirmationThreshold: 0,
       },
-      options: { requestSemantics: "read" },
     });
   });
 
   it("accepts a matching topology that leaves out the redundant fingerprint", async () => {
     const input = await partyInput();
-    const { client } = fakeClient({
+    const { ledgerApi } = fakeLedgerApi({
       post: () => ({
         partyId: input.partyId,
         topologyTransactions: ["dHg="],
@@ -904,7 +900,7 @@ describe("createNodeSdkPartyPort", () => {
       }),
     });
     await expect(
-      createNodeSdkPartyPort({ ledgerClient: client }).generateTopology(input),
+      createTestPartyPort({ ledgerApi: ledgerApi }).generateTopology(input),
     ).resolves.toMatchObject({ partyId: input.partyId });
   });
 
@@ -914,7 +910,7 @@ describe("createNodeSdkPartyPort", () => {
       { partyId: `mallory::${input.publicKeyFingerprint}` },
       { publicKeyFingerprint: "1220ff" },
     ]) {
-      const { client } = fakeClient({
+      const { ledgerApi } = fakeLedgerApi({
         post: () => ({
           partyId: input.partyId,
           publicKeyFingerprint: input.publicKeyFingerprint,
@@ -924,9 +920,7 @@ describe("createNodeSdkPartyPort", () => {
         }),
       });
       await expect(
-        createNodeSdkPartyPort({ ledgerClient: client }).generateTopology(
-          input,
-        ),
+        createTestPartyPort({ ledgerApi: ledgerApi }).generateTopology(input),
       ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
     }
   });
@@ -936,8 +930,8 @@ describe("createNodeSdkPartyPort", () => {
     let answer: () => unknown = () => {
       throw new Error("participant unavailable");
     };
-    const { client, gets } = fakeClient({ get: () => answer() });
-    const ledger = createNodeSdkPartyPort({ ledgerClient: client });
+    const { ledgerApi, gets } = fakeLedgerApi({ get: () => answer() });
+    const ledger = createTestPartyPort({ ledgerApi: ledgerApi });
     await expect(ledger.participantId()).rejects.toThrow(
       "participant unavailable",
     );
@@ -945,8 +939,8 @@ describe("createNodeSdkPartyPort", () => {
     await expect(ledger.participantId()).resolves.toBe(uid);
     await expect(ledger.participantId()).resolves.toBe(uid);
     expect(gets).toEqual([
-      "https://participant.example/v2/parties/participant-id",
-      "https://participant.example/v2/parties/participant-id",
+      "/v2/parties/participant-id",
+      "/v2/parties/participant-id",
     ]);
     for (const participantId of [
       `PAR::${uid}`,
@@ -956,15 +950,15 @@ describe("createNodeSdkPartyPort", () => {
       42,
       undefined,
     ]) {
-      const bad = fakeClient({ get: () => ({ participantId }) });
+      const bad = fakeLedgerApi({ get: () => ({ participantId }) });
       await expect(
-        createNodeSdkPartyPort({ ledgerClient: bad.client }).participantId(),
+        createTestPartyPort({ ledgerApi: bad.ledgerApi }).participantId(),
         String(participantId),
       ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
     }
   });
 
-  it("allocates with the signed multi-hash as a mutation, and checks the party", async () => {
+  it("allocates with the signed multi-hash, and checks the party", async () => {
     const input = await partyInput();
     const allocation = {
       ...input,
@@ -973,17 +967,17 @@ describe("createNodeSdkPartyPort", () => {
       topologyTransactions: ["dHgx", "dHgy"],
       submissionId: "op-1",
     };
-    const { client, posts } = fakeClient({
+    const { ledgerApi, posts } = fakeLedgerApi({
       post: () => ({ partyId: input.partyId }),
     });
     await expect(
-      createNodeSdkPartyPort({
-        ledgerClient: client,
+      createTestPartyPort({
+        ledgerApi: ledgerApi,
         identityProviderId: "idp",
       }).allocate(allocation),
     ).resolves.toEqual({ outcome: "created" });
     expect(posts[0]).toEqual({
-      url: "https://participant.example/v2/parties/external/allocate",
+      path: "/v2/parties/external/allocate",
       body: {
         synchronizer: "sync::1220",
         identityProviderId: "idp",
@@ -1000,46 +994,43 @@ describe("createNodeSdkPartyPort", () => {
           },
         ],
       },
-      options: undefined,
     });
     // Without userId the body carries none (Canton then grants no rights); with one, it names that user.
     expect(posts[0]?.body).not.toHaveProperty("userId");
-    const granted = fakeClient({ post: () => ({ partyId: input.partyId }) });
-    await createNodeSdkPartyPort({
-      ledgerClient: granted.client,
+    const granted = fakeLedgerApi({ post: () => ({ partyId: input.partyId }) });
+    await createTestPartyPort({
+      ledgerApi: granted.ledgerApi,
       userId: "app-user",
     }).allocate(allocation);
     expect(granted.posts[0]?.body).toMatchObject({ userId: "app-user" });
-    const blank = fakeClient({ post: () => ({ partyId: input.partyId }) });
-    await createNodeSdkPartyPort({
-      ledgerClient: blank.client,
+    const blank = fakeLedgerApi({ post: () => ({ partyId: input.partyId }) });
+    await createTestPartyPort({
+      ledgerApi: blank.ledgerApi,
       userId: "",
     }).allocate(allocation);
     expect(blank.posts[0]?.body).not.toHaveProperty("userId");
     // Trimmed like the transaction port's userId, so the grant names the user that later prepares and executes.
-    const padded = fakeClient({ post: () => ({ partyId: input.partyId }) });
-    await createNodeSdkPartyPort({
-      ledgerClient: padded.client,
+    const padded = fakeLedgerApi({ post: () => ({ partyId: input.partyId }) });
+    await createTestPartyPort({
+      ledgerApi: padded.ledgerApi,
       userId: "  app-user \t",
     }).allocate(allocation);
     expect(padded.posts[0]?.body).toMatchObject({ userId: "app-user" });
     expect(() =>
-      createNodeSdkPartyPort({
-        ledgerClient: granted.client,
+      createTestPartyPort({
+        ledgerApi: granted.ledgerApi,
         userId: "app\nuser",
       }),
     ).toThrowError(/userId is invalid/u);
     expect(() =>
-      createNodeSdkPartyPort({
-        ledgerClient: granted.client,
+      createTestPartyPort({
+        ledgerApi: granted.ledgerApi,
         userId: 7 as unknown as string,
       }),
     ).toThrowError(/userId must be a string/u);
-    const other = fakeClient({ post: () => ({ partyId: "mallory::1220" }) });
+    const other = fakeLedgerApi({ post: () => ({ partyId: "mallory::1220" }) });
     await expect(
-      createNodeSdkPartyPort({ ledgerClient: other.client }).allocate(
-        allocation,
-      ),
+      createTestPartyPort({ ledgerApi: other.ledgerApi }).allocate(allocation),
     ).rejects.toMatchObject({ code: "TRANSPORT_INVALID_RESPONSE" });
   });
 
@@ -1052,13 +1043,13 @@ describe("createNodeSdkPartyPort", () => {
       topologyTransactions: ["dHg="],
       submissionId: "op-1",
     };
-    const conflict = Object.assign(new Error("conflict"), {
-      status: 409,
-      context: { code: "ALREADY_EXISTS" },
+    const conflict = testLedgerApiError(409, {
+      message: "conflict",
+      code: "ALREADY_EXISTS",
     });
     const throwing = (lookup: unknown) => {
-      const fake = fakeClient({ get: () => lookup });
-      fake.client.makePostRequest = async () => {
+      const fake = fakeLedgerApi({ get: () => lookup });
+      fake.answers.post = () => {
         throw conflict;
       };
       return fake;
@@ -1067,52 +1058,50 @@ describe("createNodeSdkPartyPort", () => {
       partyDetails: [{ party: input.partyId, isLocal: true }],
     });
     await expect(
-      createNodeSdkPartyPort({ ledgerClient: found.client }).allocate(
-        allocation,
-      ),
+      createTestPartyPort({ ledgerApi: found.ledgerApi }).allocate(allocation),
     ).resolves.toEqual({ outcome: "already-existed" });
     expect(found.gets).toEqual([
-      `https://participant.example/v2/parties/${encodeURIComponent(input.partyId)}`,
+      `/v2/parties/${encodeURIComponent(input.partyId)}`,
     ]);
     // The lookup names the same identity provider the allocation does.
     const scoped = throwing({
       partyDetails: [{ party: input.partyId, isLocal: true }],
     });
     await expect(
-      createNodeSdkPartyPort({
-        ledgerClient: scoped.client,
+      createTestPartyPort({
+        ledgerApi: scoped.ledgerApi,
         identityProviderId: "idp-1",
       }).allocate(allocation),
     ).resolves.toEqual({ outcome: "already-existed" });
     expect(scoped.gets).toEqual([
-      `https://participant.example/v2/parties/${encodeURIComponent(input.partyId)}?identity-provider-id=idp-1`,
+      `/v2/parties/${encodeURIComponent(input.partyId)}?identity-provider-id=idp-1`,
     ]);
     // A party that exists but is not hosted on this participant is never confirmed.
     const notHosted = throwing({
       partyDetails: [{ party: input.partyId, isLocal: false }],
     });
     await expect(
-      createNodeSdkPartyPort({ ledgerClient: notHosted.client }).allocate(
+      createTestPartyPort({ ledgerApi: notHosted.ledgerApi }).allocate(
         allocation,
       ),
     ).rejects.toBe(conflict);
     const missing = throwing({ partyDetails: [] });
     await expect(
-      createNodeSdkPartyPort({ ledgerClient: missing.client }).allocate(
+      createTestPartyPort({ ledgerApi: missing.ledgerApi }).allocate(
         allocation,
       ),
     ).rejects.toBe(conflict);
     // A 409 that is not ALREADY_EXISTS (an overloaded participant) is not looked up.
-    const overloaded = fakeClient();
-    const backpressure = Object.assign(new Error("busy"), {
-      status: 409,
-      context: { code: "SEQUENCER_BACKPRESSURE" },
+    const overloaded = fakeLedgerApi();
+    const backpressure = testLedgerApiError(409, {
+      message: "busy",
+      code: "SEQUENCER_BACKPRESSURE",
     });
-    overloaded.client.makePostRequest = async () => {
+    overloaded.answers.post = () => {
       throw backpressure;
     };
     await expect(
-      createNodeSdkPartyPort({ ledgerClient: overloaded.client }).allocate(
+      createTestPartyPort({ ledgerApi: overloaded.ledgerApi }).allocate(
         allocation,
       ),
     ).rejects.toBe(backpressure);
@@ -1122,18 +1111,14 @@ describe("createNodeSdkPartyPort", () => {
   it("looks the party up: 404 is not found, isLocal false is not hosted here, other errors pass through", async () => {
     const input = await partyInput();
     const lookup = (answer: () => unknown) => {
-      const fake = fakeClient();
-      fake.client.makeGetRequest = async <T>(url: string) => {
-        fake.gets.push(url);
-        return answer() as T;
-      };
-      return createNodeSdkPartyPort({ ledgerClient: fake.client }).findParty(
+      const fake = fakeLedgerApi({ get: answer });
+      return createTestPartyPort({ ledgerApi: fake.ledgerApi }).findParty(
         input,
       );
     };
     await expect(
       lookup(() => {
-        throw Object.assign(new Error("not found"), { status: 404 });
+        throw testLedgerApiError(404, { message: "not found" });
       }),
     ).resolves.toEqual({ exists: false });
     await expect(

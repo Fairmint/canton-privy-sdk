@@ -1,4 +1,7 @@
-/** Test fixtures shared by the provider, onboarding and managed-wallet suites. */
+/**
+ * Test fixtures shared by the provider, onboarding and managed-wallet suites. The ports over an in-memory Ledger JSON
+ * API are in `./ledger.ts`. Frozen at Phase 0: helper names and signatures never change, only implementations.
+ */
 
 import { PreparedTransaction } from "@canton-network/core-ledger-proto";
 import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
@@ -242,7 +245,7 @@ export async function buildPreparedTransaction(input: {
 }
 
 /**
- * A participant in memory. Like `createNodeSdkLedgerPort`, it prepares under the requested scheme (or `scheme`, a
+ * A participant in memory, as a mocked {@link CantonLedgerPort}. Like a real ledger port, it prepares under the requested scheme (or `scheme`, a
  * participant answering another) and, under V3, writes the backend's required `maxRecordTime` into the transaction's
  * metadata. It prepares at `now()` (the backend's clock in tests with a fixed one).
  */
@@ -277,11 +280,15 @@ export function createTestLedger(
   const read = vi.fn<CantonLedgerPort["read"]>(async () => ({
     offset: 5,
   }));
-  return { prepareSubmission, executeSubmissionAndWait, read };
+  return {
+    prepareSubmission,
+    executeSubmissionAndWait,
+    read,
+  } satisfies CantonLedgerPort;
 }
 
 /**
- * A participant's party onboarding in memory. `allocate` is idempotent. `generateTopology` returns the real topology a
+ * A participant's party onboarding in memory, as a mocked {@link CantonPartyPort}. `allocate` is idempotent. `generateTopology` returns the real topology a
  * Canton 3.7 participant generates for the key and hint (proto v31, or v30 with `protoVersion: 30`), hosted on
  * {@link TEST_PARTICIPANT_UID}, with the visualizer oracle's multi-hash: deterministic for a party, as Canton's is, so
  * a repeat onboarding signs the same hash. `findParty` looks a party up exactly and `listParties` lists every known
@@ -351,7 +358,7 @@ export function createTestPartyLedger(
     parties,
     findPartyMock: findParty,
     listPartiesMock: listParties,
-  };
+  } satisfies CantonPartyPort & Record<string, unknown>;
 }
 
 export type TestAuth =
