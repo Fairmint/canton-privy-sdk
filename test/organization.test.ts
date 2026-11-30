@@ -12,6 +12,7 @@ import {
   CantonPrivyError,
   bytesToBase64,
   deriveCantonPrivyStableId,
+  type CantonPrivyCip103Account,
   type CantonPrivyCip103Command,
 } from "../src/index.js";
 import {
@@ -19,18 +20,29 @@ import {
   approveCantonPrivyOrganizationTransaction,
   createCantonPrivyCip103Backend,
   createCantonPrivyCip103Provider,
+  createCantonPrivyOrganizationWallet,
   createInMemoryCantonPrivyReplayStore,
   onboardCantonPrivyParty,
+  proposeCantonPrivyOrganizationParty,
   proposeCantonPrivyOrganizationTransaction,
   rejectCantonPrivyOrganizationTransaction,
   resumeCantonPrivyOrganizationTransaction,
+  type CantonPrivyCip103ResolvedAccount,
   type CantonPrivyManagedWallet,
   type CantonPrivyOrganizationTicket,
   type PrivyKeyQuorumOwner,
   type PrivyManagedWalletAdapter,
   type PrivyManagedWalletRecord,
 } from "../src/server.js";
-import { AUDIENCE, SECRET, SYNCHRONIZER, createEd25519Key } from "./support.js";
+import {
+  AUDIENCE,
+  SECRET,
+  SYNCHRONIZER,
+  createAuthorizationKey,
+  createEd25519Key,
+  createManagedAdapter,
+  managedWallet,
+} from "./support.js";
 import { createCantonPrivyOperationIssuer } from "../src/internal/issuer.js";
 import {
   ALICE,
@@ -203,32 +215,48 @@ describe("organization wallet checks", () => {
 });
 
 describe("organization wallet creation", () => {
-  const onboard = (
+  const create = (
     env: Awaited<ReturnType<typeof setup>>,
     wallet: CantonPrivyManagedWallet = env.wallet,
+    signal?: AbortSignal,
   ) =>
-    onboardCantonPrivyParty({
-      ...env.base(ALICE),
+    createCantonPrivyOrganizationWallet({
       wallet,
-      allowCreate: true,
-      partyHint: "acme",
-      requestId: "onboard-acme",
-      approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
+      ...(signal ? { signal } : {}),
     });
+  /** The backend was never asked anything: wallet creation is the app's decision, before any party exists. */
+  const expectBackendUntouched = (
+    env: Awaited<ReturnType<typeof setup>>,
+    label?: string,
+  ) => {
+    expect(env.resolveAccount, label).not.toHaveBeenCalled();
+    expect(env.authorizeActor, label).not.toHaveBeenCalled();
+    expect(env.partyLedger.findParty, label).not.toHaveBeenCalled();
+    expect(env.policy.authorize, label).not.toHaveBeenCalled();
+    expect(env.privy.adapter.rawSign, label).not.toHaveBeenCalled();
+  };
 
-  it("creates a missing organization wallet owned by the quorum, with its signers and policies, then onboards", async () => {
+  it("creates a missing organization wallet owned by the quorum, with its signers and policies, then onboarding finds it", async () => {
     const env = await setup();
     env.privy.adapter.findWalletByExternalId.mockResolvedValueOnce(null);
     env.privy.setAdditionalSigners(["kq-delegate"]);
     const wallet = { ...env.wallet, additionalSignerIds: ["kq-delegate"] };
-    await expect(onboard(env, wallet)).resolves.toMatchObject({
-      partyId: env.partyId,
-      outcome: "created",
+    const created = await create(env, wallet);
+    expect(created).toEqual({
+      walletId: "org-wallet",
+      publicKeyBase64: expect.any(String),
+      publicKeyFingerprint: env.key.fingerprint,
     });
+    // The key in the SDK's canonical form, the one every party result carries.
+    expect(
+      Buffer.from(created.publicKeyBase64, "base64").subarray(-32),
+    ).toEqual(Buffer.from(env.key.publicKeyBase64, "base64"));
     expect(env.privy.adapter.createKeyQuorumWallet).toHaveBeenCalledTimes(1);
     expect(env.privy.adapter.createKeyQuorumWallet).toHaveBeenCalledWith(
       expect.objectContaining({
-        externalId: expect.any(String),
+        externalId: deriveCantonPrivyStableId("canton_privy", [
+          "devnet/org/acme",
+        ]),
         displayName: "Acme treasury",
         ownerKeyQuorumId: "kq-acme",
         additionalSignerIds: ["kq-delegate"],
@@ -237,12 +265,53 @@ describe("organization wallet creation", () => {
       }),
     );
     expect(env.privy.adapter.createWallet).not.toHaveBeenCalled();
-    expect(env.policy.authorize).toHaveBeenCalledTimes(1);
-    expect(env.privy.adapter.rawSign).toHaveBeenCalledTimes(1);
-    expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
+    expectBackendUntouched(env);
+
+    await expect(
+      onboardCantonPrivyParty({
+        ...env.base(ALICE),
+        wallet,
+        allowCreate: false,
+        partyHint: "acme",
+        requestId: "onboard-acme",
+        approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
+      }),
+    ).resolves.toMatchObject({ partyId: env.partyId, outcome: "created" });
+    expect(env.privy.adapter.createKeyQuorumWallet).toHaveBeenCalledTimes(1);
   });
 
-  it("ends onboarding on cancellation when the wallet adapter ignores the signal and never answers", async () => {
+  it("finds the wallet on a repeat, and creates with the same idempotency key after a lost answer", async () => {
+    const env = await setup();
+    // A repeat after the wallet exists finds it: nothing is created.
+    await expect(create(env)).resolves.toMatchObject({
+      walletId: "org-wallet",
+    });
+    expect(env.privy.adapter.createKeyQuorumWallet).not.toHaveBeenCalled();
+
+    // The create's answer is lost (Privy may have created it): the retry carries the same idempotency key.
+    env.privy.adapter.findWalletByExternalId
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null);
+    env.privy.adapter.createKeyQuorumWallet.mockRejectedValueOnce(
+      new Error("socket hang up"),
+    );
+    await expect(create(env)).rejects.toMatchObject({
+      code: "PRIVY_UNAVAILABLE",
+      retryable: true,
+    });
+    await expect(create(env)).resolves.toMatchObject({
+      walletId: "org-wallet",
+    });
+    const [first, second] =
+      env.privy.adapter.createKeyQuorumWallet.mock.calls.map(
+        ([input]) => input.idempotencyKey,
+      );
+    expect(first).toEqual(expect.any(String));
+    expect(second).toBe(first);
+    expectBackendUntouched(env);
+  });
+
+  it("ends on cancellation when the wallet adapter ignores the signal and never answers", async () => {
     for (const stalled of [
       "findWalletByExternalId",
       "createKeyQuorumWallet",
@@ -260,23 +329,17 @@ describe("organization wallet creation", () => {
         return new Promise<never>(() => undefined);
       });
       const outcome = await Promise.race([
-        onboardCantonPrivyParty({
-          ...env.base(ALICE),
-          allowCreate: true,
-          partyHint: "acme",
-          requestId: "onboard-acme",
-          approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
-          signal: controller.signal,
-        }).catch((caught: unknown) => caught),
+        create(env, env.wallet, controller.signal).catch(
+          (caught: unknown) => caught,
+        ),
         new Promise((resolve) => setTimeout(() => resolve("hung"), 500)),
       ]);
       expect(outcome, stalled).toMatchObject({ code: "SIGNING_ABORTED" });
-      expect(env.privy.adapter.rawSign).not.toHaveBeenCalled();
-      expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+      expectBackendUntouched(env, stalled);
     }
   });
 
-  it("refuses a created organization wallet whose metadata differs, before the policy, any signature or the allocation", async () => {
+  it("refuses a found or created organization wallet whose metadata differs", async () => {
     type Change = (
       quorum: PrivyKeyQuorumOwner,
       appKeyDer: string,
@@ -318,49 +381,98 @@ describe("organization wallet creation", () => {
         "WALLET_POLICY_MISMATCH",
       ],
     ];
-    for (const [label, change, code] of variants) {
-      const env = await setup();
-      env.privy.adapter.findWalletByExternalId.mockResolvedValueOnce(null);
-      env.privy.adapter.createKeyQuorumWallet.mockImplementationOnce(
-        async (input) => {
-          const quorum = { ...env.quorum, keyQuorumId: input.ownerKeyQuorumId };
+    for (const found of [false, true]) {
+      for (const [label, change, code] of variants) {
+        const env = await setup();
+        const answer = (externalId: string) => {
+          const quorum = { ...env.quorum };
           const base = {
             walletId: "org-wallet",
-            externalId: input.externalId,
+            externalId,
             address: env.key.address,
             publicKeyBase64: env.key.publicKeyBase64,
             ownerKeyQuorum: quorum,
-            additionalSignerIds: [...input.additionalSignerIds],
-            policyIds: [...input.policyIds],
+            additionalSignerIds: [],
+            policyIds: ["policy-1"],
             ...change(quorum, env.appKey.publicKeyDerBase64),
           };
           // A field the variant sets to undefined is absent from Privy's answer.
           return Object.fromEntries(
             Object.entries(base).filter(([, value]) => value !== undefined),
           ) as unknown as PrivyManagedWalletRecord;
-        },
-      );
-      await expect(onboard(env), label).rejects.toMatchObject({ code });
-      expect(
-        env.privy.adapter.createKeyQuorumWallet,
-        label,
-      ).toHaveBeenCalledTimes(1);
-      expect(env.policy.authorize, label).not.toHaveBeenCalled();
-      expect(env.privy.adapter.rawSign, label).not.toHaveBeenCalled();
-      expect(env.partyLedger.generateTopology, label).not.toHaveBeenCalled();
-      expect(env.partyLedger.allocate, label).not.toHaveBeenCalled();
+        };
+        if (found) {
+          env.privy.adapter.findWalletByExternalId.mockImplementationOnce(
+            async ({ externalId }) => answer(externalId),
+          );
+        } else {
+          env.privy.adapter.findWalletByExternalId.mockResolvedValueOnce(null);
+          env.privy.adapter.createKeyQuorumWallet.mockImplementationOnce(
+            async (input) => answer(input.externalId),
+          );
+        }
+        const at = `${label} (${found ? "found" : "created"})`;
+        await expect(create(env), at).rejects.toMatchObject({ code });
+        expect(
+          env.privy.adapter.createKeyQuorumWallet,
+          at,
+        ).toHaveBeenCalledTimes(found ? 0 : 1);
+        expectBackendUntouched(env, at);
+      }
     }
   });
 
-  it("cannot create an organization wallet without the adapter's createKeyQuorumWallet", async () => {
+  it("refuses a wallet without keyQuorum, or an adapter without createKeyQuorumWallet, before Privy is asked", async () => {
     const env = await setup();
-    env.privy.adapter.findWalletByExternalId.mockResolvedValueOnce(null);
+    const { keyQuorum: _keyQuorum, ...singleKeyWallet } = env.wallet;
+    await expect(create(env, singleKeyWallet)).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+    });
     const { createKeyQuorumWallet: _create, ...adapter } = env.privy.adapter;
     await expect(
-      onboard(env, { ...env.wallet, privy: adapter }),
-    ).rejects.toMatchObject({ code: "MANAGED_WALLET_REQUIRES_RECOVERY" });
+      create(env, { ...env.wallet, privy: adapter }),
+    ).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      message: expect.stringContaining("createKeyQuorumWallet"),
+    });
+    await expect(
+      create(env, { ...env.wallet, kind: "user-signed" } as never),
+    ).rejects.toMatchObject({ code: "WALLET_KIND_UNSUPPORTED" });
+    expect(env.privy.adapter.findWalletByExternalId).not.toHaveBeenCalled();
+    expect(env.privy.adapter.createKeyQuorumWallet).not.toHaveBeenCalled();
     expect(env.privy.adapter.createWallet).not.toHaveBeenCalled();
-    expect(env.policy.authorize).not.toHaveBeenCalled();
+  });
+
+  it("never creates an organization wallet through onboarding: allowCreate with keyQuorum is refused before Privy is asked", async () => {
+    const env = await setup();
+    env.privy.adapter.findWalletByExternalId.mockResolvedValue(null);
+    await expect(
+      onboardCantonPrivyParty({
+        ...env.base(ALICE),
+        allowCreate: true,
+        partyHint: "acme",
+        requestId: "onboard-acme",
+        approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      message: expect.stringContaining("createCantonPrivyOrganizationWallet"),
+    });
+    expect(env.privy.adapter.findWalletByExternalId).not.toHaveBeenCalled();
+    expect(env.privy.adapter.createKeyQuorumWallet).not.toHaveBeenCalled();
+    expectBackendUntouched(env);
+    // And without it, a missing organization wallet needs recovery: nothing is created.
+    await expect(
+      onboardCantonPrivyParty({
+        ...env.base(ALICE),
+        allowCreate: false,
+        partyHint: "acme",
+        requestId: "onboard-acme",
+        approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
+      }),
+    ).rejects.toMatchObject({ code: "MANAGED_WALLET_REQUIRES_RECOVERY" });
+    expect(env.privy.adapter.createKeyQuorumWallet).not.toHaveBeenCalled();
+    expectBackendUntouched(env);
   });
 });
 
@@ -545,6 +657,222 @@ describe("synchronous quorum signing", () => {
       }),
     ).resolves.toMatchObject({ partyId: env.partyId, outcome: "recovered" });
     expect(env.privy.adapter.rawSign).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("synchronous quorum onboarding asks the organization's actor hook", () => {
+  type Sent = {
+    readonly op: string;
+    readonly params: Readonly<Record<string, unknown>>;
+  };
+  const onboard = (
+    env: Awaited<ReturnType<typeof setup>>,
+    options: {
+      readonly backend?: Awaited<ReturnType<typeof setup>>["backend"];
+      readonly userId?: string;
+    } = {},
+  ) =>
+    onboardCantonPrivyParty({
+      ...env.base(options.userId ?? ALICE, options.backend),
+      allowCreate: false,
+      partyHint: "acme",
+      requestId: "onboard-acme",
+      approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
+    });
+  const sentTo = (handle: {
+    mock: { calls: readonly (readonly unknown[])[] };
+  }) => handle.mock.calls.map(([body]) => body as Sent);
+
+  it("asks exactly propose then execute (kind party) and marks prepareParty and allocateParty an organization's", async () => {
+    const env = await setup();
+    const handle = vi.spyOn(env.backend, "handle");
+    await expect(onboard(env)).resolves.toMatchObject({
+      partyId: env.partyId,
+      outcome: "created",
+    });
+    const sent = sentTo(handle);
+    expect(sent.map(({ op }) => op)).toEqual([
+      "findParty",
+      "prepareParty",
+      "allocateParty",
+    ]);
+    // The lookup carries only its hint; the backend's own ttlMs bounds the topology.
+    expect(sent[0]?.params).toEqual({ partyHint: "acme" });
+    expect(sent[1]?.params["organization"]).toEqual({});
+    expect(sent[2]?.params["organization"]).toBe(true);
+    expect(
+      env.authorizeActor.mock.calls.map(([call]) => [
+        call.action,
+        call.kind,
+        call.auth.userId,
+        call.account.partyId,
+      ]),
+    ).toEqual([
+      ["propose", "party", ALICE, env.partyId],
+      ["execute", "party", ALICE, env.partyId],
+    ]);
+    expect(env.authorizeActor.mock.calls[1]?.[0].operationId).toEqual(
+      expect.any(String),
+    );
+    expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends neither flag and asks no actor for a single-key wallet's onboarding", async () => {
+    const env = await setup();
+    const key = await createEd25519Key("solo");
+    const authorizationKey = await createAuthorizationKey();
+    const wallet = managedWallet(
+      authorizationKey,
+      createManagedAdapter(key, authorizationKey),
+    );
+    const handle = vi.spyOn(env.backend, "handle");
+    await expect(
+      onboardCantonPrivyParty({
+        wallet,
+        allowCreate: true,
+        audience: AUDIENCE,
+        backend: env.backend,
+        auth: { userId: ALICE },
+        partyHint: "solo",
+        now: env.now,
+      }),
+    ).resolves.toMatchObject({ outcome: "created" });
+    const sent = sentTo(handle);
+    expect(sent.map(({ op }) => op)).toEqual([
+      "findParty",
+      "prepareParty",
+      "allocateParty",
+    ]);
+    for (const { params } of sent)
+      expect(params).not.toHaveProperty("organization");
+    expect(env.authorizeActor).not.toHaveBeenCalled();
+  });
+
+  it("stops at a refused propose (4100, not submitted) before the party policy, the topology, the wallet's policy and Privy", async () => {
+    const env = await setup({
+      authorizeActor: (input) => input.action !== "propose",
+    });
+    await expect(onboard(env)).rejects.toMatchObject({
+      code: 4100,
+      data: { submitted: false },
+    });
+    expect(env.authorizeParty).not.toHaveBeenCalled();
+    expect(env.partyLedger.generateTopology).not.toHaveBeenCalled();
+    expect(env.policy.authorize).not.toHaveBeenCalled();
+    expect(env.privy.adapter.rawSign).not.toHaveBeenCalled();
+    expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+  });
+
+  it("refuses at execute (4100, not -32002) after the signature, and leaves nothing claimed: onboarding again with the hook allowing creates the party", async () => {
+    let allowExecute = false;
+    const env = await setup({
+      authorizeActor: (input) => input.action !== "execute" || allowExecute,
+    });
+    await expect(onboard(env)).rejects.toMatchObject({
+      code: 4100,
+      data: { submitted: false },
+    });
+    expect(env.privy.adapter.rawSign).toHaveBeenCalledTimes(1);
+    expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+    allowExecute = true;
+    await expect(onboard(env)).resolves.toMatchObject({
+      partyId: env.partyId,
+      outcome: "created",
+    });
+    expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
+  });
+
+  it("needs a backend with organization: -32602 before any signature", async () => {
+    const env = await setup();
+    const plain = await createCantonPrivyCip103Backend<Auth>({
+      audience: AUDIENCE,
+      secret: SECRET,
+      now: env.now,
+      ledger: env.ledger,
+      resolveAccount: async (_auth, claimed) => claimed,
+      authorizeCommand: () => true,
+      synchronizerId: SYNCHRONIZER,
+      onboarding: {
+        ledger: env.partyLedger,
+        authorizeParty: env.authorizeParty,
+      },
+    });
+    await expect(onboard(env, { backend: plain })).rejects.toMatchObject({
+      code: -32602,
+      data: { submitted: false },
+    });
+    expect(env.authorizeParty).not.toHaveBeenCalled();
+    expect(env.partyLedger.generateTopology).not.toHaveBeenCalled();
+    expect(env.policy.authorize).not.toHaveBeenCalled();
+    expect(env.privy.adapter.rawSign).not.toHaveBeenCalled();
+    expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+  });
+
+  it("claims the allocation once: a replayed allocateParty is -32002, and onboarding again recovers the party", async () => {
+    const env = await setup();
+    const handle = vi.spyOn(env.backend, "handle");
+    await expect(onboard(env)).resolves.toMatchObject({ outcome: "created" });
+    const [allocation] = handle.mock.calls.filter(
+      ([body]) => (body as Sent).op === "allocateParty",
+    );
+    const replayed = await env.backend.handle(allocation![0], {
+      userId: ALICE,
+    });
+    expect(replayed.body).toMatchObject({ error: { code: -32002 } });
+    expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
+    env.authorizeActor.mockClear();
+    await expect(onboard(env)).resolves.toMatchObject({
+      partyId: env.partyId,
+      outcome: "recovered",
+    });
+    expect(env.partyLedger.allocate).toHaveBeenCalledTimes(1);
+    expect(env.privy.adapter.rawSign).toHaveBeenCalledTimes(1);
+    // A lookup decides nothing: no actor is asked for the recovery.
+    expect(env.authorizeActor).not.toHaveBeenCalled();
+  });
+});
+
+describe("organization party lookups are gated by resolveAccount alone", () => {
+  it("asks no actor when the party already exists, for a proposal or an onboarding", async () => {
+    const env = await setup();
+    env.partyLedger.parties.add(env.partyId);
+    await expect(
+      proposeCantonPrivyOrganizationParty({
+        ...env.partyBase(ALICE),
+        partyHint: "acme",
+        ttlMs: HOUR,
+      }),
+    ).resolves.toMatchObject({ status: "allocated", outcome: "recovered" });
+    await expect(
+      onboardCantonPrivyParty({
+        ...env.base(ALICE),
+        allowCreate: false,
+        partyHint: "acme",
+      }),
+    ).resolves.toMatchObject({ outcome: "recovered" });
+    expect(env.authorizeActor).not.toHaveBeenCalled();
+    expect(env.resolveAccount.mock.calls.map((call) => call[2]?.op)).toEqual([
+      "findParty",
+      "findParty",
+    ]);
+  });
+
+  it("stops a proposal when resolveAccount refuses its lookup, before the party policy and the intent", async () => {
+    const env = await setup({
+      resolveAccount: async (_auth, claimed, { op }) =>
+        op === "findParty" ? null : claimed,
+    });
+    await expect(
+      proposeCantonPrivyOrganizationParty({
+        ...env.partyBase(ALICE),
+        partyHint: "acme",
+        ttlMs: HOUR,
+      }),
+    ).rejects.toMatchObject({ code: 4100, data: { submitted: false } });
+    expect(env.authorizeActor).not.toHaveBeenCalled();
+    expect(env.authorizeParty).not.toHaveBeenCalled();
+    expect(env.partyLedger.generateTopology).not.toHaveBeenCalled();
+    expect(env.privy.adapter.createRawSignIntent).not.toHaveBeenCalled();
   });
 });
 
@@ -2150,7 +2478,7 @@ describe("organization wallets under the backend's prepared-transaction and topo
       await expect(
         onboardCantonPrivyParty({
           ...env.base(ALICE),
-          allowCreate: true,
+          allowCreate: false,
           ...(partyHint !== undefined ? { partyHint } : {}),
           approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
         } as Parameters<typeof onboardCantonPrivyParty<Auth>>[0]),
@@ -2163,9 +2491,10 @@ describe("organization wallets under the backend's prepared-transaction and topo
   it("looks the quorum wallet up by its one derived external ID and creates it without an SDK chainType", async () => {
     const env = await setup();
     env.privy.adapter.findWalletByExternalId.mockResolvedValueOnce(null);
+    await createCantonPrivyOrganizationWallet({ wallet: env.wallet });
     await onboardCantonPrivyParty({
       ...env.base(ALICE),
-      allowCreate: true,
+      allowCreate: false,
       partyHint: "acme",
       approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
     });
@@ -2220,5 +2549,236 @@ describe("organization wallets under the backend's prepared-transaction and topo
         expiresAt: new Date(NOW + HOUR).toISOString(),
       }),
     );
+  });
+});
+
+describe("organization accounts that resolveAccount marks (an organization backend served over HTTP)", () => {
+  /** A backend whose resolveAccount marks the organization's party as an organization's while `marked.value`. */
+  async function markedSetup(
+    resolved: (
+      claimed: CantonPrivyCip103Account,
+    ) => Readonly<Record<string, unknown>> = (claimed) => ({
+      ...claimed,
+      organization: true,
+    }),
+  ) {
+    const marked = { value: true };
+    const env = await setup({
+      resolveAccount: async (_auth, claimed) =>
+        (marked.value
+          ? resolved(claimed)
+          : claimed) as CantonPrivyCip103ResolvedAccount,
+    });
+    const account = {
+      partyId: env.partyId,
+      publicKeyBase64: env.key.publicKeyBase64,
+    };
+    const call = async (op: string, params: unknown, userId = ALICE) =>
+      (
+        await env.backend.handle(
+          {
+            protocol: CANTON_PRIVY_CIP103_PROTOCOL,
+            version: CANTON_PRIVY_CIP103_PROTOCOL_VERSION,
+            op,
+            account,
+            params,
+          },
+          { userId },
+        )
+      ).body as {
+        readonly result?: Readonly<Record<string, unknown>>;
+        readonly error?: { readonly code: number; readonly data?: unknown };
+      };
+    const signed = async (prepared: Readonly<Record<string, unknown>>) => ({
+      operationId: prepared["operationId"],
+      requestId: prepared["requestId"],
+      bindingToken: prepared["bindingToken"],
+      publicKeyBase64: env.key.publicKeyBase64,
+      signatureBase64: bytesToBase64(
+        Uint8Array.from(
+          Buffer.from(
+            await env.key.signHex(prepared["payloadHex"] as string),
+            "hex",
+          ),
+        ),
+      ),
+    });
+    return { env, marked, call, signed };
+  }
+  const refusedUnmarked = {
+    error: {
+      code: -32602,
+      message: expect.stringContaining("organization"),
+      data: { submitted: false },
+    },
+  };
+
+  it("refuses an unmarked prepare before the actor hook, the command policy and the ledger; a marked one asks the hook", async () => {
+    const { env, call } = await markedSetup();
+    const params = { commandId: "cmd-unmarked", command: mintOfferCommand() };
+    expect(await call("prepare", params)).toMatchObject(refusedUnmarked);
+    expect(env.authorizeActor).not.toHaveBeenCalled();
+    expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
+
+    expect(
+      await call("prepare", { ...params, organization: {} }),
+    ).toMatchObject({ result: { operationId: expect.any(String) } });
+    expect(
+      env.authorizeActor.mock.calls.map(([input]) => input.action),
+    ).toEqual(["propose"]);
+    // A personal account (unmarked, or organization: false) is unaffected.
+    for (const resolved of [
+      (claimed: CantonPrivyCip103Account) => ({ ...claimed }),
+      (claimed: CantonPrivyCip103Account) => ({
+        ...claimed,
+        organization: false,
+      }),
+    ]) {
+      const personal = await markedSetup(resolved);
+      expect(
+        await personal.call("prepare", {
+          commandId: "cmd-personal",
+          command: mintOfferCommand(),
+        }),
+      ).toMatchObject({ result: { operationId: expect.any(String) } });
+      expect(personal.env.authorizeActor).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses an unmarked prepareParty before the actor hook, the party policy and the topology", async () => {
+    const { env, call } = await markedSetup();
+    const params = { requestId: "party-unmarked", partyHint: "acme" };
+    expect(await call("prepareParty", params)).toMatchObject(refusedUnmarked);
+    expect(env.authorizeActor).not.toHaveBeenCalled();
+    expect(env.authorizeParty).not.toHaveBeenCalled();
+    expect(env.partyLedger.generateTopology).not.toHaveBeenCalled();
+    expect(
+      await call("prepareParty", { ...params, organization: {} }),
+    ).toMatchObject({ result: { operationId: expect.any(String) } });
+    expect(
+      env.authorizeActor.mock.calls.map(([input]) => input.action),
+    ).toEqual(["propose"]);
+  });
+
+  it("refuses an unmarked allocateParty before the ledger, leaving a plain topology prepared earlier unspent", async () => {
+    const { env, marked, call, signed } = await markedSetup();
+    // Prepared while the app did not mark the account yet: a plain topology.
+    marked.value = false;
+    const prepared = await call("prepareParty", {
+      requestId: "party-plain",
+      partyHint: "acme",
+    });
+    expect(prepared.result).toBeDefined();
+    const submission = await signed(prepared.result!);
+    marked.value = true;
+    expect(await call("allocateParty", submission)).toMatchObject(
+      refusedUnmarked,
+    );
+    expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+    expect(env.authorizeActor).not.toHaveBeenCalled();
+    // Marked, a plain topology is still not an organization's proposal.
+    expect(
+      await call("allocateParty", { ...submission, organization: true }),
+    ).toMatchObject({ error: { code: -32602, data: { submitted: false } } });
+    expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+  });
+
+  it("refuses to execute a plain operation for a marked account, before the claim and the ledger", async () => {
+    const { env, marked, call, signed } = await markedSetup();
+    marked.value = false;
+    const prepared = await call("prepare", {
+      commandId: "cmd-plain",
+      command: mintOfferCommand(),
+    });
+    expect(prepared.result).toBeDefined();
+    const submission = await signed(prepared.result!);
+    marked.value = true;
+    expect(await call("execute", submission)).toMatchObject({
+      error: { code: -32602, data: { submitted: false } },
+    });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    expect(env.authorizeActor).not.toHaveBeenCalled();
+    // Nothing was claimed: unmarked again, the same submission executes.
+    marked.value = false;
+    expect(await call("execute", submission)).toMatchObject({
+      result: { commandId: "cmd-plain" },
+    });
+  });
+
+  it("serves lookups without a flag or an actor, and refuses a marker that is not a boolean", async () => {
+    const { env, call } = await markedSetup();
+    expect(await call("findParty", { partyHint: "acme" })).toMatchObject({
+      result: { partyId: env.partyId, exists: false },
+    });
+    expect(env.authorizeActor).not.toHaveBeenCalled();
+
+    for (const organization of ["yes", 1, null, {}]) {
+      const odd = await markedSetup((claimed) => ({
+        ...claimed,
+        organization,
+      }));
+      for (const [op, params] of [
+        ["findParty", { partyHint: "acme" }],
+        [
+          "prepare",
+          {
+            commandId: "cmd-odd",
+            command: mintOfferCommand(),
+            organization: {},
+          },
+        ],
+      ] as const) {
+        expect(await odd.call(op, params), String(organization)).toMatchObject({
+          error: { code: 4100 },
+        });
+      }
+      expect(odd.env.authorizeActor).not.toHaveBeenCalled();
+      expect(odd.env.ledger.prepareSubmission).not.toHaveBeenCalled();
+      expect(odd.env.partyLedger.findParty).not.toHaveBeenCalled();
+    }
+  });
+
+  it("runs every organization flow unchanged when the account is marked", async () => {
+    const { env } = await markedSetup();
+    // Synchronous onboarding, then a transaction approved over time, then the synchronous provider.
+    await expect(
+      onboardCantonPrivyParty({
+        ...env.base(ALICE),
+        allowCreate: false,
+        partyHint: "acme",
+        approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
+      }),
+    ).resolves.toMatchObject({ outcome: "created" });
+    const proposed = await proposeCantonPrivyOrganizationTransaction({
+      ...env.base(ALICE),
+      ttlMs: HOUR,
+      command: mintOfferCommand(),
+      commandId: "org-marked-1",
+    });
+    if (proposed.status !== "pending") throw new Error("not pending");
+    await approveCantonPrivyOrganizationTransaction({
+      ...env.base(BOB),
+      ticket: proposed.ticket,
+      approval: { userId: BOB, jwt: JWTS[BOB] as string },
+    });
+    await expect(
+      approveCantonPrivyOrganizationTransaction({
+        ...env.base(CAROL),
+        ticket: proposed.ticket,
+        approval: { userId: CAROL, jwt: JWTS[CAROL] as string },
+      }),
+    ).resolves.toMatchObject({ status: "executed" });
+    const provider = await createCantonPrivyCip103Provider({
+      ...env.base(ALICE),
+      networkId: "canton:devnet",
+      approvals: { users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }] },
+    });
+    await expect(
+      provider.request({
+        method: "prepareExecuteAndWait",
+        params: { commands: [mintOfferCommand("00d2")], commandId: "sync-1" },
+      }),
+    ).resolves.toMatchObject({ tx: { status: "executed" } });
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(2);
   });
 });

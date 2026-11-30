@@ -318,8 +318,8 @@ export interface PrivyManagedWalletAdapter {
     };
   }) => Promise<{ readonly signatureHex: string }>;
   /**
-   * Creates a `canton` wallet owned by a key quorum (`owner_id`), for `onboardCantonPrivyParty` with `allowCreate` and
-   * `wallet.keyQuorum`. Optional: without it, an organization wallet must already exist.
+   * Creates a `canton` wallet owned by a key quorum (`owner_id`), for {@link createCantonPrivyOrganizationWallet}.
+   * Optional: without it, an organization wallet must already exist.
    */
   readonly createKeyQuorumWallet?: (input: {
     readonly externalId: string;
@@ -494,7 +494,7 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
     client: createInProcessCip103Client(
       backend,
       auth,
-      spec.keyQuorum !== undefined ? { organization: {} } : undefined,
+      spec.keyQuorum !== undefined ? {} : undefined,
     ),
     ...(options.allowMessage !== undefined
       ? { allowMessage: options.allowMessage }
@@ -522,12 +522,21 @@ export async function createCantonPrivyCip103Provider<TAuth>(options: {
  * backend `findParty` first, and a party the participant already has is returned as `recovered` with no policy call
  * and no Privy signature. Otherwise backend `prepareParty`, the policy's approval of the topology, Privy raw signing
  * (verified here), backend `allocateParty`.
+ *
+ * A `keyQuorum` (organization) wallet's party, when every approval is at hand in this one call, is onboarded as an
+ * organization's: `prepareParty` and `allocateParty` are marked `organization`, so the backend (which needs
+ * `organization`, and so an explicit replay store) asks `organization.authorizeActor` for `propose` and then `execute`
+ * (kind `party`) exactly as for {@link proposeCantonPrivyOrganizationParty}, and claims the allocation once: a lost
+ * allocation answer is -32002, and onboarding again recovers the party. Such a wallet is never created here
+ * (`allowCreate: true` with `keyQuorum` is `INVALID_SIGNING_REQUEST` before Privy is asked): create it with
+ * {@link createCantonPrivyOrganizationWallet}.
  */
 export async function onboardCantonPrivyParty<TAuth>(options: {
   readonly wallet: CantonPrivyManagedWallet;
   /**
    * Required. True only for a new lifecycle: a wallet that is not found is created. False for an existing or uncertain
-   * resource: a missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY`, never replaced.
+   * resource: a missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY`, never replaced. Always false for a `keyQuorum`
+   * wallet, which {@link createCantonPrivyOrganizationWallet} creates.
    */
   readonly allowCreate: boolean;
   readonly audience: string;
@@ -559,6 +568,14 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
     );
   }
   const spec = validateManagedSpec(options.wallet);
+  if (options.allowCreate && spec.keyQuorum !== undefined) {
+    // An organization's wallet is created on its own, by the app's decision, before any party or proposal exists.
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "allowCreate must be false for a keyQuorum wallet: create it with createCantonPrivyOrganizationWallet.",
+    );
+  }
   const quorumApprovals = validateQuorumApprovals(spec, options.approvals);
   const backend = validateBackend(options.backend);
   const now = options.now ?? Date.now;
@@ -583,7 +600,12 @@ export async function onboardCantonPrivyParty<TAuth>(options: {
       withAppKeyApproval(quorumApprovals, resolved),
     ),
     audience: options.audience,
-    client: createInProcessCip103Client(backend, auth),
+    // An organization's party: the backend asks its actor hook and claims the allocation, as for a proposal.
+    client: createInProcessCip103Client(
+      backend,
+      auth,
+      spec.keyQuorum !== undefined ? {} : undefined,
+    ),
     ...(options.requestId !== undefined
       ? { requestId: options.requestId }
       : {}),
@@ -630,6 +652,63 @@ function readManagedPartyHint(value: unknown): string {
 
 // ---------------------------------------------------------------------------
 // Organization wallets: a `canton` wallet owned by a Privy key quorum, approved over time through Privy intents.
+
+/** The organization wallet {@link createCantonPrivyOrganizationWallet} found or created, checked. */
+export interface CantonPrivyOrganizationWallet {
+  /** Privy's wallet ID. */
+  readonly walletId: string;
+  /** The wallet's Ed25519 key, base64: every party of the organization is in its namespace. */
+  readonly publicKeyBase64: string;
+  /** The key's Canton fingerprint (`1220…`), the namespace of the organization's party IDs (`partyHint::fingerprint`). */
+  readonly publicKeyFingerprint: string;
+}
+
+/**
+ * Finds or creates an organization's wallet: a Privy `canton` wallet owned by `wallet.keyQuorum`, with exactly
+ * `additionalSignerIds` and the policy's Privy policies (the adapter's `createKeyQuorumWallet`). Server only. Call it
+ * once the app decided to create the organization (its members, threshold, signers and policies come from the app's
+ * server configuration, never from request input), then store the result and propose the party
+ * ({@link proposeCantonPrivyOrganizationParty}), which never creates a wallet.
+ *
+ * Safe to repeat: the wallet is found by the external ID the SDK derives from `resourceKey` (never derive it yourself),
+ * and a create carries an idempotency key derived from it, so a retry after a lost answer or a crash finds or gets the
+ * same wallet. Whether found or created, the wallet is checked exactly (key and address, external ID, owner quorum,
+ * signers, policies): a difference is `WALLET_OWNERSHIP_MISMATCH` or `WALLET_POLICY_MISMATCH`. It asks no backend, no
+ * policy and no hook: there is no party yet, and nothing is signed. `INVALID_SIGNING_REQUEST` without `keyQuorum` or
+ * without the adapter's `createKeyQuorumWallet`, before Privy is asked.
+ */
+export async function createCantonPrivyOrganizationWallet(options: {
+  /** A `privy-managed` wallet with `keyQuorum`, and an adapter with `createKeyQuorumWallet`. */
+  readonly wallet: CantonPrivyManagedWallet;
+  readonly signal?: AbortSignal;
+}): Promise<CantonPrivyOrganizationWallet> {
+  requireWalletKind(options.wallet, "privy-managed");
+  const spec = validateManagedSpec(options.wallet);
+  if (spec.keyQuorum === undefined) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "An organization wallet needs keyQuorum.",
+    );
+  }
+  if (typeof spec.privy.createKeyQuorumWallet !== "function") {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "wallet.privy must implement createKeyQuorumWallet.",
+    );
+  }
+  const { wallet } = await resolveManagedWallet(spec, {
+    allowCreate: true,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+  const publicKeyBase64 = canonicalCantonPublicKey(wallet.publicKeyBase64);
+  return Object.freeze({
+    walletId: wallet.walletId,
+    publicKeyBase64,
+    publicKeyFingerprint: cantonPublicKeyFingerprint(publicKeyBase64),
+  });
+}
 
 /**
  * What a proposal leaves with the app, to store (in its own database, next to the proposal) and pass back to
@@ -1136,15 +1215,12 @@ export interface CantonPrivyOrganizationPartyOptions<TAuth> {
  * Returns `pending` with the ticket to store. `ttlMs` is required, from 1 minute to the backend's
  * `organization.maxPartyTtlMs` (7 days at most), and is also the intent's expiry. Canton sets no deadline on a party
  * topology, so the bound is only how long the members may take. Nothing is signed or allocated yet.
+ *
+ * The wallet must exist: create it first with {@link createCantonPrivyOrganizationWallet}. A missing one is
+ * `MANAGED_WALLET_REQUIRES_RECOVERY`, and nothing is created.
  */
 export async function proposeCantonPrivyOrganizationParty<TAuth>(
   options: CantonPrivyOrganizationPartyOptions<TAuth> & {
-    /**
-     * Required. True only for a new organization: a wallet that is not found is created, owned by `keyQuorum` (the
-     * adapter's `createKeyQuorumWallet`). False when it must already exist: a missing one is
-     * `MANAGED_WALLET_REQUIRES_RECOVERY`.
-     */
-    readonly allowCreate: boolean;
     /** How long the members have to approve: the proposal's lifetime and the intent's expiry. */
     readonly ttlMs: number;
     /**
@@ -1158,9 +1234,6 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
 ): Promise<CantonPrivyOrganizationPartyStatus> {
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
-  if (typeof options.allowCreate !== "boolean") {
-    throw invalid("allowCreate must be true or false.");
-  }
   const { ttlMs } = options;
   if (
     typeof ttlMs !== "number" ||
@@ -1176,11 +1249,10 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
     options.requestId ?? globalThis.crypto.randomUUID(),
     "requestId",
   );
-  const opened = await openOrganizationWallet(
-    options,
-    ["createRawSignIntent", "getIntent"],
-    options.allowCreate,
-  );
+  const opened = await openOrganizationWallet(options, [
+    "createRawSignIntent",
+    "getIntent",
+  ]);
   const org = organizationContext(
     opened,
     `${partyHint}::${cantonPublicKeyFingerprint(opened.publicKeyBase64)}`,
@@ -1711,8 +1783,9 @@ interface OrganizationWallet<TAuth> {
 }
 
 /**
- * Checks the wallet (it must have `keyQuorum`) and the adapter, and finds and checks the wallet at Privy (creating it
- * only when `allowCreate`, for a party proposal).
+ * Checks the wallet (it must have `keyQuorum`) and the adapter, and finds and checks the wallet at Privy. It never
+ * creates one: a missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY` ({@link createCantonPrivyOrganizationWallet}
+ * creates it).
  */
 async function openOrganizationWallet<TAuth>(
   options: {
@@ -1723,7 +1796,6 @@ async function openOrganizationWallet<TAuth>(
     readonly signal?: AbortSignal;
   },
   methods: readonly IntentAdapterMethod[],
-  allowCreate = false,
 ): Promise<OrganizationWallet<TAuth>> {
   requireWalletKind(options.wallet, "privy-managed");
   const spec = validateManagedSpec(options.wallet);
@@ -1749,7 +1821,7 @@ async function openOrganizationWallet<TAuth>(
   const now = options.now ?? Date.now;
   const { wallet, authorizationKeyRef, appKeyIsQuorumMember } =
     await resolveManagedWallet(spec, {
-      allowCreate,
+      allowCreate: false,
       ...(options.signal ? { signal: options.signal } : {}),
     });
   return {
@@ -2935,18 +3007,32 @@ const MANAGED_MESSAGE_TTL_MS = 2 * 60_000;
 function createInProcessCip103Client<TAuth>(
   backend: CantonPrivyCip103Backend<TAuth>,
   auth: TAuth,
-  /** Marks every `prepare` as an organization operation (a key-quorum wallet's), unless it already names one. */
-  prepare?: { readonly organization: { readonly ttlMs?: number } },
+  /**
+   * Marks every write as an organization's (a key-quorum wallet's), unless the call already names `organization`:
+   * `prepare` gets `organization` as given, `prepareParty` gets `organization: {}` (the backend's own `ttlMs`), and
+   * `execute` and `allocateParty` get `organization: true`. So the backend asks `organization.authorizeActor` for
+   * `propose` and `execute` and claims a party allocation once, as for a proposal approved over time.
+   */
+  organization?: { readonly ttlMs?: number },
 ): CantonPrivyCip103Client {
+  const marks: Partial<Record<CantonPrivyCip103Op, CantonPrivyJsonValue>> =
+    organization === undefined
+      ? {}
+      : {
+          prepare: { ...organization },
+          prepareParty: {},
+          execute: true,
+          allocateParty: true,
+        };
   return {
     async call(op, account, params, callOptions) {
+      const mark = marks[op];
       const sent =
-        op === "prepare" &&
-        prepare !== undefined &&
+        mark !== undefined &&
         isRecord(params) &&
         (params as Readonly<Record<string, unknown>>)["organization"] ===
           undefined
-          ? { ...params, organization: prepare.organization }
+          ? { ...params, organization: mark }
           : params;
       // A JSON round trip, so the backend sees exactly what an HTTP client would send.
       const body: unknown = JSON.parse(
@@ -3719,6 +3805,21 @@ export const CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS = 7 * 24 * 60 * 60_000;
 export type CantonPrivyCip103Op = keyof CantonPrivyCip103Wire;
 
 /**
+ * What `resolveAccount` returns to admit the caller: the claimed account, plus `organization: true` when it is an
+ * organization's (a key-quorum wallet's) party. A personal account returns just `{ partyId, publicKeyBase64 }` (or
+ * `organization: false`).
+ */
+export interface CantonPrivyCip103ResolvedAccount extends CantonPrivyCip103Account {
+  /**
+   * True for an organization's party: the backend then refuses its `prepare`, `prepareParty`, `execute` and
+   * `allocateParty` unless they are an organization's (-32602, `submitted: false`), so a caller (for example one
+   * reaching an organization backend over HTTP) cannot skip `organization.authorizeActor` by leaving the
+   * `organization` flag out. Any value but `true`, `false` or absent refuses the call (4100).
+   */
+  readonly organization?: boolean;
+}
+
+/**
  * The participant's external-party onboarding, structurally (typically over `@fairmint/canton-node-sdk`'s Ledger JSON
  * API client: `generateExternalPartyTopology` and `allocateExternalParty`; see the README).
  */
@@ -3956,12 +4057,19 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
    * app's own record mapping that key to `claimed.partyId`. For a managed caller, the key the SDK resolved (also for
    * `organizationAction`, which only the organization functions call). Return the account, or null (or throw) to
    * refuse with 4100.
+   *
+   * For an organization's party (with `organization`), return it with `organization: true`: its writes are then
+   * refused unless marked an organization's, so `organization.authorizeActor` is always asked, even when this backend
+   * is served over HTTP and the client leaves the flag out. It is the only gate of `findParty` and `listParties`,
+   * which no actor hook is asked for. Without the marker, the hook is asked only for calls that carry the flag (the
+   * SDK's own in-process calls for a `keyQuorum` wallet always do), for whichever account they name: deny accounts that
+   * are not an organization's there.
    */
   readonly resolveAccount: (
     auth: TAuth,
     claimed: CantonPrivyCip103Account,
     context: { readonly op: CantonPrivyCip103Op },
-  ) => Promise<CantonPrivyCip103Account | null>;
+  ) => Promise<CantonPrivyCip103ResolvedAccount | null>;
   /**
    * Deny-by-default write policy. Defaults to {@link cantonPrivyTokenWalletPolicy} with this backend's ledger: exactly
    * `@fairmint/canton-node-sdk`'s token-wallet actions, with their argument checks and the preapproval coverage read.
@@ -4022,10 +4130,16 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
    */
   readonly organization?: {
     /**
-     * Deny by default: may `auth` take `action` for this organization party? Asked at `prepare` (`propose`), at
-     * `organizationAction` (`approve`, `reject`) and at `execute` (before the replay claim). Only exactly true allows;
-     * false or a throw is 4100 (`data.submitted: false`). Check the app's own record of the organization's members and
-     * delegates: Privy checks only that each approval is a quorum member's, not who in the app may act.
+     * Deny by default: may `auth` take `action` for this organization party? Asked at `prepare` and `prepareParty`
+     * (`propose`), at `organizationAction` (`approve`, `reject`, `close`) and at `execute` and `allocateParty`
+     * (`execute`, before the replay claim), for every call marked an organization's: the organization functions and a
+     * key-quorum wallet's synchronous provider and onboarding mark theirs. Only exactly true allows; false or a throw
+     * is 4100 (`data.submitted: false`). Check the app's own record of the organization's members and delegates: Privy
+     * checks only that each approval is a quorum member's, not who in the app may act.
+     *
+     * Never asked for `findParty` or `listParties`, including the lookup a party proposal or onboarding runs first and
+     * the recovery after -32002: `resolveAccount` gates them. A lookup decides nothing: a party it finds already has the
+     * wallet key's namespace and is hosted here, so the quorum signed its topology.
      */
     readonly authorizeActor: (
       input: CantonPrivyOrganizationActorInput<TAuth>,
@@ -4081,7 +4195,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
      * Stores the app's own record of the party; awaited. Called for every allocated party (`created` or
      * `already-existed`) and every party `findParty` finds (`recovered`). It may run more than once for the same party,
      * so make it an upsert. If it throws after an allocation, the answer is -32603 with the `partyId`; onboarding
-     * again recovers the party and calls it again.
+     * again recovers the party and calls it again. For an organization's party it may run for any caller
+     * `resolveAccount` admits (a `findParty` asks no actor hook); it is not the organization's approval.
      */
     readonly onAllocated?: (
       event: CantonPrivyPartyAllocatedEvent<TAuth>,
@@ -4519,12 +4634,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       }
       if (op === "prepareParty") {
         try {
-          return await prepareParty(
-            onboarding,
-            await authenticate(body["account"], auth, op),
-            params,
+          const { account, organizationAccount } = await authenticateAccount(
+            body["account"],
             auth,
+            op,
           );
+          requireOrganizationMark(organizationAccount, op, params);
+          return await prepareParty(onboarding, account, params, auth);
         } catch (error) {
           // Preparing a party submits nothing.
           throw notSubmitted(error);
@@ -4532,9 +4648,15 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       }
       const progress = { handedToLedger: false };
       try {
+        const { account, organizationAccount } = await authenticateAccount(
+          body["account"],
+          auth,
+          op,
+        );
+        requireOrganizationMark(organizationAccount, op, params);
         return await allocateParty(
           onboarding,
-          await authenticate(body["account"], auth, op),
+          account,
           params,
           progress,
           auth,
@@ -4547,11 +4669,17 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     if (op === "execute") {
       const progress = { handedToLedger: false };
       try {
+        const { account, organizationAccount } = await authenticateAccount(
+          body["account"],
+          auth,
+          op,
+        );
         return await execute(
-          await authenticate(body["account"], auth, op),
+          account,
           params,
           progress,
           auth,
+          organizationAccount,
         );
       } catch (error) {
         throw progress.handedToLedger ? error : notSubmitted(error);
@@ -4559,11 +4687,13 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     }
     if (op === "prepare") {
       try {
-        return await prepare(
-          await authenticate(body["account"], auth, op),
-          params,
+        const { account, organizationAccount } = await authenticateAccount(
+          body["account"],
           auth,
+          op,
         );
+        requireOrganizationMark(organizationAccount, op, params);
+        return await prepare(account, params, auth);
       } catch (error) {
         // Preparing submits nothing.
         throw notSubmitted(error);
@@ -4597,6 +4727,21 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     auth: TAuth,
     op: CantonPrivyCip103Op,
   ): Promise<CantonPrivyCip103Account> {
+    return (await authenticateAccount(value, auth, op)).account;
+  }
+
+  /**
+   * The account `resolveAccount` admitted, and whether it said the account is an organization's: such an account's
+   * writes must be marked an organization's (see {@link requireOrganizationMark}).
+   */
+  async function authenticateAccount(
+    value: unknown,
+    auth: TAuth,
+    op: CantonPrivyCip103Op,
+  ): Promise<{
+    readonly account: CantonPrivyCip103Account;
+    readonly organizationAccount: boolean;
+  }> {
     if (
       !isRecord(value) ||
       !hasOnlyKeys(value, ["partyId", "publicKeyBase64"]) ||
@@ -4630,11 +4775,34 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     if (
       !isRecord(resolved) ||
       resolved.partyId !== partyId ||
-      !sameKey(resolved.publicKeyBase64, publicKeyBase64)
+      !sameKey(resolved.publicKeyBase64, publicKeyBase64) ||
+      (resolved.organization !== undefined &&
+        typeof resolved.organization !== "boolean")
     ) {
       throw unauthorized();
     }
-    return claimed;
+    return {
+      account: claimed,
+      organizationAccount: resolved.organization === true,
+    };
+  }
+
+  /**
+   * An organization's account (`resolveAccount` said so) writes only as an organization: `op` must carry its
+   * `organization` flag, so the actor hook is asked. Refused before any hook, ledger call or claim (-32602).
+   */
+  function requireOrganizationMark(
+    organizationAccount: boolean,
+    op: "prepare" | "prepareParty" | "allocateParty",
+    params: unknown,
+  ): void {
+    if (!organizationAccount) return;
+    if (isRecord(params) && params["organization"] !== undefined) return;
+    throw fail(
+      CODES.invalidParams,
+      `This account is an organization's: ${op} must be marked organization.`,
+      { submitted: false },
+    );
   }
 
   async function prepare(
@@ -5452,9 +5620,11 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     params: unknown,
     progress: { handedToLedger: boolean },
     auth: TAuth,
+    /** `resolveAccount` said the account is an organization's: only an organization operation's token is executed. */
+    organizationAccount: boolean,
   ): Promise<CantonPrivyCip103Wire["execute"]["result"]> {
     // `organization: true` (the organization functions): only an organization operation's token, so the hook is asked.
-    let requireOrganization = false;
+    let requireOrganization = organizationAccount;
     let submitted = params;
     if (isRecord(params) && "organization" in params) {
       if (params["organization"] !== true) {

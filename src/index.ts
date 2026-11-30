@@ -581,7 +581,8 @@ export interface CantonPrivyCip103Wire {
       /**
        * An organization (key-quorum) wallet's operation: the backend asks its `organization.authorizeActor` hook
        * (`propose`, and `execute` later), and `ttlMs` (for approval that waits on several people) may be longer than the
-       * backend's own `ttlMs`, up to its `organization.maxTtlMs`. Refused by a backend without `organization`.
+       * backend's own `ttlMs`, up to its `organization.maxTtlMs`. Refused by a backend without `organization`, and
+       * required for an account the backend's `resolveAccount` marks an organization's.
        */
       readonly organization?: { readonly ttlMs?: number };
     };
@@ -622,7 +623,8 @@ export interface CantonPrivyCip103Wire {
       /**
        * An organization's party proposal (a key-quorum wallet's party, approved over time): the backend asks its
        * `organization.authorizeActor` hook (`propose`, kind `party`), and `ttlMs` may be up to its
-       * `organization.maxPartyTtlMs` (7 days at most). Refused by a backend without `organization`.
+       * `organization.maxPartyTtlMs` (7 days at most). Refused by a backend without `organization`, and required for
+       * an account the backend's `resolveAccount` marks an organization's.
        */
       readonly organization?: { readonly ttlMs?: number };
     };
@@ -634,7 +636,8 @@ export interface CantonPrivyCip103Wire {
       /**
        * Set (true) by the organization party functions: the binding token must be an organization's party proposal, so
        * the backend asks `organization.authorizeActor` (`execute`, kind `party`) and claims the proposal in its replay
-       * store, allocating it at most once. An organization's proposal sent without it is refused (-32602).
+       * store, allocating it at most once. An organization's proposal sent without it is refused (-32602), and so is
+       * any allocation without it for an account the backend's `resolveAccount` marks an organization's.
        */
       readonly organization?: true;
     };

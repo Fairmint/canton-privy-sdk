@@ -40,6 +40,7 @@ import {
   createInMemoryCantonPrivyReplayStore,
   onboardCantonPrivyParty,
   proposeCantonPrivyOrganizationParty,
+  createCantonPrivyOrganizationWallet,
   proposeCantonPrivyOrganizationTransaction,
   rejectCantonPrivyOrganizationTransaction,
   resumeCantonPrivyOrganizationTransaction,
@@ -1565,16 +1566,18 @@ async function orgSetup(
     jwt: member.jwt,
   });
   /** Creates the wallet and allocates its party with every member's approval, synchronously. */
-  const onboard = () =>
-    onboardCantonPrivyParty({
+  const onboard = async () => {
+    await createCantonPrivyOrganizationWallet({ wallet });
+    return onboardCantonPrivyParty({
       wallet,
-      allowCreate: true,
+      allowCreate: false,
       audience: AUDIENCE,
       backend,
       auth: { userId: members[0]!.userId },
       partyHint: "acme",
       approvals: { users: members.map(approvalOf) },
     });
+  };
   const propose = (commandId: string, walletOverride = wallet) =>
     proposeCantonPrivyOrganizationTransaction({
       ...base(members[0]!.userId, walletOverride),
@@ -1764,12 +1767,12 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
   it("1-of-1 user quorum: proposes the party, allocates it on the member's approval, and executes a proposal the member approves", async () => {
     const s = await orgSetup({ users: 1 });
     const [alice] = s.members as [FakeUser];
+    await createCantonPrivyOrganizationWallet({ wallet: s.wallet });
     const party = await proposeCantonPrivyOrganizationParty({
       wallet: s.wallet,
       audience: AUDIENCE,
       backend: s.backend,
       auth: { userId: alice.userId },
-      allowCreate: true,
       ttlMs: HOUR,
       partyHint: "acme",
     });
@@ -2413,13 +2416,13 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
         // The party proposal: no member's JWT was exchanged before, so the approval exchanges it.
         const s = await orgSetup({ users: 1 });
         const [alice] = s.members as [FakeUser];
+        await createCantonPrivyOrganizationWallet({ wallet: s.wallet });
         const party = () =>
           proposeCantonPrivyOrganizationParty({
             wallet: s.wallet,
             audience: AUDIENCE,
             backend: s.backend,
             auth: { userId: alice.userId },
-            allowCreate: true,
             ttlMs: HOUR,
             partyHint: "acme",
           });
