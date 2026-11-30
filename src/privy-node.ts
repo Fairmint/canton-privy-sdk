@@ -1,38 +1,55 @@
 /**
  * `@fairmint/canton-privy-sdk/privy-node`: a ready-made {@link PrivyManagedWalletAdapter} over `@privy-io/node`'s
- * `PrivyClient`, for the `privy-managed` wallet kind. Server only.
+ * `PrivyClient`, for the `privy-managed` wallet kind, single-key and organization (key-quorum) wallets alike, and
+ * {@link createPrivyNodeOrganizationQuorum}, which creates an organization's key quorum and the policy it owns. Server
+ * only.
  *
  * The app passes its own `PrivyClient`, so this entry imports `@privy-io/node` for its types only: it loads without the
  * package. `@privy-io/node` (>= 0.42.0, the first release with the `canton` chain type) is an optional peer dependency;
  * the root, `/browser` and `/server` entries never import it.
  *
- * The adapter is thin: it maps Privy's wallets onto {@link PrivyManagedWalletRecord}, refuses an owner that is not
- * exactly one P-256 authorization key, and leaves every other check (key, chain, address, external ID, owner key and
- * policy set) to the core. Its errors never carry Privy's error (whose message echoes the response body), the request
- * headers, the app secret or the authorization key: only `safeContext.privyStatus`.
+ * The adapter is thin: it maps Privy's wallets and raw-sign intents onto {@link PrivyManagedWalletRecord} and
+ * {@link PrivyRawSignIntentRecord}, refuses answers it cannot read, and leaves every other check (key, chain, address,
+ * external ID, owner key or quorum and its members, additional signers, policy set, intent wallet and hash) to the core.
+ * Its errors never carry Privy's error (whose message echoes the response body), the request headers, the app secret,
+ * a member's access token or the authorization key: only `safeContext.privyStatus`.
  */
 import type {
   AuthorizationContext,
+  IntentResponse,
   KeyQuorum,
+  Policy,
+  PrivyIntentsService,
+  PrivyPoliciesService,
   PrivyWalletsService,
   Wallet,
 } from "@privy-io/node";
+import type {
+  IntentStatus,
+  KeyQuorumCreateParams,
+} from "@privy-io/node/resources";
 
 import {
   CantonPrivyError,
   base64ToBytes,
   bytesToBase64,
+  deriveCantonPrivyStableId,
   privyCantonPublicKeyToBase64,
   type CantonPrivyErrorPhase,
+  type CantonPrivySafeContext,
 } from "./index.js";
 import type {
   NonEmptyStrings,
+  PrivyIntentStatus,
+  PrivyKeyQuorumOwner,
+  PrivyKeyQuorumRecord,
   PrivyManagedAuthorizationKeyRef,
   PrivyManagedWalletAdapter,
   PrivyManagedWalletRecord,
+  PrivyRawSignIntentRecord,
 } from "./server.js";
 
-/** The part of `@privy-io/node`'s `PrivyClient` the adapter calls. A `PrivyClient` is one. */
+/** The part of `@privy-io/node`'s `PrivyClient` this entry calls. A `PrivyClient` is one. */
 export interface PrivyNodeClient {
   wallets(): {
     list(
@@ -50,6 +67,28 @@ export interface PrivyNodeClient {
       keyQuorumId: string,
       options?: { signal?: AbortSignal },
     ): PromiseLike<KeyQuorum>;
+    create(input: KeyQuorumCreateParams): PromiseLike<KeyQuorum>;
+  };
+  policies(): {
+    create(input: PrivyPoliciesService.CreateInput): PromiseLike<Policy>;
+  };
+  intents(): {
+    rawSign(
+      walletId: string,
+      input: PrivyIntentsService.RawSignInput,
+    ): PromiseLike<IntentResponse>;
+    get(
+      intentId: string,
+      options?: { signal?: AbortSignal },
+    ): PromiseLike<IntentResponse>;
+    authorize(
+      intentId: string,
+      input: PrivyIntentsService.AuthorizeInput,
+    ): PromiseLike<IntentResponse>;
+    reject(
+      intentId: string,
+      options?: { signal?: AbortSignal },
+    ): PromiseLike<IntentResponse>;
   };
 }
 
@@ -57,10 +96,11 @@ export interface PrivyNodeManagedWalletAdapterOptions {
   /** The app's `PrivyClient` (`new PrivyClient({ appId, appSecret })`). Keep its `logLevel` below `debug`. */
   readonly client: PrivyNodeClient;
   /**
-   * The Privy authorization context that signs a raw-sign request for the wallet's `authorizationKey.keyRef`:
-   * `{ authorization_private_keys: [pkcs8Base64] }`, or `{ sign_fns: [...] }` for a key held in a KMS. Called for each
-   * signature; `undefined` (an unknown `keyRef`) refuses with `AUTHORIZATION_KEY_UNAVAILABLE` before Privy is called.
-   * The SDK never stores what it returns.
+   * The Privy authorization context that signs for an authorization key reference (the wallet's
+   * `authorizationKey.keyRef`, or a quorum member key the core names): `{ authorization_private_keys: [pkcs8Base64] }`,
+   * or `{ sign_fns: [...] }` for a key held in a KMS. Called for each signature or approval; `undefined` (an unknown
+   * `keyRef`) refuses with `AUTHORIZATION_KEY_UNAVAILABLE` before Privy is called. The SDK never stores what it
+   * returns.
    */
   readonly authorizationContext: (
     keyRef: string,
@@ -77,16 +117,27 @@ export interface PrivyNodeManagedWalletAdapterOptions {
  *   wallets for one ID are `PRIVY_INVALID_RESPONSE`; an archived wallet is `WALLET_OWNERSHIP_MISMATCH` (restored in
  *   Privy, never replaced).
  * - A wallet of any chain type but `canton` is `PRIVY_INVALID_RESPONSE`, before any signing (the core's exact address
- *   check refuses one too).
- * - The owner is read from the wallet's key quorum (`owner_id`): exactly one authorization key, threshold 1, no users,
- *   no nested quorums, and the wallet has no additional signers and was never exported or imported. Anything else is
+ *   check refuses one too). A wallet whose key was ever exported or imported, or with no owner, is
  *   `WALLET_OWNERSHIP_MISMATCH`.
- * - `createWallet` creates a `canton` wallet owned by `owner.public_key`, with the policy IDs and the idempotency key.
+ * - The owner is read from the wallet's key quorum (`owner_id`): exactly one authorization key, threshold 1 (or none),
+ *   no users and no nested quorums is a single-key owner (`ownerAuthorizationPublicKeyDerBase64`); anything else is
+ *   reported as `ownerKeyQuorum` (ID, threshold, user IDs, keys, nested quorum IDs), and Privy's `additional_signers`
+ *   as `additionalSignerIds`. The core checks either exactly against the configured wallet, so an organization quorum
+ *   of exactly one authorization key and nobody else reads as a single-key owner and is refused for a `keyQuorum`
+ *   wallet (fail-safe). A quorum without `authorization_threshold` reads as threshold 1, the weakest reading, so it
+ *   never matches a stricter configured quorum. An answer this cannot read is `PRIVY_INVALID_RESPONSE`.
+ * - `createWallet` creates a `canton` wallet owned by `owner.public_key`; `createKeyQuorumWallet` one owned by the key
+ *   quorum (`owner_id`) with the additional signers; both with the policy IDs and the idempotency key.
  * - `rawSign` sends `{ hash: "0x" + payloadHex }` (no rehash, no prefix) with the idempotency key, the request expiry and
- *   the authorization context for the key reference.
- * - Organization (key-quorum) wallets are not implemented: such a wallet is `WALLET_OWNERSHIP_MISMATCH` (above), a
- *   `rawSign` carrying `quorum` is refused before any request, and the optional `createKeyQuorumWallet` and intent
- *   methods are absent, so the organization functions refuse this adapter before Privy is asked.
+ *   an authorization context: the wallet key reference's for a single-key wallet; for a key quorum exactly the
+ *   approvals the core gives (`user_jwts`, plus the context of each quorum key reference, never the wallet's own key
+ *   otherwise), refused before any request when there are none. Privy's synchronous quorum signature has not been
+ *   exercised against Privy's live API (the intents below have, on DevNet).
+ * - The intent methods: `createRawSignIntent` (`intents.rawSign` with the expiry as `request_expiry`; Privy offers no
+ *   idempotency key for intents), `getIntent`, `authorizeIntent` (one member: a user's access token or a key
+ *   reference's context, exactly one) and `rejectIntent`. Each answer must be a `RAW_SIGN` intent with a known status
+ *   and a numeric `expires_at` (milliseconds); an executed one carries its signature at
+ *   `action_result.response_body.data.signature`. Anything else is `PRIVY_INVALID_RESPONSE`, never a closed intent.
  * - A Privy failure is `PRIVY_UNAVAILABLE` with `safeContext.privyStatus` (the HTTP status) only, and no `cause`.
  */
 export function createPrivyNodeManagedWalletAdapter(
@@ -96,7 +147,8 @@ export function createPrivyNodeManagedWalletAdapter(
     !isRecord(options) ||
     !isRecord(options.client) ||
     typeof options.client.wallets !== "function" ||
-    typeof options.client.keyQuorums !== "function"
+    typeof options.client.keyQuorums !== "function" ||
+    typeof options.client.intents !== "function"
   ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
@@ -112,6 +164,19 @@ export function createPrivyNodeManagedWalletAdapter(
     );
   }
   const { client, authorizationContext } = options;
+
+  /** The context for one key reference, or `AUTHORIZATION_KEY_UNAVAILABLE` (never the app's failure or the ref). */
+  async function keyContext(keyRef: unknown): Promise<AuthorizationContext> {
+    if (typeof keyRef !== "string") throw authorizationKeyUnavailable();
+    let context: AuthorizationContext | undefined;
+    try {
+      context = await authorizationContext(keyRef);
+    } catch {
+      throw authorizationKeyUnavailable();
+    }
+    if (!hasAuthorization(context)) throw authorizationKeyUnavailable();
+    return context;
+  }
 
   async function toRecord(
     wallet: Wallet,
@@ -130,15 +195,23 @@ export function createPrivyNodeManagedWalletAdapter(
     // response, never an affirmative "no signers".
     const additionalSigners: unknown = wallet.additional_signers;
     if (!Array.isArray(additionalSigners)) throw invalidWallet();
+    const additionalSignerIds = additionalSigners.map((signer: unknown) => {
+      const signerId = isRecord(signer) ? signer.signer_id : undefined;
+      if (typeof signerId !== "string" || !signerId) throw invalidWallet();
+      return signerId;
+    });
     if (
       typeof wallet.owner_id !== "string" ||
       !wallet.owner_id ||
-      additionalSigners.length > 0 ||
       // The key left (or came from outside) Privy's custody, where its policies do not bind it.
       wallet.exported_at != null ||
       wallet.imported_at != null
     ) {
-      throw ownershipMismatch();
+      throw new CantonPrivyError(
+        "WALLET_OWNERSHIP_MISMATCH",
+        "wallet",
+        "The managed Privy wallet has no owner quorum, or its key was exported or imported.",
+      );
     }
     // An archived wallet is still the resource's wallet: refuse it rather than let the core create a replacement (a
     // new key, so a new party).
@@ -157,41 +230,52 @@ export function createPrivyNodeManagedWalletAdapter(
     } catch (error) {
       throw privyFailure(error, "wallet", "wallet owner lookup");
     }
-    const keys: unknown = isRecord(quorum)
-      ? quorum.authorization_keys
-      : undefined;
-    const ownerKey: unknown =
-      Array.isArray(keys) && keys.length === 1 && isRecord(keys[0])
-        ? keys[0].public_key
-        : undefined;
-    if (
-      !isRecord(quorum) ||
-      typeof ownerKey !== "string" ||
-      (quorum.authorization_threshold ?? 1) !== 1 ||
-      (quorum.user_ids ?? []).length > 0 ||
-      (quorum.key_quorum_ids ?? []).length > 0
-    ) {
-      throw ownershipMismatch();
-    }
+    const owner = readKeyQuorum(quorum, wallet.owner_id);
     let publicKeyBase64: string;
     try {
       publicKeyBase64 = privyCantonPublicKeyToBase64(wallet.public_key ?? "");
     } catch {
       throw invalidWallet();
     }
+    const [onlyKey] = owner.authorizationPublicKeysDerBase64;
+    const singleKey =
+      onlyKey !== undefined &&
+      owner.authorizationPublicKeysDerBase64.length === 1 &&
+      owner.threshold === 1 &&
+      owner.userIds.length === 0 &&
+      (owner.nestedKeyQuorumIds ?? []).length === 0;
     return {
       walletId: wallet.id,
       externalId: wallet.external_id ?? "",
       address: wallet.address,
       publicKeyBase64,
-      ownerAuthorizationPublicKeyDerBase64: ownerKey,
-      // An array Privy answered, refused above unless empty; reported so the core checks it against the configured
-      // signers too.
-      additionalSignerIds: [],
+      ...(singleKey
+        ? { ownerAuthorizationPublicKeyDerBase64: onlyKey }
+        : { ownerKeyQuorum: owner }),
+      additionalSignerIds,
       policyIds: (Array.isArray(wallet.policy_ids)
         ? wallet.policy_ids
         : []) as unknown as NonEmptyStrings,
     };
+  }
+
+  /**
+   * Calls one intent method and maps its answer. A failing `sign_fns` signer (a KMS key) is the app's signing key, not
+   * Privy, and may be transient.
+   */
+  async function intentCall(
+    call: () => PromiseLike<IntentResponse>,
+    action: string,
+    signFnFailed: () => boolean = () => false,
+  ): Promise<PrivyRawSignIntentRecord> {
+    let raw: unknown;
+    try {
+      raw = await call();
+    } catch (error) {
+      if (signFnFailed()) throw signFnFailure();
+      throw privyFailure(error, "raw-sign", action);
+    }
+    return toIntentRecord(raw);
   }
 
   return {
@@ -239,39 +323,46 @@ export function createPrivyNodeManagedWalletAdapter(
       return toRecord(created, input.signal);
     },
 
-    async rawSign(input) {
-      // Organization (key-quorum) wallets are not implemented here: this adapter never reports one, and never signs
-      // with a quorum's approvals (only the one authorization key's context), so a quorum request is refused unsent.
-      if (input.quorum !== undefined) {
-        throw new CantonPrivyError(
-          "WALLET_OWNERSHIP_MISMATCH",
-          "raw-sign",
-          "This adapter does not sign for key-quorum (organization) wallets.",
-        );
-      }
-      let context: AuthorizationContext | undefined;
+    async createKeyQuorumWallet(input) {
+      let created: Wallet;
       try {
-        context = await authorizationContext(input.authorizationKeyRef);
-      } catch {
-        throw authorizationKeyUnavailable();
+        created = await client.wallets().create({
+          chain_type: "canton",
+          external_id: input.externalId,
+          display_name: input.displayName,
+          owner_id: input.ownerKeyQuorumId,
+          additional_signers: input.additionalSignerIds.map((signer_id) => ({
+            signer_id,
+          })),
+          policy_ids: [...input.policyIds],
+          idempotency_key: input.idempotencyKey,
+        });
+      } catch (error) {
+        throw privyFailure(error, "wallet", "wallet creation");
       }
-      if (!hasAuthorization(context)) throw authorizationKeyUnavailable();
-      let signFnFailed = false;
-      if (Array.isArray(context.sign_fns) && context.sign_fns.length > 0) {
-        context = {
-          ...context,
-          sign_fns: context.sign_fns.map(
-            (signFn) => async (payload: Uint8Array) => {
-              try {
-                return await signFn(payload);
-              } catch (error) {
-                signFnFailed = true;
-                throw error;
-              }
-            },
-          ),
-        };
+      return toRecord(created, input.signal);
+    },
+
+    async rawSign(input) {
+      let context: AuthorizationContext;
+      if (input.quorum === undefined) {
+        context = await keyContext(input.authorizationKeyRef);
+      } else {
+        // Exactly the approvals the core gives: the members' tokens and the quorum key references (the app's key only
+        // when the core names it), never the wallet's `authorizationKeyRef` on its own.
+        const { userJwts, authorizationKeyRefs } = readQuorumApprovals(
+          input.quorum,
+        );
+        const contexts: AuthorizationContext[] = [];
+        for (const keyRef of authorizationKeyRefs) {
+          contexts.push(await keyContext(keyRef));
+        }
+        context = mergeContexts([
+          ...(userJwts.length > 0 ? [{ user_jwts: [...userJwts] }] : []),
+          ...contexts,
+        ]);
       }
+      const tracked = trackSignFns(context);
       let response: { readonly encoding: string; readonly signature: string };
       try {
         // Privy's rawSign takes no abort signal; the core races the abort itself.
@@ -279,19 +370,12 @@ export function createPrivyNodeManagedWalletAdapter(
           params: { hash: `0x${input.payloadHex}` },
           idempotency_key: input.idempotencyKey,
           request_expiry: Date.parse(input.expiresAt),
-          authorization_context: context,
+          authorization_context: tracked.context,
         });
       } catch (error) {
-        // @privy-io/node calls the context's `sign_fns` (a KMS key) before any HTTP request; their failure is the
-        // app's signing key, not Privy, and may be transient. No cause: a KMS error may name its key handle.
-        if (signFnFailed) {
-          throw new CantonPrivyError(
-            "AUTHORIZATION_KEY_UNAVAILABLE",
-            "authorization-key",
-            "The Privy authorization key could not sign the request.",
-            { retryable: true },
-          );
-        }
+        // @privy-io/node calls the context's `sign_fns` (a KMS key) before any HTTP request. No cause: a KMS error may
+        // name its key handle.
+        if (tracked.failed()) throw signFnFailure();
         throw privyFailure(error, "raw-sign", "raw signing");
       }
       if (
@@ -307,7 +391,252 @@ export function createPrivyNodeManagedWalletAdapter(
       }
       return { signatureHex: response.signature };
     },
+
+    async createRawSignIntent({ walletId, payloadHex, expiresAt }) {
+      const requestExpiry = Date.parse(expiresAt);
+      if (!Number.isFinite(requestExpiry)) {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "expiresAt must be an ISO timestamp.",
+        );
+      }
+      // Privy's intent create takes no abort signal or idempotency key; the core races the abort itself.
+      return intentCall(
+        () =>
+          client.intents().rawSign(walletId, {
+            params: { hash: `0x${payloadHex}` },
+            request_expiry: requestExpiry,
+          }),
+        "intent creation",
+      );
+    },
+
+    async getIntent({ intentId, signal }) {
+      return intentCall(
+        () => client.intents().get(intentId, signal ? { signal } : undefined),
+        "intent lookup",
+      );
+    },
+
+    async authorizeIntent({ intentId, authorizationKeyRef, userJwt }) {
+      if ((authorizationKeyRef === undefined) === (userJwt === undefined)) {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "An intent approval is one member's: an authorizationKeyRef or a userJwt, exactly one.",
+        );
+      }
+      let context: AuthorizationContext;
+      if (userJwt !== undefined) {
+        if (typeof userJwt !== "string" || !userJwt) {
+          // Never quote the value: it is an access token.
+          throw new CantonPrivyError(
+            "INVALID_SIGNING_REQUEST",
+            "input",
+            "userJwt must be a member's access token.",
+          );
+        }
+        context = { user_jwts: [userJwt] };
+      } else {
+        context = await keyContext(authorizationKeyRef);
+      }
+      const tracked = trackSignFns(context);
+      // Privy's authorize takes no abort signal; the core races the abort itself.
+      return intentCall(
+        () =>
+          client
+            .intents()
+            .authorize(intentId, { authorization_context: tracked.context }),
+        "intent approval",
+        tracked.failed,
+      );
+    },
+
+    async rejectIntent({ intentId, signal }) {
+      return intentCall(
+        () =>
+          client.intents().reject(intentId, signal ? { signal } : undefined),
+        "intent rejection",
+      );
+    },
   };
+}
+
+/** {@link createPrivyNodeOrganizationQuorum}'s answer, ready for a {@link CantonPrivyManagedWallet}. */
+export interface PrivyNodeOrganizationQuorum {
+  /** The wallet's `keyQuorum`. */
+  readonly keyQuorum: PrivyKeyQuorumOwner;
+  /** The Privy policy the quorum owns: the wallet policy's `privyPolicyIds: [policyId]`. */
+  readonly policyId: string;
+}
+
+/** The longest key quorum display name Privy accepted (apiv2's organizations, DevNet). */
+const MAX_QUORUM_DISPLAY_NAME = 50;
+/** Privy's limit for a policy name. */
+const MAX_POLICY_NAME = 100;
+
+/**
+ * Creates an organization's Privy key quorum of users (`keyQuorums.create({ user_ids, authorization_threshold,
+ * display_name })`) and a `canton` policy that quorum owns, which allows every signature: Privy cannot judge a canton
+ * signature, so the content check is the wallet's `policy` and the backend's command policy, and owning the policy
+ * means the app secret alone cannot change it. Returns the `keyQuorum` and the policy ID for the organization's
+ * `CantonPrivyManagedWallet` (`keyQuorum`, `policy.privyPolicyIds: [policyId]`), whose wallet
+ * `onboardCantonPrivyParty` or `proposeCantonPrivyOrganizationParty` then creates with `allowCreate`.
+ *
+ * Users only: the app's authorization key is never a member here. `threshold` is from 1 to the number of users. Privy
+ * has no idempotency key for key quorums: when the policy cannot be created after the quorum was, the error's
+ * `safeContext.keyQuorumId` names the quorum, and passing it back as `keyQuorumId` resumes with that quorum (checked
+ * against `userIds` and `threshold`) instead of creating another. The policy create carries an idempotency key of the
+ * quorum and `policyName`, so a retry within Privy's 24 hours answers the same policy.
+ */
+export async function createPrivyNodeOrganizationQuorum(input: {
+  readonly client: Pick<PrivyNodeClient, "keyQuorums" | "policies">;
+  /** The members' Privy user IDs (DIDs), distinct. */
+  readonly userIds: readonly string[];
+  readonly threshold: number;
+  /** The quorum's name in Privy's dashboard, at most 50 characters. */
+  readonly displayName: string;
+  /** The policy's name in Privy's dashboard, at most 100 characters. */
+  readonly policyName: string;
+  /** A quorum this call created before, whose policy could not be created: resume with it. */
+  readonly keyQuorumId?: string;
+}): Promise<PrivyNodeOrganizationQuorum> {
+  const invalid = (message: string) =>
+    new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
+  if (
+    !isRecord(input) ||
+    !isRecord(input.client) ||
+    typeof input.client.keyQuorums !== "function" ||
+    typeof input.client.policies !== "function"
+  ) {
+    throw invalid("client must be a PrivyClient from @privy-io/node.");
+  }
+  const { client, threshold } = input;
+  const userIds: unknown = input.userIds;
+  if (
+    !Array.isArray(userIds) ||
+    userIds.length === 0 ||
+    !userIds.every(
+      (id: unknown) => typeof id === "string" && id.trim() === id && id !== "",
+    ) ||
+    new Set(userIds).size !== userIds.length
+  ) {
+    throw invalid("userIds must be distinct, non-empty Privy user IDs.");
+  }
+  const members = [...(userIds as string[])];
+  if (
+    typeof threshold !== "number" ||
+    !Number.isSafeInteger(threshold) ||
+    threshold < 1 ||
+    threshold > members.length
+  ) {
+    throw invalid(
+      "threshold must be an integer from 1 to the number of users.",
+    );
+  }
+  const displayName = boundedName(
+    input.displayName,
+    MAX_QUORUM_DISPLAY_NAME,
+    "displayName",
+  );
+  const policyName = boundedName(
+    input.policyName,
+    MAX_POLICY_NAME,
+    "policyName",
+  );
+  if (
+    input.keyQuorumId !== undefined &&
+    (typeof input.keyQuorumId !== "string" || !input.keyQuorumId.trim())
+  ) {
+    throw invalid("keyQuorumId must be a Privy key quorum ID.");
+  }
+
+  let keyQuorum: PrivyKeyQuorumOwner;
+  if (input.keyQuorumId !== undefined) {
+    const keyQuorumId = input.keyQuorumId.trim();
+    let quorum: KeyQuorum;
+    try {
+      quorum = await client.keyQuorums().get(keyQuorumId);
+    } catch (error) {
+      throw privyFailure(error, "wallet", "key quorum lookup", {
+        keyQuorumId,
+      });
+    }
+    const found = readKeyQuorum(quorum, keyQuorumId);
+    if (
+      found.threshold !== threshold ||
+      found.authorizationPublicKeysDerBase64.length > 0 ||
+      (found.nestedKeyQuorumIds ?? []).length > 0 ||
+      found.userIds.length !== members.length ||
+      !members.every((id) => found.userIds.includes(id))
+    ) {
+      throw new CantonPrivyError(
+        "WALLET_OWNERSHIP_MISMATCH",
+        "wallet",
+        "The key quorum does not have exactly these users and threshold.",
+        { safeContext: { keyQuorumId } },
+      );
+    }
+    keyQuorum = ownerOf(found);
+  } else {
+    let quorum: KeyQuorum;
+    try {
+      quorum = await client.keyQuorums().create({
+        user_ids: members,
+        authorization_threshold: threshold,
+        display_name: displayName,
+      });
+    } catch (error) {
+      throw privyFailure(error, "wallet", "key quorum creation");
+    }
+    const id: unknown = isRecord(quorum) ? quorum.id : undefined;
+    if (typeof id !== "string" || !id) throw invalidQuorum();
+    keyQuorum = ownerOf(readKeyQuorum(quorum, id));
+  }
+
+  const { keyQuorumId } = keyQuorum;
+  let policy: Policy;
+  try {
+    policy = await client.policies().create({
+      version: "1.0",
+      name: policyName,
+      chain_type: "canton",
+      owner_id: keyQuorumId,
+      rules: [
+        {
+          name: policyName,
+          method: "*",
+          action: "ALLOW",
+          // Privy requires a condition; this one always holds.
+          conditions: [
+            {
+              field_source: "system",
+              field: "current_unix_timestamp",
+              operator: "gt",
+              value: "0",
+            },
+          ],
+        },
+      ],
+      idempotency_key: deriveCantonPrivyStableId("privy_org_policy", [
+        keyQuorumId,
+        policyName,
+      ]),
+    });
+  } catch (error) {
+    throw privyFailure(error, "wallet", "policy creation", { keyQuorumId });
+  }
+  const policyId: unknown = isRecord(policy) ? policy.id : undefined;
+  if (typeof policyId !== "string" || !policyId) {
+    throw new CantonPrivyError(
+      "PRIVY_INVALID_RESPONSE",
+      "wallet",
+      "Privy returned an invalid policy.",
+      { safeContext: { keyQuorumId } },
+    );
+  }
+  return Object.freeze({ keyQuorum, policyId });
 }
 
 /**
@@ -374,6 +703,280 @@ export async function privyNodeAuthorizationKey(input: {
 }
 
 /**
+ * Privy's key quorum (`key-quorums.get` or `create`) as the core reads it, strictly: an ID equal to the one asked for,
+ * a positive integer threshold (none reads as 1), and arrays of non-empty strings for users, keys and nested quorums.
+ * `PRIVY_INVALID_RESPONSE` otherwise.
+ */
+function readKeyQuorum(
+  quorum: unknown,
+  expectedId: string,
+): PrivyKeyQuorumRecord {
+  if (!isRecord(quorum) || quorum.id !== expectedId) throw invalidQuorum();
+  const strings = (value: unknown, nullable: boolean): string[] => {
+    if (value == null && nullable) return [];
+    if (!Array.isArray(value)) throw invalidQuorum();
+    return value.map((entry: unknown) => {
+      if (typeof entry !== "string" || !entry) throw invalidQuorum();
+      return entry;
+    });
+  };
+  const keys: unknown = quorum.authorization_keys;
+  const authorizationPublicKeysDerBase64 = strings(
+    Array.isArray(keys)
+      ? keys.map((key: unknown) => (isRecord(key) ? key.public_key : undefined))
+      : keys,
+    true,
+  );
+  const threshold: unknown = quorum.authorization_threshold ?? 1;
+  if (
+    typeof threshold !== "number" ||
+    !Number.isSafeInteger(threshold) ||
+    threshold < 1
+  ) {
+    throw invalidQuorum();
+  }
+  return {
+    keyQuorumId: expectedId,
+    threshold,
+    userIds: strings(quorum.user_ids, true),
+    authorizationPublicKeysDerBase64,
+    nestedKeyQuorumIds: strings(quorum.key_quorum_ids, true),
+  };
+}
+
+/** A key quorum record without its (empty) nested quorums: the wallet's `keyQuorum`. */
+function ownerOf(record: PrivyKeyQuorumRecord): PrivyKeyQuorumOwner {
+  return Object.freeze({
+    keyQuorumId: record.keyQuorumId,
+    threshold: record.threshold,
+    userIds: Object.freeze([...record.userIds]),
+    authorizationPublicKeysDerBase64: Object.freeze([
+      ...record.authorizationPublicKeysDerBase64,
+    ]),
+  });
+}
+
+/** The core's quorum approvals for a synchronous signature: at least one, each a non-empty string. */
+function readQuorumApprovals(quorum: unknown): {
+  readonly userJwts: readonly string[];
+  readonly authorizationKeyRefs: readonly string[];
+} {
+  const userJwts: unknown = isRecord(quorum) ? quorum.userJwts : undefined;
+  const authorizationKeyRefs: unknown = isRecord(quorum)
+    ? quorum.authorizationKeyRefs
+    : undefined;
+  const nonEmptyStrings = (value: unknown): value is string[] =>
+    Array.isArray(value) &&
+    value.every((entry: unknown) => typeof entry === "string" && entry !== "");
+  if (!nonEmptyStrings(userJwts) || !nonEmptyStrings(authorizationKeyRefs)) {
+    // Never quote the values: they are access tokens.
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "quorum must list the members' access tokens and key references.",
+    );
+  }
+  if (userJwts.length === 0 && authorizationKeyRefs.length === 0) {
+    throw new CantonPrivyError(
+      "QUORUM_APPROVALS_INSUFFICIENT",
+      "authorization-key",
+      "A key-quorum signature needs its members' approvals; none were given.",
+    );
+  }
+  return { userJwts, authorizationKeyRefs };
+}
+
+/** One authorization context of several: every signer of each. */
+function mergeContexts(
+  contexts: readonly AuthorizationContext[],
+): AuthorizationContext {
+  const merged: AuthorizationContext = {};
+  for (const context of contexts) {
+    if (context.authorization_private_keys?.length) {
+      merged.authorization_private_keys = [
+        ...(merged.authorization_private_keys ?? []),
+        ...context.authorization_private_keys,
+      ];
+    }
+    if (context.user_jwts?.length) {
+      merged.user_jwts = [...(merged.user_jwts ?? []), ...context.user_jwts];
+    }
+    if (context.user_auth?.length) {
+      merged.user_auth = [...(merged.user_auth ?? []), ...context.user_auth];
+    }
+    if (context.signatures?.length) {
+      merged.signatures = [...(merged.signatures ?? []), ...context.signatures];
+    }
+    if (context.sign_fns?.length) {
+      merged.sign_fns = [...(merged.sign_fns ?? []), ...context.sign_fns];
+    }
+  }
+  return merged;
+}
+
+/** The context with its `sign_fns` wrapped, so a failure of the app's own signer is told apart from Privy's. */
+function trackSignFns(context: AuthorizationContext): {
+  readonly context: AuthorizationContext;
+  readonly failed: () => boolean;
+} {
+  let failed = false;
+  if (!Array.isArray(context.sign_fns) || context.sign_fns.length === 0) {
+    return { context, failed: () => failed };
+  }
+  return {
+    context: {
+      ...context,
+      sign_fns: context.sign_fns.map(
+        (signFn) => async (payload: Uint8Array) => {
+          try {
+            return await signFn(payload);
+          } catch (error) {
+            failed = true;
+            throw error;
+          }
+        },
+      ),
+    },
+    failed: () => failed,
+  };
+}
+
+const INTENT_STATUSES: ReadonlySet<string> = new Set<IntentStatus>([
+  "pending",
+  "processing",
+  "executed",
+  "failed",
+  "expired",
+  "rejected",
+  "dismissed",
+] satisfies readonly PrivyIntentStatus[]);
+
+/**
+ * Privy's raw-sign intent as a {@link PrivyRawSignIntentRecord}. `expires_at` is milliseconds since the epoch (Privy
+ * answers the requested `request_expiry` exactly); an executed intent's signature is at
+ * `action_result.response_body.data.signature`, the only place it was ever found. The core checks the wallet, the hash
+ * and every status's meaning.
+ */
+function toIntentRecord(raw: unknown): PrivyRawSignIntentRecord {
+  if (!isRecord(raw) || raw.intent_type !== "RAW_SIGN") throw invalidIntent();
+  const { intent_id: intentId, resource_id: walletId, status } = raw;
+  const expiresAtMs: unknown = raw.expires_at;
+  const hashHex = field(raw, "request_details", "body", "params", "hash");
+  if (
+    typeof intentId !== "string" ||
+    !intentId ||
+    typeof walletId !== "string" ||
+    !walletId ||
+    typeof hashHex !== "string" ||
+    typeof status !== "string" ||
+    // A status this does not know is an invalid answer, never a closed intent.
+    !INTENT_STATUSES.has(status) ||
+    typeof expiresAtMs !== "number" ||
+    !Number.isFinite(expiresAtMs)
+  ) {
+    throw invalidIntent();
+  }
+  let signatureHex: string | undefined;
+  if (status === "executed") {
+    const signature = field(
+      raw,
+      "action_result",
+      "response_body",
+      "data",
+      "signature",
+    );
+    if (typeof signature !== "string" || !signature) throw invalidIntent();
+    signatureHex = signature;
+  }
+  const details: unknown = raw.authorization_details;
+  return {
+    intentId,
+    intentType: "RAW_SIGN",
+    walletId,
+    hashHex,
+    status: status as PrivyIntentStatus,
+    expiresAtMs,
+    ...(signatureHex !== undefined ? { signatureHex } : {}),
+    ...(details !== undefined ? { approvals: intentApprovals(details) } : {}),
+  };
+}
+
+/**
+ * Privy's `authorization_details`, per quorum: its threshold and how many members approved. Privy may report the
+ * wallet's owner quorum as one entry whose single member is that `key_quorum`; such an entry is read through to the
+ * quorum's own threshold and members (the "1 of 2" a page shows). A nested quorum member counts once its threshold is
+ * met.
+ */
+function intentApprovals(
+  details: unknown,
+): { readonly threshold: number; readonly approved: number }[] {
+  if (!Array.isArray(details)) throw invalidIntent();
+  const threshold = (value: unknown): number => {
+    if (!Number.isSafeInteger(value) || (value as number) < 0) {
+      throw invalidIntent();
+    }
+    return value as number;
+  };
+  const membersOf = (value: unknown): Record<string, unknown>[] => {
+    if (!Array.isArray(value) || !value.every(isRecord)) throw invalidIntent();
+    return value as Record<string, unknown>[];
+  };
+  const signed = (member: Record<string, unknown>): boolean => {
+    if (member.type === "user" || member.type === "key") {
+      if (member.signed_at !== null && typeof member.signed_at !== "number") {
+        throw invalidIntent();
+      }
+      return typeof member.signed_at === "number";
+    }
+    if (member.type === "key_quorum") {
+      if (typeof member.threshold_met !== "boolean") throw invalidIntent();
+      return member.threshold_met;
+    }
+    throw invalidIntent();
+  };
+  return details.map((entry: unknown) => {
+    if (!isRecord(entry)) throw invalidIntent();
+    const members = membersOf(entry.members);
+    const [only] = members;
+    if (members.length === 1 && only?.type === "key_quorum") {
+      const inner = membersOf(only.members);
+      return Object.freeze({
+        threshold: threshold(only.threshold),
+        approved: inner.filter((member) => {
+          if (member.type === "key_quorum") throw invalidIntent();
+          return signed(member);
+        }).length,
+      });
+    }
+    return Object.freeze({
+      threshold: threshold(entry.threshold),
+      approved: members.filter(signed).length,
+    });
+  });
+}
+
+/** The value at `path` under `value`, or undefined where a step is not an object. */
+function field(value: unknown, ...path: readonly string[]): unknown {
+  let current: unknown = value;
+  for (const key of path) {
+    current = isRecord(current) ? current[key] : undefined;
+  }
+  return current;
+}
+
+function boundedName(value: unknown, max: number, name: string): string {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  if (!trimmed || trimmed.length > max || /[\r\n]/u.test(trimmed)) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      `${name} must be 1 to ${String(max)} characters on one line.`,
+    );
+  }
+  return trimmed;
+}
+
+/**
  * A Privy failure as `PRIVY_UNAVAILABLE`, without Privy's error: its message echoes the response body, and it carries
  * the response headers. Retryable for a connection failure, 408, 429 and 5xx.
  */
@@ -381,6 +984,7 @@ function privyFailure(
   error: unknown,
   phase: CantonPrivyErrorPhase,
   action: string,
+  context: CantonPrivySafeContext = {},
 ): CantonPrivyError {
   if (error instanceof CantonPrivyError) return error;
   const isApiError = isRecord(error) && "status" in error && "headers" in error;
@@ -396,7 +1000,10 @@ function privyFailure(
     `Privy ${action} failed.`,
     {
       retryable,
-      ...(status === undefined ? {} : { safeContext: { privyStatus: status } }),
+      safeContext: {
+        ...context,
+        ...(status === undefined ? {} : { privyStatus: status }),
+      },
     },
   );
 }
@@ -420,11 +1027,12 @@ function authorizationKeyUnavailable(): CantonPrivyError {
   );
 }
 
-function ownershipMismatch(): CantonPrivyError {
+function signFnFailure(): CantonPrivyError {
   return new CantonPrivyError(
-    "WALLET_OWNERSHIP_MISMATCH",
-    "wallet",
-    "The managed Privy wallet is not owned by exactly one authorization key.",
+    "AUTHORIZATION_KEY_UNAVAILABLE",
+    "authorization-key",
+    "The Privy authorization key could not sign the request.",
+    { retryable: true },
   );
 }
 
@@ -433,6 +1041,22 @@ function invalidWallet(): CantonPrivyError {
     "PRIVY_INVALID_RESPONSE",
     "wallet",
     "Privy returned invalid managed-wallet metadata.",
+  );
+}
+
+function invalidQuorum(): CantonPrivyError {
+  return new CantonPrivyError(
+    "PRIVY_INVALID_RESPONSE",
+    "wallet",
+    "Privy returned an invalid key quorum.",
+  );
+}
+
+function invalidIntent(): CantonPrivyError {
+  return new CantonPrivyError(
+    "PRIVY_INVALID_RESPONSE",
+    "raw-sign",
+    "Privy returned an invalid raw-sign intent.",
   );
 }
 

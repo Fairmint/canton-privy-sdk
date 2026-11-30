@@ -23,8 +23,9 @@ The package has three core entry points and two optional ones:
 - `@fairmint/canton-privy-sdk/privy-node` (optional, server only): a ready-made `PrivyManagedWalletAdapter` over
   `@privy-io/node`'s `PrivyClient`, for the `privy-managed` kind (see [Privy-managed (server)](#privy-managed-server)).
   It uses the optional peer dependency `@privy-io/node` (tested range `>=0.42.0 <0.43.0`) for its types only: the app
-  passes its own client. The three core entries never import it. It does not implement
-  [organization wallets](#organization-wallets-key-quorums) (it refuses a quorum-owned wallet).
+  passes its own client. The three core entries never import it. It supports
+  [organization wallets](#organization-wallets-key-quorums) too, and `createPrivyNodeOrganizationQuorum` creates an
+  organization's key quorum and the policy it owns.
 
 The browser entry never imports server code; a managed provider is server-only. The core entries depend only on
 `@fairmint/canton-protocol` (Canton's formats, hashes and cryptography: keys, fingerprints, party IDs, discovery, hash
@@ -1005,20 +1006,25 @@ await createWallet({ provider, partyId, network: "devnet" }).acceptMintOffer(
   operation is signed anew.
 
 `createPrivyNodeManagedWalletAdapter({ client, authorizationContext })` (`/privy-node`) is thin; every exact check
-of key, address, external ID, owner key, policy set and signature stays in the core:
+of key, address, external ID, owner key or quorum, additional signers, policy set and signature stays in the core:
 
 - `findWalletByExternalId` looks the wallet up by its `external_id`. Two wallets for one ID are
   `PRIVY_INVALID_RESPONSE`, and so is a wallet of any chain type but `canton`. The lookup includes archived wallets (`include_archived: true`; Privy hides
   them by default), and an archived wallet is `WALLET_OWNERSHIP_MISMATCH`: it is restored in Privy, never replaced by a
   new wallet (a new key, so a new party).
-- The owner key comes from the wallet's key quorum (`owner_id`), which must be exactly one authorization key with
-  threshold 1, no users and no nested quorums; the wallet must have no additional signers (they can override its
-  policies) and must never have been exported or imported. Anything else is `WALLET_OWNERSHIP_MISMATCH`, before any
-  signing. `public_key` (hex, `00` and the 32-byte key) is converted with `privyCantonPublicKeyToBase64`.
+- The owner comes from the wallet's key quorum (`owner_id`): exactly one authorization key with threshold 1 (or none),
+  no users and no nested quorums is a single-key owner; anything else is reported as the owner quorum (an
+  [organization wallet](#organization-wallets-key-quorums)), with Privy's `additional_signers`. The core checks either
+  exactly against the wallet's config (`WALLET_OWNERSHIP_MISMATCH`), so a quorum-owned wallet is refused for a
+  single-key config and the reverse, before any signing. A wallet whose key was ever exported or imported, or with no
+  owner, is `WALLET_OWNERSHIP_MISMATCH` too; an owner quorum or signer list it cannot read is `PRIVY_INVALID_RESPONSE`.
+  `public_key` (hex, `00` and the 32-byte key) is converted with `privyCantonPublicKeyToBase64`.
 - `createWallet` calls `wallets().create` with `chain_type: "canton"`, the external ID, `owner: { public_key }`, the
-  policy IDs and the SDK's idempotency key.
+  policy IDs and the SDK's idempotency key; `createKeyQuorumWallet` the same with `owner_id` (the quorum) and
+  `additional_signers`.
 - `rawSign` calls `wallets().rawSign` with `params: { hash: "0x" + payloadHex }` (no rehash, no prefix), the SDK's
-  idempotency key, `request_expiry` (the operation's expiry) and the `authorization_context` for the wallet's `keyRef`.
+  idempotency key, `request_expiry` (the operation's expiry) and the `authorization_context` for the wallet's `keyRef`
+  (for a key quorum, exactly the approvals the core passes; see below).
   No context for the key (`undefined`, empty, or a throw) is `AUTHORIZATION_KEY_UNAVAILABLE`, and Privy is not called.
   A context's `sign_fns` (a KMS key) that throws is `AUTHORIZATION_KEY_UNAVAILABLE` too, retryable and with no cause:
   `@privy-io/node` calls them before any request, so no request reached Privy.
@@ -1297,119 +1303,51 @@ await rejectCantonPrivyOrganizationParty({
   of them could allocate it. That is harmless: they all create the same party, and a second allocation reports
   `already-existed`.
 
-The adapter's organization methods over `@privy-io/node` (0.42). Privy's types do not declare the raw-sign result, which
-its API returns as `action_result.response_body.data.signature`:
+**Over `@privy-io/node`.** `/privy-node` creates the organization's key quorum of users and a `canton` policy the
+quorum owns (so the app secret alone cannot change it), and its adapter implements every organization method:
 
 ```ts
-import { privyCantonPublicKeyToBase64 } from "@fairmint/canton-privy-sdk";
+import {
+  createPrivyNodeManagedWalletAdapter,
+  createPrivyNodeOrganizationQuorum,
+} from "@fairmint/canton-privy-sdk/privy-node";
 
-// The app's own key lookups (not shown): a key ref's Privy authorization context, and its P-256 private key.
-declare function authorizationContextFor(keyRef: string): AuthorizationContext;
-declare function privateKeyFor(keyRef: string): string;
-// The owner key quorum's record, from client.keyQuorums().get(wallet.owner_id) (not shown).
-declare function ownerKeyQuorumOf(
-  wallet: Wallet,
-): Promise<PrivyKeyQuorumRecord>;
-
-const record = async (wallet: Wallet): Promise<PrivyManagedWalletRecord> => ({
-  walletId: wallet.id,
-  externalId: wallet.external_id!,
-  address: wallet.address, // the Canton fingerprint, checked against the key
-  publicKeyBase64: privyCantonPublicKeyToBase64(wallet.public_key!),
-  ownerKeyQuorum: await ownerKeyQuorumOf(wallet),
-  additionalSignerIds: wallet.additional_signers.map(
-    ({ signer_id }) => signer_id,
-  ),
-  policyIds: wallet.policy_ids as [string, ...string[]],
+const client = new PrivyClient({ appId, appSecret });
+const { keyQuorum, policyId } = await createPrivyNodeOrganizationQuorum({
+  client,
+  userIds: ["did:privy:alice", "did:privy:bob"], // members only: the app's key is never one here
+  threshold: 2,
+  displayName: "Acme", // at most 50 characters
+  policyName: "Acme canton signatures", // at most 100 characters
 });
-const intentRecord = (
-  intent: RawSignIntentResponse,
-): PrivyRawSignIntentRecord => ({
-  intentId: intent.intent_id,
-  intentType: intent.intent_type,
-  walletId: intent.resource_id,
-  hashHex: (intent.request_details.body.params as { hash?: string }).hash ?? "",
-  status: intent.status,
-  expiresAtMs: intent.expires_at,
-  signatureHex: (
-    intent.action_result as
-      { response_body?: { data?: { signature?: string } } } | undefined
-  )?.response_body?.data?.signature,
-  approvals: intent.authorization_details.map((quorum) => ({
-    threshold: quorum.threshold,
-    approved: quorum.members.filter((member) =>
-      member.type === "key_quorum"
-        ? member.threshold_met
-        : member.signed_at !== null,
-    ).length,
-  })),
-});
-const privy: PrivyManagedWalletAdapter = {
-  // ...findWalletByExternalId (your lookup by external_id, as record(...), or null) and, when the app also creates
-  // single-key wallets, createWallet. A quorum-owned wallet's record carries ownerKeyQuorum (keyQuorums().get(
-  // wallet.owner_id): id, authorization_threshold, user_ids, authorization_keys[].public_key, key_quorum_ids) instead
-  // of ownerAuthorizationPublicKeyDerBase64.
-  rawSign: async (input) => {
-    const { signature } = await client.wallets().rawSign(input.walletId, {
-      params: { hash: `0x${input.payloadHex}` },
-      idempotency_key: input.idempotencyKey,
-      request_expiry: Date.parse(input.expiresAt),
-      authorization_context: input.quorum
-        ? {
-            authorization_private_keys:
-              input.quorum.authorizationKeyRefs.map(privateKeyFor),
-            user_jwts: [...input.quorum.userJwts],
-          }
-        : authorizationContextFor(input.authorizationKeyRef),
-    });
-    return { signatureHex: signature };
-  },
-  createKeyQuorumWallet: async (input) =>
-    record(
-      await client.wallets().create({
-        chain_type: "canton",
-        external_id: input.externalId,
-        display_name: input.displayName,
-        owner_id: input.ownerKeyQuorumId,
-        additional_signers: input.additionalSignerIds.map((signer_id) => ({
-          signer_id,
-        })),
-        policy_ids: [...input.policyIds],
-        idempotency_key: input.idempotencyKey,
-      }),
-    ),
-  createRawSignIntent: async (input) =>
-    intentRecord(
-      await client.intents().rawSign(input.walletId, {
-        params: { hash: `0x${input.payloadHex}` },
-        request_expiry: Date.parse(input.expiresAt),
-      }),
-    ),
-  getIntent: async ({ intentId }) =>
-    intentRecord(
-      (await client.intents().get(intentId)) as RawSignIntentResponse,
-    ),
-  authorizeIntent: async ({ intentId, authorizationKeyRef, userJwt }) =>
-    intentRecord(
-      (await client.intents().authorize(intentId, {
-        authorization_context: userJwt
-          ? { user_jwts: [userJwt] }
-          : {
-              authorization_private_keys: [privateKeyFor(authorizationKeyRef!)],
-            },
-      })) as RawSignIntentResponse,
-    ),
-  rejectIntent: async ({ intentId }) =>
-    intentRecord(
-      (await client.intents().reject(intentId)) as RawSignIntentResponse,
-    ),
-};
+// Store keyQuorum and policyId with the organization, then:
+const wallet = {
+  kind: "privy-managed",
+  resourceKey: "devnet/org/acme",
+  displayName: "Acme treasury",
+  authorizationKey,
+  privy: createPrivyNodeManagedWalletAdapter({ client, authorizationContext }),
+  policy: { ...policy, privyPolicyIds: [policyId] },
+  keyQuorum,
+} as const;
 ```
 
-`/privy-node`'s `createPrivyNodeManagedWalletAdapter` does not implement these methods: it refuses a quorum-owned wallet
-(`WALLET_OWNERSHIP_MISMATCH`) and a `rawSign` carrying `quorum`, so an organization wallet needs a hand-written
-adapter like the one above. This path is tested against a fake Privy only; it has not yet run against Privy's live
-API.
+- Privy has no idempotency key for key quorums. If the policy fails after the quorum was created, the error's
+  `safeContext.keyQuorumId` names the quorum: pass it back as `keyQuorumId` to resume with it (checked against
+  `userIds` and `threshold`) instead of creating another. The policy create carries an idempotency key.
+- `rawSign` with `quorum` sends exactly `user_jwts` and the authorization context of each key reference the core
+  names (the app's key only when it is a member); no approvals, or an unknown key reference, is refused before any
+  request.
+- `createRawSignIntent` sends `request_expiry` (Privy offers no idempotency key for intents); `authorizeIntent` takes
+  one member, a `userJwt` or an `authorizationKeyRef`, exactly one (`INVALID_SIGNING_REQUEST` otherwise). Each intent
+  answer must be a `RAW_SIGN` intent with a known status and a numeric `expires_at` (milliseconds); an executed one
+  carries its signature at `action_result.response_body.data.signature`. Anything else is `PRIVY_INVALID_RESPONSE`,
+  never a closed intent. Privy may report the owner quorum as one approval entry whose single member is the
+  `key_quorum`; its approvals are read through to that quorum's threshold and members.
+- An organization quorum of exactly one authorization key and nobody else reads as a single-key owner, so a
+  `keyQuorum` wallet refuses it (fail-safe).
+- The intent path (party and transaction proposals, approvals with members' tokens) has run against Privy's live
+  DevNet API; the synchronous quorum `rawSign` is tested against a fake Privy only.
 
 ## Errors
 

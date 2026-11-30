@@ -89,6 +89,8 @@
     "@canton-network/core-tx-hashing": "1.2.0",
     "@canton-network/core-tx-visualizer": "1.18.0",
     "@fairmint/canton-node-sdk": "0.0.298",
+    "@hpke/chacha20poly1305": "1.8.1",
+    "@hpke/core": "1.10.1",
     "@privy-io/api-base": "2.1.1",
     "@privy-io/js-sdk-core": "0.81.0",
     "@privy-io/node": "0.42.0",
