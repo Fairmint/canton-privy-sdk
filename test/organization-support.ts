@@ -18,6 +18,7 @@ import {
   type PrivyManagedWalletRecord,
   type PrivyRawSignIntentRecord,
 } from "../src/server.js";
+import type { CantonPrivyCip103Account } from "../src/index.js";
 import {
   AUDIENCE,
   SECRET,
@@ -245,6 +246,10 @@ export async function setup(
       "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3";
     /** The backend's `organization.maxPartyTtlMs`. */
     readonly maxPartyTtlMs?: number;
+    /** The backend's `resolveAccount`; defaults to admitting the claimed account, unmarked. */
+    readonly resolveAccount?: Parameters<
+      typeof createCantonPrivyCip103Backend<Auth>
+    >[0]["resolveAccount"];
     /** The backend's `onboarding.allocate` hook (the app's critical section around the allocation). */
     readonly onboardingAllocate?: NonNullable<
       Parameters<typeof createCantonPrivyCip103Backend<Auth>>[0]["onboarding"]
@@ -273,6 +278,10 @@ export async function setup(
   // The real topology Canton generates, so the same multi-hash for every generation of the same party, as Canton's.
   const partyLedger = createTestPartyLedger();
   const authorizeParty = vi.fn(() => true);
+  const resolveAccount = vi.fn(
+    options.resolveAccount ??
+      (async (_auth: Auth, claimed: CantonPrivyCip103Account) => claimed),
+  );
   const authorizeActor = vi.fn(
     options.authorizeActor ??
       ((input: CantonPrivyOrganizationActorInput<Auth>) =>
@@ -285,7 +294,7 @@ export async function setup(
       replayStore: replayStore ?? createInMemoryCantonPrivyReplayStore(),
       now,
       ledger,
-      resolveAccount: async (_auth, claimed) => claimed,
+      resolveAccount,
       authorizeCommand:
         options.authorizeCommand ??
         allowCantonPrivyCip103Choices(CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES),
@@ -346,6 +355,7 @@ export async function setup(
     makeBackend,
     authorizeActor,
     authorizeParty,
+    resolveAccount,
     policy,
     wallet,
     partyId,

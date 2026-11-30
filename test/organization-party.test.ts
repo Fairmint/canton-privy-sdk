@@ -18,6 +18,7 @@ import {
   CantonPrivyPartyRefusedError,
   approveCantonPrivyOrganizationParty,
   createCantonPrivyCip103Backend,
+  createCantonPrivyOrganizationWallet,
   createInMemoryCantonPrivyReplayStore,
   proposeCantonPrivyOrganizationParty,
   proposeCantonPrivyOrganizationTransaction,
@@ -58,7 +59,6 @@ async function proposeParty(
 ): Promise<CantonPrivyOrganizationPartyTicket> {
   const status = await proposeCantonPrivyOrganizationParty({
     ...env.partyBase(ALICE),
-    allowCreate: false,
     partyHint: "acme",
     ttlMs,
     ...(requestId !== undefined ? { requestId } : {}),
@@ -184,29 +184,30 @@ describe("organization party: approval over time", () => {
     ]);
   });
 
-  it("creates the organization wallet when allowCreate is true, then proposes its party", async () => {
+  it("never creates the organization wallet: a missing one is MANAGED_WALLET_REQUIRES_RECOVERY before the backend is asked", async () => {
     const env = await setup({ appKeyMember: false });
-    env.privy.adapter.findWalletByExternalId.mockResolvedValueOnce(null);
-    const status = await proposeCantonPrivyOrganizationParty({
-      ...env.partyBase(ALICE),
-      allowCreate: true,
-      partyHint: "acme",
-      ttlMs: DAY,
-    });
-    expect(status.status).toBe("pending");
-    expect(env.privy.adapter.createKeyQuorumWallet).toHaveBeenCalledWith(
-      expect.objectContaining({ ownerKeyQuorumId: "kq-acme" }),
-    );
-
     env.privy.adapter.findWalletByExternalId.mockResolvedValueOnce(null);
     await expect(
       proposeCantonPrivyOrganizationParty({
         ...env.partyBase(ALICE),
-        allowCreate: false,
         partyHint: "acme",
         ttlMs: DAY,
       }),
     ).rejects.toMatchObject({ code: "MANAGED_WALLET_REQUIRES_RECOVERY" });
+    expect(env.privy.adapter.createKeyQuorumWallet).not.toHaveBeenCalled();
+    expect(env.privy.adapter.createWallet).not.toHaveBeenCalled();
+    expect(env.partyLedger.findParty).not.toHaveBeenCalled();
+    expect(env.authorizeActor).not.toHaveBeenCalled();
+    expect(env.privy.adapter.createRawSignIntent).not.toHaveBeenCalled();
+    // allowCreate is no longer an option of the proposal.
+    void (() =>
+      proposeCantonPrivyOrganizationParty({
+        ...env.partyBase(ALICE),
+        // @ts-expect-error allowCreate was removed: create the wallet with createCantonPrivyOrganizationWallet.
+        allowCreate: true,
+        partyHint: "acme",
+        ttlMs: DAY,
+      }));
   });
 
   it("recovers a party the participant already has: nothing is proposed, signed or allocated", async () => {
@@ -215,7 +216,6 @@ describe("organization party: approval over time", () => {
     await expect(
       proposeCantonPrivyOrganizationParty({
         ...env.partyBase(ALICE),
-        allowCreate: false,
         partyHint: "acme",
         ttlMs: DAY,
       }),
@@ -374,7 +374,6 @@ describe("organization party: unsigned ends", () => {
       await expect(
         proposeCantonPrivyOrganizationParty({
           ...env.partyBase(ALICE),
-          allowCreate: false,
           partyHint: "acme",
           ttlMs,
         }),
@@ -383,7 +382,6 @@ describe("organization party: unsigned ends", () => {
     await expect(
       proposeCantonPrivyOrganizationParty({
         ...env.partyBase(ALICE),
-        allowCreate: false,
         partyHint: "acme",
         ttlMs: 4 * DAY,
       }),
@@ -421,7 +419,6 @@ describe("organization party: refusals", () => {
     await expect(
       proposeCantonPrivyOrganizationParty({
         ...env.partyBase(MALLORY),
-        allowCreate: false,
         partyHint: "acme",
         ttlMs: DAY,
       }),
@@ -645,7 +642,6 @@ describe("organization party: refusals", () => {
     await expect(
       proposeCantonPrivyOrganizationParty({
         ...env.partyBase(ALICE, withoutOrganization),
-        allowCreate: false,
         partyHint: "acme",
         ttlMs: DAY,
       }),
@@ -822,7 +818,6 @@ describe("organization party under the backend's topology checks", () => {
       await expect(
         proposeCantonPrivyOrganizationParty({
           ...env.partyBase(ALICE),
-          allowCreate: true,
           ttlMs: DAY,
           ...(partyHint !== undefined ? { partyHint } : {}),
         } as Parameters<typeof proposeCantonPrivyOrganizationParty<Auth>>[0]),
@@ -837,12 +832,13 @@ describe("organization party under the backend's topology checks", () => {
   it("looks the organization wallet up by its one derived external ID and creates it without an SDK chainType", async () => {
     const env = await setup({ appKeyMember: false });
     env.privy.adapter.findWalletByExternalId.mockResolvedValueOnce(null);
+    await createCantonPrivyOrganizationWallet({ wallet: env.wallet });
     await proposeCantonPrivyOrganizationParty({
       ...env.partyBase(ALICE),
-      allowCreate: true,
       partyHint: "acme",
       ttlMs: DAY,
     });
+    expect(env.privy.adapter.findWalletByExternalId).toHaveBeenCalledTimes(2);
     const externalId = deriveCantonPrivyStableId("canton_privy", [
       "devnet/org/acme",
     ]);
@@ -874,7 +870,6 @@ describe("organization party under the backend's topology checks", () => {
       await expect(
         proposeCantonPrivyOrganizationParty({
           ...env.partyBase(ALICE),
-          allowCreate: false,
           partyHint: "acme",
           ttlMs: DAY,
         }),
@@ -906,7 +901,6 @@ describe("organization party under the backend's topology checks", () => {
     await expect(
       proposeCantonPrivyOrganizationParty({
         ...env.partyBase(ALICE),
-        allowCreate: false,
         partyHint: "acme",
         ttlMs: DAY,
       }),

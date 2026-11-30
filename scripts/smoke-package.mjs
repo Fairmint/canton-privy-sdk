@@ -193,6 +193,7 @@ try {
       '    "resumeCantonPrivyOrganizationTransaction",',
       '    "rejectCantonPrivyOrganizationTransaction",',
       '    "CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS",',
+      '    "createCantonPrivyOrganizationWallet",',
       '    "proposeCantonPrivyOrganizationParty",',
       '    "approveCantonPrivyOrganizationParty",',
       '    "resumeCantonPrivyOrganizationParty",',

@@ -431,7 +431,8 @@ const { status, body } = await backend.handle(await request.json(), {
   parties and instrument, or null: the same reader the rules and the describer use.
 - `resolveAccount` receives `{ op }`. For `findParty`, `prepareParty` and `allocateParty` it checks key ownership only
   (the identity-linked key for user-signed callers, the SDK-resolved key for managed ones), since the party may not
-  exist yet.
+  exist yet. It returns the account (or null to refuse); an organization's party may come back with
+  `organization: true` (see [Organization wallets](#organization-wallets-key-quorums)).
 - `onboarding` is optional; without it `listParties`, `findParty`, `prepareParty` and `allocateParty` answer -32601.
   With it, `onboarding.ledger` must implement both `findParty` and `listParties` (construction refuses a port without
   either). `authorizeParty` is deny by default (-32000) and asked for `prepareParty` only.
@@ -990,7 +991,8 @@ await createWallet({ provider, partyId, network: "devnet" }).acceptMintOffer(
 - Onboarding finds the wallet by the one external ID derived from `resourceKey` (`deriveCantonPrivyStableId(
 "canton_privy", [resourceKey])`) and checks it exactly: key, address, external ID, owner authorization key and
   policy set. `allowCreate` is required: true only for a new lifecycle; false for an existing or uncertain resource,
-  where a missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY` and never replaced.
+  where a missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY` and never replaced. It is always false for an
+  [organization wallet](#organization-wallets-key-quorums), which `createCantonPrivyOrganizationWallet` creates.
 - The provider never creates a wallet, and `partyId`'s namespace must be the wallet key's fingerprint
   (`WALLET_PUBLIC_KEY_MISMATCH` otherwise).
 - A policy denial is 4001 with `data.backendCode: "MANAGED_POLICY_DENIED"` (node-sdk reports it as
@@ -1086,6 +1088,21 @@ const wallet = {
 } as const;
 ```
 
+Create the wallet on its own, once the app decided to create the organization (its members, threshold, signers and
+policies come from the app's server configuration, never from request input). It needs the adapter's
+`createKeyQuorumWallet`, finds the wallet first by the SDK's external ID (never derive it yourself) and checks a found
+or created wallet exactly. A retry after a lost answer or a crash carries the same idempotency key, so it finds or gets
+the same wallet. It asks no backend and signs nothing:
+
+```ts
+const { walletId, publicKeyBase64, publicKeyFingerprint } =
+  await createCantonPrivyOrganizationWallet({ wallet });
+await db.saveOrganizationWallet({ walletId, publicKeyBase64 }); // party IDs are `${partyHint}::${publicKeyFingerprint}`
+```
+
+Every other call only finds the wallet: a missing one is `MANAGED_WALLET_REQUIRES_RECOVERY`, and `onboardCantonPrivyParty`
+refuses `allowCreate: true` for a `keyQuorum` wallet (`INVALID_SIGNING_REQUEST`, before Privy is asked).
+
 The backend must offer organizations, and decides who may act (deny by default):
 
 ```ts
@@ -1104,14 +1121,40 @@ const backend = await createCantonPrivyCip103Backend({
 ```
 
 `authorizeActor` receives `kind`: `"transaction"`, or `"party"` for the organization's own party (below). It is asked
-for `propose` (at `prepare`), `approve` and `reject` (the `organizationAction` op, which checks the binding token and
-signs nothing), `close` (the same op, when an intent ended unsigned: asked before an operation that has not expired by
-the backend's clock is claimed, since the backend has only the caller's word for Privy's end; an expired operation
-closes without asking, so allow `close` to everyone who may approve or reject), and `execute` (before the replay claim,
-so a refused caller leaves the
-operation for an allowed one). Without `organization`, a backend refuses an organization `prepare` (-32602) and
-`organizationAction` (-32601). `createCantonPrivyServer` never serves `organizationAction` over HTTP: organization
-calls run on the server, in-process, with the `auth` the app passes for the person acting.
+for `propose` (at `prepare` and `prepareParty`), `approve` and `reject` (the `organizationAction` op, which checks the
+binding token and signs nothing), `close` (the same op, when an intent ended unsigned: asked before an operation that
+has not expired by the backend's clock is claimed, since the backend has only the caller's word for Privy's end; an
+expired operation closes without asking, so allow `close` to everyone who may approve or reject), and `execute` (at
+`execute` and `allocateParty`, before the replay claim, so a refused caller leaves the operation for an allowed one).
+It is asked for every call marked an organization's: the organization functions, and a `keyQuorum` wallet's
+synchronous provider and onboarding, mark all of theirs. Without `organization`, a backend refuses an organization
+`prepare` or `prepareParty` (-32602) and `organizationAction` (-32601). `createCantonPrivyServer` never serves
+`organizationAction` over HTTP: organization calls run on the server, in-process, with the `auth` the app passes for
+the person acting.
+
+It is never asked for `findParty` or `listParties`, including the lookup a party proposal or onboarding runs first and
+the recovery after -32002: `resolveAccount` alone gates them. A lookup decides nothing (a party it finds already has the
+wallet key's namespace and is hosted on this participant, so the quorum signed its topology), but it does call
+`onboarding.onAllocated` with outcome `recovered` for any caller `resolveAccount` admits: that record is not the
+organization's approval.
+
+**An organization backend served over HTTP.** In-process, the SDK marks every organization call. When the backend's
+`handle` is also mounted on a route (so a client could leave the `organization` flag out and skip `authorizeActor`),
+have `resolveAccount` mark the organization's party:
+
+```ts
+resolveAccount: async (auth, claimed, { op }) => {
+  const org = await findOrganizationByParty(claimed.partyId);
+  if (org) return (await isOrgMember(auth.userId, org)) ? { ...claimed, organization: true } : null;
+  return personalAccount(auth, claimed, op); // a personal account returns just the account
+},
+```
+
+The backend then refuses that account's `prepare`, `prepareParty` and `allocateParty` sent without `organization`, and
+an `execute` of an operation that was not prepared as an organization's (-32602, `submitted: false`, before any hook,
+ledger call or claim). Lookups and ledger reads need no flag. Any `organization` value but `true`, `false` or absent is 4100. Without the marker the hook still runs for every call that says it is an organization's, so an unmarked HTTP
+caller could prepare the organization's party's transaction or topology as a plain one, with the backend's own `ttlMs`.
+It still could not sign it: that takes the quorum's approvals at Privy.
 
 **Approvals in the call (synchronous).** When enough approvals are at hand, the managed provider and onboarding sign
 at once: the app's key (when it is a member) and each member's Privy access token go to the adapter's `rawSign` as
@@ -1131,9 +1174,13 @@ const provider = await createCantonPrivyCip103Provider({
 
 Each user must be a distinct member. Too few approvals for the threshold is refused before the policy or Privy is
 asked (-32000 with `data.backendCode: "QUORUM_APPROVALS_INSUFFICIENT"`, or that `CantonPrivyError` from onboarding).
-Onboarding (`onboardCantonPrivyParty` with `partyHint`, and `allowCreate` with the adapter's `createKeyQuorumWallet` to
-create the wallet) signs the topology multi-hash the backend recomputed, under the same checks as a single-key
-wallet's; its recovery (`findParty`) signs nothing and needs no approvals. Tokens are never put in an error or event.
+Onboarding (`onboardCantonPrivyParty` with `partyHint` and `allowCreate: false`, once
+`createCantonPrivyOrganizationWallet` created the wallet) signs the topology multi-hash the backend recomputed, under the
+same checks as a single-key wallet's; its recovery (`findParty`) signs nothing and needs no approvals. It is an
+organization's party proposal decided in one call: `prepareParty` and `allocateParty` are marked `organization`, so the
+backend needs `organization` (and so an explicit `replayStore`; without it, -32602 before any signature), asks
+`authorizeActor` for `propose` and `execute` (kind `party`), and claims the allocation once (a lost answer is -32002;
+onboarding again recovers the party). Tokens are never put in an error or event.
 
 **Approval over time (Privy intents).** When the members approve at different times:
 
@@ -1231,13 +1278,15 @@ signature and allocates the party. No member's access token is stored. `onboardC
 works when every approval is at hand in one call.
 
 ```ts
+// 0. Once: create the quorum-owned wallet (the proposal never creates it).
+await createCantonPrivyOrganizationWallet({ wallet });
+
 // 1. Propose (once): a party the participant already has comes back allocated, outcome "recovered".
 const proposal = await proposeCantonPrivyOrganizationParty({
   wallet,
   audience,
   backend, // with onboarding and organization
   auth: { userId: "did:privy:alice" },
-  allowCreate: true, // create the quorum-owned wallet if it does not exist yet
   partyHint: "acme", // required: an app label, checked before Privy is asked
   ttlMs: 3 * 24 * 60 * 60_000, // required: from 1 minute to organization.maxPartyTtlMs (7 days at most)
 });

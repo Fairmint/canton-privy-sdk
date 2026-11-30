@@ -521,7 +521,7 @@ const ORGANIZATION_SUFFIX_LENGTH = 10;
  * signature, so the content check is the wallet's `policy` and the backend's command policy, and owning the policy
  * means the app secret alone cannot change it. Returns the `keyQuorum` and the policy ID for the organization's
  * `CantonPrivyManagedWallet` (`keyQuorum`, `policy.privyPolicyIds: [policyId]`), whose wallet
- * `onboardCantonPrivyParty` or `proposeCantonPrivyOrganizationParty` then creates with `allowCreate`.
+ * `createCantonPrivyOrganizationWallet` then creates.
  *
  * Users only: the app's authorization key is never a member here. `threshold` is from 1 to the number of users.
  *
