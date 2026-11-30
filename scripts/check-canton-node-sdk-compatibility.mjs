@@ -689,13 +689,12 @@ try {
       tarballPath,
       `@fairmint/canton-node-sdk@${requestedNodeSdkVersion}`,
       // The smoke's fake participant builds real prepared transactions with core-ledger-proto and hashes them with
-      // core-tx-hashing. The tarball no longer depends on them directly (only @fairmint/canton-protocol, which the
-      // smoke also derives fingerprints with, does), so install them at the test pins, the versions canton-protocol
-      // pins, so npm keeps one copy of each.
-      ...[
-        "@canton-network/core-ledger-proto",
-        "@canton-network/core-tx-hashing",
-      ].map((name) => `${name}@${packageJson.devDependencies[name]}`),
+      // core-tx-hashing. The tarball depends on core-ledger-proto (the browser's organization-ticket check reads the
+      // messages back) but not on core-tx-hashing (only @fairmint/canton-protocol, which the smoke also derives
+      // fingerprints with, does), so install both at the package's pins, the versions canton-protocol pins, so npm
+      // keeps one copy of each.
+      `@canton-network/core-ledger-proto@${packageJson.dependencies["@canton-network/core-ledger-proto"]}`,
+      `@canton-network/core-tx-hashing@${packageJson.devDependencies["@canton-network/core-tx-hashing"]}`,
     ],
     { cwd: compatibilityDir, stdio: "inherit" },
   );

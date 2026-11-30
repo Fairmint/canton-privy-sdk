@@ -20,6 +20,7 @@ import {
 import { verifyHashSignature } from "./signature.js";
 import { parseCantonPrivyPreparedOperation } from "./operation.js";
 import { isRecord } from "./cip103.js";
+import { BINDING_TOKEN_PREFIX } from "./schemas.js";
 import {
   CANTON_PRIVY_DEFAULT_PREPARED_TTL_MS,
   CANTON_PRIVY_MAX_PREPARED_TTL_MS,
@@ -193,7 +194,6 @@ export interface CantonPrivyExpectedOperation {
   readonly publicKeyBase64?: string;
 }
 
-const BINDING_TOKEN_PREFIX = "cpb1";
 const MIN_SECRET_BYTES = 32;
 /**
  * The longest a party topology operation (`external-party-topology`) may live, for an organization's party proposal.

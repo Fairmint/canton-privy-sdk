@@ -1,0 +1,591 @@
+/**
+ * The browser's check of an organization proposal's ticket before a member approves its Privy intent. Exported by the
+ * browser entry; not by the root (it loads `@fairmint/canton-protocol/transaction` and the protobuf messages, about
+ * 47 kB gzipped, which an app that never checks a ticket should not pay for). Pure: no network and no Privy SDK.
+ *
+ * A member approves a raw hash at Privy, so the server that built the proposal is trusted for what the hash means
+ * unless the member's own browser checks it. This reads the ticket's binding token (it cannot check the token's HMAC,
+ * which only the backend can, and does not need to: the hash is recomputed from the bytes the token carries), recomputes
+ * the hash from the prepared transaction (or the party topology), compares it with the hash of the intent the member is
+ * about to approve, confirms the wallet and the party, and reads the transaction back as the command it performs.
+ */
+import { readPartyNamespace } from "@fairmint/canton-protocol/party";
+
+import {
+  CantonPrivyError,
+  base64ToBytes,
+  describeCantonPrivySigningIntent,
+  parseCantonPrivyTokenWalletCommand,
+  type CantonPrivyCip103Command,
+  type CantonPrivyErrorCode,
+  type CantonPrivyIntentDescription,
+  type CantonPrivyPreparedOperation,
+  type CantonPrivyTokenWalletCommand,
+} from "../index.js";
+import { hasOnlyKeys, isRecord } from "./cip103.js";
+import { cantonPublicKeyFingerprint } from "./keys.js";
+import { parseCantonPrivyPreparedOperation } from "./operation.js";
+import { checkPartyTopology } from "./party-topology.js";
+import { readPreparedCommand } from "./prepared-command.js";
+import { checkPreparedTransaction } from "./prepared-transaction.js";
+import {
+  BINDING_TOKEN_PREFIX,
+  CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH,
+} from "./schemas.js";
+
+/**
+ * Why {@link verifyCantonPrivyOrganizationTicket} refused, in the error's `safeContext.reason`:
+ *
+ * - `input`: an argument other than the ticket is malformed (the intent, the wallet, the party, the participant).
+ * - `ticket`: the ticket is not an organization ticket of this package (shape, version, its binding token, its state),
+ *   or its visible operation is not the one its binding token carries.
+ * - `wallet`, `intent`, `party`: it names another wallet, Privy intent or party than the app expects.
+ * - `hash`: the intent's hash, the ticket's payload and the hash recomputed from the transaction (or topology) differ.
+ * - `transaction`: the prepared transaction cannot be verified (undecodable, too large, a platform without WebCrypto).
+ * - `command`: the transaction is not one command that reads back (one root create or exercise, labelled values).
+ * - `topology`: the party topology is not this party's onboarding, hosted on `participantUid` alone with the wallet's
+ *   key, or cannot be read.
+ * - `expired`: the proposal expired (code `SIGNING_REQUEST_EXPIRED`).
+ */
+export type CantonPrivyOrganizationTicketRefusal =
+  | "input"
+  | "ticket"
+  | "wallet"
+  | "intent"
+  | "party"
+  | "hash"
+  | "transaction"
+  | "command"
+  | "topology"
+  | "expired";
+
+/**
+ * The Privy intent the member is about to approve, as the app read it from Privy (Privy's client SDK, or a server that
+ * relays Privy's record unchanged): `intent_id`, `resource_id` and `request_details.body.params.hash`. Read it from Privy,
+ * not from the server that built the proposal, or the check defends against nothing.
+ */
+export interface CantonPrivyOrganizationIntent {
+  readonly intentId: string;
+  /** The wallet the intent signs with (Privy's `resource_id`). */
+  readonly walletId: string;
+  /** The hash the wallet signs, hex, with or without `0x`. */
+  readonly hashHex: string;
+}
+
+/** What {@link verifyCantonPrivyOrganizationTicket} checked: the proposal, read from the bytes the intent signs. */
+export type CantonPrivyOrganizationTicketCheck =
+  | {
+      readonly kind: "transaction";
+      readonly walletId: string;
+      readonly intentId: string;
+      readonly partyId: string;
+      readonly commandId: string;
+      /** The synchronizer the transaction names (its physical form, `<id>::<protocol version>-<serial>`). */
+      readonly synchronizerId: string;
+      /** The recomputed hash, lowercase hex: what the member's approval lets Privy sign. */
+      readonly hashHex: string;
+      readonly hashingScheme:
+        "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3";
+      /** When the proposal (and its Privy intent) expire. */
+      readonly expiresAt: string;
+      /** The ledger's own deadline for the transaction (hashing scheme V3 only). */
+      readonly maxRecordTime?: string;
+      /** The transaction's command, read back from its root node (Ledger JSON API encoding). */
+      readonly command: CantonPrivyCip103Command;
+      /** The command as a token-wallet action, or null for any other command. */
+      readonly tokenWalletCommand: CantonPrivyTokenWalletCommand | null;
+      /** The approval prompt (`describeCantonPrivySigningIntent`), with the registry contracts the transaction consumes. */
+      readonly description: CantonPrivyIntentDescription;
+    }
+  | {
+      readonly kind: "party";
+      readonly walletId: string;
+      readonly intentId: string;
+      /** The party being created: `partyHint::fingerprint` of the wallet's key. */
+      readonly partyId: string;
+      readonly partyHint: string;
+      /** The wallet's key, base64 DER: the party's only signing key. */
+      readonly publicKeyBase64: string;
+      /** The recomputed topology multi-hash, lowercase hex: what the member's approval lets Privy sign. */
+      readonly multiHashHex: string;
+      readonly expiresAt: string;
+      readonly description: CantonPrivyIntentDescription;
+    };
+
+const HASHING_SCHEMES = Object.freeze([
+  "HASHING_SCHEME_VERSION_V2",
+  "HASHING_SCHEME_VERSION_V3",
+] as const);
+const INTENT_HASH_HEX = /^(?:0x)?[0-9a-fA-F]{64}(?:[0-9a-fA-F]{4})?$/u;
+const MAX_IDENTIFIER_LENGTH = 512;
+
+function refuse(
+  code: CantonPrivyErrorCode,
+  reason: CantonPrivyOrganizationTicketRefusal,
+  message: string,
+  cause?: Error,
+): CantonPrivyError {
+  return new CantonPrivyError(
+    code,
+    code === "INVALID_SIGNING_REQUEST" ? "input" : "verify",
+    message,
+    {
+      safeContext: { reason },
+      ...(cause !== undefined ? { cause } : {}),
+    },
+  );
+}
+
+const invalid = (
+  reason: CantonPrivyOrganizationTicketRefusal,
+  message: string,
+  cause?: Error,
+) => refuse("INVALID_SIGNING_REQUEST", reason, message, cause);
+const mismatch = (
+  reason: CantonPrivyOrganizationTicketRefusal,
+  message: string,
+  cause?: Error,
+) => refuse("SIGNER_PARTY_MISMATCH", reason, message, cause);
+
+/**
+ * Checks an organization proposal's ticket against the Privy intent a member is about to approve, before the member
+ * approves it, and returns what the approval signs: for a transaction ticket (`proposeCantonPrivyOrganizationTransaction`)
+ * the command and its approval prompt, for a party ticket (`proposeCantonPrivyOrganizationParty`) the party. Never
+ * calls the network or Privy. Show `description` to the member, then let them approve the intent at Privy.
+ *
+ * In order, refusing at the first failure (`safeContext.reason`, see {@link CantonPrivyOrganizationTicketRefusal}):
+ *
+ * 1. `INVALID_SIGNING_REQUEST` for a malformed argument or ticket, a binding token that does not read, or a ticket
+ *    whose visible operation is not the one its binding token carries.
+ * 2. `SIGNER_PARTY_MISMATCH` when the ticket names another wallet than `walletId` and the intent's, another intent, or
+ *    another party than `partyId`; when the intent's hash is not the ticket's payload; and when the payload is not the
+ *    hash recomputed from the prepared transaction (with `@fairmint/canton-protocol/transaction`, under the ticket's
+ *    hashing scheme) acting as `partyId` alone under the ticket's command ID on its synchronizer, or, for a party, the
+ *    multi-hash of a topology that onboards exactly `partyId` with the wallet's key on `participantUid` alone.
+ * 3. `SIGNING_REQUEST_EXPIRED` once the proposal expired (by `now`, default `Date.now`).
+ * 4. `INVALID_SIGNING_REQUEST` (`command`) for a transaction that is not one command reading back: every proposal is.
+ *
+ * What it proves: approving the intent signs exactly the returned command (or party) for this party, and nothing else.
+ * What it does not: the transaction's consequences are computed by the packages the confirming participants vetted
+ * (an interface's package is named by ID only, and recognised by its module and entity name); the binding token's HMAC
+ * is the backend's to check; and disclosed or other input contracts are authenticated by their contract IDs, not
+ * listed. The registry contracts the transaction consumes (DA mint offers, transfer offers, burn requests and transfer
+ * preapprovals) are read from the transaction itself, so an accept or reject says what it moves.
+ *
+ * Needs WebCrypto's `crypto.subtle.digest` (a secure context in a browser) for a transaction ticket.
+ */
+export async function verifyCantonPrivyOrganizationTicket(input: {
+  /**
+   * The ticket the proposal returned (`CantonPrivyOrganizationTicket` or `CantonPrivyOrganizationPartyTicket` from
+   * `@fairmint/canton-privy-sdk/server`), as JSON from the app's server: untrusted, checked here.
+   */
+  readonly ticket: unknown;
+  /** The intent the member is about to approve, as read from Privy. */
+  readonly intent: CantonPrivyOrganizationIntent;
+  /** The organization's wallet, as the app knows it. */
+  readonly walletId: string;
+  /** The organization's party (for a party ticket, the party being created), as the app knows it. */
+  readonly partyId: string;
+  /** The participant that must host a party being created (`name::1220…`): required for a party ticket. */
+  readonly participantUid?: string;
+  readonly now?: () => number;
+}): Promise<CantonPrivyOrganizationTicketCheck> {
+  const walletId = identifier(input.walletId, "walletId");
+  const partyId = identifier(input.partyId, "partyId");
+  const intent = readIntent(input.intent);
+  const { kind, ticket } = readTicket(input.ticket);
+  const { operation, state } = readBindingToken(ticket.prepared);
+
+  if (ticket.walletId !== walletId || intent.walletId !== walletId) {
+    throw mismatch("wallet", "The ticket or the intent is another wallet's.");
+  }
+  if (ticket.intentId !== intent.intentId) {
+    throw mismatch("intent", "The ticket is another intent's.");
+  }
+  if (
+    operation.purpose !==
+    (kind === "party" ? "external-party-topology" : "interactive-submission")
+  ) {
+    throw invalid("ticket", "The ticket's operation is of another kind.");
+  }
+  if (operation.partyId !== partyId) {
+    throw mismatch("party", "The ticket is another party's.");
+  }
+  let fingerprint: string;
+  try {
+    fingerprint = cantonPublicKeyFingerprint(operation.publicKeyBase64);
+  } catch {
+    throw invalid("ticket", "The ticket's key is invalid.");
+  }
+  if (
+    readPartyNamespace(partyId) !== fingerprint ||
+    operation.publicKeyFingerprint !== fingerprint
+  ) {
+    throw mismatch("party", "The ticket's party is not its key's.");
+  }
+  if (intent.hashHex !== operation.payloadHex.toLowerCase()) {
+    throw mismatch(
+      "hash",
+      "The intent is not a signature of the ticket's operation.",
+    );
+  }
+
+  if (kind === "party") {
+    return checkParty(input, operation, state, intent, walletId);
+  }
+  return checkTransaction(input, operation, state, intent, walletId);
+}
+
+async function checkTransaction(
+  input: { readonly now?: () => number },
+  operation: CantonPrivyPreparedOperation,
+  state: Record<string, unknown>,
+  intent: CantonPrivyOrganizationIntent,
+  walletId: string,
+): Promise<CantonPrivyOrganizationTicketCheck> {
+  const { preparedTransaction, hashingSchemeVersion, commandId } = state;
+  if (
+    !hasOnlyKeys(state, [
+      "preparedTransaction",
+      "hashingSchemeVersion",
+      "commandId",
+      "organization",
+    ]) ||
+    state["organization"] !== true ||
+    typeof preparedTransaction !== "string" ||
+    typeof commandId !== "string" ||
+    !isHashingScheme(hashingSchemeVersion) ||
+    commandId !== operation.requestId ||
+    operation.context?.["commandId"] !== commandId ||
+    operation.context["hashingSchemeVersion"] !== hashingSchemeVersion
+  ) {
+    throw invalid(
+      "ticket",
+      "The ticket does not carry an organization's prepared transaction.",
+    );
+  }
+  const checked = await checkPreparedTransaction(
+    preparedTransaction,
+    hashingSchemeVersion,
+    operation.payloadHex,
+    {
+      partyId: operation.partyId,
+      commandId,
+      synchronizerId: operation.synchronizerId,
+    },
+  );
+  if (!checked.ok) {
+    switch (checked.reason) {
+      case "mismatch":
+        throw mismatch(
+          "hash",
+          "The ticket's payload is not the hash of its prepared transaction.",
+          checked.cause,
+        );
+      case "subject":
+        throw mismatch(
+          checked.field === "actAs" ? "party" : "ticket",
+          `The prepared transaction's ${checked.field} is not the ticket's.`,
+          checked.cause,
+        );
+      default:
+        throw invalid(
+          "transaction",
+          "The prepared transaction could not be verified.",
+          checked.cause,
+        );
+    }
+  }
+  assertUnexpired(input, operation);
+  const read = readPreparedCommand(preparedTransaction);
+  if (!read) {
+    throw invalid(
+      "command",
+      "The prepared transaction is not one command that can be shown.",
+    );
+  }
+  const { bindingToken: _bindingToken, ...shown } = operation;
+  const description = describeCantonPrivySigningIntent(
+    {
+      kind: "transaction",
+      partyId: operation.partyId,
+      commandId,
+      command: read.command,
+      disclosedContracts: [],
+      synchronizerId: checked.metadata.synchronizerId,
+      prepared: shown,
+    },
+    { knownContracts: read.knownContracts },
+  );
+  const maxRecordTime = checked.metadata.maxRecordTimeMicros;
+  return Object.freeze({
+    kind: "transaction",
+    walletId,
+    intentId: intent.intentId,
+    partyId: operation.partyId,
+    commandId,
+    synchronizerId: checked.metadata.synchronizerId,
+    hashHex: checked.hashHex,
+    hashingScheme: hashingSchemeVersion,
+    expiresAt: operation.expiresAt,
+    ...(maxRecordTime !== undefined
+      ? { maxRecordTime: isoOfMicros(maxRecordTime) }
+      : {}),
+    command: read.command,
+    tokenWalletCommand: parseCantonPrivyTokenWalletCommand(read.command),
+    description,
+  });
+}
+
+function checkParty(
+  input: { readonly participantUid?: string; readonly now?: () => number },
+  operation: CantonPrivyPreparedOperation,
+  state: Record<string, unknown>,
+  intent: CantonPrivyOrganizationIntent,
+  walletId: string,
+): CantonPrivyOrganizationTicketCheck {
+  const participantUid = identifier(input.participantUid, "participantUid");
+  const { topologyTransactions, partyHint } = state;
+  if (
+    !hasOnlyKeys(state, [
+      "topologyTransactions",
+      "partyHint",
+      "organization",
+    ]) ||
+    state["organization"] !== true ||
+    typeof partyHint !== "string" ||
+    !Array.isArray(topologyTransactions) ||
+    !topologyTransactions.every(
+      (transaction): transaction is string => typeof transaction === "string",
+    ) ||
+    operation.context?.["partyHint"] !== partyHint ||
+    operation.partyId !== `${partyHint}::${operation.publicKeyFingerprint}`
+  ) {
+    throw invalid(
+      "ticket",
+      "The ticket does not carry an organization's party topology.",
+    );
+  }
+  const checked = checkPartyTopology(
+    topologyTransactions,
+    operation.payloadHex,
+    {
+      partyId: operation.partyId,
+      publicKeyBase64: operation.publicKeyBase64,
+      participantUid,
+    },
+  );
+  if (!checked.ok) {
+    switch (checked.reason) {
+      case "mismatch":
+        throw mismatch(
+          "hash",
+          "The ticket's payload is not the multi-hash of its party topology.",
+          checked.cause,
+        );
+      case "unexpected":
+        throw mismatch(
+          "topology",
+          "The party topology is not this party's onboarding on this participant.",
+          checked.cause,
+        );
+      default:
+        throw invalid(
+          "topology",
+          "The party topology could not be read.",
+          checked.cause,
+        );
+    }
+  }
+  assertUnexpired(input, operation);
+  const { bindingToken: _bindingToken, ...shown } = operation;
+  return Object.freeze({
+    kind: "party",
+    walletId,
+    intentId: intent.intentId,
+    partyId: operation.partyId,
+    partyHint,
+    publicKeyBase64: operation.publicKeyBase64,
+    multiHashHex: checked.multiHashHex,
+    expiresAt: operation.expiresAt,
+    description: describeCantonPrivySigningIntent({
+      kind: "party",
+      partyId: operation.partyId,
+      partyHint,
+      publicKeyBase64: operation.publicKeyBase64,
+      prepared: shown,
+    }),
+  });
+}
+
+function assertUnexpired(
+  input: { readonly now?: () => number },
+  operation: CantonPrivyPreparedOperation,
+): void {
+  const now = (input.now ?? Date.now)();
+  if (!(now < Date.parse(operation.expiresAt))) {
+    throw refuse(
+      "SIGNING_REQUEST_EXPIRED",
+      "expired",
+      "The proposal has expired.",
+    );
+  }
+}
+
+function identifier(value: unknown, label: string): string {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > MAX_IDENTIFIER_LENGTH ||
+    value.trim() !== value
+  ) {
+    throw invalid("input", `${label} is invalid.`);
+  }
+  return value;
+}
+
+function readIntent(value: unknown): CantonPrivyOrganizationIntent {
+  if (!isRecord(value)) throw invalid("input", "intent is invalid.");
+  const hashHex = value["hashHex"];
+  if (typeof hashHex !== "string" || !INTENT_HASH_HEX.test(hashHex)) {
+    throw invalid("input", "intent.hashHex is invalid.");
+  }
+  return {
+    intentId: identifier(value["intentId"], "intent.intentId"),
+    walletId: identifier(value["walletId"], "intent.walletId"),
+    hashHex: hashHex.replace(/^0x/u, "").toLowerCase(),
+  };
+}
+
+function readTicket(value: unknown): {
+  readonly kind: "transaction" | "party";
+  readonly ticket: {
+    readonly walletId: unknown;
+    readonly intentId: unknown;
+    readonly prepared: CantonPrivyPreparedOperation;
+  };
+} {
+  const kind =
+    isRecord(value) && value["kind"] === "party" ? "party" : "transaction";
+  if (
+    !isRecord(value) ||
+    value["version"] !== 1 ||
+    (kind === "party"
+      ? !hasOnlyKeys(value, [
+          "version",
+          "kind",
+          "walletId",
+          "intentId",
+          "prepared",
+        ])
+      : !hasOnlyKeys(value, ["version", "walletId", "intentId", "prepared"]))
+  ) {
+    throw invalid("ticket", "The ticket is not an organization ticket.");
+  }
+  let prepared: CantonPrivyPreparedOperation;
+  try {
+    prepared = parseCantonPrivyPreparedOperation(value["prepared"]);
+  } catch {
+    throw invalid("ticket", "The ticket's prepared operation is invalid.");
+  }
+  return {
+    kind,
+    ticket: {
+      walletId: value["walletId"],
+      intentId: value["intentId"],
+      prepared,
+    },
+  };
+}
+
+/**
+ * The operation and state the binding token carries (`cpb1.<body>.<mac>`), unauthenticated: the backend checks the MAC.
+ * The ticket's visible operation must be exactly the token's.
+ */
+function readBindingToken(prepared: CantonPrivyPreparedOperation): {
+  readonly operation: CantonPrivyPreparedOperation;
+  readonly state: Record<string, unknown>;
+} {
+  const token = prepared.bindingToken;
+  const parts = token.split(".");
+  if (
+    token.length > CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH ||
+    parts.length !== 3 ||
+    parts[0] !== BINDING_TOKEN_PREFIX
+  ) {
+    throw invalid("ticket", "The ticket's binding token is malformed.");
+  }
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(
+      new TextDecoder().decode(base64ToBytes(parts[1] ?? "")),
+    );
+  } catch {
+    throw invalid("ticket", "The ticket's binding token is malformed.");
+  }
+  if (
+    !isRecord(decoded) ||
+    !hasOnlyKeys(decoded, ["operation", "state"]) ||
+    !isRecord(decoded["operation"]) ||
+    !isRecord(decoded["state"])
+  ) {
+    throw invalid("ticket", "The ticket's binding token is malformed.");
+  }
+  let operation: CantonPrivyPreparedOperation;
+  try {
+    operation = parseCantonPrivyPreparedOperation({
+      ...decoded["operation"],
+      bindingToken: token,
+    });
+  } catch {
+    throw invalid("ticket", "The ticket's binding token is malformed.");
+  }
+  if (!sameJson(operation, prepared)) {
+    throw invalid(
+      "ticket",
+      "The ticket's operation is not the one its binding token carries.",
+    );
+  }
+  return { operation, state: decoded["state"] };
+}
+
+function isHashingScheme(
+  value: unknown,
+): value is (typeof HASHING_SCHEMES)[number] {
+  return HASHING_SCHEMES.some((scheme) => scheme === value);
+}
+
+/** Microseconds since the epoch as ISO-8601 (millisecond precision, floored); a time no `Date` holds is refused. */
+function isoOfMicros(micros: bigint): string {
+  const ms = micros / 1_000n - (micros % 1_000n < 0n ? 1n : 0n);
+  if (ms > 8_640_000_000_000_000n || ms < -8_640_000_000_000_000n) {
+    throw invalid(
+      "transaction",
+      "The prepared transaction's maxRecordTime is out of range.",
+    );
+  }
+  return new Date(Number(ms)).toISOString();
+}
+
+/** Deep equality of two JSON values, whatever their key order. */
+function sameJson(left: unknown, right: unknown): boolean {
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((item: unknown, index) => sameJson(item, right[index]))
+    );
+  }
+  if (isRecord(left) || isRecord(right)) {
+    if (!isRecord(left) || !isRecord(right)) return false;
+    const keys = Object.keys(left);
+    return (
+      keys.length === Object.keys(right).length &&
+      keys.every(
+        (key) => Object.hasOwn(right, key) && sameJson(left[key], right[key]),
+      )
+    );
+  }
+  return Object.is(left, right);
+}

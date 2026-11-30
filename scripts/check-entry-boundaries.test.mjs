@@ -14,9 +14,10 @@ import { fileURLToPath } from "node:url";
 
 import {
   ALLOWED_CORE_DEPENDENCIES,
-  SERVER_ONLY_SPECIFIERS,
+  TRANSACTION_SPECIFIERS,
   forbiddenSpecifiersFor,
   assertDependencyPolicy,
+  assertLedgerProtoPin,
   assertNoOptionalEntryImport,
   assertSafeEntrySource,
   checkBuiltEntryBoundaries,
@@ -55,7 +56,7 @@ for (const [name, source] of [
   });
 }
 
-for (const [name, source] of [
+const TRANSACTION_SOURCES = [
   [
     "canton-protocol's prepared-transaction entry",
     'import { verifyPreparedTransaction } from "@fairmint/canton-protocol/transaction";',
@@ -65,21 +66,39 @@ for (const [name, source] of [
     'await import("@fairmint/canton-protocol/transaction");',
   ],
   [
-    "a direct @canton-network import",
-    'import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";',
+    "the prepared-transaction messages",
+    'import { PreparedTransaction } from "@canton-network/core-ledger-proto";',
   ],
-]) {
-  for (const label of ["root", "browser", "internal/provider.js"]) {
-    test(`rejects ${name} in ${label}`, () => {
-      assert.throws(
-        () => assertSafeEntrySource(label, source),
-        new RegExp(
-          `${label.replace(".", "\\.")} entry imports server-only code`,
-          "u",
-        ),
-      );
+];
+
+for (const [name, source] of TRANSACTION_SOURCES) {
+  test(`rejects ${name} in root`, () => {
+    assert.throws(
+      () => assertSafeEntrySource("root", source),
+      /root entry imports the prepared-transaction stack/u,
+    );
+  });
+  for (const label of ["browser", "internal/organization-ticket.js"]) {
+    test(`accepts ${name} in ${label}`, () => {
+      assert.doesNotThrow(() => assertSafeEntrySource(label, source));
     });
   }
+}
+
+for (const label of ["root", "browser", "internal/provider.js"]) {
+  test(`rejects a direct @canton-network/core-tx-hashing import in ${label}`, () => {
+    assert.throws(
+      () =>
+        assertSafeEntrySource(
+          label,
+          'import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";',
+        ),
+      new RegExp(
+        `${label.replace(".", "\\.")} entry imports @canton-network\\/core-tx-hashing directly`,
+        "u",
+      ),
+    );
+  });
 }
 
 test("accepts canton-protocol's browser-safe entries in browser-safe source", () => {
@@ -285,8 +304,8 @@ test("the import graph walker rejects a core entry that reaches the node-sdk ent
   }
 });
 
-for (const entry of ["index", "browser", "privy-node"]) {
-  for (const specifier of SERVER_ONLY_SPECIFIERS) {
+for (const entry of ["index", "privy-node"]) {
+  for (const specifier of TRANSACTION_SPECIFIERS) {
     test(`the import graph walker rejects ${specifier} reached from the ${entry} entry`, () => {
       const dir = writeFixture({
         [`${entry}.js`]: 'export { p } from "./internal/provider.js";',
@@ -303,7 +322,7 @@ for (const entry of ["index", "browser", "privy-node"]) {
               forbiddenSpecifiers: forbiddenSpecifiersFor(entry),
             }),
           new RegExp(
-            `${entry} entry imports ${specifier.replaceAll("/", "\\/")} .*only the server entry may import`,
+            `${entry} entry imports ${specifier.replaceAll("/", "\\/")} .*only the server and browser entries may import`,
             "u",
           ),
         );
@@ -315,34 +334,55 @@ for (const entry of ["index", "browser", "privy-node"]) {
 }
 
 for (const entry of ["index", "browser", "server"]) {
-  for (const name of [
-    "@canton-network/core-tx-hashing",
-    "@canton-network/core-ledger-proto",
-  ]) {
-    test(`the import graph walker rejects ${name} imported directly from the ${entry} entry`, () => {
-      const dir = writeFixture({
-        [`${entry}.js`]: `import { x } from "${name}";\nexport const p = x;`,
-        [`${entry}.d.ts`]: "export {};",
-      });
-      try {
-        assert.throws(
-          () =>
-            checkEntryImportGraph({
-              distDir: dir,
-              entry,
-              allowedPackages: ALLOWED_CORE_DEPENDENCIES,
-              forbiddenSpecifiers: forbiddenSpecifiersFor(entry),
-            }),
-          new RegExp(
-            `${entry} entry imports ${name.replace("/", "\\/")} .*outside its allowed packages`,
-            "u",
-          ),
-        );
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
+  test(`the import graph walker rejects @canton-network/core-tx-hashing imported directly from the ${entry} entry`, () => {
+    const dir = writeFixture({
+      [`${entry}.js`]:
+        'import { x } from "@canton-network/core-tx-hashing";\nexport const p = x;',
+      [`${entry}.d.ts`]: "export {};",
     });
-  }
+    try {
+      assert.throws(
+        () =>
+          checkEntryImportGraph({
+            distDir: dir,
+            entry,
+            allowedPackages: ALLOWED_CORE_DEPENDENCIES,
+            forbiddenSpecifiers: forbiddenSpecifiersFor(entry),
+          }),
+        /imports @canton-network\/core-tx-hashing .*outside its allowed packages/u,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const entry of ["browser", "server"]) {
+  test(`the ${entry} entry may reach the prepared-transaction stack`, () => {
+    const dir = writeFixture({
+      [`${entry}.js`]: 'export { p } from "./internal/organization-ticket.js";',
+      [`${entry}.d.ts`]: "export {};",
+      "internal/organization-ticket.js": [
+        'import { verifyPreparedTransaction } from "@fairmint/canton-protocol/transaction";',
+        'import { PreparedTransaction } from "@canton-network/core-ledger-proto";',
+        "export const p = [verifyPreparedTransaction, PreparedTransaction];",
+      ].join("\n"),
+    });
+    try {
+      const result = checkEntryImportGraph({
+        distDir: dir,
+        entry,
+        allowedPackages: ALLOWED_CORE_DEPENDENCIES,
+        forbiddenSpecifiers: forbiddenSpecifiersFor(entry),
+      });
+      assert.deepEqual(result.packages, [
+        "@canton-network/core-ledger-proto",
+        "@fairmint/canton-protocol",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 }
 
 test("the server entry may load canton-protocol's prepared-transaction entry", () => {
@@ -423,6 +463,7 @@ test("the import graph walker accepts the optional entry with its peer", () => {
 
 const goodPackage = () => ({
   dependencies: {
+    "@canton-network/core-ledger-proto": "1.17.0",
     "@fairmint/canton-protocol": "0.1.0",
     "@noble/hashes": "2.4.0",
     zod: "4.6.7",
@@ -563,6 +604,29 @@ for (const [name, mutate, pattern] of [
   });
 }
 
+test("the ledger proto pin is canton-protocol's", () => {
+  const protocol = {
+    dependencies: {
+      "@canton-network/core-ledger-proto": "1.17.0",
+      "@canton-network/core-tx-hashing": "1.2.0",
+    },
+  };
+  assert.doesNotThrow(() => assertLedgerProtoPin(goodPackage(), protocol));
+  for (const version of ["1.18.0", "^1.17.0", undefined]) {
+    const pkg = goodPackage();
+    if (version === undefined) {
+      delete pkg.dependencies["@canton-network/core-ledger-proto"];
+    } else {
+      pkg.dependencies["@canton-network/core-ledger-proto"] = version;
+    }
+    assert.throws(
+      () => assertLedgerProtoPin(pkg, protocol),
+      /must be pinned to 1\.17\.0, the version @fairmint\/canton-protocol pins/u,
+      String(version),
+    );
+  }
+});
+
 test("the built entries pass the graph and dependency checks", (context) => {
   try {
     readFileSync(new URL("../dist/node-sdk.js", import.meta.url), "utf8");
@@ -578,20 +642,18 @@ test("the built entries pass the graph and dependency checks", (context) => {
     );
   }
   assert.ok(results["node-sdk"].packages.includes("@fairmint/canton-node-sdk"));
-  // Only the server entry loads the prepared-transaction hashing (canton-protocol's /transaction entry), and no entry
-  // imports a @canton-network package directly.
-  for (const specifier of SERVER_ONLY_SPECIFIERS) {
-    assert.ok(results.server.specifiers.includes(specifier), specifier);
-    for (const entry of ["index", "browser"]) {
-      assert.ok(
-        !results[entry].specifiers.includes(specifier),
-        `${entry}: ${specifier}`,
-      );
-    }
+  // The server and browser entries load the prepared-transaction hashing (canton-protocol's /transaction entry); the
+  // browser also reads the messages back. The root never reaches either, and no entry imports the hashing library.
+  assert.ok(
+    results.server.specifiers.includes("@fairmint/canton-protocol/transaction"),
+  );
+  for (const specifier of TRANSACTION_SPECIFIERS) {
+    assert.ok(results.browser.specifiers.includes(specifier), specifier);
+    assert.ok(!results.index.specifiers.includes(specifier), specifier);
   }
   for (const [entry, result] of Object.entries(results)) {
     assert.ok(
-      !result.packages.some((name) => name.startsWith("@canton-network/")),
+      !result.packages.includes("@canton-network/core-tx-hashing"),
       entry,
     );
   }

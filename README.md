@@ -29,9 +29,11 @@ The package has three core entry points and two optional ones:
 
 The browser entry never imports server code; a managed provider is server-only. The core entries depend only on
 `@fairmint/canton-protocol` (Canton's formats, hashes and cryptography: keys, fingerprints, party IDs, discovery, hash
-signatures, the topology check and, for the server entry only, the prepared-transaction hash), `@noble/hashes` and
-`zod`: no Canton client. The root and `./browser` import only canton-protocol's browser-safe `/party` and `/signature`
-entries; only `./server` imports its `/transaction` entry, which loads `@canton-network/core-tx-hashing`. This
+signatures, the topology check and the prepared-transaction hash), `@canton-network/core-ledger-proto` (the
+prepared-transaction messages, at canton-protocol's pin), `@noble/hashes` and `zod`: no Canton client. The root and
+`./browser` import canton-protocol's light entries (`/party`, `/signature`, `/topology`); `./server` (the backend's
+checks) and `./browser` (only for `verifyCantonPrivyOrganizationTicket`, tree-shaken away when unused) also import its
+`/transaction` entry, which loads `@canton-network/core-tx-hashing`. The root never does. This
 package keeps its own policy on top: what a party's onboarding topology must say, the prepared transaction's caps,
 times and scheme, and Fairmint's naming of new party hints. See [`package.json`](package.json) and
 [`src/index.ts`](src/index.ts) for the exact public surface.
@@ -216,7 +218,9 @@ What the defaults guarantee:
 6. **No secrets in logs.** The SDK never logs; the request, its headers, its body, binding tokens, signatures and the
    secret never reach `onError` or a response. The real cause goes to `onError` only.
 7. **The browser never loads server code.** `./browser`, the root entry and `internal/*` never import `./server` or
-   `./server/*`, nor `@fairmint/canton-protocol/transaction` and its hashing library (`npm run check:boundaries`).
+   `./server/*`. The root never reaches `@fairmint/canton-protocol/transaction` or `@canton-network/core-ledger-proto`
+   (only `./server` and `./browser` may), and nothing imports the hashing library directly
+   (`npm run check:boundaries`).
 
 ### Account model
 
@@ -1356,6 +1360,46 @@ await rejectCantonPrivyOrganizationParty({
   of them could allocate it. That is harmless: they all create the same party, and a second allocation reports
   `already-existed`.
 
+**Check a ticket in the member's browser before approving.** A member approves a raw hash at Privy, so whoever
+built the proposal (the app's server) is trusted for what that hash means unless the member's own browser checks it.
+`verifyCantonPrivyOrganizationTicket` (`./browser` only, not the root: it loads canton-protocol's `/transaction` entry,
+about 47 kB gzipped) does that, with no network call and no Privy SDK:
+
+```ts
+import { verifyCantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/browser";
+
+const checked = await verifyCantonPrivyOrganizationTicket({
+  ticket, // the proposal's ticket, as JSON from the app's server (untrusted)
+  intent: { intentId, walletId, hashHex }, // read from Privy, not from the server
+  walletId: organization.walletId,
+  partyId: organization.partyId,
+  participantUid, // the participant's `name::1220…`, for a party ticket
+});
+// checked.description: the approval prompt; checked.tokenWalletCommand: e.g. { action: "acceptMintOffer", ... }
+```
+
+- **What it checks.** The ticket's binding token carries the prepared transaction (or the party topology); the check
+  recomputes its hash with canton-protocol, requires it to equal the ticket's payload and the intent's hash, the
+  transaction to act as `partyId` alone under the ticket's command ID and synchronizer (or the topology to onboard
+  exactly `partyId` with the wallet's key on `participantUid` alone), and the ticket, intent and app to name the same
+  wallet and intent. It cannot check the token's HMAC (only the backend can) and does not need to: the hash binds the
+  bytes it reads.
+- **What it returns.** For a transaction, the command read back from the transaction's root node (`command`, the
+  Ledger JSON API's encoding, templates as `#<package name>:<module>:<entity>`), the token-wallet action it is
+  (`tokenWalletCommand`, or null), and `description`, the prompt `describeCantonPrivySigningIntent` builds, with the
+  DA registry contracts the transaction consumes read from the transaction itself, so an accept says "Receive 100 of
+  instrument "CNTN"" without the app knowing a template ID. For a party, the party, its hint and key.
+- **Refusals** are `CantonPrivyError`s with `safeContext.reason`: `SIGNER_PARTY_MISMATCH` for another wallet,
+  intent, party or hash, or a topology that is not this party's; `INVALID_SIGNING_REQUEST` for a malformed argument or
+  ticket, a transaction it cannot verify, or one that is not one readable command; `SIGNING_REQUEST_EXPIRED` once
+  the proposal expired.
+- **Limits.** The transaction's consequences are computed by the packages the confirming participants vetted; an
+  interface exercise names its interface's package by ID only, and is recognised by the interface's module and entity
+  name. Input contracts are authenticated by their contract IDs and are not listed. A transaction ticket needs
+  WebCrypto's `crypto.subtle.digest` (a secure context).
+- **Get the intent from Privy.** The check defends against a compromised server only when `intent` (and `walletId`,
+  `partyId`) come from somewhere the server does not control: Privy's client SDK, or the organization's own record.
+
 **Over `@privy-io/node`.** `/privy-node` creates the organization's key quorum of users and a `canton` policy the
 quorum owns (so the app secret alone cannot change it), and its adapter implements every organization method:
 
@@ -1526,11 +1570,12 @@ npm install @fairmint/canton-privy-sdk
 ```
 
 Its runtime dependencies are `@fairmint/canton-protocol` (MIT, Canton's formats, hashes and cryptography),
-`@noble/hashes` (MIT, the synchronous SHA-256 of `deriveCantonPrivyStableId`, at the version canton-protocol pins, so
-one copy installs) and `zod`. canton-protocol brings `@canton-network/core-tx-hashing` (Apache-2.0, the hashing
-`@canton-network/wallet-sdk` ships) and `@canton-network/core-ledger-proto` (Apache-2.0) for its `/transaction` entry,
-which only the server entry loads, to recompute every prepared-transaction hash itself and read the transaction's
-metadata. It depends on no Canton client. For the optional `/node-sdk` entry, also install its peer:
+`@canton-network/core-ledger-proto` (Apache-2.0, the prepared-transaction messages the browser's organization-ticket
+check reads back), `@noble/hashes` (MIT, the synchronous SHA-256 of `deriveCantonPrivyStableId`) and `zod`;
+core-ledger-proto and `@noble/hashes` are pinned to the versions canton-protocol pins, so one copy of each installs.
+canton-protocol brings `@canton-network/core-tx-hashing` (Apache-2.0, the hashing `@canton-network/wallet-sdk` ships)
+for its `/transaction` entry, which the server entry and the organization-ticket check load, to recompute every
+prepared-transaction hash itself and read the transaction's metadata. It depends on no Canton client. For the optional `/node-sdk` entry, also install its peer:
 
 ```bash
 npm install @fairmint/canton-node-sdk
