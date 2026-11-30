@@ -2,7 +2,7 @@
  * The providers this SDK built. A module of its own, with no runtime imports, so the root entry can answer
  * {@link isCantonPrivyProvider} without importing the provider core (which imports the root). Not a package entry point.
  */
-import type { CantonPrivyCip103Provider } from "./provider.js";
+import type { CantonPrivyCip103Provider } from "../provider/core.js";
 
 const built = new WeakSet<object>();
 

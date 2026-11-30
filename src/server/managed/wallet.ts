@@ -9,7 +9,7 @@ import {
 } from "../../core/errors.js";
 import { deriveCantonPrivyStableId } from "../../core/privy-keys.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
-import { throwIfAborted } from "../../internal/provider.js";
+import { throwIfAborted } from "../../provider/seam.js";
 import type { CantonPrivyCip103Backend } from "../backend/options.js";
 import { validateRequiredString } from "../ledger-shared.js";
 import {

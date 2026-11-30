@@ -85,7 +85,7 @@ for (const [name, source] of TRANSACTION_SOURCES) {
   }
 }
 
-for (const label of ["root", "browser", "internal/provider.js"]) {
+for (const label of ["root", "browser", "provider/core.js"]) {
   test(`rejects a direct @canton-network/core-tx-hashing import in ${label}`, () => {
     assert.throws(
       () =>
@@ -129,7 +129,7 @@ for (const identifier of [
   });
 }
 
-for (const label of ["root", "browser", "internal/provider.js"]) {
+for (const label of ["root", "browser", "provider/core.js"]) {
   test(`rejects managed-wallet code in ${label}`, () => {
     for (const source of [
       "const ref = wallet.authorizationKey.keyRef;",
@@ -148,20 +148,18 @@ test("accepts the built provider core", (context) => {
   let source;
   try {
     source = readFileSync(
-      new URL("../dist/internal/provider.js", import.meta.url),
+      new URL("../dist/provider/core.js", import.meta.url),
       "utf8",
     );
   } catch {
-    context.skip("dist/internal/provider.js is not built");
+    context.skip("dist/provider/core.js is not built");
     return;
   }
-  assert.doesNotThrow(() =>
-    assertSafeEntrySource("internal/provider.js", source),
-  );
+  assert.doesNotThrow(() => assertSafeEntrySource("provider/core.js", source));
 });
 
 // The core depends on no Canton client: node-sdk and the optional ./node-sdk entry, as import specifiers.
-for (const label of ["root", "browser", "internal/provider.js"]) {
+for (const label of ["root", "browser", "provider/core.js"]) {
   for (const [name, source] of [
     [
       "node-sdk subpath import",
@@ -674,7 +672,7 @@ test("the built entries pass the graph and dependency checks", (context) => {
 });
 
 // The core never imports @privy-io/node or the ./privy-node entry.
-for (const label of ["root", "browser", "server", "internal/provider.js"]) {
+for (const label of ["root", "browser", "server", "provider/core.js"]) {
   for (const [name, source] of [
     [
       "named @privy-io/node import",

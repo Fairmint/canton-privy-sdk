@@ -6,7 +6,7 @@ export {
   CANTON_PRIVY_MAX_PREPARED_TTL_MS,
 } from "./internal/lifetime.js";
 export { CANTON_PRIVY_CIP103_MAX_REASON_LENGTH } from "./internal/reason.js";
-export type { CantonPrivyCip103Provider } from "./internal/provider.js";
+export type { CantonPrivyCip103Provider } from "./provider/core.js";
 export {
   type CantonSigningPurpose,
   type CantonPrivyPreparedOperation,

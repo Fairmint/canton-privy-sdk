@@ -6,7 +6,7 @@ import {
   bytesToHex,
   requireWalletKind,
   throwIfAborted,
-} from "../../internal/provider.js";
+} from "../../provider/seam.js";
 import { validateRequiredString } from "../ledger-shared.js";
 import { assertManagedWallet, sameStrings } from "../managed/records.js";
 import { validateQuorumApprovalUsers } from "../managed/seam.js";

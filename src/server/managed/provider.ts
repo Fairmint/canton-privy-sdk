@@ -16,9 +16,11 @@ import {
 import {
   type CantonPrivyCip103Provider,
   createCip103ProviderCore,
+} from "../../provider/core.js";
+import {
   requireWalletKind,
   throwIfAbortedBeforeDispatch,
-} from "../../internal/provider.js";
+} from "../../provider/seam.js";
 import { allocateParty } from "../backend/allocate-party.js";
 import { execute } from "../backend/execute.js";
 import type {

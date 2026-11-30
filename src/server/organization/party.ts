@@ -22,7 +22,7 @@ import {
 import { sameKey } from "../../internal/issuer.js";
 import { cantonPublicKeyFingerprint } from "../../internal/keys.js";
 import { parseCantonPrivyPreparedOperation } from "../../internal/operation.js";
-import { throwIfAborted, validateIdentifier } from "../../internal/provider.js";
+import { throwIfAborted, validateIdentifier } from "../../provider/seam.js";
 import {
   CANTON_PRIVY_ORGANIZATION_PARTY_MAX_TTL_MS,
   type CantonPrivyCip103Backend,

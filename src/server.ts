@@ -5,7 +5,7 @@
  */
 
 // ---- H1: ledger ----
-export type { CantonPrivyCip103Provider } from "./internal/provider.js";
+export type { CantonPrivyCip103Provider } from "./provider/core.js";
 export {
   type CantonPrivyReplayStore,
   createInMemoryCantonPrivyReplayStore,

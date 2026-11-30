@@ -6,8 +6,8 @@ import {
   type CantonPrivyKnownContracts,
   describeCantonPrivySigningIntent,
 } from "../core/intent.js";
-import type { CantonPrivyAppConfirm } from "../browser.js";
-import { notifyListeners } from "./observable.js";
+import type { CantonPrivyAppConfirm } from "./user-wallet.js";
+import { notifyListeners } from "../internal/observable.js";
 
 /**
  * One counter for every queue: a queue made per session or per component (recreated on logout, a wallet change or a

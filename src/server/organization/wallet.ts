@@ -9,10 +9,7 @@ import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,
 } from "../../internal/keys.js";
-import {
-  requireWalletKind,
-  validateIdentifier,
-} from "../../internal/provider.js";
+import { requireWalletKind, validateIdentifier } from "../../provider/seam.js";
 import type { CantonPrivyCip103Backend } from "../backend/options.js";
 import { createInProcessCip103Client } from "../managed/provider.js";
 import type {

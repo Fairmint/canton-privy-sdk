@@ -20,7 +20,7 @@ import {
   parseCip103DisclosedContracts,
   validatePreparedOperation,
 } from "../../internal/cip103.js";
-import { throwIfAborted } from "../../internal/provider.js";
+import { throwIfAborted } from "../../provider/seam.js";
 import {
   CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS,
   type CantonPrivyCip103Backend,

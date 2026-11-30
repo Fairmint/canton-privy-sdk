@@ -8,11 +8,8 @@ import {
   cantonPublicKeyFingerprint,
   withInputErrors,
 } from "../../internal/keys.js";
-import {
-  requireWalletKind,
-  runOnboardingCore,
-  validateIdentifier,
-} from "../../internal/provider.js";
+import { runOnboardingCore } from "../../provider/onboarding.js";
+import { requireWalletKind, validateIdentifier } from "../../provider/seam.js";
 import type { CantonPrivyCip103Backend } from "../backend/options.js";
 import { createInProcessCip103Client } from "./provider.js";
 import {

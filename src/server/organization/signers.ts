@@ -5,7 +5,7 @@
 
 import { CantonPrivyError } from "../../core/errors.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
-import { requireWalletKind } from "../../internal/provider.js";
+import { requireWalletKind } from "../../provider/seam.js";
 import { assertManagedWallet } from "../managed/records.js";
 import type {
   CantonPrivyManagedWallet,

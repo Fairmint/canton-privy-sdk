@@ -5,7 +5,7 @@
 import { base64ToBytes } from "../core/encoding.js";
 import { CantonPrivyError } from "../core/errors.js";
 import { hasOnlyKeys, isRecord } from "../internal/cip103.js";
-import { bytesToHex } from "../internal/provider.js";
+import { bytesToHex } from "../provider/seam.js";
 import type {
   CantonPrivyCip103HashingScheme,
   CantonPrivyCip103Ledger,

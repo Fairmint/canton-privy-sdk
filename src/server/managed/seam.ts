@@ -5,11 +5,8 @@ import type { CantonPrivySigningIntent } from "../../core/intent.js";
 import { deriveCantonPrivyStableId } from "../../core/privy-keys.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { canonicalCantonPublicKey } from "../../internal/keys.js";
-import {
-  bytesToHex,
-  type Cip103SigningSeam,
-  throwIfAborted,
-} from "../../internal/provider.js";
+import type { Cip103SigningSeam } from "../../provider/core.js";
+import { bytesToHex, throwIfAborted } from "../../provider/seam.js";
 import { validateRequiredString } from "../ledger-shared.js";
 import type {
   ManagedSpec,

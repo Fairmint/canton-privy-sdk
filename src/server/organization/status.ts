@@ -15,7 +15,7 @@ import { parseCantonPrivyOperationReceipt } from "../../internal/operation.js";
 import {
   throwIfAborted,
   wasAbortedBeforeDispatch,
-} from "../../internal/provider.js";
+} from "../../provider/seam.js";
 import { verifyHashSignature } from "../../internal/signature.js";
 import type { CantonPrivyOrganizationOperationKind } from "../backend/options.js";
 import { signatureHexToBytes } from "../managed/seam.js";

@@ -24,17 +24,15 @@ import {
   type PrivyCantonSignRawHashInput,
   type StorageLike,
 } from "../src/browser.js";
-import {
-  createCantonPrivySessionCore,
-  SUPERSEDED_CREATE_HOLD_MS,
-  type CantonPrivySessionDeps,
-} from "../src/internal/session.js";
+import type { CantonPrivySessionDeps } from "../src/browser/session/context.js";
+import { createCantonPrivySessionCore } from "../src/browser/session/create.js";
+import { SUPERSEDED_CREATE_HOLD_MS } from "../src/browser/session/helpers.js";
 import {
   createCantonPrivyCip103Provider,
   listCantonPrivyParties,
   onboardCantonPrivyParty,
 } from "../src/browser.js";
-import { lookUpPartyCore } from "../src/internal/provider.js";
+import { lookUpPartyCore } from "../src/provider/onboarding.js";
 import {
   AUDIENCE,
   createEd25519Key,
