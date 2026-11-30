@@ -16,3 +16,13 @@ export {
   createNodeSdkCantonPrivyServer,
   type CantonPrivyNodeSdkServerOptions,
 } from "./node-sdk/server.js";
+export {
+  CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS,
+  createNodeSdkCantonPrivyOrganizationWallet,
+  type CantonPrivyNodeSdkOrganizationWalletOptions,
+  type CantonPrivyOrganizationProposal,
+  type CantonPrivyOrganizationProposalSummary,
+  type CantonPrivyOrganizationTokenWallet,
+  type CantonPrivyOrganizationWalletAction,
+  type CantonPrivyOrganizationWalletActionFields,
+} from "./node-sdk/organization-wallet.js";

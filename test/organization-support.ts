@@ -14,6 +14,7 @@ import {
   type CantonPrivyOrganizationActorInput,
   type CantonPrivyReplayStore,
   type PrivyKeyQuorumOwner,
+  type PrivyManagedCantonPolicy,
   type PrivyManagedWalletAdapter,
   type PrivyManagedWalletRecord,
   type PrivyRawSignIntentRecord,
@@ -45,6 +46,10 @@ export const JWTS: Readonly<Record<string, string>> = {
 };
 
 export type Auth = { readonly userId: string };
+
+type BackendOptions = Parameters<
+  typeof createCantonPrivyCip103Backend<Auth>
+>[0];
 
 /** One intent as the fake Privy keeps it. */
 export interface StoredIntent {
@@ -241,7 +246,15 @@ export async function setup(
       input: CantonPrivyOrganizationActorInput<Auth>,
     ) => boolean;
     readonly replayStore?: CantonPrivyReplayStore;
-    readonly authorizeCommand?: () => boolean;
+    readonly authorizeCommand?: BackendOptions["authorizeCommand"];
+    /** The backend's `authorize` hook. */
+    readonly authorize?: BackendOptions["authorize"];
+    /** The backend's command policy over its ledger (instead of `authorizeCommand`). */
+    readonly commandPolicy?: (
+      ledger: ReturnType<typeof createTestLedger>,
+    ) => NonNullable<BackendOptions["authorizeCommand"]>;
+    /** The wallet's policy for the organization's party; defaults to one that allows everything. */
+    readonly policy?: (partyId: string) => PrivyManagedCantonPolicy;
     readonly hashingSchemeVersion?:
       "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3";
     /** The backend's `organization.maxPartyTtlMs`. */
@@ -296,8 +309,12 @@ export async function setup(
       ledger,
       resolveAccount,
       authorizeCommand:
+        options.commandPolicy?.(ledger) ??
         options.authorizeCommand ??
         allowCantonPrivyCip103Choices(CANTON_PRIVY_CIP103_TOKEN_WALLET_RULES),
+      ...(options.authorize !== undefined
+        ? { authorize: options.authorize }
+        : {}),
       synchronizerId: SYNCHRONIZER,
       onboarding: {
         ledger: partyLedger,
@@ -317,7 +334,8 @@ export async function setup(
         : {}),
     });
   const backend = await makeBackend(options.replayStore);
-  const policy = allowAllPolicy();
+  const partyId = `acme::${key.fingerprint}`;
+  const policy = options.policy?.(partyId) ?? allowAllPolicy();
   const wallet: CantonPrivyManagedWallet = {
     kind: "privy-managed",
     resourceKey: "devnet/org/acme",
@@ -327,7 +345,6 @@ export async function setup(
     policy,
     keyQuorum: quorum,
   };
-  const partyId = `acme::${key.fingerprint}`;
   const base = (userId: string, backendOverride = backend) => ({
     wallet,
     audience: AUDIENCE,

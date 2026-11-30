@@ -768,17 +768,20 @@ export interface CantonPrivyOrganizationOptions<TAuth> {
 const MIN_ORGANIZATION_TTL_MS = 60_000;
 
 /**
- * Proposes a transaction for an organization wallet's party: backend `prepare` (as an organization operation, asking
- * `organization.authorizeActor` for `propose`, with the command policy as always) with a lifetime of `ttlMs`, the
- * wallet's policy, then a Privy raw-sign intent for the exact prepared hash, which the quorum's members approve in
- * their own time (Privy's dashboard, or {@link approveCantonPrivyOrganizationTransaction}). Server only.
- *
- * Returns `pending` with the ticket to store. `ttlMs` is required (from 1 minute to the backend's
- * `organization.maxTtlMs`, at most 24 hours; a token-wallet command's `executeBefore` shortens it), and is also the
- * intent's expiry. Nothing is signed or submitted yet.
+ * A prepared organization transaction with no Privy intent yet: what {@link prepareCantonPrivyOrganizationTransaction}
+ * returns, to persist (with the app's own proposal row and locks) before {@link openCantonPrivyOrganizationIntent}
+ * creates the intent. It holds no secret: the prepared operation is the backend's signed binding token, checked again
+ * when the intent is opened. A draft that is never opened can never execute.
  */
-export async function proposeCantonPrivyOrganizationTransaction<TAuth>(
-  options: CantonPrivyOrganizationOptions<TAuth> & {
+export interface CantonPrivyOrganizationDraft {
+  readonly version: 1;
+  readonly walletId: string;
+  readonly prepared: CantonPrivyPreparedOperation;
+}
+
+/** What {@link prepareCantonPrivyOrganizationTransaction} (and so {@link proposeCantonPrivyOrganizationTransaction}) takes. */
+export type CantonPrivyOrganizationTransactionOptions<TAuth> =
+  CantonPrivyOrganizationOptions<TAuth> & {
     /** How long the members have to approve: the prepared operation's lifetime and the intent's expiry. */
     readonly ttlMs: number;
     /** Exactly one Ledger API command, acting as the organization's party. */
@@ -788,8 +791,34 @@ export async function proposeCantonPrivyOrganizationTransaction<TAuth>(
     readonly disclosedContracts?: readonly CantonPrivyCip103DisclosedContract[];
     readonly synchronizerId?: string;
     readonly packageIdSelectionPreference?: readonly string[];
-  },
+  };
+
+/**
+ * Proposes a transaction for an organization wallet's party: {@link prepareCantonPrivyOrganizationTransaction}, then
+ * {@link openCantonPrivyOrganizationIntent}. Server only.
+ *
+ * Returns `pending` with the ticket to store. Nothing is signed or submitted yet. To store the proposal (and take the
+ * app's own locks) before any Privy intent exists, call the two steps yourself.
+ */
+export async function proposeCantonPrivyOrganizationTransaction<TAuth>(
+  options: CantonPrivyOrganizationTransactionOptions<TAuth>,
 ): Promise<CantonPrivyOrganizationStatus> {
+  const draft = await prepareCantonPrivyOrganizationTransaction(options);
+  return openCantonPrivyOrganizationIntent({ ...options, draft });
+}
+
+/**
+ * Prepares a transaction for an organization wallet's party, with no Privy write (Privy is only read, to check the wallet): backend
+ * `prepare` (as an organization operation, asking `organization.authorizeActor` for `propose`, with the command policy
+ * as always) with a lifetime of `ttlMs`, then the wallet's policy over the exact prepared operation. Server only.
+ *
+ * Returns the draft to persist before {@link openCantonPrivyOrganizationIntent}. `ttlMs` is required (from 1 minute to
+ * the backend's `organization.maxTtlMs`, at most 24 hours; a token-wallet command's `executeBefore` shortens it), and
+ * is also the intent's expiry.
+ */
+export async function prepareCantonPrivyOrganizationTransaction<TAuth>(
+  options: CantonPrivyOrganizationTransactionOptions<TAuth>,
+): Promise<CantonPrivyOrganizationDraft> {
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
   const { ttlMs } = options;
@@ -829,6 +858,7 @@ export async function proposeCantonPrivyOrganizationTransaction<TAuth>(
     packageIdSelectionPreference === undefined
       ? undefined
       : Object.freeze([...packageIdSelectionPreference]);
+  // The adapter must be able to open the intent later; checked now, so a draft is never stored for a wallet that cannot.
   const org = await openOrganization(options, [
     "createRawSignIntent",
     "getIntent",
@@ -886,6 +916,54 @@ export async function proposeCantonPrivyOrganizationTransaction<TAuth>(
     } as const),
     options.signal,
   );
+  return Object.freeze({
+    version: 1,
+    walletId: org.wallet.walletId,
+    prepared,
+  });
+}
+
+/**
+ * Opens the Privy raw-sign intent for a stored draft (from {@link prepareCantonPrivyOrganizationTransaction}), which
+ * the quorum's members then approve in their own time (Privy's dashboard, or
+ * {@link approveCantonPrivyOrganizationTransaction}). Server only; any instance holding the backend's secret can open
+ * any draft.
+ *
+ * The draft is checked first, as a ticket is: its wallet, party, key and audience, then the backend authenticates its
+ * binding token and the draft must hold exactly that operation (`SIGNER_PARTY_MISMATCH` otherwise). An operation that
+ * already expired is `SIGNING_REQUEST_EXPIRED`, and one already closed or submitted -32002, both before Privy is asked.
+ * Returns `pending` with the ticket to store (or `executed`, should the intent come back signed).
+ *
+ * Privy offers no idempotency key for intents: opening the same draft twice opens two intents over the same hash. Both
+ * sign the same operation, which executes at most once, but approvals may be split between them, so open a draft once
+ * and store the ticket.
+ */
+export async function openCantonPrivyOrganizationIntent<TAuth>(
+  options: CantonPrivyOrganizationOptions<TAuth> & {
+    readonly draft: CantonPrivyOrganizationDraft;
+  },
+): Promise<CantonPrivyOrganizationStatus> {
+  const org = await openOrganization(options, [
+    "createRawSignIntent",
+    "getIntent",
+  ]);
+  const stored = parseOrganizationDraft(options.draft, org);
+  // `inspect` asks no one (the proposal was authorized at prepare) and reports an operation already claimed (-32002).
+  const {
+    ticket: { prepared },
+  } = await authenticateOrganizationTicket(
+    org,
+    stored,
+    "inspect",
+    options.signal,
+  );
+  if (org.now() >= Date.parse(prepared.expiresAt)) {
+    throw new CantonPrivyError(
+      "SIGNING_REQUEST_EXPIRED",
+      "raw-sign",
+      "The organization's draft expired before its intent was opened; nothing was submitted, and it can no longer be.",
+    );
+  }
   const record = await callIntentAdapter(
     () =>
       org.adapter.createRawSignIntent!.call(org.spec.privy, {
@@ -1895,27 +1973,69 @@ function parseOrganizationTicket(
   value: unknown,
   org: OrganizationContext,
 ): CantonPrivyOrganizationTicket {
-  const invalid = (message: string) =>
-    new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
   if (
     !isRecord(value) ||
     !hasOnlyKeys(value, ["version", "walletId", "intentId", "prepared"]) ||
     value["version"] !== 1
   ) {
-    throw invalid("The organization ticket is invalid.");
+    throw invalidOrganizationRecord("The organization ticket is invalid.");
   }
   if (value["walletId"] !== org.wallet.walletId) {
-    throw invalid("The organization ticket names another wallet.");
+    throw invalidOrganizationRecord(
+      "The organization ticket names another wallet.",
+    );
   }
   const intentId = validateRequiredString(value["intentId"], "ticket.intentId");
+  return Object.freeze({
+    version: 1,
+    walletId: org.wallet.walletId,
+    intentId,
+    prepared: parseOrganizationPrepared(value["prepared"], org, "ticket"),
+  });
+}
+
+/** A stored draft, checked as a ticket is (see {@link parseOrganizationTicket}), before its intent is opened. */
+function parseOrganizationDraft(
+  value: unknown,
+  org: OrganizationContext,
+): CantonPrivyOrganizationDraft {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ["version", "walletId", "prepared"]) ||
+    value["version"] !== 1
+  ) {
+    throw invalidOrganizationRecord("The organization draft is invalid.");
+  }
+  if (value["walletId"] !== org.wallet.walletId) {
+    throw invalidOrganizationRecord(
+      "The organization draft names another wallet.",
+    );
+  }
+  return Object.freeze({
+    version: 1,
+    walletId: org.wallet.walletId,
+    prepared: parseOrganizationPrepared(value["prepared"], org, "draft"),
+  });
+}
+
+function invalidOrganizationRecord(message: string): CantonPrivyError {
+  return new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
+}
+
+/** A stored prepared operation: this audience's, this party's and key's transaction, within the longest lifetime. */
+function parseOrganizationPrepared(
+  value: unknown,
+  org: OrganizationContext,
+  label: "ticket" | "draft",
+): CantonPrivyPreparedOperation {
   let prepared: CantonPrivyPreparedOperation;
   try {
-    prepared = parseCantonPrivyPreparedOperation(value["prepared"]);
+    prepared = parseCantonPrivyPreparedOperation(value);
   } catch (cause) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "The organization ticket's prepared operation is invalid.",
+      `The organization ${label}'s prepared operation is invalid.`,
       { cause },
     );
   }
@@ -1930,16 +2050,11 @@ function parseOrganizationTicket(
     lifetime <= 0 ||
     lifetime > CANTON_PRIVY_ORGANIZATION_MAX_TTL_MS
   ) {
-    throw invalid(
-      "The organization ticket's prepared operation is not this party's.",
+    throw invalidOrganizationRecord(
+      `The organization ${label}'s prepared operation is not this party's.`,
     );
   }
-  return Object.freeze({
-    version: 1,
-    walletId: org.wallet.walletId,
-    intentId,
-    prepared,
-  });
+  return prepared;
 }
 
 /**
@@ -3715,6 +3830,15 @@ export {
   type CantonPrivyBurnPolicy,
 } from "./internal/rules.js";
 
+export {
+  CANTON_PRIVY_ORGANIZATION_TOKEN_ACTIONS,
+  cantonPrivyOrganizationActions,
+  type CantonPrivyOrganizationActionRule,
+  type CantonPrivyOrganizationActions,
+  type CantonPrivyOrganizationTokenAction,
+  type CantonPrivyTokenWalletCommandOf,
+} from "./server/organization-actions.js";
+
 /** The HTTP status for a CIP-0103 error code. */
 export function cantonPrivyCip103HttpStatus(code: number): number {
   switch (code) {
@@ -3753,8 +3877,10 @@ interface Cip103SubmissionState {
   readonly hashingSchemeVersion: CantonPrivyCip103HashingScheme;
   readonly commandId: string;
   /**
-   * Set (true) for an organization (key-quorum) wallet's operation: its execute asks `organization.authorizeActor`.
-   * Absent otherwise.
+   * Set for an organization (key-quorum) wallet's operation: `organization: true` (its execute asks
+   * `organization.authorizeActor`), and `command`, `disclosedContracts`, and the caller's `requestedSynchronizerId` and
+   * `packageIdSelectionPreference` when it named them, which its execute asks the command policy about again. Absent
+   * otherwise.
    */
   readonly [key: string]: CantonPrivyJsonValue;
 }
@@ -4074,7 +4200,9 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
    * Deny-by-default write policy. Defaults to {@link cantonPrivyTokenWalletPolicy} with this backend's ledger: exactly
    * `@fairmint/canton-node-sdk`'s token-wallet actions, with their argument checks and the preapproval coverage read.
    * It receives `auth`, so managed parties can get a narrower allowlist; keep managed rules at least as narrow as
-   * user-signed ones.
+   * user-signed ones. For an organization operation it is asked again at `execute` (with the executing caller's
+   * `auth`, before the replay claim), so the policy in force then decides: `cantonPrivyOrganizationActions(...)
+   * .commandPolicy` is built for this.
    */
   readonly authorizeCommand?: (input: {
     readonly auth: TAuth;
@@ -4099,7 +4227,8 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
   /**
    * The app's own check, run before the command policy (`authorizeCommand`, or the default token-wallet policy). It can
    * only narrow: both must return exactly true, and a false from either (deny wins) or a throw refuses. A denial here
-   * skips the policy and its coverage read.
+   * skips the policy and its coverage read. Like `authorizeCommand`, it is asked again at an organization operation's
+   * `execute`.
    */
   readonly authorize?: (
     input: CantonPrivyCip103AuthorizeInput<TAuth>,
@@ -4140,6 +4269,12 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
      * Never asked for `findParty` or `listParties`, including the lookup a party proposal or onboarding runs first and
      * the recovery after -32002: `resolveAccount` gates them. A lookup decides nothing: a party it finds already has the
      * wallet key's namespace and is hosted here, so the quorum signed its topology.
+     *
+     * At a transaction's `execute`, once this allowed it, `authorize` and `authorizeCommand` are asked again with the
+     * command, the disclosed contracts and the caller's synchronizer and package preference the binding token kept from
+     * `prepare`. A denial there is 4100 (`category: "not-allowed"`, `submitted: false`), a throw -32603 (`submitted:
+     * false`), and the operation stays unclaimed: removing an action from the policy fails proposals still pending, and
+     * allowing it again lets them execute.
      */
     readonly authorizeActor: (
       input: CantonPrivyOrganizationActorInput<TAuth>,
@@ -4884,7 +5019,6 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
       });
     }
 
-    let allowed: unknown;
     const synchronizerAndPreference = {
       ...(requested !== undefined
         ? { synchronizerId: requested as string }
@@ -4904,63 +5038,14 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     } catch {
       action = null;
     }
-    if (options.authorize) {
-      try {
-        allowed = await options.authorize(
-          Object.freeze({
-            auth,
-            account,
-            command,
-            disclosedContracts,
-            ...synchronizerAndPreference,
-            action,
-          }),
-        );
-      } catch (error) {
-        throw fail(
-          CODES.internalError,
-          "The command policy failed.",
-          { submitted: false },
-          error,
-        );
-      }
-      // Deny wins: the command policy (and its coverage read) runs only once the app's check said exactly true.
-      if (allowed !== true) {
-        throw fail(CODES.invalidInput, "Command not allowed.", {
-          category: "not-allowed",
-          submitted: false,
-        });
-      }
-    }
-    const policyInput = {
+    await assertCommandAllowed({
       auth,
       account,
       command,
       disclosedContracts,
       ...synchronizerAndPreference,
-    };
-    try {
-      allowed = await authorizeCommand(policyInput);
-    } catch (error) {
-      throw fail(
-        CODES.internalError,
-        "The command policy failed.",
-        { submitted: false },
-        error,
-      );
-    }
-    if (allowed !== true) {
-      throw fail(
-        CODES.invalidInput,
-        "Command not allowed.",
-        {
-          category: "not-allowed",
-          submitted: false,
-        },
-        // The default policy's reason when it refused for lack of an answer (a failed coverage read).
-        cantonPrivyPolicyRefusalCause(policyInput),
-      );
-    }
+      action,
+    });
 
     const synchronizerId = await resolveSynchronizer(
       requested,
@@ -5128,7 +5213,25 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
           preparedTransaction: prepared.preparedTransaction,
           hashingSchemeVersion,
           commandId,
-          ...(organizationParam !== undefined ? { organization: true } : {}),
+          // An organization operation keeps what its execute checks again: the command policy in force then decides.
+          ...(organizationParam !== undefined
+            ? {
+                organization: true,
+                command: command as unknown as CantonPrivyJsonValue,
+                disclosedContracts:
+                  disclosedContracts as unknown as CantonPrivyJsonValue,
+                ...(requested !== undefined
+                  ? { requestedSynchronizerId: requested as string }
+                  : {}),
+                ...(preference !== undefined
+                  ? {
+                      packageIdSelectionPreference: [
+                        ...(preference as string[]),
+                      ],
+                    }
+                  : {}),
+              }
+            : {}),
         },
         ...(requestedTtlMs !== undefined ? { ttlMs: requestedTtlMs } : {}),
         // The requested bound, clamped to the transaction's own maxRecordTime.
@@ -5156,6 +5259,55 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
         CODES.internalError,
         "The prepared transaction could not be issued.",
       );
+    }
+  }
+
+  /**
+   * The app's `authorize` hook (when given), then the command policy: both must return exactly true. A denial is -32000
+   * (`category: "not-allowed"`), a throw -32603, each with `submitted: false`. `refusal` replaces the denial's error (an
+   * organization's execute answers 4100).
+   */
+  async function assertCommandAllowed(
+    input: CantonPrivyCip103AuthorizeInput<TAuth>,
+    refusal?: () => CantonPrivyCip103Error,
+  ): Promise<void> {
+    const denied = (cause?: unknown) =>
+      refusal?.() ??
+      fail(
+        CODES.invalidInput,
+        "Command not allowed.",
+        { category: "not-allowed", submitted: false },
+        cause,
+      );
+    let allowed: unknown;
+    if (options.authorize) {
+      try {
+        allowed = await options.authorize(Object.freeze({ ...input }));
+      } catch (error) {
+        throw fail(
+          CODES.internalError,
+          "The command policy failed.",
+          { submitted: false },
+          error,
+        );
+      }
+      // Deny wins: the command policy (and its coverage read) runs only once the app's check said exactly true.
+      if (allowed !== true) throw denied();
+    }
+    const { action: _action, ...policyInput } = input;
+    try {
+      allowed = await authorizeCommand(policyInput);
+    } catch (error) {
+      throw fail(
+        CODES.internalError,
+        "The command policy failed.",
+        { submitted: false },
+        error,
+      );
+    }
+    if (allowed !== true) {
+      // The default policy's reason when it refused for lack of an answer (a failed coverage read).
+      throw denied(cantonPrivyPolicyRefusalCause(policyInput));
     }
   }
 
@@ -5615,6 +5767,60 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
     return undefined;
   }
 
+  /**
+   * What an organization operation's execute asks the command policy again: the command, disclosed contracts and the
+   * caller's synchronizer and package preference, as its prepare kept them in the binding token's state. A state
+   * without a readable command is refused (4100, `submitted: false`): nothing is executed unchecked.
+   */
+  function organizationCommandInput(
+    auth: TAuth,
+    account: CantonPrivyCip103Account,
+    state: Cip103SubmissionState,
+  ): CantonPrivyCip103AuthorizeInput<TAuth> {
+    const command = parseCip103Command(state["command"]);
+    const disclosedContracts = parseCip103DisclosedContracts(
+      state["disclosedContracts"],
+    );
+    const requested = state["requestedSynchronizerId"];
+    const preference = state["packageIdSelectionPreference"];
+    if (
+      !command ||
+      !disclosedContracts ||
+      (requested !== undefined && !isBoundedIdentifier(requested)) ||
+      (preference !== undefined &&
+        (!Array.isArray(preference) || !preference.every(isBoundedIdentifier)))
+    ) {
+      throw fail(
+        CODES.unauthorized,
+        "The organization operation carries no command to check again.",
+        { submitted: false },
+      );
+    }
+    let action: CantonPrivyTokenWalletCommand | null;
+    try {
+      action = parseCantonPrivyTokenWalletCommand(command);
+    } catch {
+      action = null;
+    }
+    return {
+      auth,
+      account,
+      command,
+      disclosedContracts,
+      ...(requested !== undefined
+        ? { synchronizerId: requested as string }
+        : {}),
+      ...(preference !== undefined
+        ? {
+            packageIdSelectionPreference: Object.freeze([
+              ...(preference as string[]),
+            ]),
+          }
+        : {}),
+      action,
+    };
+  }
+
   async function execute(
     account: CantonPrivyCip103Account,
     params: unknown,
@@ -5676,6 +5882,17 @@ export async function createCantonPrivyCip103Backend<TAuth>(options: {
                 kind: "transaction",
                 operationId: operation.operationId,
               });
+              // The command policy in force now decides too, not only the one at prepare: removing an action (or a
+              // rule that now denies) fails proposals still pending, before the claim.
+              await assertCommandAllowed(
+                organizationCommandInput(auth, account, state),
+                () =>
+                  fail(
+                    CODES.unauthorized,
+                    "The command is no longer allowed for this organization.",
+                    { category: "not-allowed", submitted: false },
+                  ),
+              );
             } catch (error) {
               actorRefusal =
                 error instanceof CantonPrivyCip103Error
