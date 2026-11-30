@@ -19,6 +19,16 @@
   an abort (`ABORTED`) is `TRANSPORT_FAILED` (and drops the shared scan), and a failed scan request (`LIST_FAILED`) is
   the ledger client's own error, for the backend to classify.
 
+### Changed
+
+- **A transfer's operation now expires 5 minutes before its `requestedAt` turns 24 hours old.** Splice 0.10.x
+  (`ExternalPartyAmuletRules.daml`) refuses a Canton Coin Token Standard transfer whose `requestedAt` is over 24 hours
+  old, and node-sdk stamps it at prepare (now - 60 s), so a 24-hour organization proposal approved in its last minutes
+  would have been rejected by the ledger. The backend clamps the operation's expiry (and, under V3, `maxRecordTime`) to
+  `requestedAt` + 24 hours - 5 minutes, for every prepared transfer, organization or not. The default token-wallet
+  policy refuses a transfer whose `requestedAt` is already inside that margin, and a custom policy gets -32602
+  (`submitted: false`, "The transfer's requestedAt is too old to sign or approve it.").
+
 ### Dependencies
 
 - The `@fairmint/canton-node-sdk` devDependency (and the demo's) is 0.0.301 (was 0.0.298), which
