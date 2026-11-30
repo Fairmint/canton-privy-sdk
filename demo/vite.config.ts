@@ -25,6 +25,11 @@ export default defineConfig(({ command }) => ({
         replacement: resolve(__dirname, "../src/server.ts"),
       },
       {
+        // Server only: the organization examples (server/organization) import it, the page never does.
+        find: "@fairmint/canton-privy-sdk/node-sdk",
+        replacement: resolve(__dirname, "../src/node-sdk.ts"),
+      },
+      {
         find: "@fairmint/canton-privy-sdk",
         replacement: resolve(__dirname, "../src/index.ts"),
       },

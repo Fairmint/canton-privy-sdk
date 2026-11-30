@@ -600,6 +600,9 @@ const ORGANIZATION_SUFFIX_LENGTH = 10;
  * `createCantonPrivyOrganizationWallet` then creates.
  *
  * Users only: the app's authorization key is never a member here. `threshold` is from 1 to the number of users.
+ * One user at threshold 1 is accepted and discouraged, as is a threshold every user must meet: the party's key can
+ * never be rotated, so losing signers below the threshold loses the wallet, its party and everything it holds. Prefer
+ * a backup signer (a threshold below the number of users). The policy is the app's; the SDK enforces none.
  *
  * Privy deduplicates key quorum creates: a create identical to an earlier one (same users, threshold and display name)
  * answers the earlier quorum (seen live by apiv2). So `organizationId`, the app's own stable and unique ID for the

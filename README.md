@@ -1061,6 +1061,56 @@ delegate, approve each signature. Privy enforces **who** approves; for `canton` 
 policies cannot judge **what** is signed, so the backend's command policy and the wallet's `policy` stay the content
 check, as for any managed wallet.
 
+### Setup at a glance
+
+The same steps serve one signer and m of n; only the quorum differs.
+
+1. **Create the key quorum** and the policy it owns: `createPrivyNodeOrganizationQuorum` (`/privy-node`, see
+   [Over `@privy-io/node`](#over-privy-ionode)) with the members' Privy user IDs and a threshold: `userIds: [alice]`
+   and `threshold: 1` for one signer, three users and `threshold: 2` for 2 of 3. Store `keyQuorum` and `policyId` with
+   the organization.
+2. **Create the wallet** with `createCantonPrivyOrganizationWallet({ wallet })`, `wallet.keyQuorum` being that quorum
+   ([below](#the-wallet-and-the-backend)). Store `walletId` and the key: the party ID will be
+   `partyHint::publicKeyFingerprint`.
+3. **Configure the backend** with `organization` (`authorizeActor`, `keyQuorum`), an explicit shared `replayStore`
+   and `onboarding`, and declare the organization's token actions once with `cantonPrivyOrganizationTokenActions`:
+   that list is both the wallet's `policy` and the backend's `authorizeCommand`.
+4. **Create the party.** `proposeCantonPrivyOrganizationParty` proposes it; each member's browser checks the ticket
+   (`verifyCantonPrivyOrganizationTicket`) and the member approves (`approveCantonPrivyOrganizationParty`). The
+   approval that meets the threshold allocates the party: with one signer, the first one.
+5. **Act as the organization.** `createNodeSdkCantonPrivyOrganizationTokenWallet` (`/node-sdk`) proposes a CNTN token
+   action (accept a mint offer, transfer, request a burn, ...) with no template ID, `openCantonPrivyOrganizationIntent`
+   opens its Privy intent, and the members approve it the same way
+   ([Accept a CNTN mint offer](#accept-a-cntn-mint-offer-as-an-organization)). Any other single Ledger API command
+   goes through `proposeCantonPrivyOrganizationTransaction`.
+6. **Change the signers** when people join or leave, on the same wallet and party
+   ([Changing the signers](#changing-the-signers)).
+
+Two runnable examples take every step against an in-memory Privy and participant, with the SDK's real backend and
+functions: `npm --prefix demo run org:one-signer` and `npm --prefix demo run org:m-of-n`
+([`demo/server/organization`](demo/server/organization), see [Demo](#demo)).
+
+### Who owns what
+
+- **The SDK owns Canton and CNTN:** the party topology and its multi-hash, the prepared transaction and its hash,
+  which token actions exist and how node-sdk builds each (an app never names a template, not even to accept a mint
+  offer), the content checks, and the replay and signer checks before anything executes.
+- **The app owns its organizations and their people:** who the members are and the threshold, who may propose,
+  approve, reject or change the signers (`authorizeActor`, deny by default), where members approve (in the app, which
+  relays the member's Privy access token for one call, or in Privy's dashboard, which a resume job then completes),
+  how many proposals may wait at once, and the whole approval UX. The SDK enforces no signer policy; an app may also
+  enforce its rules in its own routes.
+
+**One signer is discouraged.** A quorum of one user at threshold 1 works (every approval executes at once), but the
+party's key is the wallet's and can never be rotated: if that one person loses their Privy login, the organization
+loses its wallet, its party and everything the party holds. A threshold every member must meet (n of n) has the same
+risk. Prefer a backup signer (a threshold below the member count: 2 of 3, or at least 1 of 2) and logins the company
+controls, and add one before a sole signer leaves (the one-signer example ends by adding one). Whether to forbid a
+single signer, warn about it or allow it is the app's decision; see [Departed signers](#departed-signers) for
+recovery.
+
+### The wallet and the backend
+
 Everything a single-key managed wallet gets applies unchanged: the external ID is
 `deriveCantonPrivyStableId("canton_privy", [resourceKey])` (looked up with the adapter's `findWalletByExternalId`), the
 wallet must be Privy's `canton` wallet whose address is its key's fingerprint, onboarding requires `partyHint` and
@@ -1139,9 +1189,10 @@ signed intent the SDK refused because the current signers did not approve it, wh
 `execute` and `allocateParty`, before the replay claim, so a refused caller leaves the operation for an allowed one).
 It is asked for every call marked an organization's: the organization functions, and a `keyQuorum` wallet's
 synchronous provider and onboarding, mark all of theirs. Without `organization`, a backend refuses an organization
-`prepare` or `prepareParty` (-32602) and `organizationAction` (-32601). `createCantonPrivyServer` never serves
-`organizationAction` over HTTP: organization calls run on the server, in-process, with the `auth` the app passes for
-the person acting.
+`prepare` or `prepareParty` (-32602) and `organizationAction` (-32601). `createCantonPrivyServer` takes no
+`organization`, so it serves no organization call. The organization functions call the backend in-process, with the `auth` the app passes
+for the person acting; an app that also mounts an organization backend's `handle` on a route reads
+[An organization backend served over HTTP](#an-organization-backend-served-over-http).
 
 `keyQuorum` is the backend's own record of whose approval an operation needs. An organization `prepare` or
 `prepareParty` keeps a digest of the signers it returns in the binding token, and `execute` and `allocateParty` ask it
@@ -1158,9 +1209,11 @@ wallet key's namespace and is hosted on this participant, so the quorum signed i
 `onboarding.onAllocated` with outcome `recovered` for any caller `resolveAccount` admits: that record is not the
 organization's approval.
 
-**An organization backend served over HTTP.** In-process, the SDK marks every organization call. When the backend's
-`handle` is also mounted on a route (so a client could leave the `organization` flag out and skip `authorizeActor`),
-have `resolveAccount` mark the organization's party:
+### An organization backend served over HTTP
+
+In-process, the SDK marks every organization call. When the backend's `handle` is also mounted on a route (so a
+client could leave the `organization` flag out and skip `authorizeActor`), have `resolveAccount` mark the
+organization's party:
 
 ```ts
 resolveAccount: async (auth, claimed, { op }) => {
@@ -1176,8 +1229,17 @@ ledger call or claim). Lookups and ledger reads need no flag. Any `organization`
 caller could prepare the organization's party's transaction or topology as a plain one, with the backend's own `ttlMs`.
 It still could not sign it: that takes the quorum's approvals at Privy.
 
-**Approvals in the call (synchronous).** When enough approvals are at hand, the managed provider and onboarding sign
-at once: the app's key (when it is a member) and each member's Privy access token go to the adapter's `rawSign` as
+Over HTTP the backend still checks everything it checks in-process: the binding token, the signature against the
+party's key, `authorizeActor` for every write, the command policy again at execute, and the signers digest
+(`organization.keyQuorum`), so a signature the current signers did not approve never executes, whoever posts it. Two
+things rest on the caller there. `auth` is whatever the route's own authentication derives (never the request body).
+And `organizationAction` `close` of a live operation takes the caller's word that Privy's intent ended unsigned: a
+caller `authorizeActor` allows to close can end a live proposal, the same power as `reject`. So over HTTP allow
+`close` only to callers who may reject; an expired operation closes without asking either way.
+
+### Approvals in the call (synchronous)
+
+When enough approvals are at hand, the managed provider and onboarding sign at once: the app's key (when it is a member) and each member's Privy access token go to the adapter's `rawSign` as
 `quorum: { authorizationKeyRefs, userJwts }`, which it passes as Privy's `authorization_context`.
 
 ```ts
@@ -1202,7 +1264,9 @@ backend needs `organization` (and so an explicit `replayStore`; without it, -326
 `authorizeActor` for `propose` and `execute` (kind `party`), and claims the allocation once (a lost answer is -32002;
 onboarding again recovers the party). Tokens are never put in an error or event.
 
-**Approval over time (Privy intents).** When the members approve at different times:
+### Approval over time (Privy intents)
+
+When the members approve at different times:
 
 ```ts
 // 1. Propose: prepare (approved by the command policy and the wallet's policy) and a Privy raw-sign intent.
@@ -1290,10 +1354,18 @@ await rejectCantonPrivyOrganizationTransaction({
   approval of an operation already closed or submitted is -32002 at once, never `pending` (a duplicate intent of a
   closed operation, for example) and no approval is recorded; without it, such an answer stays `pending` until the
   operation's own close or execute, which decide either way.
+- **Rejection is a veto.** `rejectCantonPrivyOrganizationTransaction` (and the party and signers rejections) reject
+  the intent at Privy with the app secret, so one caller `authorizeActor` allows for `reject` ends the proposal alone.
+  To require n - m + 1 rejections instead, record each member's rejection in the app and allow `reject` only once
+  enough did. A cap on proposals waiting at once is the app's too (`authorizeActor` for `propose`).
+- **Where members approve.** `approval: { userId, jwt }` relays the member's Privy access token to the server for that
+  one call (never stored, never in an error or event). A member may instead approve in Privy's dashboard; a resume
+  (a job, or Privy's `intent.executed` webhook) then executes it. Which one, and the UX around it, is the app's.
 - **Not supported.** Nested key quorums; intents for messages.
 
-**Prepare, then open.** `proposeCantonPrivyOrganizationTransaction` is two steps, which an app can call itself to store
-the proposal (and take its own locks) before any Privy intent exists:
+### Prepare, then open
+
+`proposeCantonPrivyOrganizationTransaction` is two steps, which an app can call itself to store the proposal (and take its own locks) before any Privy intent exists:
 
 ```ts
 // 1. No Privy write: backend prepare, the command policy, the wallet's policy. A draft never opened never executes.
@@ -1322,8 +1394,10 @@ claim). The policy in force at execute decides: removing an action fails proposa
 `category: "not-allowed"`, `submitted: false`; a throwing policy is -32603, `submitted: false`), and the operation stays
 unclaimed, so allowing the action again lets a later resume execute it.
 
-**The organization's token actions.** `cantonPrivyOrganizationTokenActions` (from `/server`) declares the CNTN token
-actions an organization may take, each `true` or a rule, and builds both content checks from that one list:
+### The organization's token actions
+
+`cantonPrivyOrganizationTokenActions` (from `/server`) declares the CNTN token actions an organization may take, each
+`true` or a rule, and builds both content checks from that one list:
 
 ```ts
 import {
@@ -1373,10 +1447,16 @@ const backend = await createCantonPrivyCip103Backend({
   account's command (`organization: true` or `false` in their input), so one backend can serve both: a command that is
   not an organization's goes to `personal`, and is denied without it.
 
+### Accept a CNTN mint offer as an organization
+
 `createNodeSdkCantonPrivyOrganizationTokenWallet` (from `/node-sdk`) runs each action through node-sdk's own wallet, so an
-app never names a template:
+app never names a template or builds a command:
 
 ```ts
+import {
+  approveCantonPrivyOrganizationTransaction,
+  openCantonPrivyOrganizationIntent,
+} from "@fairmint/canton-privy-sdk/server";
 import { createNodeSdkCantonPrivyOrganizationTokenWallet } from "@fairmint/canton-privy-sdk/node-sdk";
 
 const orgWallet = await createNodeSdkCantonPrivyOrganizationTokenWallet({
@@ -1386,11 +1466,26 @@ const orgWallet = await createNodeSdkCantonPrivyOrganizationTokenWallet({
   networkId: "canton:devnet",
   // maxTtlMs: 24 * 60 * 60_000, // the longest approval window; keep it at most organization.maxTtlMs
 });
-const { draft, command, locks, summary } = await orgWallet.propose({
+
+// 1. Propose: node-sdk builds the accept, the SDK checks it is exactly that, the backend prepares it. No Privy write.
+const [offer] = (await orgWallet.loadState()).mintOffers;
+const { draft, locks, summary } = await orgWallet.propose({
   type: "acceptMintOffer",
-  mintOfferCid,
+  mintOfferCid: offer.contractId,
 });
-// Store the draft, its summary and one lock row per key (unique per organization), then open the intent.
+await db.insertProposal({ draft, summary, locks }); // one lock row per key, unique per organization
+
+// 2. Open the Privy intent and store the ticket.
+const { ticket } = await openCantonPrivyOrganizationIntent({ ...org, draft });
+await db.markPending(ticket);
+
+// 3. Each member approves; the approval that meets the threshold executes it (with one signer, the first).
+await approveCantonPrivyOrganizationTransaction({
+  ...org,
+  auth: { userId: "did:privy:bob" },
+  ticket,
+  approval: { userId: "did:privy:bob", jwt: bobAccessToken },
+});
 ```
 
 - `propose(action)` takes one of the declared actions (`{ type: "acceptMintOffer", mintOfferCid }`,
@@ -1419,10 +1514,12 @@ const { draft, command, locks, summary } = await orgWallet.propose({
   unchanged; a submission that is not exactly the action asked for is `INVALID_SIGNING_REQUEST`, and nothing is
   prepared. `loadState()` is node-sdk's wallet state of the party, read as the party through the managed provider.
 
-**The organization's party, approved over time.** Creating the organization's party works the same way: the server
-proposes it, each member approves it whenever they sign in, and the approval that meets the threshold gets Privy's
-signature and allocates the party. No member's access token is stored. `onboardCantonPrivyParty` with `approvals` still
-works when every approval is at hand in one call.
+### The organization's party
+
+Creating the organization's party works the same way as a transaction: the server proposes it, each member approves it
+whenever they sign in, and the approval that meets the threshold gets Privy's signature and allocates the party. No
+member's access token is stored. `onboardCantonPrivyParty` with `approvals` still works when every approval is at hand
+in one call.
 
 ```ts
 // 0. Once: create the quorum-owned wallet (the proposal never creates it).
@@ -1503,10 +1600,11 @@ await rejectCantonPrivyOrganizationParty({
   of them could allocate it. That is harmless: they all create the same party, and a second allocation reports
   `already-existed`.
 
-**Check a ticket in the member's browser before approving.** A member approves a raw hash at Privy, so whoever
-built the proposal (the app's server) is trusted for what that hash means unless the member's own browser checks it.
-`verifyCantonPrivyOrganizationTicket` (`./browser` only, not the root: it loads canton-protocol's `/transaction` entry,
-about 47 kB gzipped) does that, with no network call and no Privy SDK:
+### Check a ticket in the member's browser before approving
+
+A member approves a raw hash at Privy, so whoever built the proposal (the app's server) is trusted for what that hash
+means unless the member's own browser checks it. `verifyCantonPrivyOrganizationTicket` (`./browser` only, not the root:
+it loads canton-protocol's `/transaction` entry, about 47 kB gzipped) does that, with no network call and no Privy SDK:
 
 ```ts
 import { verifyCantonPrivyOrganizationTicket } from "@fairmint/canton-privy-sdk/browser";
@@ -1543,9 +1641,11 @@ const checked = await verifyCantonPrivyOrganizationTicket({
 - **Get the intent from Privy.** The check defends against a compromised server only when `intent` (and `walletId`,
   `partyId`) come from somewhere the server does not control: Privy's client SDK, or the organization's own record.
 
-**Changing the signers.** An organization changes who approves (users, keys and threshold) on the same wallet, so its
-key and its party stay the same: the current signers approve a Privy key-quorum update intent, and the app adopts the
-new quorum only once Privy applied it.
+### Changing the signers
+
+An organization changes who approves (users, keys and threshold) on the same wallet, so its key and its party stay the
+same: the current signers approve a Privy key-quorum update intent, and the app adopts the new quorum only once Privy
+applied it.
 
 ```ts
 import {
@@ -1634,9 +1734,11 @@ await rejectCantonPrivyOrganizationSigners({ ...signers, ticket }); // the app s
   safe); whether a removed member's earlier approval still counts (the SDK supersedes either way); that an executed
   intent still carries who signed; and the longest `request_expiry`.
 
-**Departed signers (guidance; the policy is the app's).** Privy lets only the quorum change the quorum (assumed until
-the live check confirms it), and the party's key is the wallet's, so nobody can rotate it. When the remaining signers
-can no longer meet the threshold:
+### Departed signers
+
+Guidance only: the policy is the app's. Privy lets only the quorum change the quorum (assumed until the live check
+confirms it), and the party's key is the wallet's, so nobody can rotate it. When the remaining signers can no longer
+meet the threshold:
 
 1. Freeze new proposals for the organization and record the incident.
 2. A member who lost access but still exists (a lost device) recovers their own Privy login: their user ID is
@@ -1651,8 +1753,10 @@ can no longer meet the threshold:
 5. Prevent it: no single signer, a backup signer (threshold below the member count), company-controlled logins,
    periodic liveness checks, and "change the signers before deactivating a leaver's account" on the offboarding list.
 
-**Over `@privy-io/node`.** `/privy-node` creates the organization's key quorum of users and a `canton` policy the
-quorum owns (so the app secret alone cannot change it), and its adapter implements every organization method:
+### Over `@privy-io/node`
+
+`/privy-node` creates the organization's key quorum of users and a `canton` policy the quorum owns (so the app secret
+alone cannot change it), and its adapter implements every organization method:
 
 ```ts
 import {
@@ -1814,7 +1918,15 @@ faucets (a simulated registrar and a simulated "alice" act outside CIP-0103).
   backend on `/api/canton`, the faucets on `/api/faucet/*`, the ownership challenge and verification on
   `/api/ownership/*`, and the `privy-managed` onboarding and provider behind `/api/managed/*`.
 
-The demo depends on `@fairmint/canton-node-sdk` 0.0.288; the SDK package does not. The page imports only node-sdk's
+- **Organization examples:** `npm --prefix demo run org:one-signer` and `npm --prefix demo run org:m-of-n` run an
+  organization from start to finish on the command line ([`demo/server/organization`](demo/server/organization)):
+  the key quorum and its wallet, the party proposed and approved (with the browser's ticket check), a CNTN mint offer
+  accepted through `createNodeSdkCantonPrivyOrganizationTokenWallet`, and a signers change on the same party (the
+  one-signer example adds a backup signer; the 2-of-3 example replaces a member). Privy (`InMemoryPrivyOrganizations`,
+  a stand-in for `/privy-node`'s adapter), the participant and the registry are simulated; the backend and every
+  organization function are the SDK's. `npm --prefix demo test` runs both.
+
+The demo depends on `@fairmint/canton-node-sdk` 0.0.298; the SDK package does not. The page imports only node-sdk's
 browser-safe wallets entry (`@fairmint/canton-node-sdk/wallets`).
 
 Fairmint publishes a static GitHub Pages build of the in-browser simulation on every push to
