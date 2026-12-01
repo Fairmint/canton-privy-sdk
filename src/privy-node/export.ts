@@ -74,6 +74,10 @@ const EXPORT_REQUEST_TTL_MS = 5 * 60_000;
  * ciphertext without decrypting it (`@privy-io/node`'s `exportPrivateKey` is not used: it decrypts the key in this
  * process). Decrypt where the recipient's private key lives. Server only.
  *
+ * Only a wallet that one authorization key owns alone (a server wallet) can be exported this way: the request carries
+ * that one key's signature. An organization wallet, owned by a key quorum, needs an intent its members approve, which
+ * the SDK does not support yet; Privy refuses it here (`WALLET_OWNERSHIP_MISMATCH`).
+ *
  * An export is a security event: Privy sends `wallet.private_key_export`, and from then on the SDK refuses the wallet as
  * a server, organization or delegated wallet (Privy's `exported_at`). Move the party's assets to a new wallet
  * (docs/recovery.md). The policy `createPrivyCantonPolicy` creates denies `exportPrivateKey`, so a wallet under it

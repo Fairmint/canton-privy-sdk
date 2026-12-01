@@ -3623,9 +3623,27 @@ describe("organization changes over a fake Privy API", () => {
 
   it("changes the wallet's additional signers and owner, and reads each back from Privy", async () => {
     const s = await changeSetup();
+    const backup = s.members[0]!;
+    s.api.quorums.set("kq-backup", {
+      id: "kq-backup",
+      authorization_keys: [],
+      authorization_threshold: 1,
+      display_name: null,
+      user_ids: [backup.userId],
+    });
     const signers = await proposeCantonPrivyOrganizationChange({
       ...s.options,
-      change: { type: "additionalSigners", signerIds: ["kq-backup"] },
+      change: {
+        type: "additionalSigners",
+        signers: [
+          {
+            keyQuorumId: "kq-backup",
+            threshold: 1,
+            userIds: [backup.userId],
+            authorizationPublicKeysDer: [],
+          },
+        ],
+      },
       ttlMs: HOUR,
     });
     const [patch] = s.api.calls("PATCH", /^\/v1\/intents\/wallets\//u);

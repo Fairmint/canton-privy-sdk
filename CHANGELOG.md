@@ -201,7 +201,11 @@ additionalSignerIds? }`); `auth` is the caller acting now; `authorizeSigners` an
 - Webhooks and the sweep (ENG-2969): `resumeByIntent({ intentId, loadTicket })` resumes the proposal behind a verified
   delivery or a listed intent, re-reading the intent from Privy, idempotent through the replay claim (others answer
   `{ state: "claimed" }`). `listIntents({ status?, pendingMemberId?, cursor?, includeSuperseded? })` pages the
-  organization's intents; `recoverSigners()` and `recoverChanges()` return tickets the app never stored.
+  organization's intents; `recoverSigners()` and `recoverChanges()` return tickets the app never stored. A recovered
+  change ticket is marked `recovered: true`; a recovered owner or policy owner change is approved only once the app
+  confirms it and passes the ticket without the mark.
+- An `additionalSigners` change declares each signer as a key quorum (`signers`), checked against the quorum Privy
+  holds on propose and again on approve, like an owner change's `to`.
 - A retried raw-sign intent reuses the pending intent Privy lists for the same wallet, hash, expiry and signers
   instead of opening a duplicate.
 - Tickets have one `kind` (`transaction`, `party`, `signers`, `change`) and `version: 1`; golden vectors freeze them

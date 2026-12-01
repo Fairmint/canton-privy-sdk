@@ -38,8 +38,8 @@ const { exportWallet } = useExportWallet();
 await exportCantonPrivyKey({ wallet, exportWallet, confirm });
 ```
 
-**A server or organization wallet**, from the server: `exportPrivyCantonKey` from `/privy-node`. The key is encrypted
-with HPKE (RFC 9180, `PRIVY_KEY_EXPORT_HPKE_SUITE`: DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, ChaCha20Poly1305, no `info`
+**A server wallet** (one its single authorization key owns alone), from the server: `exportPrivyCantonKey` from
+`/privy-node`. The key is encrypted with HPKE (RFC 9180, `PRIVY_KEY_EXPORT_HPKE_SUITE`: DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, ChaCha20Poly1305, no `info`
 and no AAD) to a recipient key you supply. The SDK signs the request with the owner's authorization key, sends it
 itself and returns only Privy's ciphertext: it never decrypts the key, so the key is never in the server's memory in the
 clear. Keep the recipient's private key where you will decrypt (a KMS, an offline machine), never next to the server.
@@ -56,6 +56,12 @@ const exported = await exportPrivyCantonKey({
 });
 // exported: { walletId, address, suite, encapsulatedKey, ciphertext }, all base64
 ```
+
+**An organization wallet** (owned by a key quorum with users, or more than one key, or a threshold above 1) cannot be
+exported through the SDK yet. `exportPrivyCantonKey` signs with one authorization key, so Privy refuses it
+(`WALLET_OWNERSHIP_MISMATCH`). Such an export needs an intent that the quorum's members approve, and the SDK has no
+such path. Plan recovery for an organization wallet as moving its assets with proposals its signers approve, not as
+an export.
 
 Decrypt where the recipient key lives, for example with `@hpke/core` and `@hpke/chacha20poly1305` (the SDK does not
 ship a decrypt helper, so it needs neither at runtime):
@@ -78,7 +84,7 @@ const privateKey = new TextDecoder().decode(
 `exportPrivyCantonKey` refuses before anything is exported: a wallet Privy does not have or that is archived
 (`NO_CANTON_WALLET`), a wallet of another chain (`WALLET_KIND_UNSUPPORTED`), a recipient that is not a P-256 SPKI key or
 another malformed option (`INVALID_SIGNING_REQUEST`). Privy refusing the key's signature (the key does not own the wallet
-alone; an organization's quorum wallet needs its members) is `WALLET_OWNERSHIP_MISMATCH`. The URL and the app ID are
+alone) is `WALLET_OWNERSHIP_MISMATCH`. The URL and the app ID are
 part of what the key signs, so pass the `appId` and `apiUrl` the `PrivyClient` was built with; omitted, `apiUrl` is what
 the client defaults to (`PRIVY_API_BASE_URL`, else `https://api.privy.io`). A mismatch makes Privy refuse the signature
 too: the same `WALLET_OWNERSHIP_MISMATCH`, whose `safeContext.hint` is `signed-url-or-app-id`, so check both before

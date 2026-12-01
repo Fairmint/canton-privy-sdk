@@ -642,7 +642,6 @@ export function parseIntentRecord(
   }
 }
 
-/** The resource an intent acts on: the wallet, the key quorum, or whatever Privy names. */
 /**
  * A listed record's type, as the query names types: a raw sign or key quorum listing holds only records of that type;
  * a wallet, policy or rule listing holds changes and other intents of that Privy type (`privyIntentType`).
@@ -659,6 +658,7 @@ function listedIntentType(
     : record.intentType;
 }
 
+/** The resource an intent acts on: the wallet, the key quorum, or whatever Privy names. */
 function intentResourceId(record: PrivyIntentRecord): string {
   switch (record.intentType) {
     case "RAW_SIGN":

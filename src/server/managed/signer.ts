@@ -12,7 +12,10 @@ import type {
   CantonPrivySigningIntent,
 } from "../../core/intent.js";
 import { deriveCantonPrivyStableId } from "../../core/privy-keys.js";
-import { PRIVY_INTENT_MAX_TTL_MS } from "../../core/privy-limits.js";
+import {
+  PRIVY_INTENT_EXPIRY_SKEW_MS,
+  PRIVY_INTENT_MAX_TTL_MS,
+} from "../../core/privy-limits.js";
 import { isRecord } from "../../internal/cip103.js";
 import {
   cantonPublicKeyOf,
@@ -341,7 +344,17 @@ export function createPrivyQuorumWalletSigner(
           "Privy's intent does not sign the requested hash.",
         );
       }
-      return { intentId: opened.intentId, expiresAtMs };
+      // The expiry is Privy's record, which must be the one asked for (within clock skew).
+      if (
+        Math.abs(opened.expiresAtMs - expiresAtMs) > PRIVY_INTENT_EXPIRY_SKEW_MS
+      ) {
+        throw new CantonPrivyError(
+          "PRIVY_INVALID_RESPONSE",
+          "raw-sign",
+          "Privy's intent does not expire when it was asked to.",
+        );
+      }
+      return { intentId: opened.intentId, expiresAtMs: opened.expiresAtMs };
     },
     async read(intentId, signal) {
       let intent: PrivyIntentRecord;

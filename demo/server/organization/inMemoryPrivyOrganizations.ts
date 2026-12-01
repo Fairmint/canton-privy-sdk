@@ -161,29 +161,16 @@ export class InMemoryPrivyOrganizations implements CantonPrivyServerWalletAdapte
     return this.#record(stored);
   }
 
-  /** Synchronous quorum signing: the access tokens must meet the owner quorum's threshold now. */
+  /**
+   * Every demo wallet is owned by a key quorum, which signs only through a raw-sign intent its members approve: Privy
+   * refuses a direct raw sign, as here.
+   */
   async rawSign(input: {
     readonly walletId: string;
     readonly payloadHex: string;
-    readonly quorum?: {
-      readonly authorizationKeyRefs: readonly string[];
-      readonly userJwts: readonly string[];
-    };
   }): Promise<{ readonly signatureHex: string }> {
-    const wallet = this.#wallet(input.walletId);
-    const quorum = this.#quorum(wallet.ownerKeyQuorumId);
-    const approvers = new Set(
-      (input.quorum?.userJwts ?? [])
-        .map((jwt) => this.#sessions.get(jwt))
-        .filter(
-          (userId): userId is string =>
-            userId !== undefined && quorum.userIds.includes(userId),
-        ),
-    );
-    if (approvers.size < quorum.threshold) {
-      throw new Error("401 insufficient authorization signatures");
-    }
-    return { signatureHex: this.#sign(wallet, input.payloadHex) };
+    this.#wallet(input.walletId);
+    throw new Error("401 insufficient authorization signatures");
   }
 
   async createRawSignIntent(input: {

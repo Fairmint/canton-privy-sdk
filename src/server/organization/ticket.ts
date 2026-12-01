@@ -80,6 +80,7 @@ export const ORGANIZATION_TICKET_FIELDS = Object.freeze({
     "intentId",
     "from",
     "change",
+    "recovered",
   ]),
 } as const);
 

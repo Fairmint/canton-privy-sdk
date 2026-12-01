@@ -32,6 +32,13 @@ const NEW_OWNER: PrivyKeyQuorumOwner = {
   authorizationPublicKeysDer: [],
 };
 
+const BACKUP: PrivyKeyQuorumOwner = {
+  keyQuorumId: "kq-backup",
+  threshold: 1,
+  userIds: [DAVE],
+  authorizationPublicKeysDer: [],
+};
+
 const RULE: PrivyPolicyRule = {
   name: "Business hours only",
   method: "*",
@@ -45,6 +52,16 @@ const RULE: PrivyPolicyRule = {
     },
   ],
 };
+
+const OTHER: PrivyKeyQuorumOwner = { ...BACKUP, keyQuorumId: "kq-other" };
+
+/** An organization without the app key as a member; Privy also holds the additional signers the tests declare. */
+async function setupChanges(): Promise<OrganizationEnv> {
+  const env = await setup({ appKeyMember: false });
+  env.privy.addQuorum(BACKUP);
+  env.privy.addQuorum(OTHER);
+  return env;
+}
 
 type Actor = (input: CantonPrivyOrganizationChangeActorInput) => boolean;
 
@@ -98,11 +115,11 @@ async function propose(
 
 describe("organization changes: additional signers", () => {
   it("proposes, counts the current signers' approvals and adopts the change on the one that meets the threshold", async () => {
-    const env = await setup({ appKeyMember: false });
+    const env = await setupChanges();
     const actor = vi.fn<Actor>(() => true);
     const ticket = await propose(
       env,
-      { type: "additionalSigners", signerIds: ["kq-backup"] },
+      { type: "additionalSigners", signers: [BACKUP] },
       actor,
     );
     expect(ticket).toEqual({
@@ -111,7 +128,7 @@ describe("organization changes: additional signers", () => {
       walletId: "org-wallet",
       intentId: "intent-1",
       from: env.quorum,
-      change: { type: "additionalSigners", signerIds: ["kq-backup"] },
+      change: { type: "additionalSigners", signers: [BACKUP] },
     });
     // The default window: 72 hours, Privy's longest intent expiry; the request is the wallet's own update.
     expect(env.privy.adapter.createChangeIntent).toHaveBeenCalledWith(
@@ -138,7 +155,7 @@ describe("organization changes: additional signers", () => {
     await expect(org.approve(ticket, approveAs(BOB))).resolves.toEqual({
       state: "executed",
       kind: "change",
-      change: { type: "additionalSigners", signerIds: ["kq-backup"] },
+      change: { type: "additionalSigners", signers: [BACKUP] },
       supersededIntentIds: [],
     });
     expect(actor.mock.calls.map(([input]) => input.action)).toEqual([
@@ -165,25 +182,72 @@ describe("organization changes: additional signers", () => {
   });
 
   it("refuses the wallet's current signers, repeats and too many before Privy is asked", async () => {
-    const env = await setup({ appKeyMember: false });
-    for (const signerIds of [[], ["kq-a", "kq-a"], ["kq a"]]) {
+    const env = await setupChanges();
+    for (const signers of [
+      [],
+      [BACKUP, BACKUP],
+      [{ ...BACKUP, keyQuorumId: "kq a" }],
+      [{ keyQuorumId: "kq-backup" }],
+      Array.from({ length: 17 }, (_, index) => ({
+        ...BACKUP,
+        keyQuorumId: `kq-${String(index)}`,
+      })),
+    ]) {
       await expect(
-        propose(env, { type: "additionalSigners", signerIds }),
+        propose(env, {
+          type: "additionalSigners",
+          signers,
+        } as CantonPrivyOrganizationChange),
       ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     }
-    await expect(
-      propose(env, {
-        type: "additionalSigners",
-        signerIds: Array.from({ length: 17 }, (_, index) => `kq-${index}`),
-      }),
-    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     expect(env.privy.adapter.createChangeIntent).not.toHaveBeenCalled();
+  });
+
+  it("checks every additional signer against the key quorum Privy holds, on propose and again on approve", async () => {
+    const env = await setupChanges();
+    const actor = vi.fn<Actor>(() => true);
+    // Unknown at Privy, declared with other members, or nesting another quorum: refused before the hook is asked.
+    env.privy.addQuorum({
+      ...OTHER,
+      keyQuorumId: "kq-nested",
+      nestedKeyQuorumIds: ["kq-backup"],
+    } as PrivyKeyQuorumOwner);
+    for (const signer of [
+      { ...BACKUP, keyQuorumId: "kq-missing" },
+      { ...BACKUP, userIds: [CAROL] },
+      { ...BACKUP, threshold: 2, userIds: [CAROL, DAVE] },
+      { ...OTHER, keyQuorumId: "kq-nested" },
+    ]) {
+      await expect(
+        propose(env, { type: "additionalSigners", signers: [signer] }, actor),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    }
+    expect(actor).not.toHaveBeenCalled();
+    expect(env.privy.adapter.createChangeIntent).not.toHaveBeenCalled();
+    // The hook judges Privy's membership; a quorum that changes at Privy after the proposal is refused at approve.
+    const ticket = await propose(
+      env,
+      { type: "additionalSigners", signers: [BACKUP] },
+      actor,
+    );
+    expect(actor).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "propose",
+        change: { type: "additionalSigners", signers: [BACKUP] },
+      }),
+      expect.anything(),
+    );
+    env.privy.addQuorum({ ...BACKUP, userIds: [CAROL] });
+    await expect(
+      orgFor(env, { authorizeChange: actor }).approve(ticket, approveAs(ALICE)),
+    ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
   });
 });
 
 describe("organization changes: owner", () => {
   it("refuses an owner change without confirmOwnerChange, to the same quorum, or to a single key", async () => {
-    const env = await setup({ appKeyMember: false });
+    const env = await setupChanges();
     const refused = [
       { type: "owner", to: NEW_OWNER },
       { type: "owner", to: NEW_OWNER, confirmOwnerChange: false },
@@ -217,7 +281,7 @@ describe("organization changes: owner", () => {
   });
 
   it("refuses an owner change while the wallet's policies are not the new owner's, then moves them first", async () => {
-    const env = await setup({ appKeyMember: false });
+    const env = await setupChanges();
     env.privy.addQuorum(NEW_OWNER);
     const ownerChange: CantonPrivyOrganizationChange = {
       type: "owner",
@@ -268,7 +332,7 @@ describe("organization changes: owner", () => {
   });
 
   it("moves the wallet to the new owner, returns it to store and supersedes the intents opened under the old one", async () => {
-    const env = await setup({ appKeyMember: false });
+    const env = await setupChanges();
     env.privy.addQuorum(NEW_OWNER);
     env.privy.policyOwners.set("policy-1", NEW_OWNER.keyQuorumId);
     // A transaction proposal opened under the old owner, still pending at Privy.
@@ -327,7 +391,7 @@ describe("organization changes: owner", () => {
   });
 
   it("refuses a declared owner whose members or threshold are not Privy's, before the hook and the intent", async () => {
-    const env = await setup({ appKeyMember: false });
+    const env = await setupChanges();
     env.privy.policyOwners.set("policy-1", NEW_OWNER.keyQuorumId);
     const actor = vi.fn<Actor>(() => true);
     const change: CantonPrivyOrganizationChange = {
@@ -377,7 +441,7 @@ describe("organization changes: owner", () => {
   });
 
   it("refuses an approval once Privy's target quorum differs from the ticket's", async () => {
-    const env = await setup({ appKeyMember: false });
+    const env = await setupChanges();
     env.privy.addQuorum(NEW_OWNER);
     env.privy.policyOwners.set("policy-1", NEW_OWNER.keyQuorumId);
     const ticket = await propose(env, {
@@ -398,7 +462,7 @@ describe("organization changes: owner", () => {
   });
 
   it("refuses a policyOwner change without confirmOwnerChange or to the organization's own quorum", async () => {
-    const env = await setup({ appKeyMember: false });
+    const env = await setupChanges();
     env.privy.addQuorum(NEW_OWNER);
     for (const change of [
       { type: "policyOwner", policyId: "policy-1", to: NEW_OWNER },
@@ -425,7 +489,7 @@ describe("organization changes: owner", () => {
 
 describe("organization changes: policies and rules", () => {
   it("creates, updates and deletes a rule of the wallet's policy", async () => {
-    const env = await setup({ appKeyMember: false });
+    const env = await setupChanges();
     const changes: CantonPrivyOrganizationChange[] = [
       { type: "rule.create", policyId: "policy-1", rule: RULE },
       {
@@ -462,7 +526,7 @@ describe("organization changes: policies and rules", () => {
   });
 
   it("refuses another policy, a policy without rules, malformed rules and a key quorum delete", async () => {
-    const env = await setup({ appKeyMember: false });
+    const env = await setupChanges();
     const refused: unknown[] = [
       { type: "rule.create", policyId: "policy-other", rule: RULE },
       { type: "policy", policyId: "policy-1", rules: [] },
@@ -513,10 +577,10 @@ describe("organization changes: policies and rules", () => {
 
 describe("organization changes: lifecycle", () => {
   it("is denied without the spec's authorizeChange, when it refuses, and never by authorizeSigners alone", async () => {
-    const env = await setup({ appKeyMember: false });
+    const env = await setupChanges();
     const change: CantonPrivyOrganizationChange = {
       type: "additionalSigners",
-      signerIds: ["kq-backup"],
+      signers: [BACKUP],
     };
     await expect(
       orgFor(env, { authorizeSigners: () => true }).propose({
@@ -555,7 +619,7 @@ describe("organization changes: lifecycle", () => {
   });
 
   it("returns a rejection and an expiry as terminal states, and caps the window at 72 hours", async () => {
-    const env = await setup({ appKeyMember: false });
+    const env = await setupChanges();
     const change: CantonPrivyOrganizationChange = {
       type: "rule.delete",
       policyId: "policy-1",
@@ -589,10 +653,10 @@ describe("organization changes: lifecycle", () => {
   });
 
   it("closes a pending change once the organization's signers changed, and never counts an approval for it", async () => {
-    const env = await setup({ appKeyMember: false });
+    const env = await setupChanges();
     const ticket = await propose(env, {
       type: "additionalSigners",
-      signerIds: ["kq-backup"],
+      signers: [BACKUP],
     });
     const newSigners = { ...env.quorum, userIds: [ALICE, BOB], threshold: 2 };
     const org = orgFor(env, {
@@ -608,10 +672,10 @@ describe("organization changes: lifecycle", () => {
   });
 
   it("refuses a Privy intent that is not the ticket's change, and rejects one created wrong", async () => {
-    const env = await setup({ appKeyMember: false });
+    const env = await setupChanges();
     const ticket = await propose(env, {
       type: "additionalSigners",
-      signerIds: ["kq-backup"],
+      signers: [BACKUP],
     });
     const stored = env.privy.intents.get(ticket.intentId);
     if (stored === undefined) throw new Error("no intent");
@@ -644,7 +708,7 @@ describe("organization changes: lifecycle", () => {
       }),
     );
     await expect(
-      propose(env, { type: "additionalSigners", signerIds: ["kq-other"] }),
+      propose(env, { type: "additionalSigners", signers: [OTHER] }),
     ).rejects.toMatchObject({ code: "SIGNER_PARTY_MISMATCH" });
     expect(env.privy.adapter.rejectIntent).toHaveBeenCalledWith(
       expect.objectContaining({ intentId: "intent-wrong" }),
@@ -652,7 +716,7 @@ describe("organization changes: lifecycle", () => {
   });
 
   it("resumes by intent and hands out the exact request a member signs", async () => {
-    const env = await setup({ appKeyMember: false });
+    const env = await setupChanges();
     const ticket = await propose(env, {
       type: "rule.create",
       policyId: "policy-1",
@@ -710,10 +774,10 @@ describe("organization changes: lifecycle", () => {
   });
 
   it("refuses a stored change ticket with another kind's fields or an unknown change", async () => {
-    const env = await setup({ appKeyMember: false });
+    const env = await setupChanges();
     const ticket = await propose(env, {
       type: "additionalSigners",
-      signerIds: ["kq-backup"],
+      signers: [BACKUP],
     });
     const org = orgFor(env, { authorizeChange: () => true });
     for (const bad of [
@@ -730,11 +794,11 @@ describe("organization changes: lifecycle", () => {
 
 describe("organization changes: listing, sweep and recovery", () => {
   it("lists pending changes for the members who have not approved them, wallet then policy", async () => {
-    const env = await setup({ appKeyMember: false });
+    const env = await setupChanges();
     const org = orgFor(env, { authorizeChange: () => true });
     const signers = await propose(env, {
       type: "additionalSigners",
-      signerIds: ["kq-backup"],
+      signers: [BACKUP],
     });
     const rule = await propose(env, {
       type: "rule.create",
@@ -783,7 +847,7 @@ describe("organization changes: listing, sweep and recovery", () => {
   });
 
   it("recovers the pending changes the app holds no ticket for, to resume or reject", async () => {
-    const env = await setup({ appKeyMember: false });
+    const env = await setupChanges();
     env.privy.addQuorum(NEW_OWNER);
     // The propose call failed after Privy created each intent: the app never stored a ticket.
     const failing = () => {
@@ -823,8 +887,34 @@ describe("organization changes: listing, sweep and recovery", () => {
           to: NEW_OWNER,
           confirmOwnerChange: true,
         },
+        recovered: true,
       },
     ]);
+    // Nothing shows the app proposed this owner move: approving it waits for the app's own confirmation.
+    const actor = vi.fn<Actor>(() => true);
+    const judged = orgFor(env, { authorizeChange: actor });
+    await expect(
+      judged.approve(recovered[0]!, approveAs(ALICE)),
+    ).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      message: expect.stringContaining("recovered") as unknown,
+    });
+    await expect(judged.approvalRequest(recovered[0]!)).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+    });
+    expect(actor).not.toHaveBeenCalled();
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+    // Reading it tells the hook it was recovered.
+    await judged.status(recovered[0]!);
+    expect(actor).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "resume", recovered: true }),
+      expect.anything(),
+    );
+    // Once the app confirmed the move itself, the ticket without `recovered` is approved as any other.
+    const { recovered: _flag, ...confirmed } = recovered[0]!;
+    await expect(
+      judged.approve(confirmed, approveAs(ALICE)),
+    ).resolves.toMatchObject({ state: "pending", approvals: 1 });
     await expect(org.reject(recovered[0]!)).resolves.toMatchObject({
       state: "rejected",
     });
@@ -833,7 +923,7 @@ describe("organization changes: listing, sweep and recovery", () => {
   });
 
   it("refuses a policy change when Privy reports the policy owned by anyone but the organization's quorum", async () => {
-    const env = await setup({ appKeyMember: false });
+    const env = await setupChanges();
     for (const owner of [undefined, "kq-someone"]) {
       env.privy.policyOwners.set("policy-1", owner);
       await expect(

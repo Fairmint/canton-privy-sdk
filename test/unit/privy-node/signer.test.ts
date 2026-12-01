@@ -633,6 +633,21 @@ describe("createPrivyCantonSigner: a retried quorum signature", () => {
     expect(s.rawSigns()).toHaveLength(1);
   });
 
+  it("reports a new intent's expiry from Privy's record, and refuses one Privy set to another time", async () => {
+    const s = await retrySetup();
+    const first = await s.pendingOf();
+    expect(first.expiresAt).toBe(
+      new Date(s.api.intents.get(first.intentId)!.expiresAt).toISOString(),
+    );
+    // A later retry opens another intent; Privy answers with an expiry an hour beyond the one asked for.
+    s.later(60_000);
+    s.api.state.transformIntent = (intent) => ({
+      ...intent,
+      expires_at: (intent["expires_at"] as number) + 60 * 60_000,
+    });
+    await expectCode(s.pendingOf(), "PRIVY_INVALID_RESPONSE");
+  });
+
   it("never reuses an intent that leaves the quorum less than its minimum time to approve", async () => {
     // The transaction allows 80 seconds: the quorum gets them, at least 60.
     const s = await retrySetup({ ttlMs: 80_000 });

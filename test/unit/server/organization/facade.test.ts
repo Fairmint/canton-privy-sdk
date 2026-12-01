@@ -119,6 +119,13 @@ function shape(value: unknown, path = ""): string[] {
 describe("organization tickets (golden vectors)", () => {
   it("has a vector of every kind, and each kind's field order is frozen", () => {
     expect(ticketVectors().map(([name]) => name)).toEqual([
+      "change-additional-signers.json",
+      "change-owner-recovered.json",
+      "change-owner.json",
+      "change-policy-owner.json",
+      "change-policy.json",
+      "change-rule-delete.json",
+      "change-rule-update.json",
       "change.json",
       "party.json",
       "signers.json",
@@ -137,7 +144,15 @@ describe("organization tickets (golden vectors)", () => {
       ],
       party: ["version", "kind", "walletId", "intentId", "prepared"],
       signers: ["version", "kind", "walletId", "intentId", "from", "to"],
-      change: ["version", "kind", "walletId", "intentId", "from", "change"],
+      change: [
+        "version",
+        "kind",
+        "walletId",
+        "intentId",
+        "from",
+        "change",
+        "recovered",
+      ],
     });
   });
 
@@ -240,6 +255,78 @@ describe("organization tickets (golden vectors)", () => {
         .organization({ wallet: env.spec, auth: { userId: ALICE } })
         .propose({ kind: "party", partyHint: "acme", ttlMs: HOUR }),
     };
+    // Every other change variant, each with its own field order.
+    const backup: PrivyKeyQuorumOwner = {
+      keyQuorumId: "kq-backup",
+      threshold: 1,
+      userIds: [DAVE],
+      authorizationPublicKeysDer: [],
+    };
+    const next: PrivyKeyQuorumOwner = {
+      keyQuorumId: "kq-new",
+      threshold: 2,
+      userIds: [CAROL, DAVE],
+      authorizationPublicKeysDer: [],
+    };
+    env.privy.addQuorum(backup);
+    env.privy.addQuorum(next);
+    const rule = {
+      name: "Weekdays only",
+      method: "*" as const,
+      action: "DENY" as const,
+      conditions: [
+        {
+          field_source: "system" as const,
+          field: "current_unix_timestamp" as const,
+          operator: "lt" as const,
+          value: "1764547200",
+        },
+      ],
+    };
+    const changes = {
+      "change-additional-signers.json": {
+        type: "additionalSigners",
+        signers: [backup],
+      },
+      "change-policy.json": {
+        type: "policy",
+        policyId: "policy-1",
+        name: "Organization policy",
+        rules: [rule],
+      },
+      "change-rule-update.json": {
+        type: "rule.update",
+        policyId: "policy-1",
+        ruleId: "rule-1",
+        rule,
+      },
+      "change-rule-delete.json": {
+        type: "rule.delete",
+        policyId: "policy-1",
+        ruleId: "rule-1",
+      },
+      "change-policy-owner.json": {
+        type: "policyOwner",
+        policyId: "policy-1",
+        to: next,
+        confirmOwnerChange: true,
+      },
+    } as const;
+    for (const [name, change] of Object.entries(changes)) {
+      fresh[name] = await org.propose({ kind: "change", change, ttlMs: HOUR });
+    }
+    // An owner change needs every policy owned by its target first.
+    env.privy.policyOwners.set("policy-1", next.keyQuorumId);
+    fresh["change-owner.json"] = await org.propose({
+      kind: "change",
+      change: { type: "owner", to: next, confirmOwnerChange: true },
+      ttlMs: HOUR,
+    });
+    const recovered = (await org.recoverChanges()).find(
+      (ticket) => ticket.change.type === "owner",
+    );
+    if (recovered === undefined) throw new Error("no recovered owner change");
+    fresh["change-owner-recovered.json"] = recovered;
     for (const [name, vector] of ticketVectors()) {
       expect(shape(fresh[name]), name).toEqual(shape(vector.ticket));
     }

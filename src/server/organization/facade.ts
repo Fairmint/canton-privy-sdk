@@ -291,7 +291,7 @@ export type CantonPrivyOrganizationStatus =
       readonly kind: "change";
       /**
        * The change that applied: store what it changed (for `owner`, `keyQuorum` below as the wallet's `keyQuorum`;
-       * for `additionalSigners`, its `signerIds` as the wallet's `additionalSignerIds`), only after this answer.
+       * for `additionalSigners`, its signers' `keyQuorumId`s as the wallet's `additionalSignerIds`), only after this answer.
        */
       readonly change: CantonPrivyOrganizationChange;
       /** For an `owner` change: the wallet's owner from now on, read back from Privy. */
@@ -420,7 +420,9 @@ export interface CantonPrivyOrganization<TCaller = unknown> {
   /**
    * The pending changes (`propose({ kind: "change" })`) the app may hold no ticket for (a propose call that failed after
    * Privy created the intent, or a ticket never stored), opened under the current signers: resume, approve or reject
-   * each. Needs the adapter's `listIntents` and `getKeyQuorum`.
+   * each. Each is marked `recovered: true`; a recovered `owner` or `policyOwner` change is approved only after the app
+   * confirms the move itself and passes the ticket without `recovered`. Needs the adapter's `listIntents` and
+   * `getKeyQuorum`.
    */
   recoverChanges(
     options?: CantonPrivyOrganizationCallOptions,
