@@ -89,7 +89,6 @@ export type {
   PrivyServerWalletRecord,
   PrivyKeyQuorumOwner,
   PrivyKeyQuorumRecord,
-  PrivyKeyQuorumApprovals,
   PrivyIntentStatus,
   PrivyIntentApproval,
   PrivyRawSignIntentRecord,

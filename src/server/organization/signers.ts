@@ -155,7 +155,7 @@ export interface CantonPrivyOrganizationSignersOptions {
  */
 export const ORGANIZATION_SIGNERS_MAX_TTL_MS = PRIVY_INTENT_MAX_TTL_MS;
 
-/** The options of `server.organization(spec).proposeSigners()`. */
+/** The options of `server.organization(spec).propose({ kind: "signers" })`. */
 export type ProposeCantonPrivyOrganizationSignersOptions =
   CantonPrivyOrganizationSignersOptions & {
     readonly to: CantonPrivyOrganizationSigners;
@@ -166,7 +166,7 @@ export type ProposeCantonPrivyOrganizationSignersOptions =
  * Proposes a change of an organization wallet's signers (users, keys and threshold): checks Privy holds the app's
  * declaration (`wallet.keyQuorum`) now, asks `authorizeActor` for `propose`, then creates Privy's key-quorum update
  * intent with the whole end state, which the current signers approve in their own time (Privy's dashboard, or
- * `server.organization(spec).approveSigners()`). Server only.
+ * `server.organization(spec).approve()`). Server only.
  *
  * `ttlMs` (from 1 minute to 72 hours) is the intent's expiry. Refused before Privy is asked: a `to` equal to the current
  * signers, invalid members or threshold, and a quorum of exactly one key and no users at threshold 1 (Privy's wallet
@@ -272,7 +272,7 @@ export async function proposeCantonPrivyOrganizationSigners(
   return signersStatus(ctx, ticket, record, signal);
 }
 
-/** The options of `server.organization(spec).approveSigners()`. */
+/** The options of `server.organization(spec).approve()`. */
 export type ApproveCantonPrivyOrganizationSignersOptions =
   CantonPrivyOrganizationSignersOptions & {
     readonly ticket: CantonPrivyOrganizationSignersTicket;
@@ -280,7 +280,7 @@ export type ApproveCantonPrivyOrganizationSignersOptions =
   };
 
 /**
- * One current signer's approval of a signers change, then `server.organization(spec).resumeSigners()`'s answer (so the
+ * One current signer's approval of a signers change, then `server.organization(spec).status()`'s answer (so the
  * approval that meets the threshold also adopts the change). `approval` is a member of `ticket.from`: a user's Privy
  * access token (`{ userId, jwt }`; a member being added cannot approve their own addition) or the app's key
  * (`{ authorizationKey: true }`, only when it is a member). `authorizeActor` is asked for `approve` before Privy is
@@ -372,7 +372,7 @@ export async function approveCantonPrivyOrganizationSigners(
   return signersStatus(ctx, ticket, record, signal);
 }
 
-/** The options of `server.organization(spec).resumeSigners()`. */
+/** The options of `server.organization(spec).status()`. */
 export type ResumeCantonPrivyOrganizationSignersOptions =
   CantonPrivyOrganizationSignersOptions & {
     readonly ticket: CantonPrivyOrganizationSignersTicket;
@@ -419,7 +419,7 @@ export async function resumeCantonPrivyOrganizationSigners(
   return signersStatus(ctx, ticket, record, signal);
 }
 
-/** The options of `server.organization(spec).rejectSigners()`. */
+/** The options of `server.organization(spec).reject()`. */
 export type RejectCantonPrivyOrganizationSignersOptions =
   CantonPrivyOrganizationSignersOptions & {
     readonly ticket: CantonPrivyOrganizationSignersTicket;

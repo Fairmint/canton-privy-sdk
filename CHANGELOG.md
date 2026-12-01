@@ -119,231 +119,115 @@ reason? }`), whenever a policy step refused the request. The trace holds no call
 
 ### Privy capabilities
 
-- `/privy-node`: `privyServerWallets(client, { authorizationKey })` is the server's `privy` option, with the app's
-  authorization key passed once as `CantonPrivyAuthorizationKey` (a base64 PKCS#8 P-256 key, or `{ sign(payload) }`
-  for a KMS); a string that is not a PKCS#8 key on P-256 (another curve, an SPKI public key, base64 noise) is
-  `AUTHORIZATION_KEY_UNAVAILABLE` when the adapter is built. Breaking:
-  `createPrivyNodeServerWalletAdapter` and `PrivyNodeServerWalletAdapterOptions` are no longer exported (no alias).
-- `/privy-node`: `verifyPrivyRequest({ client, accessToken?, identityToken? })`, a server's `authenticate` over
-  `@privy-io/node`: verifies the access token (default `Authorization: Bearer`) and the identity token (default
-  `privy-id-token` header), requires one user (compared canonically, without `did:privy:`), and reads the user's Canton
-  wallets from the identity token, else from `wallets().list({ user_id, chain_type: "canton" })`. Returns
-  `{ subject, identity }` or null; `assertPrivyIdentityLinkedCantonKey` reads its `identity.cantonWallets`.
-- `/privy-node`: `verifyPrivyWebhook({ client, signingSecret?, payload, headers })`, synchronous: the svix headers are
-  read case-insensitively (missing, empty or repeated is `WEBHOOK_INVALID` before Privy is called), Privy's refusal is
-  `WEBHOOK_INVALID` without the payload or a header, and the event is narrowed to intent events, wallet events
-  (canonical user IDs; `user.wallet_created` names `walletId` only when Privy's linked wallet carries an ID) or
-  `{ type: "other" }`.
-- `/privy-node`: `PrivyNodeClient` is split per service and adds `wallets().get/archive` and listing by `user_id`,
-  `authorization_key`, `chain_type` and `cursor`, `intents()._authorize` (a precomputed signature), `users()`,
-  `utils().auth()` and `webhooks()`; a `PrivyClient` 0.42 still satisfies it.
-- Privy failures read only Privy's status, a listed error code and `Retry-After` (never the message):
-  `mfa_required`/`missing_mfa_enrollment` are `PRIVY_MFA_REQUIRED`, `missing_or_invalid_mfa`/
-  `expired_or_invalid_mfa_token` `PRIVY_MFA_FAILED`, `policy_violation` `PRIVY_POLICY_DENIED`, 429 or
-  `too_many_requests` `PRIVY_RATE_LIMITED` (retryable, `retryAfterMs` from seconds or an HTTP date, at most one hour;
-  was `PRIVY_UNAVAILABLE`). A raw sign's bare 400 stays `PRIVY_POLICY_DENIED`, an intent creation's bare 400
-  `INVALID_SIGNING_REQUEST`, a 415 `INVALID_SIGNING_REQUEST`. `safeContext.privyCode` names a listed code.
-- Browser (pending: not yet called by the browser signing path, which still throws `PRIVY_SIGNING_FAILED`):
-  `classifyPrivySignFailure` and `privySignFailureError` (internal, for the session) map react-auth's MFA errors
-  (`errorIndicatesMfaVerificationFailed`, `errorIndicatesMaxMfaRetries`, `errorIndicatesMfaTimeout`) to
-  `PRIVY_MFA_FAILED` and `PrivyApiError` codes as above, all `outcome: "not-submitted"`.
-- `/privy-node`: `createPrivyKeyQuorum({ client, userIds, publicKeysDer?, includeAppKey?, threshold, displayName,
-keyQuorumId? })` makes a key quorum of users (sent as `did:privy:<id>`) and P-256 authorization keys (base64 DER
-  SPKI, the app's own with `includeAppKey`); `threshold` is at most users plus keys. Privy's answer, and a resumed
-  quorum, are checked exactly: users canonically, keys byte for byte, threshold, display name, no nested quorums.
-- `/privy-node`: `createPrivyCantonPolicy({ client, name, owner: { publicKeyDer } | { keyQuorumId }, denyExport?,
-ruleName?, validFromMs?, validUntilMs? })`: ALLOW `*` (optionally within a window) and DENY `exportPrivateKey`,
-  always. Idempotent by name and owner (the app's policies are listed first; a match with other rules is
-  `STATE_CONFLICT`). Names are bounded at Privy's limits: policy 100, rule 50.
-- `/privy-node`: `createPrivyNodeOrganizationQuorum` now builds on both: it takes `publicKeysDer` and `includeAppKey`,
-  its resume compares keys instead of refusing them, and its policy also denies private key export (breaking: the
-  policy is found by name and owner instead of an idempotency key of the organization).
-- `/privy-node`: `pregenerateCantonPrivyUserWallet({ client, user: { userId } | { email }, delegatedSigner? })` gives a
-  user one `canton` wallet before they sign in (an existing one is returned, never a second; an existing wallet
-  without the requested signer is `SIGNER_NOT_GRANTED`), `resolvePrivyUserIds({ client, emails, createMissing? })` maps
-  emails to canonical user IDs, and `listPrivyCantonWallets({ client, owner, includeArchived?, cursor? })` lists one
-  page of a user's or a key's `canton` wallets, each key checked against its address. `PrivyNodeClient.policies()`
-  adds `get` and `list`.
-- `/server`, breaking: `server.organization(spec)` is one `propose`, `status`, `approve` and `reject` for every
-  proposal, plus `deadline`, `createWallet` and `recoverSigners`. The spec takes `{ wallet, partyId?, actions?, auth?,
-authorizeSigners? }`: `auth` is the caller acting now (was each call's `caller`), `authorizeSigners` the app's signer
-  policy (was each signers call's `authorizeActor`), `actions` the declared token actions (default
-  `CNTN_TOKEN_ACTIONS`). Removed, no aliases: `proposeTransaction`, `prepareTransaction`, `openIntent`,
-  `resumeTransaction`, `approveTransaction`, `rejectTransaction`, `proposeParty`, `resumeParty`, `approveParty`,
-  `rejectParty`, `proposeSigners`, `approveSigners`, `resumeSigners`, `rejectSigners`, their options types, and
-  `CantonPrivyOrganizationDraft`, `CantonPrivyOrganizationPartyStatus`, `CantonPrivyOrganizationSignersStatus`,
-  `CantonPrivyOrganizationSigners`.
-- `propose({ kind: "transaction", action, submission })` takes a token action (`CantonTokenActionRequest`, no template
-  IDs) and the one command the app's builder made (node-sdk, wallet-sdk or any other). The command is read back and
-  must be exactly that action for the organization's party (contract, receiver, amount, instrument, deadline, memo,
-  reference, reason), else `SUBMISSION_MISMATCH`; an action outside `actions` is `POLICY_DENIED`; both before Privy
-  is asked anything. The approval window follows the action: transfers and burns keep an hour of settlement after it
-  (else `INVALID_SIGNING_REQUEST`; `deadline({ type, executeBefore? })` gives the `executeBefore` to build with),
-  accepts and rejects of a transfer or mint offer end a minute before the offer's deadline, read through the ledger
-  port (`STATE_CONFLICT` when it expired or is not active, `SIGNING_REQUEST_EXPIRED` when too little time is left).
-  The ticket keeps the action, and a proposal whose action left `actions` (or whose command is not its ticket's
-  action) is refused before it executes; it can still be rejected. Without `action`, a raw submission is judged by the
-  command policy only (one command until the server's multi-command prepare lands, `UNSUPPORTED_TRANSACTION` above).
-  `kind: "party"` (`partyHint` defaults to `partyId`'s; a party already on the participant is `STATE_CONFLICT`) and
-  `kind: "signers"` (`to: { userIds, publicKeysDer?, threshold }`) default to the longest window (72 hours).
-- Tickets have one `kind` (`transaction`, `party`, `signers`) and `version: 1` (a transaction ticket gains `kind` and
-  an optional `action`: breaking for stored tickets). `status` returns `{ state: "pending", approvals, required,
-expiresAtMs }`, `{ state: "executed", kind, ... }` (`updateId` for a transaction, `partyId` for a party, the new
-  `keyQuorum` for signers), or the final `{ state: "rejected" | "expired" | "failed", code }` (a Privy policy refusal
-  is `failed` with `PRIVY_POLICY_DENIED`, a superseded proposal `STATE_CONFLICT`, a ledger rejection
-  `LEDGER_REJECTED`), returned instead of thrown. `approvals` counts the current members canonically. Golden vectors
-  freeze the ticket format (`test/vectors/tickets/`) and the internal external-ID and idempotency-key derivations
-  (`test/vectors/derivations/`).
-- The `organizationAction` wire op takes `kind: "transaction" | "party"` (absent is a transaction); the SDK always
-  sends it.
-- Webhooks and the sweep (ENG-2969: organization proposals no longer complete only on a page refresh).
-  `server.organization(spec).resumeByIntent({ intentId, loadTicket })` resumes the proposal behind a Privy intent from
-  a verified webhook delivery (`verifyPrivyWebhook`) or a sweep: it re-reads the intent (never the delivery's payload),
-  counts the current signers' approvals canonically before it executes, reports Privy's 400 as `PRIVY_POLICY_DENIED`,
-  and is idempotent with concurrent `status`, `approve` and other deliveries through the backend's replay claim (one
-  ledger execution; the others answer `{ state: "claimed" }`; no ticket is `{ found: false }`).
-  `listIntents({ status?, pendingMemberId?, cursor?, includeSuperseded? })` pages the organization's intents (newest
-  first: transactions and the party, then signers changes) counted against the current signers; intents opened under
-  other signers (Privy keeps an intent's members as they were) are omitted unless `includeSuperseded`, and never listed
-  for `pendingMemberId`; intents that expired more than 72 hours ago are left out. A sweep (a cron: Privy sends no
-  `intent.expired`) resumes every listed intent, which closes expired ones and closes a pending proposal prepared under
-  old signers in the replay store, then rejects it at Privy.
-- Adopting a signers change no longer fails when Privy refuses or loses the reject of an intent opened under the old
-  signers: that reject is cleanup (the intent is left out of `supersededIntentIds`); the guarantee is the backend's
-  signers digest at execute, the sweep's replay claim, the signer count at execution and Privy's 400 for a removed
-  member. The `organizationAction` `close` of a `pending` intent is accepted before expiry once the backend's
-  `organization.keyQuorum` changed since prepare (without asking `policy.organization.actor`).
-- Approvals by signature and with MFA: `approve(ticket, approval)` takes `{ authorizationKey: true }`,
-  `{ userId, jwt, mfaToken? }` (Privy's `user_auth`) or `{ userId, signature, timestamp }`.
-  `approvalRequest(ticket)` returns the `PrivyAuthorizationRequest` a member signs (the intent's request, its ID, the
-  app ID and expiry, at a timestamp, with the bytes from `@privy-io/node`'s `formatRequestForAuthorizationSignature`),
-  for exactly the ticket's pending intent. `/browser`: `signCantonPrivyOrganizationApproval({ request, verified,
-generateAuthorizationSignature })` signs it after `verifyCantonPrivyOrganizationTicket` (`verified`): another intent
-  or hash is `SIGNER_PARTY_MISMATCH`, a request older than Privy's 5-minute window `SIGNING_REQUEST_EXPIRED`; only the
-  signature and timestamp go back. `policy.organization.actor` receives `approver` (`{ kind: "authorization-key" }` or
-  `{ kind: "user", userId }`) on `approve`, through the wire op's new `approver` field. The adapter gains
-  `intentAuthorizationRequest` and `listIntentPage`, `authorizeIntent` takes `mfaToken` or `signature`, and intent
-  approvals report every member (`memberUserIds`, `memberAuthorizationPublicKeysDer`). `privyServerWallets` takes
-  `appId` (needed for `approvalRequest`). A user approval's `userId` is the caller's claim, so once Privy counted the
-  approval its answer must show that member signed: a member relaying another member's token or signature under their
-  own `userId` is `SIGNER_PARTY_MISMATCH` (outcome `unknown`). Signers changes have no browser signing helper yet.
-- `/server`, breaking: `server.serverWallet(spec)` takes `{ resourceKey, policy, auth, networkId?, displayName?,
-additionalSignerIds? }`: `auth` is the caller the server's policy sees for the wallet (was each call's `caller`, as
-  for `server.organization`); the app's authorization key comes from the server's `privy` option
-  (`privyServerWallets(client, { authorizationKey })`, the key passed once; its public key is derived internally), so
-  the spec no longer takes `kind`, `authorizationKey` or `keyQuorum` (an organization's wallet goes to
-  `server.organization`). `onboard({ partyHint?, create? })`: `create` replaces `allowCreate` (default false), and
-  without `partyHint` the key's hosted party is recovered, else a suggested hint is used. `provider({ partyId })` no
-  longer takes `approvals`. A `networkId` other than the server's is refused. Unknown fields are refused.
-- `/server`: delegated wallets, `server.serverWallet({ kind: "delegated", userId, address, signer: { keyQuorumId,
-policyIds? }, policy, auth })`: the user's own `canton` wallet, which the user let the app's key quorum sign for.
-  Found by `wallets().list({ user_id, chain_type: "canton" })` (Privy's wallet names no user, so that listing is the
-  ownership) and checked exactly before anything is signed: an owner quorum Privy names must be that user alone, key equal to the address, the app's signer present
-  (`SIGNER_NOT_GRANTED`), its override policy exactly `signer.policyIds`, none when not given
-  (`WALLET_POLICY_MISMATCH`); an exported, imported, derived or archived key is `WALLET_OWNERSHIP_MISMATCH`, an unknown
-  wallet `NO_CANTON_WALLET`. It then runs the server wallet's path (the policy before every raw sign, every signature
-  verified), reports `walletKind: "delegated"`, signs no message unless allowed and is never created
-  (`create: true` is `INVALID_SIGNING_REQUEST`). `CantonPrivyWalletKind` gains `"delegated"`; the adapter gains
-  `appAuthorizationKey` and `findUserWallet`. A KMS authorization key names its `publicKeyDer` for server wallets, and signs a fixed probe once to prove it holds
-  that key (`AUTHORIZATION_KEY_UNAVAILABLE` otherwise, retried on the next call), so no wallet is created owned by a
-  key the app cannot sign with.
-- `/server`, breaking: `server.organization({ wallet })` takes `CantonPrivyOrganizationWalletSpec` (`{ resourceKey,
-policy, keyQuorum, networkId?, displayName?, additionalSignerIds? }`), without `kind` or `authorizationKey`.
-- `/browser`: `grantCantonPrivyServerSigner({ wallet, addSigners, signerId, policyIds, confirm })` asks the app's
-  `confirm` with a new `delegation` signing intent (described as "Let this app sign for you"), then Privy's
-  `useSigners().addSigners`; `revokeCantonPrivyServerSigner({ wallet, removeSigners })` calls `removeSigners` (which
-  removes every signer of the wallet). Structural over react-auth and Expo; Privy's failures map by code.
-- `/privy-node`: `createPrivyCantonSigner({ client, authorizationKey, wallet: { walletId } | { resourceKey, create? },
-policy, participantId? })`, a standalone signer for any Canton client (structurally canton-protocol's
-  `CantonExternalSigner`; `publicKey.raw` for DA's wallet SDK, `publicKey.der`). Every signature recomputes the hash
-  from the bytes, binds the transaction to `expected` or the fallback (exactly one party, of the key; command and
-  synchronizer IDs read and given to the policy; a topology hosted on `participantId` alone, refused without one),
-  reads the commands back (`UNSUPPORTED_TRANSACTION` for a fetch or rollback root, or more roots than the reader
-  takes: never signed blind), asks `policy` with that intent, signs through Privy and verifies the signature. A
-  single-key wallet returns a `CantonPrivySigner` (`signPreparedTransaction`, `signTopology`, `signMessage` only with
-  the policy's `allowMessage`, node-sdk's `signCantonPayload` only from bytes in its `context`, and `submit(sdk,
-options)` over DA's wallet SDK); a key-quorum wallet a `CantonPrivyQuorumSigner` whose signatures are pending Privy
-  intents (`signature({ intentId })` reads one back, verified). A wallet with additional signers or another owner
-  key is `WALLET_OWNERSHIP_MISMATCH`. `/privy-node` now reaches the prepared-transaction stack
-  (`scripts/check-entry-boundaries.mjs`).
-- `/server`: `server.serverWallet(spec).signer()`: the server or delegated wallet as the same signer, the topology
-  fallback being the server's party port's participant. Every signature passes the server's policy first, as the
-  spec's `auth` (`policy.account`, and `policy.commands`, else the default, for each command read from the prepared
-  transaction), then the spec's policy; a message is judged by the spec's policy only.
-- `/browser`: `createCantonPrivyBrowserSigner({ wallet, signRawHash, confirm, participantId? })`, the same signer over
-  the user's embedded wallet, the app's `confirm` its policy.
-- `/privy-node`: `privySigningDriverMethods({ client, authorizationKey, policy, participantId, userId })`, the nine
-  methods of a Wallet Gateway signing driver, structurally `@canton-network/core-signing-lib` 1.18's `Methods`
-  (type-tested; no Digital Asset import). Keys are wallets owned by the gateway's key, found by an external ID derived
-  from the user and the key's name (golden vectors); `signTransaction` takes only `tx` and `txHash` and applies the
-  signer's checks (a topology's `tx` being `base64(JSON.stringify(topologyTransactions))`); a quorum key answers
-  `pending` with `txId` the intent ID, which `getTransaction(s)` and `subscribeTransactions` read. Privy lists wallets
-  by the gateway's key, so `getKeys` (and naming a key by `publicKey` alone) reads at most 10 pages and refuses
-  (`PRIVY_UNAVAILABLE`) rather than answer a partial list; a key the driver created or listed is named without listing. The adapter gains
-  `getWallet`, and wallet records `displayName`.
-- Docs: `docs/privy-setup.md` (dashboard settings, the app secret and the P-256 authorization key, policies, key
-  quorums, webhooks, each with the SDK error code when it is missing; Privy policies cannot read Canton transactions,
-  so the SDK's policy hooks are the semantic check; `@privy-io/node` 0.42.0 at least), `docs/organizations.md` (the
-  lifecycle, token actions over client-built submissions with a mint-offer accept on node-sdk and on DA's wallet SDK,
-  deadlines, webhooks and the sweep, signers changes, the policies the app decides, security alerts, approvals, an
-  organization backend over HTTP) and `docs/recovery.md` (the party survives, its key cannot change; exported or
-  archived keys, a departed member, a lost login or authorization key).
-- Examples: `examples/wallet-sdk-server-wallet` (a Privy server wallet as DA's wallet SDK's signer: party onboarding
-  and a token transfer, printing the update ID) and `examples/organization-approvals/server.ts` (propose, status,
-  approval request, approve by signature, reject, a member's pending list, the webhook route and the sweep cron), each
-  a private package with its own `typecheck`.
-- Live checks: `test/live/` runs against Privy's dev app only when `PRIVY_APP_ID`, `PRIVY_APP_SECRET` and
-  `PRIVY_AUTHORIZATION_KEY` are set (managed wallet create, raw sign and verify; a quorum intent authorized and then
-  rejected through the adapter; webhook verification with `PRIVY_WEBHOOK_SECRET`), in CI's `live-privy` job on pushes
-  to `main` (skipped with a warning while the secrets are unset). The webhook check verifies a delivery it signs
-  itself: it checks the secret, not Privy's delivery format. `scripts/live-privy-checks.ts` (owner-run, Node 24) answers the open questions (DENY
-  `exportPrivateKey` for canton, a delegated signer's `override_policy_ids`, the reject's JSON body, an intent approved
-  at the end of its 24-hour window) and re-checks live facts 3 to 7 (a key-quorum update is a `PATCH`; a removed member's first approval of an
-  earlier intent is refused and the intent stays pending); it prints no secret.
-- Final pass: an organization approval (transaction, party or signers) naming a member who already signed the intent is
-  `STATE_CONFLICT` before Privy is asked, so a relayed token or signature can never pass on that member's earlier
-  `signed_at`. A key-quorum signer (`createPrivyCantonSigner`, the Wallet Gateway driver) returns an executed intent's
-  signature only when its approvals meet the wallet's current owner quorum, read when the signature is asked for
-  (`STATE_CONFLICT` otherwise; Privy does not close an intent when its quorum changes). `server.organization`'s spec
-  `actions` takes any `CantonTokenAction`; only CNTN actions are accepted today.
-- A retried raw-sign intent (`server.organization` opening a transaction or party proposal, a key-quorum
-  `createPrivyCantonSigner`) reuses the pending intent Privy lists for the same wallet, hash and expiry (within 30
-  seconds), opened under the wallet's current signers, instead of opening a duplicate; any other intent (another hash
-  or expiry, past its expiry, not pending, opened under another quorum) is never reused. When the adapter cannot list
-  intents or the listing fails, a new intent is opened as before (a duplicate signs the same operation).
-- `/privy-node`: `archivePrivyCantonWallet({ client, owner, walletId })` archives a `canton` wallet over
-  `wallets().archive`; another chain is `WALLET_KIND_UNSUPPORTED`, an unknown wallet `NO_CANTON_WALLET`, an already
-  archived one `alreadyArchived: true` (idempotent). `owner` is required: `{ authorizationKey }` archives only a wallet
-  that key alone owns, `{ anyOwner: true }` any canton wallet (a user's or a quorum's included) as an explicit choice.
-- The key-quorum signer reports a reused intent's own expiry (it may close up to the 30-second skew earlier) and reuses
-  only one that still leaves the quorum its minimum minute to approve.
-- Key export (docs/recovery.md, "Exporting a key"): `/browser`'s `exportCantonPrivyKey({ wallet, exportWallet, confirm })`
-  asks the app's `confirm` with a new `export` intent, then opens Privy's export modal (`useExportWallet()` from
-  `@privy-io/react-auth/extended-chains`); the key never reaches the app. `/privy-node`'s
-  `exportPrivyCantonKey({ client, appId, authorizationKey, walletId, recipient })` signs and sends
-  `POST /v1/wallets/:id/export` itself and returns the key HPKE-encrypted to the caller's P-256 recipient
-  (`PRIVY_KEY_EXPORT_HPKE_SUITE`), never decrypting it. `PrivyNodeWallets` adds `_export`, `PrivyNodeUtils` an optional
-  `requestSigner`. Both need a Privy policy that allows `exportPrivateKey` (`createPrivyCantonPolicy` denies it); a
-  managed wallet's seam refuses an `export` intent.
-- Organization changes (docs/organizations.md, "Wallet and policy changes"): `server.organization(spec).propose({
-kind: "change", change })` changes the wallet's owner (`confirmOwnerChange: true` required), its additional signers,
-  a policy's name and rules, or one rule (create, update, delete) through Privy's `intents().updateWallet`,
-  `updatePolicy`, `createPolicyRule`, `updatePolicyRule` and `deletePolicyRule`, approved by the current signers, with a
-  `version: 1` ticket of kind `change` (golden vector `test/vectors/tickets/change.json`), the status union's
-  `{ state: "executed", kind: "change", change, keyQuorum? }`, a 72-hour cap, and the spec's new `authorizeChange`
-  (deny by default, separate from `authorizeSigners`). Refused before Privy: an unconfirmed owner change, a policy
-  without rules, any key quorum delete. A pending change proposed under signers since replaced is closed
-  (`STATE_CONFLICT`); adopting an owner change supersedes the intents opened under the old owner. The adapter adds
-  `createChangeIntent`, maps `WALLET`/`POLICY`/`RULE` intents it can read to `PrivyChangeIntentRecord` (`intentType:
-"CHANGE"`; others stay `OTHER`), and `PrivyNodeIntents` adds the five intent methods. `kind: "signers"` is unchanged.
-- Organization changes are checked against Privy before they are judged: an `owner` or new `policyOwner` change's `to`
-  must be exactly the key quorum Privy holds (adapter `getKeyQuorum`; at propose `INVALID_SIGNING_REQUEST`, at approve
-  `STATE_CONFLICT`); a policy or rule change needs the policy owned by the organization's quorum, and an owner change
-  needs every wallet policy already owned by `to` (adapter `getPolicy`; move them first with `policyOwner`), so the old
-  signers never keep the new owner's policies. `listIntents` lists pending changes (`kind: "change"`, cursors `c:` and
-  `p<n>:`), the sweep resumes them, and `recoverChanges()` returns tickets for changes the app holds none for. The
-  adapter adds `getKeyQuorum` and `getPolicy`, and its listings take `WALLET`, `POLICY` and `RULE` intent types
-  (`PrivyListedIntentType`). `scripts/live-privy-checks.ts change-intents` reads each change intent back live.
+Breaking, no aliases. `/server`: `server.organization(spec)` is one `propose`/`status`/`approve`/`reject` for every
+proposal (removed: `proposeTransaction`, `prepareTransaction`, `openIntent`, `resumeTransaction`, `approveTransaction`,
+`rejectTransaction`, `proposeParty`, `resumeParty`, `approveParty`, `rejectParty`, `proposeSigners`, `approveSigners`,
+`resumeSigners`, `rejectSigners`, their options types, `CantonPrivyOrganizationDraft`,
+`CantonPrivyOrganizationPartyStatus`, `CantonPrivyOrganizationSignersStatus`, `CantonPrivyOrganizationSigners`);
+`server.serverWallet(spec)` and `server.organization({ wallet })` take new specs (below); `PrivyKeyQuorumApprovals` is
+no longer exported. `/privy-node`: `createPrivyNodeServerWalletAdapter` and `PrivyNodeServerWalletAdapterOptions` are
+gone (use `privyServerWallets`). Stored tickets gain `kind` and `version: 1`.
+
+**`/privy-node`**
+
+- `privyServerWallets(client, { authorizationKey, appId? })` is the server's `privy` option. The app's authorization key
+  is passed once (`CantonPrivyAuthorizationKey`: a base64 PKCS#8 P-256 key, or `{ sign, publicKeyDer }` for a KMS,
+  which signs a fixed probe once to prove it holds `publicKeyDer`); anything else is `AUTHORIZATION_KEY_UNAVAILABLE`.
+- `verifyPrivyRequest({ client, accessToken?, identityToken? })`, a server's `authenticate`: verifies both tokens,
+  requires one user (compared canonically, without `did:privy:`) and reads the user's Canton wallets. Returns
+  `{ subject, identity }` or null.
+- `verifyPrivyWebhook({ client, signingSecret?, payload, headers })`: svix headers read case-insensitively; missing,
+  repeated or refused is `WEBHOOK_INVALID` without the payload or a header; events narrowed to intent events, wallet
+  events or `{ type: "other" }`.
+- `createPrivyKeyQuorum`, `createPrivyCantonPolicy` (ALLOW `*`, DENY `exportPrivateKey`, idempotent by name and owner)
+  and `createPrivyNodeOrganizationQuorum` over both (now with key members and `includeAppKey`; its policy is found by
+  name and owner). Privy's answers are checked exactly.
+- `pregenerateCantonPrivyUserWallet`, `resolvePrivyUserIds` and `listPrivyCantonWallets` prepare users before they sign
+  in; `archivePrivyCantonWallet({ client, owner, walletId })` archives a `canton` wallet (`owner` required:
+  `{ authorizationKey }` or `{ anyOwner: true }`; idempotent).
+- `createPrivyCantonSigner({ client, authorizationKey, wallet, policy, participantId? })`: a standalone signer for any
+  Canton client, structurally canton-protocol's `CantonExternalSigner`. Every signature recomputes the hash from the
+  bytes, binds the transaction to the expected party (and a topology to `participantId`), reads the commands back
+  (never signs blind), asks `policy`, signs through Privy and verifies the signature. A single-key wallet returns a
+  `CantonPrivySigner` (with `submit(sdk, options)` over DA's wallet SDK); a key-quorum wallet a `CantonPrivyQuorumSigner`
+  whose signatures are pending intents, returned only when their approvals meet the wallet's current owner quorum.
+- `privySigningDriverMethods(...)`: a Wallet Gateway signing driver's nine methods, structurally
+  `@canton-network/core-signing-lib` 1.18's `Methods` (type-tested). `getKeys` refuses rather than answer a partial list.
+- `exportPrivyCantonKey({ client, appId, authorizationKey, walletId, recipient })` returns a wallet's key
+  HPKE-encrypted to the caller's P-256 recipient (`PRIVY_KEY_EXPORT_HPKE_SUITE`), never decrypting it.
+- `PrivyNodeClient` is split per service and covers wallets, key quorums, intents (including the change intents and
+  `_authorize`), policies, users, utils and webhooks; a `PrivyClient` 0.42 satisfies it. `/privy-node` now reaches the
+  prepared-transaction stack (`scripts/check-entry-boundaries.mjs`).
+- Privy failures read only Privy's status, a listed error code and `Retry-After`: MFA codes are `PRIVY_MFA_REQUIRED` /
+  `PRIVY_MFA_FAILED`, `policy_violation` `PRIVY_POLICY_DENIED`, 429 `PRIVY_RATE_LIMITED` (retryable, `retryAfterMs` at
+  most one hour; was `PRIVY_UNAVAILABLE`). `safeContext.privyCode` names a listed code.
+
+**`/server`: server and delegated wallets**
+
+- `server.serverWallet({ resourceKey, policy, auth, networkId?, displayName?, additionalSignerIds? })`: `auth` is the
+  caller the server's policy sees (was each call's `caller`); the key comes from the `privy` option, so the spec takes no
+  `kind`, `authorizationKey` or `keyQuorum`. `onboard({ partyHint?, create? })` (`create` replaces `allowCreate`;
+  without `partyHint` the key's party is recovered or a hint suggested); `provider({ partyId })` (no `approvals`).
+  Unknown fields and another `networkId` are refused.
+- Delegated wallets: `serverWallet({ kind: "delegated", userId, address, signer: { keyQuorumId, policyIds? }, policy,
+auth })`, the user's own wallet the app's key quorum may sign for, checked exactly before anything is signed (owner,
+  address, signer present `SIGNER_NOT_GRANTED`, override policy `WALLET_POLICY_MISMATCH`, exported/imported/derived/
+  archived key `WALLET_OWNERSHIP_MISMATCH`). Never created. `CantonPrivyWalletKind` gains `"delegated"`.
+- `server.serverWallet(spec).signer()`: the same wallet as a `CantonPrivySigner`, behind the server's `policy.account`
+  and `policy.commands` (as the spec's `auth`) and then the spec's policy.
+
+**`/server`: organizations**
+
+- The spec is `{ wallet, partyId?, actions?, auth?, authorizeSigners?, authorizeChange? }`. `wallet` is a
+  `CantonPrivyOrganizationWalletSpec` (`{ resourceKey, policy, keyQuorum, networkId?, displayName?,
+additionalSignerIds? }`); `auth` is the caller acting now; `authorizeSigners` and `authorizeChange` are the app's
+  deny-by-default policies; `actions` the declared token actions (default `CNTN_TOKEN_ACTIONS`; only CNTN today).
+- `propose` takes `kind: "transaction"` (a token action, `CantonTokenActionRequest`, with the one command the app's
+  builder made, read back and matched to the action and party, else `SUBMISSION_MISMATCH`; or a raw submission judged
+  by the command policy), `"party"`, `"signers"` (`to: { userIds, publicKeysDer?, threshold }`) or `"change"` (the
+  wallet's owner with `confirmOwnerChange: true`, its additional signers, a policy or one rule, through Privy's change
+  intents; checked against the quorum and policies Privy holds first). Approval windows follow the action
+  (`deadline({ type, executeBefore? })` for transfers and burns; an offer's own deadline for accepts and rejects) and
+  are capped at 24 hours for a transaction, 72 for the rest.
+- `status`, `approve` and `reject` answer `{ state: "pending", approvals, required, expiresAtMs }`,
+  `{ state: "executed", kind, ... }` or a final `{ state: "rejected" | "expired" | "failed", code }`, returned instead of
+  thrown. Approvals count the current members canonically; a proposal opened under replaced signers is closed
+  (`STATE_CONFLICT`).
+- `approve(ticket, approval)` takes `{ authorizationKey: true }`, `{ userId, jwt, mfaToken? }` or
+  `{ userId, signature, timestamp }`, the signature over `approvalRequest(ticket)`; Privy's answer must show the named
+  member signed (`SIGNER_PARTY_MISMATCH`), and a member who already signed is `STATE_CONFLICT`.
+  `policy.organization.actor` receives `approver` on `approve` (wire op `approver` field).
+- Webhooks and the sweep (ENG-2969): `resumeByIntent({ intentId, loadTicket })` resumes the proposal behind a verified
+  delivery or a listed intent, re-reading the intent from Privy, idempotent through the replay claim (others answer
+  `{ state: "claimed" }`). `listIntents({ status?, pendingMemberId?, cursor?, includeSuperseded? })` pages the
+  organization's intents; `recoverSigners()` and `recoverChanges()` return tickets the app never stored.
+- A retried raw-sign intent reuses the pending intent Privy lists for the same wallet, hash, expiry and signers
+  instead of opening a duplicate.
+- Tickets have one `kind` (`transaction`, `party`, `signers`, `change`) and `version: 1`; golden vectors freeze them
+  (`test/vectors/tickets/`) and the internal derivations (`test/vectors/derivations/`). The adapter gains the intent,
+  key-quorum and policy methods these need (`PrivyChangeIntentRecord`, `PrivyListedIntentType`).
+
+**`/browser`**
+
+- `signCantonPrivyOrganizationApproval({ request, verified, generateAuthorizationSignature })` signs a member's approval
+  after `verifyCantonPrivyOrganizationTicket`; only the signature and timestamp go back.
+- `grantCantonPrivyServerSigner` / `revokeCantonPrivyServerSigner` add or remove the app's signer over Privy's
+  `useSigners()`, after the app's `confirm` with a new `delegation` intent.
+- `createCantonPrivyBrowserSigner({ wallet, signRawHash, confirm, participantId? })`: the signer over the user's
+  embedded wallet, the app's `confirm` its policy.
+- `exportCantonPrivyKey({ wallet, exportWallet, confirm })` opens Privy's export modal after `confirm` with a new
+  `export` intent; the key never reaches the app.
+- These map react-auth's MFA and API errors to `PRIVY_MFA_FAILED` and the codes above, `outcome: "not-submitted"`.
+
+**Docs, examples and live checks**
+
+- `docs/privy-setup.md` (dashboard, secrets, policies, quorums, webhooks; `@privy-io/node` 0.42.0 at least),
+  `docs/organizations.md` (lifecycle, token actions, deadlines, webhooks and sweep, signers and wallet changes,
+  approvals) and `docs/recovery.md` (lost keys and members, archived wallets, exporting a key).
+- `examples/wallet-sdk-server-wallet` (a server wallet as DA's wallet SDK's signer) and
+  `examples/organization-approvals/server.ts` (propose, approve by signature, webhook route and sweep).
+- `test/live/` runs against Privy's dev app when the secrets are set, in CI's `live-privy` job on pushes to `main`;
+  `scripts/live-privy-checks.ts` (owner-run) re-checks the live facts and prints no secret.
 
 ### Developer experience
 

@@ -88,7 +88,7 @@ export function privyServerWallets(
   const { authorizationKey } = options;
   let appKey: Promise<PrivyAuthorizationKeyRef> | undefined;
   // One key: every key reference the core names is the app's key.
-  return createPrivyNodeServerWalletAdapter({
+  return createPrivyAdapter({
     client,
     authorizationContext: () => context,
     // Cached once it resolves; a failure (a KMS key that could not sign the probe) is asked again next time.
@@ -104,7 +104,7 @@ export function privyServerWallets(
 }
 
 /** The internal adapter's options: a context per key reference (tests use several). */
-export interface PrivyNodeServerWalletAdapterOptions {
+export interface PrivyAdapterOptions {
   /** The app's `PrivyClient` (`new PrivyClient({ appId, appSecret })`). Keep its `logLevel` below `debug`. */
   readonly client: PrivyNodeClient;
   /**
@@ -188,8 +188,8 @@ export interface PrivyNodeServerWalletAdapterOptions {
  * expiry cap and the reject's 415. The reject's JSON body and the synchronous quorum `rawSign` are tested against a fake
  * Privy only until they run live.
  */
-export function createPrivyNodeServerWalletAdapter(
-  options: PrivyNodeServerWalletAdapterOptions,
+export function createPrivyAdapter(
+  options: PrivyAdapterOptions,
 ): CantonPrivyServerWalletAdapter {
   if (
     !isRecord(options) ||

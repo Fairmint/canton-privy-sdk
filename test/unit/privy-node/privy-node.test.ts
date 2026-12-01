@@ -27,7 +27,7 @@ import {
   type PrivyNodeClient,
   type PrivyNodeIntents,
 } from "../../../src/privy-node.js";
-import { createPrivyNodeServerWalletAdapter } from "../../../src/privy-node/wallet-adapter.js";
+import { createPrivyAdapter } from "../../../src/privy-node/wallet-adapter.js";
 import {
   TOKEN_WALLET_ACTIONS,
   allowChoices,
@@ -153,7 +153,7 @@ async function setup(
     readonly onError?: (event: CantonPrivyServerErrorEvent) => void;
     readonly wallet?: Partial<ServerWalletConfig>;
     readonly authorizationContext?: Parameters<
-      typeof createPrivyNodeServerWalletAdapter
+      typeof createPrivyAdapter
     >[0]["authorizationContext"];
   } = {},
 ) {
@@ -172,7 +172,7 @@ async function setup(
     keyRef: "stage",
     privateKey: authorization.privateKey,
   });
-  const privy = createPrivyNodeServerWalletAdapter({
+  const privy = createPrivyAdapter({
     client,
     authorizationContext:
       options.authorizationContext ??
@@ -292,7 +292,7 @@ function expectNoSecrets(error: unknown, secrets: readonly string[]) {
   }
 }
 
-describe("createPrivyNodeServerWalletAdapter over a fake Privy API", () => {
+describe("createPrivyAdapter over a fake Privy API", () => {
   it("runs the README managed quick start: creates the wallet, onboards the party and executes", async () => {
     const s = await setup();
     const onboarded = await s.onboard();
@@ -850,7 +850,7 @@ describe("createPrivyNodeServerWalletAdapter over a fake Privy API", () => {
         maxRetries: 0,
         logLevel: "off",
       });
-      const privy = createPrivyNodeServerWalletAdapter({
+      const privy = createPrivyAdapter({
         client,
         authorizationContext: () => ({
           authorization_private_keys: [s.authorization.privateKey],
@@ -973,7 +973,7 @@ async function orgSetup(
       ? { authorization_private_keys: [app.privateKey] }
       : undefined,
   );
-  const privy = createPrivyNodeServerWalletAdapter({
+  const privy = createPrivyAdapter({
     client,
     authorizationContext,
   });
@@ -2910,7 +2910,7 @@ describe("organization signers over a fake Privy API", () => {
       status: "pending",
       expires_at: 1,
     });
-    const flood = createPrivyNodeServerWalletAdapter({
+    const flood = createPrivyAdapter({
       client: {
         ...s.client,
         wallets: () => s.client.wallets(),
@@ -3331,7 +3331,7 @@ describe("privyNodeAuthorizationKey", () => {
   });
 });
 
-describe("createPrivyNodeServerWalletAdapter options", () => {
+describe("createPrivyAdapter options", () => {
   it("refuses a missing client or authorizationContext", () => {
     const client = new PrivyClient({ appId: APP_ID, appSecret: APP_SECRET });
     for (const options of [
@@ -3350,9 +3350,7 @@ describe("createPrivyNodeServerWalletAdapter options", () => {
       { client },
       { client, authorizationContext: "stage" },
     ]) {
-      expect(() =>
-        createPrivyNodeServerWalletAdapter(options as never),
-      ).toThrowError(
+      expect(() => createPrivyAdapter(options as never)).toThrowError(
         expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }),
       );
     }
@@ -3363,11 +3361,10 @@ describe("createPrivyNodeServerWalletAdapter options", () => {
       appId: APP_ID,
       appSecret: APP_SECRET,
     });
-    const adapter: CantonPrivyServerWalletAdapter =
-      createPrivyNodeServerWalletAdapter({
-        client,
-        authorizationContext: () => undefined,
-      });
+    const adapter: CantonPrivyServerWalletAdapter = createPrivyAdapter({
+      client,
+      authorizationContext: () => undefined,
+    });
     expect(typeof adapter.rawSign).toBe("function");
     for (const method of [
       adapter.createKeyQuorumWallet,
@@ -3391,7 +3388,7 @@ describe("approvals by signature and with MFA over a fake Privy API", () => {
   function withAppId(s: OrgEnv): ServerWalletConfig {
     return {
       ...s.wallet,
-      privy: createPrivyNodeServerWalletAdapter({
+      privy: createPrivyAdapter({
         client: s.client,
         authorizationContext: s.authorizationContext,
         appId: APP_ID,
@@ -3526,7 +3523,7 @@ describe("approvals by signature and with MFA over a fake Privy API", () => {
     }
     expect(s.api.requests.length).toBe(before);
     expect(() =>
-      createPrivyNodeServerWalletAdapter({
+      createPrivyAdapter({
         client: s.client,
         authorizationContext: s.authorizationContext,
         appId: "not an app id",

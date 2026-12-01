@@ -9,6 +9,7 @@ import type { CantonPrivyPreparedOperation } from "../../core/wire.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { sameKey } from "../../internal/issuer.js";
 import { parseCantonPrivyPreparedOperation } from "../../internal/operation.js";
+import { sameJson } from "../../internal/organization-ticket.js";
 import { ORGANIZATION_MAX_TTL_MS } from "../backend/options.js";
 import type { CantonPrivyOrganizationOperationKind } from "../../core/policy-types.js";
 import type { CantonPrivyOrganizationApprover } from "../backend/organization-op.js";
@@ -306,27 +307,4 @@ export function closedOrSubmitted(operationId: string): CantonProviderError {
 /** Whether the error says the replay store holds the operation's claim (closed or submitted by an earlier call). */
 export function isClaimedError(error: unknown): boolean {
   return typeof error === "object" && error !== null && CLAIMED.has(error);
-}
-
-/** Deep equality of two JSON values, whatever their object key order (a stored ticket may come back reordered). */
-function sameJson(left: unknown, right: unknown): boolean {
-  if (Array.isArray(left) || Array.isArray(right)) {
-    return (
-      Array.isArray(left) &&
-      Array.isArray(right) &&
-      left.length === right.length &&
-      left.every((item, index) => sameJson(item, right[index]))
-    );
-  }
-  if (isRecord(left) || isRecord(right)) {
-    if (!isRecord(left) || !isRecord(right)) return false;
-    const keys = Object.keys(left);
-    return (
-      keys.length === Object.keys(right).length &&
-      keys.every(
-        (key) => Object.hasOwn(right, key) && sameJson(left[key], right[key]),
-      )
-    );
-  }
-  return Object.is(left, right);
 }

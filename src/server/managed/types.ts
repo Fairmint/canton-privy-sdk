@@ -394,7 +394,7 @@ export interface CantonPrivyServerWalletAdapter {
     readonly signal?: AbortSignal;
   }) => Promise<PrivyServerWalletRecord>;
   /**
-   * Organization approval over time (Privy intents), for `server.organization(spec).proposeTransaction()` and the calls that
+   * Organization approval over time (Privy intents), for `server.organization(spec).propose({ kind: "transaction" })` and the calls that
    * follow it. `createRawSignIntent` is `intents.rawSign(walletId, { params: { hash: "0x" + payloadHex },
    * request_expiry })`; Privy offers no idempotency key for intents, so the core first looks for a pending intent over
    * the same bytes, expiry and signers with `listIntentPage` (when the adapter has it) and opens one only when none is
@@ -453,7 +453,7 @@ export interface CantonPrivyServerWalletAdapter {
     readonly signal?: AbortSignal;
   }) => Promise<PrivyIntentRecord>;
   /**
-   * A signers change of an organization wallet (`server.organization(spec).proposeSigners()`):
+   * A signers change of an organization wallet (`server.organization(spec).propose({ kind: "signers" })`):
    * `intents.updateKeyQuorum(keyQuorumId, { authorization_threshold, user_ids, public_keys, key_quorum_ids: [],
    * request_expiry })`, always the quorum's whole end state and never `display_name`.
    */

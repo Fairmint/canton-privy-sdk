@@ -52,7 +52,7 @@ export interface CantonPrivyOrganizationWalletOptions {
  * `additionalSignerIds` and the policy's Privy policies (the adapter's `createKeyQuorumWallet`). Server only. Call it
  * once the app decided to create the organization (its members, threshold, signers and policies come from the app's
  * server configuration, never from request input), then store the result and propose the party
- * (`server.organization(spec).proposeParty()`), which never creates a wallet.
+ * (`server.organization(spec).propose({ kind: "party" })`), which never creates a wallet.
  *
  * Safe to repeat: the wallet is found by the external ID the SDK derives from `resourceKey` (never derive it yourself),
  * and a create carries an idempotency key derived from it, so a retry after a lost answer or a crash finds or gets the

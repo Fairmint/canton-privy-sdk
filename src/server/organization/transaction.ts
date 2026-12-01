@@ -84,8 +84,8 @@ export interface CantonPrivyOrganizationOptions<TAuth> {
 export const MIN_ORGANIZATION_TTL_MS = 60_000;
 
 /**
- * A prepared organization transaction with no Privy intent yet: what `server.organization(spec).prepareTransaction()`
- * returns, to persist (with the app's own proposal row and locks) before `server.organization(spec).openIntent()`
+ * A prepared organization transaction with no Privy intent yet: what {@link prepareCantonPrivyOrganizationTransaction}
+ * returns, to persist (with the app's own proposal row and locks) before {@link openCantonPrivyOrganizationIntent}
  * creates the intent. It holds no secret: the prepared operation is the backend's signed binding token, checked again
  * when the intent is opened. A draft that is never opened can never execute.
  */
@@ -95,7 +95,7 @@ export interface CantonPrivyOrganizationDraft {
   readonly prepared: CantonPrivyPreparedOperation;
 }
 
-/** What `server.organization(spec).prepareTransaction()` (and so `server.organization(spec).proposeTransaction()`) takes. */
+/** What a transaction proposal (`server.organization(spec).propose({ kind: "transaction" })`) takes. */
 export type CantonPrivyOrganizationTransactionOptions<TAuth> =
   CantonPrivyOrganizationOptions<TAuth> & {
     /** How long the members have to approve: the prepared operation's lifetime and the intent's expiry. */
@@ -110,11 +110,10 @@ export type CantonPrivyOrganizationTransactionOptions<TAuth> =
   };
 
 /**
- * Proposes a transaction for an organization wallet's party: `server.organization(spec).prepareTransaction()`, then
- * `server.organization(spec).openIntent()`. Server only.
+ * Proposes a transaction for an organization wallet's party: {@link prepareCantonPrivyOrganizationTransaction}, then
+ * {@link openCantonPrivyOrganizationIntent}. Server only.
  *
- * Returns `pending` with the ticket to store. Nothing is signed or submitted yet. To store the proposal (and take the
- * app's own locks) before any Privy intent exists, call the two steps yourself.
+ * Returns `pending` with the ticket to store. Nothing is signed or submitted yet. The facade runs the two steps itself.
  */
 export async function proposeCantonPrivyOrganizationTransaction<TAuth>(
   options: CantonPrivyOrganizationTransactionOptions<TAuth>,
@@ -128,7 +127,7 @@ export async function proposeCantonPrivyOrganizationTransaction<TAuth>(
  * `prepare` (as an organization operation, asking `policy.organization.actor` for `propose`, with the command policy
  * as always) with a lifetime of `ttlMs`, then the wallet's policy over the exact prepared operation. Server only.
  *
- * Returns the draft to persist before `server.organization(spec).openIntent()`. `ttlMs` is required (from 1 minute to
+ * Returns the draft to persist before {@link openCantonPrivyOrganizationIntent}. `ttlMs` is required (from 1 minute to
  * the backend's `organization.maxTtlMs`, at most 24 hours; a token-wallet command's `executeBefore` shortens it), and
  * is also the intent's expiry.
  */
@@ -239,7 +238,7 @@ export async function prepareCantonPrivyOrganizationTransaction<TAuth>(
   });
 }
 
-/** The options of `server.organization(spec).openIntent()`. */
+/** The options of {@link openCantonPrivyOrganizationIntent}. */
 export type OpenCantonPrivyOrganizationIntentOptions<TAuth> =
   CantonPrivyOrganizationOptions<TAuth> & {
     readonly draft: CantonPrivyOrganizationDraft;
@@ -248,9 +247,9 @@ export type OpenCantonPrivyOrganizationIntentOptions<TAuth> =
   };
 
 /**
- * Opens the Privy raw-sign intent for a stored draft (from `server.organization(spec).prepareTransaction()`), which
+ * Opens the Privy raw-sign intent for a stored draft (from {@link prepareCantonPrivyOrganizationTransaction}), which
  * the quorum's members then approve in their own time (Privy's dashboard, or
- * `server.organization(spec).approveTransaction()`). Server only; any instance holding the backend's secret can open
+ * `server.organization(spec).approve()`). Server only; any instance holding the backend's secret can open
  * any draft.
  *
  * The draft is checked first, as a ticket is: its wallet, party, key and audience, then the backend authenticates its
@@ -332,7 +331,7 @@ export async function openCantonPrivyOrganizationIntent<TAuth>(
   return organizationStatus(org, ticket, record, options.signal);
 }
 
-/** The options of `server.organization(spec).resumeTransaction()`. */
+/** The options of {@link resumeCantonPrivyOrganizationTransaction} (`server.organization(spec).status()`). */
 export type ResumeCantonPrivyOrganizationTransactionOptions<TAuth> =
   CantonPrivyOrganizationOptions<TAuth> & {
     readonly ticket: CantonPrivyOrganizationTransactionTicket;
@@ -374,7 +373,7 @@ export async function resumeCantonPrivyOrganizationTransaction<TAuth>(
   return organizationStatus(org, ticket, record, options.signal);
 }
 
-/** The options of `server.organization(spec).approveTransaction()`. */
+/** The options of {@link approveCantonPrivyOrganizationTransaction} (`server.organization(spec).approve()`). */
 export type ApproveCantonPrivyOrganizationTransactionOptions<TAuth> =
   CantonPrivyOrganizationOptions<TAuth> & {
     readonly ticket: CantonPrivyOrganizationTransactionTicket;
@@ -382,7 +381,7 @@ export type ApproveCantonPrivyOrganizationTransactionOptions<TAuth> =
   };
 
 /**
- * One member's approval of a proposed transaction, then `server.organization(spec).resumeTransaction()`'s answer (so
+ * One member's approval of a proposed transaction, then {@link resumeCantonPrivyOrganizationTransaction}'s answer (so
  * the approval that meets the threshold also executes it). The backend's `policy.organization.actor` must allow
  * `approve` for `auth` first, and returns the operation the ticket's binding token authenticates: the ticket must hold
  * exactly that operation (`SIGNER_PARTY_MISMATCH` otherwise), and the intent is read and checked against it (wallet and
@@ -465,7 +464,7 @@ export async function authorizeIntentFor(
   });
 }
 
-/** The options of `server.organization(spec).rejectTransaction()`. */
+/** The options of `server.organization(spec).reject()`. */
 export type RejectCantonPrivyOrganizationTransactionOptions<TAuth> =
   CantonPrivyOrganizationOptions<TAuth> & {
     readonly ticket: CantonPrivyOrganizationTransactionTicket;
@@ -499,7 +498,7 @@ export async function rejectCantonPrivyOrganizationTransaction<TAuth>(
 
 /**
  * Rejects an authenticated ticket's intent at Privy and closes its operation at the backend (see
- * `server.organization(spec).rejectTransaction()`).
+ * `server.organization(spec).reject()`).
  */
 export async function rejectAuthenticated(
   org: OrganizationContext,

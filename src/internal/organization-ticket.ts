@@ -613,7 +613,7 @@ function msOfMicros(micros: bigint): number {
 }
 
 /** Deep equality of two JSON values, whatever their key order. */
-function sameJson(left: unknown, right: unknown): boolean {
+export function sameJson(left: unknown, right: unknown): boolean {
   if (Array.isArray(left) || Array.isArray(right)) {
     return (
       Array.isArray(left) &&

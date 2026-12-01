@@ -72,7 +72,7 @@ export interface OnboardCantonPrivyServerPartyOptions<TAuth> {
  * A `keyQuorum` (organization) wallet's party, when every approval is at hand in this one call, is onboarded as an
  * organization's: `prepareParty` and `allocateParty` are marked `organization`, so the backend (which needs
  * `organization`, and so an explicit replay store) asks `policy.organization.actor` for `propose` and then `execute`
- * (kind `party`) exactly as for `server.organization(spec).proposeParty()`, and claims the allocation once: a lost
+ * (kind `party`) exactly as for `server.organization(spec).propose({ kind: "party" })`, and claims the allocation once: a lost
  * allocation answer is -32002, and onboarding again recovers the party. Such a wallet is never created here
  * (`allowCreate: true` with `keyQuorum` is `INVALID_SIGNING_REQUEST` before Privy is asked): create it with
  * `server.organization(spec).createWallet()`.
