@@ -349,10 +349,13 @@ export function load<TWallet extends PrivyCantonBrowserWallet>(
     );
     scope.commit();
     if (!options.recoverPreferred || session.partyId !== null) return;
+    const remembered = scope.resumed(
+      await rememberedHint(session, wallet.address),
+    );
     const preferred = preferredCantonPrivyParty({
       parties: listed.parties,
       publicKeyFingerprint: fingerprint,
-      rememberedHint: rememberedHint(session, wallet.address),
+      rememberedHint: remembered,
       ...(ctx.partyPolicy ? { partyPolicy: ctx.partyPolicy } : {}),
     });
     if (!preferred) return;

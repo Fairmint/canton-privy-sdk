@@ -53,6 +53,13 @@ export interface SessionContext<TWallet extends PrivyCantonBrowserWallet> {
   readonly storageKey: string;
   readonly storage: CantonPrivyStorageLike | null;
   readonly latch: CantonPrivyWriteLatch;
+  /** The session's storage writes, chained so each reads what the one before wrote. Never rejects. */
+  storageWrites: Promise<void>;
+  /**
+   * `connect()`'s and `restore()`'s waiters, called each time a restore's load settles (see `syncRestore`) and once at
+   * `dispose()`.
+   */
+  readonly restoreSettled: Set<() => void>;
   disposed: boolean;
   hook: ResolvedHookState<TWallet> | null;
   selectedAddress: string | null;
