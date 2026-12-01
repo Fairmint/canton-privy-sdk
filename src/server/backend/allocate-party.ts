@@ -25,6 +25,7 @@ import {
   assertActor,
   organizationTarget,
   signersChanged,
+  assertAttributed,
   supersededOperation,
 } from "./organization-op.js";
 import { participantUid, type PartyState } from "./parties.js";
@@ -117,6 +118,15 @@ export async function allocateParty<TAuth>(
                 throw superseded;
               }
               try {
+                // As for a transaction: an undecided or misattributed signature approval holds it.
+                await assertAttributed(
+                  ctx,
+                  organization!,
+                  auth,
+                  account,
+                  "party",
+                  operation,
+                );
                 await tracedStep(ctx, "organization.actor", () =>
                   assertActor(ctx, organization!, {
                     caller: auth,

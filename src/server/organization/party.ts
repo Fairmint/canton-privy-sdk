@@ -344,7 +344,8 @@ export type ApproveCantonPrivyOrganizationPartyOptions<TAuth> =
  * ticket must hold exactly that operation (`SIGNER_PARTY_MISMATCH` otherwise), and the intent is read and checked
  * against it (wallet and exact multi-hash) before Privy is asked to count the approval. A signature approval Privy
  * counts as another member's than the one it named is refused as a transaction's is (`APPROVAL_ATTRIBUTION_MISMATCH`):
- * the intent rejected while pending, the proposal closed, and the party never allocated through the SDK. Server only.
+ * the operation held at the backend before relay, the intent rejected while pending, the proposal closed, and the
+ * party never allocated through the SDK. Server only.
  */
 export async function approveCantonPrivyOrganizationParty<TAuth>(
   options: ApproveCantonPrivyOrganizationPartyOptions<TAuth>,

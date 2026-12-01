@@ -17,6 +17,15 @@ import type { PrivyKeyQuorumOwner } from "../managed/types.js";
 import { validateKeyQuorumOwner } from "../managed/wallet.js";
 import { keyQuorumDigest } from "../organization/signers-intent.js";
 import type { BackendContext } from "./context.js";
+import {
+  MAX_SIGNATURE_ATTEMPTS,
+  assertHeld,
+  attemptKey,
+  attributionRefusal,
+  holdSignatureApproval,
+  mismatchKey,
+  record,
+} from "./attribution.js";
 import { outcomeUnknown, verificationFailure } from "./errors.js";
 import type {
   CantonPrivyOrganizationOperationActorInput,
@@ -61,6 +70,20 @@ export async function currentSignersDigest<TAuth>(
   account: Cip103Account,
   kind: CantonPrivyOrganizationOperationKind,
 ): Promise<string> {
+  return keyQuorumDigest(await declaredSigners(ctx, org, auth, account, kind));
+}
+
+/**
+ * The organization's signers as the app declares them now (`organization.keyQuorum`), validated. A throw or an invalid
+ * answer is -32603 with `submitted: false`.
+ */
+export async function declaredSigners<TAuth>(
+  ctx: BackendContext<TAuth>,
+  org: NonNullable<BackendContext<TAuth>["organization"]>,
+  auth: TAuth,
+  account: Cip103Account,
+  kind: CantonPrivyOrganizationOperationKind,
+): Promise<PrivyKeyQuorumOwner> {
   const { fail } = ctx;
   let declared: unknown;
   try {
@@ -75,9 +98,8 @@ export async function currentSignersDigest<TAuth>(
       error,
     );
   }
-  let quorum: PrivyKeyQuorumOwner;
   try {
-    quorum = validateKeyQuorumOwner(declared, "organization.keyQuorum");
+    return validateKeyQuorumOwner(declared, "organization.keyQuorum");
   } catch (error) {
     throw fail(
       CODES.internalError,
@@ -86,7 +108,29 @@ export async function currentSignersDigest<TAuth>(
       error,
     );
   }
-  return keyQuorumDigest(quorum);
+}
+
+/**
+ * Refuses an organization operation's execute or allocation while a signature approval of it is held and undecided, or
+ * once one was misattributed ({@link attributionRefusal}), before the claim: the operation stays unclaimed.
+ */
+export async function assertAttributed<TAuth>(
+  ctx: BackendContext<TAuth>,
+  org: NonNullable<BackendContext<TAuth>["organization"]>,
+  auth: TAuth,
+  account: Cip103Account,
+  kind: CantonPrivyOrganizationOperationKind,
+  operation: CantonPrivyPreparedOperation,
+): Promise<void> {
+  if (typeof ctx.replayStore.isClaimed !== "function") return;
+  const quorum = await declaredSigners(ctx, org, auth, account, kind);
+  const refusal = await attributionRefusal(
+    ctx,
+    organizationTarget(ctx, kind).issuer.claimKeyOf(operation),
+    quorum.userIds,
+    operation.operationId,
+  );
+  if (refusal !== undefined) throw refusal;
 }
 
 /** Were the organization's signers changed since the operation was prepared (its state's `signers` digest)? */
@@ -172,6 +216,12 @@ export async function organizationAction<TAuth>(
 ): Promise<CantonPrivyRpcOps["organizationAction"]["result"]> {
   const { onboarding, fail, badParams } = ctx;
   const action = isRecord(params) ? params["action"] : undefined;
+  const reason = isRecord(params) ? params["reason"] : undefined;
+  /** `hold`, `release` and an attribution-mismatch `close` name a member's signature approval. */
+  const attribution =
+    action === "hold" ||
+    action === "release" ||
+    (action === "close" && reason !== undefined);
   const fields = [
     "action",
     "operationId",
@@ -179,27 +229,39 @@ export async function organizationAction<TAuth>(
     "bindingToken",
     ...(action === "close" ? ["payloadHex", "intentStatus"] : []),
   ];
-  const reason = isRecord(params) ? params["reason"] : undefined;
   const kindParam = isRecord(params) ? params["kind"] : undefined;
   const approverParam = isRecord(params) ? params["approver"] : undefined;
   const approver = readApprover(approverParam);
+  const attempt = isRecord(params) ? params["attempt"] : undefined;
   if (
     !isRecord(params) ||
     !hasOnlyKeys(params, [
       ...fields,
       "kind",
-      ...(action === "approve" ? ["approver"] : []),
+      ...(action === "approve" || attribution ? ["approver"] : []),
       ...(action === "close" ? ["reason"] : []),
+      ...(action === "release" || (action === "close" && attribution)
+        ? ["attempt"]
+        : []),
     ]) ||
     (approverParam !== undefined && approver === undefined) ||
     (reason !== undefined && reason !== "attribution-mismatch") ||
+    (attribution &&
+      (approver?.kind !== "user" || approver.credential !== "signature")) ||
+    ((action === "release" || (action === "close" && attribution)) &&
+      (typeof attempt !== "number" ||
+        !Number.isSafeInteger(attempt) ||
+        attempt < 0 ||
+        attempt >= MAX_SIGNATURE_ATTEMPTS)) ||
     (kindParam !== undefined &&
       kindParam !== "party" &&
       kindParam !== "transaction") ||
     (action !== "approve" &&
       action !== "reject" &&
       action !== "inspect" &&
-      action !== "close") ||
+      action !== "close" &&
+      action !== "hold" &&
+      action !== "release") ||
     !fields.every(
       (field) =>
         typeof params[field] === "string" &&
@@ -208,7 +270,7 @@ export async function organizationAction<TAuth>(
     )
   ) {
     throw badParams(
-      "organizationAction takes { action: approve | reject | inspect, operationId, requestId, bindingToken, kind?: transaction | party, approver? (approve only) }, or { action: close, operationId, requestId, bindingToken, payloadHex, intentStatus, kind?, reason?: attribution-mismatch }.",
+      "organizationAction takes { action: approve | reject | inspect, operationId, requestId, bindingToken, kind?: transaction | party, approver? (approve only) }, { action: hold, ..., approver (a member's signature) }, { action: release, ..., approver, attempt }, or { action: close, operationId, requestId, bindingToken, payloadHex, intentStatus, kind?, and reason: attribution-mismatch with approver and attempt }.",
     );
   }
   const kind: CantonPrivyOrganizationOperationKind =
@@ -224,7 +286,9 @@ export async function organizationAction<TAuth>(
       bindingToken: params["bindingToken"] as string,
       payloadHex: params["payloadHex"] as string,
       intentStatus: params["intentStatus"] as string,
-      attributionMismatch: reason === "attribution-mismatch",
+      ...(attribution && approver?.kind === "user"
+        ? { mismatch: { userId: approver.userId, attempt: attempt as number } }
+        : {}),
     });
   }
   let inspected: {
@@ -243,8 +307,9 @@ export async function organizationAction<TAuth>(
         partyId: account.partyId,
         publicKeyDer: account.publicKeyDer,
       },
-      // `inspect` reads the operation (a resume), expired or not, and decides nothing.
-      { allowExpired: action === "inspect" },
+      // `inspect` reads the operation (a resume), expired or not, and decides nothing; `release` decides a hold
+      // placed before it expired.
+      { allowExpired: action === "inspect" || action === "release" },
     );
   } catch (error) {
     // An expired token is -32002 (outcome unknown), as for execute: the operation may have executed before it
@@ -253,6 +318,40 @@ export async function organizationAction<TAuth>(
   }
   if (!isRecord(inspected.state) || inspected.state["organization"] !== true) {
     throw badParams("The prepared operation is not an organization's.");
+  }
+  if (action === "hold" || action === "release") {
+    // Only the organization facade sends these (the handler never relays `organizationAction`), each right after
+    // `approve` asked the actor hook for this approver: a hold only restricts the operation, and a release decides
+    // only the hold the SDK placed.
+    const claimKey = target.issuer.claimKeyOf(inspected.operation);
+    const userId = approver?.kind === "user" ? approver.userId : "";
+    if (action === "hold") {
+      const quorum = await declaredSigners(ctx, org, auth, account, kind);
+      const held = await holdSignatureApproval(
+        ctx,
+        claimKey,
+        quorum.userIds,
+        userId,
+        inspected.operation,
+      );
+      return {
+        operationId: inspected.operation.operationId,
+        action,
+        operation: inspected.operation,
+        attempt: held,
+      };
+    }
+    await assertHeld(ctx, claimKey, userId, attempt as number);
+    await record(
+      ctx,
+      attemptKey(claimKey, "done", userId, attempt as number),
+      "The signature approval's attribution could not be recorded.",
+    );
+    return {
+      operationId: inspected.operation.operationId,
+      action,
+      operation: inspected.operation,
+    };
   }
   if (action !== "inspect") {
     await assertActor(ctx, org, {
@@ -355,9 +454,10 @@ export async function alreadyClaimed<TAuth>(
  * see that Privy reached the end the caller reports, so a close of an operation that has not expired by this
  * backend's clock (a `rejected`, `expired`, `failed` or `dismissed` intent) asks `policy.organization.actor` for `close` before
  * the claim: a refused caller leaves the operation open for the members. An expired operation closes without asking:
- * it can no longer be executed by anyone. With `reason: "attribution-mismatch"` (the SDK found Privy counted a
- * signature approval as another member's than the one named), a live operation closes whatever the intent's status,
- * asking the hook for `close` as above, so it is never executed through the SDK.
+ * it can no longer be executed by anyone. With `reason: "attribution-mismatch"` (the SDK held a signature approval
+ * before relaying it, and Privy counted another member than the one it named), the attempt's hold must exist: the
+ * mismatch is recorded (the operation can never execute or be allocated from then on) and the operation claimed,
+ * whatever the intent's status, without asking the hook (it follows from the hold, not from the caller's word).
  */
 export async function closeOrganizationOperation<TAuth>(
   ctx: BackendContext<TAuth>,
@@ -371,7 +471,8 @@ export async function closeOrganizationOperation<TAuth>(
     readonly bindingToken: string;
     readonly payloadHex: string;
     readonly intentStatus: string;
-    readonly attributionMismatch: boolean;
+    /** A misattributed signature approval: the member it named and the attempt the SDK held for it. */
+    readonly mismatch?: { readonly userId: string; readonly attempt: number };
   },
 ): Promise<CantonPrivyRpcOps["organizationAction"]["result"]> {
   const { now, badParams } = ctx;
@@ -412,6 +513,29 @@ export async function closeOrganizationOperation<TAuth>(
           );
         }
         if (refusal !== undefined) throw refusal;
+        if (params.mismatch !== undefined) {
+          // The SDK held this attempt before relaying it and found Privy counted another member: the mismatch is
+          // recorded first (from then on `execute` and `allocateParty` refuse the operation for good), then the
+          // operation is claimed. It follows from the hold, never from the caller's word or the actor hook.
+          const claimKey = target.issuer.claimKeyOf(operation);
+          try {
+            await assertHeld(
+              ctx,
+              claimKey,
+              params.mismatch.userId,
+              params.mismatch.attempt,
+            );
+            await record(
+              ctx,
+              mismatchKey(claimKey),
+              "The misattributed approval could not be recorded.",
+            );
+          } catch (error) {
+            refusal = error;
+            throw error;
+          }
+          return;
+        }
         const live =
           (intentStatus === "pending" || intentStatus === "processing") &&
           now() < Date.parse(operation.expiresAt);
@@ -435,9 +559,7 @@ export async function closeOrganizationOperation<TAuth>(
             throw error;
           }
         }
-        // After a misattributed signature approval (the SDK found Privy counted another member than the one named),
-        // a live operation closes on the caller's word, asking the hook below, as an unsigned end does.
-        if (live && !changed && !params.attributionMismatch) {
+        if (live && !changed) {
           // A pending intent may still be signed: only the authenticated operation's own expiry, by this backend's
           // clock, or a change of the organization's signers ends it. Never the caller's word, so a live operation is
           // never closed.

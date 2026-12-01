@@ -206,8 +206,8 @@ async function route(request: Request, caller: Caller): Promise<Response> {
       readonly timestamp: number;
     };
     // The approval names the authenticated caller, never a member from the body. Whose a signature is cannot be told
-    // before Privy counts it: if Privy counts anyone else, the SDK rejects the intent and closes the proposal
-    // (APPROVAL_ATTRIBUTION_MISMATCH), so it never executes.
+    // before Privy counts it: the backend holds the operation while the SDK checks, and if Privy counts anyone else
+    // the SDK rejects the intent and closes the proposal (APPROVAL_ATTRIBUTION_MISMATCH), so it never executes.
     return Response.json(
       await members.approve(ticket, {
         userId: caller.userId,

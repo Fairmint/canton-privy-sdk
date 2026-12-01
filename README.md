@@ -1180,7 +1180,10 @@ member's access token alone lets whoever holds it raw-sign with all of that memb
 gate is an `Origin` header, which a server can set). A signature cannot be attributed before Privy counts it (its key is
 one Privy holds for the member and never exposes), so the SDK checks Privy's answer afterwards; if Privy counted another
 member (or more than one), the approval is refused with `APPROVAL_ATTRIBUTION_MISMATCH`: a pending intent is rejected, and
-a transaction or party is closed and never executed through the SDK, even when that approval met the threshold. A
+a transaction or party is never executed through the SDK, even when that approval met the threshold. Before relaying the
+signature the SDK holds the operation in the backend's replay store, which `execute` and `allocateParty` check on every
+instance, so a crash, an abort or a concurrent `status`/webhook cannot run it before the attribution is decided (this
+needs the store's `isClaimed`; without it, approve transactions and parties with a token). A
 signers or wallet change Privy applies itself on the approval that meets its threshold, so a misattributed final approval
 of one stays applied (the residual limitation; see [docs/organizations.md](docs/organizations.md#approvals)).
 `approvalRequest` needs `privyServerWallets(client, { authorizationKey, appId })`. Signers and other changes have no

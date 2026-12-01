@@ -28,6 +28,7 @@ import type { CantonPrivyOrganizationOperationKind } from "../../core/policy-typ
 import { authorizeManagedIntent } from "../managed/seam.js";
 import {
   approvalAttribution,
+  newlySigned,
   assertApproverSigned,
   assertApproverUnsigned,
   bindApprovalCredential,
@@ -54,7 +55,9 @@ import {
   type OrganizationTransactionStatus,
   closeOrganizationOperation,
   organizationStatus,
+  holdSignatureApproval,
   refuseMisattributedApproval,
+  releaseHeldApproval,
 } from "./status.js";
 import type { CantonPrivyOrganizationTokenAction } from "./token-actions.js";
 import {
@@ -386,8 +389,9 @@ export type ApproveCantonPrivyOrganizationTransactionOptions<TAuth> =
  * `INVALID_SIGNING_REQUEST`, outcome `not-submitted`, otherwise) or a member's signature of `approvalRequest(ticket)`
  * (`{ userId, signature, timestamp }`). Privy checks the token or signature is a member's; for a token the SDK also
  * requires Privy's answer to show the named member signed (`SIGNER_PARTY_MISMATCH`, outcome `unknown`). A signature
- * cannot be attributed before it is relayed, so after Privy counted it the SDK requires that exactly the named member
- * newly signed; otherwise the intent is rejected while pending, the operation closed and `APPROVAL_ATTRIBUTION_MISMATCH`
+ * cannot be attributed before it is relayed, so the backend holds the operation first (no execute anywhere until the
+ * SDK decided), and after Privy counted it the SDK requires that exactly the named member newly signed; otherwise the
+ * intent is rejected while pending, the mismatch recorded, the operation closed and `APPROVAL_ATTRIBUTION_MISMATCH`
  * thrown, and the transaction is never executed through the SDK, even when that approval met the threshold. The actor
  * hook is told whose approval it is (`approver`: `authorization-key`, or `user` with its `userId` and `credential`).
  * Tokens and signatures go to the adapter only.
@@ -445,9 +449,14 @@ export function readApprover(
 
 /**
  * Asks Privy to count one approval of the ticket's intent, and checks the intent it answers with: a token approval's
- * member must show as signed (`SIGNER_PARTY_MISMATCH`), and a signature approval's member must be exactly who Privy
- * newly counted against `before`, the intent as read just before (else the proposal is refused and closed:
- * {@link refuseMisattributedApproval}, `APPROVAL_ATTRIBUTION_MISMATCH`, and nothing is ever executed through the SDK).
+ * member must show as signed (`SIGNER_PARTY_MISMATCH`). A signature approval is held at the backend first
+ * ({@link holdSignatureApproval}: the operation cannot execute or allocate anywhere meanwhile), and its member must be
+ * exactly who Privy newly counted against `before`, the intent as read just before. Then the hold is released; else
+ * the proposal is refused and closed ({@link refuseMisattributedApproval}, `APPROVAL_ATTRIBUTION_MISMATCH`), and the
+ * operation never executes through the SDK. When Privy's answer is lost (a failure, or the caller's abort once the
+ * request may have left), the intent is read again, detached from the caller's signal, and decided the same way
+ * (nobody new counted releases the hold too) before the failure is thrown; if it cannot be read, the hold stays and the
+ * operation cannot execute until it expires.
  */
 export async function authorizeIntentFor(
   org: OrganizationContext,
@@ -460,24 +469,52 @@ export async function authorizeIntentFor(
   kind: CantonPrivyOrganizationOperationKind,
   signal: AbortSignal | undefined,
 ): Promise<PrivyRawSignIntentRecord> {
-  const record = await authorizeAtPrivy(signal, "raw-sign", async () => {
-    const record = await callIntentAdapter(
-      () =>
-        org.adapter.authorizeIntent!.call(org.spec.privy, {
-          intentId: ticket.intentId,
-          ...approval.adapter,
-          ...(signal ? { signal } : {}),
-        }),
-      signal,
-      "Privy could not record the approval.",
-    );
-    assertIntentMatches(record, org, ticket);
-    assertApproverSigned(record, approval.approver, "raw-sign");
-    return record;
-  });
-  if (approvalAttribution(before, record, approval.approver) === "mismatch") {
-    return refuseMisattributedApproval(org, ticket, record, signal, kind);
+  const { approver } = approval;
+  const held =
+    approver.kind === "user" && approver.credential === "signature"
+      ? await holdSignatureApproval(org, ticket, approver.userId, kind, signal)
+      : undefined;
+  let record: PrivyRawSignIntentRecord;
+  try {
+    record = await authorizeAtPrivy(signal, "raw-sign", async () => {
+      const record = await callIntentAdapter(
+        () =>
+          org.adapter.authorizeIntent!.call(org.spec.privy, {
+            intentId: ticket.intentId,
+            ...approval.adapter,
+            ...(signal ? { signal } : {}),
+          }),
+        signal,
+        "Privy could not record the approval.",
+      );
+      assertIntentMatches(record, org, ticket);
+      assertApproverSigned(record, approver, "raw-sign");
+      return record;
+    });
+  } catch (error) {
+    if (held === undefined) throw error;
+    let after: PrivyRawSignIntentRecord;
+    try {
+      after = await readIntent(org, ticket, undefined);
+    } catch {
+      // Undecided: the hold stays, so the operation cannot execute until it expires.
+      throw error;
+    }
+    const added = newlySigned(before, after);
+    if (
+      added.length === 0 ||
+      approvalAttribution(before, after, approver) === "ok"
+    ) {
+      await releaseHeldApproval(org, ticket, held, kind);
+      throw error;
+    }
+    return refuseMisattributedApproval(org, ticket, after, held, kind);
   }
+  if (held === undefined) return record;
+  if (approvalAttribution(before, record, approver) === "mismatch") {
+    return refuseMisattributedApproval(org, ticket, record, held, kind);
+  }
+  await releaseHeldApproval(org, ticket, held, kind);
   return record;
 }
 

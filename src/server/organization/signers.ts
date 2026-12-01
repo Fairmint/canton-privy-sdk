@@ -33,6 +33,7 @@ import {
   readSignersApproval,
   readSignersIntent,
   refuseMisattributedWalletApproval,
+  refuseUnrejectedMismatch,
   requireFoundWallet,
   sameQuorum,
   signersStatus,
@@ -323,6 +324,7 @@ export async function approveCantonPrivyOrganizationSigners(
   const record = await serializeApproval(ticket.intentId, async () => {
     const current = await readSignersIntent(ctx, ticket, signal);
     if (current.status !== "pending") return current;
+    await refuseUnrejectedMismatch(ctx, current, "signers change");
     return countSignersApproval(ctx, ticket, approval, current, signal);
   });
   return signersStatus(ctx, ticket, record, signal);
@@ -391,7 +393,6 @@ async function countSignersApproval(
       ctx,
       ticket.intentId,
       record,
-      signal,
       "signers change",
     );
   }

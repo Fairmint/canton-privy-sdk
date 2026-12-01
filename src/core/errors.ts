@@ -38,7 +38,8 @@ export type CantonPrivyErrorPhase = (typeof CANTON_PRIVY_ERROR_PHASES)[number];
  * - `SUBMISSION_MISMATCH`: an organization action's submission is not that action.
  * - `UNSUPPORTED_TRANSACTION`: a prepared transaction the SDK cannot read as commands; signers refuse it.
  * - `APPROVAL_ATTRIBUTION_MISMATCH`: Privy counted a signature approval as another member's (or more members') than the
- *   one it named, so the SDK refused the proposal: a pending intent is rejected and an unexecuted operation closed.
+ *   one it named, so the SDK refused the proposal: a pending intent is rejected, and a transaction or party operation
+ *   (held in the backend's replay store before the signature was relayed) never executes or allocates.
  */
 export const CANTON_PRIVY_ERROR_CODES = [
   "INVALID_SIGNING_REQUEST",

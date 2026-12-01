@@ -229,6 +229,8 @@ export async function organizationPartyStatus(
       signal ? { signal } : {},
     );
   } catch (error) {
+    const attribution = attributionRefusal(error, prepared.operationId);
+    if (attribution !== undefined) throw attribution;
     if (isSupersededRefusal(error)) {
       throw signersSuperseded(prepared.operationId, "party");
     }
@@ -391,9 +393,8 @@ function isSupersededRefusal(error: unknown): boolean {
 /**
  * Asks the backend to close the ticket's operation after its intent ended unsigned (`organizationAction` `close`, with
  * the hash the intent was over). Returns once the backend's replay claim was the first; any other answer (-32002 when
- * the operation was already claimed, -32602 when the intent is not over its payload) is thrown as it is.
- * `attributionMismatch` closes it after a misattributed signature approval, whatever the intent's status (see
- * {@link refuseMisattributedApproval}).
+ * the operation was already claimed, -32602 when the intent is not over its payload) is thrown as it is. A
+ * misattributed signature approval closes it through {@link refuseMisattributedApproval} instead.
  */
 export async function closeOrganizationOperation(
   org: OrganizationContext,
@@ -401,7 +402,6 @@ export async function closeOrganizationOperation(
   record: PrivyRawSignIntentRecord,
   signal: AbortSignal | undefined,
   kind: CantonPrivyOrganizationOperationKind = "transaction",
-  attributionMismatch = false,
 ): Promise<void> {
   throwIfAborted(signal, "raw-sign");
   await org.client.call(
@@ -416,22 +416,109 @@ export async function closeOrganizationOperation(
       payloadHex: record.hashHex.toLowerCase().replace(/^0x/u, ""),
       // An unsigned intent, or an executed one the current signers did not approve (never submitted by this SDK).
       intentStatus: record.status,
-      ...(attributionMismatch ? { reason: "attribution-mismatch" } : {}),
     },
     signal ? { signal } : {},
   );
 }
 
+/** A signature approval the backend holds for attribution: its member and the attempt `hold` returned. */
+export interface HeldApproval {
+  readonly userId: string;
+  readonly attempt: number;
+}
+
+/** The `organizationAction` fields that name the ticket's operation. */
+function operationFields(
+  ticket: { readonly prepared: CantonPrivyPreparedOperation },
+  kind: CantonPrivyOrganizationOperationKind,
+) {
+  return {
+    kind,
+    operationId: ticket.prepared.operationId,
+    requestId: ticket.prepared.requestId,
+    bindingToken: ticket.prepared.bindingToken,
+  };
+}
+
 /**
- * Refuses a transaction or party proposal after Privy counted a signature approval as another member's than the one it
- * named ({@link approvalAttribution}): a still-pending intent is rejected at Privy (best effort: a failing reject is
- * tolerated), then the operation is closed in the backend's replay store (`close` with `reason:
- * "attribution-mismatch"`, which asks `policy.organization.actor` for `close` while the operation is live), so it is
- * never executed or allocated through the SDK, even when the misattributed approval met the threshold and Privy
- * signed: Privy's signature comes back to the SDK, which simply never submits it. Throws
- * `APPROVAL_ATTRIBUTION_MISMATCH`, outcome `not-submitted` once the close was the first claim, `unknown` otherwise (the
- * close was refused, failed or found the operation already claimed); `safeContext` names the intent, the operation, the
- * intent's last status and whether it was rejected and closed, never a credential or a user ID.
+ * Before a member's signature approval of a transaction or party proposal is relayed: the backend holds the operation
+ * in its replay store (`organizationAction` `hold`), so it can neither execute nor be allocated, on any instance, until
+ * the SDK decided whose approval Privy counted ({@link releaseHeldApproval} or {@link refuseMisattributedApproval}).
+ * The call runs detached from the caller's signal (an abort could lose a hold that was recorded); an abort that came
+ * meanwhile releases the hold (nothing was relayed) and is thrown. A refusal (no `isClaimed` in the store, an earlier
+ * attempt by the member undecided, a recorded mismatch) is thrown as the backend answers it, nothing relayed.
+ */
+export async function holdSignatureApproval(
+  org: OrganizationContext,
+  ticket: { readonly prepared: CantonPrivyPreparedOperation },
+  userId: string,
+  kind: CantonPrivyOrganizationOperationKind,
+  signal: AbortSignal | undefined,
+): Promise<HeldApproval> {
+  throwIfAborted(signal, "raw-sign");
+  const result = await org.client.call(
+    "organizationAction",
+    org.account,
+    {
+      action: "hold",
+      ...operationFields(ticket, kind),
+      approver: { kind: "user", userId, credential: "signature" },
+    },
+    {},
+  );
+  const attempt = isRecord(result) ? result["attempt"] : undefined;
+  if (typeof attempt !== "number" || !Number.isSafeInteger(attempt)) {
+    // The hold may be recorded: the operation then stays held until it expires; nothing was relayed.
+    throw new CantonPrivyError(
+      "TRANSPORT_INVALID_RESPONSE",
+      "transport",
+      "The backend did not return the held approval's attempt; nothing was relayed.",
+      { outcome: "not-submitted" },
+    );
+  }
+  const held = Object.freeze({ userId, attempt });
+  if (signal?.aborted) {
+    await releaseHeldApproval(org, ticket, held, kind).catch(() => undefined);
+    throwIfAborted(signal, "raw-sign");
+  }
+  return held;
+}
+
+/**
+ * Decides a held signature approval as attributed (Privy counted exactly the named member, or nobody):
+ * `organizationAction` `release`, detached from the caller's signal. A failure leaves the operation held (it cannot
+ * execute until it expires) and is thrown.
+ */
+export async function releaseHeldApproval(
+  org: OrganizationContext,
+  ticket: { readonly prepared: CantonPrivyPreparedOperation },
+  held: HeldApproval,
+  kind: CantonPrivyOrganizationOperationKind,
+): Promise<void> {
+  await org.client.call(
+    "organizationAction",
+    org.account,
+    {
+      action: "release",
+      ...operationFields(ticket, kind),
+      approver: { kind: "user", userId: held.userId, credential: "signature" },
+      attempt: held.attempt,
+    },
+    {},
+  );
+}
+
+/**
+ * Refuses a transaction or party proposal after Privy counted a held signature approval as another member's than the
+ * one it named ({@link approvalAttribution}). The backend held the operation before the approval was relayed
+ * ({@link holdSignatureApproval}), so nothing could execute or allocate it since, on any instance. Here a still-pending
+ * intent is rejected at Privy (best effort: a failing reject is tolerated), then the backend records the mismatch and
+ * closes the operation (`close` with `reason: "attribution-mismatch"` and the held attempt; no actor hook is asked,
+ * it follows from the hold). Both run detached from the caller's signal. Even when that close fails, the attempt's
+ * hold stays undecided, so the operation never executes or allocates through the SDK. Throws
+ * `APPROVAL_ATTRIBUTION_MISMATCH`, outcome `not-submitted`, or `unknown` only when the backend found the operation
+ * already claimed before the hold (closed, or submitted without this approval); `safeContext` names the intent, the
+ * operation, the intent's last status and whether it was rejected and closed, never a credential or a user ID.
  */
 export async function refuseMisattributedApproval(
   org: OrganizationContext,
@@ -440,7 +527,7 @@ export async function refuseMisattributedApproval(
     readonly prepared: CantonPrivyPreparedOperation;
   },
   record: PrivyRawSignIntentRecord,
-  signal: AbortSignal | undefined,
+  held: HeldApproval,
   kind: CantonPrivyOrganizationOperationKind,
 ): Promise<never> {
   let latest = record;
@@ -454,30 +541,52 @@ export async function refuseMisattributedApproval(
         () =>
           org.adapter.rejectIntent!.call(org.spec.privy, {
             intentId: ticket.intentId,
-            ...(signal ? { signal } : {}),
           }),
-        signal,
+        undefined,
         "Privy could not reject the intent.",
       );
       assertIntentMatches(answer, org, ticket);
       latest = answer;
       rejected = answer.status === "rejected";
     } catch {
-      // Tolerated: the operation is closed below all the same, and the refusal stands either way.
+      // Tolerated: the operation stays held and is closed below all the same, and the refusal stands either way.
     }
   }
   let closed = false;
+  let alreadyClaimed = false;
   try {
-    await closeOrganizationOperation(org, ticket, latest, signal, kind, true);
+    await org.client.call(
+      "organizationAction",
+      org.account,
+      {
+        action: "close",
+        ...operationFields(ticket, kind),
+        payloadHex: latest.hashHex.toLowerCase().replace(/^0x/u, ""),
+        intentStatus: latest.status,
+        reason: "attribution-mismatch",
+        approver: {
+          kind: "user",
+          userId: held.userId,
+          credential: "signature",
+        },
+        attempt: held.attempt,
+      },
+      {},
+    );
     closed = true;
-  } catch {
-    // The refusal stands; the outcome is then unknown (see above).
+  } catch (error) {
+    // -32002: the operation was claimed before the hold (closed, or submitted without this approval).
+    alreadyClaimed =
+      error instanceof CantonProviderError &&
+      error.code === CODES.resourceUnavailable;
   }
   throw approvalAttributionMismatch(
     "raw-sign",
-    closed
-      ? "Privy counted this signature approval as another member's than the one it named, so the proposal was refused and closed: nothing was submitted, and it can no longer be through this SDK."
-      : "Privy counted this signature approval as another member's than the one it named, so the proposal was refused, but its operation could not be closed: its outcome is unknown.",
+    alreadyClaimed
+      ? "Privy counted this signature approval as another member's than the one it named, so the proposal was refused; its operation had already been closed or submitted before this approval, so its outcome is unknown."
+      : closed
+        ? "Privy counted this signature approval as another member's than the one it named, so the proposal was refused and closed: nothing was submitted, and it can no longer be through this SDK."
+        : "Privy counted this signature approval as another member's than the one it named, so the proposal was refused: its operation stays held, so nothing was submitted and it can no longer be through this SDK.",
     {
       intentId: ticket.intentId,
       operationId: ticket.prepared.operationId,
@@ -485,8 +594,50 @@ export async function refuseMisattributedApproval(
       rejected,
       closed,
     },
-    closed ? "not-submitted" : "unknown",
+    alreadyClaimed ? "unknown" : "not-submitted",
   );
+}
+
+/**
+ * The backend's refusal of an organization execute or allocation over its signature approvals' attribution
+ * ({@link holdSignatureApproval}): a recorded mismatch ends the proposal (`APPROVAL_ATTRIBUTION_MISMATCH`, terminal,
+ * nothing submitted); an undecided hold is `STATE_CONFLICT`, retryable, nothing submitted (read the status again once
+ * the approving call returned). Undefined for any other error.
+ */
+function attributionRefusal(
+  error: unknown,
+  operationId: string,
+): CantonPrivyError | undefined {
+  if (
+    !(error instanceof CantonProviderError) ||
+    error.data?.["submitted"] !== false
+  ) {
+    return undefined;
+  }
+  const attribution = error.data["attribution"];
+  if (attribution === "mismatch") {
+    return terminal(
+      approvalAttributionMismatch(
+        "raw-sign",
+        "Privy counted a signature approval of this proposal as another member's than the one it named; nothing was submitted, and it can no longer be through this SDK.",
+        { operationId },
+        "not-submitted",
+      ),
+    );
+  }
+  if (attribution === "pending") {
+    return new CantonPrivyError(
+      "STATE_CONFLICT",
+      "raw-sign",
+      "A member's signature approval of this proposal has not been attributed yet; nothing was submitted. Read its status again shortly.",
+      {
+        retryable: true,
+        outcome: "not-submitted",
+        safeContext: { operationId },
+      },
+    );
+  }
+  return undefined;
 }
 
 /** The status the intent stands at: pending, or executed (submitting it now), or the refusal for any other end. */
@@ -596,6 +747,9 @@ export async function organizationStatus(
       signal ? { signal } : {},
     );
   } catch (error) {
+    // The backend's attribution hold: a signature approval undecided (for now) or misattributed (for good).
+    const attribution = attributionRefusal(error, prepared.operationId);
+    if (attribution !== undefined) throw attribution;
     // The backend's own check: the organization's signers changed since prepare, and it closed the operation.
     if (isSupersededRefusal(error)) {
       throw signersSuperseded(prepared.operationId, "transaction");

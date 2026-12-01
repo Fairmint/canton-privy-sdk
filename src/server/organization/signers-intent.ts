@@ -239,32 +239,36 @@ export function readSignersApproval(
  * misattributed approval that met it has already been applied: the SDK cannot undo that (the residual limitation), and
  * says so (`intentStatus` `executed`, outcome `unknown`); review the signers, and resume the ticket to adopt what Privy
  * holds. Throws `APPROVAL_ATTRIBUTION_MISMATCH`, outcome `not-submitted` only once Privy reports the intent rejected;
- * `safeContext` never carries a credential or a user ID.
+ * `safeContext` never carries a credential or a user ID. The reject runs detached from the caller's signal. While it
+ * has not succeeded, the intent is remembered in this process: every later approval of it through this process is
+ * refused the same way, after trying the reject again, so no correct approval is counted on top of the misattributed
+ * one (`approve` requires the adapter's `rejectIntent`). Another process does not know: the error tells the app to
+ * reject the intent itself.
  */
 export async function refuseMisattributedWalletApproval(
   ctx: Pick<SignersContext, "spec" | "adapter">,
   intentId: string,
   record: PrivyIntentRecord,
-  signal: AbortSignal | undefined,
   subject: "signers change" | "change",
 ): Promise<never> {
   let status = record.status;
   if (status === "pending" && typeof ctx.adapter.rejectIntent === "function") {
     try {
       const answer = await callIntentAdapter(
-        () =>
-          ctx.adapter.rejectIntent!.call(ctx.spec.privy, {
-            intentId,
-            ...(signal ? { signal } : {}),
-          }),
-        signal,
+        () => ctx.adapter.rejectIntent!.call(ctx.spec.privy, { intentId }),
+        undefined,
         "Privy could not reject the intent.",
         "wallet",
       );
       if (answer.intentId === intentId) status = answer.status;
     } catch {
-      // Tolerated: the refusal stands either way.
+      // Tolerated: the refusal stands either way, and the intent stays remembered below.
     }
+  }
+  if (status === "pending") {
+    unrejectedMismatches.add(intentId);
+  } else {
+    unrejectedMismatches.delete(intentId);
   }
   const rejected = status === "rejected";
   throw approvalAttributionMismatch(
@@ -272,10 +276,32 @@ export async function refuseMisattributedWalletApproval(
     rejected
       ? `Privy counted this signature approval as another member's than the one it named, so the ${subject} was rejected at Privy and never applied.`
       : status === "pending"
-        ? `Privy counted this signature approval as another member's than the one it named; the ${subject} could not be rejected at Privy and is still pending: reject it.`
+        ? `Privy counted this signature approval as another member's than the one it named; the ${subject} could not be rejected at Privy and is still pending: reject it (further approvals of it through this process are refused).`
         : `Privy counted this signature approval as another member's than the one it named, and Privy ${status === "executed" ? "already applied" : "is applying"} the ${subject} itself: the SDK cannot undo it. Review the signers.`,
     { intentId, intentStatus: status, rejected },
     rejected ? "not-submitted" : "unknown",
+  );
+}
+
+/** Intents whose misattributed signature approval this process could not reject at Privy yet. */
+const unrejectedMismatches = new Set<string>();
+
+/**
+ * Before an approval of a pending signers or change intent is counted: when this process found a misattributed
+ * approval of it and could not reject it, the reject is tried again and the approval refused
+ * ({@link refuseMisattributedWalletApproval}), so nothing is counted on top of the misattributed one.
+ */
+export async function refuseUnrejectedMismatch(
+  ctx: Pick<SignersContext, "spec" | "adapter">,
+  record: PrivyIntentRecord,
+  subject: "signers change" | "change",
+): Promise<void> {
+  if (!unrejectedMismatches.has(record.intentId)) return;
+  await refuseMisattributedWalletApproval(
+    ctx,
+    record.intentId,
+    record,
+    subject,
   );
 }
 

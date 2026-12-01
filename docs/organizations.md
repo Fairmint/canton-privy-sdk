@@ -388,21 +388,40 @@ Privy refuses a signature more than 5 minutes from its clock: sign and relay bef
   whose `signed_at` appeared must be exactly `userId` (with or without `did:privy:`). Otherwise the approval is
   refused with `APPROVAL_ATTRIBUTION_MISMATCH` (category `not-allowed`; `safeContext` holds the intent, the
   operation, the intent's status and whether it was `rejected` and `closed`, never a credential or a user ID):
-  - a transaction or party: a still-pending intent is rejected at Privy (a failing reject is tolerated), then the
-    operation is closed in the backend's replay store (`close` with `reason: "attribution-mismatch"`, which asks the
-    hook for `close` while the operation is live), so it never executes or allocates through the SDK, even when that
-    approval met the threshold: Privy's signature comes back to the SDK, which never submits it. Outcome
-    `not-submitted` once the close was the first claim, `unknown` if the hook refused the close or it failed;
-  - a signers change or a wallet or policy change: a still-pending intent is rejected at Privy. Privy applies these
-    changes itself when the threshold is met, so a misattributed approval that met it has already been applied, and
-    the SDK can only report it (`intentStatus: "executed"`, outcome `unknown`). This is the residual limitation:
-    review the signers, and use token approvals where the hook must bind the final approver of a change.
+  - a transaction or party: before relaying the signature, the SDK holds the operation in the backend's replay store
+    (`organizationAction` `hold`, a one-shot claim per member and attempt). `execute` and `allocateParty` refuse an
+    operation while any of its holds is undecided (`STATE_CONFLICT`, retryable, outcome `not-submitted`, from
+    `status`, `resumeByIntent` and the sweep), on every instance, and for good once a mismatch was recorded. After
+    Privy answered (or, when its answer was lost or the caller aborted, after reading the intent again, detached from
+    the caller's signal), the SDK releases the hold (exactly the named member, or nobody, was newly counted) or, on a
+    mismatch, rejects a still-pending intent at Privy (a failing reject is tolerated) and has the backend record the
+    mismatch and close the operation (`close` with `reason: "attribution-mismatch"`; it needs the hold, asks no actor
+    hook and does not depend on the caller's signal). So it never executes or allocates through the SDK, even when
+    that approval met the threshold: Privy's signature comes back to the SDK, which never submits it. Outcome
+    `not-submitted`, also when the close failed (`closed: false`: the undecided hold keeps the operation from
+    executing until it expires); `unknown` only when the operation had already been closed or submitted before the
+    hold. A hold the SDK could not decide (Privy's answer lost and the intent unreadable) keeps the operation from
+    executing until it expires: propose it again. Signature approvals of a transaction or party need the replay
+    store's `isClaimed` (the in-memory store has it); without it they are refused before relay, outcome
+    `not-submitted`, and token approvals still work. A member may relay 4 signature approvals per operation;
+  - a signers change or a wallet or policy change: a still-pending intent is rejected at Privy, detached from the
+    caller's signal. While that reject has not succeeded, the server process remembers the intent and refuses every
+    later approval of it (trying the reject again first), so no correct approval is counted on top of the
+    misattributed one; another process does not know, so reject the intent yourself when the error says it is still
+    pending. Privy applies these changes itself when the threshold is met, so a misattributed approval that met it has
+    already been applied, and the SDK can only report it (`intentStatus: "executed"`, outcome `unknown`). This is the
+    residual limitation: review the signers, and use token approvals where the hook must bind the final approver of a
+    change.
 - `{ kind: "authorization-key" }`: decide who may use the app's key.
 
 For a user approval, check the member is the caller. A member approves once: naming a member who already signed is
 `STATE_CONFLICT` before Privy is asked. Approvals of one intent are serialized in each server process, so the
-before-and-after comparison sees only this approval; two processes racing on one intent can show two new members,
-which is refused as a mismatch (fail safe).
+before-and-after comparison sees only this approval. They are not serialized across processes or instances: two
+approvals of one intent racing on different instances (whether by mistake or by a member approving at the same moment
+on purpose) can show two new members, and a signature approval that sees two is refused as a mismatch (fail safe). The
+proposal is then rejected at Privy, or, once the threshold was met, closed for good: a transaction both members
+correctly approved never executes, and must be proposed again. Route the approvals of one organization to a single
+instance, or queue them, when that matters.
 
 A signers change has no browser helper yet: `signCantonPrivyOrganizationApproval` takes a transaction or party
 proposal's `verifyCantonPrivyOrganizationTicket` result and refuses a signers change's `PATCH` request. Approve a

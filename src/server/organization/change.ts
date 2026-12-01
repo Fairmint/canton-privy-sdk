@@ -67,6 +67,7 @@ import {
   hookApprover,
   readSignersApproval,
   refuseMisattributedWalletApproval,
+  refuseUnrejectedMismatch,
   requireFoundWallet,
   sameQuorum,
   supersedeIntents,
@@ -333,6 +334,7 @@ export async function approveCantonPrivyOrganizationChange(
     ) {
       return current;
     }
+    await refuseUnrejectedMismatch(ctx, current, "change");
     return countChangeApproval(ctx, ticket, approval, current, signal);
   });
   return changeStatus(ctx, ticket, record, signal);
@@ -399,7 +401,6 @@ async function countChangeApproval(
       ctx,
       ticket.intentId,
       record,
-      signal,
       "change",
     );
   }

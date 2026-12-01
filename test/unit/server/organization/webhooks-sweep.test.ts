@@ -13,6 +13,7 @@ import {
 } from "../../../../src/browser.js";
 import { CantonPrivyError } from "../../../../src/index.js";
 import { verifyPrivyWebhook } from "../../../../src/privy-node.js";
+import { createInMemoryCantonPrivyReplayStore } from "../../../../src/server.js";
 import type {
   CantonPrivyOrganization,
   CantonPrivyOrganizationTicket,
@@ -940,8 +941,10 @@ describe("signature approvals attributed after relay", () => {
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 
-  it("closes the operation even when the reject fails, and reports the outcome unknown when the close is refused", async () => {
-    const env = await setup();
+  it("closes the operation when the reject fails, without asking the actor hook for close", async () => {
+    const env = await setup({
+      authorizeActor: (input) => input.action !== "close",
+    });
     const org = organization(env, env.quorum, ALICE);
     const ticket = await proposeRaw(org);
     env.privy.adapter.rejectIntent.mockRejectedValueOnce(new Error("503"));
@@ -955,26 +958,183 @@ describe("signature approvals attributed after relay", () => {
       outcome: "not-submitted",
       safeContext: { intentStatus: "pending", rejected: false, closed: true },
     });
-    expect(env.authorizeActor).toHaveBeenLastCalledWith(
+    // The close follows from the backend's hold, never from the hook's `close` (which refuses every close here).
+    expect(env.authorizeActor).not.toHaveBeenCalledWith(
       expect.objectContaining({ action: "close" }),
     );
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
 
-    const refusing = await setup({
+  it("(A) never executes a misattributed final approval later, though the actor hook refuses close", async () => {
+    const env = await setup({
       authorizeActor: (input) => input.action !== "close",
     });
-    const other = organization(refusing, refusing.quorum, ALICE);
-    const second = await proposeRaw(other);
+    const org = organization(env, env.quorum, ALICE);
+    const ticket = await proposeRaw(org);
+    await org.approve(ticket, { userId: ALICE, jwt: JWTS[ALICE] as string });
     await expect(
-      other.approve(second, {
-        userId: ALICE,
-        ...(await signed(refusing, second, BOB)),
+      org.approve(ticket, {
+        userId: CAROL,
+        ...(await signed(env, ticket, BOB)),
       }),
     ).rejects.toMatchObject({
       code: "APPROVAL_ATTRIBUTION_MISMATCH",
-      outcome: "unknown",
-      safeContext: { intentStatus: "rejected", rejected: true, closed: false },
+      outcome: "not-submitted",
+      safeContext: { intentStatus: "executed", closed: true },
     });
-    expect(refusing.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    await org.status(ticket).catch(() => undefined);
+    await organization(env, env.quorum, "job")
+      .status(ticket)
+      .catch(() => undefined);
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("(B) decides the approval even when the caller aborts after Privy's answer: nothing executes later", async () => {
+    const env = await setup();
+    const org = organization(env, env.quorum, ALICE);
+    const ticket = await proposeRaw(org);
+    await org.approve(ticket, { userId: ALICE, jwt: JWTS[ALICE] as string });
+    const controller = new AbortController();
+    const original = env.privy.adapter.authorizeIntent.getMockImplementation()!;
+    env.privy.adapter.authorizeIntent.mockImplementationOnce(async (input) => {
+      const answer = await original(input);
+      controller.abort();
+      return answer;
+    });
+    await expect(
+      org.approve(
+        ticket,
+        { userId: CAROL, ...(await signed(env, ticket, BOB)) },
+        { signal: controller.signal },
+      ),
+    ).rejects.toMatchObject({
+      code: "APPROVAL_ATTRIBUTION_MISMATCH",
+      outcome: "not-submitted",
+      safeContext: { intentStatus: "executed", closed: true },
+    });
+    await org.status(ticket).catch(() => undefined);
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("(C) refuses a concurrent status while the approval is held, then never executes the misattributed one", async () => {
+    const env = await setup();
+    const org = organization(env, env.quorum, ALICE);
+    const ticket = await proposeRaw(org);
+    await org.approve(ticket, { userId: ALICE, jwt: JWTS[ALICE] as string });
+    const original = env.privy.adapter.authorizeIntent.getMockImplementation()!;
+    let concurrent: unknown;
+    env.privy.adapter.authorizeIntent.mockImplementationOnce(async (input) => {
+      const answer = await original(input);
+      // Privy's intent.executed webhook arrives before the approving call has its answer.
+      concurrent = await organization(env, env.quorum, "job")
+        .status(ticket)
+        .catch((caught: unknown) => caught);
+      return answer;
+    });
+    await expect(
+      org.approve(ticket, {
+        userId: CAROL,
+        ...(await signed(env, ticket, BOB)),
+      }),
+    ).rejects.toMatchObject({
+      code: "APPROVAL_ATTRIBUTION_MISMATCH",
+      outcome: "not-submitted",
+      safeContext: { closed: true },
+    });
+    expect(concurrent).toMatchObject({
+      code: "STATE_CONFLICT",
+      retryable: true,
+      outcome: "not-submitted",
+    });
+    await org.status(ticket).catch(() => undefined);
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("keeps the operation held when the mismatch close fails: nothing executes, outcome not-submitted", async () => {
+    const store = createInMemoryCantonPrivyReplayStore();
+    let failMismatch = true;
+    const env = await setup({
+      replayStore: {
+        claim: async (input) => {
+          if (
+            failMismatch &&
+            input.operationId.endsWith(":attribution:mismatch")
+          ) {
+            throw new Error("connection reset");
+          }
+          return store.claim(input);
+        },
+        isClaimed: (input) => store.isClaimed!(input),
+      },
+    });
+    const org = organization(env, env.quorum, ALICE);
+    const ticket = await proposeRaw(org);
+    await org.approve(ticket, { userId: ALICE, jwt: JWTS[ALICE] as string });
+    const error: unknown = await org
+      .approve(ticket, { userId: CAROL, ...(await signed(env, ticket, BOB)) })
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      code: "APPROVAL_ATTRIBUTION_MISMATCH",
+      outcome: "not-submitted",
+      safeContext: { closed: false },
+    });
+    failMismatch = false;
+    await expect(org.status(ticket)).rejects.toMatchObject({
+      code: "STATE_CONFLICT",
+      outcome: "not-submitted",
+    });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("releases the hold when Privy refused the signature without counting anyone, so the member can approve again", async () => {
+    const env = await setup();
+    const org = organization(env, env.quorum, ALICE);
+    const ticket = await proposeRaw(org);
+    env.privy.adapter.authorizeIntent.mockRejectedValueOnce(
+      new Error("401 invalid authorization signature"),
+    );
+    await expect(
+      org.approve(ticket, {
+        userId: ALICE,
+        ...(await signed(env, ticket, ALICE)),
+      }),
+    ).rejects.toMatchObject({ code: "PRIVY_UNAVAILABLE" });
+    await expect(
+      org.approve(ticket, {
+        userId: ALICE,
+        ...(await signed(env, ticket, ALICE)),
+      }),
+    ).resolves.toMatchObject({ state: "pending" });
+    await expect(
+      org.approve(ticket, { userId: BOB, ...(await signed(env, ticket, BOB)) }),
+    ).resolves.toMatchObject({ state: "executed" });
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a signature approval before relay when the replay store has no isClaimed", async () => {
+    const claims = new Set<string>();
+    const env = await setup({
+      replayStore: {
+        claim: async ({ operationId }) => {
+          if (claims.has(operationId)) return false;
+          claims.add(operationId);
+          return true;
+        },
+      },
+    });
+    const org = organization(env, env.quorum, ALICE);
+    const ticket = await proposeRaw(org);
+    await expect(
+      org.approve(ticket, {
+        userId: ALICE,
+        ...(await signed(env, ticket, ALICE)),
+      }),
+    ).rejects.toMatchObject({ outcome: "not-submitted" });
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+    // A token approval needs no hold.
+    await expect(
+      org.approve(ticket, { userId: ALICE, jwt: JWTS[ALICE] as string }),
+    ).resolves.toMatchObject({ state: "pending" });
   });
 
   it("refuses a party whose approval Privy counted as another member's: nothing is allocated", async () => {
@@ -1130,5 +1290,107 @@ describe("organizationAction wire (backend)", () => {
     );
     // Closed for good: a second close finds the claim.
     expect((await close()).body).toMatchObject({ error: { code: -32002 } });
+  });
+  it("holds, releases and closes a signature approval only through its hold", async () => {
+    const env = await setup({
+      authorizeActor: (input) => input.action !== "close",
+    });
+    const ticket = await proposeRaw(organization(env));
+    const signature = { kind: "user", userId: ALICE, credential: "signature" };
+    const mismatch = (attempt: number) =>
+      wire(env, {
+        action: "close",
+        reason: "attribution-mismatch",
+        approver: signature,
+        attempt,
+        ...operation(ticket),
+        payloadHex: ticket.prepared.payloadHex,
+        intentStatus: "pending",
+      });
+    // No hold, no release or mismatch close; a token or a non-member is never held.
+    expect(
+      (
+        await wire(env, {
+          action: "release",
+          approver: signature,
+          attempt: 0,
+          ...operation(ticket),
+        })
+      ).body,
+    ).toMatchObject({ error: { code: -32602 } });
+    expect((await mismatch(0)).body).toMatchObject({ error: { code: -32602 } });
+    for (const approver of [
+      { kind: "user", userId: ALICE, credential: "token" },
+      { kind: "authorization-key" },
+      { kind: "user", userId: MALLORY, credential: "signature" },
+    ]) {
+      expect(
+        (await wire(env, { action: "hold", approver, ...operation(ticket) }))
+          .body,
+      ).toMatchObject({ error: { code: -32602 } });
+    }
+    expect(
+      (
+        await wire(env, {
+          action: "hold",
+          approver: signature,
+          ...operation(ticket),
+        })
+      ).body,
+    ).toMatchObject({ result: { action: "hold", attempt: 0 } });
+    // Held and undecided: a second attempt is refused, and so is a release of an attempt never held.
+    expect(
+      (
+        await wire(env, {
+          action: "hold",
+          approver: signature,
+          ...operation(ticket),
+        })
+      ).body,
+    ).toMatchObject({
+      error: { data: { attribution: "pending", submitted: false } },
+    });
+    expect(
+      (
+        await wire(env, {
+          action: "release",
+          approver: signature,
+          attempt: 1,
+          ...operation(ticket),
+        })
+      ).body,
+    ).toMatchObject({ error: { code: -32602 } });
+    expect(
+      (
+        await wire(env, {
+          action: "release",
+          approver: signature,
+          attempt: 0,
+          ...operation(ticket),
+        })
+      ).body,
+    ).toMatchObject({ result: { action: "release" } });
+    expect(
+      (
+        await wire(env, {
+          action: "hold",
+          approver: signature,
+          ...operation(ticket),
+        })
+      ).body,
+    ).toMatchObject({ result: { attempt: 1 } });
+    // The mismatch close needs no hook (it refuses every close here), and records the mismatch for good.
+    expect((await mismatch(1)).body).toMatchObject({
+      result: { action: "close" },
+    });
+    expect(
+      (
+        await wire(env, {
+          action: "hold",
+          approver: signature,
+          ...operation(ticket),
+        })
+      ).body,
+    ).toMatchObject({ error: { code: -32002 } });
   });
 });

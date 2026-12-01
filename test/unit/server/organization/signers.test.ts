@@ -842,6 +842,16 @@ describe("whose approval Privy counted", () => {
       outcome: "unknown",
       safeContext: { intentStatus: "pending", rejected: false },
     });
+    // The misattributed approval is still counted at Privy: a later correct approval through this process is not
+    // counted on top of it. The reject is tried again, and this time it lands.
+    const counted = env.privy.adapter.authorizeIntent.mock.calls.length;
+    await expect(approve(env, ticket, CAROL)).rejects.toMatchObject({
+      code: "APPROVAL_ATTRIBUTION_MISMATCH",
+      outcome: "not-submitted",
+      safeContext: { intentStatus: "rejected", rejected: true },
+    });
+    expect(env.privy.adapter.authorizeIntent.mock.calls.length).toBe(counted);
+    expect(env.privy.quorum()).toEqual(env.quorum);
   });
 
   it("reports a misattributed final approval that Privy already applied: the residual limitation", async () => {

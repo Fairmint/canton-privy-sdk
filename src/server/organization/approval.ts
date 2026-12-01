@@ -29,7 +29,7 @@ import { validateRequiredString } from "../ledger-shared.js";
  *   the named `userId` (`{ kind: "user", userId, credential: "signature" }`), and after Privy counted the approval the
  *   SDK requires Privy's intent to show exactly that member newly signed ({@link approvalAttribution}). Otherwise the
  *   proposal is refused (`APPROVAL_ATTRIBUTION_MISMATCH`): a pending intent is rejected at Privy, and a transaction or
- *   party is never executed through the SDK. A signers or wallet change Privy applied itself on that approval stays
+ *   party, held in the backend's replay store before the signature was relayed, is never executed through the SDK. A signers or wallet change Privy applied itself on that approval stays
  *   applied (the residual limitation).
  *
  * Tokens and signatures go to Privy only, never into an error or the actor hook.
@@ -237,12 +237,20 @@ export function approvalAttribution(
   if (approver.kind !== "user" || approver.credential !== "signature") {
     return "ok";
   }
-  const earlier = signedUsers(before);
-  const added = [...signedUsers(after)].filter((id) => !earlier.has(id));
+  const added = newlySigned(before, after);
   return added.length === 1 &&
     added[0] === canonicalPrivyUserId(approver.userId)
     ? "ok"
     : "mismatch";
+}
+
+/** The users Privy shows a `signed_at` for in `after` but not in `before`, canonically. */
+export function newlySigned(
+  before: PrivyIntentRecord,
+  after: PrivyIntentRecord,
+): readonly string[] {
+  const earlier = signedUsers(before);
+  return [...signedUsers(after)].filter((id) => !earlier.has(id));
 }
 
 /**
@@ -268,7 +276,7 @@ const approvalsInFlight = new Map<string, Promise<unknown>>();
  * Runs one approval of `intentId` after any other approval of it in this process has finished, so the intent read
  * before it and Privy's answer after it differ only by this approval ({@link approvalAttribution}). Approvals through
  * other processes are not serialized (the backend's replay store claims an operation once and holds no lock): a race
- * among them shows more than one new member and is refused as a mismatch.
+ * among them shows more than one new member and is refused as a mismatch, which closes the proposal (documented).
  */
 export async function serializeApproval<T>(
   intentId: string,

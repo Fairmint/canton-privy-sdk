@@ -32,6 +32,7 @@ import {
   assertActor,
   organizationTarget,
   signersChanged,
+  assertAttributed,
   supersededOperation,
 } from "./organization-op.js";
 import { assertCommandAllowed, type CommandCheck } from "./prepare.js";
@@ -291,6 +292,15 @@ export async function execute<TAuth>(
             throw superseded;
           }
           try {
+            // A signature approval the SDK relayed and has not attributed yet, or found misattributed, holds it.
+            await assertAttributed(
+              ctx,
+              organization,
+              auth,
+              account,
+              "transaction",
+              operation,
+            );
             await tracedStep(ctx, "organization.actor", () =>
               assertActor(ctx, organization, {
                 caller: auth,

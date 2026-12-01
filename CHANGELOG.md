@@ -334,12 +334,22 @@ userId, credential: "token" | "signature" }`, never the token or signature). Sig
   before with Privy's answer, and the users whose `signed_at` appeared must be exactly `userId` (canonically). Otherwise
   `APPROVAL_ATTRIBUTION_MISMATCH` (new code, category `not-allowed`, `safeContext` with the intent, operation, the
   intent's status, `rejected` and `closed`, never a credential or user ID): a pending intent is rejected at Privy
-  (a failing reject tolerated); a transaction or party operation is closed in the replay store (new `close` wire
-  `reason: "attribution-mismatch"`, which closes a live operation after asking the hook for `close`), so it never
-  executes or allocates through the SDK even when that approval met the threshold (outcome `not-submitted` once
-  closed, else `unknown`). A signers or wallet/policy change Privy applies itself at the threshold, so a misattributed
-  final approval of one stays applied (residual limitation, documented). Approvals of one intent are serialized per
-  process; a race across processes that shows more than one new member is refused as a mismatch (fail safe). Docs:
+  (a failing reject tolerated). A transaction or party operation is held in the backend's replay store before the
+  signature is relayed (new `organizationAction` actions `hold` and `release`, a one-shot claim per member and
+  attempt, at most 4 per member and operation): `execute` and `allocateParty` refuse it while a hold is undecided
+  (`attribution: "pending"`, `STATE_CONFLICT` retryable from `status`) and for good once a mismatch is recorded
+  (`attribution: "mismatch"`). A mismatch records the mismatch and closes the operation (new `close` wire `reason:
+"attribution-mismatch"` with the held `approver` and `attempt`; it needs the hold and asks no actor hook), so it
+  never executes or allocates through the SDK even when that approval met the threshold, whatever the actor hook
+  allows, the caller aborts, a concurrent `status` or webhook runs, or the close fails (outcome `not-submitted`;
+  `unknown` only when the operation was claimed before the hold). Hold, release, close and reject run detached from
+  the caller's signal, and a lost Privy answer is decided by reading the intent again. **Breaking:** signature
+  approvals of a transaction or party need the replay store's `isClaimed` (refused before relay otherwise). A signers
+  or wallet/policy change Privy applies itself at the threshold, so a misattributed final approval of one stays
+  applied (residual limitation, documented); a pending one whose reject failed is remembered per process, which
+  refuses later approvals of it after trying the reject again. Approvals of one intent are serialized per process; a
+  race across processes that shows more than one new member is refused as a mismatch and closes the proposal (fail
+  safe; docs say to route one organization's approvals to one instance or queue them). Docs:
   relaying a member's access token hands the server raw-sign power over all of that member's Canton wallets (Privy's
   only other gate is an `Origin` header): prefer signatures.
 - Webhooks and the sweep (ENG-2969): `resumeByIntent({ intentId, loadTicket })` resumes the proposal behind a verified
