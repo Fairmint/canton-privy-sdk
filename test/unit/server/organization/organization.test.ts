@@ -18,7 +18,7 @@ import {
   createInMemoryCantonPrivyReplayStore,
   type CantonPrivyAccount,
   type CantonPrivyCommandCheckInput,
-  type CantonPrivyOrganizationTicket,
+  type CantonPrivyOrganizationTransactionTicket,
   type PrivyKeyQuorumOwner,
   type CantonPrivyServerWalletAdapter,
   type PrivyServerWalletRecord,
@@ -973,7 +973,7 @@ describe("approval over time (Privy intents)", () => {
     // Stored by the app (JSON) and read back on another instance.
     return JSON.parse(
       JSON.stringify(status.ticket),
-    ) as CantonPrivyOrganizationTicket;
+    ) as CantonPrivyOrganizationTransactionTicket;
   }
 
   it("proposes, waits, and executes once two of three members approved, resumed on another instance", async () => {
@@ -1502,7 +1502,7 @@ describe("approval over time (Privy intents)", () => {
       commandId: "org-accept-2",
     });
     // The first ticket's binding token, operation and request IDs, with the second's intent and both payload encodings.
-    const swapped: CantonPrivyOrganizationTicket = {
+    const swapped: CantonPrivyOrganizationTransactionTicket = {
       ...ticket,
       intentId: second.ticket.intentId,
       prepared: {
@@ -1769,7 +1769,7 @@ describe("approval over time (Privy intents)", () => {
     const ticket = await propose(env, HOUR);
     env.advance(10 * 60_000);
     // Still pending at Privy and live for 50 minutes; the ticket claims it expired 5 minutes after issuance.
-    const tampered: CantonPrivyOrganizationTicket = {
+    const tampered: CantonPrivyOrganizationTransactionTicket = {
       ...ticket,
       prepared: {
         ...ticket.prepared,
@@ -1957,7 +1957,9 @@ describe("approval over time (Privy intents)", () => {
     );
     expect(plain.status).toBe(200);
     const prepared = (
-      plain.body as { result: CantonPrivyOrganizationTicket["prepared"] }
+      plain.body as {
+        result: CantonPrivyOrganizationTransactionTicket["prepared"];
+      }
     ).result;
     // Its hash is put to the quorum at Privy, and the members approve it there.
     const intent = await env.privy.adapter.createRawSignIntent!({
@@ -1972,8 +1974,9 @@ describe("approval over time (Privy intents)", () => {
         userJwt: JWTS[userId] as string,
       });
     }
-    const ticket: CantonPrivyOrganizationTicket = {
+    const ticket: CantonPrivyOrganizationTransactionTicket = {
       version: 1,
+      kind: "transaction",
       walletId: "org-wallet",
       intentId: intent.intentId,
       prepared,
@@ -3151,27 +3154,35 @@ describe("organization accounts that resolveAccount marks (an organization backe
 });
 
 describe("server.organization(spec)", () => {
+  /** The facade for `userId` (the spec's `auth`), with the server's clock. */
+  const orgFor = (
+    env: Awaited<ReturnType<typeof setup>>,
+    userId: string,
+    extra: { readonly partyId?: string | null } = {},
+  ) =>
+    env.server.organization({
+      wallet: env.spec,
+      ...(extra.partyId === null
+        ? {}
+        : { partyId: extra.partyId ?? env.partyId }),
+      auth: { userId },
+    });
+
   it("binds the organization to the server: its privy adapter, audience and backend", async () => {
     const env = await setup();
-    const org = env.server.organization({
-      wallet: env.spec,
-      partyId: env.partyId,
-    });
-    const status = await org.proposeTransaction({
-      caller: { userId: ALICE },
-      now: env.now,
+    const ticket = await orgFor(env, ALICE).propose({
+      kind: "transaction",
+      submission: { commands: [mintOfferCommand()] },
       ttlMs: HOUR,
-      command: mintOfferCommand(),
     });
-    expect(status.status).toBe("pending");
-    if (status.status !== "pending") return;
-    await expect(
-      org.resumeTransaction({
-        caller: { userId: "job" },
-        now: env.now,
-        ticket: status.ticket,
-      }),
-    ).resolves.toMatchObject({ status: "pending" });
+    expect(ticket).toMatchObject({ version: 1, kind: "transaction" });
+    expect("action" in ticket).toBe(false);
+    await expect(orgFor(env, "job").status(ticket)).resolves.toEqual({
+      state: "pending",
+      approvals: 0,
+      required: 2,
+      expiresAtMs: NOW + HOUR,
+    });
     expect(env.authorizeActor).toHaveBeenCalledWith(
       expect.objectContaining({ action: "propose", caller: { userId: ALICE } }),
     );
@@ -3181,16 +3192,11 @@ describe("server.organization(spec)", () => {
     const env = await setup({
       authorizeActor: (input) => input.action !== "propose",
     });
-    const org = env.server.organization({
-      wallet: env.spec,
-      partyId: env.partyId,
-    });
-    const refused = await org
-      .proposeTransaction({
-        caller: { userId: ALICE },
-        now: env.now,
+    const refused = await orgFor(env, ALICE)
+      .propose({
+        kind: "transaction",
+        submission: { commands: [mintOfferCommand()] },
         ttlMs: HOUR,
-        command: mintOfferCommand(),
       })
       .catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(CantonPrivyError);
@@ -3206,26 +3212,95 @@ describe("server.organization(spec)", () => {
   async function proposedWithOneApproval(
     env: Awaited<ReturnType<typeof setup>>,
   ) {
-    const org = env.server.organization({
-      wallet: env.spec,
-      partyId: env.partyId,
-    });
-    const status = await org.proposeTransaction({
-      caller: { userId: ALICE },
-      now: env.now,
+    const ticket = await orgFor(env, ALICE).propose({
+      kind: "transaction",
+      submission: { commands: [mintOfferCommand()] },
       ttlMs: HOUR,
-      command: mintOfferCommand(),
     });
-    if (status.status !== "pending") throw new Error("expected pending");
-    const { ticket } = status;
-    await org.approveTransaction({
-      caller: { userId: ALICE },
-      now: env.now,
-      ticket,
-      approval: { userId: ALICE, jwt: JWTS[ALICE] as string },
-    });
-    return { org, ticket };
+    await expect(
+      orgFor(env, ALICE).approve(ticket, {
+        userId: ALICE,
+        jwt: JWTS[ALICE] as string,
+      }),
+    ).resolves.toMatchObject({ state: "pending", approvals: 1, required: 2 });
+    return { org: orgFor(env, CAROL), ticket };
   }
+
+  it("executes on the approval that meets the threshold, and returns terminal states instead of throwing them", async () => {
+    const env = await setup({ appKeyMember: false });
+    const { org, ticket } = await proposedWithOneApproval(env);
+    await expect(
+      org.approve(ticket, { userId: CAROL, jwt: JWTS[CAROL] as string }),
+    ).resolves.toEqual({
+      state: "executed",
+      kind: "transaction",
+      updateId: "update-1",
+      commandId: expect.any(String) as unknown,
+      completionOffset: 42,
+    });
+
+    const rejected = await orgFor(env, ALICE).propose({
+      kind: "transaction",
+      submission: { commands: [mintOfferCommand("00d2")] },
+      ttlMs: HOUR,
+    });
+    await expect(orgFor(env, ALICE).reject(rejected)).resolves.toEqual({
+      state: "rejected",
+      code: "USER_REJECTED",
+    });
+    await expect(orgFor(env, "job").status(rejected)).rejects.toMatchObject({
+      code: "LEDGER_OUTCOME_UNKNOWN",
+    });
+
+    const expiring = await orgFor(env, ALICE).propose({
+      kind: "transaction",
+      submission: { commands: [mintOfferCommand("00d3")] },
+      ttlMs: HOUR,
+    });
+    env.advance(HOUR + 1);
+    await expect(orgFor(env, "job").status(expiring)).resolves.toEqual({
+      state: "expired",
+      code: "SIGNING_REQUEST_EXPIRED",
+    });
+  });
+
+  it("returns Privy's policy refusal as failed PRIVY_POLICY_DENIED", async () => {
+    const env = await setup();
+    const ticket = await orgFor(env, ALICE).propose({
+      kind: "transaction",
+      submission: { commands: [mintOfferCommand()] },
+      ttlMs: HOUR,
+    });
+    const stored = env.privy.intents.get(ticket.intentId);
+    if (stored === undefined) throw new Error("no intent");
+    stored.status = "failed";
+    stored.actionStatusCode = 400;
+    await expect(orgFor(env, "job").status(ticket)).resolves.toEqual({
+      state: "failed",
+      code: "PRIVY_POLICY_DENIED",
+    });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("refuses a ticket of no known kind or version before anything is asked", async () => {
+    const env = await setup();
+    const ticket = await orgFor(env, ALICE).propose({
+      kind: "transaction",
+      submission: { commands: [mintOfferCommand()] },
+      ttlMs: HOUR,
+    });
+    const reads = env.privy.adapter.getIntent.mock.calls.length;
+    for (const bad of [
+      { ...ticket, version: 2 },
+      { ...ticket, kind: "other" },
+      (({ kind: _kind, ...rest }) => rest)(ticket),
+    ]) {
+      await expect(
+        orgFor(env, "job").status(bad as never),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    }
+    expect(env.privy.adapter.getIntent.mock.calls.length).toBe(reads);
+  });
 
   it("reports a lost authorizeIntent answer as outcome unknown, never not-submitted: Privy may have signed", async () => {
     const env = await setup({ appKeyMember: false });
@@ -3238,12 +3313,7 @@ describe("server.organization(spec)", () => {
       throw new Error("socket hang up");
     });
     const error = await org
-      .approveTransaction({
-        caller: { userId: CAROL },
-        now: env.now,
-        ticket,
-        approval: { userId: CAROL, jwt: JWTS[CAROL] as string },
-      })
+      .approve(ticket, { userId: CAROL, jwt: JWTS[CAROL] as string })
       .catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(CantonPrivyError);
     expect(error).toMatchObject({
@@ -3251,14 +3321,10 @@ describe("server.organization(spec)", () => {
       outcome: "unknown",
     });
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
-    // The intent was signed: a resume runs it once; proposing again would have made a second executable operation.
-    await expect(
-      org.resumeTransaction({
-        caller: { userId: "job" },
-        now: env.now,
-        ticket,
-      }),
-    ).resolves.toMatchObject({ status: "executed" });
+    // The intent was signed: a status call runs it once; proposing again would have made a second executable operation.
+    await expect(orgFor(env, "job").status(ticket)).resolves.toMatchObject({
+      state: "executed",
+    });
     expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
   });
 
@@ -3270,13 +3336,11 @@ describe("server.organization(spec)", () => {
     const before = new AbortController();
     before.abort();
     await expect(
-      org.approveTransaction({
-        caller: { userId: CAROL },
-        now: env.now,
+      org.approve(
         ticket,
-        approval: { userId: CAROL, jwt: JWTS[CAROL] as string },
-        signal: before.signal,
-      }),
+        { userId: CAROL, jwt: JWTS[CAROL] as string },
+        { signal: before.signal },
+      ),
     ).rejects.toMatchObject({
       code: "SIGNING_ABORTED",
       outcome: "not-submitted",
@@ -3288,13 +3352,11 @@ describe("server.organization(spec)", () => {
       return record;
     });
     await expect(
-      org.approveTransaction({
-        caller: { userId: CAROL },
-        now: env.now,
+      org.approve(
         ticket,
-        approval: { userId: CAROL, jwt: JWTS[CAROL] as string },
-        signal: during.signal,
-      }),
+        { userId: CAROL, jwt: JWTS[CAROL] as string },
+        { signal: during.signal },
+      ),
     ).rejects.toMatchObject({ code: "SIGNING_ABORTED", outcome: "unknown" });
   });
 
@@ -3311,12 +3373,7 @@ describe("server.organization(spec)", () => {
       return unsigned;
     });
     await expect(
-      org.approveTransaction({
-        caller: { userId: CAROL },
-        now: env.now,
-        ticket,
-        approval: { userId: CAROL, jwt: JWTS[CAROL] as string },
-      }),
+      org.approve(ticket, { userId: CAROL, jwt: JWTS[CAROL] as string }),
     ).rejects.toMatchObject({
       code: "PRIVY_INVALID_RESPONSE",
       outcome: "unknown",
@@ -3324,19 +3381,28 @@ describe("server.organization(spec)", () => {
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 
-  it("refuses a transaction call without the spec's partyId, and a spec that is not { wallet, partyId? }", async () => {
+  it("refuses a transaction call without the spec's partyId or auth, and a spec of unknown fields", async () => {
     const env = await setup();
-    const org = env.server.organization({ wallet: env.spec });
     await expect(
-      org.proposeTransaction({
-        caller: { userId: ALICE },
-        now: env.now,
+      orgFor(env, ALICE, { partyId: null }).propose({
+        kind: "transaction",
+        submission: { commands: [mintOfferCommand()] },
         ttlMs: HOUR,
-        command: mintOfferCommand(),
       }),
     ).rejects.toMatchObject({
       code: "INVALID_SIGNING_REQUEST",
       message: expect.stringContaining("partyId") as unknown,
+    });
+    await expect(
+      env.server
+        .organization({ wallet: env.spec, partyId: env.partyId })
+        .propose({
+          kind: "transaction",
+          submission: { commands: [mintOfferCommand()] },
+        }),
+    ).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      message: expect.stringContaining("auth") as unknown,
     });
     expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
     expect(() =>
@@ -3347,11 +3413,43 @@ describe("server.organization(spec)", () => {
     ).toThrow(
       expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }) as Error,
     );
+    for (const actions of [[], ["lock.release"], ["transfer", "transfer"]]) {
+      expect(() =>
+        env.server.organization({
+          wallet: env.spec,
+          actions: actions as never,
+        }),
+      ).toThrow(
+        expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }) as Error,
+      );
+    }
     // The adapter is the server's: a spec that names its own is refused.
     expect(() =>
       env.server.organization({ wallet: env.wallet as never }),
     ).toThrow(
       expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }) as Error,
     );
+  });
+
+  it("refuses a raw submission of more commands than the server prepares, before anything is asked", async () => {
+    const env = await setup();
+    await expect(
+      orgFor(env, ALICE).propose({
+        kind: "transaction",
+        submission: {
+          commands: [mintOfferCommand("00d1"), mintOfferCommand("00d2")],
+        },
+      }),
+    ).rejects.toMatchObject({ code: "UNSUPPORTED_TRANSACTION" });
+    await expect(
+      orgFor(env, ALICE).propose({
+        kind: "transaction",
+        submission: {
+          commands: Array.from({ length: 9 }, () => mintOfferCommand()),
+        },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    expect(env.privy.adapter.findWalletByExternalId).not.toHaveBeenCalled();
+    expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
   });
 });

@@ -91,6 +91,38 @@ ruleName?, validFromMs?, validUntilMs? })`: ALLOW `*` (optionally within a windo
   emails to canonical user IDs, and `listPrivyCantonWallets({ client, owner, includeArchived?, cursor? })` lists one
   page of a user's or a key's `canton` wallets, each key checked against its address. `PrivyNodeClient.policies()`
   adds `get` and `list`.
+- `/server`, breaking: `server.organization(spec)` is one `propose`, `status`, `approve` and `reject` for every
+  proposal, plus `deadline`, `createWallet` and `recoverSigners`. The spec takes `{ wallet, partyId?, actions?, auth?,
+authorizeSigners? }`: `auth` is the caller acting now (was each call's `caller`), `authorizeSigners` the app's signer
+  policy (was each signers call's `authorizeActor`), `actions` the declared token actions (default
+  `CNTN_TOKEN_ACTIONS`). Removed, no aliases: `proposeTransaction`, `prepareTransaction`, `openIntent`,
+  `resumeTransaction`, `approveTransaction`, `rejectTransaction`, `proposeParty`, `resumeParty`, `approveParty`,
+  `rejectParty`, `proposeSigners`, `approveSigners`, `resumeSigners`, `rejectSigners`, their options types, and
+  `CantonPrivyOrganizationDraft`, `CantonPrivyOrganizationPartyStatus`, `CantonPrivyOrganizationSignersStatus`,
+  `CantonPrivyOrganizationSigners`.
+- `propose({ kind: "transaction", action, submission })` takes a token action (`CantonTokenActionRequest`, no template
+  IDs) and the one command the app's builder made (node-sdk, wallet-sdk or any other). The command is read back and
+  must be exactly that action for the organization's party (contract, receiver, amount, instrument, deadline, memo,
+  reference, reason), else `SUBMISSION_MISMATCH`; an action outside `actions` is `POLICY_DENIED`; both before Privy
+  is asked anything. The approval window follows the action: transfers and burns keep an hour of settlement after it
+  (else `INVALID_SIGNING_REQUEST`; `deadline({ type, executeBefore? })` gives the `executeBefore` to build with),
+  accepts and rejects of a transfer or mint offer end a minute before the offer's deadline, read through the ledger
+  port (`STATE_CONFLICT` when it expired or is not active, `SIGNING_REQUEST_EXPIRED` when too little time is left).
+  The ticket keeps the action, and a proposal whose action left `actions` (or whose command is not its ticket's
+  action) is refused before it executes; it can still be rejected. Without `action`, a raw submission is judged by the
+  command policy only (one command until the server's multi-command prepare lands, `UNSUPPORTED_TRANSACTION` above).
+  `kind: "party"` (`partyHint` defaults to `partyId`'s; a party already on the participant is `STATE_CONFLICT`) and
+  `kind: "signers"` (`to: { userIds, publicKeysDer?, threshold }`) default to the longest window (72 hours).
+- Tickets have one `kind` (`transaction`, `party`, `signers`) and `version: 1` (a transaction ticket gains `kind` and
+  an optional `action`: breaking for stored tickets). `status` returns `{ state: "pending", approvals, required,
+expiresAtMs }`, `{ state: "executed", kind, ... }` (`updateId` for a transaction, `partyId` for a party, the new
+  `keyQuorum` for signers), or the final `{ state: "rejected" | "expired" | "failed", code }` (a Privy policy refusal
+  is `failed` with `PRIVY_POLICY_DENIED`, a superseded proposal `STATE_CONFLICT`, a ledger rejection
+  `LEDGER_REJECTED`), returned instead of thrown. `approvals` counts the current members canonically. Golden vectors
+  freeze the ticket format (`test/vectors/tickets/`) and the internal external-ID and idempotency-key derivations
+  (`test/vectors/derivations/`).
+- The `organizationAction` wire op takes `kind: "transaction" | "party"` (absent is a transaction); the SDK always
+  sends it.
 
 ### Developer experience
 

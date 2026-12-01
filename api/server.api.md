@@ -16,7 +16,7 @@
 - `findPrivyIdentityLinkedCantonKey` (function)
 - `tokenStandardPolicy` (function)
 
-## Type exports (88)
+## Type exports (75)
 
 - `AllowChoicesOptions`
 - `AssertPrivyIdentityLinkedCantonKeyOptions`
@@ -36,30 +36,15 @@
 - `CantonPrivyOrganizationAction`
 - `CantonPrivyOrganizationActorInput`
 - `CantonPrivyOrganizationApproval`
-- `CantonPrivyOrganizationApprovePartyOptions`
-- `CantonPrivyOrganizationApproveSignersOptions`
-- `CantonPrivyOrganizationApproveTransactionOptions`
-- `CantonPrivyOrganizationCreateWalletOptions`
-- `CantonPrivyOrganizationDraft`
-- `CantonPrivyOrganizationOpenIntentOptions`
+- `CantonPrivyOrganizationCallOptions`
+- `CantonPrivyOrganizationDeadline`
+- `CantonPrivyOrganizationDeadlineOptions`
 - `CantonPrivyOrganizationOperationKind`
-- `CantonPrivyOrganizationPartyStatus`
 - `CantonPrivyOrganizationPartyTicket`
-- `CantonPrivyOrganizationPrepareTransactionOptions`
-- `CantonPrivyOrganizationProposePartyOptions`
-- `CantonPrivyOrganizationProposeSignersOptions`
-- `CantonPrivyOrganizationProposeTransactionOptions`
-- `CantonPrivyOrganizationRecoverSignersOptions`
-- `CantonPrivyOrganizationRejectPartyOptions`
-- `CantonPrivyOrganizationRejectSignersOptions`
-- `CantonPrivyOrganizationRejectTransactionOptions`
-- `CantonPrivyOrganizationResumePartyOptions`
-- `CantonPrivyOrganizationResumeSignersOptions`
-- `CantonPrivyOrganizationResumeTransactionOptions`
-- `CantonPrivyOrganizationSigners`
+- `CantonPrivyOrganizationProposeOptions`
 - `CantonPrivyOrganizationSignersAction`
 - `CantonPrivyOrganizationSignersActorInput`
-- `CantonPrivyOrganizationSignersStatus`
+- `CantonPrivyOrganizationSignersTarget`
 - `CantonPrivyOrganizationSignersTicket`
 - `CantonPrivyOrganizationSpec`
 - `CantonPrivyOrganizationStatus`
@@ -68,6 +53,7 @@
 - `CantonPrivyOrganizationTokenActionRule`
 - `CantonPrivyOrganizationTokenActions`
 - `CantonPrivyOrganizationTokenActionsOptions`
+- `CantonPrivyOrganizationTransactionTicket`
 - `CantonPrivyOrganizationWallet`
 - `CantonPrivyPartyAllocateInput`
 - `CantonPrivyPartyAllocatedEvent`
@@ -88,6 +74,7 @@
 - `CantonPrivyServerWalletSpec`
 - `CantonRule`
 - `CantonRuleInput`
+- `CantonTokenActionRequest`
 - `Cip103Provider`
 - `FindPrivyIdentityLinkedCantonKeyOptions`
 - `InMemoryCantonPrivyRateLimiterOptions`

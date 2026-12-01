@@ -147,7 +147,7 @@ const mismatch = (
 /** The options of {@link verifyCantonPrivyOrganizationTicket}. */
 export interface VerifyCantonPrivyOrganizationTicketOptions {
   /**
-   * The ticket the proposal returned (`CantonPrivyOrganizationTicket` or `CantonPrivyOrganizationPartyTicket` from
+   * The ticket the proposal returned (a `CantonPrivyOrganizationTicket` of kind `transaction` or `party` from
    * `@fairmint/canton-privy-sdk/server`), as JSON from the app's server: untrusted, checked here.
    */
   readonly ticket: unknown;
@@ -164,8 +164,8 @@ export interface VerifyCantonPrivyOrganizationTicketOptions {
 
 /**
  * Checks an organization proposal's ticket against the Privy intent a member is about to approve, before the member
- * approves it, and returns what the approval signs: for a transaction ticket (`server.organization(spec).proposeTransaction()`)
- * the command and its approval prompt, for a party ticket (`server.organization(spec).proposeParty()`) the party. Never
+ * approves it, and returns what the approval signs: for a transaction ticket (`server.organization(spec).propose()`, kind
+ * `transaction`) the command and its approval prompt, for a party ticket (kind `party`) the party. Never
  * calls the network or Privy. Show `description` to the member, then let them approve the intent at Privy.
  *
  * In order, refusing at the first failure (`safeContext.reason`, see {@link CantonPrivyOrganizationTicketRefusal}):
@@ -483,8 +483,7 @@ function readTicket(value: unknown): {
     readonly prepared: CantonPrivyPreparedOperation;
   };
 } {
-  const kind =
-    isRecord(value) && value["kind"] === "party" ? "party" : "transaction";
+  const kind = isRecord(value) ? value["kind"] : undefined;
   if (
     !isRecord(value) ||
     value["version"] !== 1 ||
@@ -496,7 +495,16 @@ function readTicket(value: unknown): {
           "intentId",
           "prepared",
         ])
-      : !hasOnlyKeys(value, ["version", "walletId", "intentId", "prepared"]))
+      : kind !== "transaction" ||
+        !hasOnlyKeys(value, [
+          "version",
+          "kind",
+          "walletId",
+          "intentId",
+          "action",
+          "prepared",
+        ]) ||
+        (value["action"] !== undefined && typeof value["action"] !== "string"))
   ) {
     throw invalid("ticket", "The ticket is not an organization ticket.");
   }
@@ -507,13 +515,28 @@ function readTicket(value: unknown): {
     throw invalid("ticket", "The ticket's prepared operation is invalid.");
   }
   return {
-    kind,
+    kind: kind === "party" ? "party" : "transaction",
     ticket: {
       walletId: value["walletId"],
       intentId: value["intentId"],
       prepared,
     },
   };
+}
+
+/**
+ * The state a prepared operation's binding token carries, unauthenticated (the backend checks its MAC), or null when
+ * the token does not read or its operation is not exactly `prepared`. The server reads it only for an operation the
+ * backend has just authenticated.
+ */
+export function bindingTokenState(
+  prepared: CantonPrivyPreparedOperation,
+): Readonly<Record<string, unknown>> | null {
+  try {
+    return readBindingToken(prepared).state;
+  } catch {
+    return null;
+  }
 }
 
 /**

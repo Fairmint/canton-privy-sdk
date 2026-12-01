@@ -86,6 +86,10 @@ export type CantonPrivyOrganizationPartyStatus =
         readonly threshold: number;
         readonly approved: number;
       }[];
+      /** How many of the wallet's current members signed, counted canonically. */
+      readonly signed: number;
+      /** The current quorum's threshold. */
+      readonly required: number;
     }
   | {
       readonly status: "allocated";
@@ -407,7 +411,7 @@ async function openOrganizationParty<TAuth>(
  * party's and key's topology within the longest party proposal lifetime. Its expiry is judged with the intent's
  * status, and its binding token by the backend.
  */
-function parseOrganizationPartyTicket(
+export function parseOrganizationPartyTicket(
   value: unknown,
   org: OrganizationContext,
 ): CantonPrivyOrganizationPartyTicket {

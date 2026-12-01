@@ -182,7 +182,9 @@ export async function organizationAction<TAuth>(
   if (
     !isRecord(params) ||
     !hasOnlyKeys(params, [...fields, "kind"]) ||
-    (kindParam !== undefined && kindParam !== "party") ||
+    (kindParam !== undefined &&
+      kindParam !== "party" &&
+      kindParam !== "transaction") ||
     (action !== "approve" &&
       action !== "reject" &&
       action !== "inspect" &&
@@ -195,7 +197,7 @@ export async function organizationAction<TAuth>(
     )
   ) {
     throw badParams(
-      "organizationAction takes { action: approve | reject | inspect, operationId, requestId, bindingToken, kind? }, or { action: close, operationId, requestId, bindingToken, payloadHex, intentStatus, kind? }.",
+      "organizationAction takes { action: approve | reject | inspect, operationId, requestId, bindingToken, kind?: transaction | party }, or { action: close, operationId, requestId, bindingToken, payloadHex, intentStatus, kind? }.",
     );
   }
   const kind: CantonPrivyOrganizationOperationKind =

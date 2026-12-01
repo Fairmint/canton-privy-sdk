@@ -16,10 +16,9 @@ import {
   type CantonPrivyOrganizationPartyTicket,
   type CantonPrivyReplayStore,
   type PrivyIntentRecord,
-  type CantonPrivyOrganizationSigners,
   type CantonPrivyOrganizationSignersActorInput,
   type CantonPrivyOrganizationSignersTicket,
-  type CantonPrivyOrganizationTicket,
+  type CantonPrivyOrganizationTransactionTicket,
   type PrivyKeyQuorumOwner,
 } from "../../../../src/server.js";
 import {
@@ -50,7 +49,10 @@ import {
   setup,
   type OrganizationEnv,
 } from "../../../support/privy-organization.js";
-import { ORGANIZATION_SIGNERS_MAX_TTL_MS } from "../../../../src/server/organization/signers.js";
+import {
+  ORGANIZATION_SIGNERS_MAX_TTL_MS,
+  type CantonPrivyOrganizationSigners,
+} from "../../../../src/server/organization/signers.js";
 import {
   keyQuorumDigest,
   sameQuorum,
@@ -160,7 +162,7 @@ async function proposeTransaction(
   env: SignersEnv,
   wallet: ServerWalletConfig = env.wallet,
   commandId = "org-cmd-1",
-): Promise<CantonPrivyOrganizationTicket> {
+): Promise<CantonPrivyOrganizationTransactionTicket> {
   const status = await proposeCantonPrivyOrganizationTransaction({
     ...env.base(ALICE),
     wallet,
@@ -245,6 +247,8 @@ describe("proposeCantonPrivyOrganizationSigners", () => {
       intentStatus: "pending",
       expiresAtMs: NOW + 3 * 24 * HOUR,
       approvals: [{ threshold: 2, approved: 0 }],
+      signed: 0,
+      required: 2,
     });
     expect(env.privy.adapter.createKeyQuorumUpdateIntent).toHaveBeenCalledWith({
       keyQuorumId: "kq-acme",

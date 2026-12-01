@@ -182,6 +182,9 @@ export function createFakePrivyOrganization(input: {
       ...(intent.signatureHex !== undefined
         ? { signatureHex: intent.signatureHex }
         : {}),
+      ...(intent.actionStatusCode !== undefined
+        ? { actionStatusCode: intent.actionStatusCode }
+        : {}),
       approvals,
     };
   };
@@ -438,7 +441,8 @@ export async function setup(
         writes: () => true,
         account: resolveAccount,
         commands:
-          options.commands ?? allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
+          options.commands ??
+          allowChoices(Object.values(TOKEN_WALLET_ACTIONS), { now }),
         party: {
           allow: authorizeParty,
           ...(options.onboardingAllocate !== undefined

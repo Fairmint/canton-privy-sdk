@@ -31,8 +31,7 @@ import {
   allowChoices,
   createInMemoryCantonPrivyReplayStore,
   type CantonPrivyServerErrorEvent,
-  type CantonPrivyOrganizationStatus,
-  type CantonPrivyOrganizationTicket,
+  type CantonPrivyOrganizationTransactionTicket,
   type CantonPrivyServerWalletAdapter,
 } from "../../../src/server.js";
 import {
@@ -46,6 +45,7 @@ import {
   resumeCantonPrivyOrganizationTransaction,
 } from "../../../src/server/organization/transaction.js";
 import { createCantonPrivyProvider } from "../../../src/server/managed/provider.js";
+import type { OrganizationTransactionStatus as CantonPrivyOrganizationStatus } from "../../../src/server/organization/status.js";
 import { onboardCantonPrivyParty } from "../../../src/server/managed/onboarding.js";
 import { createCantonPrivyOrganizationWallet } from "../../../src/server/organization/wallet.js";
 import {
@@ -1085,7 +1085,7 @@ type OrgEnv = Awaited<ReturnType<typeof orgSetup>>;
 /** A proposal's ticket, once it is pending. */
 async function pendingTicket(
   pending: Promise<CantonPrivyOrganizationStatus>,
-): Promise<CantonPrivyOrganizationTicket> {
+): Promise<CantonPrivyOrganizationTransactionTicket> {
   const status = await pending;
   if (status.status !== "pending") throw new Error("not pending");
   return status.ticket;
@@ -1093,7 +1093,7 @@ async function pendingTicket(
 
 function approve(
   s: OrgEnv,
-  ticket: CantonPrivyOrganizationTicket,
+  ticket: CantonPrivyOrganizationTransactionTicket,
   member: FakeUser,
 ) {
   return approveCantonPrivyOrganizationTransaction({
@@ -2074,7 +2074,7 @@ async function rawIntent(s: OrgEnv, intentId: string) {
 /** Marks a pending intent executed by `signers` (Privy user IDs, verbatim), with the wallet's real signature. */
 async function forceExecuted(
   s: OrgEnv,
-  ticket: CantonPrivyOrganizationTicket,
+  ticket: CantonPrivyOrganizationTransactionTicket,
   signers: readonly string[],
 ) {
   const intent = s.api.intents.get(ticket.intentId)!;

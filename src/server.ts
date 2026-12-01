@@ -96,38 +96,22 @@ export type {
 export type {
   CantonPrivyOrganization,
   CantonPrivyOrganizationSpec,
-  CantonPrivyOrganizationCreateWalletOptions,
-  CantonPrivyOrganizationProposeTransactionOptions,
-  CantonPrivyOrganizationPrepareTransactionOptions,
-  CantonPrivyOrganizationOpenIntentOptions,
-  CantonPrivyOrganizationResumeTransactionOptions,
-  CantonPrivyOrganizationApproveTransactionOptions,
-  CantonPrivyOrganizationRejectTransactionOptions,
-  CantonPrivyOrganizationProposePartyOptions,
-  CantonPrivyOrganizationResumePartyOptions,
-  CantonPrivyOrganizationApprovePartyOptions,
-  CantonPrivyOrganizationRejectPartyOptions,
-  CantonPrivyOrganizationProposeSignersOptions,
-  CantonPrivyOrganizationApproveSignersOptions,
-  CantonPrivyOrganizationResumeSignersOptions,
-  CantonPrivyOrganizationRejectSignersOptions,
-  CantonPrivyOrganizationRecoverSignersOptions,
+  CantonPrivyOrganizationCallOptions,
+  CantonPrivyOrganizationProposeOptions,
+  CantonPrivyOrganizationSignersTarget,
+  CantonPrivyOrganizationDeadlineOptions,
+  CantonPrivyOrganizationDeadline,
+  CantonPrivyOrganizationStatus,
 } from "./server/organization/facade.js";
 export type { CantonPrivyOrganizationWallet } from "./server/organization/wallet.js";
-export type { CantonPrivyOrganizationTicket } from "./server/organization/ticket.js";
-export type { CantonPrivyOrganizationStatus } from "./server/organization/status.js";
 export type {
-  CantonPrivyOrganizationDraft,
-  CantonPrivyOrganizationApproval,
-} from "./server/organization/transaction.js";
+  CantonPrivyOrganizationTicket,
+  CantonPrivyOrganizationTransactionTicket,
+} from "./server/organization/ticket.js";
+export type { CantonPrivyOrganizationApproval } from "./server/organization/transaction.js";
+export type { CantonPrivyOrganizationPartyTicket } from "./server/organization/party.js";
 export type {
-  CantonPrivyOrganizationPartyTicket,
-  CantonPrivyOrganizationPartyStatus,
-} from "./server/organization/party.js";
-export type {
-  CantonPrivyOrganizationSigners,
   CantonPrivyOrganizationSignersTicket,
-  CantonPrivyOrganizationSignersStatus,
   CantonPrivyOrganizationSignersAction,
   CantonPrivyOrganizationSignersActorInput,
 } from "./server/organization/signers.js";
@@ -137,6 +121,7 @@ export {
   type CantonPrivyOrganizationTokenActionRule,
   type CantonPrivyOrganizationTokenActions,
   type CantonPrivyOrganizationTokenAction,
+  type CantonTokenActionRequest,
 } from "./server/organization/token-actions.js";
 
 // ---- H4: dx ----

@@ -12,21 +12,98 @@ import { parseCantonPrivyPreparedOperation } from "../../internal/operation.js";
 import { ORGANIZATION_MAX_TTL_MS } from "../backend/options.js";
 import type { CantonPrivyOrganizationOperationKind } from "../../core/policy-types.js";
 import { validateRequiredString } from "../ledger-shared.js";
+import { CNTN_TOKEN_ACTIONS } from "../../core/token-actions.js";
+import type { CantonPrivyOrganizationPartyTicket } from "./party.js";
+import type { CantonPrivyOrganizationSignersTicket } from "./signers.js";
+import type { CantonPrivyOrganizationTokenAction } from "./token-actions.js";
 import type { CantonPrivyOrganizationDraft } from "./transaction.js";
 import type { OrganizationContext } from "./wallet.js";
 
 /**
- * What a proposal leaves with the app, to store (in its own database, next to the proposal) and pass back to
- * `server.organization(spec).resumeTransaction()` from any instance. It holds no secret: the prepared operation is the
- * backend's signed binding token (which carries the prepared transaction), and every field is checked again on resume,
- * against the backend's secret, the wallet and Privy's intent.
+ * A transaction proposal's ticket: what the app stores (in its own database, next to the proposal) and passes back to
+ * `server.organization(spec).status()`, `approve()` or `reject()` from any instance. It holds no secret: the prepared
+ * operation is the backend's signed binding token (which carries the prepared transaction), and every field is
+ * checked again on every call, against the backend's secret, the wallet and Privy's intent.
  */
-export interface CantonPrivyOrganizationTicket {
+export interface CantonPrivyOrganizationTransactionTicket {
   readonly version: 1;
+  readonly kind: "transaction";
   readonly walletId: string;
   /** Privy's raw-sign intent for the prepared hash. */
   readonly intentId: string;
+  /**
+   * The token action it was proposed as (absent for a raw submission). Before it executes, the action must still be
+   * one of the organization's declared actions, and the command the binding token carries must still read as it.
+   */
+  readonly action?: CantonPrivyOrganizationTokenAction;
   readonly prepared: CantonPrivyPreparedOperation;
+}
+
+/**
+ * What `server.organization(spec).propose()` returns, to store next to the proposal: one `kind` per proposal (a
+ * transaction, the organization's party, or a change of its signers), `version: 1`. Plain JSON: store it as
+ * `JSON.stringify(ticket)` and pass `JSON.parse` of it back. It holds no secret.
+ */
+export type CantonPrivyOrganizationTicket =
+  | CantonPrivyOrganizationTransactionTicket
+  | CantonPrivyOrganizationPartyTicket
+  | CantonPrivyOrganizationSignersTicket;
+
+/** The fields of each ticket kind, in the order the SDK writes them. */
+export const ORGANIZATION_TICKET_FIELDS = Object.freeze({
+  transaction: Object.freeze([
+    "version",
+    "kind",
+    "walletId",
+    "intentId",
+    "action",
+    "prepared",
+  ]),
+  party: Object.freeze(["version", "kind", "walletId", "intentId", "prepared"]),
+  signers: Object.freeze([
+    "version",
+    "kind",
+    "walletId",
+    "intentId",
+    "from",
+    "to",
+  ]),
+} as const);
+
+/**
+ * A stored ticket's kind, read before anything else (`INVALID_SIGNING_REQUEST` for anything but a version 1 ticket of
+ * a known kind). Each kind's own parser checks the rest against the wallet.
+ */
+export function organizationTicketKind(
+  value: unknown,
+): CantonPrivyOrganizationTicket["kind"] {
+  const kind = isRecord(value) ? value["kind"] : undefined;
+  if (
+    !isRecord(value) ||
+    value["version"] !== 1 ||
+    (kind !== "transaction" && kind !== "party" && kind !== "signers")
+  ) {
+    throw invalidOrganizationRecord(
+      "The organization ticket is invalid: it must be a version 1 ticket of kind transaction, party or signers.",
+    );
+  }
+  return kind;
+}
+
+/** The ticket's action, when it names one: a CNTN action, or `INVALID_SIGNING_REQUEST`. */
+function readTicketAction(
+  value: unknown,
+): CantonPrivyOrganizationTokenAction | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== "string" ||
+    !(CNTN_TOKEN_ACTIONS as readonly string[]).includes(value)
+  ) {
+    throw invalidOrganizationRecord(
+      "The organization ticket's action is invalid.",
+    );
+  }
+  return value as CantonPrivyOrganizationTokenAction;
 }
 
 /**
@@ -37,11 +114,12 @@ export interface CantonPrivyOrganizationTicket {
 export function parseOrganizationTicket(
   value: unknown,
   org: OrganizationContext,
-): CantonPrivyOrganizationTicket {
+): CantonPrivyOrganizationTransactionTicket {
   if (
     !isRecord(value) ||
-    !hasOnlyKeys(value, ["version", "walletId", "intentId", "prepared"]) ||
-    value["version"] !== 1
+    !hasOnlyKeys(value, ORGANIZATION_TICKET_FIELDS.transaction) ||
+    value["version"] !== 1 ||
+    value["kind"] !== "transaction"
   ) {
     throw invalidOrganizationRecord("The organization ticket is invalid.");
   }
@@ -51,10 +129,13 @@ export function parseOrganizationTicket(
     );
   }
   const intentId = validateRequiredString(value["intentId"], "ticket.intentId");
+  const action = readTicketAction(value["action"]);
   return Object.freeze({
     version: 1,
+    kind: "transaction",
     walletId: org.wallet.walletId,
     intentId,
+    ...(action !== undefined ? { action } : {}),
     prepared: parseOrganizationPrepared(value["prepared"], org, "ticket"),
   });
 }
@@ -148,7 +229,7 @@ export async function authenticateOrganizationTicket<
     org.account,
     {
       action,
-      ...(kind === "party" ? { kind } : {}),
+      kind,
       operationId: ticket.prepared.operationId,
       requestId: ticket.prepared.requestId,
       bindingToken: ticket.prepared.bindingToken,

@@ -25,7 +25,7 @@ import {
 import { readPreparedCommands } from "../../../../src/internal/prepared-command.js";
 import {
   type CantonPrivyOrganizationPartyTicket,
-  type CantonPrivyOrganizationTicket,
+  type CantonPrivyOrganizationTransactionTicket,
 } from "../../../../src/server.js";
 import { proposeCantonPrivyOrganizationParty } from "../../../../src/server/organization/party.js";
 import { proposeCantonPrivyOrganizationTransaction } from "../../../../src/server/organization/transaction.js";
@@ -326,7 +326,7 @@ async function proposeTransaction(env: OrganizationEnv) {
   // Stored by the app server and sent to the member's browser as JSON.
   return JSON.parse(
     JSON.stringify(status.ticket),
-  ) as CantonPrivyOrganizationTicket;
+  ) as CantonPrivyOrganizationTransactionTicket;
 }
 
 async function proposeParty(env: OrganizationEnv) {
@@ -373,7 +373,7 @@ function tokenBody(token: string): {
 
 /** A ticket whose binding token carries `edit`'s body (keeping the old MAC, which the browser cannot check). */
 function forge<
-  T extends { prepared: CantonPrivyOrganizationTicket["prepared"] },
+  T extends { prepared: CantonPrivyOrganizationTransactionTicket["prepared"] },
 >(
   ticket: T,
   edit: (body: ReturnType<typeof tokenBody>) => void,

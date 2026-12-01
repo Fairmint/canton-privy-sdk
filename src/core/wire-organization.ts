@@ -19,8 +19,11 @@ export interface OrganizationActionWire {
      * `inspect`: returns the authenticated operation, expired or not (no hook asked, nothing decided), for a resume.
      */
     readonly action: "approve" | "reject" | "inspect" | "close";
-    /** `party` for an organization's party proposal (a prepared topology); absent for a transaction. */
-    readonly kind?: "party";
+    /**
+     * The proposal's kind, as its ticket names it: `transaction` (the default when absent) or `party` (a prepared
+     * topology). A signers change never reaches the backend: Privy alone holds it.
+     */
+    readonly kind?: "transaction" | "party";
     readonly operationId: string;
     readonly requestId: string;
     readonly bindingToken: string;

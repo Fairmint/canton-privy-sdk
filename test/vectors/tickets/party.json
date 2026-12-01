@@ -1,0 +1,40 @@
+{
+  "context": {
+    "walletId": "org-wallet",
+    "audience": "explorer",
+    "partyId": "acme::122028909034bc4ac66af5cb4c068f2d4a3374cc32851d5db929efb998a2dabf0f62",
+    "publicKeyDer": "MCowBQYDK2VwAyEAuYLvT1cMW/QYEh8yUSH+gMER95qKtnFAgNMw7TUdQfA=",
+    "keyQuorum": {
+      "keyQuorumId": "kq-acme",
+      "threshold": 2,
+      "userIds": ["did:privy:alice", "did:privy:bob", "did:privy:carol"],
+      "authorizationPublicKeysDer": []
+    }
+  },
+  "ticket": {
+    "version": 1,
+    "kind": "party",
+    "walletId": "org-wallet",
+    "intentId": "intent-4",
+    "prepared": {
+      "protocol": "canton-privy-rpc",
+      "version": 1,
+      "audience": "explorer",
+      "operationId": "op__B8PrW5CsTjvjLpCgOV-j5U-8x4H_IRWPws8fMWuy4Y",
+      "requestId": "5dac093f-8274-4bbf-995f-b29e20cb87a8",
+      "purpose": "external-party-topology",
+      "partyId": "acme::122028909034bc4ac66af5cb4c068f2d4a3374cc32851d5db929efb998a2dabf0f62",
+      "publicKeyDer": "MCowBQYDK2VwAyEAuYLvT1cMW/QYEh8yUSH+gMER95qKtnFAgNMw7TUdQfA=",
+      "publicKeyFingerprint": "122028909034bc4ac66af5cb4c068f2d4a3374cc32851d5db929efb998a2dabf0f62",
+      "synchronizerId": "global-domain::1220abcd",
+      "payloadHex": "1220c8f86855b0f6f3e3403aff8781a49fd9c7d5562699101069cac7a9f1518585a5",
+      "payloadBase64": "EiDI+GhVsPbz40A6/4eBpJ/Zx9VWJpkQEGnKx6nxUYWFpQ==",
+      "issuedAt": "2026-11-24T12:00:00.000Z",
+      "expiresAt": "2026-11-24T13:00:00.000Z",
+      "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJleHBsb3JlciIsInJlcXVlc3RJZCI6IjVkYWMwOTNmLTgyNzQtNGJiZi05OTVmLWIyOWUyMGNiODdhOCIsIm9wZXJhdGlvbklkIjoib3BfX0I4UHJXNUNzVGp2akxwQ2dPVi1qNVUtOHg0SF9JUldQd3M4Zk1XdXk0WSIsInB1cnBvc2UiOiJleHRlcm5hbC1wYXJ0eS10b3BvbG9neSIsInBhcnR5SWQiOiJhY21lOjoxMjIwMjg5MDkwMzRiYzRhYzY2YWY1Y2I0YzA2OGYyZDRhMzM3NGNjMzI4NTFkNWRiOTI5ZWZiOTk4YTJkYWJmMGY2MiIsInB1YmxpY0tleURlciI6Ik1Db3dCUVlESzJWd0F5RUF1WUx2VDFjTVcvUVlFaDh5VVNIK2dNRVI5NXFLdG5GQWdOTXc3VFVkUWZBPSIsInB1YmxpY0tleUZpbmdlcnByaW50IjoiMTIyMDI4OTA5MDM0YmM0YWM2NmFmNWNiNGMwNjhmMmQ0YTMzNzRjYzMyODUxZDVkYjkyOWVmYjk5OGEyZGFiZjBmNjIiLCJzeW5jaHJvbml6ZXJJZCI6Imdsb2JhbC1kb21haW46OjEyMjBhYmNkIiwicGF5bG9hZEhleCI6IjEyMjBjOGY4Njg1NWIwZjZmM2UzNDAzYWZmODc4MWE0OWZkOWM3ZDU1NjI2OTkxMDEwNjljYWM3YTlmMTUxODU4NWE1IiwicGF5bG9hZEJhc2U2NCI6IkVpREkrR2hWc1BiejQwQTYvNGVCcEovWng5VldKcGtRRUduS3g2bnhVWVdGcFE9PSIsImlzc3VlZEF0IjoiMjAyNi0xMS0yNFQxMjowMDowMC4wMDBaIiwiZXhwaXJlc0F0IjoiMjAyNi0xMS0yNFQxMzowMDowMC4wMDBaIiwiY29udGV4dCI6eyJwYXJ0eUhpbnQiOiJhY21lIn19LCJzdGF0ZSI6eyJ0b3BvbG9neVRyYW5zYWN0aW9ucyI6WyJDdThCQ0FFUUFScm9BVXJsQVFwS1lXTnRaVG82TVRJeU1ESTRPVEE1TURNMFltTTBZV00yTm1GbU5XTmlOR013TmpobU1tUTBZVE16TnpSall6TXlPRFV4WkRWa1lqa3lPV1ZtWWprNU9HRXlaR0ZpWmpCbU5qSVFBUnBZQ2xKd1lYSjBhV05wY0dGdWRERTZPakV5TWpCaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaUVBSVlCQ0k3Q2pjUUJCb3NNQ293QlFZREsyVndBeUVBdVlMdlQxY01XL1FZRWg4eVVTSCtnTUVSOTVxS3RuRkFnTk13N1RVZFFmQXFBd0VGQkRBQkVBRVFIdz09Il0sInBhcnR5SGludCI6ImFjbWUiLCJvcmdhbml6YXRpb24iOnRydWUsInNpZ25lcnMiOiJkNDBjNzg0ODBlYTIzZmZlMGZhNjBkNWI3MTNlZTFkOTdlNzE3YjE2MTI5YjU5ZGNlOTVhMGY0MTg0YzAxNzQ2In19.e0n5jxKxZ1Q2SbpOvCCYMEaCXkUJDopeD0aGXN5sAdA",
+      "context": {
+        "partyHint": "acme"
+      }
+    }
+  }
+}

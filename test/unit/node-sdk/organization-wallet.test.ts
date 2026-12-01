@@ -45,9 +45,9 @@ import {
 import {
   cantonPrivyOrganizationTokenActions,
   type CantonLedgerRead,
-  type CantonPrivyOrganizationDraft,
 } from "../../../src/server.js";
 import {
+  type CantonPrivyOrganizationDraft,
   approveCantonPrivyOrganizationTransaction,
   openCantonPrivyOrganizationIntent,
   prepareCantonPrivyOrganizationTransaction,

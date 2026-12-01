@@ -30,14 +30,72 @@ import type {
   CantonPrivyOrganizationPartyStatus,
   CantonPrivyOrganizationPartyTicket,
 } from "./party.js";
-import type { CantonPrivyOrganizationTicket } from "./ticket.js";
+import type { CantonPrivyOrganizationTransactionTicket } from "./ticket.js";
 import type { OrganizationContext } from "./wallet.js";
 
+/**
+ * The errors that end a proposal for good (the intent ended unsigned or was superseded, and the backend closed the
+ * operation; or the ledger rejected the transaction). The facade's `status` returns them as its terminal states
+ * instead of throwing them; every other error is thrown.
+ */
+const TERMINAL = new WeakSet<object>();
+
+/** A proposal's final refusal, marked {@link terminal}. */
+function terminalError(
+  ...args: ConstructorParameters<typeof CantonPrivyError>
+): CantonPrivyError {
+  return terminal(new CantonPrivyError(...args));
+}
+
+/** Marks a proposal's final refusal (see {@link isTerminalError}), and returns it. */
+export function terminal<E extends object>(error: E): E {
+  TERMINAL.add(error);
+  return error;
+}
+
+/** Whether the error is a proposal's final refusal: nothing was submitted, and nothing can be any more. */
+export function isTerminalError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && TERMINAL.has(error);
+}
+
+/**
+ * How many of the quorum's members signed the intent, counted as Privy names them (user IDs in one canonical form,
+ * keys as canonical SPKI; each member once; a signer who is not a member never counts).
+ */
+export function signedMembers(
+  quorum: {
+    readonly userIds: readonly string[];
+    readonly authorizationPublicKeysDer: readonly string[];
+  },
+  approvals: readonly {
+    readonly signedUserIds: readonly string[];
+    readonly signedAuthorizationPublicKeysDer: readonly string[];
+  }[],
+): number {
+  const users = new Set(
+    approvals.flatMap((entry) => entry.signedUserIds.map(canonicalPrivyUserId)),
+  );
+  const keys = new Set(
+    approvals.flatMap((entry) =>
+      entry.signedAuthorizationPublicKeysDer.map(
+        (key) => canonicalP256Spki(key) ?? "",
+      ),
+    ),
+  );
+  const members = new Set(quorum.userIds.map(canonicalPrivyUserId));
+  return (
+    [...members].filter((userId) => users.has(userId)).length +
+    quorum.authorizationPublicKeysDer.filter((key) =>
+      keys.has(canonicalP256Spki(key) ?? key),
+    ).length
+  );
+}
+
 /** Where an organization's transaction stands. A rejected, expired or failed one is thrown instead (see below). */
-export type CantonPrivyOrganizationStatus =
+export type OrganizationTransactionStatus =
   | {
       readonly status: "pending";
-      readonly ticket: CantonPrivyOrganizationTicket;
+      readonly ticket: CantonPrivyOrganizationTransactionTicket;
       /** Privy's status: `pending` (waiting for approvals) or `processing` (signing). */
       readonly intentStatus: "pending" | "processing";
       /** When the prepared operation (and Privy's intent) expire, in Unix milliseconds. */
@@ -47,10 +105,14 @@ export type CantonPrivyOrganizationStatus =
         readonly threshold: number;
         readonly approved: number;
       }[];
+      /** How many of the wallet's current members signed, counted canonically. */
+      readonly signed: number;
+      /** The current quorum's threshold. */
+      readonly required: number;
     }
   | {
       readonly status: "executed";
-      readonly ticket: CantonPrivyOrganizationTicket;
+      readonly ticket: CantonPrivyOrganizationTransactionTicket;
       readonly commandId: string;
       readonly updateId: string;
       readonly completionOffset: number;
@@ -72,7 +134,7 @@ export async function organizationPartyStatus(
     case "processing":
       if (org.now() >= Date.parse(prepared.expiresAt)) {
         await closeOrganizationOperation(org, ticket, record, signal, "party");
-        throw new CantonPrivyError(
+        throw terminalError(
           "SIGNING_REQUEST_EXPIRED",
           "raw-sign",
           "The organization did not approve its party in time; nothing was allocated, and this proposal can no longer be.",
@@ -85,17 +147,19 @@ export async function organizationPartyStatus(
         intentStatus: record.status,
         expiresAtMs: Date.parse(prepared.expiresAt),
         approvals: approvalCounts(record.approvals),
+        signed: signedMembers(org.spec.keyQuorum, record.approvals),
+        required: org.spec.keyQuorum.threshold,
       });
     case "rejected":
       await closeOrganizationOperation(org, ticket, record, signal, "party");
-      throw new CantonPrivyError(
+      throw terminalError(
         "USER_REJECTED",
         "raw-sign",
         "The organization rejected its party; nothing was allocated, and this proposal can no longer be.",
       );
     case "expired":
       await closeOrganizationOperation(org, ticket, record, signal, "party");
-      throw new CantonPrivyError(
+      throw terminalError(
         "SIGNING_REQUEST_EXPIRED",
         "raw-sign",
         "The organization did not approve its party in time; nothing was allocated, and this proposal can no longer be.",
@@ -242,21 +306,7 @@ function currentSignersApproved(
   // Privy names a member without `did:privy:` in an intent and with it in the quorum (seen live on DevNet): user IDs
   // are compared in one form, keys as canonical SPKI. Each current member counts once, and a signer who is not a
   // current member (removed since the proposal, or never one) never counts.
-  const users = new Set(
-    approvals.flatMap((entry) => entry.signedUserIds.map(canonicalPrivyUserId)),
-  );
-  const keys = new Set(
-    approvals.flatMap((entry) =>
-      entry.signedAuthorizationPublicKeysDer.map(
-        (key) => canonicalP256Spki(key) ?? "",
-      ),
-    ),
-  );
-  const members = new Set(quorum.userIds.map(canonicalPrivyUserId));
-  const approved =
-    [...members].filter((userId) => users.has(userId)).length +
-    quorum.authorizationPublicKeysDer.filter((key) => keys.has(key)).length;
-  return approved >= quorum.threshold;
+  return signedMembers(quorum, approvals) >= quorum.threshold;
 }
 
 /**
@@ -276,14 +326,14 @@ function rawSignIntentFailed(
     ...(status !== undefined ? { privyStatus: status } : {}),
   };
   if (record.status === "failed" && status === 400) {
-    return new CantonPrivyError(
+    return terminalError(
       "PRIVY_POLICY_DENIED",
       "raw-sign",
       `Privy's policy for the wallet refused to sign ${subject} (HTTP 400); ${outcome}`,
       { safeContext },
     );
   }
-  return new CantonPrivyError(
+  return terminalError(
     "PRIVY_SIGNING_FAILED",
     "raw-sign",
     `Privy ${record.status === "failed" ? "failed to sign" : "dismissed"} ${subject}; ${outcome}`,
@@ -314,7 +364,7 @@ function signersSuperseded(
   operationId: string,
   kind: CantonPrivyOrganizationOperationKind,
 ): CantonPrivyError {
-  return new CantonPrivyError(
+  return terminalError(
     "STATE_CONFLICT",
     "raw-sign",
     kind === "party"
@@ -351,7 +401,7 @@ export async function closeOrganizationOperation(
     org.account,
     {
       action: "close",
-      ...(kind === "party" ? { kind } : {}),
+      kind,
       operationId: ticket.prepared.operationId,
       requestId: ticket.prepared.requestId,
       bindingToken: ticket.prepared.bindingToken,
@@ -366,10 +416,10 @@ export async function closeOrganizationOperation(
 /** The status the intent stands at: pending, or executed (submitting it now), or the refusal for any other end. */
 export async function organizationStatus(
   org: OrganizationContext,
-  ticket: CantonPrivyOrganizationTicket,
+  ticket: CantonPrivyOrganizationTransactionTicket,
   record: PrivyIntentRecord,
   signal: AbortSignal | undefined,
-): Promise<CantonPrivyOrganizationStatus> {
+): Promise<OrganizationTransactionStatus> {
   assertIntentMatches(record, org, ticket);
   const { prepared } = ticket;
   // One intent's unsigned end does not prove the operation was never submitted: another signature of the same
@@ -381,7 +431,7 @@ export async function organizationStatus(
     case "processing":
       if (org.now() >= Date.parse(prepared.expiresAt)) {
         await closeOrganizationOperation(org, ticket, record, signal);
-        throw new CantonPrivyError(
+        throw terminalError(
           "SIGNING_REQUEST_EXPIRED",
           "raw-sign",
           "The organization did not approve the transaction in time; nothing was submitted, and it can no longer be.",
@@ -393,17 +443,19 @@ export async function organizationStatus(
         intentStatus: record.status,
         expiresAtMs: Date.parse(prepared.expiresAt),
         approvals: approvalCounts(record.approvals),
+        signed: signedMembers(org.spec.keyQuorum, record.approvals),
+        required: org.spec.keyQuorum.threshold,
       });
     case "rejected":
       await closeOrganizationOperation(org, ticket, record, signal);
-      throw new CantonPrivyError(
+      throw terminalError(
         "USER_REJECTED",
         "raw-sign",
         "The organization rejected the transaction; nothing was submitted, and it can no longer be.",
       );
     case "expired":
       await closeOrganizationOperation(org, ticket, record, signal);
-      throw new CantonPrivyError(
+      throw terminalError(
         "SIGNING_REQUEST_EXPIRED",
         "raw-sign",
         "The organization did not approve the transaction in time; nothing was submitted, and it can no longer be.",
@@ -513,9 +565,10 @@ function organizationExecuteFailure(
 ): unknown {
   if (wasAbortedBeforeDispatch(error)) return error;
   if (error instanceof CantonProviderError) {
+    // The ledger's definite refusal ends the proposal: its operation is claimed, and nothing executed.
+    if (error.code === CODES.transactionRejected) return terminal(error);
     if (
       error.code === CODES.resourceUnavailable ||
-      error.code === CODES.transactionRejected ||
       error.data?.["submitted"] === false
     ) {
       return error;

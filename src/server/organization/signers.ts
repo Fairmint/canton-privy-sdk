@@ -82,6 +82,10 @@ export type CantonPrivyOrganizationSignersStatus =
         readonly threshold: number;
         readonly approved: number;
       }[];
+      /** How many members of `ticket.from` signed, counted canonically. */
+      readonly signed: number;
+      /** `ticket.from`'s threshold. */
+      readonly required: number;
     }
   | {
       readonly status: "executed";

@@ -1,0 +1,593 @@
+/**
+ * An organization's transaction proposal over a client-built submission (frozen "Organization action proposal"): the
+ * app sends what it means (`action`, no template IDs) and the one command its builder made; the SDK reads the command
+ * back, binds it to the action and the organization's party, checks the declared actions and sets the approval window
+ * from the action's deadline. Every refusal here comes before any Privy call. Server only.
+ */
+
+import type {
+  Cip103Command,
+  Cip103DisclosedContract,
+} from "../../core/cip103-types.js";
+import { CantonPrivyError } from "../../core/errors.js";
+import type {
+  CantonInstrumentId,
+  CantonTokenCommand,
+} from "../../core/token-actions.js";
+import {
+  hasOnlyKeys,
+  isBoundedIdentifier,
+  isRecord,
+  parseCip103Command,
+  parseCip103DisclosedContracts,
+} from "../../internal/cip103.js";
+import {
+  DA_MINT_OFFER_TEMPLATE,
+  TRANSFER_INSTRUCTION_INTERFACE,
+  parseCantonTokenCommand,
+} from "../../internal/token-wallet.js";
+import type { CantonLedgerPort } from "../backend/ports.js";
+import {
+  DEFAULT_BURN_WINDOW_MS,
+  DEFAULT_TRANSFER_WINDOW_MS,
+  MIN_PROPOSAL_TTL_MS,
+  TRANSFER_MAX_TTL_MS,
+  bindingMatches,
+  decimalUnits,
+  offerTtl,
+  settlementWindow,
+  transferTtl,
+  type CantonPrivyOrganizationTokenAction,
+  type CantonTokenActionRequest,
+  type OrganizationTokenActionRequest,
+} from "./token-actions.js";
+
+/** The most commands one organization submission carries (an action proposal carries exactly one). */
+export const MAX_ORGANIZATION_COMMANDS = 8;
+
+/** What a proposal is checked against: the organization's party and declared actions, the clock and the ledger. */
+export interface OrganizationProposalContext {
+  readonly partyId: string;
+  readonly actions: readonly CantonPrivyOrganizationTokenAction[];
+  readonly now: () => number;
+  /** The server's `organization.maxTtlMs`: the longest approval window. */
+  readonly maxTtlMs: number;
+  /** The server's ledger port: an offer's deadline is read through it. */
+  readonly ledger: Pick<CantonLedgerPort, "read">;
+}
+
+/** A submission ready to prepare: one command, its disclosed contracts, the approval window, the action it is. */
+export interface CheckedOrganizationSubmission {
+  readonly command: Cip103Command;
+  readonly disclosedContracts: readonly Cip103DisclosedContract[];
+  readonly ttlMs: number;
+  readonly action?: CantonPrivyOrganizationTokenAction;
+}
+
+const invalid = (message: string) =>
+  new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
+
+const mismatch = (message: string) =>
+  new CantonPrivyError("SUBMISSION_MISMATCH", "input", message);
+
+/**
+ * The approval window and deadline a transfer or burn request is built with: `executeBefore` (default: the end of the
+ * longest window plus 24 hours for a transfer, 7 days for a burn) must leave
+ * {@link CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS} after at least a minute of approval, else
+ * `INVALID_SIGNING_REQUEST`. A transfer's window is also at most {@link TRANSFER_MAX_TTL_MS}.
+ */
+export function organizationDeadline(
+  ctx: Pick<OrganizationProposalContext, "now" | "maxTtlMs">,
+  options: unknown,
+): { readonly executeBefore: Date; readonly ttlMs: number } {
+  if (
+    !isRecord(options) ||
+    !hasOnlyKeys(options, ["type", "executeBefore"]) ||
+    (options["type"] !== "transfer" && options["type"] !== "burn.request")
+  ) {
+    throw invalid(
+      'deadline takes { type: "transfer" | "burn.request", executeBefore? }.',
+    );
+  }
+  const given =
+    options["executeBefore"] === undefined
+      ? undefined
+      : readDate(options["executeBefore"], "executeBefore");
+  const transfer = options["type"] === "transfer";
+  const window = settlementWindow(
+    given,
+    ctx.now(),
+    transfer ? Math.min(ctx.maxTtlMs, TRANSFER_MAX_TTL_MS) : ctx.maxTtlMs,
+    transfer ? DEFAULT_TRANSFER_WINDOW_MS : DEFAULT_BURN_WINDOW_MS,
+  );
+  return Object.freeze({
+    executeBefore: window.executeBefore,
+    ttlMs: window.ttlMs,
+  });
+}
+
+/**
+ * Checks a transaction proposal before anything is asked of Privy or the backend: its shape, then, for an action
+ * proposal, the declared list (`POLICY_DENIED`), the one command read back and bound to the action and the party
+ * (`SUBMISSION_MISMATCH`), and the approval window from the action's deadline. A raw submission (no `action`) is judged
+ * by the server's command policy only, at prepare and again at execute.
+ */
+export async function checkOrganizationSubmission(
+  ctx: OrganizationProposalContext,
+  input: {
+    readonly action?: unknown;
+    readonly submission: unknown;
+    readonly ttlMs?: unknown;
+  },
+): Promise<CheckedOrganizationSubmission> {
+  const requestedTtl = readTtl(input.ttlMs, ctx.maxTtlMs);
+  const request =
+    input.action === undefined
+      ? undefined
+      : readTokenActionRequest(input.action, ctx.actions);
+  const { commands, disclosedContracts } = readSubmission(input.submission);
+  if (request === undefined) {
+    if (commands.length !== 1) {
+      // TODO(H1): the backend's prepare takes one command; lift this once its multi-command port (1..8) lands.
+      throw new CantonPrivyError(
+        "UNSUPPORTED_TRANSACTION",
+        "input",
+        "The server prepares one command per organization submission for now.",
+      );
+    }
+    return Object.freeze({
+      command: commands[0] as Cip103Command,
+      disclosedContracts,
+      ttlMs: requestedTtl ?? ctx.maxTtlMs,
+    });
+  }
+  if (commands.length !== 1) {
+    throw mismatch("An action proposal carries exactly one command.");
+  }
+  const command = commands[0] as Cip103Command;
+  const parsed = parseCantonTokenCommand(command);
+  if (parsed === null || parsed.action !== request.type) {
+    throw mismatch(
+      `The submission is not a ${request.type} command; nothing was proposed.`,
+    );
+  }
+  const at = ctx.now();
+  // A transfer's or burn's deadline: the one the app names, else the command's own (bound either way).
+  const executeBefore =
+    request.type === "transfer" || request.type === "burn.request"
+      ? (request.executeBefore ?? commandDeadline(parsed))
+      : undefined;
+  if (!bindingMatches(parsed, request, ctx.partyId, executeBefore)) {
+    throw mismatch(
+      `The submission is not exactly the ${request.type} asked for (its contract, party, receiver, amount, instrument, deadline or text differ); nothing was proposed.`,
+    );
+  }
+  let ttlMs = ctx.maxTtlMs;
+  switch (request.type) {
+    case "transfer": {
+      ttlMs = settlementWindow(
+        executeBefore,
+        at,
+        Math.min(ctx.maxTtlMs, TRANSFER_MAX_TTL_MS),
+        DEFAULT_TRANSFER_WINDOW_MS,
+      ).ttlMs;
+      if (parsed.action === "transfer") {
+        ttlMs = transferTtl(parsed.requestedAt, at, ttlMs);
+      }
+      break;
+    }
+    case "burn.request":
+      ttlMs = settlementWindow(
+        executeBefore,
+        at,
+        ctx.maxTtlMs,
+        DEFAULT_BURN_WINDOW_MS,
+      ).ttlMs;
+      break;
+    case "transfer.accept":
+    case "transfer.reject":
+    case "mintOffer.accept":
+    case "mintOffer.reject": {
+      const offer = request.type.startsWith("mintOffer")
+        ? "mint offer"
+        : "transfer offer";
+      const contractId =
+        "mintOfferCid" in request
+          ? request.mintOfferCid
+          : "transferOfferCid" in request
+            ? request.transferOfferCid
+            : "";
+      const deadline = await readOfferDeadline(
+        ctx.ledger,
+        ctx.partyId,
+        offer,
+        contractId,
+      );
+      ttlMs = offerTtl(deadline, ctx.now(), ctx.maxTtlMs, offer);
+      break;
+    }
+    default:
+      break;
+  }
+  return Object.freeze({
+    command,
+    disclosedContracts,
+    ttlMs: Math.min(ttlMs, requestedTtl ?? ttlMs),
+    action: request.type,
+  });
+}
+
+function commandDeadline(command: CantonTokenCommand): Date | undefined {
+  if (command.action !== "transfer" && command.action !== "burn.request") {
+    return undefined;
+  }
+  const at = Date.parse(command.executeBefore);
+  return Number.isFinite(at) ? new Date(at) : undefined;
+}
+
+function readTtl(value: unknown, maxTtlMs: number): number | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    value < MIN_PROPOSAL_TTL_MS ||
+    value > maxTtlMs
+  ) {
+    throw invalid(
+      "ttlMs must be an integer from 1 minute to the server's organization.maxTtlMs (24 hours at most).",
+    );
+  }
+  return value;
+}
+
+function readSubmission(value: unknown): {
+  readonly commands: readonly Cip103Command[];
+  readonly disclosedContracts: readonly Cip103DisclosedContract[];
+} {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ["commands", "disclosedContracts"]) ||
+    !Array.isArray(value["commands"]) ||
+    value["commands"].length === 0 ||
+    value["commands"].length > MAX_ORGANIZATION_COMMANDS
+  ) {
+    throw invalid(
+      `submission takes { commands (1 to ${String(MAX_ORGANIZATION_COMMANDS)} Ledger API commands), disclosedContracts? }.`,
+    );
+  }
+  const commands: Cip103Command[] = [];
+  for (const item of value["commands"] as readonly unknown[]) {
+    const command = parseCip103Command(item);
+    if (!command) throw invalid("submission.commands has an invalid command.");
+    commands.push(command);
+  }
+  const disclosed =
+    value["disclosedContracts"] === undefined
+      ? []
+      : parseCip103DisclosedContracts(value["disclosedContracts"]);
+  if (!disclosed) throw invalid("submission.disclosedContracts is invalid.");
+  return {
+    commands: Object.freeze(commands),
+    disclosedContracts: Object.freeze([...disclosed]),
+  };
+}
+
+function readDate(value: unknown, label: string): Date {
+  if (!(value instanceof Date) || !Number.isFinite(value.getTime())) {
+    throw invalid(`${label} must be a valid Date.`);
+  }
+  return new Date(value.getTime());
+}
+
+function readParty(value: unknown, label: string): string {
+  if (typeof value !== "string" || !isBoundedIdentifier(value)) {
+    throw invalid(`action.${label} must be a party ID.`);
+  }
+  return value;
+}
+
+function readContractId(value: unknown): string {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > 512 ||
+    !/^[0-9a-f]+$/u.test(value)
+  ) {
+    throw invalid("action.contractId must be a contract ID.");
+  }
+  return value;
+}
+
+function readAmount(value: unknown): string {
+  if (typeof value !== "string" || decimalUnits(value) === null) {
+    throw invalid(
+      "action.amount must be a positive decimal with at most 10 places.",
+    );
+  }
+  return value;
+}
+
+function readInstrument(value: unknown): CantonInstrumentId {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ["admin", "id"]) ||
+    typeof value["admin"] !== "string" ||
+    !isBoundedIdentifier(value["admin"]) ||
+    typeof value["id"] !== "string" ||
+    !isBoundedIdentifier(value["id"])
+  ) {
+    throw invalid("action.instrumentId must be { admin, id }.");
+  }
+  return Object.freeze({ admin: value["admin"], id: value["id"] });
+}
+
+function readText(value: unknown, label: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.length > 512) {
+    throw invalid(`action.${label} must be text.`);
+  }
+  return value;
+}
+
+/**
+ * The app's action, checked (`INVALID_SIGNING_REQUEST` for a malformed one) and declared (`POLICY_DENIED` for an
+ * action outside the organization's list), as the internal request {@link bindingMatches} binds a command to.
+ */
+export function readTokenActionRequest(
+  value: unknown,
+  actions: readonly CantonPrivyOrganizationTokenAction[],
+): OrganizationTokenActionRequest {
+  const type = isRecord(value) ? value["type"] : undefined;
+  if (!isRecord(value) || typeof type !== "string") {
+    throw invalid("action must be { type, ... } (a CantonTokenActionRequest).");
+  }
+  const only = (...keys: string[]) => {
+    if (!hasOnlyKeys(value, ["type", ...keys])) {
+      throw invalid(`A ${type} action takes ${keys.join(", ")}.`);
+    }
+  };
+  let request: OrganizationTokenActionRequest;
+  switch (type as CantonTokenActionRequest["type"]) {
+    case "transfer.accept":
+    case "transfer.reject":
+    case "transfer.withdraw":
+      only("contractId");
+      request = {
+        type: type as "transfer.accept",
+        transferOfferCid: readContractId(value["contractId"]),
+      };
+      break;
+    case "mintOffer.accept":
+      only("contractId");
+      request = {
+        type: "mintOffer.accept",
+        mintOfferCid: readContractId(value["contractId"]),
+      };
+      break;
+    case "mintOffer.reject": {
+      only("contractId", "reason");
+      const reason = readText(value["reason"], "reason");
+      request = {
+        type: "mintOffer.reject",
+        mintOfferCid: readContractId(value["contractId"]),
+        ...(reason !== undefined ? { reason } : {}),
+      };
+      break;
+    }
+    case "burn.cancel":
+      only("contractId");
+      request = {
+        type: "burn.cancel",
+        burnRequestCid: readContractId(value["contractId"]),
+      };
+      break;
+    case "preapproval.remove":
+      only("contractId");
+      request = {
+        type: "preapproval.remove",
+        preapprovalCid: readContractId(value["contractId"]),
+      };
+      break;
+    case "preapproval.create": {
+      only("instrumentAdmin", "instrumentIds");
+      const ids: unknown = value["instrumentIds"];
+      if (
+        !Array.isArray(ids) ||
+        ids.length > 10 ||
+        !ids.every(
+          (id: unknown) => typeof id === "string" && isBoundedIdentifier(id),
+        ) ||
+        new Set(ids).size !== ids.length
+      ) {
+        throw invalid(
+          "action.instrumentIds must be up to 10 distinct instrument IDs.",
+        );
+      }
+      request = {
+        type: "preapproval.create",
+        instrumentAdmin: readParty(value["instrumentAdmin"], "instrumentAdmin"),
+        instrumentIds: Object.freeze([...(ids as string[])]),
+      };
+      break;
+    }
+    case "transfer": {
+      only("receiver", "amount", "instrumentId", "executeBefore", "memo");
+      const memo = readText(value["memo"], "memo");
+      request = {
+        type: "transfer",
+        receiver: readParty(value["receiver"], "receiver"),
+        amount: readAmount(value["amount"]),
+        instrumentId: readInstrument(value["instrumentId"]),
+        requirePreapproval: false,
+        ...(memo !== undefined ? { memo } : {}),
+        ...(value["executeBefore"] !== undefined
+          ? { executeBefore: readDate(value["executeBefore"], "executeBefore") }
+          : {}),
+      };
+      break;
+    }
+    case "burn.request": {
+      only("amount", "instrumentId", "executeBefore", "reference");
+      const reference = readText(value["reference"], "reference");
+      request = {
+        type: "burn.request",
+        amount: readAmount(value["amount"]),
+        instrumentId: readInstrument(value["instrumentId"]),
+        ...(reference !== undefined ? { reference } : {}),
+        ...(value["executeBefore"] !== undefined
+          ? { executeBefore: readDate(value["executeBefore"], "executeBefore") }
+          : {}),
+      };
+      break;
+    }
+    default:
+      throw invalid(`Unknown organization action: ${type.slice(0, 40)}.`);
+  }
+  if (!actions.includes(request.type)) {
+    throw new CantonPrivyError(
+      "POLICY_DENIED",
+      "policy",
+      `${request.type} is not one of the organization's declared actions.`,
+      { safeContext: { action: request.type } },
+    );
+  }
+  return request;
+}
+
+/**
+ * An offer's deadline (`executeBefore`), read through the ledger port at the ledger end: a mint offer's from its
+ * `MintOffer` contract, a transfer offer's from its `TransferInstruction` interface view. An offer not active for the
+ * party is `STATE_CONFLICT`; a failed or unreadable read refuses (nothing was proposed).
+ */
+export async function readOfferDeadline(
+  ledger: Pick<CantonLedgerPort, "read">,
+  partyId: string,
+  offer: "mint offer" | "transfer offer",
+  contractId: string,
+): Promise<string> {
+  const unreadable = (cause?: unknown) =>
+    new CantonPrivyError(
+      "TRANSPORT_INVALID_RESPONSE",
+      "transport",
+      `The ${offer}'s deadline could not be read from the ledger; nothing was proposed.`,
+      {
+        outcome: "not-submitted",
+        ...(cause !== undefined ? { cause } : {}),
+      },
+    );
+  const read = async (
+    input: Parameters<CantonLedgerPort["read"]>[0],
+  ): Promise<unknown> => {
+    try {
+      return await ledger.read(input);
+    } catch (cause) {
+      throw new CantonPrivyError(
+        "TRANSPORT_FAILED",
+        "transport",
+        `The ledger could not be read for the ${offer}; nothing was proposed.`,
+        { outcome: "not-submitted", retryable: true, cause },
+      );
+    }
+  };
+  const end = await read({
+    requestMethod: "get",
+    resource: "/v2/state/ledger-end",
+  });
+  const offset = isRecord(end) ? end["offset"] : undefined;
+  if (
+    typeof offset !== "number" ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0
+  ) {
+    throw unreadable();
+  }
+  const mint = offer === "mint offer";
+  const filter = mint
+    ? {
+        identifierFilter: {
+          TemplateFilter: {
+            value: {
+              templateId: DA_MINT_OFFER_TEMPLATE,
+              includeCreatedEventBlob: false,
+            },
+          },
+        },
+      }
+    : {
+        identifierFilter: {
+          InterfaceFilter: {
+            value: {
+              interfaceId: TRANSFER_INSTRUCTION_INTERFACE,
+              includeInterfaceView: true,
+              includeCreatedEventBlob: false,
+            },
+          },
+        },
+      };
+  const entries = await read({
+    requestMethod: "post",
+    resource: "/v2/state/active-contracts",
+    body: {
+      activeAtOffset: offset,
+      eventFormat: {
+        verbose: false,
+        filtersByParty: { [partyId]: { cumulative: [filter] } },
+      },
+    },
+  });
+  if (!Array.isArray(entries)) throw unreadable();
+  for (const entry of entries as readonly unknown[]) {
+    const contractEntry = isRecord(entry) ? entry["contractEntry"] : undefined;
+    const active = isRecord(contractEntry)
+      ? contractEntry["JsActiveContract"]
+      : undefined;
+    const created = isRecord(active) ? active["createdEvent"] : undefined;
+    if (!isRecord(created) || created["contractId"] !== contractId) continue;
+    const deadline = mint
+      ? mintOfferDeadline(created)
+      : transferOfferDeadline(created);
+    if (deadline === undefined) throw unreadable();
+    return deadline;
+  }
+  throw new CantonPrivyError(
+    "STATE_CONFLICT",
+    "state",
+    `That ${offer} is not active for the organization's party.`,
+  );
+}
+
+function mintOfferDeadline(
+  created: Readonly<Record<string, unknown>>,
+): string | undefined {
+  const args = created["createArgument"];
+  const mint = isRecord(args) ? args["mint"] : undefined;
+  const at = isRecord(mint) ? mint["executeBefore"] : undefined;
+  return typeof at === "string" && Number.isFinite(Date.parse(at))
+    ? at
+    : undefined;
+}
+
+function transferOfferDeadline(
+  created: Readonly<Record<string, unknown>>,
+): string | undefined {
+  const views = created["interfaceViews"];
+  const suffix = TRANSFER_INSTRUCTION_INTERFACE.slice(
+    TRANSFER_INSTRUCTION_INTERFACE.indexOf(":"),
+  );
+  if (Array.isArray(views)) {
+    for (const view of views as readonly unknown[]) {
+      if (
+        !isRecord(view) ||
+        typeof view["interfaceId"] !== "string" ||
+        !view["interfaceId"].endsWith(suffix)
+      ) {
+        continue;
+      }
+      const value = view["viewValue"];
+      const transfer = isRecord(value) ? value["transfer"] : undefined;
+      const at = isRecord(transfer) ? transfer["executeBefore"] : undefined;
+      if (typeof at === "string" && Number.isFinite(Date.parse(at))) return at;
+    }
+  }
+  return undefined;
+}

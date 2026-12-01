@@ -42,13 +42,14 @@ import {
   readIntent,
 } from "./intent.js";
 import {
-  type CantonPrivyOrganizationStatus,
+  type OrganizationTransactionStatus,
   closeOrganizationOperation,
   organizationStatus,
 } from "./status.js";
+import type { CantonPrivyOrganizationTokenAction } from "./token-actions.js";
 import {
   authenticateOrganizationTicket,
-  type CantonPrivyOrganizationTicket,
+  type CantonPrivyOrganizationTransactionTicket,
   closedOrSubmitted,
   parseOrganizationDraft,
   parseOrganizationTicket,
@@ -110,7 +111,7 @@ export type CantonPrivyOrganizationTransactionOptions<TAuth> =
  */
 export async function proposeCantonPrivyOrganizationTransaction<TAuth>(
   options: CantonPrivyOrganizationTransactionOptions<TAuth>,
-): Promise<CantonPrivyOrganizationStatus> {
+): Promise<OrganizationTransactionStatus> {
   const draft = await prepareCantonPrivyOrganizationTransaction(options);
   return openCantonPrivyOrganizationIntent({ ...options, draft });
 }
@@ -235,6 +236,8 @@ export async function prepareCantonPrivyOrganizationTransaction<TAuth>(
 export type OpenCantonPrivyOrganizationIntentOptions<TAuth> =
   CantonPrivyOrganizationOptions<TAuth> & {
     readonly draft: CantonPrivyOrganizationDraft;
+    /** The token action the draft was proposed as, written into the ticket (see its `action`). */
+    readonly action?: CantonPrivyOrganizationTokenAction;
   };
 
 /**
@@ -254,7 +257,7 @@ export type OpenCantonPrivyOrganizationIntentOptions<TAuth> =
  */
 export async function openCantonPrivyOrganizationIntent<TAuth>(
   options: OpenCantonPrivyOrganizationIntentOptions<TAuth>,
-): Promise<CantonPrivyOrganizationStatus> {
+): Promise<OrganizationTransactionStatus> {
   const org = await openOrganization(options, [
     "createRawSignIntent",
     "getIntent",
@@ -294,10 +297,12 @@ export async function openCantonPrivyOrganizationIntent<TAuth>(
     options.signal,
     "The Privy intent could not be created.",
   );
-  const ticket: CantonPrivyOrganizationTicket = Object.freeze({
+  const ticket: CantonPrivyOrganizationTransactionTicket = Object.freeze({
     version: 1,
+    kind: "transaction",
     walletId: org.wallet.walletId,
     intentId: record.intentId,
+    ...(options.action !== undefined ? { action: options.action } : {}),
     prepared,
   });
   return organizationStatus(org, ticket, record, options.signal);
@@ -306,7 +311,7 @@ export async function openCantonPrivyOrganizationIntent<TAuth>(
 /** The options of `server.organization(spec).resumeTransaction()`. */
 export type ResumeCantonPrivyOrganizationTransactionOptions<TAuth> =
   CantonPrivyOrganizationOptions<TAuth> & {
-    readonly ticket: CantonPrivyOrganizationTicket;
+    readonly ticket: CantonPrivyOrganizationTransactionTicket;
   };
 
 /**
@@ -331,7 +336,7 @@ export type ResumeCantonPrivyOrganizationTransactionOptions<TAuth> =
  */
 export async function resumeCantonPrivyOrganizationTransaction<TAuth>(
   options: ResumeCantonPrivyOrganizationTransactionOptions<TAuth>,
-): Promise<CantonPrivyOrganizationStatus> {
+): Promise<OrganizationTransactionStatus> {
   const org = await openOrganization(options, ["getIntent"]);
   // The operation as the binding token authenticates it (expired or not): every later decision reads it, never the
   // ticket's own fields.
@@ -348,7 +353,7 @@ export async function resumeCantonPrivyOrganizationTransaction<TAuth>(
 /** The options of `server.organization(spec).approveTransaction()`. */
 export type ApproveCantonPrivyOrganizationTransactionOptions<TAuth> =
   CantonPrivyOrganizationOptions<TAuth> & {
-    readonly ticket: CantonPrivyOrganizationTicket;
+    readonly ticket: CantonPrivyOrganizationTransactionTicket;
     readonly approval: CantonPrivyOrganizationApproval;
   };
 
@@ -365,7 +370,7 @@ export type ApproveCantonPrivyOrganizationTransactionOptions<TAuth> =
  */
 export async function approveCantonPrivyOrganizationTransaction<TAuth>(
   options: ApproveCantonPrivyOrganizationTransactionOptions<TAuth>,
-): Promise<CantonPrivyOrganizationStatus> {
+): Promise<OrganizationTransactionStatus> {
   const org = await openOrganization(options, ["getIntent", "authorizeIntent"]);
   const stored = parseOrganizationTicket(options.ticket, org);
   const approver = readApprover(org, options.approval);
@@ -447,7 +452,7 @@ export async function authorizeIntentFor(
 /** The options of `server.organization(spec).rejectTransaction()`. */
 export type RejectCantonPrivyOrganizationTransactionOptions<TAuth> =
   CantonPrivyOrganizationOptions<TAuth> & {
-    readonly ticket: CantonPrivyOrganizationTicket;
+    readonly ticket: CantonPrivyOrganizationTransactionTicket;
   };
 
 /**

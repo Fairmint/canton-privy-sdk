@@ -1,0 +1,461 @@
+/**
+ * `server.organization(spec)`: one `propose`, `status`, `approve` and `reject` for every ticket kind, the ticket
+ * format (golden vectors in test/vectors/tickets/) and the internal derivations (test/vectors/derivations/).
+ */
+import { readFileSync, readdirSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
+import { deriveCantonPrivyStableId } from "../../../../src/index.js";
+import type {
+  CantonPrivyOrganizationTicket,
+  PrivyKeyQuorumOwner,
+} from "../../../../src/server.js";
+import { managedWalletExternalId } from "../../../../src/server/managed/wallet.js";
+import { parseOrganizationPartyTicket } from "../../../../src/server/organization/party.js";
+import { parseSignersTicket } from "../../../../src/server/organization/signers-intent.js";
+import {
+  ORGANIZATION_TICKET_FIELDS,
+  organizationTicketKind,
+  parseOrganizationTicket,
+} from "../../../../src/server/organization/ticket.js";
+import type { OrganizationContext } from "../../../../src/server/organization/wallet.js";
+import {
+  ALICE,
+  BOB,
+  CAROL,
+  HOUR,
+  JWTS,
+  NOW,
+  setup,
+  type OrganizationEnv,
+} from "../../../support/privy-organization.js";
+
+const MINT_OFFER =
+  "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer";
+const DAVE = "did:privy:dave";
+
+const mintOffer = (contractId = "00d1") => ({
+  ExerciseCommand: {
+    templateId: MINT_OFFER,
+    contractId,
+    choice: "MintOffer_Accept",
+    choiceArgument: {
+      extraArgs: { context: { values: {} }, meta: { values: {} } },
+    },
+  },
+});
+
+interface TicketVector {
+  readonly context: {
+    readonly walletId: string;
+    readonly audience: string;
+    readonly partyId: string;
+    readonly publicKeyDer: string;
+    readonly keyQuorum: PrivyKeyQuorumOwner;
+  };
+  readonly ticket: CantonPrivyOrganizationTicket;
+}
+
+const VECTORS = new URL("../../../vectors/", import.meta.url);
+
+function ticketVectors(): readonly (readonly [string, TicketVector])[] {
+  const directory = new URL("tickets/", VECTORS);
+  return readdirSync(directory)
+    .filter((name) => name.endsWith(".json"))
+    .sort()
+    .map((name) => {
+      const text = readFileSync(new URL(name, directory), "utf8");
+      return [name, JSON.parse(text) as TicketVector] as const;
+    });
+}
+
+/** Decodes a stored ticket with the parser of its kind, as every facade call does first. */
+function decode(vector: TicketVector): CantonPrivyOrganizationTicket {
+  const { context } = vector;
+  const org = {
+    wallet: { walletId: context.walletId },
+    audience: context.audience,
+    account: { partyId: context.partyId, publicKeyDer: context.publicKeyDer },
+    spec: { keyQuorum: context.keyQuorum },
+  } as unknown as OrganizationContext;
+  switch (organizationTicketKind(vector.ticket)) {
+    case "transaction":
+      return parseOrganizationTicket(vector.ticket, org);
+    case "party":
+      return parseOrganizationPartyTicket(vector.ticket, org);
+    case "signers":
+      return parseSignersTicket(
+        vector.ticket,
+        org as unknown as Parameters<typeof parseSignersTicket>[1],
+        false,
+      );
+  }
+}
+
+/** The structure of a JSON value: every key path, in order, with its value's type. */
+function shape(value: unknown, path = ""): string[] {
+  if (Array.isArray(value)) {
+    return [
+      `${path}:array`,
+      ...(value.length > 0 ? shape(value[0], `${path}[]`) : []),
+    ];
+  }
+  if (typeof value === "object" && value !== null) {
+    return Object.entries(value).flatMap(([key, item]) =>
+      shape(item, `${path}.${key}`),
+    );
+  }
+  return [`${path}:${typeof value}`];
+}
+
+describe("organization tickets (golden vectors)", () => {
+  it("has a vector of every kind, and each kind's field order is frozen", () => {
+    expect(ticketVectors().map(([name]) => name)).toEqual([
+      "party.json",
+      "signers.json",
+      "transaction-action.json",
+      "transaction-raw.json",
+    ]);
+    // Changing a ticket's format is a breaking change for every stored proposal: this list moves only with a version.
+    expect(ORGANIZATION_TICKET_FIELDS).toEqual({
+      transaction: [
+        "version",
+        "kind",
+        "walletId",
+        "intentId",
+        "action",
+        "prepared",
+      ],
+      party: ["version", "kind", "walletId", "intentId", "prepared"],
+      signers: ["version", "kind", "walletId", "intentId", "from", "to"],
+    });
+  });
+
+  it.each(ticketVectors())(
+    "decodes %s and encodes it back exactly (fields, order and values)",
+    (_name, vector) => {
+      const decoded = decode(vector);
+      expect(decoded.version).toBe(1);
+      // What the app stores is JSON.stringify(ticket): the decoded ticket must encode to exactly the stored text.
+      expect(JSON.stringify(decoded)).toBe(JSON.stringify(vector.ticket));
+      expect(Object.keys(decoded)).toEqual(
+        ORGANIZATION_TICKET_FIELDS[decoded.kind].filter((field) =>
+          Object.hasOwn(decoded, field),
+        ),
+      );
+    },
+  );
+
+  it("refuses a vector of another version, kind or with an unknown field", () => {
+    for (const [, vector] of ticketVectors()) {
+      for (const bad of [
+        { ...vector.ticket, version: 2 },
+        { ...vector.ticket, kind: "other" },
+        { ...vector.ticket, extra: true },
+      ]) {
+        expect(() => decode({ ...vector, ticket: bad as never })).toThrow(
+          expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }) as Error,
+        );
+      }
+    }
+  });
+
+  it("writes tickets in exactly the vectors' format", async () => {
+    const env = await setup({ appKeyMember: false });
+    env.ledger.read.mockImplementation(async (input) =>
+      input.requestMethod === "get"
+        ? { offset: 5 }
+        : [
+            {
+              contractEntry: {
+                JsActiveContract: {
+                  createdEvent: {
+                    contractId: "00d1",
+                    createArgument: {
+                      mint: {
+                        executeBefore: new Date(NOW + 48 * HOUR).toISOString(),
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          ],
+    );
+    const org = env.server.organization({
+      wallet: env.spec,
+      partyId: env.partyId,
+      auth: { userId: ALICE },
+      authorizeSigners: () => true,
+    });
+    const fresh: Record<string, CantonPrivyOrganizationTicket> = {
+      "transaction-action.json": await org.propose({
+        kind: "transaction",
+        action: { type: "mintOffer.accept", contractId: "00d1" },
+        submission: { commands: [mintOffer("00d1")] },
+      }),
+      "transaction-raw.json": await org.propose({
+        kind: "transaction",
+        submission: { commands: [mintOffer("00d2")] },
+        ttlMs: HOUR,
+      }),
+      "signers.json": await org.propose({
+        kind: "signers",
+        to: { userIds: [ALICE, BOB], threshold: 2 },
+        ttlMs: HOUR,
+      }),
+      "party.json": await env.server
+        .organization({ wallet: env.spec, auth: { userId: ALICE } })
+        .propose({ kind: "party", partyHint: "acme", ttlMs: HOUR }),
+    };
+    for (const [name, vector] of ticketVectors()) {
+      expect(shape(fresh[name]), name).toEqual(shape(vector.ticket));
+    }
+  });
+});
+
+describe("internal derivations (golden vectors)", () => {
+  const vectors = JSON.parse(
+    readFileSync(new URL("derivations/stable-ids.json", VECTORS), "utf8"),
+  ) as readonly {
+    readonly name: string;
+    readonly prefix: string;
+    readonly parts: readonly string[];
+    readonly id: string;
+  }[];
+
+  it.each(vectors.map((vector) => [vector.name, vector] as const))(
+    "derives %s exactly",
+    (_name, vector) => {
+      expect(deriveCantonPrivyStableId(vector.prefix, vector.parts)).toBe(
+        vector.id,
+      );
+      if (vector.prefix === "canton_privy") {
+        expect(managedWalletExternalId(vector.parts[0] as string)).toBe(
+          vector.id,
+        );
+      }
+    },
+  );
+
+  it("finds an organization's wallet by the derived external ID", async () => {
+    const env = await setup();
+    const expected = vectors.find(
+      (vector) =>
+        vector.prefix === "canton_privy" &&
+        vector.parts[0] === env.spec.resourceKey,
+    )?.id;
+    expect(expected).toBeDefined();
+    await env.server.organization({ wallet: env.spec }).createWallet();
+    expect(env.privy.adapter.findWalletByExternalId).toHaveBeenCalledWith(
+      expect.objectContaining({ externalId: expected }),
+    );
+  });
+});
+
+describe("server.organization(spec): party proposals", () => {
+  const orgFor = (env: OrganizationEnv, userId: string, partyId?: string) =>
+    env.server.organization({
+      wallet: env.spec,
+      ...(partyId !== undefined ? { partyId } : {}),
+      auth: { userId },
+    });
+
+  it("proposes the party, counts approvals and allocates it on the one that meets the threshold", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await orgFor(env, ALICE).propose({
+      kind: "party",
+      partyHint: "acme",
+    });
+    expect(ticket).toMatchObject({ version: 1, kind: "party" });
+    if (ticket.kind !== "party") throw new Error("expected a party ticket");
+    // The default window: the server's organization.maxPartyTtlMs (72 hours).
+    expect(Date.parse(ticket.prepared.expiresAt)).toBe(NOW + 72 * HOUR);
+    await expect(orgFor(env, "job").status(ticket)).resolves.toEqual({
+      state: "pending",
+      approvals: 0,
+      required: 2,
+      expiresAtMs: NOW + 72 * HOUR,
+    });
+    await expect(
+      orgFor(env, ALICE).approve(ticket, {
+        userId: ALICE,
+        jwt: JWTS[ALICE] as string,
+      }),
+    ).resolves.toMatchObject({ state: "pending", approvals: 1 });
+    await expect(
+      orgFor(env, CAROL).approve(ticket, {
+        userId: CAROL,
+        jwt: JWTS[CAROL] as string,
+      }),
+    ).resolves.toEqual({
+      state: "executed",
+      kind: "party",
+      partyId: env.partyId,
+      outcome: "created",
+    });
+    // Proposing again finds the party: nothing is proposed.
+    await expect(
+      orgFor(env, ALICE, env.partyId).propose({ kind: "party" }),
+    ).rejects.toMatchObject({
+      code: "STATE_CONFLICT",
+      safeContext: { partyId: env.partyId },
+    });
+  });
+
+  it("takes the hint from the spec's partyId, refuses another, and refuses none", async () => {
+    const env = await setup();
+    await expect(
+      orgFor(env, ALICE, env.partyId).propose({ kind: "party", ttlMs: HOUR }),
+    ).resolves.toMatchObject({ kind: "party" });
+    await expect(
+      orgFor(env, ALICE, env.partyId).propose({
+        kind: "party",
+        partyHint: "other",
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    await expect(
+      orgFor(env, ALICE).propose({ kind: "party" }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+  });
+
+  it("returns a rejection as its terminal state", async () => {
+    const env = await setup();
+    const ticket = await orgFor(env, ALICE).propose({
+      kind: "party",
+      partyHint: "acme",
+      ttlMs: HOUR,
+    });
+    await expect(orgFor(env, ALICE).reject(ticket)).resolves.toEqual({
+      state: "rejected",
+      code: "USER_REJECTED",
+    });
+    expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+  });
+});
+
+describe("server.organization(spec): signers changes", () => {
+  const orgFor = (
+    env: OrganizationEnv,
+    authorizeSigners?: (input: { readonly action: string }) => boolean,
+    keyQuorum?: PrivyKeyQuorumOwner,
+  ) =>
+    env.server.organization({
+      wallet: {
+        ...env.spec,
+        ...(keyQuorum !== undefined ? { keyQuorum } : {}),
+      },
+      partyId: env.partyId,
+      ...(authorizeSigners !== undefined ? { authorizeSigners } : {}),
+    });
+
+  it("proposes users, keys and threshold, and adopts the change on the approval that meets the threshold", async () => {
+    const env = await setup({ appKeyMember: false });
+    const actor = vi.fn(() => true);
+    const ticket = await orgFor(env, actor).propose({
+      kind: "signers",
+      to: { userIds: [ALICE, CAROL, DAVE], threshold: 2 },
+    });
+    expect(ticket).toMatchObject({
+      version: 1,
+      kind: "signers",
+      to: {
+        keyQuorumId: "kq-acme",
+        userIds: [ALICE, CAROL, DAVE],
+        authorizationPublicKeysDer: [],
+        threshold: 2,
+      },
+    });
+    // The default window: 72 hours, Privy's longest intent expiry.
+    expect(env.privy.adapter.createKeyQuorumUpdateIntent).toHaveBeenCalledWith(
+      expect.objectContaining({ expiresAtMs: NOW + 72 * HOUR }),
+    );
+    await expect(
+      orgFor(env, actor).approve(ticket, {
+        userId: ALICE,
+        jwt: JWTS[ALICE] as string,
+      }),
+    ).resolves.toMatchObject({ state: "pending", approvals: 1, required: 2 });
+    const executed = await orgFor(env, actor).approve(ticket, {
+      userId: BOB,
+      jwt: JWTS[BOB] as string,
+    });
+    expect(executed).toMatchObject({
+      state: "executed",
+      kind: "signers",
+      keyQuorum: { userIds: [ALICE, CAROL, DAVE], threshold: 2 },
+      supersededIntentIds: [],
+    });
+    expect(actor).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "propose" }),
+      expect.anything(),
+    );
+  });
+
+  it("is denied without the spec's authorizeSigners or when it refuses, before Privy is asked", async () => {
+    const env = await setup({ appKeyMember: false });
+    await expect(
+      orgFor(env).propose({
+        kind: "signers",
+        to: { userIds: [ALICE, CAROL], threshold: 1 },
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      message: expect.stringContaining("authorizeSigners") as unknown,
+    });
+    await expect(
+      orgFor(env, () => false).propose({
+        kind: "signers",
+        to: { userIds: [ALICE, CAROL], threshold: 1 },
+      }),
+    ).rejects.toMatchObject({ code: "MANAGED_POLICY_DENIED" });
+    expect(
+      env.privy.adapter.createKeyQuorumUpdateIntent,
+    ).not.toHaveBeenCalled();
+    await expect(
+      orgFor(env, () => true).propose({
+        kind: "signers",
+        to: { userIds: [ALICE], threshold: 1, extra: 1 } as never,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+  });
+
+  it("returns a rejected change as its terminal state", async () => {
+    const env = await setup({ appKeyMember: false });
+    const org = orgFor(env, () => true);
+    const ticket = await org.propose({
+      kind: "signers",
+      to: { userIds: [ALICE, BOB], threshold: 2 },
+      ttlMs: HOUR,
+    });
+    await expect(org.reject(ticket)).resolves.toEqual({
+      state: "rejected",
+      code: "USER_REJECTED",
+    });
+    await expect(org.status(ticket)).resolves.toEqual({
+      state: "rejected",
+      code: "USER_REJECTED",
+    });
+    env.advance(2 * HOUR);
+    const expiring = await org.propose({
+      kind: "signers",
+      to: { userIds: [ALICE, CAROL], threshold: 2 },
+      ttlMs: HOUR,
+    });
+    env.advance(HOUR + 1);
+    await expect(org.status(expiring)).resolves.toEqual({
+      state: "expired",
+      code: "SIGNING_REQUEST_EXPIRED",
+    });
+  });
+
+  it("finds a signers change the app holds no ticket for", async () => {
+    const env = await setup({ appKeyMember: false });
+    const org = orgFor(env, () => true);
+    const ticket = await org.propose({
+      kind: "signers",
+      to: { userIds: [ALICE, BOB], threshold: 1 },
+      ttlMs: HOUR,
+    });
+    await expect(org.recoverSigners()).resolves.toEqual([ticket]);
+  });
+});

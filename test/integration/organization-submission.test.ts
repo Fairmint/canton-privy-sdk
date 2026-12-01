@@ -1,0 +1,512 @@
+/**
+ * Organization token actions over client-built submissions (frozen "Organization action proposal"): every CNTN action
+ * proposed from node-sdk 0.0.301's own builders (test/vectors/submissions/node-sdk.json, generated) and from DA-shaped
+ * hand-built commands (da.json) passes; a submission that is not exactly the declared action for the organization's
+ * party is refused before any Privy call; the approval window follows the action's deadline.
+ */
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import type { Cip103Command } from "../../src/index.js";
+import type {
+  CantonLedgerRead,
+  CantonPrivyOrganizationTokenAction,
+  CantonPrivyOrganizationTransactionTicket,
+  CantonTokenActionRequest,
+} from "../../src/server.js";
+import {
+  CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS,
+  OFFER_DEADLINE_MARGIN_MS,
+} from "../../src/server/organization/token-actions.js";
+import {
+  ALICE,
+  CAROL,
+  HOUR,
+  JWTS,
+  NOW,
+  setup,
+  type OrganizationEnv,
+} from "../support/privy-organization.js";
+
+interface Fixture {
+  readonly name: CantonPrivyOrganizationTokenAction;
+  readonly action: Record<string, unknown>;
+  readonly submission: {
+    readonly commands: readonly [Cip103Command];
+    readonly disclosedContracts?: readonly {
+      readonly templateId?: string;
+      readonly contractId: string;
+      readonly createdEventBlob: string;
+      readonly synchronizerId?: string;
+    }[];
+  };
+}
+
+interface FixtureFile {
+  readonly organization: string;
+  readonly fixtures: readonly Fixture[];
+}
+
+/** A fixture file with its placeholder organization party replaced by the suite's. */
+function load(name: string, partyId: string): FixtureFile {
+  const text = readFileSync(
+    new URL(`../vectors/submissions/${name}`, import.meta.url),
+    "utf8",
+  );
+  const placeholder = (JSON.parse(text) as FixtureFile).organization;
+  return JSON.parse(text.split(placeholder).join(partyId)) as FixtureFile;
+}
+
+/** The app's action: its `executeBefore` as a Date, as the app passes it. */
+function actionOf(fixture: Fixture): CantonTokenActionRequest {
+  const { executeBefore, ...rest } = fixture.action;
+  return {
+    ...rest,
+    ...(typeof executeBefore === "string"
+      ? { executeBefore: new Date(executeBefore) }
+      : {}),
+  } as unknown as CantonTokenActionRequest;
+}
+
+const OFFER_DEADLINE = new Date(NOW + 48 * HOUR).toISOString();
+
+/** The participant's active offers, as the ledger port reads them for an accept's or reject's deadline. */
+function offersAt(
+  env: OrganizationEnv,
+  deadline: string = OFFER_DEADLINE,
+  options: { readonly missing?: boolean } = {},
+) {
+  env.ledger.read.mockImplementation(async (input: CantonLedgerRead) => {
+    if (input.requestMethod === "get") return { offset: 5 };
+    const filter = JSON.stringify(input.body);
+    if (options.missing === true) return [];
+    const created = (contractId: string) =>
+      filter.includes("MintOffer")
+        ? {
+            contractId,
+            templateId: "pkg:Utility.Registry.App.V0.Model.Mint:MintOffer",
+            createArgument: { mint: { executeBefore: deadline } },
+          }
+        : {
+            contractId,
+            templateId:
+              "pkg:Utility.Registry.App.V0.Model.Transfer:TransferOffer",
+            interfaceViews: [
+              {
+                interfaceId:
+                  "55ba4deb0ad4662c4168b39859738a0e91388d252286480c7331b3f71a517281:Splice.Api.Token.TransferInstructionV1:TransferInstruction",
+                viewValue: { transfer: { executeBefore: deadline } },
+              },
+            ],
+          };
+    return ["41", "42", "51", "52"].map((byte) => ({
+      contractEntry: {
+        JsActiveContract: { createdEvent: created(`00${byte.repeat(33)}`) },
+      },
+    }));
+  });
+}
+
+/** Nothing reached Privy, the backend or the ledger's prepare. */
+function expectNothingAsked(env: OrganizationEnv): void {
+  expect(env.privy.adapter.findWalletByExternalId).not.toHaveBeenCalled();
+  expect(env.privy.adapter.createRawSignIntent).not.toHaveBeenCalled();
+  expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
+}
+
+const orgFor = (
+  env: OrganizationEnv,
+  userId: string,
+  actions?: readonly CantonPrivyOrganizationTokenAction[],
+) =>
+  env.server.organization({
+    wallet: env.spec,
+    partyId: env.partyId,
+    auth: { userId },
+    ...(actions !== undefined ? { actions } : {}),
+  });
+
+describe.each(["node-sdk.json", "da.json"])(
+  "every CNTN action from %s",
+  (file) => {
+    const names = load(file, "x::1220").fixtures.map((fixture) => fixture.name);
+
+    it("covers every CNTN action", async () => {
+      const { CNTN_TOKEN_ACTIONS } = await import("../../src/index.js");
+      expect([...names].sort()).toEqual([...CNTN_TOKEN_ACTIONS].sort());
+    });
+
+    it.each(names)(
+      "proposes %s, and it executes once approved",
+      async (name) => {
+        const env = await setup({ appKeyMember: false });
+        offersAt(env);
+        const fixture = load(file, env.partyId).fixtures.find(
+          (candidate) => candidate.name === name,
+        ) as Fixture;
+        const org = orgFor(env, ALICE);
+        const ticket = (await org.propose({
+          kind: "transaction",
+          action: actionOf(fixture),
+          submission: fixture.submission,
+        })) as CantonPrivyOrganizationTransactionTicket;
+        expect(ticket).toMatchObject({
+          version: 1,
+          kind: "transaction",
+          action: name,
+        });
+        // The window never outlives the action's deadline (accepts and rejects: a minute before the offer's).
+        const expiresAt = Date.parse(ticket.prepared.expiresAt);
+        if (name.endsWith(".accept") || name.endsWith(".reject")) {
+          expect(expiresAt).toBeLessThanOrEqual(
+            Date.parse(OFFER_DEADLINE) - OFFER_DEADLINE_MARGIN_MS,
+          );
+        }
+        const deadline = fixture.action["executeBefore"];
+        if (typeof deadline === "string") {
+          expect(expiresAt).toBeLessThanOrEqual(
+            Date.parse(deadline) - CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS,
+          );
+        }
+        await expect(
+          org.approve(ticket, { userId: ALICE, jwt: JWTS[ALICE] as string }),
+        ).resolves.toMatchObject({ state: "pending", approvals: 1 });
+        await expect(
+          orgFor(env, CAROL).approve(ticket, {
+            userId: CAROL,
+            jwt: JWTS[CAROL] as string,
+          }),
+        ).resolves.toMatchObject({ state: "executed", kind: "transaction" });
+        expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+      },
+    );
+  },
+);
+
+describe("an action proposal that is not exactly the declared action", () => {
+  async function fixtureEnv(name: CantonPrivyOrganizationTokenAction) {
+    const env = await setup();
+    offersAt(env);
+    const fixture = load("node-sdk.json", env.partyId).fixtures.find(
+      (candidate) => candidate.name === name,
+    ) as Fixture;
+    return { env, fixture };
+  }
+
+  /** The fixture's one command, edited through its JSON text. */
+  const edited = (fixture: Fixture, from: string, to: string) => ({
+    commands: [
+      JSON.parse(
+        JSON.stringify(fixture.submission.commands[0]).split(from).join(to),
+      ) as Cip103Command,
+    ] as const,
+    ...(fixture.submission.disclosedContracts !== undefined
+      ? { disclosedContracts: fixture.submission.disclosedContracts }
+      : {}),
+  });
+
+  it.each([
+    ["another receiver", "receiver::1220", "someone::1220"],
+    ["another amount", '"amount":"10"', '"amount":"11"'],
+    ["another instrument", '"id":"CNTN"', '"id":"USDC"'],
+    ["another sender party", "organization", "x"],
+  ])(
+    "refuses a transfer for %s with SUBMISSION_MISMATCH before any Privy call",
+    async (_label, from, to) => {
+      const { env, fixture } = await fixtureEnv("transfer");
+      const submission =
+        from === "organization"
+          ? edited(
+              fixture,
+              env.partyId,
+              `mallory::${env.partyId.split("::")[1] as string}`,
+            )
+          : edited(fixture, from, to);
+      await expect(
+        orgFor(env, ALICE).propose({
+          kind: "transaction",
+          action: actionOf(fixture),
+          submission,
+        }),
+      ).rejects.toMatchObject({
+        code: "SUBMISSION_MISMATCH",
+        outcome: "not-submitted",
+      });
+      expectNothingAsked(env);
+    },
+  );
+
+  it("refuses another contract, another deadline and another action than declared", async () => {
+    const { env, fixture } = await fixtureEnv("mintOffer.accept");
+    const org = orgFor(env, ALICE);
+    await expect(
+      org.propose({
+        kind: "transaction",
+        action: {
+          type: "mintOffer.accept",
+          contractId: `00${"99".repeat(33)}`,
+        },
+        submission: fixture.submission,
+      }),
+    ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
+    await expect(
+      org.propose({
+        kind: "transaction",
+        action: {
+          type: "mintOffer.reject",
+          contractId: fixture.action["contractId"] as string,
+        },
+        submission: fixture.submission,
+      }),
+    ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
+    const transfer = load("node-sdk.json", env.partyId).fixtures.find(
+      (candidate) => candidate.name === "transfer",
+    ) as Fixture;
+    await expect(
+      org.propose({
+        kind: "transaction",
+        action: {
+          ...actionOf(transfer),
+          executeBefore: new Date(NOW + 40 * HOUR),
+        } as CantonTokenActionRequest,
+        submission: transfer.submission,
+      }),
+    ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
+    const burn = load("node-sdk.json", env.partyId).fixtures.find(
+      (candidate) => candidate.name === "burn.request",
+    ) as Fixture;
+    await expect(
+      org.propose({
+        kind: "transaction",
+        action: {
+          ...actionOf(burn),
+          reference: "another",
+        } as CantonTokenActionRequest,
+        submission: burn.submission,
+      }),
+    ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
+    // Two commands for one action, or a command that is no token action at all.
+    await expect(
+      org.propose({
+        kind: "transaction",
+        action: actionOf(fixture),
+        submission: {
+          commands: [
+            fixture.submission.commands[0],
+            fixture.submission.commands[0],
+          ] as unknown as readonly [Cip103Command],
+        },
+      }),
+    ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
+    await expect(
+      org.propose({
+        kind: "transaction",
+        action: actionOf(fixture),
+        submission: {
+          commands: [
+            {
+              CreateCommand: {
+                templateId: "#pkg:Module:Template",
+                createArguments: { owner: env.partyId },
+              },
+            },
+          ],
+        },
+      }),
+    ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
+    expectNothingAsked(env);
+    expect(env.ledger.read).not.toHaveBeenCalled();
+  });
+
+  it("refuses an action outside the declared list with POLICY_DENIED, and a malformed action", async () => {
+    const { env, fixture } = await fixtureEnv("mintOffer.accept");
+    await expect(
+      orgFor(env, ALICE, ["transfer.accept"]).propose({
+        kind: "transaction",
+        action: actionOf(fixture),
+        submission: fixture.submission,
+      }),
+    ).rejects.toMatchObject({
+      code: "POLICY_DENIED",
+      safeContext: { action: "mintOffer.accept" },
+    });
+    for (const action of [
+      { type: "lock.release", contractId: "00aa" },
+      { type: "mintOffer.accept", contractId: "not-hex" },
+      { type: "mintOffer.accept", contractId: "00aa", templateId: "x" },
+      { type: "transfer", receiver: "r::1", amount: "-1" },
+    ]) {
+      await expect(
+        orgFor(env, ALICE).propose({
+          kind: "transaction",
+          action: action as unknown as CantonTokenActionRequest,
+          submission: fixture.submission,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    }
+    expectNothingAsked(env);
+  });
+});
+
+describe("an action proposal's deadlines", () => {
+  it("gives the transfer and burn deadlines to build with, from the server's clock", async () => {
+    const env = await setup();
+    const org = orgFor(env, ALICE);
+    const file = load("node-sdk.json", env.partyId);
+    const deadlineOf = (name: string) =>
+      file.fixtures.find((fixture) => fixture.name === name)?.action[
+        "executeBefore"
+      ];
+    expect(org.deadline({ type: "transfer" })).toEqual({
+      executeBefore: new Date(deadlineOf("transfer") as string),
+      ttlMs: 24 * HOUR - 5 * 60_000,
+    });
+    expect(org.deadline({ type: "burn.request" })).toEqual({
+      executeBefore: new Date(deadlineOf("burn.request") as string),
+      ttlMs: 24 * HOUR,
+    });
+    expect(
+      org.deadline({
+        type: "transfer",
+        executeBefore: new Date(NOW + 2 * HOUR),
+      }),
+    ).toEqual({ executeBefore: new Date(NOW + 2 * HOUR), ttlMs: HOUR });
+    expect(() =>
+      org.deadline({
+        type: "burn.request",
+        executeBefore: new Date(NOW + HOUR),
+      }),
+    ).toThrow(
+      expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }) as Error,
+    );
+  });
+
+  it("shortens a transfer's window to keep an hour of settlement, and refuses one that cannot", async () => {
+    const env = await setup();
+    const fixture = load("node-sdk.json", env.partyId).fixtures.find(
+      (candidate) => candidate.name === "transfer",
+    ) as Fixture;
+    const org = orgFor(env, ALICE);
+    // The transfer was built 23 hours ago: its requestedAt leaves 54 minutes before Splice's 24-hour limit (less 5).
+    env.advance(23 * HOUR);
+    const ticket = (await org.propose({
+      kind: "transaction",
+      action: actionOf(fixture),
+      submission: fixture.submission,
+    })) as CantonPrivyOrganizationTransactionTicket;
+    expect(
+      Date.parse(ticket.prepared.expiresAt) -
+        Date.parse(ticket.prepared.issuedAt),
+    ).toBe(54 * 60_000);
+    for (const [hours, code] of [
+      // requestedAt is now too old for any approval window.
+      [24, "SIGNING_REQUEST_EXPIRED"],
+      // executeBefore leaves less than a minute of approval and an hour of settlement.
+      [47, "INVALID_SIGNING_REQUEST"],
+    ] as const) {
+      const late = await setup();
+      const lateFixture = load("node-sdk.json", late.partyId).fixtures.find(
+        (candidate) => candidate.name === "transfer",
+      ) as Fixture;
+      late.advance(hours * HOUR);
+      await expect(
+        orgFor(late, ALICE).propose({
+          kind: "transaction",
+          action: actionOf(lateFixture),
+          submission: lateFixture.submission,
+        }),
+      ).rejects.toMatchObject({ code });
+      expectNothingAsked(late);
+    }
+  });
+
+  it("ends an accept's window a minute before the offer's deadline, read through the ledger port", async () => {
+    const env = await setup();
+    const fixture = load("node-sdk.json", env.partyId).fixtures.find(
+      (candidate) => candidate.name === "mintOffer.accept",
+    ) as Fixture;
+    const propose = (target: OrganizationEnv) =>
+      orgFor(target, ALICE).propose({
+        kind: "transaction",
+        action: actionOf(fixture),
+        submission: load("node-sdk.json", target.partyId).fixtures.find(
+          (candidate) => candidate.name === "mintOffer.accept",
+        )?.submission as Fixture["submission"],
+      });
+    offersAt(env, new Date(NOW + 2 * HOUR).toISOString());
+    const ticket = (await propose(
+      env,
+    )) as CantonPrivyOrganizationTransactionTicket;
+    expect(Date.parse(ticket.prepared.expiresAt)).toBe(
+      NOW + 2 * HOUR - OFFER_DEADLINE_MARGIN_MS,
+    );
+    const body = env.ledger.read.mock.calls[1]?.[0];
+    expect(body).toMatchObject({
+      requestMethod: "post",
+      resource: "/v2/state/active-contracts",
+    });
+    expect(JSON.stringify(body)).toContain(env.partyId);
+
+    for (const [deadline, code] of [
+      [new Date(NOW - 1).toISOString(), "STATE_CONFLICT"],
+      [new Date(NOW + 90_000).toISOString(), "SIGNING_REQUEST_EXPIRED"],
+    ] as const) {
+      const other = await setup();
+      offersAt(other, deadline);
+      await expect(propose(other)).rejects.toMatchObject({ code });
+      expectNothingAsked(other);
+    }
+    const missing = await setup();
+    offersAt(missing, OFFER_DEADLINE, { missing: true });
+    await expect(propose(missing)).rejects.toMatchObject({
+      code: "STATE_CONFLICT",
+    });
+    const unreadable = await setup();
+    unreadable.ledger.read.mockRejectedValue(new Error("HTTP 503"));
+    await expect(propose(unreadable)).rejects.toMatchObject({
+      code: "TRANSPORT_FAILED",
+      outcome: "not-submitted",
+    });
+    expectNothingAsked(unreadable);
+  });
+});
+
+describe("the declared list at execute", () => {
+  it("refuses to execute a proposal whose action left the list, and one whose ticket names another action", async () => {
+    const env = await setup({ appKeyMember: false });
+    offersAt(env);
+    const fixture = load("node-sdk.json", env.partyId).fixtures.find(
+      (candidate) => candidate.name === "mintOffer.accept",
+    ) as Fixture;
+    const ticket = await orgFor(env, ALICE).propose({
+      kind: "transaction",
+      action: actionOf(fixture),
+      submission: fixture.submission,
+    });
+    await orgFor(env, ALICE).approve(ticket, {
+      userId: ALICE,
+      jwt: JWTS[ALICE] as string,
+    });
+    const narrowed = orgFor(env, CAROL, ["transfer.accept"]);
+    await expect(
+      narrowed.approve(ticket, { userId: CAROL, jwt: JWTS[CAROL] as string }),
+    ).rejects.toMatchObject({
+      code: "POLICY_DENIED",
+      outcome: "not-submitted",
+    });
+    await expect(narrowed.status(ticket)).rejects.toMatchObject({
+      code: "POLICY_DENIED",
+    });
+    await expect(
+      orgFor(env, CAROL).approve(
+        { ...ticket, action: "transfer.accept" } as never,
+        { userId: CAROL, jwt: JWTS[CAROL] as string },
+      ),
+    ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    // It can still be rejected, so it never executes.
+    await expect(narrowed.reject(ticket)).resolves.toEqual({
+      state: "rejected",
+      code: "USER_REJECTED",
+    });
+  });
+});

@@ -30,6 +30,7 @@ import {
   validateKeyQuorumOwner,
   validateManagedSpec,
 } from "../managed/wallet.js";
+import { signedMembers, terminal } from "./status.js";
 import {
   approvalCounts,
   callIntentAdapter,
@@ -392,28 +393,36 @@ export async function signersStatus(
         intentStatus: record.status,
         expiresAtMs: record.expiresAtMs,
         approvals: approvalCounts(record.approvals),
+        signed: signedMembers(ticket.from, record.approvals),
+        required: ticket.from.threshold,
       });
     case "rejected":
-      throw new CantonPrivyError(
-        "USER_REJECTED",
-        "wallet",
-        "The signers change was rejected; the signers are unchanged.",
-        { safeContext: { intentId: ticket.intentId } },
+      throw terminal(
+        new CantonPrivyError(
+          "USER_REJECTED",
+          "wallet",
+          "The signers change was rejected; the signers are unchanged.",
+          { safeContext: { intentId: ticket.intentId } },
+        ),
       );
     case "expired":
-      throw new CantonPrivyError(
-        "SIGNING_REQUEST_EXPIRED",
-        "wallet",
-        "The signers change was not approved in time; the signers are unchanged.",
-        { safeContext: { intentId: ticket.intentId } },
+      throw terminal(
+        new CantonPrivyError(
+          "SIGNING_REQUEST_EXPIRED",
+          "wallet",
+          "The signers change was not approved in time; the signers are unchanged.",
+          { safeContext: { intentId: ticket.intentId } },
+        ),
       );
     case "failed":
     case "dismissed":
-      throw new CantonPrivyError(
-        "PRIVY_SIGNING_FAILED",
-        "wallet",
-        `Privy ${record.status === "failed" ? "failed to apply" : "dismissed"} the signers change; the signers are unchanged.`,
-        { safeContext: { intentId: ticket.intentId } },
+      throw terminal(
+        new CantonPrivyError(
+          "PRIVY_SIGNING_FAILED",
+          "wallet",
+          `Privy ${record.status === "failed" ? "failed to apply" : "dismissed"} the signers change; the signers are unchanged.`,
+          { safeContext: { intentId: ticket.intentId } },
+        ),
       );
     case "executed":
       break;

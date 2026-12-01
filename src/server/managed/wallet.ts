@@ -226,6 +226,15 @@ export function resolveManagedAuth<TAuth>(
 }
 
 /**
+ * The Privy `external_id` of a server or organization wallet: derived from the app's `resourceKey`, never by the app.
+ * Frozen by the golden vectors in `test/vectors/derivations/` (it drifted once between releases, which orphans every
+ * wallet: the SDK no longer finds it).
+ */
+export function managedWalletExternalId(resourceKey: string): string {
+  return deriveCantonPrivyStableId("canton_privy", [resourceKey]);
+}
+
+/**
  * The app's authorization key, checked, and the managed wallet found by its external ID (or null), parsed but not yet
  * checked against the configuration.
  */
@@ -242,9 +251,7 @@ export async function findManagedWallet(
     spec.authorizationKey,
   );
   throwIfAborted(signal, "wallet");
-  const externalId = deriveCantonPrivyStableId("canton_privy", [
-    spec.resourceKey,
-  ]);
+  const externalId = managedWalletExternalId(spec.resourceKey);
   try {
     // Raced against the signal too: an adapter that ignores it must not leave onboarding hanging.
     const recovered = await raceAbortSignal(
