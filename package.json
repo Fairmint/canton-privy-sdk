@@ -51,6 +51,7 @@
     "check:boundaries": "npm run clean && npm run build && node scripts/check-entry-boundaries.mjs",
     "clean": "rm -rf dist",
     "fixtures:token-standard": "node scripts/generate-token-standard-fixtures.mjs",
+    "live:privy-user": "npm run build && node scripts/live-privy-user-checks.mjs",
     "format": "prettier --check .",
     "format:fix": "prettier --write .",
     "pack:check": "npm pack --dry-run --json",

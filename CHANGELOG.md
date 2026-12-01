@@ -407,6 +407,11 @@ userId, credential: "token" | "signature" }`, never the token or signature). Sig
   `examples/organization-approvals/server.ts` (propose, approve by signature, webhook route and sweep).
 - `test/live/` runs against Privy's dev app when the secrets are set, in CI's `live-privy` job on pushes to `main`;
   `scripts/live-privy-checks.ts` (owner-run) re-checks the live facts and prints no secret.
+- `npm run live:privy-user` (`scripts/live-privy-user-checks.mjs`) checks the user-wallet paths against Privy's dev app
+  with a test account's email OTP and no app secret: the browser signer's `signTopology` and `signMessage` and the
+  provider's `signMessage` over a live `raw_sign`, `verifyUserJwt` and `verifyPrivyRequest` with the real tokens (and
+  their refusals), and `signCantonPrivyOrganizationApproval` with the session authorization key. CI's manual
+  `live-privy-user` job runs it with `PRIVY_TEST_EMAIL`/`PRIVY_TEST_OTP`. See `docs/privy-setup.md`.
 - README: the server quick start uses `ledgerApi` and `verifyPrivyRequest`; the server-wallet, delegated-wallet,
   standalone-signer, key-export and organization sections document the current API (`privyServerWallets`, `auth` in
   the spec, `propose`/`status`/`approve`/`reject`/`approvalRequest`, approvals by token or signature and what each binds,
