@@ -99,6 +99,27 @@ export type {
   CantonPrivyServerWalletProviderOptions,
 } from "./server/managed/facade.js";
 export type {
+  CantonPrivySignerPolicy,
+  CantonPrivySignerPolicyOptions,
+} from "./server/managed/signer.js";
+export type {
+  CantonEd25519PayloadRequest,
+  CantonExternalSigner,
+  CantonPreparedTransactionExpectation,
+  CantonPrivyPendingSignature,
+  CantonPrivyQuorumSignatureStatus,
+  CantonPrivyQuorumSigner,
+  CantonPrivySigner,
+  CantonPublicKey,
+  CantonSignOptions,
+  CantonSignPreparedTransactionInput,
+  CantonSignTopologyInput,
+  CantonTopologyExpectation,
+  CantonWalletSdkPrepareOptions,
+  CantonWalletSdkPrepareResponse,
+  WalletSdkLike,
+} from "./internal/external-signer.js";
+export type {
   CantonPrivyOrganization,
   CantonPrivyOrganizationSpec,
   CantonPrivyOrganizationCallOptions,

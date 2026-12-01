@@ -16,16 +16,19 @@
 - `findPrivyIdentityLinkedCantonKey` (function)
 - `tokenStandardPolicy` (function)
 
-## Type exports (89)
+## Type exports (106)
 
 - `AllowChoicesOptions`
 - `AssertPrivyIdentityLinkedCantonKeyOptions`
 - `CantonBurnPolicy`
+- `CantonEd25519PayloadRequest`
+- `CantonExternalSigner`
 - `CantonHashingScheme`
 - `CantonLedgerPort`
 - `CantonLedgerRead`
 - `CantonLedgerReader`
 - `CantonPartyPort`
+- `CantonPreparedTransactionExpectation`
 - `CantonPrivyAccount`
 - `CantonPrivyAccountClaim`
 - `CantonPrivyCommandCheckInput`
@@ -69,7 +72,10 @@
 - `CantonPrivyPartyAllocateInput`
 - `CantonPrivyPartyAllocatedEvent`
 - `CantonPrivyPartyAllowInput`
+- `CantonPrivyPendingSignature`
 - `CantonPrivyPolicy`
+- `CantonPrivyQuorumSignatureStatus`
+- `CantonPrivyQuorumSigner`
 - `CantonPrivyRateLimiter`
 - `CantonPrivyReplayStore`
 - `CantonPrivyRpcResponse`
@@ -83,9 +89,19 @@
 - `CantonPrivyServerWalletOnboardOptions`
 - `CantonPrivyServerWalletProviderOptions`
 - `CantonPrivyServerWalletSpec`
+- `CantonPrivySigner`
+- `CantonPrivySignerPolicy`
+- `CantonPrivySignerPolicyOptions`
+- `CantonPublicKey`
 - `CantonRule`
 - `CantonRuleInput`
+- `CantonSignOptions`
+- `CantonSignPreparedTransactionInput`
+- `CantonSignTopologyInput`
 - `CantonTokenActionRequest`
+- `CantonTopologyExpectation`
+- `CantonWalletSdkPrepareOptions`
+- `CantonWalletSdkPrepareResponse`
 - `Cip103Provider`
 - `FindPrivyIdentityLinkedCantonKeyOptions`
 - `InMemoryCantonPrivyRateLimiterOptions`
@@ -107,3 +123,4 @@
 - `PrivyServerWalletRecord`
 - `PrivyUserWalletRecord`
 - `TokenStandardPolicyOptions`
+- `WalletSdkLike`

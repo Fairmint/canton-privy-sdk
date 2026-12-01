@@ -1,0 +1,373 @@
+/**
+ * `privySigningDriverMethods`: a Wallet Gateway signing driver's nine methods over Privy, under the external signer
+ * rule (the gateway hands only `tx` and `txHash`), over a real `PrivyClient` and the fake Privy API in its live shape.
+ */
+import { readFileSync } from "node:fs";
+
+import { generateP256KeyPair, PrivyClient } from "@privy-io/node";
+import { verifyCantonHashSignature } from "@fairmint/canton-protocol/signature";
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  privySigningDriverMethods,
+  type PrivyDriverTransaction,
+  type PrivySigningDriverPolicy,
+} from "../../../src/privy-node.js";
+import {
+  driverWalletExternalId,
+  topologyPartyId,
+} from "../../../src/privy-node/signing-driver.js";
+import {
+  buildPreparedTransaction,
+  createEd25519Key,
+  fromHex,
+  TEST_PARTICIPANT_UID,
+} from "../../support/index.js";
+import {
+  API_URL,
+  APP_ID,
+  APP_SECRET,
+  createFakePrivyApi,
+} from "../../support/privy-api.js";
+import { generatedTopology } from "../../support/topology.js";
+import {
+  GENERATED_TOPOLOGY,
+  GENERATED_TOPOLOGY_PARTY_ID,
+} from "../../vectors/topology.js";
+
+const base64OfHex = (hex: string) =>
+  Buffer.from(fromHex(hex)).toString("base64");
+
+function driverPolicy(
+  overrides: Partial<PrivySigningDriverPolicy> = {},
+): PrivySigningDriverPolicy {
+  return {
+    id: "gateway-v1",
+    privyPolicyIds: ["policy-1"],
+    authorize: vi.fn<PrivySigningDriverPolicy["authorize"]>(async () => ({
+      allow: true,
+      decisionId: "d-1",
+    })),
+    ...overrides,
+  };
+}
+
+async function setup(policy = driverPolicy()) {
+  const key = await createEd25519Key("alice");
+  const api = createFakePrivyApi(key);
+  const client = new PrivyClient({
+    appId: APP_ID,
+    appSecret: APP_SECRET,
+    apiUrl: API_URL,
+    fetch: api.fetch,
+    maxRetries: 0,
+    logLevel: "off",
+  });
+  const app = await generateP256KeyPair();
+  const driverFor = (userId: string, participantId = TEST_PARTICIPANT_UID) =>
+    privySigningDriverMethods({
+      client,
+      authorizationKey: app.privateKey,
+      policy,
+      participantId,
+      userId,
+    });
+  return {
+    key,
+    api,
+    client,
+    app,
+    policy,
+    driverFor,
+    alice: driverFor("did:privy:alice"),
+  };
+}
+
+function signed(result: unknown): PrivyDriverTransaction {
+  expect(result).toMatchObject({ status: "signed" });
+  return result as PrivyDriverTransaction;
+}
+
+describe("privySigningDriverMethods", () => {
+  it("creates a key per (user, name), idempotently, owned by the gateway's key, and lists only the user's keys", async () => {
+    const s = await setup();
+    const created = await s.alice.createKey({ name: "main" });
+    expect(created).toMatchObject({ name: "main" });
+    if ("error" in created) throw new Error(created.error);
+    expect(Buffer.from(created.publicKey, "base64")).toHaveLength(32);
+    await expect(s.alice.createKey({ name: "main" })).resolves.toEqual(created);
+    const [wallet] = s.api.wallets;
+    expect(wallet?.external_id).toBe(driverWalletExternalId("alice", "main"));
+    expect(wallet?.display_name).toBe("main");
+    expect(wallet?.policy_ids).toEqual(["policy-1"]);
+    await expect(s.alice.getKeys()).resolves.toEqual({ keys: [created] });
+    const bob = s.driverFor("bob");
+    await bob.createKey({ name: "main" });
+    await expect(bob.getKeys()).resolves.toMatchObject({
+      keys: [{ name: "main" }],
+    });
+    await expect(s.alice.getKeys()).resolves.toEqual({ keys: [created] });
+    // Bob never reaches Alice's key by its ID.
+    await expect(
+      bob.signTransaction({
+        tx: "AA==",
+        txHash: "AA==",
+        keyIdentifier: { id: created.id },
+      }),
+    ).resolves.toMatchObject({ error: "NO_CANTON_WALLET" });
+  });
+
+  it("derives external IDs exactly (golden vectors)", () => {
+    const vectors = JSON.parse(
+      readFileSync(
+        new URL("../../vectors/derivations/stable-ids.json", import.meta.url),
+        "utf8",
+      ),
+    ) as readonly { prefix: string; parts: [string, string]; id: string }[];
+    const driver = vectors.filter((v) => v.prefix === "canton_privy_driver");
+    expect(driver.length).toBeGreaterThan(0);
+    for (const vector of driver) {
+      expect(driverWalletExternalId(...vector.parts)).toBe(vector.id);
+      expect(
+        driverWalletExternalId(`did:privy:${vector.parts[0]}`, vector.parts[1]),
+      ).toBe(vector.id);
+    }
+  });
+
+  it("signs a transaction of the key's party from tx and txHash alone, verified, asking the policy with the commands", async () => {
+    const s = await setup();
+    const key = await s.alice.createKey({ name: "main" });
+    if ("error" in key) throw new Error(key.error);
+    const tx = await buildPreparedTransaction({
+      partyId: s.key.partyId,
+      commandId: "cmd-1",
+      scheme: "HASHING_SCHEME_VERSION_V2",
+    });
+    const result = signed(
+      await s.alice.signTransaction({
+        tx: tx.preparedTransaction,
+        txHash: base64OfHex(tx.preparedTransactionHashHex),
+        keyIdentifier: { publicKey: key.publicKey },
+        internalTxId: "gw-1",
+      }),
+    );
+    expect(result.txId).toBe("gw-1");
+    await expect(
+      verifyCantonHashSignature({
+        hash: tx.preparedTransactionHashHex,
+        signature: result.signature ?? "",
+        publicKey: key.publicKey,
+      }),
+    ).resolves.toBe(true);
+    expect(vi.mocked(s.policy.authorize).mock.calls[0]?.[0]).toMatchObject({
+      kind: "transaction",
+      partyId: s.key.partyId,
+    });
+    await expect(s.alice.getTransaction({ txId: "gw-1" })).resolves.toEqual(
+      result,
+    );
+    // V3 too, with no scheme named.
+    const v3 = await buildPreparedTransaction({
+      partyId: s.key.partyId,
+      commandId: "cmd-2",
+      scheme: "HASHING_SCHEME_VERSION_V3",
+      maxRecordTime: new Date(Date.now() + 60 * 60_000).toISOString(),
+    });
+    signed(
+      await s.alice.signTransaction({
+        tx: v3.preparedTransaction,
+        txHash: v3.preparedTransactionHashHex,
+        keyIdentifier: { id: key.id },
+      }),
+    );
+  });
+
+  it("refuses a hash it cannot recompute and another party's transaction, signing nothing", async () => {
+    const s = await setup();
+    const key = await s.alice.createKey({ name: "main" });
+    if ("error" in key) throw new Error(key.error);
+    const tx = await buildPreparedTransaction({
+      partyId: s.key.partyId,
+      commandId: "cmd-1",
+    });
+    await expect(
+      s.alice.signTransaction({
+        tx: tx.preparedTransaction,
+        txHash: "ab".repeat(32),
+        keyIdentifier: { id: key.id },
+      }),
+    ).resolves.toMatchObject({ error: "HASH_MISMATCH" });
+    const other = await createEd25519Key("bob");
+    const theirs = await buildPreparedTransaction({
+      partyId: other.partyId,
+      commandId: "cmd-1",
+    });
+    await expect(
+      s.alice.signTransaction({
+        tx: theirs.preparedTransaction,
+        txHash: theirs.preparedTransactionHashHex,
+        keyIdentifier: { id: key.id },
+      }),
+    ).resolves.toMatchObject({ error: "SIGNER_PARTY_MISMATCH" });
+    expect(s.policy.authorize).not.toHaveBeenCalled();
+    expect(s.api.calls("POST", /\/raw_sign$/u)).toHaveLength(0);
+  });
+
+  it("signs the gateway's topology (base64 of the JSON list) hosted on its participant, and refuses another", async () => {
+    const s = await setup();
+    const key = await s.alice.createKey({ name: "main" });
+    if ("error" in key) throw new Error(key.error);
+    const topology = await generatedTopology({
+      partyId: s.key.partyId,
+      publicKeyDer: s.key.publicKeyDer,
+    });
+    const params = {
+      tx: Buffer.from(JSON.stringify(topology.topologyTransactions)).toString(
+        "base64",
+      ),
+      txHash: base64OfHex(topology.multiHashHex),
+      keyIdentifier: { id: key.id },
+      extraParams: { txPurpose: "topology" },
+    };
+    const result = signed(await s.alice.signTransaction(params));
+    await expect(
+      verifyCantonHashSignature({
+        hash: topology.multiHashHex,
+        signature: result.signature ?? "",
+        publicKey: key.publicKey,
+      }),
+    ).resolves.toBe(true);
+    const elsewhere = s.driverFor(
+      "did:privy:alice",
+      `participant2::1220${"cd".repeat(32)}`,
+    );
+    await expect(elsewhere.signTransaction(params)).resolves.toMatchObject({
+      error: "HASH_MISMATCH",
+    });
+  });
+
+  it("reads the party a generated topology onboards", () => {
+    for (const version of ["v30", "v31"] as const) {
+      expect(
+        topologyPartyId(
+          GENERATED_TOPOLOGY[version].topologyTransactions[0] ?? "",
+        ),
+      ).toBe(GENERATED_TOPOLOGY_PARTY_ID);
+    }
+    expect(() => topologyPartyId("AAAA")).toThrow();
+  });
+
+  it("signs messages only when the policy allows them", async () => {
+    const s = await setup();
+    const key = await s.alice.createKey({ name: "main" });
+    if ("error" in key) throw new Error(key.error);
+    await expect(
+      s.alice.signMessage({ message: "hi", keyIdentifier: { id: key.id } }),
+    ).resolves.toMatchObject({ error: "MANAGED_POLICY_DENIED" });
+    const allowing = await setup(
+      driverPolicy({ allowMessage: (message) => message === "hi" }),
+    );
+    const own = await allowing.alice.createKey({ name: "main" });
+    if ("error" in own) throw new Error(own.error);
+    await expect(
+      allowing.alice.signMessage({
+        message: "hi",
+        keyIdentifier: { id: own.id },
+      }),
+    ).resolves.toMatchObject({ status: "signed" });
+  });
+
+  it("opens an intent for a key-quorum key: pending with txId the intent ID, then its state", async () => {
+    const s = await setup();
+    const member = await s.api.addUser("carol");
+    const quorum = await s.client.keyQuorums().create({
+      user_ids: [member.userId],
+      authorization_threshold: 1,
+      display_name: "org",
+    });
+    const wallet = await s.client.wallets().create({
+      chain_type: "canton",
+      external_id: driverWalletExternalId("alice", "org"),
+      display_name: "org",
+      owner_id: quorum.id,
+      policy_ids: ["policy-1"],
+      idempotency_key: "org-1",
+    });
+    const tx = await buildPreparedTransaction({
+      partyId: s.key.partyId,
+      commandId: "cmd-1",
+    });
+    const pending = await s.alice.signTransaction({
+      tx: tx.preparedTransaction,
+      txHash: tx.preparedTransactionHashHex,
+      keyIdentifier: { id: wallet.id },
+    });
+    expect(pending).toMatchObject({ status: "pending" });
+    const { txId } = pending as PrivyDriverTransaction;
+    expect(s.api.intents.has(txId)).toBe(true);
+    await expect(s.alice.getTransaction({ txId })).resolves.toMatchObject({
+      status: "pending",
+    });
+    const intent = s.api.intents.get(txId);
+    if (!intent) throw new Error("no intent");
+    intent.status = "executed";
+    intent.signatureHex = `0x${await s.key.signHex(tx.preparedTransactionHashHex)}`;
+    await expect(
+      s.alice.subscribeTransactions({ txIds: [txId] }),
+    ).resolves.toMatchObject({ txId, status: "signed" });
+    await expect(
+      s.alice.getTransactions({ txIds: [txId] }),
+    ).resolves.toMatchObject({ transactions: [{ txId, status: "signed" }] });
+    intent.status = "rejected";
+    await expect(s.alice.getTransaction({ txId })).resolves.toMatchObject({
+      status: "rejected",
+    });
+    intent.status = "expired";
+    await expect(s.alice.getTransaction({ txId })).resolves.toMatchObject({
+      status: "failed",
+      failureReason: "SIGNING_REQUEST_EXPIRED",
+    });
+    // Another user cannot read it.
+    await expect(
+      s.driverFor("bob").getTransaction({ txId }),
+    ).resolves.toMatchObject({ error: "NO_CANTON_WALLET" });
+  });
+
+  it("reports a configuration without secrets, and takes none at run time", async () => {
+    const s = await setup();
+    const config = await s.alice.getConfiguration();
+    expect(config).toEqual({
+      signingProvider: "privy",
+      partyMode: "external",
+      participantId: TEST_PARTICIPANT_UID,
+      policyId: "gateway-v1",
+    });
+    await expect(
+      s.alice.setConfiguration({ authorizationKey: "x" }),
+    ).resolves.toEqual(config);
+    expect(JSON.stringify(config)).not.toContain(s.app.privateKey);
+  });
+
+  it("refuses to build without a participant or the policy's Privy policies", async () => {
+    const s = await setup();
+    expect(() =>
+      privySigningDriverMethods({
+        client: s.client,
+        authorizationKey: s.app.privateKey,
+        policy: s.policy,
+        participantId: "",
+        userId: "alice",
+      }),
+    ).toThrow(/participant/u);
+    const { privyPolicyIds: _ids, ...withoutIds } = s.policy;
+    expect(() =>
+      privySigningDriverMethods({
+        client: s.client,
+        authorizationKey: s.app.privateKey,
+        policy: withoutIds as PrivySigningDriverPolicy,
+        participantId: TEST_PARTICIPANT_UID,
+        userId: "alice",
+      }),
+    ).toThrow(/privyPolicyIds/u);
+  });
+});

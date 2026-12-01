@@ -180,6 +180,30 @@ policy, keyQuorum, networkId?, displayName?, additionalSignerIds? }`), without `
   `confirm` with a new `delegation` signing intent (described as "Let this app sign for you"), then Privy's
   `useSigners().addSigners`; `revokeCantonPrivyServerSigner({ wallet, removeSigners })` calls `removeSigners` (which
   removes every signer of the wallet). Structural over react-auth and Expo; Privy's failures map by code.
+- `/privy-node`: `createPrivyCantonSigner({ client, authorizationKey, wallet: { walletId } | { resourceKey, create? },
+policy, participantId? })`, a standalone signer for any Canton client (structurally canton-protocol's
+  `CantonExternalSigner`; `publicKey.raw` for DA's wallet SDK, `publicKey.der`). Every signature recomputes the hash
+  from the bytes, binds the transaction to `expected` or the fallback (exactly one party, of the key; command and
+  synchronizer IDs read and given to the policy; a topology hosted on `participantId` alone, refused without one),
+  reads the commands back (`UNSUPPORTED_TRANSACTION` for a fetch or rollback root, or more roots than the reader
+  takes: never signed blind), asks `policy` with that intent, signs through Privy and verifies the signature. A
+  single-key wallet returns a `CantonPrivySigner` (`signPreparedTransaction`, `signTopology`, `signMessage` only with
+  the policy's `allowMessage`, node-sdk's `signCantonPayload` only from bytes in its `context`, and `submit(sdk,
+options)` over DA's wallet SDK); a key-quorum wallet a `CantonPrivyQuorumSigner` whose signatures are pending Privy
+  intents (`signature({ intentId })` reads one back, verified). A wallet with additional signers or another owner
+  key is `WALLET_OWNERSHIP_MISMATCH`. `/privy-node` now reaches the prepared-transaction stack
+  (`scripts/check-entry-boundaries.mjs`).
+- `/server`: `server.serverWallet(spec).signer()`: the server or delegated wallet as the same signer, under the
+  spec's policy, the topology fallback being the server's party port's participant.
+- `/browser`: `createCantonPrivyBrowserSigner({ wallet, signRawHash, confirm, participantId? })`, the same signer over
+  the user's embedded wallet, the app's `confirm` its policy.
+- `/privy-node`: `privySigningDriverMethods({ client, authorizationKey, policy, participantId, userId })`, the nine
+  methods of a Wallet Gateway signing driver, structurally `@canton-network/core-signing-lib` 1.18's `Methods`
+  (type-tested; no Digital Asset import). Keys are wallets owned by the gateway's key, found by an external ID derived
+  from the user and the key's name (golden vectors); `signTransaction` takes only `tx` and `txHash` and applies the
+  signer's checks (a topology's `tx` being `base64(JSON.stringify(topologyTransactions))`); a quorum key answers
+  `pending` with `txId` the intent ID, which `getTransaction(s)` and `subscribeTransactions` read. The adapter gains
+  `getWallet`, and wallet records `displayName`.
 
 ### Developer experience
 

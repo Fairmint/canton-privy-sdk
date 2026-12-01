@@ -20,6 +20,12 @@ import {
 } from "./onboarding.js";
 import { createCantonPrivyProvider, managedProvider } from "./provider.js";
 import { createManagedSeam } from "./seam.js";
+import {
+  cantonPublicKeyOf,
+  type CantonPrivySigner,
+} from "../../internal/external-signer.js";
+import { createPrivyWalletSigner } from "./signer.js";
+import { resolveManagedWallet, validateManagedSpec } from "./wallet.js";
 import type {
   CantonPrivyOrganizationWalletSpec,
   CantonPrivyManagedWalletSpec,
@@ -105,6 +111,22 @@ export interface CantonPrivyServerWallet<TCaller> {
   provider(
     options: CantonPrivyServerWalletProviderOptions,
   ): Promise<Cip103Provider>;
+  /**
+   * The wallet as a standalone signer (`CantonPrivySigner`), for DA's wallet SDK, node-sdk or any other Canton client:
+   * the same Privy wallet and key as {@link onboard} and {@link provider}, so the same parties, approved by the spec's
+   * policy before every signature under the external signer rule (see `createPrivyCantonSigner`). A topology is checked
+   * against the server's party port's participant when it has one. It never creates a wallet.
+   */
+  signer(): Promise<CantonPrivySigner>;
+}
+
+/** The server's participant, for a signer's topology fallback: its party port's, else none (such a topology is refused). */
+function serverParticipant<TCaller>(
+  context: BackendContext<TCaller>,
+): () => Promise<string | undefined> {
+  const parties = context.options.parties;
+  return async () =>
+    parties === undefined ? undefined : await parties.participantId();
 }
 
 /** The server's Privy adapter, or `INVALID_SIGNING_REQUEST`. */
@@ -304,6 +326,22 @@ export function createServerWalletFacade<TCaller>(
           auth,
         }),
       ),
+    signer: () =>
+      withCantonPrivyErrors(async () => {
+        const spec = validateManagedSpec(wallet);
+        const resolved = await resolveManagedWallet(spec, {
+          allowCreate: false,
+        });
+        return createPrivyWalletSigner({
+          privy: spec.privy,
+          walletId: resolved.wallet.walletId,
+          publicKey: cantonPublicKeyOf(resolved.wallet.publicKeyDer),
+          authorizationKeyRef: resolved.authorizationKeyRef,
+          policy: spec.policy,
+          participantId: serverParticipant(context),
+          now: Date.now,
+        });
+      }),
   };
   return Object.freeze(facade);
 }
@@ -389,6 +427,22 @@ function createDelegatedWalletFacade<TCaller>(
           ...(maxPreparedTtlMs !== undefined ? { maxPreparedTtlMs } : {}),
           now: clock,
           ...(signal ? { signal } : {}),
+        });
+      }),
+    signer: () =>
+      withCantonPrivyErrors(async () => {
+        const { wallet, authorizationKeyRef } = await resolveDelegatedWallet(
+          delegated,
+          undefined,
+        );
+        return createPrivyWalletSigner({
+          privy: delegated.privy,
+          walletId: wallet.walletId,
+          publicKey: cantonPublicKeyOf(wallet.publicKeyDer),
+          authorizationKeyRef,
+          policy: delegated.policy,
+          participantId: serverParticipant(context),
+          now: Date.now,
         });
       }),
   };

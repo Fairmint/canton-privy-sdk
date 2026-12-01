@@ -33,6 +33,27 @@ export {
   type RevokeCantonPrivyServerSignerOptions,
   type PrivySignerInput,
 } from "./browser/server-signer.js";
+export {
+  createCantonPrivyBrowserSigner,
+  type CreateCantonPrivyBrowserSignerOptions,
+} from "./browser/signer.js";
+export type {
+  CantonEd25519PayloadRequest,
+  CantonExternalSigner,
+  CantonPreparedTransactionExpectation,
+  CantonPrivyPendingSignature,
+  CantonPrivyQuorumSignatureStatus,
+  CantonPrivyQuorumSigner,
+  CantonPrivySigner,
+  CantonPublicKey,
+  CantonSignOptions,
+  CantonSignPreparedTransactionInput,
+  CantonSignTopologyInput,
+  CantonTopologyExpectation,
+  CantonWalletSdkPrepareOptions,
+  CantonWalletSdkPrepareResponse,
+  WalletSdkLike,
+} from "./internal/external-signer.js";
 
 // ---- H4: dx ----
 export {

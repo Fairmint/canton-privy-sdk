@@ -87,4 +87,42 @@ export {
   type VerifyPrivyRequestOptions,
 } from "./privy-node/request.js";
 
+export {
+  createPrivyCantonSigner,
+  type CantonPrivySignerWallet,
+  type CreatePrivyCantonSignerOptions,
+} from "./privy-node/signer.js";
+export {
+  privySigningDriverMethods,
+  type PrivyDriverError,
+  type PrivyDriverKey,
+  type PrivyDriverKeyIdentifier,
+  type PrivyDriverSigningStatus,
+  type PrivyDriverTransaction,
+  type PrivySigningDriverMethods,
+  type PrivySigningDriverOptions,
+  type PrivySigningDriverPolicy,
+} from "./privy-node/signing-driver.js";
+export type {
+  CantonPrivySignerPolicy,
+  CantonPrivySignerPolicyOptions,
+} from "./server/managed/signer.js";
+export type {
+  CantonEd25519PayloadRequest,
+  CantonExternalSigner,
+  CantonPreparedTransactionExpectation,
+  CantonPrivyPendingSignature,
+  CantonPrivyQuorumSignatureStatus,
+  CantonPrivyQuorumSigner,
+  CantonPrivySigner,
+  CantonPublicKey,
+  CantonSignOptions,
+  CantonSignPreparedTransactionInput,
+  CantonSignTopologyInput,
+  CantonTopologyExpectation,
+  CantonWalletSdkPrepareOptions,
+  CantonWalletSdkPrepareResponse,
+  WalletSdkLike,
+} from "./internal/external-signer.js";
+
 // ---- H4: dx ----

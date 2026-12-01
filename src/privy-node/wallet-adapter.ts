@@ -38,6 +38,7 @@ import type { PrivyNodeClient, PrivyNodeRequestFormatter } from "./client.js";
 import {
   isRecord,
   MAX_LISTED_INTENTS,
+  privyErrorStatus,
   privyFailure,
   readKeyQuorum,
   readQuorumApprovals,
@@ -332,6 +333,9 @@ export function createPrivyNodeServerWalletAdapter(
       policyIds: (Array.isArray(wallet.policy_ids)
         ? wallet.policy_ids
         : []) as unknown as NonEmptyStrings,
+      ...(typeof wallet.display_name === "string"
+        ? { displayName: wallet.display_name }
+        : {}),
     };
   }
 
@@ -532,6 +536,19 @@ export function createPrivyNodeServerWalletAdapter(
       }
       const [wallet] = wallets;
       return wallet === undefined ? null : toRecord(wallet, signal);
+    },
+
+    async getWallet({ walletId, signal }) {
+      let wallet: Wallet;
+      try {
+        wallet = await client
+          .wallets()
+          .get(walletId, null, signal ? { signal } : undefined);
+      } catch (error) {
+        if (privyErrorStatus(error) === 404) return null;
+        throw privyFailure(error, "wallet", "wallet lookup");
+      }
+      return toRecord(wallet, signal);
     },
 
     async createWallet(input) {

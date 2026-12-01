@@ -68,5 +68,17 @@
     "prefix": "org",
     "parts": ["891c6e09-51ba-415a-b586-040870a59f50"],
     "id": "org_KFIwx3TR21f-Yme2QWL9TKCsD0SuRA4nzS_XFTuAu8Y"
+  },
+  {
+    "name": "wallet gateway driver key external_id",
+    "prefix": "canton_privy_driver",
+    "parts": ["cm1alice", "main"],
+    "id": "canton_privy_driver_3rpaJeeqNSmpjIqAvyYnYT242PZVNXs-BzNBtvBIDwI"
+  },
+  {
+    "name": "wallet gateway driver key external_id",
+    "prefix": "canton_privy_driver",
+    "parts": ["gateway-user-1", "treasury key"],
+    "id": "canton_privy_driver_f_b2MOwQOfZdtQamoEmtHydd6GJKeISNkZ8Ie_D2U9U"
   }
 ]

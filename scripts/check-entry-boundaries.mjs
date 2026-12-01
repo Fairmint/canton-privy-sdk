@@ -46,7 +46,12 @@ export const TRANSACTION_SPECIFIERS = Object.freeze([
  * The entries that may reach the prepared-transaction stack: the server (the backend's own checks) and the browser (the
  * organization-ticket check a member's browser runs before approving).
  */
-export const TRANSACTION_ENTRIES = Object.freeze(["server", "browser"]);
+export const TRANSACTION_ENTRIES = Object.freeze([
+  "server",
+  "browser",
+  // H3: the standalone signer and Wallet Gateway driver recompute hashes and read transactions back.
+  "privy-node",
+]);
 
 /** Whether `specifier` is (or is under) a {@link TRANSACTION_SPECIFIERS} entry. */
 export function isTransactionSpecifier(specifier) {

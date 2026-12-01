@@ -42,6 +42,8 @@ export interface PrivyServerWalletRecord {
    */
   readonly additionalSignerIds: readonly string[];
   readonly policyIds: NonEmptyStrings;
+  /** Privy's `display_name`, when the wallet has one. */
+  readonly displayName?: string;
 }
 
 /**
@@ -214,6 +216,14 @@ export interface CantonPrivyServerWalletAdapter {
   /** The `canton` wallet whose external ID is exactly `externalId` (archived ones included), or null. */
   readonly findWalletByExternalId: (input: {
     readonly externalId: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyServerWalletRecord | null>;
+  /**
+   * The `canton` wallet `walletId` (`wallets().get`), or null when Privy has none. For standalone signers
+   * (`createPrivyCantonSigner({ wallet: { walletId } })`) and the Wallet Gateway driver. Optional.
+   */
+  readonly getWallet?: (input: {
+    readonly walletId: string;
     readonly signal?: AbortSignal;
   }) => Promise<PrivyServerWalletRecord | null>;
   /** Creates a Privy `canton` wallet. */

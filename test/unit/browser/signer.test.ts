@@ -1,0 +1,178 @@
+/**
+ * `createCantonPrivyBrowserSigner`: the user's Privy `canton` wallet as a standalone signer, with the app's
+ * confirmation as its policy, under the external signer rule.
+ */
+import { verifyCantonHashSignature } from "@fairmint/canton-protocol/signature";
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  createCantonPrivyBrowserSigner,
+  type CantonPrivyAppConfirm,
+} from "../../../src/browser.js";
+import { CantonPrivyError } from "../../../src/index.js";
+import {
+  buildPreparedTransaction,
+  createEd25519Key,
+  privyCantonWallet,
+  signRawHashWith,
+  TEST_PARTICIPANT_UID,
+} from "../../support/index.js";
+import { buildRollbackTransaction } from "../../support/privy-signer.js";
+import { generatedTopology } from "../../support/topology.js";
+
+async function codeOf(promise: Promise<unknown>): Promise<string | undefined> {
+  const error: unknown = await promise.then(
+    () => undefined,
+    (thrown: unknown) => thrown,
+  );
+  expect(error).toBeInstanceOf(CantonPrivyError);
+  return (error as CantonPrivyError).code;
+}
+
+async function setup(confirmed: unknown = true) {
+  const key = await createEd25519Key("alice");
+  const signRawHash = signRawHashWith(key);
+  const confirm = vi.fn<CantonPrivyAppConfirm>(
+    async () => confirmed as boolean,
+  );
+  const signer = createCantonPrivyBrowserSigner({
+    wallet: privyCantonWallet(key),
+    signRawHash,
+    confirm,
+    participantId: TEST_PARTICIPANT_UID,
+  });
+  return { key, signRawHash, confirm, signer };
+}
+
+describe("createCantonPrivyBrowserSigner", () => {
+  it("asks confirm with the intent read from the bytes, signs, and returns a verified signature", async () => {
+    const s = await setup();
+    const tx = await buildPreparedTransaction({
+      partyId: s.key.partyId,
+      commandId: "cmd-1",
+    });
+    const signature = await s.signer.signPreparedTransaction({
+      preparedTransaction: tx.preparedTransaction,
+      preparedTransactionHash: tx.preparedTransactionHashHex,
+      hashingSchemeVersion: tx.hashingSchemeVersion,
+    });
+    await expect(
+      verifyCantonHashSignature({
+        hash: tx.preparedTransactionHashHex,
+        signature,
+        publicKey: s.signer.publicKey.raw,
+      }),
+    ).resolves.toBe(true);
+    expect(s.confirm.mock.calls[0]?.[0]).toMatchObject({
+      kind: "transaction",
+      partyId: s.key.partyId,
+    });
+    expect(s.signRawHash).toHaveBeenCalledWith({
+      address: s.key.address,
+      chainType: "canton",
+      hash: `0x${tx.preparedTransactionHashHex}`,
+    });
+  });
+
+  it("refuses another party's transaction and a rollback root before confirm or Privy", async () => {
+    const s = await setup();
+    const other = await createEd25519Key("bob");
+    const tx = await buildPreparedTransaction({
+      partyId: other.partyId,
+      commandId: "cmd-1",
+    });
+    expect(
+      await codeOf(
+        s.signer.signPreparedTransaction({
+          preparedTransaction: tx.preparedTransaction,
+          preparedTransactionHash: tx.preparedTransactionHashHex,
+          hashingSchemeVersion: tx.hashingSchemeVersion,
+        }),
+      ),
+    ).toBe("SIGNER_PARTY_MISMATCH");
+    const rollback = await buildRollbackTransaction(s.key.partyId);
+    expect(
+      await codeOf(
+        s.signer.signPreparedTransaction({
+          preparedTransaction: rollback.preparedTransaction,
+          preparedTransactionHash: rollback.preparedTransactionHashHex,
+          hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+        }),
+      ),
+    ).toBe("UNSUPPORTED_TRANSACTION");
+    expect(s.confirm).not.toHaveBeenCalled();
+    expect(s.signRawHash).not.toHaveBeenCalled();
+  });
+
+  it("treats a declined confirm as USER_REJECTED, signing nothing", async () => {
+    const s = await setup(false);
+    const tx = await buildPreparedTransaction({
+      partyId: s.key.partyId,
+      commandId: "cmd-1",
+    });
+    expect(
+      await codeOf(
+        s.signer.signPreparedTransaction({
+          preparedTransaction: tx.preparedTransaction,
+          preparedTransactionHash: tx.preparedTransactionHashHex,
+          hashingSchemeVersion: tx.hashingSchemeVersion,
+        }),
+      ),
+    ).toBe("USER_REJECTED");
+    expect(s.signRawHash).not.toHaveBeenCalled();
+  });
+
+  it("refuses a signature by another key", async () => {
+    const s = await setup();
+    const impostor = await createEd25519Key("mallory");
+    const signer = createCantonPrivyBrowserSigner({
+      wallet: privyCantonWallet(s.key),
+      signRawHash: signRawHashWith(impostor),
+      confirm: async () => true,
+    });
+    const tx = await buildPreparedTransaction({
+      partyId: s.key.partyId,
+      commandId: "cmd-1",
+    });
+    expect(
+      await codeOf(
+        signer.signPreparedTransaction({
+          preparedTransaction: tx.preparedTransaction,
+          preparedTransactionHash: tx.preparedTransactionHashHex,
+          hashingSchemeVersion: tx.hashingSchemeVersion,
+        }),
+      ),
+    ).toBe("PRIVY_SIGNATURE_INVALID");
+  });
+
+  it("signs a topology on its participant, and refuses one without a participant", async () => {
+    const s = await setup();
+    const topology = await generatedTopology({
+      partyId: s.key.partyId,
+      publicKeyDer: s.key.publicKeyDer,
+    });
+    const input = {
+      partyId: s.key.partyId,
+      topologyTransactions: topology.topologyTransactions,
+      multiHash: topology.multiHashHex,
+    };
+    await expect(s.signer.signTopology(input)).resolves.toBeTypeOf("string");
+    const unhosted = createCantonPrivyBrowserSigner({
+      wallet: privyCantonWallet(s.key),
+      signRawHash: s.signRawHash,
+      confirm: s.confirm,
+    });
+    expect(await codeOf(unhosted.signTopology(input))).toBe(
+      "INVALID_SIGNING_REQUEST",
+    );
+  });
+
+  it("signs a message after confirm", async () => {
+    const s = await setup();
+    await expect(s.signer.signMessage("hello")).resolves.toBeTypeOf("string");
+    expect(s.confirm.mock.calls[0]?.[0]).toMatchObject({
+      kind: "message",
+      message: "hello",
+    });
+  });
+});
