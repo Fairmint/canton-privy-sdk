@@ -50,6 +50,9 @@ simulated participant, registry and Privy (`server/`), and the page (`src/`).
 either SDK or one path imports the other's, and prints each path's code lines. Today: node-sdk 194
 (of which 76 are the static build's page verifier), wallet-sdk 378.
 
+[`COMPARISON.md`](COMPARISON.md) compares the two paths' consumer code in depth, with line links per
+capability, a verdict per dimension and recommendations for both SDKs.
+
 ### Capability by capability
 
 Lines are code lines (no comments or blank lines) in the path's files.
