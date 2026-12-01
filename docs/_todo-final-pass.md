@@ -93,7 +93,10 @@ this file.
       the pin-equality guard.
 - [ ] `differences-from-grant.md` (e): re-run `npm run docs:sizes` after every merge and update the table.
 - [ ] `mainnet-checklist.md` traffic and validator-fee wording: review with whoever runs Fairmint's validator.
-- [ ] Typecheck the TypeScript blocks in `docs/integration-guide.md` with the README-blocks job once H1 to H3 merge.
+- [ ] `npm run docs:typecheck` skips four blocks of `docs/integration-guide.md`: the app backend (H1 `ledgerApi`,
+      `userId`; H3 `verifyPrivyRequest`, `privyServerWallets`; needs `@canton-network/wallet-sdk` 1.7.0), the server
+      wallet (H3 `server.serverWallet`), and the organization server and browser blocks (H3). Remove each skip marker
+      once its APIs merge and add a prelude for its free names.
 - [ ] dev-docs task doc: copy `differences-from-grant.md` into "Where we differ".
 
 ## Link targets owned by H1, H2 and H3 that do not exist yet

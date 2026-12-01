@@ -49,6 +49,8 @@ authorizes one prepared operation and nothing else.
 Every wallet kind goes through one server, created once and mounted on one route. It serves `GET` (its config) and
 `POST` (the `canton-privy-rpc` operations in [wire-spec.md](wire-spec.md)).
 
+<!-- docs-typecheck: skip H1 ledgerApi/userId and H3 verifyPrivyRequest/privyServerWallets are not merged; @canton-network/wallet-sdk is not a devDependency -->
+
 ```ts
 // server/canton.ts
 import { PrivyClient } from "@privy-io/node";
@@ -169,6 +171,11 @@ SDK's describer ([prompts.md](prompts.md)).
 
 ### Without React
 
+<!-- docs-typecheck: prelude
+import type { CantonPrivyAppConfirm as Confirm, CantonPrivyUserWalletOptions as Options } from "@fairmint/canton-privy-sdk/browser";
+declare const user: Options["user"], signRawHash: Options["signRawHash"], confirm: Confirm;
+declare function getHeaders(): Promise<Record<string, string>>; -->
+
 ```ts
 import {
   connectCantonPrivy,
@@ -204,6 +211,10 @@ The minimum React Native setup, once, at the top of the app's entry file, before
 
 The provider is a CIP-0103 provider. Send it what a dApp sends any CIP-0103 wallet:
 
+<!-- docs-typecheck: prelude
+import type { Cip103Provider } from "@fairmint/canton-privy-sdk/browser";
+declare const provider: Cip103Provider, transferCommand: Record<string, unknown>; -->
+
 ```ts
 const result = await provider.request({
   method: "prepareExecuteAndWait",
@@ -219,6 +230,8 @@ Build `transferCommand` with any builder: `@canton-network/wallet-sdk`'s token-s
 
 A server wallet is a Privy `canton` wallet held for your server. Your policy approves each signature; no user sees a
 prompt. Use it for unattended flows: an issuer's treasury, scheduled payouts, a bot.
+
+<!-- docs-typecheck: skip H3 server.serverWallet({ resourceKey, policy }) is not merged -->
 
 ```ts
 const treasury = server.serverWallet({
@@ -257,6 +270,8 @@ must approve each signature. The backend proposes; each member's browser checks 
 
 ### Backend
 
+<!-- docs-typecheck: skip H3 server.organization propose/status/approvalRequest is not merged -->
+
 ```ts
 const org = server.organization({ wallet: { walletId, keyQuorum }, partyId });
 
@@ -282,6 +297,8 @@ const status = await org.status(ticket);
 ### Member's browser
 
 The member must see what they approve. The browser checks the ticket against the Privy intent before the member signs:
+
+<!-- docs-typecheck: skip H3 signCantonPrivyOrganizationApproval is not merged -->
 
 ```ts
 import {
