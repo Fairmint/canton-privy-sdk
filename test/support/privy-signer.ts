@@ -16,12 +16,16 @@ import type {
 } from "../../src/privy-node.js";
 import { SYNCHRONIZER, toHex } from "./index.js";
 
-/** A root of {@link buildRootsTransaction}: a create of a `Test:Note` owned by the party, or a rollback node around one. */
-export type TestRoot = "create" | "rollback";
+/**
+ * A root of {@link buildRootsTransaction}: a create of a `Test:Note` owned by the party, a rollback node around one, or a
+ * fetch of a `Test:Note` by the party.
+ */
+export type TestRoot = "create" | "rollback" | "fetch";
 
 /**
  * A prepared transaction with the given roots, in order, acting as `partyId`, with its V2 hash. Each `create` root is a
- * create of a distinct `Test:Note`; each `rollback` root wraps one: a transaction the signer cannot read as commands.
+ * create of a distinct `Test:Note`; each `rollback` root wraps one and each `fetch` root fetches one: a transaction with
+ * either is one the signer cannot read as commands.
  */
 export async function buildRootsTransaction(
   partyId: string,
@@ -91,6 +95,32 @@ export async function buildRootsTransaction(
       rootIds.push(String(id));
       nodes.push(create(id));
       seeds.push({ nodeId: id, seed: new Uint8Array(32).fill(id + 1) });
+    } else if (root === "fetch") {
+      const id = next++;
+      rootIds.push(String(id));
+      nodes.push(
+        DamlTransaction_Node.create({
+          nodeId: String(id),
+          versionedNode: {
+            oneofKind: "v1",
+            v1: {
+              nodeType: {
+                oneofKind: "fetch",
+                fetch: {
+                  lfVersion: "2.1",
+                  contractId: `00${"ee".repeat(33)}`,
+                  packageName: "test",
+                  templateId,
+                  signatories: [partyId],
+                  stakeholders: [partyId],
+                  actingParties: [partyId],
+                  byKey: false,
+                },
+              },
+            },
+          },
+        }),
+      );
     } else {
       const id = next++;
       const child = next++;

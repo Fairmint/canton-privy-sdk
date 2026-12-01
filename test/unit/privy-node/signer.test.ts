@@ -271,6 +271,28 @@ describe("createPrivyCantonSigner: a single-key wallet", () => {
     expect(s.rawSigns()).toHaveLength(1);
   });
 
+  it("refuses a fetch root among creates and nine roots as UNSUPPORTED_TRANSACTION, before the policy or Privy", async () => {
+    const s = await setup();
+    const policy = allowPolicy();
+    const signer = await keySigner(s, policy);
+    for (const roots of [
+      ["create", "fetch"],
+      Array.from({ length: 9 }, () => "create" as const),
+    ] as const) {
+      const tx = await buildRootsTransaction(s.key.partyId, roots);
+      await expectCode(
+        signer.signPreparedTransaction({
+          preparedTransaction: tx.preparedTransaction,
+          preparedTransactionHash: tx.preparedTransactionHashHex,
+          hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+        }),
+        "UNSUPPORTED_TRANSACTION",
+      );
+    }
+    expect(policy.authorize).not.toHaveBeenCalled();
+    expect(s.rawSigns()).toHaveLength(0);
+  });
+
   it("refuses a transaction with a rollback root as UNSUPPORTED_TRANSACTION: never signed blind", async () => {
     const s = await setup();
     const policy = allowPolicy();

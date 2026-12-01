@@ -113,6 +113,27 @@ describe("createCantonPrivyBrowserSigner", () => {
     expect(s.signRawHash).toHaveBeenCalledTimes(1);
   });
 
+  it("refuses a fetch root among creates and nine roots as UNSUPPORTED_TRANSACTION, before confirm or Privy", async () => {
+    const s = await setup();
+    for (const roots of [
+      ["create", "fetch"],
+      Array.from({ length: 9 }, () => "create" as const),
+    ] as const) {
+      const tx = await buildRootsTransaction(s.key.partyId, roots);
+      expect(
+        await codeOf(
+          s.signer.signPreparedTransaction({
+            preparedTransaction: tx.preparedTransaction,
+            preparedTransactionHash: tx.preparedTransactionHashHex,
+            hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+          }),
+        ),
+      ).toBe("UNSUPPORTED_TRANSACTION");
+    }
+    expect(s.confirm).not.toHaveBeenCalled();
+    expect(s.signRawHash).not.toHaveBeenCalled();
+  });
+
   it("refuses another party's transaction and a rollback root before confirm or Privy", async () => {
     const s = await setup();
     const other = await createEd25519Key("bob");

@@ -259,6 +259,27 @@ describe("privySigningDriverMethods", () => {
     expect(s.api.calls("POST", /\/raw_sign$/u)).toHaveLength(1);
   });
 
+  it("refuses a fetch root among creates and nine roots as UNSUPPORTED_TRANSACTION, before the policy or Privy", async () => {
+    const s = await setup();
+    const key = await s.alice.createKey({ name: "main" });
+    if ("error" in key) throw new Error(key.error);
+    for (const roots of [
+      ["create", "fetch"],
+      Array.from({ length: 9 }, () => "create" as const),
+    ] as const) {
+      const tx = await buildRootsTransaction(s.key.partyId, roots);
+      await expect(
+        s.alice.signTransaction({
+          tx: tx.preparedTransaction,
+          txHash: tx.preparedTransactionHashHex,
+          keyIdentifier: { id: key.id },
+        }),
+      ).resolves.toMatchObject({ error: "UNSUPPORTED_TRANSACTION" });
+    }
+    expect(s.policy.authorize).not.toHaveBeenCalled();
+    expect(s.api.calls("POST", /\/raw_sign$/u)).toHaveLength(0);
+  });
+
   it("refuses a hash it cannot recompute and another party's transaction, signing nothing", async () => {
     const s = await setup();
     const key = await s.alice.createKey({ name: "main" });
