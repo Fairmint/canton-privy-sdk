@@ -12,13 +12,15 @@ await sdk.prepareExecuteAndWait({ commands: [command], disclosedContracts });
 
 The user logs in with Privy (`@privy-io/react-auth`), dapp-sdk connects through the adapter, and every signature is
 approved in the page's own dialog (`createCantonPrivyConfirmQueue`): Privy shows no approval for a raw-hash
-signature. The backend is [`examples/devnet-reference`](../devnet-reference): the page posts to its `/api/canton`.
+signature. The backend is [`examples/devnet-reference`](../devnet-reference): Vite's dev server proxies `/api` to it,
+so the page posts to `/api/canton` same-origin with the Privy identity token in the `privy-id-token` header, and reads
+the binding audience and network from its `GET /api/config`.
 
 ## Run
 
 1. Start `examples/devnet-reference` (see its README for the DevNet access it needs).
-2. Copy `.env.example` to `.env` and fill it in: the Privy app id (embedded `canton` wallets on, this page's origin
-   allowed) and the backend's URL, audience and network id.
+2. Copy `.env.example` to `.env` and fill it in: the Privy app id (the same app as the backend's, embedded `canton`
+   wallets on, this page's origin allowed) and the backend's URL (`VITE_BACKEND_URL`, the proxy's target).
 3. From the repository root:
 
    ```sh

@@ -2,9 +2,8 @@
 
 interface ImportMetaEnv {
   readonly VITE_PRIVY_APP_ID?: string;
+  /** Where Vite's dev server proxies `/api` (examples/devnet-reference); read by vite.config.ts only. */
   readonly VITE_BACKEND_URL?: string;
-  readonly VITE_CANTON_AUDIENCE?: string;
-  readonly VITE_CANTON_NETWORK_ID?: string;
 }
 
 interface ImportMeta {

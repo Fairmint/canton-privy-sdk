@@ -977,6 +977,83 @@ describe("CIP-0103 provider", () => {
     });
   });
 
+  it("refuses, as not submitted, a request whose turn came just before a disconnect", async () => {
+    const prepared: string[] = [];
+    const { provider, ledger, privy } = await setup({
+      hook: (op, body, forward) => {
+        if (op !== "prepare") return forward();
+        const commandId = String(
+          (body["params"] as Record<string, unknown> | undefined)?.[
+            "commandId"
+          ] ?? "",
+        );
+        prepared.push(commandId);
+        return commandId === "t-0"
+          ? Promise.reject(new TypeError("Failed to fetch"))
+          : forward();
+      },
+    });
+    // The head request's `failed` event queues a disconnect: it runs after the head hands its turn to t-1 and before
+    // t-1 resumes, so t-1 is neither waiting in line nor tracked yet.
+    provider.on("txChanged", (event) => {
+      const { status, commandId } = event as {
+        status: string;
+        commandId: string;
+      };
+      if (status === "failed" && commandId === "t-0") {
+        queueMicrotask(() => {
+          void provider.request({ method: "disconnect" });
+        });
+      }
+    });
+    const head = provider.request(prepareExecute({ commandId: "t-0" }));
+    const next = provider.request(prepareExecute({ commandId: "t-1" }));
+    await expect(head).rejects.toMatchObject({
+      data: { commandId: "t-0", submitted: false },
+    });
+    await expect(next).rejects.toMatchObject({
+      code: 4900,
+      data: { commandId: "t-1", submitted: false },
+    });
+    expect(prepared).toEqual(["t-0"]);
+    expect(ledger.mocks.prepareSubmission).not.toHaveBeenCalled();
+    expect(privy.calls).toHaveLength(0);
+  });
+
+  it("refuses a turn granted before a disconnect even after a reconnect", async () => {
+    const { provider, ledger } = await setup();
+    // A synchronous `pending` listener disconnects and reconnects before the request resumes on its turn.
+    provider.on("txChanged", (event) => {
+      if ((event as { status: string }).status === "pending") {
+        void provider.request({ method: "disconnect" });
+        void provider.request({ method: "connect" });
+      }
+    });
+    await expect(
+      provider.request(prepareExecute({ commandId: "r-0" })),
+    ).rejects.toMatchObject({
+      code: 4900,
+      data: { commandId: "r-0", submitted: false },
+    });
+    expect(ledger.mocks.prepareSubmission).not.toHaveBeenCalled();
+  });
+
+  it("signs no message whose turn came just before a disconnect", async () => {
+    const { key, provider, privy } = await setup();
+    provider.on("messageSignature", (event) => {
+      if ((event as { status: string }).status === "pending") {
+        void provider.request({ method: "disconnect" });
+      }
+    });
+    await expect(
+      provider.request({
+        method: "signMessage",
+        params: { message: ownershipMessage(key.partyId) },
+      }),
+    ).rejects.toMatchObject({ code: 4900 });
+    expect(privy.calls).toHaveLength(0);
+  });
+
   it("signs nothing when the backend returns a different operation", async () => {
     const other = await createKey("bob");
     const changes: Record<string, unknown>[] = [

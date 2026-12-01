@@ -148,7 +148,8 @@ export function createBuiltInLedgerPort(
       const seconds = Math.floor(input.deduplicationPeriodMs / 1_000);
       const nanos = (input.deduplicationPeriodMs % 1_000) * 1_000_000;
       // Where a duplicate's earlier attempt can be looked up from: the ledger end before anything is sent, so a
-      // transport's retry inside this call (DA's client retries every POST) is always after it.
+      // transport's retry inside this call (a transport may retry an execute; DA's client retries only errors shaped
+      // as a gRPC status) is always after it.
       const beginExclusive = await ledgerEnd(ledgerApi);
       let response: unknown;
       try {

@@ -1,9 +1,11 @@
 /**
  * CIP-0103 conformance: the provider driven the way DA's own clients drive a wallet, end to end through the backend and
  * the built-in ledger port to a participant in memory. The calls are the ones `@canton-network/core-acs-reader`'s
- * `AcsService`/`ACSReader` and `@canton-network/dapp-sdk`'s `DappClient` (and its `prepareExecuteAndWait` over
- * `prepareExecute` and `txChanged`) make, issued through the provider typed as DA's `Provider<RpcTypes>` (type-only
- * imports: no DA code runs). A CIP-0103 provider usable by dapp-sdk, wallet-sdk, node-sdk or any CIP-0103 client.
+ * `AcsService`/`ACSReader` and `@canton-network/dapp-sdk`'s `DappClient` make (dapp-sdk 1.10's `DappClient` sends
+ * `prepareExecuteAndWait` itself, here through `createCantonPrivyProviderAdapter`), plus a generic client that waits on
+ * `prepareExecute` and `txChanged`, issued through the provider typed as DA's `Provider<RpcTypes>` (type-only imports:
+ * no DA code runs). dapp-sdk's remote controller, which reads `userUrl` from `prepareExecute`'s answer, is out of scope:
+ * this wallet answers `null` and approves in the page. A CIP-0103 provider usable by dapp-sdk, wallet-sdk, node-sdk or any CIP-0103 client.
  */
 import type {
   LedgerApiParams,
@@ -16,6 +18,7 @@ import { describe, expect, it } from "vitest";
 import {
   createCantonPrivyFetchTransport,
   createCantonPrivyProvider,
+  createCantonPrivyProviderAdapter,
 } from "../../src/browser.js";
 import { bytesToBase64 } from "../../src/core/encoding.js";
 import type { Cip103Command } from "../../src/index.js";
@@ -137,7 +140,7 @@ async function setup() {
   });
   // Typed as DA's provider: every call below typechecks against DA's `RpcTypes`.
   const da: DaProvider = provider;
-  return { key, ledger, da };
+  return { key, ledger, da, provider };
 }
 
 /** The participant's last read of `resource`. */
@@ -359,9 +362,45 @@ describe("CIP-0103 conformance: DA's DappClient-style calls", () => {
     expect(ledger.executes()).toBe(1);
   });
 
-  it("runs dapp-sdk's prepareExecuteAndWait over prepareExecute and txChanged, executing once", async () => {
+  it("runs DappClient's connect then prepareExecuteAndWait through the provider adapter", async () => {
+    const { ledger, provider } = await setup();
+    const adapter: ProviderAdapter = createCantonPrivyProviderAdapter({
+      session: {
+        connect: async () => provider,
+        restore: async () => null,
+        dispose: () => undefined,
+      },
+    });
+    // What dapp-sdk 1.10's DappClient does with the adapter's provider: connect, then prepareExecuteAndWait directly.
+    const da: DaProvider = adapter.provider();
+    await expect(da.request({ method: "connect" })).resolves.toMatchObject({
+      isConnected: true,
+    });
+    const events: TxChangedEvent[] = [];
+    da.on("txChanged", (event: TxChangedEvent) => events.push(event));
+    await expect(
+      da.request({
+        method: "prepareExecuteAndWait",
+        params: { commandId: "adapter-1", commands: [mintOfferAccept("00c1")] },
+      }),
+    ).resolves.toEqual({
+      tx: {
+        status: "executed",
+        commandId: "adapter-1",
+        payload: { updateId: "update-1", completionOffset: 41 },
+      },
+    });
+    expect(events.map((event) => event.status)).toEqual([
+      "pending",
+      "signed",
+      "executed",
+    ]);
+    expect(ledger.executes()).toBe(1);
+  });
+
+  it("serves a generic client that waits on prepareExecute's txChanged events, executing once", async () => {
     const { ledger, da } = await setup();
-    // dapp-sdk's controller: a command id of its own, prepareExecute, then the txChanged event for that id.
+    // A generic CIP-0103 client: a command id of its own, prepareExecute, then the txChanged event for that id.
     const prepareExecuteAndWait = async (params: PrepareExecuteParams) => {
       const commandId = params.commandId ?? crypto.randomUUID();
       const outcome = new Promise<{ tx: TxChangedEvent }>((resolve, reject) => {

@@ -120,9 +120,20 @@ export interface Cip103SigningSeam<TContext> {
 
 const NETWORK_ID_PATTERN = /^canton:[A-Za-z0-9_-]{1,32}$/u;
 
-/** The provider state its requests change: whether it is connected. */
+/** The provider state its requests change: whether it is connected, and how many times it has disconnected. */
 export interface ProviderState {
   connected: boolean;
+  /** Counts disconnects, so a turn granted before one is refused even after a reconnect. */
+  disconnects: number;
+}
+
+/**
+ * A request's turn in line, granted only while the provider is still connected as it was when the request queued.
+ * `signal` aborts when the provider disconnects; `end` stops tracking it and hands the turn on.
+ */
+export interface ProviderTurn {
+  readonly signal: AbortSignal;
+  readonly end: () => void;
 }
 
 /** What one provider's requests share, built once by {@link createCip103ProviderCore}. */
@@ -149,13 +160,15 @@ export interface ProviderContext<TContext> {
   };
   /**
    * Takes a place in line among the approval requests (see {@link Cip103Provider}): the promise resolves, on this
-   * request's turn, to the function that hands the turn on. Throws at once, before anything was prepared, when the line
-   * is full (-32005) or the provider is disconnected (4900); the promise rejects (4900) when the provider disconnects
-   * while the request waits. Each refusal carries `data` as given plus `submitted: false`.
+   * request's turn, to the {@link ProviderTurn}, already tracked so a later disconnect aborts it. Throws at once, before
+   * anything was prepared, when the line is full (-32005) or the provider is disconnected (4900); the promise rejects
+   * (4900) when the provider disconnected at any point after the request queued and before its turn began, including
+   * a disconnect between the turn being handed on and the request resuming. Each refusal carries `data` as given plus
+   * `submitted: false`.
    */
   readonly enqueue: (
     data?: Readonly<Record<string, unknown>>,
-  ) => Promise<() => void>;
+  ) => Promise<ProviderTurn>;
   /** Emits one event to its listeners; a listener's throw never reaches the request. */
   readonly emit: <E extends keyof Cip103ProviderEvents>(
     event: E,
@@ -252,7 +265,7 @@ export function createCip103ProviderCore<TContext>(options: {
     publicKeyDer,
   });
 
-  const state: ProviderState = { connected: true };
+  const state: ProviderState = { connected: true, disconnects: 0 };
   const inFlight = new Set<AbortController>();
   const listeners = new Map<string, Set<(...args: never[]) => void>>();
   /** Whether an approval request holds the turn, and the requests waiting for it, in order. */
@@ -314,11 +327,32 @@ export function createCip103ProviderCore<TContext>(options: {
   };
   const enqueue = (
     data?: Readonly<Record<string, unknown>>,
-  ): Promise<() => void> => {
+  ): Promise<ProviderTurn> => {
     requireConnected({ ...data, submitted: false });
+    const queuedAt = state.disconnects;
+    // Runs when the turn is granted: refuses it if the provider disconnected since the request queued (its controller
+    // did not exist yet, so the disconnect could not abort it), else starts tracking it in the same step.
+    const begin = (handOnTurn: () => void): ProviderTurn => {
+      if (!state.connected || state.disconnects !== queuedAt) {
+        handOnTurn();
+        throw fail(
+          CODES.disconnected,
+          "The Privy Canton provider disconnected.",
+          { ...data, submitted: false },
+        );
+      }
+      const { signal, release: untrack } = track();
+      return {
+        signal,
+        end: () => {
+          untrack();
+          handOnTurn();
+        },
+      };
+    };
     if (!turnHeld) {
       turnHeld = true;
-      return Promise.resolve(turn());
+      return Promise.resolve(turn()).then(begin);
     }
     if (waiting.length >= CIP103_MAX_QUEUED_REQUESTS) {
       throw fail(
@@ -327,13 +361,13 @@ export function createCip103ProviderCore<TContext>(options: {
         { ...data, submitted: false },
       );
     }
-    return new Promise((resolve, reject) => {
+    return new Promise<() => void>((resolve, reject) => {
       waiting.push({
         grant: () => resolve(turn()),
         refuse: reject,
         data,
       });
-    });
+    }).then(begin);
   };
   const emitEvent = <E extends keyof Cip103ProviderEvents>(
     event: E,
@@ -466,6 +500,7 @@ export function createCip103ProviderCore<TContext>(options: {
   function disconnect(): void {
     if (!state.connected) return;
     state.connected = false;
+    state.disconnects += 1;
     for (const controller of inFlight) controller.abort();
     // Nothing waiting in line was prepared: each is refused as not submitted.
     for (const queued of waiting.splice(0)) {

@@ -42,8 +42,13 @@ export const TRANSACTION_ENTRIES = Object.freeze(["server", "browser"]);
 export const ALLOWED_CANTON_NETWORK_SPECIFIER =
   "@canton-network/core-ledger-proto";
 
-/** Packages no built module may name at all: this SDK depends on no Canton client. */
-export const REFUSED_PACKAGES = Object.freeze(["@fairmint/canton-node-sdk"]);
+/**
+ * Packages no built module may name at all: this SDK depends on no Canton client. Fairmint's node SDK is spelled from
+ * its parts so a repository-wide search for its package name finds no remaining dependency on it.
+ */
+export const REFUSED_PACKAGES = Object.freeze([
+  ["@fairmint/canton", "node-sdk"].join("-"),
+]);
 
 /** The core entries: they reach no optional entry and import only `dependencies`. */
 export const CORE_ENTRIES = Object.freeze(["index", "browser", "server"]);

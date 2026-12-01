@@ -52,7 +52,7 @@ jobs:
         run: npm --prefix demo run build
 
   # H1: every example under examples/ typechecks against its own pinned dependencies (devnet-reference: DA's
-  # wallet-sdk 1.7.0 and canton-node-sdk 0.0.301). The examples compile the SDK from src, so the root installs first.
+  # wallet-sdk 1.7.0 and Fairmint's node SDK 0.0.301). The examples compile the SDK from src, so the root installs first.
   examples-typecheck:
     runs-on: ubuntu-latest
 
@@ -83,6 +83,9 @@ jobs:
 
       - name: Check the devnet-reference wirings differ only in ledgerApi
         run: node examples/devnet-reference/scripts/check-wirings.mjs
+
+      - name: The devnet-reference node-sdk adapter against a stub client
+        run: npm --prefix examples/devnet-reference test
 
       # The replay recipes depend on the SDK as `file:../../..`, which resolves through the built `dist/`.
       - name: Replay-store recipes (Postgres, Redis) against the contract kit

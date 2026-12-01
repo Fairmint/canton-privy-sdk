@@ -8,11 +8,12 @@ another.
 ```ts
 import { createCantonPrivyServer } from "@fairmint/canton-privy-sdk/server";
 
-const server = createCantonPrivyServer({
+const server = await createCantonPrivyServer({
   ledgerApi, // one of the clients below
   userId: "app-backend", // the participant user that prepares and executes
   audience,
-  bindingSecret,
+  networkId: "canton:devnet",
+  secret, // at least 32 bytes, shared by every instance
   policy,
 });
 ```
@@ -26,8 +27,8 @@ const server = createCantonPrivyServer({
 | canton-node-sdk (`@fairmint/canton-node-sdk`)      | Today: a 20-line adapter over `LedgerJsonApiClient` (`examples/devnet-reference/node-sdk-transport.ts`)       | Pending: once canton-node-sdk publishes `LedgerJsonApiClient.request`, pass `ledgerApi: client` and drop the adapter. The adapter lives in the example, never in this package.                 |
 | Your own port                                      | `ledger: myLedgerPort` (a `CantonLedgerPort`), and `parties: myPartyPort` or `parties: false` (no onboarding) | Replaces the built-in ports. Follow the port contract below.                                                                                                                                   |
 
-`examples/devnet-reference` runs one backend with either of the first three (`LEDGER_CLIENT=wallet-sdk|node-sdk`). CI
-checks that the two `createCantonPrivyServer` calls differ only in the `ledgerApi` line.
+`examples/devnet-reference` runs one backend with either DA's `LedgerProvider` or the node-sdk adapter
+(`LEDGER_CLIENT=wallet-sdk|node-sdk`). CI checks that the two `createCantonPrivyServer` calls differ only in the `ledgerApi` line.
 
 ## The transport contract
 

@@ -50,7 +50,15 @@ interface InputRow {
   readonly partyId: string;
   /** Null for a party allocation, which the participant answers with the party, not an update. */
   readonly updateId: string | null;
+  /**
+   * A party step's onboarding outcome as the page logged it (`created`, `already-existed` or `recovered`). Only a
+   * `created` party-allocation row shows that this wiring allocated the party.
+   */
+  readonly outcome?: PartyOutcome;
 }
+
+const PARTY_OUTCOMES = ["created", "already-existed", "recovered"] as const;
+type PartyOutcome = (typeof PARTY_OUTCOMES)[number];
 
 interface EvidenceRow extends InputRow {
   readonly ledger:
@@ -69,7 +77,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function parseRow(value: unknown, where: string): InputRow {
   if (!isRecord(value)) throw new Error(`${where}: not an object.`);
-  const { step, walletKind, wiring, partyId, updateId } = value;
+  const { step, walletKind, wiring, partyId, updateId, outcome } = value;
   if (!STEPS.includes(step as Step)) throw new Error(`${where}: unknown step.`);
   if (walletKind !== "user" && walletKind !== "server") {
     throw new Error(`${where}: walletKind must be user or server.`);
@@ -87,12 +95,21 @@ function parseRow(value: unknown, where: string): InputRow {
   ) {
     throw new Error(`${where}: updateId is required for ${String(step)}.`);
   }
+  if (
+    outcome !== undefined &&
+    !(partyStep && PARTY_OUTCOMES.includes(outcome as PartyOutcome))
+  ) {
+    throw new Error(
+      `${where}: outcome is ${PARTY_OUTCOMES.join(", ")} on a party step only.`,
+    );
+  }
   return {
     step: step as Step,
     walletKind,
     wiring,
     partyId,
     updateId: typeof updateId === "string" ? updateId : null,
+    ...(outcome !== undefined ? { outcome: outcome as PartyOutcome } : {}),
   };
 }
 
@@ -280,12 +297,14 @@ try {
             row.wiring === wiring &&
             row.step === step &&
             row.walletKind === "user" &&
-            row.ledger.confirmed,
+            row.ledger.confirmed &&
+            // A party that already existed was not allocated through this wiring.
+            (step !== "party-allocation" || row.outcome === "created"),
         ),
     );
     if (missing.length > 0) complete = false;
     console.log(
-      `${wiring}: ${missing.length === 0 ? "every user-approved step confirmed" : `missing user-approved ${missing.join(", ")}`}`,
+      `${wiring}: ${missing.length === 0 ? "every user-approved step confirmed" : `missing user-approved ${missing.join(", ")} (a party-allocation row counts only with outcome created: use a fresh party hint per wiring)`}`,
     );
   }
   console.log(`Wrote ${out}.`);

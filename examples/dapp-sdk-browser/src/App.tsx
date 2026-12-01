@@ -10,14 +10,14 @@ import {
   createCantonPrivySession,
   type CantonPrivyConfirmRequest,
 } from "@fairmint/canton-privy-sdk/browser";
-import { usePrivy } from "@privy-io/react-auth";
+import { useIdentityToken, usePrivy } from "@privy-io/react-auth";
 import {
   useCreateWallet,
   useSignRawHash,
 } from "@privy-io/react-auth/extended-chains";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import { config } from "./config";
+import { loadBackendContext } from "./config";
 import { sessionForAdapter } from "./session-shim";
 
 // TODO(H2): replace with the Note choice from examples/daml once it lands (its package name, template and party).
@@ -93,32 +93,29 @@ function ConfirmDialog(props: {
 }
 
 export function App() {
-  const { ready, authenticated, user, login, logout, getAccessToken } =
-    usePrivy();
+  const { ready, authenticated, user, login, logout } = usePrivy();
+  // examples/devnet-reference reads the Privy identity token (the user's linked wallets) from `privy-id-token`.
+  const { identityToken } = useIdentityToken();
   const { signRawHash } = useSignRawHash();
   const { createWallet } = useCreateWallet();
 
   // One confirm queue, session, adapter and dapp-sdk instance for the page.
   const [page] = useState(() => {
     const queue = createCantonPrivyConfirmQueue();
-    const tokenRef: { current: () => Promise<string | null> } = {
-      current: async () => null,
-    };
+    const tokenRef: { current: string | null } = { current: null };
     const session = createCantonPrivySession({
       transport: ({ signal }) =>
         createCantonPrivyFetchTransport({
-          url: `${config.backendUrl}/api/canton`,
+          // Same-origin: Vite proxies `/api` to the backend (vite.config.ts).
+          url: "/api/canton",
           signal,
           getHeaders: async (): Promise<Record<string, string>> => {
-            const token = await tokenRef.current();
-            return token ? { authorization: `Bearer ${token}` } : {};
+            const token = tokenRef.current;
+            return token ? { "privy-id-token": token } : {};
           },
         }),
-      // The backend's facts; examples/devnet-reference is configured with the same values.
-      loadContext: async () => ({
-        audience: config.audience,
-        networkId: config.networkId,
-      }),
+      // The backend's facts, as it answers them, so the page binds to the audience and network it verifies.
+      loadContext: loadBackendContext,
       confirm: queue.confirm,
     });
     const adapter = createCantonPrivyProviderAdapter({
@@ -127,7 +124,7 @@ export function App() {
     });
     return { queue, session, adapter, sdk: new DappSDK(), tokenRef };
   });
-  page.tokenRef.current = getAccessToken;
+  page.tokenRef.current = identityToken;
 
   useEffect(() => {
     page.session.update({

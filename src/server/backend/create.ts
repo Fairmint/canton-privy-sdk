@@ -70,8 +70,8 @@ const NETWORK_ID_PATTERN = /^canton:[A-Za-z0-9_-]{1,32}$/u;
  *
  * Every call is pinned to the account the caller claimed and `policy.account` confirmed: `prepare` acts as that party
  * only, `execute` accepts only that party's own prepared operations (once, through the replay store), `ledgerApi`
- * forwards only ledger-end and active-contract reads filtered to that party, and `prepareParty` / `allocateParty`
- * (with `parties`) create only that party. Prepared operations are bound with an HMAC-SHA256 token over `secret`, so
+ * forwards only the ledger-end, active-contract and `/v2/updates` reads, filtered to that party, and `prepareParty` /
+ * `allocateParty` (with `parties`) create only that party. Prepared operations are bound with an HMAC-SHA256 token over `secret`, so
  * any instance holding it can verify a submission. The SDK never logs: `onError` gets the op, party, subject, code,
  * message, category, Canton error ID, status and cause, never the request, a binding token, a signature or the secret.
  *

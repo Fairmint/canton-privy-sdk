@@ -65,6 +65,17 @@ export async function prepare<TAuth>(
     fail,
     badParams,
   } = ctx;
+  // A client from before `commands` (0.2.0-rc.0 sends a single `command` under the same PROTOCOL_VERSION): say so, so
+  // the dApp can tell a stale page from a malformed request.
+  if (
+    isRecord(params) &&
+    params["command"] !== undefined &&
+    params["commands"] === undefined
+  ) {
+    throw badParams(
+      "prepare takes commands (a list) instead of command since 0.2.0: load the page again so its SDK matches the backend's.",
+    );
+  }
   if (
     !isRecord(params) ||
     !hasOnlyKeys(params, [

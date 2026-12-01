@@ -24,7 +24,7 @@ import {
   parseCip103DisclosedContracts,
   validatePreparedOperation,
 } from "../internal/cip103.js";
-import type { ProviderContext } from "./core.js";
+import type { ProviderContext, ProviderTurn } from "./core.js";
 import { afterSubmitError, beforeSubmitError, signingError } from "./errors.js";
 import {
   abortedBeforeDispatch,
@@ -222,7 +222,7 @@ function failureError(error: CantonProviderError): Cip103FailureError {
 async function runTransaction<TContext>(
   ctx: ProviderContext<TContext>,
   request: TransactionRequest,
-  turn: Promise<() => void>,
+  turn: Promise<ProviderTurn>,
 ): Promise<Cip103TxExecutedEvent> {
   const {
     publicKeyDer,
@@ -235,7 +235,6 @@ async function runTransaction<TContext>(
     abortPhase,
     wireAccount,
     fail,
-    track,
     emit,
   } = ctx;
   const {
@@ -245,9 +244,9 @@ async function runTransaction<TContext>(
     synchronizerId,
     preference,
   } = request;
-  let release: () => void;
+  let granted: ProviderTurn;
   try {
-    release = await turn;
+    granted = await turn;
   } catch (error) {
     // Refused while it waited (the provider disconnected): nothing was prepared.
     const refused =
@@ -264,9 +263,11 @@ async function runTransaction<TContext>(
     });
     throw refused;
   }
-  const { signal, release: untrack } = track();
+  const { signal } = granted;
   let submitted = false;
   try {
+    // The provider may have disconnected between the turn being granted and this request resuming.
+    throwIfAborted(signal, abortPhase);
     const preparedRaw = await client.call(
       "prepare",
       wireAccount,
@@ -386,8 +387,7 @@ async function runTransaction<TContext>(
     }
     throw mapped;
   } finally {
-    untrack();
-    release();
+    granted.end();
   }
 }
 
@@ -424,7 +424,6 @@ export async function signMessage<TContext>(
     abortPhase,
     fail,
     requireConnected,
-    track,
     enqueue,
     emit,
     seam,
@@ -469,9 +468,9 @@ export async function signMessage<TContext>(
   const messageId = randomId();
   const turn = enqueue();
   emit("messageSignature", { status: "pending", messageId });
-  let release: () => void;
+  let granted: ProviderTurn;
   try {
-    release = await turn;
+    granted = await turn;
   } catch (error) {
     const refused =
       error instanceof CantonProviderError
@@ -484,8 +483,9 @@ export async function signMessage<TContext>(
     });
     throw refused;
   }
-  const { signal, release: untrack } = track();
+  const { signal } = granted;
   try {
+    throwIfAborted(signal, abortPhase);
     const intent = Object.freeze({
       kind: "message",
       partyId,
@@ -516,8 +516,7 @@ export async function signMessage<TContext>(
     });
     throw mapped;
   } finally {
-    untrack();
-    release();
+    granted.end();
   }
 }
 

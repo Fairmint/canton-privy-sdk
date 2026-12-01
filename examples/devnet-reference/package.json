@@ -11,7 +11,8 @@
     "evidence": "tsx scripts/record-evidence.ts",
     "smoke:localnet": "tsx scripts/localnet-smoke.ts",
     "start": "tsx server.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.web.json --noEmit && node scripts/check-wirings.mjs"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.web.json --noEmit && node scripts/check-wirings.mjs",
+    "test": "tsx --test scripts/*.test.ts"
   },
   "dependencies": {
     "@canton-network/core-wallet-auth": "2.4.0",

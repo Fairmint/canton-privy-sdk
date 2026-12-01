@@ -108,6 +108,30 @@ describe("backend handle", () => {
   });
 });
 
+describe("backend prepare params", () => {
+  it("tells a client that sends the old single command to load the page again", async () => {
+    const { backend, ledger } = await backendWith({ synchronizerId: "s1" });
+    const key = await createEd25519Key();
+    const response = await backend.handle(
+      envelope("prepare", accountOf(key), {
+        commandId: "cmd-1",
+        command: mintAccept(),
+      }),
+      "session",
+    );
+    expect(response.body).toMatchObject({
+      error: {
+        code: -32602,
+        message: expect.stringMatching(
+          /commands \(a list\) instead of command/u,
+        ) as unknown,
+        data: { submitted: false },
+      },
+    });
+    expect(ledger.prepareSubmission).not.toHaveBeenCalled();
+  });
+});
+
 describe("backend synchronizer default", () => {
   it("uses the ledger's one connected synchronizer for prepare and prepareParty, cached for 60 seconds", async () => {
     let time = 1_000_000;
