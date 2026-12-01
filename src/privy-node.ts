@@ -58,6 +58,7 @@ export {
 export {
   archivePrivyCantonWallet,
   type ArchivePrivyCantonWalletOptions,
+  type ArchivePrivyCantonWalletOwner,
   type PrivyArchivedCantonWallet,
 } from "./privy-node/archive.js";
 export {

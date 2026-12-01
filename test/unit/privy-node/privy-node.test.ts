@@ -3570,10 +3570,14 @@ describe("a retried intent: the pending one for the same signature is reused", (
       command: mintOfferCommand(),
       commandId: "org-cmd-reuse",
     });
-    const open = async () =>
+    const open = async (now?: () => number) =>
       (
         await pendingTicket(
-          openCantonPrivyOrganizationIntent({ ...base, draft }),
+          openCantonPrivyOrganizationIntent({
+            ...base,
+            draft,
+            ...(now !== undefined ? { now } : {}),
+          }),
         )
       ).intentId;
     const opened = () =>
@@ -3620,6 +3624,20 @@ describe("a retried intent: the pending one for the same signature is reused", (
     expect(s.opened()).toHaveLength(4);
   });
 
+  it("never reuses a pending intent past its expiry, even when its expiry is within the skew", async () => {
+    const s = await draftSetup();
+    const first = await s.open();
+    const intent = s.api.intents.get(first)!;
+    const draftExpiry = intent.expiresAt;
+    // Still pending at Privy, but closing 30 seconds before the draft: within the skew of the requested expiry.
+    s.api.intents.set(first, { ...intent, expiresAt: draftExpiry - 30_000 });
+    // The app's clock lies between the two (Privy, behind it, still lists the old intent as pending): the draft can
+    // still be opened, the old intent is over.
+    const second = await s.open(() => draftExpiry - 10_000);
+    expect(second).not.toBe(first);
+    expect(s.opened()).toHaveLength(2);
+  });
+
   it("never reuses an intent opened under other signers", async () => {
     const s = await draftSetup();
     const first = await s.open();
@@ -3643,6 +3661,39 @@ describe("a retried intent: the pending one for the same signature is reused", (
     });
     const third = await s.open();
     expect([first, second]).not.toContain(third);
+  });
+
+  it("a retried party proposal answers with the open intent for the same topology, and never one opened under other signers", async () => {
+    const s = await orgSetup({ users: 2 });
+    const [alice] = s.members as [FakeUser, FakeUser];
+    await createCantonPrivyOrganizationWallet({ wallet: s.wallet });
+    const propose = async () => {
+      const party = await proposeCantonPrivyOrganizationParty({
+        wallet: s.wallet,
+        audience: AUDIENCE,
+        backend: s.backend,
+        auth: { userId: alice.userId },
+        ttlMs: HOUR,
+        partyHint: "acme",
+      });
+      if (party.status !== "pending") throw new Error("not pending");
+      return party.ticket.intentId;
+    };
+    const opened = () =>
+      s.api.calls("POST", /^\/v1\/intents\/wallets\/[^/]+\/raw_sign$/u);
+    const first = await propose();
+    s.api.intents.get(first)!.signers.add(alice.userId);
+    await expect(propose()).resolves.toBe(first);
+    expect(opened()).toHaveLength(1);
+    // The open one was opened under a quorum of Alice alone: a retry opens another.
+    const intent = s.api.intents.get(first)!;
+    s.api.intents.set(first, {
+      ...intent,
+      members: { threshold: 1, userIds: [alice.userId], keys: [] },
+    });
+    const second = await propose();
+    expect(second).not.toBe(first);
+    expect(opened()).toHaveLength(2);
   });
 
   it("opens a new intent when Privy cannot list intents, as before", async () => {

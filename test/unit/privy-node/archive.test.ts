@@ -36,7 +36,8 @@ async function setup() {
     idempotency_key: "treasury-1",
   });
   const archives = () => api.calls("POST", /^\/v1\/wallets\/[^/]+\/archive$/u);
-  return { api, client, app, wallet, archives };
+  const owner = { authorizationKey: app.privateKey } as const;
+  return { api, client, app, wallet, archives, owner };
 }
 
 async function expectCode(promise: Promise<unknown>, code: string) {
@@ -54,6 +55,7 @@ describe("archivePrivyCantonWallet", () => {
     const s = await setup();
     const archived = await archivePrivyCantonWallet({
       client: s.client,
+      owner: s.owner,
       walletId: s.wallet.id,
     });
     expect(archived).toEqual({
@@ -64,7 +66,11 @@ describe("archivePrivyCantonWallet", () => {
     });
     expect(s.api.wallets[0]?.archived_at).toBe(archived.archivedAtMs);
     await expect(
-      archivePrivyCantonWallet({ client: s.client, walletId: s.wallet.id }),
+      archivePrivyCantonWallet({
+        client: s.client,
+        owner: s.owner,
+        walletId: s.wallet.id,
+      }),
     ).resolves.toEqual({ ...archived, alreadyArchived: true });
     expect(s.archives()).toHaveLength(1);
     // Read with archived wallets included: Privy hides them otherwise.
@@ -85,7 +91,11 @@ describe("archivePrivyCantonWallet", () => {
       return json(404, { error: "Not found" });
     };
     await expect(
-      archivePrivyCantonWallet({ client: s.client, walletId: s.wallet.id }),
+      archivePrivyCantonWallet({
+        client: s.client,
+        owner: s.owner,
+        walletId: s.wallet.id,
+      }),
     ).resolves.toMatchObject({
       archivedAtMs: 1_700_000_000_000,
       alreadyArchived: true,
@@ -101,11 +111,19 @@ describe("archivePrivyCantonWallet", () => {
       address: "0x0000000000000000000000000000000000000001",
     } as (typeof s.api.wallets)[number]);
     await expectCode(
-      archivePrivyCantonWallet({ client: s.client, walletId: "evm-wallet" }),
+      archivePrivyCantonWallet({
+        client: s.client,
+        owner: { anyOwner: true },
+        walletId: "evm-wallet",
+      }),
       "WALLET_KIND_UNSUPPORTED",
     );
     await expectCode(
-      archivePrivyCantonWallet({ client: s.client, walletId: "missing" }),
+      archivePrivyCantonWallet({
+        client: s.client,
+        owner: { anyOwner: true },
+        walletId: "missing",
+      }),
       "NO_CANTON_WALLET",
     );
     expect(s.archives()).toHaveLength(0);
@@ -120,7 +138,7 @@ describe("archivePrivyCantonWallet", () => {
     const refused = await expectCode(
       archivePrivyCantonWallet({
         client: s.client,
-        authorizationKey: other.privateKey,
+        owner: { authorizationKey: other.privateKey },
         walletId: s.wallet.id,
       }),
       "WALLET_OWNERSHIP_MISMATCH",
@@ -146,7 +164,7 @@ describe("archivePrivyCantonWallet", () => {
     await expectCode(
       archivePrivyCantonWallet({
         client: s.client,
-        authorizationKey: s.app.privateKey,
+        owner: { authorizationKey: s.app.privateKey },
         walletId: org.id,
       }),
       "WALLET_OWNERSHIP_MISMATCH",
@@ -156,7 +174,7 @@ describe("archivePrivyCantonWallet", () => {
     await expect(
       archivePrivyCantonWallet({
         client: s.client,
-        authorizationKey: s.app.privateKey,
+        owner: { authorizationKey: s.app.privateKey },
         walletId: s.wallet.id,
       }),
     ).resolves.toMatchObject({ alreadyArchived: false });
@@ -170,6 +188,7 @@ describe("archivePrivyCantonWallet", () => {
       await expectCode(
         archivePrivyCantonWallet({
           client: s.client,
+          owner: s.owner,
           walletId: walletId as string,
         }),
         "INVALID_SIGNING_REQUEST",
@@ -181,10 +200,66 @@ describe("archivePrivyCantonWallet", () => {
         ? json(500, { error: `leak ${APP_SECRET}` })
         : undefined;
     const failed = await expectCode(
-      archivePrivyCantonWallet({ client: s.client, walletId: s.wallet.id }),
+      archivePrivyCantonWallet({
+        client: s.client,
+        owner: s.owner,
+        walletId: s.wallet.id,
+      }),
       "PRIVY_UNAVAILABLE",
     );
     expect(failed.safeContext).toMatchObject({ privyStatus: 500 });
     expect(String(failed)).not.toContain(APP_SECRET);
+  });
+
+  it("has no default owner: refuses a missing or ambiguous owner before any request, and archives a quorum's wallet only with anyOwner", async () => {
+    const s = await setup();
+    const alice = await s.api.addUser("alice");
+    const quorum = await s.client.keyQuorums().create({
+      user_ids: [alice.userId],
+      authorization_threshold: 1,
+      display_name: "org",
+    });
+    const org = await s.client.wallets().create({
+      chain_type: "canton",
+      external_id: "org",
+      owner_id: quorum.id,
+      policy_ids: ["policy-1"],
+      idempotency_key: "org-1",
+    });
+    const before = s.api.requests.length;
+    for (const owner of [
+      undefined,
+      {},
+      { anyOwner: false },
+      { anyOwner: true, authorizationKey: s.app.privateKey },
+    ]) {
+      await expectCode(
+        archivePrivyCantonWallet({
+          client: s.client,
+          walletId: org.id,
+          owner: owner as never,
+        }),
+        "INVALID_SIGNING_REQUEST",
+      );
+    }
+    expect(s.api.requests).toHaveLength(before);
+    // The app's key does not own the quorum's wallet.
+    await expectCode(
+      archivePrivyCantonWallet({
+        client: s.client,
+        owner: s.owner,
+        walletId: org.id,
+      }),
+      "WALLET_OWNERSHIP_MISMATCH",
+    );
+    expect(s.archives()).toHaveLength(0);
+    await expect(
+      archivePrivyCantonWallet({
+        client: s.client,
+        owner: { anyOwner: true },
+        walletId: org.id,
+      }),
+    ).resolves.toMatchObject({ walletId: org.id, alreadyArchived: false });
+    expect(s.archives()).toHaveLength(1);
   });
 });

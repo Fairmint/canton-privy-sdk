@@ -17,6 +17,7 @@ import { isRecord } from "../../internal/cip103.js";
 import {
   cantonPublicKeyOf,
   createExternalQuorumSigner,
+  MIN_INTENT_TTL_MS,
   createExternalSigner,
   type CantonPrivyQuorumSigner,
   type CantonPrivySigner,
@@ -296,10 +297,13 @@ export function createPrivyQuorumWalletSigner(
         walletId,
         request.payloadHex,
         expiresAtMs,
-        input.now(),
+        // Only an intent that still leaves the quorum its minimum time to approve.
+        input.now() + MIN_INTENT_TTL_MS,
         signal,
       );
-      if (reused !== undefined) return { intentId: reused.intentId };
+      if (reused !== undefined) {
+        return { intentId: reused.intentId, expiresAtMs: reused.expiresAtMs };
+      }
       let intent: PrivyIntentRecord;
       try {
         intent = await raceAbortSignal(
@@ -337,7 +341,7 @@ export function createPrivyQuorumWalletSigner(
           "Privy's intent does not sign the requested hash.",
         );
       }
-      return { intentId: opened.intentId };
+      return { intentId: opened.intentId, expiresAtMs };
     },
     async read(intentId, signal) {
       let intent: PrivyIntentRecord;
@@ -407,7 +411,7 @@ export function createPrivyQuorumWalletSigner(
 
 /**
  * A pending intent already open for this exact signature (`findReusableRawSignIntent`): same wallet, hash and expiry
- * (within the skew), opened under the wallet's owner quorum as Privy reports it now. Only when the adapter lists
+ * (within the skew) and closing after `expiresAfterMs`, opened under the wallet's owner quorum as Privy reports it now. Only when the adapter lists
  * intents; a failed wallet read or listing finds none, so the signer opens a new intent as before (a possible duplicate
  * signs the same bytes). Only a cancellation throws.
  */
@@ -416,7 +420,7 @@ async function reusableIntent(
   walletId: string,
   payloadHex: string,
   expiresAtMs: number,
-  nowMs: number,
+  expiresAfterMs: number,
   signal: AbortSignal | undefined,
 ): Promise<PrivyRawSignIntentRecord | undefined> {
   const getWallet = privy.getWallet;
@@ -447,7 +451,7 @@ async function reusableIntent(
   }
   return findReusableRawSignIntent(
     { privy },
-    { walletId, payloadHex, expiresAtMs, quorum, nowMs },
+    { walletId, payloadHex, expiresAtMs, quorum, expiresAfterMs },
     signal,
   );
 }

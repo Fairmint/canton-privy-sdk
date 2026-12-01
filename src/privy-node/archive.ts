@@ -14,18 +14,26 @@ import {
 } from "./records.js";
 import { canonicalP256Spki } from "../server/managed/wallet.js";
 
+/**
+ * Whose wallet {@link archivePrivyCantonWallet} may archive; there is no default.
+ *
+ * - `{ authorizationKey }`: only a wallet this key alone owns (its owner quorum is exactly this key, threshold 1, no
+ *   users and no nested quorums: a server wallet of this app); anything else is `WALLET_OWNERSHIP_MISMATCH` before
+ *   Privy is asked to archive. The key does not sign the archive request: `@privy-io/node` 0.42's `wallets().archive`
+ *   sends none, so Privy authorizes the archive with the app secret alone.
+ * - `{ anyOwner: true }`: any canton wallet of the app, whoever owns it (a user's embedded wallet or an organization's
+ *   key-quorum wallet included, with no member's approval). Only for an operator's deliberate recovery step.
+ */
+export type ArchivePrivyCantonWalletOwner =
+  | { readonly authorizationKey: CantonPrivyAuthorizationKey }
+  | { readonly anyOwner: true };
+
 /** The options of {@link archivePrivyCantonWallet}. */
 export interface ArchivePrivyCantonWalletOptions {
-  /** The app's `PrivyClient`: `wallets()`, and `keyQuorums()` when `authorizationKey` is given. */
+  /** The app's `PrivyClient`: `wallets()`, and `keyQuorums()` for an `owner` key. */
   readonly client: Pick<PrivyNodeClient, "wallets" | "keyQuorums">;
-  /**
-   * The app's authorization key (as `privyServerWallets` takes it). Given, the wallet is archived only when this key
-   * alone owns it (its owner quorum is exactly this key, threshold 1, no users and no nested quorums: a server wallet
-   * of this app); anything else is `WALLET_OWNERSHIP_MISMATCH` before Privy is asked to archive. It does not sign the
-   * archive request: `@privy-io/node` 0.42's `wallets().archive` sends none, so Privy authorizes the archive with the
-   * app secret alone.
-   */
-  readonly authorizationKey?: CantonPrivyAuthorizationKey;
+  /** Whose wallet may be archived: required, so archiving a user's or a quorum's wallet is never the default. */
+  readonly owner: ArchivePrivyCantonWalletOwner;
   /** Privy's wallet ID. */
   readonly walletId: string;
   readonly signal?: AbortSignal;
@@ -50,7 +58,7 @@ export interface PrivyArchivedCantonWallet {
  * The wallet is read first (archived ones included): one Privy does not have is `NO_CANTON_WALLET`, one of another
  * chain is `WALLET_KIND_UNSUPPORTED`, both before anything changes. Idempotent: an already archived wallet answers
  * `alreadyArchived: true` without a request, and Privy's 404 for a wallet archived concurrently is read back as the
- * same. Privy's failures map as everywhere in this entry, never quoting Privy's error or the key.
+ * same. `owner` is required (see {@link ArchivePrivyCantonWalletOwner}). Privy's failures map as everywhere in this entry, never quoting Privy's error or the key.
  */
 export async function archivePrivyCantonWallet(
   options: ArchivePrivyCantonWalletOptions,
@@ -62,7 +70,22 @@ export async function archivePrivyCantonWallet(
   ) {
     throw invalid("client must be a PrivyClient from @privy-io/node.");
   }
-  const { walletId, signal } = options;
+  const { walletId, signal, owner } = options;
+  // Exactly one of the two, checked on the untrusted value: no owner, or both, is refused.
+  const ownerInput: unknown = owner;
+  const anyOwner = isRecord(ownerInput) ? ownerInput["anyOwner"] : undefined;
+  const ownerKey = isRecord(ownerInput)
+    ? ownerInput["authorizationKey"]
+    : undefined;
+  if (
+    !isRecord(ownerInput) ||
+    (anyOwner === true) === (ownerKey !== undefined) ||
+    (anyOwner !== undefined && anyOwner !== true)
+  ) {
+    throw invalid(
+      "owner must be { authorizationKey } (a wallet that key alone owns) or { anyOwner: true }.",
+    );
+  }
   if (
     typeof walletId !== "string" ||
     !/^[A-Za-z0-9_-]{1,128}$/u.test(walletId)
@@ -105,8 +128,13 @@ export async function archivePrivyCantonWallet(
   if (archivedAt !== undefined) {
     return result(walletId, address, archivedAt, true);
   }
-  if (options.authorizationKey !== undefined) {
-    await assertOwnedByKey(options, wallet, signal);
+  if (anyOwner !== true && "authorizationKey" in owner) {
+    await assertOwnedByKey(
+      options.client,
+      owner.authorizationKey,
+      wallet,
+      signal,
+    );
   }
 
   let archived: unknown;
@@ -136,13 +164,12 @@ export async function archivePrivyCantonWallet(
 
 /** The wallet's owner quorum must be exactly the app's key, alone. */
 async function assertOwnedByKey(
-  options: ArchivePrivyCantonWalletOptions,
+  client: ArchivePrivyCantonWalletOptions["client"],
+  authorizationKey: CantonPrivyAuthorizationKey,
   wallet: Record<string, unknown>,
   signal: AbortSignal | undefined,
 ): Promise<void> {
-  const { publicKeyDer } = await appAuthorizationKeyRef(
-    options.authorizationKey!,
-  );
+  const { publicKeyDer } = await appAuthorizationKeyRef(authorizationKey);
   const mismatch = () =>
     new CantonPrivyError(
       "WALLET_OWNERSHIP_MISMATCH",
@@ -151,12 +178,12 @@ async function assertOwnedByKey(
     );
   const ownerId = wallet.owner_id;
   if (typeof ownerId !== "string" || !ownerId) throw mismatch();
-  if (typeof options.client.keyQuorums !== "function") {
+  if (typeof client.keyQuorums !== "function") {
     throw invalid("client must be a PrivyClient from @privy-io/node.");
   }
   let raw: unknown;
   try {
-    raw = await options.client
+    raw = await client
       .keyQuorums()
       .get(ownerId, signal ? { signal } : undefined);
   } catch (error) {

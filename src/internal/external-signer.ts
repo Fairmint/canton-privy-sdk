@@ -1148,12 +1148,16 @@ export interface ExternalQuorumSignerParts extends Pick<
   ExternalSignerParts,
   "publicKey" | "participantId" | "approve" | "now"
 > {
-  /** Opens Privy's intent for `request.payloadHex`, expiring at `expiresAtMs`. */
+  /**
+   * Opens Privy's intent for `request.payloadHex`, expiring at `expiresAtMs`, or answers with one already open for it.
+   * Returns the intent's own expiry, which a reused intent may set up to the expiry skew earlier; it must still leave
+   * {@link MIN_INTENT_TTL_MS} from now.
+   */
   readonly open: (
     request: ExternalSigningRequest,
     expiresAtMs: number,
     signal: AbortSignal | undefined,
-  ) => Promise<{ readonly intentId: string }>;
+  ) => Promise<{ readonly intentId: string; readonly expiresAtMs: number }>;
   /** Reads an intent of this wallet. */
   readonly read: (
     intentId: string,
@@ -1170,7 +1174,7 @@ export interface ExternalQuorumSignerParts extends Pick<
 }
 
 /** The least time a quorum's members get to approve. */
-const MIN_INTENT_TTL_MS = 60_000;
+export const MIN_INTENT_TTL_MS = 60_000;
 
 /** A quorum signer over `parts`: check, approve, open an intent; `signature` reads and verifies its result. */
 export function createExternalQuorumSigner(
@@ -1198,12 +1202,20 @@ export function createExternalQuorumSigner(
     aborted(signal);
     await parts.approve(request, signal);
     aborted(signal);
-    const { intentId } = await parts.open(request, expiresAtMs, signal);
+    const opened = await parts.open(request, expiresAtMs, signal);
+    // The intent's own deadline (a reused one may close earlier), and never one too close to approve in time.
+    if (opened.expiresAtMs < parts.now() + MIN_INTENT_TTL_MS) {
+      throw new CantonPrivyError(
+        "PRIVY_INVALID_RESPONSE",
+        "raw-sign",
+        "Privy's intent expires before the quorum could approve it.",
+      );
+    }
     return Object.freeze({
       status: "pending",
-      intentId,
+      intentId: opened.intentId,
       hashHex: request.payloadHex,
-      expiresAt: new Date(expiresAtMs).toISOString(),
+      expiresAt: new Date(opened.expiresAtMs).toISOString(),
     });
   }
 

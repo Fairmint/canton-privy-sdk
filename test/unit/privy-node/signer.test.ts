@@ -556,7 +556,7 @@ describe("createPrivyCantonSigner: a key-quorum wallet", () => {
 });
 
 describe("createPrivyCantonSigner: a retried quorum signature", () => {
-  async function retrySetup() {
+  async function retrySetup(options: { readonly ttlMs?: number } = {}) {
     const s = await setup();
     let at = Date.now();
     const signerOf = async () => {
@@ -588,18 +588,67 @@ describe("createPrivyCantonSigner: a retried quorum signature", () => {
     const tx = await buildPreparedTransaction({
       partyId: s.key.partyId,
       commandId: "cmd-retry",
+      ...(options.ttlMs !== undefined
+        ? {
+            scheme: "HASHING_SCHEME_VERSION_V3" as const,
+            maxRecordTime: new Date(at + options.ttlMs).toISOString(),
+          }
+        : {}),
     });
-    const sign = async () => {
+    const pendingOf = async () => {
       const pending = await signer.signPreparedTransaction({
         preparedTransaction: tx.preparedTransaction,
         preparedTransactionHash: tx.preparedTransactionHashHex,
         hashingSchemeVersion: tx.hashingSchemeVersion,
       });
       if (pending.status !== "pending") throw new Error("not pending");
-      return pending.intentId;
+      return pending;
     };
-    return { ...s, sign, later: (ms: number) => (at += ms) };
+    const sign = async () => (await pendingOf()).intentId;
+    return {
+      ...s,
+      sign,
+      pendingOf,
+      now: () => at,
+      later: (ms: number) => (at += ms),
+    };
   }
+
+  it("reports the reused intent's own expiry, which may close up to the skew earlier", async () => {
+    const s = await retrySetup();
+    const first = await s.pendingOf();
+    const intent = s.api.intents.get(first.intentId)!;
+    s.api.intents.set(first.intentId, {
+      ...intent,
+      expiresAt: intent.expiresAt - 30_000,
+    });
+    const retried = await s.pendingOf();
+    expect(retried.intentId).toBe(first.intentId);
+    expect(retried.expiresAt).toBe(
+      new Date(intent.expiresAt - 30_000).toISOString(),
+    );
+    expect(Date.parse(retried.expiresAt)).toBeLessThan(
+      Date.parse(first.expiresAt),
+    );
+    expect(s.rawSigns()).toHaveLength(1);
+  });
+
+  it("never reuses an intent that leaves the quorum less than its minimum time to approve", async () => {
+    // The transaction allows 80 seconds: the quorum gets them, at least 60.
+    const s = await retrySetup({ ttlMs: 80_000 });
+    const first = await s.pendingOf();
+    expect(first.expiresAt).toBe(new Date(s.now() + 80_000).toISOString());
+    // The open intent closes 30 seconds earlier (within the skew), leaving 50 seconds: another intent.
+    const intent = s.api.intents.get(first.intentId)!;
+    s.api.intents.set(first.intentId, {
+      ...intent,
+      expiresAt: intent.expiresAt - 30_000,
+    });
+    const retried = await s.pendingOf();
+    expect(retried.intentId).not.toBe(first.intentId);
+    expect(retried.expiresAt).toBe(first.expiresAt);
+    expect(s.rawSigns()).toHaveLength(2);
+  });
 
   it("reuses the pending intent for the same hash and expiry instead of opening another", async () => {
     const s = await retrySetup();

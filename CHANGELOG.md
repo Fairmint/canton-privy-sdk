@@ -311,9 +311,12 @@ options)` over DA's wallet SDK); a key-quorum wallet a `CantonPrivyQuorumSigner`
   seconds), opened under the wallet's current signers, instead of opening a duplicate; any other intent (another hash
   or expiry, past its expiry, not pending, opened under another quorum) is never reused. When the adapter cannot list
   intents or the listing fails, a new intent is opened as before (a duplicate signs the same operation).
-- `/privy-node`: `archivePrivyCantonWallet({ client, walletId, authorizationKey? })` archives a `canton` wallet over
+- `/privy-node`: `archivePrivyCantonWallet({ client, owner, walletId })` archives a `canton` wallet over
   `wallets().archive`; another chain is `WALLET_KIND_UNSUPPORTED`, an unknown wallet `NO_CANTON_WALLET`, an already
-  archived one `alreadyArchived: true` (idempotent); with `authorizationKey`, only a wallet that key alone owns.
+  archived one `alreadyArchived: true` (idempotent). `owner` is required: `{ authorizationKey }` archives only a wallet
+  that key alone owns, `{ anyOwner: true }` any canton wallet (a user's or a quorum's included) as an explicit choice.
+- The key-quorum signer reports a reused intent's own expiry (it may close up to the 30-second skew earlier) and reuses
+  only one that still leaves the quorum its minimum minute to approve.
 
 ### Developer experience
 

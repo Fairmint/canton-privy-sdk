@@ -32,11 +32,13 @@ If a key was exported anyway (Privy sends `wallet.private_key_export`):
 a mistake; otherwise treat it as a lost key.
 
 To retire a wallet on purpose (a compromised or exported key, a decommissioned server wallet), archive it with
-`archivePrivyCantonWallet({ client, walletId, authorizationKey })` from `/privy-node`. With `authorizationKey`, it
-archives only a wallet that key alone owns (a server wallet of this app) and refuses anything else with
-`WALLET_OWNERSHIP_MISMATCH`; it refuses a wallet of another chain with `WALLET_KIND_UNSUPPORTED`, and a second call
-answers `alreadyArchived: true`. Privy authorizes the archive with the app secret (`@privy-io/node` 0.42 sends no
-authorization signature for it). The party is unaffected: move its assets first, while the wallet can still sign.
+`archivePrivyCantonWallet({ client, owner, walletId })` from `/privy-node`. `owner` is required and has no default:
+`{ authorizationKey }` archives only a wallet that key alone owns (a server wallet of this app) and refuses anything
+else with `WALLET_OWNERSHIP_MISMATCH`; `{ anyOwner: true }` archives any canton wallet of the app, a user's embedded
+wallet or an organization's key-quorum wallet included, with no member's approval, so keep it for a deliberate operator
+step. It refuses a wallet of another chain with `WALLET_KIND_UNSUPPORTED`, and a second call answers
+`alreadyArchived: true`. Privy authorizes the archive with the app secret (`@privy-io/node` 0.42 sends no authorization
+signature for it). The party is unaffected: move its assets first, while the wallet can still sign.
 
 ## An organization member left
 

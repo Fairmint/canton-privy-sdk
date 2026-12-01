@@ -18,9 +18,10 @@
 - `verifyPrivyRequest` (function)
 - `verifyPrivyWebhook` (function)
 
-## Type exports (64)
+## Type exports (65)
 
 - `ArchivePrivyCantonWalletOptions`
+- `ArchivePrivyCantonWalletOwner`
 - `CantonEd25519PayloadRequest`
 - `CantonExternalSigner`
 - `CantonPreparedTransactionExpectation`

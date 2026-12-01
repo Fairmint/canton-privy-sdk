@@ -249,7 +249,7 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
       payloadHex: prepared.payloadHex,
       expiresAtMs: Date.parse(prepared.expiresAt),
       quorum: org.spec.keyQuorum,
-      nowMs: org.now(),
+      expiresAfterMs: org.now(),
     },
     options.signal,
   );

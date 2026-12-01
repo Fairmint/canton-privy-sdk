@@ -153,7 +153,8 @@ const MAX_REUSE_PAGES = 5;
  * {@link MAX_REUSE_PAGES} pages). An intent is reused only when all of these hold:
  *
  * - it is a raw-sign intent on `walletId`, still `pending`, over exactly `payloadHex`;
- * - its expiry is the requested one within {@link PRIVY_INTENT_EXPIRY_SKEW_MS} and still ahead of `nowMs`;
+ * - its expiry is the requested one within {@link PRIVY_INTENT_EXPIRY_SKEW_MS} and still after `expiresAfterMs`
+ *   (now, or later for a caller that needs time left to approve);
  * - it was opened under `quorum`: one of its approval entries has the quorum's threshold and exactly its members (user
  *   IDs canonical, keys as canonical SPKI), as Privy lists them from when the intent was opened. An entry that does not
  *   list its members never matches, and without a `quorum` nothing is reused.
@@ -170,7 +171,7 @@ export async function findReusableRawSignIntent(
     readonly payloadHex: string;
     readonly expiresAtMs: number;
     readonly quorum: PrivyKeyQuorumOwner | undefined;
-    readonly nowMs: number;
+    readonly expiresAfterMs: number;
   },
   signal: AbortSignal | undefined,
 ): Promise<PrivyRawSignIntentRecord | undefined> {
@@ -206,7 +207,7 @@ export async function findReusableRawSignIntent(
         record.hashHex.toLowerCase().replace(/^0x/u, "") === hash &&
         Math.abs(record.expiresAtMs - request.expiresAtMs) <=
           PRIVY_INTENT_EXPIRY_SKEW_MS &&
-        record.expiresAtMs > request.nowMs &&
+        record.expiresAtMs > request.expiresAfterMs &&
         record.approvals.some((entry) => openedUnder(entry, quorum))
       ) {
         matches.push(record);
