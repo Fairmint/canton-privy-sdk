@@ -10,6 +10,7 @@ import type {
   CantonHashingScheme,
   CantonLedgerPort,
 } from "../backend/ports.js";
+import { classifyLedgerFailure } from "../../internal/ledger-errors.js";
 import { HASHING_SCHEMES, UNSERVED_HTTP_STATUSES } from "../ledger-shared.js";
 import { type CantonLedgerApi, toCantonLedgerPortError } from "./transport.js";
 
@@ -54,7 +55,11 @@ export async function ledgerRequest(
  *   before anything is signed. A read: a transport may retry it.
  * - `executeSubmissionAndWait` posts `/v2/interactive-submission/executeAndWait` as the same user with the party's
  *   Ed25519 signature (`SIGNATURE_FORMAT_RAW`) and the backend's deduplication period, so the participant refuses a
- *   replay on any instance. A mutation.
+ *   replay on any instance. A mutation. It reads the ledger end first (`/v2/state/ledger-end`); when the participant
+ *   answers that it already has the command (`DUPLICATE_COMMAND` and the like: a transport retried the execute, or an
+ *   earlier answer was lost), it looks the earlier attempt up in `/v2/commands/completions` by its `submissionId`,
+ *   this user and the party, from that offset, and returns its `updateId` and offset when it succeeded. Not found,
+ *   failed, or a lookup that fails: it throws the duplicate (outcome unknown). It never sends the execute again.
  * - `read` forwards the backend's constant reads. Once the participant answered the paged read with 404, 405 or 501
  *   (Canton 3.5 serves it as GET only), later paged reads answer 404 without a round trip, so the caller falls back to
  *   the unpaged read at once. A transport that rejects with the answer's body alone (DA's `LedgerProvider`: no status,
@@ -141,38 +146,60 @@ export function createBuiltInLedgerPort(
       }
       const seconds = Math.floor(input.deduplicationPeriodMs / 1_000);
       const nanos = (input.deduplicationPeriodMs % 1_000) * 1_000_000;
-      const response = await ledgerRequest(
-        ledgerApi,
-        {
-          requestMethod: "post",
-          resource: "/v2/interactive-submission/executeAndWait",
-          body: {
-            userId,
-            preparedTransaction: input.preparedTransaction,
-            hashingSchemeVersion: input.hashingSchemeVersion,
-            submissionId: input.submissionId,
-            deduplicationPeriod: {
-              DeduplicationDuration: { value: { seconds, nanos } },
-            },
-            partySignatures: {
-              signatures: [
-                {
-                  party: input.partyId,
-                  signatures: [
-                    {
-                      signature: input.signatureBase64,
-                      signedBy: input.publicKeyFingerprint,
-                      format: "SIGNATURE_FORMAT_RAW",
-                      signingAlgorithmSpec: "SIGNING_ALGORITHM_SPEC_ED25519",
-                    },
-                  ],
-                },
-              ],
+      // Where a duplicate's earlier attempt can be looked up from: the ledger end before anything is sent, so a
+      // transport's retry inside this call (DA's client retries every POST) is always after it.
+      const beginExclusive = await ledgerEnd(ledgerApi);
+      let response: unknown;
+      try {
+        response = await ledgerRequest(
+          ledgerApi,
+          {
+            requestMethod: "post",
+            resource: "/v2/interactive-submission/executeAndWait",
+            body: {
+              userId,
+              preparedTransaction: input.preparedTransaction,
+              hashingSchemeVersion: input.hashingSchemeVersion,
+              submissionId: input.submissionId,
+              deduplicationPeriod: {
+                DeduplicationDuration: { value: { seconds, nanos } },
+              },
+              partySignatures: {
+                signatures: [
+                  {
+                    party: input.partyId,
+                    signatures: [
+                      {
+                        signature: input.signatureBase64,
+                        signedBy: input.publicKeyFingerprint,
+                        format: "SIGNATURE_FORMAT_RAW",
+                        signingAlgorithmSpec: "SIGNING_ALGORITHM_SPEC_ED25519",
+                      },
+                    ],
+                  },
+                ],
+              },
             },
           },
-        },
-        "mutation",
-      );
+          "mutation",
+        );
+      } catch (error) {
+        // The participant already has this command: the earlier attempt (a transport's retry, or a lost answer) may
+        // have run. Look its completion up; never send the execute again.
+        if (
+          beginExclusive !== undefined &&
+          classifyLedgerFailure(error).category === "duplicate"
+        ) {
+          const earlier = await findSucceededCompletion(ledgerApi, {
+            userId,
+            partyId: input.partyId,
+            submissionId: input.submissionId,
+            beginExclusive,
+          });
+          if (earlier !== undefined) return earlier;
+        }
+        throw error;
+      }
       const executed = isRecord(response) ? response : {};
       const updateId = executed["updateId"];
       const completionOffset = executed["completionOffset"];
@@ -263,6 +290,120 @@ export function createBuiltInLedgerPort(
       return [...ids];
     },
   };
+}
+
+/** Completions one page of the duplicate lookup asks for (DA's `awaitCompletion` uses the same). */
+const COMPLETIONS_PAGE_LIMIT = 100;
+/** How long the participant waits for more completions before it answers a page, in milliseconds. */
+const COMPLETIONS_IDLE_TIMEOUT_MS = 1_000;
+/** Pages the duplicate lookup reads at most: bounded, whatever the participant answers. */
+const COMPLETIONS_MAX_PAGES = 5;
+
+/** The participant's ledger end (`GET /v2/state/ledger-end`), or undefined when it cannot be read (no lookup then). */
+async function ledgerEnd(
+  ledgerApi: CantonLedgerApi,
+): Promise<number | undefined> {
+  try {
+    const answer = await ledgerRequest(
+      ledgerApi,
+      { requestMethod: "get", resource: "/v2/state/ledger-end" },
+      "read",
+    );
+    const offset = isRecord(answer) ? answer["offset"] : undefined;
+    return typeof offset === "number" &&
+      Number.isSafeInteger(offset) &&
+      offset >= 0
+      ? offset
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The earlier attempt of a deduplicated execute, when it succeeded: the completion of `submissionId`, submitted by
+ * `userId` acting as `partyId`, after `beginExclusive` (`POST /v2/commands/completions`, a read, at most
+ * {@link COMPLETIONS_MAX_PAGES} pages). Undefined when it is not found, failed, or the lookup itself fails: the caller
+ * then answers that the outcome is unknown.
+ */
+async function findSucceededCompletion(
+  ledgerApi: CantonLedgerApi,
+  input: {
+    readonly userId: string;
+    readonly partyId: string;
+    readonly submissionId: string;
+    readonly beginExclusive: number;
+  },
+): Promise<{ updateId: string; completionOffset: number } | undefined> {
+  let begin = input.beginExclusive;
+  try {
+    for (let page = 0; page < COMPLETIONS_MAX_PAGES; page += 1) {
+      const answer = await ledgerRequest(
+        ledgerApi,
+        {
+          requestMethod: "post",
+          resource: "/v2/commands/completions",
+          body: {
+            userId: input.userId,
+            parties: [input.partyId],
+            beginExclusive: begin,
+          },
+          query: {
+            limit: COMPLETIONS_PAGE_LIMIT,
+            stream_idle_timeout_ms: COMPLETIONS_IDLE_TIMEOUT_MS,
+          },
+        },
+        "read",
+      );
+      if (!Array.isArray(answer)) return undefined;
+      let next = begin;
+      for (const item of answer as unknown[]) {
+        const response = isRecord(item)
+          ? item["completionResponse"]
+          : undefined;
+        if (!isRecord(response)) continue;
+        const holder = response["Completion"] ?? response["OffsetCheckpoint"];
+        const value = isRecord(holder) ? holder["value"] : undefined;
+        if (!isRecord(value)) continue;
+        const offset = value["offset"];
+        if (typeof offset === "number" && Number.isSafeInteger(offset)) {
+          next = Math.max(next, offset);
+        }
+        if (
+          !("Completion" in response) ||
+          value["submissionId"] !== input.submissionId ||
+          value["userId"] !== input.userId ||
+          !Array.isArray(value["actAs"]) ||
+          !value["actAs"].includes(input.partyId)
+        ) {
+          continue;
+        }
+        // The earlier attempt's completion: a success has no status or status code 0, and its update ID.
+        const status = value["status"];
+        const code = isRecord(status) ? status["code"] : undefined;
+        const updateId = value["updateId"];
+        if (
+          (code === undefined || code === 0) &&
+          typeof updateId === "string" &&
+          updateId.length > 0 &&
+          typeof offset === "number" &&
+          Number.isSafeInteger(offset) &&
+          offset >= 0
+        ) {
+          return { updateId, completionOffset: offset };
+        }
+        return undefined;
+      }
+      // Nothing more to read: an empty page, or one that did not move past the last offset.
+      if (answer.length < COMPLETIONS_PAGE_LIMIT || next <= begin) {
+        return undefined;
+      }
+      begin = next;
+    }
+  } catch {
+    // The lookup failed: the outcome stays unknown.
+  }
+  return undefined;
 }
 
 /**

@@ -56,6 +56,8 @@ const json = (body: unknown, status = 200) =>
 interface Seen {
   readonly method: string;
   readonly path: string;
+  /** The query string, with its `?`. */
+  readonly search: string;
   readonly authorization: string | null;
   readonly body: unknown;
 }
@@ -77,6 +79,7 @@ function stubParticipant(
       seen.push({
         method: request.method,
         path,
+        search: new URL(request.url).search,
         authorization: request.headers.get("authorization"),
         body,
       });
@@ -246,6 +249,73 @@ describe("DA's LedgerProvider as the transport", () => {
     await expect(parties.findParty(input)).resolves.toEqual({
       exists: true,
       hostedHere: true,
+    });
+  });
+  it("answers a deduplicated execute with the earlier attempt's update, looked up in the completions", async () => {
+    const partyId = `alice::1220${"4".repeat(64)}`;
+    const { ledgerApi, seen } = stubParticipant((method, path) => {
+      if (method === "GET" && path === "/v2/state/ledger-end") {
+        return json({ offset: 30 });
+      }
+      if (path === "/v2/interactive-submission/executeAndWait") {
+        return json(
+          {
+            code: "DUPLICATE_COMMAND",
+            cause: `A command with the given command id has already been successfully processed for ${partyId}`,
+            context: {},
+            errorCategory: 10,
+            grpcCodeValue: 6,
+            definiteAnswer: false,
+          },
+          409,
+        );
+      }
+      if (path === "/v2/commands/completions") {
+        return json([
+          {
+            completionResponse: {
+              Completion: {
+                value: {
+                  commandId: "cmd-1",
+                  submissionId: "op-1",
+                  userId: "app-user",
+                  actAs: [partyId],
+                  updateId: "u-earlier",
+                  offset: 31,
+                  synchronizerTime: { synchronizerId: "sync::1220" },
+                },
+              },
+            },
+          },
+        ]);
+      }
+      return json({ code: "UNEXPECTED", cause: path }, 500);
+    });
+    await expect(
+      createBuiltInLedgerPort({
+        ledgerApi,
+        userId: "app-user",
+      }).executeSubmissionAndWait({
+        partyId,
+        publicKeyFingerprint: "1220ab",
+        signatureBase64: "c2ln",
+        preparedTransaction: "dHg=",
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+        submissionId: "op-1",
+        deduplicationPeriodMs: 600_000,
+      }),
+    ).resolves.toEqual({ updateId: "u-earlier", completionOffset: 31 });
+    const calls = seen.filter((request) => request.path !== "/v2/version");
+    expect(calls.map((request) => `${request.method} ${request.path}`)).toEqual(
+      [
+        "GET /v2/state/ledger-end",
+        "POST /v2/interactive-submission/executeAndWait",
+        "POST /v2/commands/completions",
+      ],
+    );
+    expect(calls[2]).toMatchObject({
+      search: "?limit=100&stream_idle_timeout_ms=1000",
+      body: { userId: "app-user", parties: [partyId], beginExclusive: 30 },
     });
   });
 });

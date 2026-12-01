@@ -14,11 +14,13 @@ import { isRecord } from "../../internal/cip103.js";
  *
  * - `params.resource` is the Ledger JSON API path (`/v2/...`), with `{name}` placeholders filled from `params.path`;
  *   `params.query` is the query string (an array value repeats its key); `params.body` is a POST's JSON body.
- * - The second argument says what the call is: `"read"` (reads, `prepare` and `generate-topology`) or `"mutation"`
- *   (`executeAndWait`, `allocate`). A transport may retry reads and prepares. It may retry an execute too: the core
- *   always sends a deduplication period, so the participant refuses a second copy (`DUPLICATE_COMMAND`), and the core
- *   looks the outcome up before it answers. A transport that cannot tell whether a mutation reached the participant
- *   throws a {@link CantonLedgerPortError} with `outcomeUnknown: true`; `signal` aborts the request.
+ * - The second argument says what the call is: `"read"` (reads, `prepare`, `generate-topology` and the completions
+ *   lookup) or `"mutation"` (`executeAndWait`, `allocate`). A transport may retry reads and prepares. It may retry an
+ *   execute too: the core always sends a deduplication period, so the participant refuses a second copy
+ *   (`DUPLICATE_COMMAND`), and the built-in port looks the first copy's completion up (`/v2/commands/completions`, by
+ *   its `submissionId`) and answers its `updateId` when it ran, or outcome unknown (-32002) otherwise; it never
+ *   resubmits. A transport that cannot tell whether a mutation reached the participant throws a
+ *   {@link CantonLedgerPortError} with `outcomeUnknown: true`; `signal` aborts the request.
  * - On failure it throws (or rejects with) a {@link CantonLedgerPortError}, a Canton error body (`JsCantonError`, what
  *   DA's client rejects with), or any error with a numeric `status`; the built-in ports map each into a
  *   `CantonLedgerPortError`.
