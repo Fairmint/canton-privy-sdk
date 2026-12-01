@@ -507,12 +507,12 @@ describe("createPrivyCantonSigner: a key-quorum wallet", () => {
       participantId: TEST_PARTICIPANT_UID,
     });
     if (signer.kind !== "quorum") throw new Error("expected a quorum signer");
-    return signer as CantonPrivyQuorumSigner;
+    return { signer: signer as CantonPrivyQuorumSigner, aliceId: alice.userId };
   }
 
   it("opens an intent instead of signing, and returns the members' signature once executed, verified", async () => {
     const s = await setup();
-    const signer = await quorumSigner(s);
+    const { signer, aliceId } = await quorumSigner(s);
     const tx = await buildPreparedTransaction({
       partyId: s.key.partyId,
       commandId: "cmd-1",
@@ -534,6 +534,12 @@ describe("createPrivyCantonSigner: a key-quorum wallet", () => {
     if (!intent) throw new Error("no intent");
     intent.status = "executed";
     intent.signatureHex = `0x${await s.key.signHex(tx.preparedTransactionHashHex)}`;
+    // Executed without the current quorum's approvals (opened under other signers): never returned.
+    await expectCode(
+      signer.signature({ intentId: pending.intentId }),
+      "STATE_CONFLICT",
+    );
+    intent.signers.add(aliceId);
     const signed = await signer.signature({ intentId: pending.intentId });
     expect(signed).toMatchObject({ status: "signed" });
     // A signature by another key is refused.

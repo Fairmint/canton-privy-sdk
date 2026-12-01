@@ -33,7 +33,11 @@ import {
   signersStatus,
   updateTarget,
 } from "./signers-intent.js";
-import { type AdapterApproval, assertApproverSigned } from "./approval.js";
+import {
+  type AdapterApproval,
+  assertApproverSigned,
+  assertApproverUnsigned,
+} from "./approval.js";
 import {
   type CantonPrivyOrganizationApproval,
   MIN_ORGANIZATION_TTL_MS,
@@ -313,6 +317,9 @@ export async function approveCantonPrivyOrganizationSigners(
   const current = await readSignersIntent(ctx, ticket, signal);
   if (current.status !== "pending") {
     return signersStatus(ctx, ticket, current, signal);
+  }
+  if ("userId" in approval) {
+    assertApproverUnsigned(current, { kind: "user", userId: approval.userId });
   }
   if (!sameQuorum(ctx.spec.keyQuorum, ticket.from)) {
     throw new CantonPrivyError(

@@ -2210,7 +2210,7 @@ describe("approvals over Privy's live intent shape (DevNet, 30 November 2026)", 
       members: [
         { user_id: "alice", signed_at: expect.any(Number) },
         { user_id: "bob", signed_at: null },
-        { user_id: carol.userId, signed_at: expect.any(Number) },
+        { user_id: "carol", signed_at: expect.any(Number) },
       ],
     });
     await expect(

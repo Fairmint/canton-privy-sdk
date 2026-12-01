@@ -351,6 +351,7 @@ describe("privySigningDriverMethods", () => {
     if (!intent) throw new Error("no intent");
     intent.status = "executed";
     intent.signatureHex = `0x${await s.key.signHex(tx.preparedTransactionHashHex)}`;
+    intent.signers.add(member.userId);
     await expect(
       s.alice.subscribeTransactions({ txIds: [txId] }),
     ).resolves.toMatchObject({ txId, status: "signed" });

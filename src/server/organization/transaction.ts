@@ -29,6 +29,7 @@ import type { CantonPrivyOrganizationOperationKind } from "../../core/policy-typ
 import { authorizeManagedIntent } from "../managed/seam.js";
 import {
   assertApproverSigned,
+  assertApproverUnsigned,
   type CantonPrivyOrganizationApproval,
   type CheckedApproval,
   readOrganizationApproval,
@@ -395,6 +396,7 @@ export async function approveCantonPrivyOrganizationTransaction<TAuth>(
   if (current.status !== "pending") {
     return organizationStatus(org, ticket, current, options.signal);
   }
+  assertApproverUnsigned(current, approver.approver);
   const record = await authorizeIntentFor(
     org,
     ticket,

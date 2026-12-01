@@ -24,6 +24,7 @@ import {
   type ExternalSigningRequest,
 } from "../../internal/external-signer.js";
 import { throwIfAborted } from "../../provider/seam.js";
+import { signedMembers } from "../organization/status.js";
 import { authorizeManagedIntent, signatureHexToBytes } from "./seam.js";
 import type {
   CantonPrivyServerWalletAdapter,
@@ -268,11 +269,16 @@ export function createPrivyQuorumWalletSigner(
   const { privy, walletId, policy } = input;
   const create = privy.createRawSignIntent;
   const get = privy.getIntent;
-  if (typeof create !== "function" || typeof get !== "function") {
+  const getWallet = privy.getWallet;
+  if (
+    typeof create !== "function" ||
+    typeof get !== "function" ||
+    typeof getWallet !== "function"
+  ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "A key-quorum wallet's signer needs the adapter's intents (createRawSignIntent, getIntent).",
+      "A key-quorum wallet's signer needs the adapter's intents and wallet read (createRawSignIntent, getIntent, getWallet).",
     );
   }
   return createExternalQuorumSigner({
@@ -347,6 +353,17 @@ export function createPrivyQuorumWalletSigner(
         case "processing":
           return { status: "pending", hashHex };
         case "executed":
+          // Privy keeps an intent's members as they were when it was opened and does not close it when the quorum
+          // changes: an intent opened under old signers may execute under them. Count it against the current quorum.
+          await assertCurrentQuorumSigned(
+            () =>
+              getWallet.call(privy, {
+                walletId,
+                ...(signal ? { signal } : {}),
+              }),
+            record,
+            signal,
+          );
           return {
             status: "signed",
             hashHex,
@@ -375,6 +392,44 @@ export function createPrivyQuorumWalletSigner(
       }
     },
   });
+}
+
+/**
+ * An executed intent's approvals must meet the wallet's current owner quorum (read now, not when the signer was made):
+ * `STATE_CONFLICT` otherwise, and the signature is never returned.
+ */
+async function assertCurrentQuorumSigned(
+  readWallet: () => Promise<PrivyServerWalletRecord | null>,
+  record: PrivyIntentRecord & { readonly intentId: string },
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  let wallet: PrivyServerWalletRecord | null;
+  try {
+    wallet = await raceAbortSignal(readWallet, signal, "raw-sign");
+  } catch (cause) {
+    throwIfAborted(signal, "raw-sign");
+    throw wrapManagedError(
+      cause,
+      "PRIVY_UNAVAILABLE",
+      "raw-sign",
+      "Privy could not read the wallet's signers.",
+      true,
+    );
+  }
+  const quorum = wallet?.ownerKeyQuorum;
+  const approvals = "approvals" in record ? record.approvals : [];
+  if (
+    quorum === undefined ||
+    (quorum.nestedKeyQuorumIds ?? []).length > 0 ||
+    signedMembers(quorum, approvals) < quorum.threshold
+  ) {
+    throw new CantonPrivyError(
+      "STATE_CONFLICT",
+      "state",
+      "Privy executed the intent without the approvals of the wallet's current signers.",
+      { safeContext: { intentId: record.intentId } },
+    );
+  }
 }
 
 function stripHex(value: string): string {

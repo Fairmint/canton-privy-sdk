@@ -431,6 +431,25 @@ describe("organization party: unsigned ends", () => {
 });
 
 describe("organization party: refusals", () => {
+  it("refuses a relay under the name of a member who already approved, before Privy counts it", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await proposeParty(env);
+    await expect(approve(env, ticket, BOB)).resolves.toMatchObject({
+      status: "pending",
+    });
+    env.privy.adapter.authorizeIntent.mockClear();
+    await expect(
+      approveCantonPrivyOrganizationParty({
+        ...env.partyBase(BOB),
+        ticket,
+        // Bob approved already: Carol's token under Bob's name would pass on Bob's earlier signed_at.
+        approval: { userId: BOB, jwt: JWTS[CAROL] as string },
+      }),
+    ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+    expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+  });
+
   it("refuses a caller who is not a member to propose, approve or allocate", async () => {
     const env = await setup({
       appKeyMember: false,

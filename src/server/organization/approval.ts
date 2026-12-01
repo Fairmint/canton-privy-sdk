@@ -183,13 +183,7 @@ export function assertApproverSigned(
   if (approver.kind !== "user") {
     return;
   }
-  const claimed = canonicalPrivyUserId(approver.userId);
-  // An intent of another type shows no approvals: nothing proves the member signed.
-  const approvals = "approvals" in record ? record.approvals : [];
-  const signed = approvals.some((entry) =>
-    entry.signedUserIds.some((id) => canonicalPrivyUserId(id) === claimed),
-  );
-  if (!signed) {
+  if (!memberSigned(record, approver.userId)) {
     throw new CantonPrivyError(
       "SIGNER_PARTY_MISMATCH",
       phase,
@@ -197,4 +191,34 @@ export function assertApproverSigned(
       { safeContext: { intentId: record.intentId } },
     );
   }
+}
+
+/** Whether Privy's record shows `userId`'s own `signed_at` (canonical comparison; an intent of another type shows none). */
+function memberSigned(record: PrivyIntentRecord, userId: string): boolean {
+  const claimed = canonicalPrivyUserId(userId);
+  const approvals = "approvals" in record ? record.approvals : [];
+  return approvals.some((entry) =>
+    entry.signedUserIds.some((id) => canonicalPrivyUserId(id) === claimed),
+  );
+}
+
+/**
+ * Before Privy is asked to count an approval: the named member must not have signed the intent already. Otherwise
+ * {@link assertApproverSigned} would pass on that member's earlier `signed_at` while Privy counted whoever's token or
+ * signature was relayed under their name. A member approves once; `STATE_CONFLICT` (nothing asked, nothing submitted)
+ * otherwise. The app's own key needs no check: the app chose it.
+ */
+export function assertApproverUnsigned(
+  record: PrivyIntentRecord,
+  approver: CantonPrivyOrganizationApprover,
+): void {
+  if (approver.kind !== "user" || !memberSigned(record, approver.userId)) {
+    return;
+  }
+  throw new CantonPrivyError(
+    "STATE_CONFLICT",
+    "state",
+    "The named member already approved this intent: a member approves once.",
+    { safeContext: { intentId: record.intentId }, outcome: "not-submitted" },
+  );
 }

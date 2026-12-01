@@ -21,7 +21,10 @@ import {
   toCantonPrivyError,
   withCantonPrivyErrors,
 } from "../../core/rpc-errors.js";
-import { CNTN_TOKEN_ACTIONS } from "../../core/token-actions.js";
+import {
+  CNTN_TOKEN_ACTIONS,
+  type CantonTokenAction,
+} from "../../core/token-actions.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { bindingTokenState } from "../../internal/organization-ticket.js";
 import { parseCantonTokenCommand } from "../../internal/token-wallet.js";
@@ -107,9 +110,10 @@ export interface CantonPrivyOrganizationSpec<TCaller = unknown> {
   /**
    * The token actions the organization may propose (default {@link CNTN_TOKEN_ACTIONS}, every CNTN action). An
    * action proposal outside the list is `POLICY_DENIED`, and a proposal whose action left the list since is refused
-   * before it executes.
+   * before it executes. Only CNTN actions can be proposed today: a list naming any other token action is
+   * `INVALID_SIGNING_REQUEST`.
    */
-  readonly actions?: readonly CantonPrivyOrganizationTokenAction[];
+  readonly actions?: readonly CantonTokenAction[];
   /**
    * The caller acting now (the proposer, the approving member or delegate, or the job that resumes), as the server's
    * `policy.account` and `policy.organization.actor` see it, or a function of the account that returns it. Never derive

@@ -1017,6 +1017,32 @@ describe("approval over time (Privy intents)", () => {
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 
+  it("refuses a relay under the name of a member who already approved, before Privy counts it", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await propose(env);
+    await expect(
+      approveCantonPrivyOrganizationTransaction({
+        ...env.base(ALICE),
+        ticket,
+        approval: { userId: ALICE, jwt: JWTS[ALICE] as string },
+      }),
+    ).resolves.toMatchObject({ status: "pending" });
+    const counted = env.privy.adapter.authorizeIntent.mock.calls.length;
+    // Alice approved already; Carol's token relayed under Alice's name would pass on Alice's earlier signed_at.
+    await expect(
+      approveCantonPrivyOrganizationTransaction({
+        ...env.base(ALICE),
+        ticket,
+        approval: { userId: ALICE, jwt: JWTS[CAROL] as string },
+      }),
+    ).rejects.toMatchObject({
+      code: "STATE_CONFLICT",
+      outcome: "not-submitted",
+    });
+    expect(env.privy.adapter.authorizeIntent).toHaveBeenCalledTimes(counted);
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
   it("proposes, waits, and executes once two of three members approved, resumed on another instance", async () => {
     const env = await setup({ appKeyMember: false });
     const ticket = await propose(env);

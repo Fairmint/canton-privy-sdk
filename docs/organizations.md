@@ -244,7 +244,9 @@ Privy refuses a signature more than 5 minutes from its clock: sign and relay bef
 `approve`: check the member is the caller, and decide who may use the app's key. `userId` is the caller's claim: Privy
 only checks the token or signature is some member's and is never told `userId`, so after Privy counts the approval the
 SDK requires Privy's answer to show that member signed, and fails with `SIGNER_PARTY_MISMATCH` (outcome `unknown`:
-Privy counted another member's approval; resume to read the intent) otherwise.
+Privy counted another member's approval; resume to read the intent) otherwise. A member approves once: naming a
+member who already signed the intent is `STATE_CONFLICT` before Privy is asked, since that member's earlier signature
+would otherwise cover whoever's token or signature was relayed under their name.
 
 A signers change has no browser helper yet: `signCantonPrivyOrganizationApproval` takes a transaction or party
 proposal's `verifyCantonPrivyOrganizationTicket` result and refuses a signers change's `PATCH` request. Approve a

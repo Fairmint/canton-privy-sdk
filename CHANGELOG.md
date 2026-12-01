@@ -227,6 +227,12 @@ options)` over DA's wallet SDK); a key-quorum wallet a `CantonPrivyQuorumSigner`
   `exportPrivateKey` for canton, a delegated signer's `override_policy_ids`, the reject's JSON body, an intent approved
   at the end of its 24-hour window) and re-checks live facts 3 to 7 (a key-quorum update is a `PATCH`; a removed member's first approval of an
   earlier intent is refused and the intent stays pending); it prints no secret.
+- Final pass: an organization approval (transaction, party or signers) naming a member who already signed the intent is
+  `STATE_CONFLICT` before Privy is asked, so a relayed token or signature can never pass on that member's earlier
+  `signed_at`. A key-quorum signer (`createPrivyCantonSigner`, the Wallet Gateway driver) returns an executed intent's
+  signature only when its approvals meet the wallet's current owner quorum, read when the signature is asked for
+  (`STATE_CONFLICT` otherwise; Privy does not close an intent when its quorum changes). `server.organization`'s spec
+  `actions` takes any `CantonTokenAction`; only CNTN actions are accepted today.
 
 ### Developer experience
 

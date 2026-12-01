@@ -34,6 +34,7 @@ import type {
   CantonPrivyServerWalletAuth,
   ManagedWalletConfig,
 } from "../managed/types.js";
+import { assertApproverUnsigned } from "./approval.js";
 import {
   callIntentAdapter,
   type IntentAdapterMethod,
@@ -345,6 +346,7 @@ export async function approveCantonPrivyOrganizationParty<TAuth>(
     if (current.status !== "pending") {
       return organizationPartyStatus(org, ticket, current, options.signal);
     }
+    assertApproverUnsigned(current, approver.approver);
     const record = await authorizeIntentFor(
       org,
       ticket,

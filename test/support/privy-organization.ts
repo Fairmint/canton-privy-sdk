@@ -189,10 +189,10 @@ export function createFakePrivyOrganization(input: {
       {
         threshold: members.threshold,
         approved: intent.signers.size,
-        keyQuorumId: quorum.keyQuorumId,
-        signedUserIds: [...intent.signers].filter(
-          (signer) => signer !== "app-key",
-        ),
+        // As Privy lists them: no key_quorum_id, and user IDs without did:privy: (live fact 1).
+        signedUserIds: [...intent.signers]
+          .filter((signer) => signer !== "app-key")
+          .map((id) => id.replace(/^did:privy:/u, "")),
         signedAuthorizationPublicKeysDer: intent.signers.has("app-key")
           ? [appKey.publicKeyDer]
           : [],

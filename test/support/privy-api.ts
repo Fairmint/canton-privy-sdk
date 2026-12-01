@@ -173,7 +173,7 @@ export function createFakePrivyApi(key: TestKey) {
             })),
             ...formerSigners.map((userId) => ({
               type: "user",
-              user_id: userId,
+              user_id: userId.replace(/^did:privy:/u, ""),
               signed_at: 1_700_000_000_400,
             })),
             ...members.keys.map((public_key) => ({

@@ -725,6 +725,22 @@ describe("approving and adopting a signers change", () => {
 });
 
 describe("whose approval Privy counted", () => {
+  it("refuses a relay under the name of a member who already approved, before Privy counts it", async () => {
+    const env = await signersSetup();
+    const ticket = await propose(env);
+    await approve(env, ticket, ALICE);
+    env.privy.adapter.authorizeIntent.mockClear();
+    await expect(
+      approveCantonPrivyOrganizationSigners({
+        ...env.signers(),
+        ticket,
+        // Alice approved already: Bob's token under Alice's name would pass on Alice's earlier signed_at.
+        approval: { userId: ALICE, jwt: JWTS[BOB] as string },
+      }),
+    ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+  });
+
   it("refuses a member relaying another member's token under their own userId", async () => {
     const env = await signersSetup();
     const ticket = await propose(env);
