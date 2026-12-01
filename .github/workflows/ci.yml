@@ -40,6 +40,9 @@ jobs:
       - name: Check package contents
         run: npm run pack:check
 
+      - name: Check the generated version constant
+        run: npm run check:version
+
       - name: Smoke package exports
         run: npm run smoke:package
 
@@ -51,3 +54,71 @@ jobs:
 
       - name: Build demo
         run: npm --prefix demo run build
+
+  # Package freeze checks: each its own job, so a failure names the check.
+  attw:
+    name: Are the types wrong (attw)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      # ESM-only package: node10 and CommonJS require() resolution are ignored by the esm-only profile.
+      - name: Check type resolution of the packed package
+        run: npm run check:attw
+
+  publint:
+    name: publint
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      - name: Lint package metadata
+        run: npm run check:publint
+
+  docs-dts:
+    name: Declaration doc lint (typedoc)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      - name: Lint the TSDoc of the public declarations
+        run: npm run check:docs-dts

@@ -1,0 +1,10 @@
+{
+  "name": "canton-privy-sdk-docs-lint",
+  "private": true,
+  "type": "module",
+  "description": "Runs typedoc over the public declarations. Separate from the root because TypeScript 7 (native) has no JavaScript API and typedoc needs TypeScript 6 or older.",
+  "devDependencies": {
+    "typedoc": "0.28.20",
+    "typescript": "6.0.3"
+  }
+}

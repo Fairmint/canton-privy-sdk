@@ -46,6 +46,40 @@ const OPTIONAL_ENTRY_EXPORTS = {
     "privyNodeAuthorizationKey",
   ],
 };
+/**
+ * The runtime exports each JavaScript entry must have, exactly: the names in `api/<entry>.api.md` (written by
+ * `npm run api:update`). A new, renamed or missing export fails the smoke test until the snapshot says so.
+ */
+function snapshotRuntimeExports() {
+  const result = {};
+  for (const [subpath, target] of Object.entries(pkg.exports)) {
+    if (typeof target === "string" || !target.import) continue;
+    const entry = subpath === "." ? "index" : subpath.replace(/^\.\//, "");
+    const file = join(packageRoot, "api", `${entry}.api.md`);
+    if (!existsSync(file)) {
+      throw new Error(`No API snapshot for ${subpath}: expected ${file}.`);
+    }
+    const section = /## Runtime exports \(\d+\)\n([\s\S]*?)(?:\n## |$)/.exec(
+      readFileSync(file, "utf8"),
+    );
+    result[entry] = [...(section?.[1] ?? "").matchAll(/^- `([^`]+)` \(/gm)]
+      .map((match) => match[1])
+      .sort();
+  }
+  return result;
+}
+const SNAPSHOT_EXPORTS = snapshotRuntimeExports();
+/** Source of a check that `module`'s own export names equal the snapshot's, naming what differs. */
+const EXACT_EXPORTS_CHECK = [
+  "function assertExactExports(entry, module, snapshot) {",
+  "  const actual = Object.keys(module).sort();",
+  "  const missing = snapshot.filter((name) => !actual.includes(name));",
+  "  const extra = actual.filter((name) => !snapshot.includes(name));",
+  "  if (missing.length > 0 || extra.length > 0) {",
+  "    throw new Error(`/${entry} exports differ from api/: missing [${missing.join(', ')}], unexpected [${extra.join(', ')}]. Run npm run api:update if the change is intended.`);",
+  "  }",
+  "}",
+];
 const packOutput = execFileSync("npm", ["pack", "--json", "--silent"], {
   cwd: packageRoot,
   encoding: "utf8",
@@ -274,6 +308,11 @@ try {
       '    "createNodeSdkPartyPort",',
       "  ],",
       "};",
+      ...EXACT_EXPORTS_CHECK,
+      `const snapshots = ${JSON.stringify(SNAPSHOT_EXPORTS)};`,
+      "assertExactExports('index', root, snapshots.index);",
+      "assertExactExports('browser', browser, snapshots.browser);",
+      "assertExactExports('server', server, snapshots.server);",
       "const modules = { root, browser, server };",
       "for (const [entry, names] of Object.entries(expected)) {",
       "  for (const name of names) {",
@@ -352,7 +391,9 @@ try {
     writeFileSync(
       join(smokeDir, script),
       [
+        ...EXACT_EXPORTS_CHECK,
         `const module = await import("@fairmint/canton-privy-sdk/${entry}");`,
+        `assertExactExports(${JSON.stringify(entry)}, module, ${JSON.stringify(SNAPSHOT_EXPORTS[entry])});`,
         `for (const name of ${JSON.stringify(OPTIONAL_ENTRY_EXPORTS[entry] ?? [])}) {`,
         `  if (typeof module[name] !== "function") throw new Error(\`Missing ${entry} export \${name}.\`);`,
         "}",

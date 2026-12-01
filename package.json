@@ -1,15 +1,16 @@
 {
   "name": "@fairmint/canton-privy-sdk",
   "version": "0.2.0-rc.0",
-  "description": "Reusable TypeScript helpers for Privy-backed Canton external signing flows.",
+  "description": "Canton parties signed by Privy wallets: user, server and organization wallets as CIP-0103 providers",
   "keywords": [
     "canton",
     "privy",
-    "sdk",
-    "typescript",
-    "wallet"
+    "cip-0103",
+    "key-quorum",
+    "wallet",
+    "typescript"
   ],
-  "homepage": "https://github.com/Fairmint/canton-privy-sdk/wiki",
+  "homepage": "https://github.com/Fairmint/canton-privy-sdk#readme",
   "bugs": {
     "url": "https://github.com/Fairmint/canton-privy-sdk/issues"
   },
@@ -45,6 +46,7 @@
     }
   },
   "files": [
+    "src",
     "dist",
     "LICENSE"
   ],
@@ -61,9 +63,14 @@
     "prepare-release": "node scripts/prepare-release.mjs",
     "prepack": "npm run clean && npm run build",
     "smoke:package": "node scripts/smoke-package.mjs",
-    "test": "vitest run && node --test scripts/prepare-release.test.mjs scripts/check-entry-boundaries.test.mjs",
+    "test": "vitest run && node --test scripts/prepare-release.test.mjs scripts/write-version.test.mjs scripts/compat-latest.test.mjs scripts/check-entry-boundaries.test.mjs",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
-    "validate": "npm run format && npm run typecheck && npm run test"
+    "validate": "npm run format && npm run typecheck && npm run test",
+    "check:attw": "npm run build && attw --pack . --profile esm-only",
+    "check:publint": "npm run build && publint --strict",
+    "check:docs-dts": "npm --prefix tools/docs-lint install --package-lock=false --silent && tools/docs-lint/node_modules/.bin/typedoc --options typedoc.json",
+    "check:version": "node scripts/write-version.mjs --check",
+    "prebuild": "node scripts/write-version.mjs"
   },
   "dependencies": {
     "@canton-network/core-ledger-proto": "1.17.0",
@@ -88,6 +95,7 @@
     }
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "0.18.5",
     "@canton-network/core-tx-hashing": "1.2.0",
     "@canton-network/core-tx-visualizer": "1.18.0",
     "@fairmint/canton-node-sdk": "0.0.301",
@@ -99,6 +107,7 @@
     "@privy-io/react-auth": "3.52.1",
     "@types/node": "26.6.6",
     "prettier": "3.10.0",
+    "publint": "0.3.25",
     "typescript": "7.0.2",
     "vitest": "5.1.0"
   },
@@ -106,7 +115,8 @@
     "node": ">=22.12.0"
   },
   "publishConfig": {
-    "access": "restricted"
+    "access": "public",
+    "provenance": true
   },
   "overrides": {
     "@privy-io/node": {

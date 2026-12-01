@@ -1,0 +1,50 @@
+name: Privy compatibility
+
+# Runs the suite against the latest @privy-io/node, @privy-io/react-auth, @privy-io/expo and
+# @canton-network/core-tx-hashing, not the pinned dev dependencies. Weekly, and on every pull request, so a release
+# that breaks the SDK shows up before users hit it. A failure here means: widen nothing, fix the SDK or the
+# peer range (docs/supported-versions.md).
+
+on:
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  latest:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Use the latest Privy and hashing releases
+        run: node scripts/compat-latest.mjs
+
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npx vitest run
+
+      # @privy-io/node 0.42's intents.reject sends no body and Privy answers 415. This test fails when a release
+      # changes that, so it must exist and run; a rename that skips it is a failure.
+      - name: Reject intent sends a JSON body
+        run: |
+          grep -q "rejects an intent with an empty JSON body" test/unit/privy-node/privy-node.test.ts
+          npx vitest run test/unit/privy-node/privy-node.test.ts -t "rejects an intent with an empty JSON body"

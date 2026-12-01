@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Release and packaging
+
+- **Package metadata for the public release**: a new description and keywords, `homepage` pointing at the README,
+  `publishConfig` `access: public` with `provenance: true`. `tsconfig` writes `declarationMap` and `sourceMap`, and the
+  package ships `src` so the maps resolve.
+- **`CANTON_PRIVY_SDK_VERSION` is generated** from `package.json` by `npm run build` (`scripts/write-version.mjs`).
+  `npm run check:version` and `prepare-release` fail when `src/core/version.ts` is out of date.
+- **Publishing**: `latest` for a stable version, `next` for a prerelease, always with provenance. Nothing publishes
+  until the repository variable `PUBLIC_RELEASE_APPROVED` is `true` and the `npm-public` environment approves.
+- **Freeze checks in CI**: `check:attw` (Are the types wrong, ESM-only profile), `check:publint`, `check:docs-dts`
+  (typedoc), each its own job. `smoke:package` now compares each entry's exact runtime exports with `api/`.
+- **Privy compatibility workflow** (weekly and on pull requests): the suite against the latest `@privy-io/node`,
+  `@privy-io/react-auth`, `@privy-io/expo` and `@canton-network/core-tx-hashing`, with the reject-intent JSON body
+  test run on its own.
+- `SECURITY.md` and `CONTRIBUTING.md`.
+
 ### Fixed: live checks on DevNet (30 November 2026)
 
 Organization wallets ran end to end on Privy's dev app and Canton DevNet through apiv2's organizations (preview 1871):
