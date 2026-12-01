@@ -143,25 +143,38 @@ Whether Privy enforces a delegated signer's `override_policy_ids` on `canton` ra
 `npm run live:privy-user` (`scripts/live-privy-user-checks.mjs`) runs this package's built code against Privy's dev
 app with only a test account's email and OTP (`PRIVY_TEST_EMAIL`, `PRIVY_TEST_OTP`; optional `PRIVY_APP_ID`,
 `PRIVY_TEST_WALLET_ID`). It logs in over Privy's REST API as Privy's browser SDK does, takes the session authorization
-key Privy's embedded-wallet iframe holds, and backs the SDK's callbacks with live calls. It never creates a wallet
-(the account must already have a linked `canton` wallet) and prints no token, key, OTP or signature. Privy's login
-rate-limits: space runs out (exit code 3 on a 429).
+key Privy's embedded-wallet iframe holds, and backs the SDK's callbacks with live calls. It never creates a user or a
+wallet: it logs in with Privy's `no-signup` mode and stops if Privy still reports a new user, and the account must
+already have a linked `canton` wallet. Each run opens one Privy session and one session authorization key, and logs
+the session out at the end. It prints no token, key, OTP or signature. Privy rate-limits: space runs out. Exit codes:
+0 all passed, 1 a failure, 2 missing env, 3 a 429 from any Privy call (login, wallet authenticate or `raw_sign`).
+
+Privy's side is a headless imitation of Privy's browser SDK and embedded-wallet iframe, not Privy's own browser code.
+The script signs each `raw_sign` request with the session key itself and sends the headers Privy's SDK sends (`Origin:
+https://auth.privy.io`, `privy-client`), since Privy's wallet routes refuse other origins. The SDK code under test is
+the real `dist/`; what Privy's `useSignRawHash` and `useAuthorizationSignature` do in a browser is not exercised.
 
 What it proves:
 
 - `createCantonPrivyBrowserSigner` over Privy's live `raw_sign`: `signTopology` of a party-onboarding topology built
   for the wallet's key (on a made-up participant; nothing reaches a ledger) and `signMessage`, each verified by the SDK
-  against the wallet's key. A tampered multi-hash, another key's party, another participant and a declined `confirm`
-  are refused before Privy is called.
+  against the wallet's key. A tampered multi-hash (`HASH_MISMATCH`), another key's party (`SIGNER_PARTY_MISMATCH`),
+  another participant (`HASH_MISMATCH`) and a declined `confirm` (`USER_REJECTED`) are refused with outcome
+  `not-submitted` before Privy is called.
 - The browser user wallet: the linked-account helpers over Privy's live user, and a provider's `signMessage` (the one
-  provider request that needs no ledger) through the same live `raw_sign`; a short message is refused before Privy.
-- `verifyUserJwt` (the adapter's) and `verifyPrivyRequest` with a `PrivyClient` holding a dummy app secret: Privy's
-  JWKS answers without the secret, so both bind the real access and identity tokens to the user and the identity
-  token's `canton` wallets. Privy's own token (another audience), the identity token as an access token, a tampered
-  token and an expired token signed by another key are refused.
+  provider request that needs no ledger) through the same live `raw_sign`; a short message is refused (`-32602`,
+  outcome `not-submitted`) before Privy.
+- `verifyUserJwt` (the adapter's) and `verifyPrivyRequest` with a `PrivyClient` holding a dummy app secret and no
+  `jwtVerificationKey`: a result checks that Privy's JWKS verifies the access token without the secret (no fallback),
+  then both bind the real access and identity tokens to the user and the identity token's `canton` wallets. Privy's
+  own token (another audience; a failure if the login does not return it), the identity token as an access token, a
+  tampered token and an expired token signed by another key are refused.
 - `signCantonPrivyOrganizationApproval` over the approval request the SDK's adapter builds for a made-up raw-sign
-  intent, signed with the session authorization key: a P-256 signature over the request's canonical payload that
-  verifies under the session key's public key. A request for another hash is refused before anything is signed.
+  intent. No Privy endpoint is called: `generateAuthorizationSignature` is the script's own P-256 signer with the
+  session authorization key. It proves the SDK hands `generateAuthorizationSignature` an input whose canonical form
+  equals `request.payloadBase64`, and that the result verifies over that payload; not that Privy's
+  `useAuthorizationSignature` produces the same signature. A request for another hash is refused before anything is
+  signed.
 
 What still needs the app secret (`scripts/live-privy-checks.ts`, `scripts/live-check-signers.mjs` and `test/live`):
 Privy's server reads (`wallets().list`, so `verifyPrivyRequest`'s fallback for an identity token without `canton`

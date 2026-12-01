@@ -9,8 +9,16 @@
  *   PRIVY_TEST_EMAIL=... PRIVY_TEST_OTP=... npm run live:privy-user
  *
  * Optional: PRIVY_APP_ID (the dev app otherwise), PRIVY_TEST_WALLET_ID (the linked `canton` wallet to use; default the
- * first). It never creates a wallet: the account must already have a linked Privy `canton` embedded wallet. Privy's
- * login rate-limits (429): space runs out.
+ * first). It never creates a user or a wallet: it logs in with Privy's `no-signup` mode, stops if Privy still reports a
+ * new user, and the account must already have a linked Privy `canton` embedded wallet. Each run opens one Privy session
+ * and one session authorization key, and logs the session out at the end. Privy rate-limits (429): space runs out. Exit
+ * codes: 0 all passed, 1 a failure, 2 missing env, 3 a 429 from any Privy call.
+ *
+ * Privy's side is a headless imitation of Privy's browser SDK and embedded-wallet iframe, not Privy's own browser code:
+ * the script signs each raw_sign request with the session key itself and sends the headers Privy's SDK sends (Origin
+ * auth.privy.io, privy-client), since the wallet routes refuse other origins (invalid_origin). Part d) calls no Privy
+ * endpoint: its generateAuthorizationSignature is the script's own P-256 signer. The SDK code under test is the real
+ * `dist/`.
  *
  * It never prints a token, a key, the OTP or a signature: only booleans, ids, lengths, SDK error codes and HTTP status
  * codes. Privy's error bodies are not printed (they can echo the request).
@@ -18,16 +26,19 @@
  * What it proves (one line per result):
  *   a) createCantonPrivyBrowserSigner over a live raw_sign: signTopology (a party-onboarding topology built here for the
  *      wallet's key, on a made-up participant: nothing reaches a ledger) and signMessage, each verified by the SDK
- *      against the wallet's key; a tampered multi-hash, another key's party and a declined confirm are refused before
- *      Privy is called.
+ *      against the wallet's key; a tampered multi-hash, another key's party, another participant and a declined confirm
+ *      are refused before Privy is called, with their SDK code and outcome not-submitted.
  *   b) The browser user wallet: the linked-account helpers over Privy's live user, and a CIP-0103 provider's
  *      `signMessage` (the one provider request that needs no ledger) through the same live raw_sign.
- *   c) Token verification with @privy-io/node and a dummy app secret: the adapter's `verifyUserJwt` and
- *      `verifyPrivyRequest` accept the real access and identity tokens and bind them to the user; a token for another
- *      audience, a tampered one and an expired one signed by another key are refused.
+ *   c) Token verification with @privy-io/node and a dummy app secret, keys from Privy's JWKS (a result of its own; no
+ *      fallback): the adapter's `verifyUserJwt` and `verifyPrivyRequest` accept the real access and identity tokens
+ *      and bind them to the user; Privy's own token (another audience; a FAIL if the login did not return it), a
+ *      tampered one and an expired one signed by another key are refused.
  *   d) signCantonPrivyOrganizationApproval over an approval request the SDK's adapter built for a made-up raw-sign
- *      intent, signed with the live session authorization key: a well-formed P-256 signature over the request's
- *      canonical payload; a request for another hash is refused before anything is signed.
+ *      intent: the SDK hands generateAuthorizationSignature an input whose canonical form equals the request's
+ *      payloadBase64, and the result, signed here with the live session key, verifies over that payload. It does not
+ *      prove Privy's useAuthorizationSignature signs the same bytes. A request for another hash is refused before
+ *      anything is signed.
  */
 import crypto from "node:crypto";
 
@@ -70,12 +81,29 @@ function info(id, detail) {
 }
 /** An SDK error's code, or the error's name: never its message (it may quote input). */
 function codeOf(error) {
+  let code = error instanceof Error ? error.name : "unknown";
   if (error && typeof error === "object") {
     if (typeof error.code === "string" || typeof error.code === "number") {
-      return String(error.code);
+      code = String(error.code);
     }
   }
-  return error instanceof Error ? error.name : "unknown";
+  // Privy's HTTP status, when the SDK error wraps a failed raw_sign (its `cause`).
+  const status = error?.cause?.status ?? error?.status;
+  return typeof status === "number" ? `${code} (HTTP ${String(status)})` : code;
+}
+/**
+ * A refusal before Privy: refused with `code` and outcome `not-submitted`, and no Privy call (`calls` 0). The detail
+ * prints the measured values.
+ */
+function refusedBeforePrivy(id, refused, code, calls, extra = "") {
+  result(
+    id,
+    refused.refused &&
+      refused.code === code &&
+      refused.outcome === "not-submitted" &&
+      calls === 0,
+    `${refused.code}, outcome ${String(refused.outcome)}, Privy calls ${String(calls)}${extra}`,
+  );
 }
 async function refusal(call) {
   try {
@@ -89,6 +117,15 @@ async function refusal(call) {
     };
   }
 }
+
+/** Stop on a Privy HTTP failure: exit 3 on a 429 (rate limit), else 1. Privy's body is never printed. */
+async function stopOnHttp(what, status) {
+  console.error(`Privy ${what} answered HTTP ${String(status)}.`);
+  await logout();
+  process.exit(status === 429 ? 3 : 1);
+}
+/** Set once the login answered: logs the session out (best effort) so a run leaves no live session behind. */
+let logout = async () => {};
 
 // ---- Privy REST (what Privy's browser SDK calls) ----
 const baseHeaders = {
@@ -128,25 +165,45 @@ const init = await call("/api/v1/passwordless/init", {
   body: { email: EMAIL },
 });
 if (init.status !== 200) {
-  console.error(`Privy login init answered HTTP ${String(init.status)}.`);
-  process.exit(init.status === 429 ? 3 : 1);
+  await stopOnHttp("login init", init.status);
 }
+// `no-signup`: an email Privy does not know is refused instead of creating a user.
 const login = await call("/api/v1/passwordless/authenticate", {
-  body: { email: EMAIL, code: OTP, mode: "login-or-sign-up" },
+  body: { email: EMAIL, code: OTP, mode: "no-signup" },
 });
 if (login.status !== 200 || !login.json) {
-  console.error(`Privy login answered HTTP ${String(login.status)}.`);
-  process.exit(login.status === 429 ? 3 : 1);
+  await stopOnHttp("login", login.status);
 }
 const accessToken = login.json.token; // aud = the app: what getAccessToken() returns and app servers verify
 const privyToken = login.json.privy_access_token; // aud = auth.privy.io: what Privy's own routes take
 const identityToken = login.json.identity_token;
 const userId = login.json.user.id;
+logout = async () => {
+  try {
+    const answer = await call("/api/v1/sessions/logout", {
+      body: { refresh_token: login.json.refresh_token },
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    info("logout", `HTTP ${String(answer.status)}`);
+  } catch (error) {
+    info(
+      "logout",
+      `failed (${error instanceof Error ? error.name : "unknown"})`,
+    );
+  }
+};
 result(
   "login",
   typeof accessToken === "string" && typeof identityToken === "string",
   `user ${userId}, new user ${String(login.json.is_new_user)}`,
 );
+if (login.json.is_new_user !== false) {
+  console.error(
+    "Privy reports a new (or unknown) user: this script never signs a user up. Check PRIVY_TEST_EMAIL.",
+  );
+  await logout();
+  process.exit(1);
+}
 
 const linkedCanton = login.json.user.linked_accounts.filter(
   (account) =>
@@ -162,6 +219,7 @@ if (linkedCanton.length === 0) {
   console.error(
     "The account has no linked Privy canton wallet; this script never creates one.",
   );
+  await logout();
   process.exit(1);
 }
 
@@ -175,10 +233,7 @@ const walletAuth = await call("/api/v1/wallets/authenticate", {
   headers: bearer,
 });
 if (walletAuth.status !== 200 || !walletAuth.json) {
-  console.error(
-    `Privy wallet authenticate answered HTTP ${String(walletAuth.status)}.`,
-  );
-  process.exit(1);
+  await stopOnHttp("wallet authenticate", walletAuth.status);
 }
 const sessionKey = crypto.createPrivateKey({
   key: Buffer.from(
@@ -204,6 +259,7 @@ if (!linked || !sessionWallet) {
   console.error(
     `Wallet ${walletId} is not one of the user's linked canton wallets.`,
   );
+  await logout();
   process.exit(1);
 }
 info(
@@ -226,6 +282,8 @@ const privyUser = { id: userId, linkedAccounts: camelAccounts };
 
 // ---- 3. Live raw_sign: Privy's useSignRawHash().signRawHash, headless ----
 let rawSignCalls = 0;
+/** Whether Privy rate-limited a raw_sign: the run then exits 3, like a 429 on login. */
+let rawSignRateLimited = false;
 async function signRawHash(input) {
   rawSignCalls += 1;
   if (input.address !== linked.address || input.chainType !== "canton") {
@@ -258,6 +316,8 @@ async function signRawHash(input) {
     },
   });
   if (answer.status !== 200) {
+    if (answer.status === 429) rawSignRateLimited = true;
+    // `status` is what the SDK reads to classify Privy's failure (429: PRIVY_RATE_LIMITED).
     const error = new Error(`raw_sign answered HTTP ${String(answer.status)}`);
     error.status = answer.status;
     throw error;
@@ -383,11 +443,15 @@ const multiHash = Buffer.from(multiHashHex, "hex").toString("base64");
       topologyTransactions: [topology],
       multiHash,
     });
+    const calls = rawSignCalls - before;
+    const verified = ed25519Verifies(
+      Buffer.from(multiHashHex, "hex"),
+      signature,
+    );
     result(
       "a. signTopology over a live raw_sign",
-      rawSignCalls === before + 1 &&
-        ed25519Verifies(Buffer.from(multiHashHex, "hex"), signature),
-      `party ${partyId}, confirm asked ${confirmed.at(-1)}, signature bytes ${String(Buffer.from(signature, "base64").length)}, verified locally true`,
+      calls === 1 && verified,
+      `party ${partyId}, confirm asked ${confirmed.at(-1)}, Privy calls ${String(calls)}, signature bytes ${String(Buffer.from(signature, "base64").length)}, verified locally ${String(verified)}`,
     );
   } catch (error) {
     result("a. signTopology over a live raw_sign", false, codeOf(error));
@@ -398,11 +462,12 @@ const multiHash = Buffer.from(multiHashHex, "hex").toString("base64");
   const before = rawSignCalls;
   try {
     const signature = await signer.signMessage(text);
+    const calls = rawSignCalls - before;
+    const verified = ed25519Verifies(Buffer.from(text, "utf8"), signature);
     result(
       "a. signMessage over a live raw_sign",
-      rawSignCalls === before + 1 &&
-        ed25519Verifies(Buffer.from(text, "utf8"), signature),
-      `confirm asked ${confirmed.at(-1)}, verified locally true`,
+      calls === 1 && verified,
+      `confirm asked ${confirmed.at(-1)}, Privy calls ${String(calls)}, verified locally ${String(verified)}`,
     );
   } catch (error) {
     result("a. signMessage over a live raw_sign", false, codeOf(error));
@@ -421,10 +486,13 @@ const multiHash = Buffer.from(multiHashHex, "hex").toString("base64");
       multiHash: tampered.toString("base64"),
     }),
   );
-  result(
+  const asked = confirmed.length - confirms;
+  refusedBeforePrivy(
     "a. tampered multi-hash refused before Privy",
-    refused.refused && rawSignCalls === before && confirmed.length === confirms,
-    `${refused.code}, Privy calls 0, confirm not asked`,
+    asked === 0 ? refused : { ...refused, refused: false },
+    "HASH_MISMATCH",
+    rawSignCalls - before,
+    `, confirms asked ${String(asked)}`,
   );
 }
 {
@@ -450,10 +518,11 @@ const multiHash = Buffer.from(multiHashHex, "hex").toString("base64");
       ).toString("base64"),
     }),
   );
-  result(
+  refusedBeforePrivy(
     "a. another key's party refused before Privy",
-    refused.refused && rawSignCalls === before,
-    `${refused.code}, Privy calls 0`,
+    refused,
+    "SIGNER_PARTY_MISMATCH",
+    rawSignCalls - before,
   );
 }
 {
@@ -474,10 +543,11 @@ const multiHash = Buffer.from(multiHashHex, "hex").toString("base64");
       ).toString("base64"),
     }),
   );
-  result(
+  refusedBeforePrivy(
     "a. another participant refused before Privy",
-    refused.refused && rawSignCalls === before,
-    `${refused.code}, Privy calls 0`,
+    refused,
+    "HASH_MISMATCH",
+    rawSignCalls - before,
   );
 }
 {
@@ -491,12 +561,11 @@ const multiHash = Buffer.from(multiHashHex, "hex").toString("base64");
   const refused = await refusal(() =>
     declining.signMessage("declined live check message"),
   );
-  result(
+  refusedBeforePrivy(
     "a. declined confirm refused before Privy",
-    refused.refused &&
-      refused.code === "USER_REJECTED" &&
-      rawSignCalls === before,
-    `${refused.code}, Privy calls 0`,
+    refused,
+    "USER_REJECTED",
+    rawSignCalls - before,
   );
 }
 
@@ -545,10 +614,11 @@ const multiHash = Buffer.from(multiHashHex, "hex").toString("base64");
         params: { message: "too short" },
       }),
     );
-    result(
+    refusedBeforePrivy(
       "b. provider refuses a short message before Privy",
-      refused.refused && refused.code === "-32602" && rawSignCalls === before,
-      `${refused.code}, Privy calls 0`,
+      refused,
+      "-32602",
+      rawSignCalls - before,
     );
   }
   const text = `canton-privy-sdk CIP-0103 provider live check of the user wallet path at ${new Date().toISOString()}`;
@@ -558,12 +628,15 @@ const multiHash = Buffer.from(multiHashHex, "hex").toString("base64");
       method: "signMessage",
       params: { message: text },
     });
+    const calls = rawSignCalls - before;
+    const verified = ed25519Verifies(
+      Buffer.from(text, "utf8"),
+      answer.signature,
+    );
     result(
       "b. provider signMessage over a live raw_sign",
-      rawSignCalls === before + 1 &&
-        transportCalls === 0 &&
-        ed25519Verifies(Buffer.from(text, "utf8"), answer.signature),
-      "verified locally true, ledger calls 0",
+      calls === 1 && transportCalls === 0 && verified,
+      `Privy calls ${String(calls)}, verified locally ${String(verified)}, ledger calls ${String(transportCalls)}`,
     );
   } catch (error) {
     result(
@@ -580,29 +653,18 @@ const multiHash = Buffer.from(multiHashHex, "hex").toString("base64");
 
 // ---- c) Token verification without the app secret ----
 const DUMMY_SECRET = "not-the-app-secret";
-let client = new PrivyClient({ appId: APP_ID, appSecret: DUMMY_SECRET });
-let verificationSource = "Privy's JWKS (api.privy.io/v1/apps/<app>/jwks.json)";
+// No jwtVerificationKey: the client fetches Privy's JWKS. There is no fallback, so the cases below prove the JWKS path.
+const client = new PrivyClient({ appId: APP_ID, appSecret: DUMMY_SECRET });
 try {
   await client.utils().auth().verifyAccessToken(accessToken);
+  result("c. Privy's JWKS verifies the access token with a dummy secret", true);
 } catch (error) {
-  // The JWKS fetch may need the secret: fall back to the app's published verification key (public app config).
-  info(
-    "c. JWKS with a dummy secret",
-    `refused (${error instanceof Error ? error.name : "unknown"}); using the app's published verification key`,
+  result(
+    "c. Privy's JWKS verifies the access token with a dummy secret",
+    false,
+    `${error instanceof Error ? error.name : "unknown"}${typeof error?.status === "number" ? ` (HTTP ${String(error.status)})` : ""}`,
   );
-  const app = await call(`/api/v1/apps/${APP_ID}`, { method: "GET" });
-  const pem = String(app.json?.verification_key ?? "")
-    .replace("-----BEGIN PUBLIC KEY-----", "-----BEGIN PUBLIC KEY-----\n")
-    .replace("-----END PUBLIC KEY-----", "\n-----END PUBLIC KEY-----");
-  client = new PrivyClient({
-    appId: APP_ID,
-    appSecret: DUMMY_SECRET,
-    jwtVerificationKey: pem,
-  });
-  verificationSource =
-    "the app's published verification key (jwtVerificationKey)";
 }
-info("c. verification key source", verificationSource);
 const throwawayAppKey = crypto
   .generateKeyPairSync("ec", { namedCurve: "P-256" })
   .privateKey.export({ format: "der", type: "pkcs8" })
@@ -662,7 +724,11 @@ function expiredForeignJwt(jwt) {
   ];
   for (const [label, jwt] of cases) {
     if (typeof jwt !== "string") {
-      info(`c. verifyUserJwt ${label}`, "not available from this login");
+      result(
+        `c. verifyUserJwt refuses ${label}`,
+        false,
+        "the token is missing from Privy's login answer",
+      );
       continue;
     }
     const refused = await refusal(() => adapter.verifyUserJwt({ jwt }));
@@ -715,7 +781,9 @@ function expiredForeignJwt(jwt) {
     ],
     [
       "Privy's own token as the access token",
-      request(privyToken, identityToken),
+      typeof privyToken === "string"
+        ? request(privyToken, identityToken)
+        : undefined,
     ],
     [
       "an expired access token signed by another key",
@@ -723,6 +791,14 @@ function expiredForeignJwt(jwt) {
     ],
   ];
   for (const [label, req] of cases) {
+    if (req === undefined) {
+      result(
+        `c. verifyPrivyRequest refuses ${label}`,
+        false,
+        "the token is missing from Privy's login answer",
+      );
+      continue;
+    }
     let caller;
     try {
       caller = await authenticate(req);
@@ -805,10 +881,12 @@ function expiredForeignJwt(jwt) {
     };
   };
   const payload = Buffer.from(request.payloadBase64, "base64");
+  const payloadIsCanonical =
+    payload.toString("utf8") === canonical(request.input);
   result(
     "d. the SDK's request payload is the canonical request",
-    payload.toString("utf8") === canonical(request.input),
-    `payload bytes ${String(payload.length)}`,
+    payloadIsCanonical,
+    `payload bytes ${String(payload.length)}, equals canonical input ${String(payloadIsCanonical)}`,
   );
   try {
     const approval = await browser.signCantonPrivyOrganizationApproval({
@@ -818,13 +896,19 @@ function expiredForeignJwt(jwt) {
       userId,
     });
     const der = Buffer.from(approval.signature, "base64");
+    const verifiedBySessionKey = crypto.verify(
+      "sha256",
+      payload,
+      sessionPublicKey,
+      der,
+    );
     result(
       "d. approval signed with the session key is a P-256 signature over the payload",
       approval.userId === userId &&
         approval.timestamp === now &&
-        crypto.verify("sha256", payload, sessionPublicKey, der) &&
+        verifiedBySessionKey &&
         der[0] === 0x30,
-      `DER signature bytes ${String(der.length)}, verified with the session key's public key true`,
+      `DER signature bytes ${String(der.length)}, verified with the session key's public key ${String(verifiedBySessionKey)}, signatures made ${String(generated)}`,
     );
   } catch (error) {
     result(
@@ -845,20 +929,27 @@ function expiredForeignJwt(jwt) {
       userId,
     }),
   );
+  const made = generated - before;
   result(
     "d. a request for another hash is refused before signing",
     refused.refused &&
       refused.code === "SIGNER_PARTY_MISMATCH" &&
-      generated === before,
-    `${refused.code}, signatures made 0`,
+      refused.outcome === "not-submitted" &&
+      made === 0,
+    `${refused.code}, outcome ${String(refused.outcome)}, signatures made ${String(made)}`,
   );
   info(
     "d. not checked",
-    "verifyCantonPrivyOrganizationTicket needs a server ticket; Privy counting the approval needs a key-quorum wallet and the app secret",
+    "verifyCantonPrivyOrganizationTicket needs a server ticket; Privy's own generateAuthorizationSignature and Privy counting the approval need a browser, a key-quorum wallet and the app secret",
   );
 }
 
+await logout();
 console.log(
   `\n${String(results.length - failures)}/${String(results.length)} passed.`,
 );
+if (rawSignRateLimited) {
+  console.error("Privy rate-limited a raw_sign (HTTP 429).");
+  process.exit(3);
+}
 process.exit(failures === 0 ? 0 : 1);
