@@ -91,7 +91,7 @@ async function prepareFor(
   return backend.handle(
     envelope("prepare", accountOf(key), {
       commandId: "cmd-1",
-      command: mintAccept(),
+      commands: [mintAccept()],
       ...params,
     }),
     "session",
@@ -108,12 +108,38 @@ describe("backend handle", () => {
   });
 });
 
+describe("backend prepare params", () => {
+  it("tells a client that sends the old single command to load the page again", async () => {
+    const { backend, ledger } = await backendWith({ synchronizerId: "s1" });
+    const key = await createEd25519Key();
+    const response = await backend.handle(
+      envelope("prepare", accountOf(key), {
+        commandId: "cmd-1",
+        command: mintAccept(),
+      }),
+      "session",
+    );
+    expect(response.body).toMatchObject({
+      error: {
+        code: -32602,
+        message: expect.stringMatching(
+          /commands \(a list\) instead of command/u,
+        ) as unknown,
+        data: { submitted: false },
+      },
+    });
+    expect(ledger.prepareSubmission).not.toHaveBeenCalled();
+  });
+});
+
 describe("backend synchronizer default", () => {
   it("uses the ledger's one connected synchronizer for prepare and prepareParty, cached for 60 seconds", async () => {
     let time = 1_000_000;
     const key = await createEd25519Key();
     const ledger = createTestLedger({ now: () => time });
-    const connectedSynchronizers = vi.fn(async () => ["s1", "s1"]);
+    const connectedSynchronizers = vi.fn(
+      async (_input?: { readonly partyId?: string }) => ["s1", "s1"],
+    );
     const { backend, partyLedger } = await backendWith({
       ledger: { ...ledger, connectedSynchronizers },
       now: () => time,
@@ -135,10 +161,16 @@ describe("backend synchronizer default", () => {
     expect(partyLedger.generateTopology).toHaveBeenCalledWith(
       expect.objectContaining({ synchronizerId: "s1" }),
     );
-    expect(connectedSynchronizers).toHaveBeenCalledTimes(1);
+    // Asked for the acting party, then (onboarding, before the party exists) for the participant's own.
+    expect(connectedSynchronizers.mock.calls).toEqual([
+      [{ partyId: key.partyId }],
+      [{}],
+    ]);
+    await prepareFor(backend, key, { commandId: "cmd-1b" });
+    expect(connectedSynchronizers).toHaveBeenCalledTimes(2);
     time += 61_000;
     await prepareFor(backend, key, { commandId: "cmd-2" });
-    expect(connectedSynchronizers).toHaveBeenCalledTimes(2);
+    expect(connectedSynchronizers).toHaveBeenCalledTimes(3);
   });
 
   it("refuses none or several connected synchronizers with -32603, not submitted, and reports why", async () => {
@@ -452,7 +484,7 @@ describe("backend command policy", () => {
       },
     });
     await expect(
-      prepareFor(backend, key, { command: burn(key.partyId) }),
+      prepareFor(backend, key, { commands: [burn(key.partyId)] }),
     ).resolves.toMatchObject({ body: { error: { code: -32000 } } });
     expect(seen).toEqual([
       [
@@ -471,7 +503,7 @@ describe("backend command policy", () => {
       },
     };
     await expect(
-      prepareFor(backend, key, { command: other, commandId: "cmd-2" }),
+      prepareFor(backend, key, { commands: [other], commandId: "cmd-2" }),
     ).resolves.toMatchObject({ body: { error: { code: -32000 } } });
     expect(seen).toHaveLength(1);
     // An allowed action passes the rules and the app's check.
@@ -517,15 +549,15 @@ describe("createTestLedgerPort connectedSynchronizers", () => {
     ]);
   });
 
-  it("needs a synchronizer party, and refuses an answer of another shape", async () => {
+  it("asks for the participant's own without a party, and refuses an answer of another shape", async () => {
     const none = participant({ connectedSynchronizers: [] });
     await expect(
       createTestLedgerPort({
         ledgerApi: none.ledgerApi,
         userId: "u",
       }).connectedSynchronizers(),
-    ).rejects.toThrowError(/synchronizerParty/u);
-    expect(none.gets).toEqual([]);
+    ).resolves.toEqual([]);
+    expect(none.gets).toEqual(["/v2/state/connected-synchronizers"]);
     await expect(
       createTestLedgerPort({
         ledgerApi: participant({ unexpected: true }).ledgerApi,
@@ -563,7 +595,7 @@ describe("createTestLedgerPort connectedSynchronizers", () => {
       backend.handle(
         envelope("prepare", accountOf(key), {
           commandId: "cmd-1",
-          command: mintAccept(),
+          commands: [mintAccept()],
         }),
         "session",
       ),

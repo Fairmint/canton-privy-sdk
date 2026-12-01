@@ -7,6 +7,7 @@ import type {
   CantonPrivyPartyAllocatedEvent,
   CantonPrivyPartyAllocateInput,
   CantonPrivyPartyAllowInput,
+  CantonPrivyPolicyDecision,
 } from "../../core/policy-types.js";
 import { CantonProviderError } from "../../core/rpc-errors.js";
 import type {
@@ -104,13 +105,22 @@ export interface BackendContext<TAuth> {
     message?: string,
     cause?: unknown,
   ) => CantonProviderError;
-  /** The configured synchronizer, else the ledger's one connected synchronizer (a success is cached for 60 seconds). */
-  readonly synchronizerCache: {
-    connected: { readonly id: string; readonly at: number } | undefined;
-  };
+  /**
+   * The ledger's one connected synchronizer for each party asked about ("" for the participant's own, as onboarding asks
+   * before the party exists); a success is cached for 60 seconds.
+   */
+  readonly synchronizerCache: Map<
+    string,
+    { readonly id: string; readonly at: number }
+  >;
+  /** The request being served, in a request's own context (`createHandle` sets it); absent in the server's. */
+  readonly trace?: Trace;
 }
 
+/** What one request's `onError` report carries: its op and party once known, and the policy decisions so far. */
 export interface Trace {
   op?: CantonPrivyOperation;
   partyId?: string;
+  /** Every policy step asked, in order (see `recordDecision`). */
+  readonly decisions: CantonPrivyPolicyDecision[];
 }

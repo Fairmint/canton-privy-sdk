@@ -1,4 +1,4 @@
-/** Party onboarding with recovery: the backend's `findParty`, both onboarding entries, the hint helpers and the node-sdk port. */
+/** Party onboarding with recovery: the backend's `findParty`, both onboarding entries, the hint helpers and the built-in party port. */
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -932,9 +932,11 @@ describe("createTestPartyPort", () => {
     };
     const { ledgerApi, gets } = fakeLedgerApi({ get: () => answer() });
     const ledger = createTestPartyPort({ ledgerApi: ledgerApi });
-    await expect(ledger.participantId()).rejects.toThrow(
-      "participant unavailable",
-    );
+    // The transport's failure, as a port error that keeps it as its cause.
+    await expect(ledger.participantId()).rejects.toMatchObject({
+      name: "CantonLedgerPortError",
+      cause: expect.objectContaining({ message: "participant unavailable" }),
+    });
     answer = () => ({ participantId: uid });
     await expect(ledger.participantId()).resolves.toBe(uid);
     await expect(ledger.participantId()).resolves.toBe(uid);
@@ -1084,13 +1086,13 @@ describe("createTestPartyPort", () => {
       createTestPartyPort({ ledgerApi: notHosted.ledgerApi }).allocate(
         allocation,
       ),
-    ).rejects.toBe(conflict);
+    ).rejects.toMatchObject({ cause: conflict });
     const missing = throwing({ partyDetails: [] });
     await expect(
       createTestPartyPort({ ledgerApi: missing.ledgerApi }).allocate(
         allocation,
       ),
-    ).rejects.toBe(conflict);
+    ).rejects.toMatchObject({ cause: conflict });
     // A 409 that is not ALREADY_EXISTS (an overloaded participant) is not looked up.
     const overloaded = fakeLedgerApi();
     const backpressure = testLedgerApiError(409, {
@@ -1104,11 +1106,11 @@ describe("createTestPartyPort", () => {
       createTestPartyPort({ ledgerApi: overloaded.ledgerApi }).allocate(
         allocation,
       ),
-    ).rejects.toBe(backpressure);
+    ).rejects.toMatchObject({ cause: backpressure });
     expect(overloaded.gets).toEqual([]);
   });
 
-  it("looks the party up: 404 is not found, isLocal false is not hosted here, other errors pass through", async () => {
+  it("looks the party up: 404 is not found, isLocal false is not hosted here, other errors pass through as port errors", async () => {
     const input = await partyInput();
     const lookup = (answer: () => unknown) => {
       const fake = fakeLedgerApi({ get: answer });
@@ -1141,7 +1143,7 @@ describe("createTestPartyPort", () => {
       lookup(() => {
         throw down;
       }),
-    ).rejects.toBe(down);
+    ).rejects.toMatchObject({ cause: down });
     await expect(lookup(() => ({}))).rejects.toMatchObject({
       code: "TRANSPORT_INVALID_RESPONSE",
     });

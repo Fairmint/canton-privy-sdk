@@ -6,6 +6,14 @@
 
 // ---- H1: ledger ----
 export type { Cip103Provider } from "./provider/core.js";
+export {
+  createCantonPrivyProviderAdapter,
+  type CantonPrivyProviderAdapterOptions,
+  type CantonPrivySessionLike,
+  type Cip103AdapterProvider,
+  type Cip103ProviderAdapter,
+  type Cip103ProviderAdapterInfo,
+} from "./browser/provider-adapter.js";
 
 // ---- H2: protocol ----
 

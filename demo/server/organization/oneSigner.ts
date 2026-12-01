@@ -65,8 +65,13 @@ export async function runOneSignerOrganization(
   log(`Allocated ${party.partyId} (${party.outcome}).`);
 
   // 4. The registrar offers the organization 100 tokens; Alice proposes accepting it and approves it.
-  app.offerMint(org, 100);
-  const mint = await proposeAcceptMintOffer({ app, org, proposer: ALICE });
+  const offer = app.offerMint(org, 100);
+  const mint = await proposeAcceptMintOffer({
+    app,
+    org,
+    proposer: ALICE,
+    offer,
+  });
   const accepted = await app.organization(org).approveTransaction({
     caller: ALICE,
     ticket: mint.ticket,

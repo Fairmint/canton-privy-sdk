@@ -66,7 +66,11 @@ export interface CantonPrivyRpcOps {
   readonly prepare: {
     readonly params: {
       readonly commandId: string;
-      readonly command: Cip103Command;
+      /**
+       * 1 to `MAX_COMMANDS_PER_SUBMISSION` (8) Ledger API commands, in order, prepared as one transaction. An
+       * organization operation carries exactly one.
+       */
+      readonly commands: readonly Cip103Command[];
       readonly disclosedContracts?: readonly Cip103DisclosedContract[];
       readonly synchronizerId?: string;
       readonly packageIdSelectionPreference?: readonly string[];
@@ -96,11 +100,18 @@ export interface CantonPrivyRpcOps {
       readonly completionOffset: number;
     };
   };
+  /**
+   * A Ledger JSON API read, pinned to the account's party: `GET /v2/state/ledger-end`, and `POST`
+   * `/v2/state/active-contracts-page`, `/v2/state/active-contracts` and `/v2/updates`, whose event filters the backend
+   * rebuilds for the account's party alone. `query` carries the read's known keys only (`limit` and
+   * `stream_idle_timeout_ms` for the active-contracts and updates reads).
+   */
   readonly ledgerApi: {
     readonly params: {
       readonly requestMethod: "get" | "post";
       readonly resource: string;
       readonly body?: unknown;
+      readonly query?: Readonly<Record<string, number>>;
     };
     readonly result: unknown;
   };

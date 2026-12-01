@@ -4,21 +4,24 @@ import type {
   Cip103Command,
   Cip103DisclosedContract,
 } from "../../core/cip103-types.js";
+import type {
+  ExternalPartyListAnswer,
+  ExternalPartyLookupAnswer,
+} from "@fairmint/canton-protocol/party";
 import type { CantonLedgerRead } from "../../internal/rules.js";
-import { findParty, listParties } from "./parties.js";
 
 export type CantonHashingScheme =
   "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3";
 
 /**
- * The participant the app hosts its users' external parties on, structurally (typically over
- * `@fairmint/canton-node-sdk`'s Ledger JSON API client; see the README).
+ * The participant the app hosts its users' external parties on. `createCantonPrivyServer` builds one over its
+ * `ledgerApi` transport; pass your own as `ledger` only to replace it.
  */
 export interface CantonLedgerPort {
   /**
    * Prepare an interactive submission acting as `partyId` only: send `actAs: [partyId]` and `readAs: []` (the backend
-   * owns both; nothing else may widen them), the backend's `disclosedContracts`, `synchronizerId`, `commandId` and
-   * `hashingSchemeVersion` as given. Return the participant's `preparedTransaction` unchanged, Canton's own 32-byte hash
+   * owns both; nothing else may widen them), the backend's `commands` in order, `disclosedContracts`, `synchronizerId`,
+   * `commandId` and `hashingSchemeVersion` as given. Return the participant's `preparedTransaction` unchanged, Canton's own 32-byte hash
    * of it as hex, and the scheme it was hashed under. Before anything is signed, the backend refuses with -32603
    * `submitted: false`: another scheme than requested; a hash it cannot recompute from the transaction (with
    * `@fairmint/canton-protocol/transaction`) or that differs; a transaction whose metadata acts as anyone but the
@@ -30,7 +33,8 @@ export interface CantonLedgerPort {
     input: {
       readonly partyId: string;
       readonly commandId: string;
-      readonly command: Cip103Command;
+      /** 1 to `MAX_COMMANDS_PER_SUBMISSION` (8) commands, in order. */
+      readonly commands: readonly Cip103Command[];
       readonly disclosedContracts: readonly Cip103DisclosedContract[];
       readonly synchronizerId: string;
       readonly packageIdSelectionPreference?: readonly string[];
@@ -63,12 +67,17 @@ export interface CantonLedgerPort {
    * and pass `deduplicationPeriodMs` as the submission's deduplication period (`{ DeduplicationDuration: { value: {
    * seconds, nanos } } }`): it covers the prepared operation's whole lifetime plus clock skew, so the participant
    * refuses a replay of the same signed operation on any instance (`DUPLICATE_COMMAND`). That is the replay guard
-   * across instances; a port that drops it falls back to the participant's default (30 seconds in
-   * `@fairmint/canton-node-sdk`). `createNodeSdkLedgerPort` (`@fairmint/canton-privy-sdk/node-sdk`) forwards it.
+   * across instances, and what makes a transport's retry of an execute safe; a port that drops it falls back to the
+   * participant's default.
    *
-   * Throw `{ code: -32003, message }` when the ledger rejected the transaction, or the ledger client's own error (its
-   * `status` and Canton error body), which the backend classifies: a definite refusal is -32003, a duplicate or
-   * anything else -32002 (outcome unknown).
+   * A transport may retry reads and prepares freely, and may retry this execute: the participant deduplicates the
+   * second copy, and the built-in port then looks the first one's completion up (by `submissionId`, in
+   * `/v2/commands/completions` from the ledger end it read before sending) and returns its `updateId` when it
+   * succeeded. A port of your own should do the same or throw the duplicate; never resubmit.
+   *
+   * Throw `{ code: -32003, message }` when the ledger rejected the transaction, or a `CantonLedgerPortError` (its
+   * `status`, Canton error and `outcomeUnknown`), which the backend classifies: a definite refusal is -32003, a
+   * duplicate or anything else -32002 (outcome unknown).
    */
   executeSubmissionAndWait(input: {
     readonly partyId: string;
@@ -81,22 +90,28 @@ export interface CantonLedgerPort {
     readonly deduplicationPeriodMs: number;
   }): Promise<{ readonly updateId: string; readonly completionOffset: number }>;
   /**
-   * Only ever receives one of the three constant reads. On failure throw the HTTP error with its `status` (429 becomes
+   * Only ever receives one of the backend's reads ({@link CantonLedgerRead}): ledger end, the paged and unpaged active
+   * contracts and the updates, each filtered to the caller's party, with their bounded `query`. A transport may retry
+   * any of them. On failure throw a `CantonLedgerPortError` with its `status` (429 becomes
    * -32005; 404, 405 and 501 become 4200, so the provider's caller falls back to the unpaged read) or `{ code }` with a
    * CIP-0103 code. The unpaged `/v2/state/active-contracts` read always names `activeAtOffset` and is bounded by the
    * participant's `http-list-max-elements-limit`; do not raise that limit for the participant user this relays to.
    */
   read(input: CantonLedgerRead): Promise<unknown>;
   /**
-   * The synchronizer IDs the participant is connected to, for a backend given no `synchronizerId`: the backend accepts
-   * exactly one unique ID, and refuses none or several. Optional; `createNodeSdkLedgerPort` (`@fairmint/canton-privy-sdk/node-sdk`) implements it.
+   * The synchronizer IDs the participant is connected to for `partyId` (`/v2/state/connected-synchronizers`; without a
+   * party, the participant's own), for a backend given no `synchronizerId`: the backend accepts exactly one unique ID,
+   * and refuses none or several. Optional; the built-in port implements it.
    */
-  connectedSynchronizers?(): Promise<readonly string[]>;
+  connectedSynchronizers?(input?: {
+    readonly partyId?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<readonly string[]>;
 }
 
 /**
- * The participant's external-party onboarding, structurally (typically over `@fairmint/canton-node-sdk`'s Ledger JSON
- * API client: `generateExternalPartyTopology` and `allocateExternalParty`; see the README).
+ * The participant's external-party onboarding. `createCantonPrivyServer` builds one over its `ledgerApi` transport;
+ * pass your own as `parties` only to replace it.
  */
 export interface CantonPartyPort {
   /**
@@ -142,31 +157,23 @@ export interface CantonPartyPort {
   /**
    * Exact lookup of `partyId` on this participant, for onboarding's recovery and `listParties`' exact lookups of the
    * requested hints. `exists` is whether the party exists; `hostedHere: false` says it exists but this participant does
-   * not host it (the backend then refuses it). Required. `createNodeSdkPartyPort`
-   * (`@fairmint/canton-privy-sdk/node-sdk`) implements it.
+   * not host it (the backend then refuses it); omitted counts as hosted.
    */
   findParty(input: {
     readonly partyId: string;
     readonly publicKeyDer: string;
     readonly publicKeyFingerprint: string;
-  }): Promise<{ readonly exists: boolean; readonly hostedHere?: boolean }>;
+  }): Promise<ExternalPartyLookupAnswer>;
   /**
    * Every party on this participant whose namespace is `publicKeyFingerprint` (the key's parties), for `listParties`.
    * Read-only and bounded: stop after a bounded number of pages or time and answer `complete: false`; each call must
    * settle within its bound even when one participant request stalls. `signal` is the caller's request: once it aborts
    * its answer is no longer read. A listing is a read any authenticated caller may make, so keep it cheap (cache the
-   * participant's scan briefly). Required. `createNodeSdkPartyPort` (`@fairmint/canton-privy-sdk/node-sdk`) implements
-   * it over `GET /v2/parties`.
+   * participant's scan briefly). The built-in port reads `GET /v2/parties`, bounded and cached.
    */
   listParties(input: {
     readonly publicKeyDer: string;
     readonly publicKeyFingerprint: string;
     readonly signal?: AbortSignal;
-  }): Promise<{
-    readonly parties: readonly {
-      readonly partyId: string;
-      readonly hostedHere: boolean;
-    }[];
-    readonly complete: boolean;
-  }>;
+  }): Promise<ExternalPartyListAnswer>;
 }

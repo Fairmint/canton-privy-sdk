@@ -1,0 +1,115 @@
+# Ledger clients
+
+`@fairmint/canton-privy-sdk` depends on no Canton client library. The server reaches the participant's Ledger JSON API
+through the client the application passes as `ledgerApi`: one object with a `request` method. The application keeps its
+own client for everything else (reads, registry calls, building commands), so any Ledger API client can be swapped for
+another.
+
+```ts
+import { createCantonPrivyServer } from "@fairmint/canton-privy-sdk/server";
+
+const server = await createCantonPrivyServer({
+  ledgerApi, // one of the clients below
+  userId: "app-backend", // the participant user that prepares and executes
+  audience,
+  networkId: "canton:devnet",
+  secret, // at least 32 bytes, shared by every instance
+  policy,
+});
+```
+
+## The clients
+
+| Client                                             | How you pass it                                                                                               | Notes                                                                                                                                                                                          |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Built-in fetch transport                           | `ledgerApi: createLedgerApiFetch({ url, token })` (`/server`)                                                 | A minimal `fetch` transport, no client library. `token` returns the participant user's bearer token per request. It never retries.                                                             |
+| DA `LedgerProvider` (`@canton-network/wallet-sdk`) | `ledgerApi: new LedgerProvider({ baseUrl, accessTokenProvider })`                                             | Assigns as it is (`test/types/ledger-clients.types.test.ts`). It rejects with the bare Canton error body and no HTTP status; the SDK classifies that body. It retries gRPC-shaped errors only. |
+| canton-node-sdk (`@fairmint/canton-node-sdk`)      | Today: a 20-line adapter over `LedgerJsonApiClient` (`examples/devnet-reference/node-sdk-transport.ts`)       | Pending: once canton-node-sdk publishes `LedgerJsonApiClient.request`, pass `ledgerApi: client` and drop the adapter. The adapter lives in the example, never in this package.                 |
+| Your own port                                      | `ledger: myLedgerPort` (a `CantonLedgerPort`), and `parties: myPartyPort` or `parties: false` (no onboarding) | Replaces the built-in ports. Follow the port contract below.                                                                                                                                   |
+
+`examples/devnet-reference` runs one backend with either DA's `LedgerProvider` or the node-sdk adapter
+(`LEDGER_CLIENT=wallet-sdk|node-sdk`). CI checks that the two `createCantonPrivyServer` calls differ only in the `ledgerApi` line.
+
+## The transport contract
+
+`CantonLedgerApi.request({ method: "ledgerApi", params }, { signal, semantics })`:
+
+- `params.resource` is the Ledger JSON API path (`/v2/...`), with `{name}` placeholders filled from `params.path`.
+  `params.query` is the query string (an array value repeats its key). `params.body` is a POST's JSON body.
+- `semantics` is `"read"` for reads, `prepare`, `generate-topology` and the completions lookup, and `"mutation"` for
+  `executeAndWait` and `allocate`.
+- `signal` aborts the request.
+
+### Retries
+
+A transport may retry reads and prepares freely. It may also retry an execute:
+
+1. The core always sends a deduplication period that covers the prepared operation's whole lifetime plus clock skew.
+   The participant refuses a second copy of the same submission with `DUPLICATE_COMMAND`, on any instance.
+2. Before the execute, the built-in port reads the ledger end (`/v2/state/ledger-end`).
+3. On a duplicate, it looks the earlier attempt up in `/v2/commands/completions` by its `submissionId`, for the same user
+   and party, from that offset (bounded pages).
+4. If the earlier attempt succeeded, the execute answers `executed` with its `updateId`. If it is not found, failed, or
+   the lookup fails, the answer is outcome unknown (`LEDGER_OUTCOME_UNKNOWN`, -32002).
+
+The execute is never sent again by the SDK. A port of your own should do the same lookup or throw the duplicate.
+
+### Errors
+
+On failure a transport throws (or rejects with) one of:
+
+- a `CantonLedgerPortError` (`status`, `cantonError { code, errorCategory, grpcCodeValue, definiteAnswer, retryInfo }`,
+  `outcomeUnknown`);
+- a Canton error body (`JsCantonError`, what DA's client rejects with);
+- any error with a numeric `status`.
+
+The built-in ports map each into a `CantonLedgerPortError`. The classifier reads only that shape. It prefers Canton's
+numeric `errorCategory` and `definiteAnswer` over error IDs and HTTP status, so an error with no status is classified
+correctly. A transport that cannot tell whether a mutation reached the participant throws `outcomeUnknown: true`; the
+SDK then answers -32002 and never resubmits.
+
+A port error never carries a token, a request or response body, or the participant's message.
+
+## What the core always sends
+
+Whichever client carries it, the server builds every prepare and execute itself:
+
+- `actAs: [party]` and `readAs: []`. The browser cannot widen either.
+- The application's `commands` in order (1 to `MAX_COMMANDS_PER_SUBMISSION`, 8), the disclosed contracts, the
+  synchronizer, the command ID and the backend's `hashingSchemeVersion` (V2 by default).
+- Under `HASHING_SCHEME_VERSION_V3`, the operation's expiry as `maxRecordTime`, which the prepared transaction must
+  carry. V2's hash cannot cover it, so none is sent.
+- On execute, the deduplication period above and the party's Ed25519 signature (`SIGNATURE_FORMAT_RAW`).
+- The prepared-transaction hash is recomputed from the transaction with `@fairmint/canton-protocol/transaction`, never
+  taken from the participant's answer.
+
+Do not route the execute through wallet-sdk's `sdk.ledger.execute`. In wallet-sdk 1.7.0 it always sends hashing scheme
+V2 and an empty deduplication period (`{ Empty: {} }`), which drops the replay guard above. Pass the `LedgerProvider` as
+`ledgerApi` instead, and the SDK sends the execute.
+
+## Building an organization action
+
+An organization wallet's transaction is built by the application with any client, then proposed to the organization's
+members. Today `org.proposeTransaction({ caller, command, disclosedContracts, ttlMs })` takes exactly one command acting
+as the organization's party; the command policy judges it, as it judges any write.
+
+- **wallet-sdk:** the token namespace builds without submitting and returns `[command, disclosedContracts]`:
+
+  ```ts
+  const [command, disclosedContracts] = await sdk.token.v1.transfer.accept({
+    transferInstructionCid,
+    registryUrl,
+  });
+  await org.proposeTransaction({ caller, command, disclosedContracts, ttlMs });
+  ```
+
+  `sdk.token.v1.transfer.create(...)` and `.reject(...)` return the same pair (`examples/devnet-reference/commands.ts`
+  uses them).
+
+- **canton-node-sdk:** pending. A `wallet.prepare(action, options)` that returns the submission without sending it is
+  proposed upstream. Until it is published, build the command with node-sdk's command builders.
+- **DA Utility Registry actions** (mint offers, burns) that wallet-sdk does not build: a builder in this package is
+  planned. Until then, build the `ExerciseCommand` from the registry's choice context.
+
+A transfer's or burn request's `executeBefore` must leave at least 60 minutes after the members' approval window. The
+proposal's window is shortened (down to 1 minute) to keep it; a deadline that leaves less is refused.

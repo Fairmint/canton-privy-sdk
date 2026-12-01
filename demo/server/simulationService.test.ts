@@ -296,7 +296,7 @@ describe("SimulationRuntime", () => {
     const prepared = await runtime.ledger.transactions.prepareSubmission({
       partyId,
       commandId: "v3-note",
-      command: noteCommand(partyId, "Prepared under V3."),
+      commands: [noteCommand(partyId, "Prepared under V3.")],
       disclosedContracts: [],
       synchronizerId: SIMULATION_SYNCHRONIZER_ID,
       hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",

@@ -16,6 +16,7 @@ import {
 } from "../../internal/keys.js";
 import { MAX_BINDING_TOKEN_LENGTH } from "../../internal/schemas.js";
 import type { BackendContext } from "./context.js";
+import { recordDecision } from "./decisions.js";
 import type { CantonPrivyOperation } from "../../core/policy-types.js";
 
 export async function authenticate<TAuth>(
@@ -68,6 +69,7 @@ export async function authenticateAccount<TAuth>(
   try {
     resolved = await options.policy.account(auth, claimed, op);
   } catch (error) {
+    recordDecision(ctx, "account", { code: "THREW" });
     throw unauthorized(undefined, error);
   }
   if (
@@ -77,8 +79,10 @@ export async function authenticateAccount<TAuth>(
     (resolved.organization !== undefined &&
       typeof resolved.organization !== "boolean")
   ) {
+    recordDecision(ctx, "account", { code: "DENIED" });
     throw unauthorized();
   }
+  recordDecision(ctx, "account");
   return {
     account: claimed,
     organizationAccount: resolved.organization === true,

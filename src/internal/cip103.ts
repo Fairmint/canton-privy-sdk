@@ -2,10 +2,11 @@
  * Pure helpers the browser and server entries share. Not a package entry point: import them through `./browser` or
  * `./server`. Browser-safe: nothing here may import server code.
  */
-import type {
-  Cip103Command,
-  Cip103CommandKind,
-  Cip103DisclosedContract,
+import {
+  MAX_COMMANDS_PER_SUBMISSION,
+  type Cip103Command,
+  type Cip103CommandKind,
+  type Cip103DisclosedContract,
 } from "../core/cip103-types.js";
 import { CantonPrivyError } from "../core/errors.js";
 import {
@@ -104,6 +105,32 @@ export function parseCip103Command(value: unknown): Cip103Command | null {
 }
 
 /**
+ * 1 to {@link MAX_COMMANDS_PER_SUBMISSION} commands, each as {@link parseCip103Command} reads it (a frozen copy), in
+ * order, or null.
+ */
+export function parseCip103Commands(
+  value: unknown,
+): readonly [Cip103Command, ...Cip103Command[]] | null {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > MAX_COMMANDS_PER_SUBMISSION
+  ) {
+    return null;
+  }
+  const commands: Cip103Command[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const command = index in value ? parseCip103Command(value[index]) : null;
+    if (!command) return null;
+    commands.push(command);
+  }
+  return Object.freeze(commands) as unknown as readonly [
+    Cip103Command,
+    ...Cip103Command[],
+  ];
+}
+
+/**
  * A frozen deep copy of `value` if it is plain JSON nesting at most `depth` levels of objects and arrays; throws
  * otherwise (functions, `undefined`, symbols, bigints, non-finite numbers, sparse arrays, objects that are not plain,
  * or too deep). It stops at the limit, so it never recurses deeper.
@@ -148,16 +175,17 @@ function snapshotJson(value: unknown, depth: number): unknown {
   return Object.freeze(copy);
 }
 
-/** The command's kind and body (it holds exactly one key once parsed). */
+/** The command's kind and body (it holds exactly one key once parsed), and the parsed, frozen command itself. */
 export function cip103CommandParts(command: Cip103Command): {
   readonly kind: Cip103CommandKind;
   readonly body: Readonly<Record<string, unknown>>;
+  readonly command: Cip103Command;
 } | null {
   const parsed = parseCip103Command(command);
   if (!parsed) return null;
   const kind = Object.keys(parsed)[0] as Cip103CommandKind;
   const body = parsed[kind];
-  return body ? { kind, body } : null;
+  return body ? { kind, body, command: parsed } : null;
 }
 
 /**

@@ -176,7 +176,7 @@ export async function prepareCantonPrivyOrganizationTransaction<TAuth>(
     org.account,
     {
       commandId,
-      command,
+      commands: [command],
       ...(disclosedContracts.length > 0 ? { disclosedContracts } : {}),
       ...(synchronizerId !== undefined ? { synchronizerId } : {}),
       ...(preference !== undefined
