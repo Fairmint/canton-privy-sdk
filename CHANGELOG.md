@@ -71,6 +71,23 @@ README's organization section lists what was verified ("Verified on DevNet").
   disclosed contracts and choice context, all ids fake (`npm run fixtures:token-standard`, `-- --check` fails on
   drift). Neither package becomes a dependency. V2 and allocation reads are `it.todo` until the reader moves to
   canton-protocol `./token-standard` (D8).
+- `./server`: `CantonRulePack` (branded: only the SDK's packs typecheck) and the named packs `tokenStandardPack`
+  (transfer, transfer.accept/reject/withdraw), `cntnRegistryPack` (mintOffer.accept/reject, burn.request/cancel,
+  preapproval.create/remove) and `amuletPack` (lock.release). `DEFAULT_TOKEN_ACTIONS` is exactly the three, in that
+  order; the organization default stays `CNTN_TOKEN_ACTIONS`. `tokenStandardPolicy({ packs })` adds the packs' actions
+  to `actions` (pass `actions: []` to build from packs alone); anything but the SDK's packs throws
+  `INVALID_SIGNING_REQUEST`. `allocationPack` (D10) and `amuletDevNetTapPack` follow the reader move (D8).
+- `docs/token-standard.md`: the token actions and their standard choices, packs and defaults, disclosed-contract
+  expectations per action, burn policy, app rules (`allowChoices`), app describers, and the app-side fetch of a
+  registry's choice context and disclosed contracts.
+- `examples/daml`: the non-Canton-Coin example package `canton-privy-note` 0.1.0 (template `Note`, consuming choice
+  `Note_Edit`), its built DAR (package id `133bc832…f550`, reproducible with `build.sh`), `upload.mjs` for a Ledger JSON
+  API, and `note-policy.ts`: `allowChoices` rules with `allows`, `describe` and `disclosed: []`, tested in
+  `test/unit/examples/note.test.ts`.
+- `docs/prompts.md`: the approval prompt for party creation, message signing, every token action the current reader
+  describes, a Canton Coin send, an app choice with and without a describer, and a two-command transaction, opened by
+  prompt-copy notes for party creation, transfer acceptance and Canton Coin send. `npm run docs:prompts` writes it from
+  `test/fixtures/token-standard`; CI and `npm test` fail on drift.
 - `docs/signing-boundary.md`: hostile-browser model, what the backend recomputes and checks, what a signature does and
   does not authorize, disclosed contracts, known limits, and the grant's M1 negative tests by file and test name.
 

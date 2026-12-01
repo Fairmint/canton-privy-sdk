@@ -129,9 +129,9 @@ export interface CantonKnownTransferOffer {
 
 /**
  * An app's own words for one of its own choices: when an exercise command names this template and choice, the approval
- * shows what `describe` returns for its choice argument instead of the raw command. A rules array whose rules carry a
- * `describe` (`allowChoices`) can be passed as describers as it is: extra fields are ignored, and a rule without a
- * `describe` is skipped.
+ * shows what `describe` returns for its choice argument instead of the raw command. An `allowChoices` rule with a
+ * `templateId`, a `choice` and a `describe` is also a describer (extra fields are ignored); a rule's `choice` is
+ * optional, so a whole rules array is not one at the type level: pass the exercise rules that carry `describe`.
  *
  * `templateId` is matched exactly against the command's: the package-name reference (`#name:Module:Entity`) matches
  * only a command written with that reference, and `{ packageId, module, entity }` only a command written with that
