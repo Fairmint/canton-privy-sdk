@@ -5,10 +5,12 @@
   "description": "An organization's members propose CNTN token actions, approve them by signature, and see them execute (webhook route and sweep cron).",
   "type": "module",
   "scripts": {
+    "prestart": "npm --prefix ../.. run build",
     "start": "node --experimental-strip-types server.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@fairmint/canton-privy-sdk": "file:../..",
     "@privy-io/node": "0.42.0"
   },
   "devDependencies": {

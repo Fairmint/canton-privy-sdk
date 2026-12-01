@@ -97,7 +97,7 @@ const [command, disclosedContracts] = await sdk.token.transfer.create({
 });
 const { updateId } = await signer.submit(sdk, {
   partyId: party.partyId,
-  commands: command,
+  commands: [command],
   disclosedContracts,
 });
 console.log("update", updateId);
