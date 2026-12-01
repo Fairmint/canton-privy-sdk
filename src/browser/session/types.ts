@@ -364,6 +364,12 @@ export interface CantonPrivyLiveProvider {
 export interface CantonPrivySessionConnectOptions {
   /** Aborts the wait (for the login, Privy's wallet or the provider): `connect` rejects with `SIGNING_ABORTED`. */
   readonly signal?: AbortSignal;
+  /**
+   * The party to use, by hint (trimmed). After the login and the wallet steps, the key's party with this hint is chosen
+   * when this participant hosts it (a lookup: nothing signed), else a new party is created under it (the user approves
+   * its topology). Left out, the remembered or stored party is recovered, as described on `connect`.
+   */
+  readonly partyHint?: string;
 }
 
 /**

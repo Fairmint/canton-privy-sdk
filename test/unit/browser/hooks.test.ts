@@ -120,6 +120,50 @@ describe("useCantonPrivy's controller", () => {
     controller.dispose();
   });
 
+  it("onboard({ partyHint }) right after the mount-time restore waits for it, then uses the hint", async () => {
+    const key = await createEd25519Key();
+    const { controller, confirm } = await harness(key);
+    const restored = controller.session.restore();
+    // The restore's load starts in a microtask: onboard is called while it holds the session.
+    await Promise.resolve();
+    expect(controller.session.getSnapshot().busy).toBe(true);
+    await controller.onboard({ partyHint: "savings" });
+    expect(controller.getState().error).toBeNull();
+    expect(controller.getState().snapshot.partyId).toBe(
+      `savings::${key.fingerprint}`,
+    );
+    expect(confirm).toHaveBeenCalledTimes(1);
+    await restored;
+    controller.dispose();
+  });
+
+  it("onboard({ partyHint }) waits for Privy to be ready and trims the hint", async () => {
+    const key = await createEd25519Key();
+    const { controller, confirm, inputs } = await harness(key, {
+      ready: false,
+    });
+    const onboarded = controller.onboard({ partyHint: "savings" });
+    inputs.current = {
+      ...inputs.current,
+      state: { ...inputs.current.state, ready: true },
+    };
+    controller.session.update(inputs.current.state);
+    await onboarded;
+    expect(controller.getState().error).toBeNull();
+    expect(controller.getState().snapshot.partyId).toBe(
+      `savings::${key.fingerprint}`,
+    );
+    await controller.onboard({ partyHint: "spending" });
+    await controller.onboard({ partyHint: " savings " });
+    expect(controller.getState().error).toBeNull();
+    expect(controller.getState().snapshot.partyId).toBe(
+      `savings::${key.fingerprint}`,
+    );
+    // The padded hint chose the existing party: only the two creations asked for approval.
+    expect(confirm).toHaveBeenCalledTimes(2);
+    controller.dispose();
+  });
+
   it("keeps a failure in `error` and never rejects", async () => {
     const key = await createEd25519Key();
     const { controller } = await harness(key, {

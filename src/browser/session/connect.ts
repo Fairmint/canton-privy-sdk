@@ -217,8 +217,24 @@ export async function connectSession<TWallet extends PrivyCantonBrowserWallet>(
     );
   }
 
-  // 3. The key's party: recovered, chosen or created.
-  if (snapshot().partyId === null) {
+  // 3. The key's party: the hinted one (chosen when hosted here, else created), or recovered, chosen or created.
+  const hint = options.partyHint?.trim();
+  if (hint !== undefined) {
+    await idle(session, controller, signal);
+    if (snapshot().parties === null) {
+      expectDone(controller, await controller.load());
+    }
+    const current = snapshot();
+    const hosted = current.parties?.find(
+      (row) => row.partyHint === hint && row.hostedHere && !row.missing,
+    );
+    if (current.partyId === null || hosted?.partyId !== current.partyId) {
+      expectDone(
+        controller,
+        hosted ? await controller.choose(hint) : await controller.create(hint),
+      );
+    }
+  } else if (snapshot().partyId === null) {
     await idle(session, controller, signal);
     if (snapshot().partyId === null) {
       expectDone(controller, await controller.load({ recoverPreferred: true }));

@@ -30,7 +30,6 @@ import { createCantonPrivySession } from "./create.js";
 import type {
   CantonPrivyHookState,
   CantonPrivySession,
-  CantonPrivySessionResult,
   CantonPrivySessionSnapshot,
 } from "./types.js";
 
@@ -43,8 +42,9 @@ export type CantonPrivyApprovalRequest = CantonPrivyConfirmRequest;
 /** The options of `onboard` from `useCantonPrivy`. */
 export interface CantonPrivyHookOnboardOptions {
   /**
-   * The party's hint. An existing party of the key with this hint is chosen (a lookup: nothing signed); else a new
-   * party is created under it (the user approves its topology). Left out, `onboard` is `connect`.
+   * The party's hint (trimmed). `onboard` runs `connect` with it: it waits for Privy, the wallet and any restore in
+   * flight, then chooses the key's party with this hint when this participant hosts it (a lookup: nothing signed),
+   * else creates a new party under it (the user approves its topology). Left out, `onboard` is `connect`.
    */
   readonly partyHint?: string;
 }
@@ -264,23 +264,6 @@ export function createCantonPrivyHookController(
       changed();
     }
   };
-  const expectDone = (result: CantonPrivySessionResult) => {
-    if (result.status === "done") return;
-    if (result.status === "failed")
-      throw asError(session.getSnapshot().error) ?? actionError(undefined);
-    throw new CantonPrivyError(
-      "STATE_CONFLICT",
-      "state",
-      "The Canton wallet setup was refused.",
-      {
-        retryable: true,
-        safeContext: {
-          reason: result.status === "refused" ? result.reason : result.status,
-        },
-      },
-    );
-  };
-
   return {
     connection,
     session,
@@ -294,22 +277,13 @@ export function createCantonPrivyHookController(
     getState: read,
     connect: () => run(() => session.connect()),
     onboard: (onboardOptions = {}) =>
-      run(async () => {
-        const hint = onboardOptions.partyHint;
-        if (hint === undefined) {
-          await session.connect();
-          return;
-        }
-        if (session.getSnapshot().parties === null)
-          expectDone(await session.load());
-        const existing = session
-          .getSnapshot()
-          .parties?.some((row) => row.partyHint === hint && !row.missing);
-        expectDone(
-          existing ? await session.choose(hint) : await session.create(hint),
-        );
-        await session.connect();
-      }),
+      run(() =>
+        session.connect(
+          onboardOptions.partyHint === undefined
+            ? {}
+            : { partyHint: onboardOptions.partyHint },
+        ),
+      ),
     dispose() {
       unsubscribe();
       session.dispose();
