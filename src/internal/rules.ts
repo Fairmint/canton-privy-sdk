@@ -281,11 +281,17 @@ const TOKEN_WALLET_RULES: readonly CantonRule[] = Object.freeze(
   DEFAULT_TOKEN_ACTIONS.map((action) => TOKEN_WALLET_ACTIONS[action]),
 );
 
+/** Brands the SDK's own packs: an app cannot build a value of this type without a cast. */
+declare const cantonRulePackBrand: unique symbol;
+
 /**
  * A named rule pack: a frozen list of token actions with their rules from {@link TOKEN_WALLET_ACTIONS}, in order.
- * `tokenStandardPolicy({ packs })` adds a pack's actions to its `actions`. Only the SDK's own packs are accepted.
+ * `tokenStandardPolicy({ packs })` adds a pack's actions to its `actions`. Only the SDK's own packs
+ * (`tokenStandardPack`, `cntnRegistryPack`, `amuletPack`) are accepted: the type is branded, so an app cannot build
+ * one, and the policy refuses any other object at runtime.
  */
 export interface CantonRulePack {
+  readonly [cantonRulePackBrand]: true;
   readonly name: string;
   readonly actions: readonly CantonTokenAction[];
   /** `TOKEN_WALLET_ACTIONS[action]` for each of `actions`, in the same order. */
@@ -296,11 +302,12 @@ function rulePack(
   name: string,
   actions: readonly DefaultTokenAction[],
 ): CantonRulePack {
+  // The brand is type-only: no runtime property carries it.
   return Object.freeze({
     name,
     actions: Object.freeze([...actions]),
     rules: Object.freeze(actions.map((action) => TOKEN_WALLET_ACTIONS[action])),
-  });
+  }) as unknown as CantonRulePack;
 }
 
 /** The CIP-56 token standard: a transfer and a transfer offer's accept, reject and withdraw (V1 today). Default. */
@@ -631,7 +638,8 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
   readonly actions?: readonly CantonTokenAction[];
   /**
    * Named packs whose actions are added to `actions` (see {@link CantonRulePack}). Only the SDK's own packs are
-   * accepted: anything else throws when the policy is built.
+   * accepted: anything else throws when the policy is built. Packs only add: since `actions` defaults to every
+   * default action, `packs` alone changes nothing. To build the list from packs, pass `actions: []` with them.
    */
   readonly packs?: readonly CantonRulePack[];
   readonly rules?: readonly CantonRule[];

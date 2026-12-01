@@ -136,11 +136,12 @@ describe("rule packs", () => {
   });
 
   it("refuse anything but the SDK's own packs when the policy is built", () => {
-    const copy: CantonRulePack = {
+    // The type is branded, so a copy needs a cast to compile; the runtime check still refuses it.
+    const copy = {
       name: amuletPack.name,
       actions: [...amuletPack.actions],
       rules: [...amuletPack.rules],
-    };
+    } as unknown as CantonRulePack;
     const invalid: unknown[] = [
       [copy],
       [{ ...tokenStandardPack }],
