@@ -3,7 +3,7 @@
 The SDK is funded by a Canton Development Fund grant. This page records where 1.0 differs from the proposal as filed,
 and why. The filed text is `Fairmint/canton-dev-fund` at commit `945966f`; line numbers below are that file's.
 
-Each item says what the proposal says, what 1.0 does, and why. Items (d) and (f) were gaps that 1.0 closes in code.
+Each item says what the proposal says, what 1.0 does, and why. Item (d) was a gap that 1.0 closes in code. Item (f) is half closed: 1.0 depends on no Ledger API client, but ledger calls still go through the package.
 
 ## (a) Wallet chain: Privy `canton` wallets, not Solana or Stellar
 
@@ -90,7 +90,7 @@ core-tx-hashing, core-ledger-proto and canton-protocol's `/transaction` left out
 Asset's hashing library is the one `@canton-network/wallet-sdk` ships, so the SDK uses it through canton-protocol
 instead of writing its own. It needs the prepared-transaction protobuf messages to read the transaction.
 
-## (f) Ledger calls: through a transport the app supplies (fixed in 1.0)
+## (f) Ledger calls: through a transport the app supplies
 
 **Filed (lines 96-97):** "Ledger, validator, and scan calls never enter this package, so either SDK can be swapped for
 another Ledger API client."
@@ -101,7 +101,9 @@ transport from the app: DA's `LedgerProvider` from `@canton-network/wallet-sdk`,
 reads and allocation) through that transport. It makes no validator or scan calls. Switching clients changes one line.
 See [ledger-clients.md](ledger-clients.md).
 
-This gap was closed in code before 1.0 (the "Ledger-neutral core" work in the [changelog](../CHANGELOG.md)).
+So the filed promise holds only in part. Any Ledger API client can be swapped in (the "Ledger-neutral core" work in the
+[changelog](../CHANGELOG.md)), but ledger calls do enter the package: it issues them through the transport. This
+remains a difference from the filed text.
 
 ## (g) The SDK ships an in-process CIP-0103 provider
 
