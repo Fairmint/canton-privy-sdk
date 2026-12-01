@@ -31,9 +31,6 @@ jobs:
       - name: Check public API snapshot
         run: npm run api:check
 
-      - name: Check generated approval prompts doc
-        run: npm run docs:prompts -- --check
-
       - name: Check browser/server boundaries
         run: npm run check:boundaries
 
@@ -54,3 +51,29 @@ jobs:
 
       - name: Build demo
         run: npm --prefix demo run build
+
+  example-dar:
+    name: Example DAR
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install dpm (Daml SDK 3.4.11)
+        run: curl -sSL https://get.digitalasset.com/install/install.sh | sh -s 3.4.11
+
+      - name: Build and check the package id
+        run: examples/daml/build.sh
+
+      - name: Upload the DAR
+        uses: actions/upload-artifact@v6
+        with:
+          name: canton-privy-note-dar
+          path: examples/daml/.daml/dist/canton-privy-note-0.1.0.dar
+          if-no-files-found: error

@@ -3,7 +3,10 @@
  * Uploads the example DAR to a participant through its Ledger JSON API (`POST /v2/packages`, which also vets it), then
  * checks that the participant lists the package id (`GET /v2/packages`).
  *
- *   CANTON_LEDGER_API_URL=http://localhost:3975 CANTON_LEDGER_TOKEN=... node examples/daml/upload.mjs
+ *   CANTON_LEDGER_API_URL=http://localhost:3975 CANTON_LEDGER_TOKEN=... node examples/daml/upload.mjs <path-to-dar>
+ *
+ * The DAR is the `canton-privy-note-0.1.0.dar` asset of a GitHub release, or `examples/daml/build.sh`'s output
+ * (`examples/daml/.daml/dist/canton-privy-note-0.1.0.dar`). Its package id must be the one in `package-id`.
  *
  * The token needs participant-admin rights. It is read from the environment only, never from a file or an argument,
  * and is sent only over HTTPS or to this machine.
@@ -12,15 +15,24 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** The built DAR and its main package id (`dpm damlc inspect-dar --json`), as committed next to this script. */
-const DAR = "canton-privy-note-0.1.0.dar";
-const PACKAGE_ID =
-  "133bc832cb285d7bb32abf867caa692a77b4bb98bdd16da178895d8720aef550";
+/** The DAR's main package id (`dpm damlc inspect-dar --json`), as `build.sh` checks it. */
+const PACKAGE_ID = (
+  await readFile(
+    join(dirname(fileURLToPath(import.meta.url)), "package-id"),
+    "utf8",
+  )
+).trim();
 
 function fail(message) {
   console.error(message);
   process.exit(1);
 }
+
+const darPath = process.argv[2];
+if (!darPath)
+  fail(
+    "Usage: node examples/daml/upload.mjs <path-to-canton-privy-note-0.1.0.dar>",
+  );
 
 const apiUrl = process.env.CANTON_LEDGER_API_URL;
 const token = process.env.CANTON_LEDGER_TOKEN;
@@ -46,7 +58,7 @@ const packages = new URL(
   base,
 );
 const headers = { authorization: `Bearer ${token}` };
-const dar = await readFile(join(dirname(fileURLToPath(import.meta.url)), DAR));
+const dar = await readFile(darPath);
 
 const upload = await fetch(packages, {
   method: "POST",
@@ -65,4 +77,4 @@ const { packageIds } = await listed.json();
 if (!Array.isArray(packageIds) || !packageIds.includes(PACKAGE_ID)) {
   fail(`Uploaded, but the participant does not list ${PACKAGE_ID}.`);
 }
-console.log(`Uploaded ${DAR}: package ${PACKAGE_ID} (#canton-privy-note).`);
+console.log(`Uploaded ${darPath}: package ${PACKAGE_ID} (#canton-privy-note).`);

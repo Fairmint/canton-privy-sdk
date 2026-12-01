@@ -74,20 +74,17 @@ README's organization section lists what was verified ("Verified on DevNet").
 - `./server`: `CantonRulePack` (branded: only the SDK's packs typecheck) and the named packs `tokenStandardPack`
   (transfer, transfer.accept/reject/withdraw), `cntnRegistryPack` (mintOffer.accept/reject, burn.request/cancel,
   preapproval.create/remove) and `amuletPack` (lock.release). `DEFAULT_TOKEN_ACTIONS` is exactly the three, in that
-  order; the organization default stays `CNTN_TOKEN_ACTIONS`. `tokenStandardPolicy({ packs })` adds the packs' actions
-  to `actions` (pass `actions: []` to build from packs alone); anything but the SDK's packs throws
+  order; the organization default stays `CNTN_TOKEN_ACTIONS`. `tokenStandardPolicy({ packs })` without `actions` allows
+  the packs' actions only (`packs: [tokenStandardPack]` is transfers only); with `actions`, their union; anything but the SDK's packs throws
   `INVALID_SIGNING_REQUEST`. `allocationPack` (D10) and `amuletDevNetTapPack` follow the reader move (D8).
 - `docs/token-standard.md`: the token actions and their standard choices, packs and defaults, disclosed-contract
   expectations per action, burn policy, app rules (`allowChoices`), app describers, and the app-side fetch of a
   registry's choice context and disclosed contracts.
 - `examples/daml`: the non-Canton-Coin example package `canton-privy-note` 0.1.0 (template `Note`, consuming choice
-  `Note_Edit`), its built DAR (package id `133bc832…f550`, reproducible with `build.sh`), `upload.mjs` for a Ledger JSON
-  API, and `note-policy.ts`: `allowChoices` rules with `allows`, `describe` and `disclosed: []`, tested in
-  `test/unit/examples/note.test.ts`.
-- `docs/prompts.md`: the approval prompt for party creation, message signing, every token action the current reader
-  describes, a Canton Coin send, an app choice with and without a describer, and a two-command transaction, opened by
-  prompt-copy notes for party creation, transfer acceptance and Canton Coin send. `npm run docs:prompts` writes it from
-  `test/fixtures/token-standard`; CI and `npm test` fail on drift.
+  `Note_Edit`, package id `133bc832…f550` in `package-id`), `build.sh` (fails when a rebuild gives another id),
+  `upload.mjs <dar>` for a Ledger JSON API, and `note-policy.ts`: `allowChoices` rules with `allows`, `describe` and
+  `disclosed: []`, tested in `test/unit/examples/note.test.ts`. The DAR is not committed: CI builds it (artifact
+  `canton-privy-note-dar` on pull requests) and each release attaches it to the GitHub release.
 - `docs/signing-boundary.md`: hostile-browser model, what the backend recomputes and checks, what a signature does and
   does not authorize, disclosed contracts, known limits, and the grant's M1 negative tests by file and test name.
 

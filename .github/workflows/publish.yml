@@ -79,3 +79,26 @@ jobs:
           git config --local user.name "GitHub Action"
           git tag -a "v${{ steps.release.outputs.version }}" -m "Release v${{ steps.release.outputs.version }}"
           git push origin "v${{ steps.release.outputs.version }}"
+
+      - name: Install dpm (Daml SDK 3.4.11)
+        if: steps.release.outputs.should_tag == 'true'
+        run: curl -sSL https://get.digitalasset.com/install/install.sh | sh -s 3.4.11
+
+      - name: Build the example DAR
+        if: steps.release.outputs.should_tag == 'true'
+        run: examples/daml/build.sh
+
+      - name: Create the GitHub release with the example DAR
+        if: steps.release.outputs.should_tag == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v${{ steps.release.outputs.version }}
+        run: |
+          DAR=examples/daml/.daml/dist/canton-privy-note-0.1.0.dar
+          PRERELEASE=""
+          if [[ "$TAG" == *-* ]]; then PRERELEASE="--prerelease"; fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DAR" --clobber
+          else
+            gh release create "$TAG" "$DAR" --verify-tag --generate-notes $PRERELEASE
+          fi
