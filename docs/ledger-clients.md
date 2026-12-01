@@ -5,6 +5,14 @@ through the client the application passes as `ledgerApi`: one object with a `req
 own client for everything else (reads, registry calls, building commands), so any Ledger API client can be swapped for
 another.
 
+<!-- docs-typecheck: prelude
+import type { CantonLedgerApi, CantonPrivyPolicy } from "@fairmint/canton-privy-sdk/server";
+declare const ledgerApi: CantonLedgerApi;
+declare const audience: string;
+declare const secret: string;
+declare const policy: CantonPrivyPolicy<{ subject: string }>;
+-->
+
 ```ts
 import { createCantonPrivyServer } from "@fairmint/canton-privy-sdk/server";
 
@@ -94,6 +102,17 @@ members. Today `org.proposeTransaction({ caller, command, disclosedContracts, tt
 as the organization's party; the command policy judges it, as it judges any write.
 
 - **wallet-sdk:** the token namespace builds without submitting and returns `[command, disclosedContracts]`:
+
+  <!-- docs-typecheck: prelude
+  import type { Cip103Command, Cip103DisclosedContract } from "@fairmint/canton-privy-sdk";
+  import type { CantonPrivyOrganization } from "@fairmint/canton-privy-sdk/server";
+  declare const sdk: { token: { v1: { transfer: { accept(options: { transferInstructionCid: string; registryUrl: string }): Promise<[Cip103Command, Cip103DisclosedContract[]]> } } } };
+  declare const org: CantonPrivyOrganization<{ subject: string }>;
+  declare const caller: { subject: string };
+  declare const transferInstructionCid: string;
+  declare const registryUrl: string;
+  declare const ttlMs: number;
+  -->
 
   ```ts
   const [command, disclosedContracts] = await sdk.token.v1.transfer.accept({

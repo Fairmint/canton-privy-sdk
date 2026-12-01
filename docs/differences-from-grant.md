@@ -75,11 +75,11 @@ measured on this branch):
 | Entry         | Gzip     | Of which the prepared-transaction stack |
 | ------------- | -------- | --------------------------------------- |
 | `.` (root)    | 33.1 kB  | none                                    |
-| `/browser`    | 105.0 kB | about 43 kB                             |
-| `/server`     | 125.8 kB | about 49 kB                             |
+| `/browser`    | 107.0 kB | about 43 kB                             |
+| `/server`     | 133.6 kB | about 49 kB                             |
 | `/privy-node` | 30.9 kB  | none                                    |
-| `/react`      | 57.0 kB  | none                                    |
-| `/expo`       | 57.9 kB  | none                                    |
+| `/react`      | 57.7 kB  | none                                    |
+| `/expo`       | 58.5 kB  | none                                    |
 
 `zod` accounts for about 20 to 25 kB of every entry. The "of which" column is the entry's size minus its size with
 core-tx-hashing, core-ledger-proto and canton-protocol's `/transaction` left out.
@@ -94,7 +94,7 @@ instead of writing its own. It needs the prepared-transaction protobuf messages 
 another Ledger API client."
 
 **1.0:** the `/node-sdk` entry is gone, and the SDK depends on no Ledger API client. The server takes a `ledgerApi`
-transport from the app: DA's `LedgerProvider` from `@canton-network/wallet-sdk`, node-sdk's client, or the built-in
+transport from the app: DA's `LedgerProvider` from `@canton-network/wallet-sdk`, node-sdk's client (through a small adapter), or the built-in
 `createLedgerApiFetch`, a thin wrapper over `fetch`. The server issues Ledger API requests (prepare, execute, party
 reads and allocation) through that transport. It makes no validator or scan calls. Switching clients changes one line.
 See [ledger-clients.md](ledger-clients.md).
@@ -106,7 +106,7 @@ This gap was closed in code before 1.0 (the "Ledger-neutral core" work in the [c
 **Filed (line 134):** "This SDK is not a CIP-0103 wallet and adds no discovery protocol."
 
 **1.0:** every wallet kind returns a CIP-0103 provider (`Cip103Provider`) that runs in the app's own page or server.
-`createCantonPrivyProviderAdapter` plugs a user session into `@canton-network/dapp-sdk` through dapp-sdk's own adapter
+`createCantonPrivyProviderAdapter` plugs a user session (`createCantonPrivySession`, or any `CantonPrivySessionLike`) into `@canton-network/dapp-sdk` through dapp-sdk's own adapter
 interface. There is still no discovery protocol, no Wallet Gateway and no WalletConnect: the provider serves only the
 app that built it.
 

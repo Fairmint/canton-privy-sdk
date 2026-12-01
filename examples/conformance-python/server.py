@@ -124,14 +124,17 @@ class Backend:
         return value["partyId"], key
 
     def prepare(self, party, key, params):
-        allowed = {"commandId", "command", "disclosedContracts", "synchronizerId", "packageIdSelectionPreference", "organization"}
+        if isinstance(params, dict) and "command" in params and "commands" not in params:
+            raise refuse(-32602, "prepare takes commands (a list) instead of command since 0.2.0: load the page again so its SDK matches the backend's.")
+        allowed = {"commandId", "commands", "disclosedContracts", "synchronizerId", "packageIdSelectionPreference", "organization"}
         if not isinstance(params, dict) or not set(params) <= allowed:
-            raise refuse(-32602, "prepare takes { commandId, command, disclosedContracts?, synchronizerId?, packageIdSelectionPreference?, organization? }.")
-        command_id, command = params.get("commandId"), params.get("command")
+            raise refuse(-32602, "prepare takes { commandId, commands, disclosedContracts?, synchronizerId?, packageIdSelectionPreference?, organization? }.")
+        command_id, commands = params.get("commandId"), params.get("commands")
         if not isinstance(command_id, str) or not COMMAND_ID.match(command_id) or command_id != command_id.strip():
             raise refuse(-32602, "commandId is invalid.")
-        if not isinstance(command, dict) or len(command) != 1 or not set(command) <= COMMAND_KINDS or not isinstance(next(iter(command.values())), dict):
-            raise refuse(-32602, "command must be exactly one Ledger API command.")
+        if (not isinstance(commands, list) or not 1 <= len(commands) <= 8
+                or not all(isinstance(c, dict) and len(c) == 1 and set(c) <= COMMAND_KINDS and isinstance(next(iter(c.values())), dict) for c in commands)):
+            raise refuse(-32602, "commands must hold 1 to 8 Ledger API commands, each exactly one command.")
         if "organization" in params: raise refuse(-32602, "Organization approval is not offered.")
         synchronizer = params.get("synchronizerId", self.config["synchronizerId"])
         started = self.now()
@@ -212,13 +215,16 @@ class Backend:
         raise Refusal(-32002, "The transaction outcome is unknown; do not automatically resubmit.", commandId=command_id, category="unknown")
 
     def ledger_api(self, params):
-        if not isinstance(params, dict): raise refuse(-32602, "ledgerApi takes { requestMethod, resource, body? }.")
-        if "query" in params or "path" in params: raise refuse(4200, "This ledger read is not offered.")
-        if not set(params) <= {"requestMethod", "resource", "body"}: raise refuse(-32602, "ledgerApi takes { requestMethod, resource, body? }.")
+        usage = "ledgerApi takes { requestMethod, resource, body?, query? }."
+        if not isinstance(params, dict): raise refuse(-32602, usage)
+        if "path" in params: raise refuse(4200, "ledgerApi path parameters are not supported: put the values in resource.")
+        if not set(params) <= {"requestMethod", "resource", "body", "query"}: raise refuse(-32602, usage)
         method = params.get("requestMethod")
-        if isinstance(method, str) and method.lower() == "get" and params.get("resource") == "/v2/state/ledger-end" and "body" not in params:
+        if isinstance(method, str) and method.lower() == "get" and params.get("resource") == "/v2/state/ledger-end":
+            if "body" in params: raise refuse(-32602, "ledger-end takes no body.")
+            if params.get("query"): raise refuse(-32602, "ledger-end takes no query.")
             return self.ledger["reads"]["/v2/state/ledger-end"]
-        raise refuse(4200, "This ledger read is not offered.")  # active-contracts reads are not served by this stub
+        raise refuse(4200, "This ledger read is not offered.")  # active-contracts and updates reads are not served by this stub
 
     def post(self, body, op):
         if not isinstance(body, dict) or set(body) != {"protocol", "version", "op", "account", "params"} or body["protocol"] != "canton-privy-rpc" or type(body["version"]) is not int or body["version"] != 1:

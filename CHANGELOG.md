@@ -135,7 +135,8 @@ Summary of H4 (developer experience, docs and release):
   differences from the grant and DevNet evidence.
 - **Tooling**: a conformance runner with a Python reference server, the examples typecheck, the docs typecheck,
   attw, publint, typedoc, a generated version constant, a gated publish workflow and a weekly Privy compatibility job.
-- **Demo**: relabelled "Playground (simulation)", and `demo/src` no longer uses `@fairmint/canton-node-sdk`.
+- **Demo**: relabelled "Playground (simulation)", and `demo/src` no longer uses `@fairmint/canton-node-sdk`;
+  `demo/server` still does.
 
 Details:
 
@@ -148,7 +149,9 @@ Details:
 - **Breaking**: the session's `asWalletOption()` and `CantonPrivyWalletOption` are gone. A session is a
   `CantonPrivySessionLike`: `connect()` (login, wallet, party, provider in one call), `restore()` (silent recovery,
   resolves the provider or null), `dispose()` and `live` (`subscribe`, `getProvider`, `getRetainKey`). The hook state
-  takes an optional `login`.
+  takes an optional `login`. `createCantonPrivyProviderAdapter` takes the session as it is (its `session` option is a
+  `CantonPrivyAdapterSession`: `connect`, `restore` and `dispose` of a `CantonPrivySessionLike`), so
+  `examples/dapp-sdk-browser` no longer needs a shim.
 - **Breaking**: `CantonPrivyStorageLike` methods may answer with a promise, so React Native's `AsyncStorage` plugs in. A
   read that throws, rejects or takes over 2 seconds is empty.
 - **`/react`**: `useCantonPrivy({ url, confirm?, storageKey? })` returns `{ snapshot, connect, onboard, provider, error }`
@@ -167,8 +170,9 @@ Details:
 - **Conformance runner**: `npm run conformance -- <url>` checks a server against the spec (31 checks).
   `npm run conformance:ts` runs it against this package's server; `examples/conformance-python/` is a standard-library
   Python server that passes it.
-- **Demo** is now "Playground (simulation)". `demo/src` no longer uses `@fairmint/canton-node-sdk` (`demo/server` and
-  `demo/package.json` still do, until H1 moves `demo/server`); its code panel
+- **Demo** is now "Playground (simulation)". `demo/src` no longer uses `@fairmint/canton-node-sdk`; `demo/server`
+  still drives node-sdk's token wallet against the simulated registry, so `demo/package.json` keeps it as the demo's
+  own dependency (never this package's). The demo's `/node-sdk` aliases are gone with the entry. Its code panel
   shows the 1.0 API. The token-wallet panel is gone.
 - **Package metadata for the public release**: a new description and keywords, `homepage` pointing at the README,
   `publishConfig` `access: public` with `provenance: true`. `tsconfig` writes `declarationMap` and `sourceMap`, and the

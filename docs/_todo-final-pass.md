@@ -7,35 +7,15 @@ this file.
 
 ## H1: ledger-neutral core
 
-- [ ] `createCantonPrivyServer({ ledgerApi, userId, ... })`: used in `integration-guide.md` and `mainnet-checklist.md`.
-      Today the option is `ledger: CantonLedgerPort` (plus `parties: CantonPartyPort`); `ledgerApi` and `userId` do
-      not exist.
-- [ ] `createLedgerApiFetch({ url, token })` from `/server`: `integration-guide.md`, `supported-versions.md`,
-      `differences-from-grant.md` (f). Not exported today.
-- [ ] `new LedgerProvider({ baseUrl, accessTokenProvider })` from `@canton-network/wallet-sdk` 1.7.0, assigned to
-      `ledgerApi` with no glue: `integration-guide.md`, `supported-versions.md`. The import path, the
-      `accessTokenProvider` shape, and assignability to `CantonLedgerApi` are H1's task 2 (UNVERIFIED in H1's contract).
-- [ ] node-sdk "through its `request()` port" (`supported-versions.md`, ledger clients table): depends on H1's node-sdk
-      PR.
-- [ ] `/node-sdk` entry removed: `versioning.md` lists entries without it, and `differences-from-grant.md` (f) says it
-      is gone. Today `package.json` still exports `./node-sdk`, `api/node-sdk.api.md` exists, and
-      `@fairmint/canton-node-sdk` is still an optional peer and devDependency.
-- [ ] `createCantonPrivyProviderAdapter` (`differences-from-grant.md` (g)): not exported today. It should take
-      `CantonPrivySessionLike`.
-- [ ] Docs linked from `docs/README.md` and others that do not exist yet: `ledger-clients.md`, `cip-0103.md`,
-      `replay-stores.md`, `devnet-funding.md`.
-- [ ] Examples linked from `docs/README.md` that do not exist yet: `examples/devnet-reference/`,
-      `examples/dapp-sdk-browser/`.
-- [ ] "Ledger API" JSON endpoints in `supported-versions.md` (`/v2/interactive-submission/prepare`, `/execute`,
-      `/v2/parties/external/*`): match against H1's built-in port.
-- [ ] Multi-command `prepare` (`commands`, 1 to 8): if it lands, check the "Prepare and execute" steps in
-      `integration-guide.md`.
-- [ ] Demo off canton-node-sdk (H4 deliverable 10, only partly met): H1 moves `demo/server` off
-      `@fairmint/canton-node-sdk` and `@fairmint/canton-privy-sdk/node-sdk` (`organization/acceptMintOffer.ts`,
-      `simulationService.ts`, `ownershipChallenges.ts`, `runtime.ts`, `simulatedRegistry.ts`, `tokenWallet.test.ts`;
-      also the `/node-sdk` alias in `demo/vite.config.ts` and both demo tsconfigs). Then H4 drops
-      `@fairmint/canton-node-sdk` from `demo/package.json`, fixes the two CHANGELOG "Demo" lines, and re-runs the demo
-      `npm install --package-lock=false`, `npm test` and `npm run build` after H1's merge.
+H1 merged (PR 111). Its names in the docs were checked against the merged code; one item remains.
+
+- [ ] Demo off canton-node-sdk (H4 deliverable 10, only partly met): H1 did not move `demo/server` off
+      `@fairmint/canton-node-sdk`. The `/node-sdk` entry and its aliases (`demo/vite.config.ts`, both demo tsconfigs)
+      are gone, but `simulationService.ts`, `ownershipChallenges.ts`, `runtime.ts`, `simulatedRegistry.ts` and
+      `tokenWallet.test.ts` still import `@fairmint/canton-node-sdk` and `@fairmint/canton-node-sdk/wallets` (the
+      token wallet the demo drives, and its ownership proof). Replace them (DA's wallet-sdk, as
+      `examples/devnet-reference/commands.ts` does, or the demo's own command builders), then drop
+      `@fairmint/canton-node-sdk` from `demo/package.json` and fix the CHANGELOG "Demo" line.
 
 ## H2: protocol and semantics
 
@@ -59,10 +39,13 @@ this file.
 ## H3: Privy capabilities
 
 - [ ] `verifyPrivyRequest({ client })` from `/privy-node` and its caller shape `{ subject, identity }`
-      (`integration-guide.md`, `mainnet-checklist.md`): not exported today. Its default identity-token header must be
-      `privy-id-token`, which `useCantonPrivy` sends.
-- [ ] `privyServerWallets(client, { authorizationKey })` (`integration-guide.md`): not exported today; `/privy-node`
-      has `createPrivyNodeServerWalletAdapter`.
+      (`README.md` entry table and "Security", `integration-guide.md` "Using the provider", `mainnet-checklist.md`):
+      not exported today. Its default identity-token header must be `privy-id-token`, which `useCantonPrivy` sends.
+      Once it lands, replace the inline `authenticate` (Privy identity token only, as `examples/devnet-reference`
+      does today) in README "The server" and the integration guide's "The app backend" with it.
+- [ ] `privyServerWallets(client, { authorizationKey })` (`README.md` entry table): not exported today;
+      `/privy-node` has `createPrivyNodeServerWalletAdapter`. Add the `privy` option to the server examples of
+      Flow 2 and the integration guide's server-wallet section once it lands.
 - [ ] `server.serverWallet({ resourceKey, policy })` (`integration-guide.md`): today the spec also requires
       `kind: "server"`, `displayName` and `authorizationKey`. The example keeps today's `PrivyServerWalletPolicy`
       shape (`id`, `privyPolicyIds`, `authorize` returning `{ allow, decisionId }`) and the `caller` option.
@@ -76,7 +59,8 @@ this file.
 - [ ] H3's minimum `@privy-io/node` for the peer range in `supported-versions.md` (still `>=0.42.0 <0.43.0`).
 - [ ] Docs linked that do not exist yet: `privy-setup.md`, `organizations.md`, `recovery.md`; `wallet-gateway.md`
       stays "coming" (appendix A).
-- [ ] Example linked that does not exist yet: `examples/wallet-sdk-server-wallet/`, `examples/organization-approvals/`.
+- [ ] Example linked that does not exist yet: `examples/wallet-sdk-server-wallet/`, `examples/organization-approvals/`
+      (its server).
 - [ ] `useCantonPrivy` does not expose `grantCantonPrivyServerSigner` or `signCantonPrivyOrganizationApproval`.
 - [ ] `examples/organization-approvals/tsconfig.browser.json` excludes `browser/main.tsx` (the page that signs the
       approval) until `signCantonPrivyOrganizationApproval` lands in `/browser`. Remove the exclude, run
@@ -107,25 +91,20 @@ this file.
       the pin-equality guard.
 - [ ] `differences-from-grant.md` (e): re-run `npm run docs:sizes` after every merge and update the table.
 - [ ] `mainnet-checklist.md` traffic and validator-fee wording: review with whoever runs Fairmint's validator.
-- [ ] `npm run docs:typecheck` skips four blocks of `docs/integration-guide.md`: the app backend (H1 `ledgerApi`,
-      `userId`; H3 `verifyPrivyRequest`, `privyServerWallets`; needs `@canton-network/wallet-sdk` 1.7.0), the server
-      wallet (H3 `server.serverWallet`), and the organization server and browser blocks (H3). Remove each skip marker
-      once its APIs merge and add a prelude for its free names.
+- [ ] `npm run docs:typecheck` skips three blocks of `docs/integration-guide.md`: the server wallet (H3
+      `server.serverWallet`) and the organization server and browser blocks (H3). Remove each skip marker once its
+      APIs merge and add a prelude for its free names. (The app backend block typechecks since H1's merge;
+      `@canton-network/wallet-sdk` resolves through a shim in `scripts/docs-typecheck.mjs` to the `LedgerProvider`
+      of `@canton-network/core-provider-ledger`, a devDependency.)
 - [ ] dev-docs task doc: copy `differences-from-grant.md` into "Where we differ".
 
-## Link targets owned by H1, H2 and H3 that do not exist yet
+## Link targets owned by H2 and H3 that do not exist yet
 
 Every other relative link in `README.md`, `docs/`, `demo/README.md` and `examples/` resolves. These are linked ahead
 of their handoff's merge. Run a link check after the merge.
 
 | Target                                                      | Owner | Linked from                                                                             |
 | ----------------------------------------------------------- | ----- | --------------------------------------------------------------------------------------- |
-| `docs/ledger-clients.md`                                    | H1    | `README.md`, `docs/README.md`, integration guide, supported versions, differences       |
-| `docs/cip-0103.md`                                          | H1    | `docs/README.md`, integration guide, differences                                        |
-| `docs/replay-stores.md`                                     | H1    | `docs/README.md`, integration guide, MainNet checklist                                  |
-| `docs/devnet-funding.md`                                    | H1    | `docs/README.md`, integration guide, MainNet checklist                                  |
-| `examples/devnet-reference/`                                | H1    | `README.md`, `docs/README.md`, `examples/react-user-wallet/README.md` (text)            |
-| `examples/dapp-sdk-browser/`                                | H1    | `docs/README.md`                                                                        |
 | `docs/signing-boundary.md`                                  | H2    | `docs/README.md`, integration guide, differences                                        |
 | `docs/prompts.md`                                           | H2    | `docs/README.md`, integration guide, differences                                        |
 | `docs/token-standard.md`                                    | H2    | `docs/README.md`, integration guide, supported versions                                 |
@@ -143,25 +122,20 @@ Each block carries a `<!-- docs-typecheck: skip ... -->` marker. Remove the mark
 `npm run docs:typecheck`, then drop `continue-on-error: true` from the `docs-typecheck` job in
 `.github/workflows/ci.yml`.
 
-| Block (README section)                     | Waiting for                                                                                                                                                                                            |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| "The server" (server setup)                | H1: `ledgerApi`, `userId` on `createCantonPrivyServer`. H3: `verifyPrivyRequest`, `privyServerWallets`. Add `@canton-network/wallet-sdk` 1.7.0 as an exact devDependency so `LedgerProvider` resolves. |
-| "Flow 2: a server wallet"                  | H3: `server.serverWallet({ resourceKey, policy })` (today the spec also needs `kind`, `displayName`, `authorizationKey`) and its signer policy type.                                                   |
-| "Flow 3: organization approvals" (server)  | H3: `server.organization({ wallet, partyId })` with `propose`, `approve`, `status`, `approvalRequest`.                                                                                                 |
-| "Flow 3: organization approvals" (browser) | H3: `signCantonPrivyOrganizationApproval` in `/browser`.                                                                                                                                               |
+| Block (README section)                     | Waiting for                                                                                                                                          |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "Flow 2: a server wallet"                  | H3: `server.serverWallet({ resourceKey, policy })` (today the spec also needs `kind`, `displayName`, `authorizationKey`) and its signer policy type. |
+| "Flow 3: organization approvals" (server)  | H3: `server.organization({ wallet, partyId })` with `propose`, `approve`, `status`, `approvalRequest`.                                               |
+| "Flow 3: organization approvals" (browser) | H3: `signCantonPrivyOrganizationApproval` in `/browser`.                                                                                             |
 
 A skipped block also needs its free names declared once it is checked: add a
-`<!-- docs-typecheck: prelude ... -->` marker (as the browser quick start does) for `appId`, `appSecret`, `baseUrl`,
-`accessTokenProvider`, `participantUserId`, `authorizationKey`, `isAllowedToTrade`, `server`, `treasuryPolicy`,
+`<!-- docs-typecheck: prelude ... -->` marker (as the browser quick start and "The server" do) for
+`authorizationKey`, `server`, `treasuryPolicy`,
 `payout`, `acme`, `action`, `submission`, `saveTicket`, `member`, `signature`, `timestamp`, `ticket`, `intent`,
 `walletId`, `partyId`, `showPrompt`, `request` and `generateAuthorizationSignature`.
 
 ### Names the README uses that are not verified
 
-- `createLedgerApiFetch({ url, token })` exported from `/server` (H1; the entry is a guess).
-- canton-node-sdk's `LedgerJsonApiClient` passed directly as `ledgerApi` (H1's node-sdk PR adds its `request`).
-- The sentence "Switching to canton-node-sdk changes only the `ledgerApi` line": check it against
-  `examples/devnet-reference` (H1 deliverable 9).
 - `verifyPrivyRequest`'s caller shape `{ subject, identity }`, and that `identity` fits
   `assertPrivyIdentityLinkedCantonKey({ verifiedIdentity })` (H3).
 - The identity-token header `privy-id-token`, used by the browser quick start and by `useCantonPrivy` (H3's

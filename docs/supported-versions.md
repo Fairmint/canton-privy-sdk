@@ -9,15 +9,15 @@ and runs the whole suite. A peer range widens only after that job passes on the 
 
 ## Canton
 
-| Item                  | Supported                                   | Notes                                                                                                                                                                                                   |
-| --------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Participant (Canton)  | 3.4 and later                               | 3.4 generates an external party's topology as one `PartyToParticipant` transaction. Canton 3.3 and earlier generate three; the backend refuses that shape before anything is signed.                    |
-| Ledger API            | JSON Ledger API v2                          | Interactive submission (`/v2/interactive-submission/prepare` and `/execute`) and external parties (`/v2/parties/external/*`).                                                                           |
-| Captured vectors      | Canton 3.5.10 and 3.7.2                     | Prepared transactions from a 3.5.10 participant (protocol version 35). Party topology from a 3.7.2 participant (protocol version 37 synchronizer), both proto versions.                                 |
-| Topology proto        | v30 and v31                                 | v31 is the default on protocol version 37; v30 comes from protocol version 36. Decoded strictly by `@fairmint/canton-protocol/topology`; anything else is refused.                                      |
-| Hashing scheme        | `HASHING_SCHEME_VERSION_V2`, `_V3`          | V2 is the server default. V3 also signs `maxRecordTime`, so the synchronizer refuses the transaction after its expiry. **V4 is refused**, though DA's wallet-sdk 1.7.0 types include it.                |
-| Preparation tolerance | Canton's default, 24 hours                  | A prepared operation lives at most 24 hours (`MAX_PREPARED_TTL_MS`), inside CIP-0107's window for end-user CC transactions. See [wire-spec.md](wire-spec.md#times-expiry-clock-skew-and-deduplication). |
-| Command deduplication | Participant maximum above `ttl` + 5 minutes | Canton's default maximum is 7 days. Each execute asks for `ttl` or the operation's lifetime, whichever is longer, plus 5 minutes.                                                                       |
+| Item                  | Supported                                   | Notes                                                                                                                                                                                                                                                                                                               |
+| --------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Participant (Canton)  | 3.4 and later                               | 3.4 generates an external party's topology as one `PartyToParticipant` transaction. Canton 3.3 and earlier generate three; the backend refuses that shape before anything is signed.                                                                                                                                |
+| Ledger API            | JSON Ledger API v2                          | Interactive submission (`/v2/interactive-submission/prepare` and `/executeAndWait`, with `/v2/commands/completions` after a duplicate), external parties (`/v2/parties/external/generate-topology` and `/allocate`), party reads (`/v2/parties`), and the reads the provider relays (`/v2/state/*`, `/v2/updates`). |
+| Captured vectors      | Canton 3.5.10 and 3.7.2                     | Prepared transactions from a 3.5.10 participant (protocol version 35). Party topology from a 3.7.2 participant (protocol version 37 synchronizer), both proto versions.                                                                                                                                             |
+| Topology proto        | v30 and v31                                 | v31 is the default on protocol version 37; v30 comes from protocol version 36. Decoded strictly by `@fairmint/canton-protocol/topology`; anything else is refused.                                                                                                                                                  |
+| Hashing scheme        | `HASHING_SCHEME_VERSION_V2`, `_V3`          | V2 is the server default. V3 also signs `maxRecordTime`, so the synchronizer refuses the transaction after its expiry. **V4 is refused**, though DA's wallet-sdk 1.7.0 types include it.                                                                                                                            |
+| Preparation tolerance | Canton's default, 24 hours                  | A prepared operation lives at most 24 hours (`MAX_PREPARED_TTL_MS`), inside CIP-0107's window for end-user CC transactions. See [wire-spec.md](wire-spec.md#times-expiry-clock-skew-and-deduplication).                                                                                                             |
+| Command deduplication | Participant maximum above `ttl` + 5 minutes | Canton's default maximum is 7 days. Each execute asks for `ttl` or the operation's lifetime, whichever is longer, plus 5 minutes.                                                                                                                                                                                   |
 
 ## Splice
 
@@ -50,11 +50,11 @@ The SDK does not use the legacy `@privy-io/server-auth` package.
 
 The server reaches the participant through a transport the app supplies. See [ledger-clients.md](ledger-clients.md).
 
-| Client                                             | Version                      |
-| -------------------------------------------------- | ---------------------------- |
-| Built-in `createLedgerApiFetch`                    | Any runtime with `fetch`     |
-| DA `@canton-network/wallet-sdk` (`LedgerProvider`) | 1.7.0                        |
-| `@fairmint/canton-node-sdk`                        | Through its `request()` port |
+| Client                                             | Version                                                                                                             |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Built-in `createLedgerApiFetch`                    | Any runtime with `fetch`                                                                                            |
+| DA `@canton-network/wallet-sdk` (`LedgerProvider`) | 1.7.0                                                                                                               |
+| `@fairmint/canton-node-sdk`                        | 0.0.301, through a small adapter over its `LedgerJsonApiClient` (`examples/devnet-reference/node-sdk-transport.ts`) |
 
 ## Runtime
 

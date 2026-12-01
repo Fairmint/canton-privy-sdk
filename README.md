@@ -118,7 +118,15 @@ export function CantonWallet() {
 One route serves every user wallet, and the same object runs server wallets and organizations in process. This is
 the same wiring as [examples/devnet-reference](examples/devnet-reference):
 
-<!-- docs-typecheck: skip H1 ledgerApi/userId options and H3 verifyPrivyRequest/privyServerWallets are not merged; @canton-network/wallet-sdk is not a devDependency -->
+<!-- docs-typecheck: prelude
+import type { AccessTokenProvider } from "@canton-network/core-wallet-auth";
+declare const appId: string;
+declare const appSecret: string;
+declare const baseUrl: string;
+declare const accessTokenProvider: AccessTokenProvider;
+declare const participantUserId: string;
+declare function isAllowedToTrade(caller: { readonly subject: string }): boolean;
+-->
 
 ```ts
 import { LedgerProvider } from "@canton-network/wallet-sdk";
@@ -127,10 +135,6 @@ import {
   assertPrivyIdentityLinkedCantonKey,
   createCantonPrivyServer,
 } from "@fairmint/canton-privy-sdk/server";
-import {
-  privyServerWallets,
-  verifyPrivyRequest,
-} from "@fairmint/canton-privy-sdk/privy-node";
 
 const privy = new PrivyClient({ appId, appSecret });
 
@@ -140,7 +144,17 @@ export const server = await createCantonPrivyServer({
   audience: "my-app",
   networkId: "canton:devnet",
   secret: process.env.CANTON_BINDING_SECRET!, // 32+ random bytes, same on every instance
-  authenticate: verifyPrivyRequest({ client: privy }),
+  // The Privy identity token the browser sends in `privy-id-token` (useCantonPrivy does); null answers 401.
+  authenticate: async (request) => {
+    const token = request.headers.get("privy-id-token");
+    if (!token) return null;
+    try {
+      const identity = await privy.utils().auth().verifyIdentityToken(token);
+      return { subject: identity.id, identity };
+    } catch {
+      return null;
+    }
+  },
   policy: {
     writes: (caller) => isAllowedToTrade(caller),
     account: async (caller, claimed) => {
@@ -151,7 +165,6 @@ export const server = await createCantonPrivyServer({
       return claimed;
     },
   },
-  privy: privyServerWallets(privy, { authorizationKey }),
 });
 
 // Mount it on one route for GET and POST (here Next.js app/api/canton/route.ts).
@@ -160,19 +173,21 @@ export const POST = GET;
 ```
 
 `createLedgerApiFetch({ url, token })` from `/server` is the zero-dependency alternative to DA's `LedgerProvider`.
-Switching to canton-node-sdk changes only the `ledgerApi` line.
+Switching clients changes only the `ledgerApi` line: `examples/devnet-reference` runs the same server with
+wallet-sdk or canton-node-sdk, and CI checks that the two calls differ in that line alone. Server wallets and
+organizations also need the `privy` option (Flow 2).
 
 The default command policy is `tokenStandardPolicy()`: the token-standard actions in `DEFAULT_TOKEN_ACTIONS` (the
 CNTN actions and `lock.release`). Any other command needs an explicit rule in `policy.commands`.
 
 ### Ledger clients
 
-| Client          | `ledgerApi` value                                      | Extra dependency             |
-| --------------- | ------------------------------------------------------ | ---------------------------- |
-| DA wallet-sdk   | `new LedgerProvider({ baseUrl, accessTokenProvider })` | `@canton-network/wallet-sdk` |
-| Built-in fetch  | `createLedgerApiFetch({ url, token })`                 | none                         |
-| canton-node-sdk | its `LedgerJsonApiClient`                              | `@fairmint/canton-node-sdk`  |
-| Your own        | any object with `request({ method: "ledgerApi", … })`  | none                         |
+| Client          | `ledgerApi` value                                                                                                      | Extra dependency             |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| DA wallet-sdk   | `new LedgerProvider({ baseUrl, accessTokenProvider })`                                                                 | `@canton-network/wallet-sdk` |
+| Built-in fetch  | `createLedgerApiFetch({ url, token })`                                                                                 | none                         |
+| canton-node-sdk | an adapter over its `LedgerJsonApiClient` ([`node-sdk-transport.ts`](examples/devnet-reference/node-sdk-transport.ts)) | `@fairmint/canton-node-sdk`  |
+| Your own        | any object with `request({ method: "ledgerApi", … })`                                                                  | none                         |
 
 Details, retries and error mapping: [docs/ledger-clients.md](docs/ledger-clients.md).
 

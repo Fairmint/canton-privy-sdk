@@ -49,7 +49,11 @@ authorizes one prepared operation and nothing else.
 Every wallet kind goes through one server, created once and mounted on one route. It serves `GET` (its config) and
 `POST` (the `canton-privy-rpc` operations in [wire-spec.md](wire-spec.md)).
 
-<!-- docs-typecheck: skip H1 ledgerApi/userId and H3 verifyPrivyRequest/privyServerWallets are not merged; @canton-network/wallet-sdk is not a devDependency -->
+<!-- docs-typecheck: prelude
+import type { AccessTokenProvider } from "@canton-network/core-wallet-auth";
+declare const accessTokenProvider: AccessTokenProvider;
+declare function isAllowedToTrade(subject: string): boolean;
+-->
 
 ```ts
 // server/canton.ts
@@ -60,17 +64,19 @@ import {
   tokenStandardPolicy,
   assertPrivyIdentityLinkedCantonKey,
 } from "@fairmint/canton-privy-sdk/server";
-import {
-  verifyPrivyRequest,
-  privyServerWallets,
-} from "@fairmint/canton-privy-sdk/privy-node";
 
 const privy = new PrivyClient({
   appId: process.env.PRIVY_APP_ID!,
   appSecret: process.env.PRIVY_APP_SECRET!,
 });
 
-export const server = await createCantonPrivyServer({
+/** Who `authenticate` says is calling: every policy hook receives it. */
+interface Caller {
+  readonly subject: string; // the Privy user ID: the rate-limit key
+  readonly identity: object; // the verified Privy identity, with the user's linked wallets
+}
+
+export const server = await createCantonPrivyServer<Caller>({
   ledgerApi: new LedgerProvider({
     baseUrl: process.env.LEDGER_API_URL!,
     accessTokenProvider,
@@ -79,10 +85,16 @@ export const server = await createCantonPrivyServer({
   secret: process.env.CANTON_PRIVY_SECRET!, // 32+ random bytes, the same on every instance
   audience: "https://app.example.com",
   networkId: "canton:devnet",
-  authenticate: verifyPrivyRequest({ client: privy }),
-  privy: privyServerWallets(privy, {
-    authorizationKey: process.env.PRIVY_AUTHORIZATION_KEY!,
-  }),
+  authenticate: async (request) => {
+    const token = request.headers.get("privy-id-token");
+    if (!token) return null;
+    try {
+      const identity = await privy.utils().auth().verifyIdentityToken(token);
+      return { subject: identity.id, identity };
+    } catch {
+      return null;
+    }
+  },
   policy: {
     writes: (caller) => isAllowedToTrade(caller.subject),
     account: async (caller, claimed) => {
@@ -105,16 +117,18 @@ What each option does:
 
 - `ledgerApi` is how the server reaches the participant. Here it is DA's `LedgerProvider` from
   `@canton-network/wallet-sdk`. `createLedgerApiFetch({ url, token })` from `/server` is the zero-dependency
-  alternative, and node-sdk's client fits too. Switching clients changes only this line. See
-  [ledger-clients.md](ledger-clients.md).
-- `authenticate` turns the request into a caller. `verifyPrivyRequest` checks Privy's access token
-  (`Authorization: Bearer`) and identity token (`privy-id-token` header) and requires both to name the same user.
+  alternative, and canton-node-sdk fits through a small adapter (`examples/devnet-reference/node-sdk-transport.ts`).
+  Switching clients changes only this line. See [ledger-clients.md](ledger-clients.md).
+- `userId` is the participant user that prepares and executes: it needs `actAs` for the parties the app hosts, and
+  each party the server allocates grants it `CanActAs`.
+- `authenticate` turns the request into a caller, or `null` (401). Here it verifies Privy's identity token, which
+  `useCantonPrivy` sends in the `privy-id-token` header and which carries the user's linked wallets.
 - `policy.writes` decides who may write at all. It is deny by default: anything but `true` refuses.
 - `policy.account` proves the caller owns the key they claim: the key must be a `canton` wallet linked to their
   verified Privy identity. Add your own check that the party is theirs.
 - `policy.commands` decides what may be prepared. `tokenStandardPolicy()` allows the token-standard and CNTN registry
   actions with their argument checks. Add your own Daml choices with `allowChoices` ([token-standard.md](token-standard.md)).
-- `privy` is needed only for server wallets and organizations.
+- `privy` (Privy's server-wallet API) is needed only for server wallets and organizations; see below.
 
 For more than one server instance, also pass a shared `replayStore` ([replay-stores.md](replay-stores.md)).
 
@@ -336,7 +350,8 @@ Every wallet kind runs the same two calls against the backend.
 **Prepare** (`prepare` on the wire):
 
 1. The server authenticates the caller and asks `policy.writes`, then `policy.account`.
-2. `policy.commands` checks the commands and disclosed contracts. A refusal never reaches the ledger.
+2. `policy.commands` checks the commands (1 to 8, prepared in order as one transaction; an organization operation
+   carries exactly one) and disclosed contracts. A refusal never reaches the ledger.
 3. The server asks the participant to prepare, with `actAs` the caller's party and `readAs` `[]`.
 4. It recomputes the prepared transaction's hash from its bytes and refuses a mismatch. It checks the party, command ID,
    synchronizer and times.

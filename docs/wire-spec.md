@@ -197,14 +197,17 @@ In process only: `organizationAction`. Request and answer examples for each are 
 
 Prepares one interactive submission as the account's party. Params:
 
-| Param                          | Type             | Rule                                                                                                                                                                                                                         |
-| ------------------------------ | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `commandId`                    | string           | Required. 1-255 of `[A-Za-z0-9._:-#/ ]`, no leading or trailing space. The idempotency key.                                                                                                                                  |
-| `command`                      | object           | Required. Exactly one of `CreateCommand`, `ExerciseCommand`, `CreateAndExerciseCommand`, `ExerciseByKeyCommand`, whose value is a JSON object (Ledger JSON API form), at most 262,144 characters of JSON and 64 levels deep. |
-| `disclosedContracts`           | array            | Optional. At most 100 of `{ contractId, createdEventBlob, templateId?, synchronizerId? }`; each blob at most 1 MiB, all blobs at most 2 MiB.                                                                                 |
-| `synchronizerId`               | string           | Optional. Else the synchronizer the disclosed contracts name (one only), else the backend's.                                                                                                                                 |
-| `packageIdSelectionPreference` | array of strings | Optional. At most 100 package IDs.                                                                                                                                                                                           |
-| `organization`                 | `{ ttlMs? }`     | Optional. An organization (key-quorum) wallet's operation; `ttlMs` from 1 s to the backend's `organization.maxTtlMs` (24 h at most). `-32602` on a backend without organization support.                                     |
+| Param                          | Type             | Rule                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------ | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `commandId`                    | string           | Required. 1-255 of `[A-Za-z0-9._:-#/ ]`, no leading or trailing space. The idempotency key.                                                                                                                                                                                                                                                    |
+| `commands`                     | array            | Required. 1 to 8 commands, in order, prepared as one transaction (an `organization` operation carries exactly one). Each is exactly one of `CreateCommand`, `ExerciseCommand`, `CreateAndExerciseCommand`, `ExerciseByKeyCommand`, whose value is a JSON object (Ledger JSON API form), at most 262,144 characters of JSON and 64 levels deep. |
+| `disclosedContracts`           | array            | Optional. At most 100 of `{ contractId, createdEventBlob, templateId?, synchronizerId? }`; each blob at most 1 MiB, all blobs at most 2 MiB.                                                                                                                                                                                                   |
+| `synchronizerId`               | string           | Optional. Else the synchronizer the disclosed contracts name (one only), else the backend's.                                                                                                                                                                                                                                                   |
+| `packageIdSelectionPreference` | array of strings | Optional. At most 100 package IDs.                                                                                                                                                                                                                                                                                                             |
+| `organization`                 | `{ ttlMs? }`     | Optional. An organization (key-quorum) wallet's operation; `ttlMs` from 1 s to the backend's `organization.maxTtlMs` (24 h at most). `-32602` on a backend without organization support.                                                                                                                                                       |
+
+A body with `command` and no `commands` (a client from before 0.2.0) is `-32602`, "prepare takes commands (a list)
+instead of command since 0.2.0: load the page again so its SDK matches the backend's."
 
 The backend MUST:
 
@@ -257,20 +260,24 @@ After the claim, a definite ledger refusal (an invalid command, a contract not f
 
 ### `ledgerApi`
 
-A read relayed to the participant, filtered to the account's party. Params `{ requestMethod, resource, body? }`;
-`requestMethod` is `get` or `post` (any case); `query` or `path` keys are `4200`. Only three reads are served; anything
-else is `4200` "This ledger read is not offered.":
+A read relayed to the participant, filtered to the account's party. Params `{ requestMethod, resource, body?, query? }`;
+`requestMethod` is `get` or `post` (any case); a `path` key is `4200`. Only four reads are served; anything else is
+`4200` "This ledger read is not offered.":
 
-| Method | Resource                          | Body                                                                                                       |
-| ------ | --------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `get`  | `/v2/state/ledger-end`            | None.                                                                                                      |
-| `post` | `/v2/state/active-contracts`      | `{ activeAtOffset, eventFormat: { filtersByParty: { <account party>: filter }, verbose? }, verbose? }`     |
-| `post` | `/v2/state/active-contracts-page` | As above, plus `maxPageSize?` (1 to the backend's maximum, 1000 by default; always sent) and `pageToken?`. |
+| Method | Resource                          | Body                                                                                                       | `query`                                                   |
+| ------ | --------------------------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `get`  | `/v2/state/ledger-end`            | None.                                                                                                      | None.                                                     |
+| `post` | `/v2/state/active-contracts`      | `{ activeAtOffset, eventFormat: { filtersByParty: { <account party>: filter }, verbose? }, verbose? }`     | Optional `limit`, `stream_idle_timeout_ms`.               |
+| `post` | `/v2/state/active-contracts-page` | As above, plus `maxPageSize?` (1 to the backend's maximum, 1000 by default; always sent) and `pageToken?`. | None.                                                     |
+| `post` | `/v2/updates`                     | `{ beginExclusive, endInclusive?, updateFormat: { includeTransactions?, includeReassignments? } }`         | Optional `limit` (always sent), `stream_idle_timeout_ms`. |
 
-`activeAtOffset` is required (a non-negative integer). A filter for any other party, or `filter` /
-`filtersForAnyParty`, is `4100`. Unknown body fields are `-32602`. A participant answering `404`, `405` or `501` is
-`4200` (Canton 3.5 serves the paged read as `GET` only, so clients fall back to the unpaged read). The result is the
-participant's JSON, unchanged.
+`activeAtOffset` and `beginExclusive` are required (non-negative integers); `endInclusive` is not before
+`beginExclusive`. `query` holds only `limit` (1 to the backend's maximum page size) and `stream_idle_timeout_ms` (at most
+30,000), each an integer or its digits; the updates read always sends a `limit` (the maximum when the caller gave none).
+Every event format is rebuilt for the account's party alone: a filter for any party (`filtersForAnyParty`) becomes the
+account's, a filter for any other party is `4100`, and the deprecated `filter` field is `4100`. Unknown body fields are
+`-32602`. A participant answering `404`, `405` or `501` is `4200` (Canton 3.5 serves the paged read as `GET` only, so
+clients fall back to the unpaged read). The result is the participant's JSON, unchanged.
 
 ### `findParty`
 

@@ -133,11 +133,23 @@ function writeProject(entries) {
           isolatedModules: true,
           skipLibCheck: true,
         },
-        include: ["blocks"],
+        include: ["blocks", "shims"],
       },
       null,
       2,
     )}\n`,
+  );
+  // DA's wallet-sdk is not a devDependency: its `LedgerProvider` is `@canton-network/core-provider-ledger`'s (a
+  // devDependency, the same class `test/types/ledger-clients.types.test.ts` checks), so the docs import it as apps do.
+  mkdirSync(join(OUT, "shims"), { recursive: true });
+  writeFileSync(
+    join(OUT, "shims", "canton-network-wallet-sdk.d.ts"),
+    [
+      'declare module "@canton-network/wallet-sdk" {',
+      '  export { LedgerProvider } from "@canton-network/core-provider-ledger";',
+      "}",
+      "",
+    ].join("\n"),
   );
   const map = new Map();
   for (const entry of entries) {

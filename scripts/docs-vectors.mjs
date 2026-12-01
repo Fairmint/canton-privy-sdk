@@ -211,7 +211,7 @@ const command = (note) => ({
   },
 });
 const prepareBody = (commandId, key = KEYS.alice) =>
-  envelope("prepare", key, { commandId, command: command(commandId) });
+  envelope("prepare", key, { commandId, commands: [command(commandId)] });
 const signedSubmission = (
   prepared,
   key = KEYS.alice,
@@ -305,7 +305,7 @@ await step("unknown-op", {
 await step("unknown-params-field", {
   body: envelope("prepare", KEYS.alice, {
     commandId: "conformance-ok-2",
-    command: command("x"),
+    commands: [command("x")],
     actAs: [KEYS.alice.partyId],
   }),
 });

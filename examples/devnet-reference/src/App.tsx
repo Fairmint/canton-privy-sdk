@@ -3,8 +3,8 @@
  * the user approved it in this page's dialog. Each step that lands on the ledger appends an `EVIDENCE {...}` line to the
  * log; scripts/record-evidence.ts confirms those update ids on the ledger.
  *
- * TODO(H4): rewrite onto `useCantonPrivy` from `/react` once it lands (this page predates it and uses the browser
- * entry's functions directly).
+ * It uses the browser entry's functions directly, not `useCantonPrivy` from `/react`: the page allocates and drives two
+ * parties of one key (sender and receiver), while the hook's session holds one.
  */
 import {
   getIdentityToken,
@@ -19,16 +19,17 @@ import {
   createCantonPrivyConfirmQueue,
   createCantonPrivyFetchTransport,
   createCantonPrivyProvider,
-  createCantonPrivyUserWallet,
   createPrivyIdentityTokenReader,
-  hasLinkedPrivyCantonEmbeddedWallet,
   onboardCantonPrivyParty,
-  privyCantonEmbeddedWallets,
+  userWallet,
   type CantonPrivyConfirmRequest,
   type CantonPrivyUserWallet,
   type Cip103Provider,
 } from "@fairmint/canton-privy-sdk/browser";
-import { isCantonPrivyUserRejection } from "@fairmint/canton-privy-sdk";
+import {
+  CantonPrivyError,
+  isCantonPrivyUserRejection,
+} from "@fairmint/canton-privy-sdk";
 import {
   useCallback,
   useEffect,
@@ -145,21 +146,20 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
     queue.getSnapshot,
   );
 
-  const privyWallet = useMemo(
-    () => privyCantonEmbeddedWallets(user)[0] ?? null,
-    [user],
-  );
-  const wallet = useMemo<CantonPrivyUserWallet | null>(
-    () =>
-      privyWallet
-        ? createCantonPrivyUserWallet({
-            privyWallet,
-            signRawHash,
-            appConfirm: queue.confirm,
-          })
-        : null,
-    [privyWallet, signRawHash, queue],
-  );
+  // The user's Privy `canton` embedded wallet, or null until they have one.
+  const wallet = useMemo<CantonPrivyUserWallet | null>(() => {
+    try {
+      return userWallet({ user, signRawHash, confirm: queue.confirm });
+    } catch (error) {
+      if (
+        error instanceof CantonPrivyError &&
+        error.code === "NO_CANTON_WALLET"
+      ) {
+        return null;
+      }
+      throw error;
+    }
+  }, [user, signRawHash, queue]);
 
   const [parties, setParties] = useState<Parties>({
     sender: null,
@@ -263,7 +263,7 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
 
   const createPrivyWallet = () =>
     run("Create the Privy canton wallet", async () => {
-      if (hasLinkedPrivyCantonEmbeddedWallet(user)) return;
+      if (wallet) return;
       // `chainType: "canton"`: Privy's types may predate it; the SDK checks the wallet it gets.
       await createWallet({
         chainType: "canton" as Parameters<typeof createWallet>[0]["chainType"],
@@ -382,7 +382,7 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
             Log in
           </button>
         )}
-        {authenticated && !privyWallet ? (
+        {authenticated && !wallet ? (
           <button
             type="button"
             data-testid="create-wallet"
@@ -392,7 +392,9 @@ export function App({ config }: { readonly config: ReferenceConfig }) {
             Create my Privy canton wallet
           </button>
         ) : null}
-        {privyWallet ? <p>Privy canton wallet {privyWallet.address}</p> : null}
+        {wallet ? (
+          <p>Privy canton wallet {wallet.privyWallet.address}</p>
+        ) : null}
       </section>
 
       <section>

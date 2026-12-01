@@ -170,7 +170,7 @@ const command = (note) => ({
   },
 });
 const prepareBody = (commandId, key = alice) =>
-  envelope("prepare", key, { commandId, command: command(commandId) });
+  envelope("prepare", key, { commandId, commands: [command(commandId)] });
 const signHex = (key, hex) =>
   Buffer.from(key.sign(Buffer.from(hex, "hex"))).toString("base64");
 const submission = (
@@ -420,7 +420,7 @@ const envelopeCases = [
     "an unknown prepare param is 400 / -32602",
     envelope("prepare", alice, {
       commandId: "conformance-ok-2",
-      command: command("x"),
+      commands: [command("x")],
       actAs: [alice.partyId],
     }),
     {},

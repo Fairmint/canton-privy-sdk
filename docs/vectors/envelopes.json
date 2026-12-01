@@ -59,15 +59,17 @@
           },
           "params": {
             "commandId": "conformance-ok-1",
-            "command": {
-              "CreateCommand": {
-                "templateId": "#conformance:Conformance:Note",
-                "createArguments": {
-                  "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
-                  "note": "conformance-ok-1"
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-ok-1"
+                  }
                 }
               }
-            }
+            ]
           }
         }
       },
@@ -189,15 +191,17 @@
           },
           "params": {
             "commandId": "conformance-ok-1",
-            "command": {
-              "CreateCommand": {
-                "templateId": "#conformance:Conformance:Note",
-                "createArguments": {
-                  "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
-                  "note": "conformance-ok-1"
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-ok-1"
+                  }
                 }
               }
-            }
+            ]
           }
         }
       },
@@ -475,15 +479,17 @@
           },
           "params": {
             "commandId": "conformance-ok-2",
-            "command": {
-              "CreateCommand": {
-                "templateId": "#conformance:Conformance:Note",
-                "createArguments": {
-                  "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
-                  "note": "conformance-ok-2"
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-ok-2"
+                  }
                 }
               }
-            }
+            ]
           }
         }
       },
@@ -515,15 +521,17 @@
           },
           "params": {
             "commandId": "conformance-ok-2",
-            "command": {
-              "CreateCommand": {
-                "templateId": "#conformance:Conformance:Note",
-                "createArguments": {
-                  "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
-                  "note": "conformance-ok-2"
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-ok-2"
+                  }
                 }
               }
-            }
+            ]
           }
         }
       },
@@ -555,15 +563,17 @@
           },
           "params": {
             "commandId": "conformance-ok-2",
-            "command": {
-              "CreateCommand": {
-                "templateId": "#conformance:Conformance:Note",
-                "createArguments": {
-                  "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
-                  "note": "conformance-ok-2"
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-ok-2"
+                  }
                 }
               }
-            }
+            ]
           },
           "id": 1
         }
@@ -596,15 +606,17 @@
           },
           "params": {
             "commandId": "conformance-ok-2",
-            "command": {
-              "CreateCommand": {
-                "templateId": "#conformance:Conformance:Note",
-                "createArguments": {
-                  "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
-                  "note": "conformance-ok-2"
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-ok-2"
+                  }
                 }
               }
-            }
+            ]
           }
         }
       },
@@ -639,15 +651,17 @@
           },
           "params": {
             "commandId": "conformance-ok-2",
-            "command": {
-              "CreateCommand": {
-                "templateId": "#conformance:Conformance:Note",
-                "createArguments": {
-                  "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
-                  "note": "x"
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "x"
+                  }
                 }
               }
-            },
+            ],
             "actAs": [
               "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a"
             ]
@@ -659,7 +673,7 @@
         "body": {
           "error": {
             "code": -32602,
-            "message": "prepare takes { commandId, command, disclosedContracts?, synchronizerId?, packageIdSelectionPreference?, organization? }.",
+            "message": "prepare takes { commandId, commands, disclosedContracts?, synchronizerId?, packageIdSelectionPreference?, organization? }.",
             "data": {
               "submitted": false
             }
@@ -685,15 +699,17 @@
           },
           "params": {
             "commandId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "command": {
-              "CreateCommand": {
-                "templateId": "#conformance:Conformance:Note",
-                "createArguments": {
-                  "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
-                  "note": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                  }
                 }
               }
-            }
+            ]
           }
         }
       },
@@ -799,15 +815,17 @@
           },
           "params": {
             "commandId": "conformance-ok-2",
-            "command": {
-              "CreateCommand": {
-                "templateId": "#conformance:Conformance:Note",
-                "createArguments": {
-                  "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
-                  "note": "conformance-ok-2"
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-ok-2"
+                  }
                 }
               }
-            }
+            ]
           }
         }
       },
@@ -843,15 +861,17 @@
           },
           "params": {
             "commandId": "conformance-ok-2",
-            "command": {
-              "CreateCommand": {
-                "templateId": "#conformance:Conformance:Note",
-                "createArguments": {
-                  "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
-                  "note": "conformance-ok-2"
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-ok-2"
+                  }
                 }
               }
-            }
+            ]
           }
         }
       },
@@ -887,15 +907,17 @@
           },
           "params": {
             "commandId": "conformance-substitution",
-            "command": {
-              "CreateCommand": {
-                "templateId": "#conformance:Conformance:Note",
-                "createArguments": {
-                  "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
-                  "note": "conformance-substitution"
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-substitution"
+                  }
                 }
               }
-            }
+            ]
           }
         }
       },
@@ -931,15 +953,17 @@
           },
           "params": {
             "commandId": "conformance-wrong-party",
-            "command": {
-              "CreateCommand": {
-                "templateId": "#conformance:Conformance:Note",
-                "createArguments": {
-                  "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
-                  "note": "conformance-wrong-party"
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-wrong-party"
+                  }
                 }
               }
-            }
+            ]
           }
         }
       },
@@ -975,15 +999,17 @@
           },
           "params": {
             "commandId": "conformance-stale",
-            "command": {
-              "CreateCommand": {
-                "templateId": "#conformance:Conformance:Note",
-                "createArguments": {
-                  "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
-                  "note": "conformance-stale"
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-stale"
+                  }
                 }
               }
-            }
+            ]
           }
         }
       },
@@ -1019,15 +1045,17 @@
           },
           "params": {
             "commandId": "conformance-future",
-            "command": {
-              "CreateCommand": {
-                "templateId": "#conformance:Conformance:Note",
-                "createArguments": {
-                  "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
-                  "note": "conformance-future"
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-future"
+                  }
                 }
               }
-            }
+            ]
           }
         }
       },
@@ -1063,15 +1091,17 @@
           },
           "params": {
             "commandId": "conformance-rejected",
-            "command": {
-              "CreateCommand": {
-                "templateId": "#conformance:Conformance:Note",
-                "createArguments": {
-                  "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
-                  "note": "conformance-rejected"
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-rejected"
+                  }
                 }
               }
-            }
+            ]
           }
         }
       },
@@ -1159,15 +1189,17 @@
           },
           "params": {
             "commandId": "conformance-unknown",
-            "command": {
-              "CreateCommand": {
-                "templateId": "#conformance:Conformance:Note",
-                "createArguments": {
-                  "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
-                  "note": "conformance-unknown"
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-unknown"
+                  }
                 }
               }
-            }
+            ]
           }
         }
       },
@@ -1255,15 +1287,17 @@
           },
           "params": {
             "commandId": "conformance-ok-3",
-            "command": {
-              "CreateCommand": {
-                "templateId": "#conformance:Conformance:Note",
-                "createArguments": {
-                  "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
-                  "note": "conformance-ok-3"
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-ok-3"
+                  }
                 }
               }
-            }
+            ]
           }
         }
       },
