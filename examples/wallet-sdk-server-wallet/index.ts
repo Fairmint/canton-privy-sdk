@@ -8,6 +8,7 @@
  *   REGISTRY_URL, RECIPIENT, AUTH_TOKEN (the ledger user's access token).
  */
 import { SDK } from "@canton-network/wallet-sdk";
+import { parseCantonTokenCommand } from "@fairmint/canton-privy-sdk";
 import {
   createPrivyCantonSigner,
   type CantonPrivySignerPolicy,
@@ -20,7 +21,15 @@ function env(name: string): string {
   return value;
 }
 
-/** The app's policy: this example signs its own party's onboarding and one Amulet transfer, and nothing else. */
+const recipient = env("RECIPIENT");
+/** The most Amulet one transfer of this example moves. */
+const MAX_AMOUNT = 10;
+
+/**
+ * The app's policy, deny by default: it signs its own party's onboarding, and a transaction only when its one command
+ * (read from the prepared transaction, never from the caller) is a token-standard transfer of at most 10 Amulet from
+ * the signer's party to RECIPIENT. Anything else is refused.
+ */
 const policy: CantonPrivySignerPolicy = {
   id: "example-treasury-v1",
   privyPolicyIds: [env("PRIVY_POLICY_ID")],
@@ -29,9 +38,19 @@ const policy: CantonPrivySignerPolicy = {
       return { allow: true, decisionId: `party:${intent.partyId}` };
     }
     if (intent.kind === "transaction" && intent.commands.length === 1) {
-      return { allow: true, decisionId: `tx:${intent.commandId}` };
+      const command = parseCantonTokenCommand(intent.commands[0]);
+      if (
+        command?.action === "transfer" &&
+        command.sender === intent.partyId &&
+        command.receiver === recipient &&
+        command.instrumentId.id === "Amulet" &&
+        Number(command.amount) > 0 &&
+        Number(command.amount) <= MAX_AMOUNT
+      ) {
+        return { allow: true, decisionId: `tx:${intent.commandId}` };
+      }
     }
-    return { allow: false, reason: "not this example's" };
+    return { allow: false, reason: "not this example's transfer" };
   },
 };
 
@@ -71,7 +90,7 @@ console.log("party", party.partyId);
 // Transfer: DA's wallet SDK builds the command, the signer checks the prepared transaction and signs it.
 const [command, disclosedContracts] = await sdk.token.transfer.create({
   sender: party.partyId,
-  recipient: env("RECIPIENT"),
+  recipient,
   amount: "10",
   instrumentId: "Amulet",
   registryUrl,

@@ -193,8 +193,10 @@ options)` over DA's wallet SDK); a key-quorum wallet a `CantonPrivyQuorumSigner`
   intents (`signature({ intentId })` reads one back, verified). A wallet with additional signers or another owner
   key is `WALLET_OWNERSHIP_MISMATCH`. `/privy-node` now reaches the prepared-transaction stack
   (`scripts/check-entry-boundaries.mjs`).
-- `/server`: `server.serverWallet(spec).signer()`: the server or delegated wallet as the same signer, under the
-  spec's policy, the topology fallback being the server's party port's participant.
+- `/server`: `server.serverWallet(spec).signer()`: the server or delegated wallet as the same signer, the topology
+  fallback being the server's party port's participant. Every signature passes the server's policy first, as the
+  spec's `auth` (`policy.account`, and `policy.commands`, else the default, for each command read from the prepared
+  transaction), then the spec's policy; a message is judged by the spec's policy only.
 - `/browser`: `createCantonPrivyBrowserSigner({ wallet, signRawHash, confirm, participantId? })`, the same signer over
   the user's embedded wallet, the app's `confirm` its policy.
 - `/privy-node`: `privySigningDriverMethods({ client, authorizationKey, policy, participantId, userId })`, the nine
@@ -202,7 +204,9 @@ options)` over DA's wallet SDK); a key-quorum wallet a `CantonPrivyQuorumSigner`
   (type-tested; no Digital Asset import). Keys are wallets owned by the gateway's key, found by an external ID derived
   from the user and the key's name (golden vectors); `signTransaction` takes only `tx` and `txHash` and applies the
   signer's checks (a topology's `tx` being `base64(JSON.stringify(topologyTransactions))`); a quorum key answers
-  `pending` with `txId` the intent ID, which `getTransaction(s)` and `subscribeTransactions` read. The adapter gains
+  `pending` with `txId` the intent ID, which `getTransaction(s)` and `subscribeTransactions` read. Privy lists wallets
+  by the gateway's key, so `getKeys` (and naming a key by `publicKey` alone) reads at most 10 pages and refuses
+  (`PRIVY_UNAVAILABLE`) rather than answer a partial list; a key the driver created or listed is named without listing. The adapter gains
   `getWallet`, and wallet records `displayName`.
 
 ### Developer experience

@@ -18,6 +18,7 @@ import {
   createCantonPrivyServer,
   createInMemoryCantonPrivyReplayStore,
   TOKEN_WALLET_ACTIONS,
+  type CantonPrivyCommandPolicy,
 } from "../../../src/server.js";
 import { privyServerWallets } from "../../../src/privy-node.js";
 import { base64ToBytes } from "../../../src/core/encoding.js";
@@ -561,7 +562,13 @@ describe("the same Privy wallet, app-side and as a signer", () => {
       policy: {
         writes: () => true,
         account: async (_auth, claimed) => claimed,
-        commands: allowChoices(Object.values(TOKEN_WALLET_ACTIONS)),
+        // The test transaction creates a Test:Note: the server's command policy must allow it (signer() asks it).
+        commands: {
+          check: async (input) =>
+            input.commands.every((command) => "CreateCommand" in command)
+              ? { allow: true }
+              : allowChoices(Object.values(TOKEN_WALLET_ACTIONS)).check(input),
+        },
       },
       synchronizerId: SYNCHRONIZER,
       privy: privyServerWallets(s.client, {
@@ -622,5 +629,84 @@ describe("the same Privy wallet, app-side and as a signer", () => {
         multiHash: topology.multiHashHex,
       }),
     ).resolves.toBeTypeOf("string");
+  });
+
+  it("serverWallet().signer() asks the server's account and command policy, as the spec's auth, before the wallet policy", async () => {
+    const s = await setup();
+    const callers: unknown[] = [];
+    const commandCheck = vi.fn<CantonPrivyCommandPolicy<TestAuth>["check"]>(
+      async () => ({ allow: false, reason: "not on the server's allowlist" }),
+    );
+    const server = await createCantonPrivyServer<TestAuth>({
+      audience: AUDIENCE,
+      networkId: NETWORK_ID,
+      secret: SECRET,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+      ledger: createTestLedger(),
+      parties: createTestPartyLedger(),
+      policy: {
+        writes: () => true,
+        account: async (auth, claimed) => {
+          callers.push(auth);
+          return claimed;
+        },
+        commands: { check: commandCheck },
+      },
+      synchronizerId: SYNCHRONIZER,
+      privy: privyServerWallets(s.client, {
+        authorizationKey: s.app.privateKey,
+      }),
+    });
+    const policy = {
+      id: "treasury-v1",
+      privyPolicyIds: ["policy-1"] as const,
+      authorize: vi.fn(async () => ({
+        allow: true as const,
+        decisionId: "d-1",
+      })),
+    };
+    const job = { type: "managed" as const, publicKeyDer: s.key.publicKeyDer };
+    const treasury = server.serverWallet({
+      resourceKey: "devnet/treasury",
+      policy,
+      auth: job,
+    });
+    const { partyId } = await treasury.onboard({
+      partyHint: "treasury",
+      create: true,
+    });
+    const signer = await treasury.signer();
+    policy.authorize.mockClear();
+    callers.length = 0;
+    const rawSigns = () =>
+      s.api.requests.filter((r) => r.path.endsWith("/raw_sign")).length;
+    const signedBefore = rawSigns();
+    const tx = await buildPreparedTransaction({ partyId, commandId: "cmd-10" });
+    const input = {
+      preparedTransaction: tx.preparedTransaction,
+      preparedTransactionHash: tx.preparedTransactionHashHex,
+      hashingSchemeVersion: tx.hashingSchemeVersion,
+    };
+    // The server's command policy refuses: nothing is signed and the wallet policy is never asked.
+    await expectCode(
+      signer.signPreparedTransaction(input),
+      "MANAGED_POLICY_DENIED",
+    );
+    expect(callers).toEqual([job]);
+    expect(commandCheck).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: "prepare",
+        caller: job,
+        account: expect.objectContaining({ partyId }),
+      }),
+    );
+    expect(policy.authorize).not.toHaveBeenCalled();
+    expect(rawSigns()).toBe(signedBefore);
+    // Once the server allows the command, the wallet policy decides.
+    commandCheck.mockImplementation(async () => ({ allow: true }));
+    await expect(signer.signPreparedTransaction(input)).resolves.toBeTypeOf(
+      "string",
+    );
+    expect(policy.authorize).toHaveBeenCalledTimes(1);
   });
 });

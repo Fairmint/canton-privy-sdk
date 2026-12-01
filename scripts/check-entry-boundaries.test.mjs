@@ -302,7 +302,8 @@ test("the import graph walker rejects a core entry that reaches the node-sdk ent
   }
 });
 
-for (const entry of ["index", "privy-node"]) {
+// H3: /privy-node reaches the stack (its signer and Wallet Gateway driver recompute hashes): see TRANSACTION_ENTRIES.
+for (const entry of ["index"]) {
   for (const specifier of TRANSACTION_SPECIFIERS) {
     test(`the import graph walker rejects ${specifier} reached from the ${entry} entry`, () => {
       const dir = writeFixture({
@@ -355,7 +356,7 @@ for (const entry of ["index", "browser", "server"]) {
   });
 }
 
-for (const entry of ["browser", "server"]) {
+for (const entry of ["browser", "server", "privy-node"]) {
   test(`the ${entry} entry may reach the prepared-transaction stack`, () => {
     const dir = writeFixture({
       [`${entry}.js`]: 'export { p } from "./internal/organization-ticket.js";',

@@ -158,7 +158,10 @@ export function driverWalletExternalId(userId: string, name: string): string {
 
 const KEY_NAME = /^[A-Za-z0-9 _.:-]{1,64}$/u;
 const WALLET_ID = /^[A-Za-z0-9_-]{1,128}$/u;
-/** The most wallet pages one key listing reads (Privy's page holds up to 100). */
+/**
+ * The most wallet pages one key listing reads (Privy's page holds up to 100). Privy lists by the gateway's key, not by
+ * user, so a listing scans every user's keys: past this many pages it is refused, never returned in part.
+ */
 const MAX_LISTED_PAGES = 10;
 /** The most signed transactions the driver remembers for `getTransaction`. */
 const MAX_REMEMBERED = 1000;
@@ -234,11 +237,17 @@ export function privySigningDriverMethods(
     authorizationKey: options.authorizationKey,
   });
   const remembered = new Map<string, PrivyDriverTransaction>();
+  /** This user's keys seen by this driver (DER base64 -> wallet ID), so naming a known key lists nothing. */
+  const knownKeys = new Map<string, string>();
 
   const appKey = (): Promise<PrivyAuthorizationKeyRef> =>
     appKeyOf(privy, undefined);
 
-  /** Every key of this user: wallets the gateway's key owns whose external ID is the user's and the name's. */
+  /**
+   * Every key of this user: wallets the gateway's key owns whose external ID is the user's and the name's. Privy's
+   * listing is by owner key, so this reads every page up to {@link MAX_LISTED_PAGES} and refuses (`PRIVY_UNAVAILABLE`)
+   * when more remain rather than answer a partial list.
+   */
   async function listKeys(): Promise<readonly ListedKey[]> {
     const { publicKeyDer } = await appKey();
     const keys: ListedKey[] = [];
@@ -294,12 +303,17 @@ export function privySigningDriverMethods(
           continue;
         }
         keys.push({ walletId: wallet.id, name, raw: key.raw, der: key.der });
+        knownKeys.set(key.der, wallet.id);
       }
       const next = answer.next_cursor;
       if (typeof next !== "string" || next === "") return keys;
       cursor = next;
     }
-    return keys;
+    throw new CantonPrivyError(
+      "PRIVY_UNAVAILABLE",
+      "wallet",
+      `The gateway's key owns more than ${MAX_LISTED_PAGES} pages of wallets, so this user's keys cannot all be listed; name a key by its id.`,
+    );
   }
 
   /** The user's wallet `walletId`, read in full, or `NO_CANTON_WALLET` for any wallet that is not this user's. */
@@ -344,15 +358,17 @@ export function privySigningDriverMethods(
     if (typeof id === "string") {
       walletId = id;
     } else if (wanted !== undefined) {
-      const listed = (await listKeys()).find((key) => key.der === wanted);
-      if (listed === undefined) {
+      const known =
+        knownKeys.get(wanted) ??
+        (await listKeys()).find((key) => key.der === wanted)?.walletId;
+      if (known === undefined) {
         throw new CantonPrivyError(
           "NO_CANTON_WALLET",
           "wallet",
           "This user has no such key.",
         );
       }
-      walletId = listed.walletId;
+      walletId = known;
     } else {
       throw invalid("keyIdentifier must name a publicKey or an id.");
     }
@@ -654,6 +670,7 @@ export function privySigningDriverMethods(
           key.publicKeyDer,
           privyPolicyIds,
         );
+        knownKeys.set(publicKey.der, wallet.walletId);
         return { id: wallet.walletId, name, publicKey: publicKey.raw };
       }),
     getConfiguration: async () => configuration(),

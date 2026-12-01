@@ -9,6 +9,7 @@ import type { CantonPrivyPartyResult } from "../../core/party.js";
 import { withCantonPrivyErrors } from "../../core/rpc-errors.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import type { Cip103Provider } from "../../provider/core.js";
+import { authenticateAccount } from "../backend/authenticate.js";
 import type { BackendContext } from "../backend/context.js";
 import { createHandle } from "../backend/dispatch.js";
 import type { CantonPrivyBackend } from "../backend/options.js";
@@ -24,8 +25,16 @@ import {
   cantonPublicKeyOf,
   type CantonPrivySigner,
 } from "../../internal/external-signer.js";
-import { createPrivyWalletSigner } from "./signer.js";
-import { resolveManagedWallet, validateManagedSpec } from "./wallet.js";
+import { assertCommandAllowed } from "../backend/prepare.js";
+import {
+  createPrivyWalletSigner,
+  type CantonPrivySignerPolicy,
+} from "./signer.js";
+import {
+  resolveManagedAuth,
+  resolveManagedWallet,
+  validateManagedSpec,
+} from "./wallet.js";
 import type {
   CantonPrivyOrganizationWalletSpec,
   CantonPrivyManagedWalletSpec,
@@ -113,9 +122,12 @@ export interface CantonPrivyServerWallet<TCaller> {
   ): Promise<Cip103Provider>;
   /**
    * The wallet as a standalone signer (`CantonPrivySigner`), for DA's wallet SDK, node-sdk or any other Canton client:
-   * the same Privy wallet and key as {@link onboard} and {@link provider}, so the same parties, approved by the spec's
-   * policy before every signature under the external signer rule (see `createPrivyCantonSigner`). A topology is checked
-   * against the server's party port's participant when it has one. It never creates a wallet.
+   * the same Privy wallet and key as {@link onboard} and {@link provider}, so the same parties, under the external
+   * signer rule (see `createPrivyCantonSigner`). Every signature passes the server's policy first, as the spec's `auth`
+   * (`policy.account` admits the party, and for a transaction `policy.commands`, else the default, allows each command
+   * read from the prepared transaction), then the spec's policy. A message is asked of the spec's policy only, as
+   * {@link provider} signs one. A topology is checked against the server's party port's participant when it has one.
+   * It never creates a wallet.
    */
   signer(): Promise<CantonPrivySigner>;
 }
@@ -127,6 +139,75 @@ function serverParticipant<TCaller>(
   const parties = context.options.parties;
   return async () =>
     parties === undefined ? undefined : await parties.participantId();
+}
+
+/**
+ * The wallet's signer policy behind the server's own, so `signer()` signs nothing the server's other entry points would
+ * refuse: `policy.account` (as `auth`, `prepare` for a transaction, `prepareParty` for a party) must admit the wallet's
+ * personal account, and for a transaction `policy.commands` (else the default) must allow each command, before
+ * `policy` is asked. Any refusal or throw is a denial. A message has no server operation, so only `policy` judges it.
+ * The signer cannot change a prepared transaction, so a command policy's `replaceDisclosedContracts` is not applied.
+ */
+function behindServerPolicy<TCaller>(
+  context: BackendContext<TCaller>,
+  auth: CantonPrivyServerWalletAuth<TCaller>,
+  publicKeyDer: string,
+  policy: CantonPrivySignerPolicy,
+): CantonPrivySignerPolicy {
+  const refusal = async (
+    intent: Parameters<CantonPrivySignerPolicy["authorize"]>[0],
+  ): Promise<string | undefined> => {
+    if (intent.kind !== "transaction" && intent.kind !== "party") {
+      return undefined;
+    }
+    const account = Object.freeze({ partyId: intent.partyId, publicKeyDer });
+    const caller = resolveManagedAuth(auth, account);
+    const op = intent.kind === "transaction" ? "prepare" : "prepareParty";
+    const { organizationAccount } = await authenticateAccount(
+      context,
+      account,
+      caller,
+      op,
+    );
+    if (organizationAccount) {
+      return "The server's policy marks this account an organization's.";
+    }
+    if (intent.kind !== "transaction") return undefined;
+    for (const command of intent.commands) {
+      await assertCommandAllowed(context, {
+        operation: "prepare",
+        caller,
+        account,
+        organization: false,
+        command,
+        disclosedContracts: intent.disclosedContracts,
+        ...(intent.synchronizerId !== undefined
+          ? { synchronizerId: intent.synchronizerId }
+          : {}),
+        ...(intent.packageIdSelectionPreference !== undefined
+          ? {
+              packageIdSelectionPreference: intent.packageIdSelectionPreference,
+            }
+          : {}),
+      });
+    }
+    return undefined;
+  };
+  const gated: CantonPrivySignerPolicy = {
+    ...policy,
+    authorize: async (intent, options) => {
+      let refused: string | undefined;
+      try {
+        refused = await refusal(intent);
+      } catch {
+        refused = "The server's policy refused this signature.";
+      }
+      return refused !== undefined
+        ? { allow: false as const, reason: refused }
+        : policy.authorize(intent, options);
+    },
+  };
+  return Object.freeze(gated);
 }
 
 /** The server's Privy adapter, or `INVALID_SIGNING_REQUEST`. */
@@ -337,7 +418,12 @@ export function createServerWalletFacade<TCaller>(
           walletId: resolved.wallet.walletId,
           publicKey: cantonPublicKeyOf(resolved.wallet.publicKeyDer),
           authorizationKeyRef: resolved.authorizationKeyRef,
-          policy: spec.policy,
+          policy: behindServerPolicy(
+            context,
+            auth,
+            resolved.wallet.publicKeyDer,
+            spec.policy,
+          ),
           participantId: serverParticipant(context),
           now: Date.now,
         });
@@ -440,7 +526,12 @@ function createDelegatedWalletFacade<TCaller>(
           walletId: wallet.walletId,
           publicKey: cantonPublicKeyOf(wallet.publicKeyDer),
           authorizationKeyRef,
-          policy: delegated.policy,
+          policy: behindServerPolicy(
+            context,
+            auth,
+            wallet.publicKeyDer,
+            delegated.policy,
+          ),
           participantId: serverParticipant(context),
           now: Date.now,
         });

@@ -117,6 +117,45 @@ describe("privySigningDriverMethods", () => {
     ).resolves.toMatchObject({ error: "NO_CANTON_WALLET" });
   });
 
+  it("lists a user's keys across pages of other users' wallets, and refuses rather than truncate past the page cap", async () => {
+    const s = await setup();
+    const created = await s.alice.createKey({ name: "main" });
+    if ("error" in created) throw new Error(created.error);
+    const bob = s.driverFor("bob");
+    for (let i = 0; i < 10; i += 1) await bob.createKey({ name: `k${i}` });
+    // 11 wallets, two per page: Alice's key is found on any page, and a fresh driver resolves it by public key.
+    s.api.state.pageSize = 2;
+    await expect(s.driverFor("alice").getKeys()).resolves.toEqual({
+      keys: [created],
+    });
+    const byKey = { keyIdentifier: { publicKey: created.publicKey } };
+    const reached = await s
+      .driverFor("alice")
+      .signTransaction({ tx: "AA==", txHash: "AA==", ...byKey });
+    expect(reached).toHaveProperty("error");
+    expect(reached).not.toMatchObject({ error: "NO_CANTON_WALLET" });
+    expect(reached).not.toMatchObject({ error: "PRIVY_UNAVAILABLE" });
+    // One wallet per page: 11 pages, past the cap of 10. Refused, never a partial list.
+    s.api.state.pageSize = 1;
+    const fresh = s.driverFor("alice");
+    await expect(fresh.getKeys()).resolves.toMatchObject({
+      error: "PRIVY_UNAVAILABLE",
+    });
+    await expect(
+      s
+        .driverFor("alice")
+        .signTransaction({ tx: "AA==", txHash: "AA==", ...byKey }),
+    ).resolves.toMatchObject({ error: "PRIVY_UNAVAILABLE" });
+    // A driver that created (or listed) the key resolves it without listing.
+    const known = await s.alice.signTransaction({
+      tx: "AA==",
+      txHash: "AA==",
+      ...byKey,
+    });
+    expect(known).not.toMatchObject({ error: "PRIVY_UNAVAILABLE" });
+    expect(known).not.toMatchObject({ error: "NO_CANTON_WALLET" });
+  });
+
   it("derives external IDs exactly (golden vectors)", () => {
     const vectors = JSON.parse(
       readFileSync(
