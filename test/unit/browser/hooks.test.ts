@@ -12,6 +12,7 @@ import {
   type PrivyHookInputs,
   type UseCantonPrivyOptions,
 } from "../../../src/browser/session/hooks.js";
+import { CONNECT_LOGIN_WAIT_MS } from "../../../src/browser/session/helpers.js";
 import {
   createEd25519Key,
   createTestBackend,
@@ -180,6 +181,33 @@ describe("useCantonPrivy's controller", () => {
       code: "PRIVY_IDENTITY_REQUIRED",
     });
     controller.dispose();
+  });
+
+  it("puts a login that never reports a session in `error` once the bounded wait passes", async () => {
+    const key = await createEd25519Key();
+    const login = vi.fn(() => undefined);
+    const { controller } = await harness(key, {
+      authenticated: false,
+      user: null,
+      login,
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let settled = false;
+      void controller.connect().then(() => (settled = true));
+      await vi.advanceTimersByTimeAsync(CONNECT_LOGIN_WAIT_MS - 1);
+      expect(login).toHaveBeenCalledTimes(1);
+      expect(settled).toBe(false);
+      expect(controller.getState().error).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      expect(controller.getState().error).toMatchObject({
+        code: "PRIVY_IDENTITY_REQUIRED",
+      });
+    } finally {
+      vi.useRealTimers();
+      controller.dispose();
+    }
   });
 
   it("asks the user through the shared queue useConfirmQueue renders", async () => {

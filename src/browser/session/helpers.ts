@@ -23,6 +23,27 @@ export class Superseded extends Error {
  */
 export const SUPERSEDED_CREATE_HOLD_MS = 60_000;
 
+/**
+ * How long `connect()` waits for the login once the hook state's `login` returned without a promise (Privy's
+ * `usePrivy().login` opens its modal and returns at once, so this covers the user typing a code). Past it, with no
+ * login reported, `connect()` rejects `PRIVY_IDENTITY_REQUIRED`: a modal the user closed never reports anything.
+ */
+export const CONNECT_LOGIN_WAIT_MS = 300_000;
+
+/**
+ * How long `connect()` waits for `update()` to report the login once a `login` that returned a promise has settled
+ * (the app's own flow, resolved when it ends). Past it, with Privy ready and still logged out, the login ended
+ * without a session and `connect()` rejects `PRIVY_IDENTITY_REQUIRED`.
+ */
+export const CONNECT_LOGIN_SETTLE_MS = 10_000;
+
+/**
+ * How long `connect()` waits for Privy's wallet list to give the user a wallet it can select: after a logout or a user
+ * switch while the list still shows only the previous user's wallet (and no create can run), or while a wallet this
+ * login created is not listed yet. Past it, `connect()` rejects `NO_CANTON_WALLET`.
+ */
+export const CONNECT_WALLET_WAIT_MS = 30_000;
+
 export const DONE: CantonPrivySessionResult = Object.freeze({ status: "done" });
 export const FAILED: CantonPrivySessionResult = Object.freeze({
   status: "failed",

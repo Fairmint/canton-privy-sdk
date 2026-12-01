@@ -13,6 +13,10 @@ import {
   type PrivyCantonBrowserWallet,
 } from "../../../src/browser.js";
 import { CantonPrivyError } from "../../../src/index.js";
+import {
+  CONNECT_LOGIN_SETTLE_MS,
+  CONNECT_LOGIN_WAIT_MS,
+} from "../../../src/browser/session/helpers.js";
 import { wasAbortedBeforeDispatch } from "../../../src/provider/seam.js";
 import {
   AUDIENCE,
@@ -555,6 +559,60 @@ describe("session: connect, restore, live and async storage", () => {
     await expect(session.connect()).rejects.toMatchObject({
       code: "PRIVY_IDENTITY_REQUIRED",
     });
+    session.dispose();
+  });
+
+  it("connect() rejects PRIVY_IDENTITY_REQUIRED when a login that returns nothing never reports a session, within a bound", async () => {
+    const key = await createEd25519Key();
+    const { session, hook } = await sessionOver({ key });
+    // Privy's modal: login returns at once, and the user closes the modal (nothing is ever reported).
+    const login = vi.fn(() => undefined);
+    session.update(hook({ authenticated: false, user: null, login }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let outcome: unknown = "pending";
+      session.connect().catch((caught: unknown) => (outcome = caught));
+      await vi.advanceTimersByTimeAsync(CONNECT_LOGIN_WAIT_MS - 1);
+      expect(login).toHaveBeenCalledTimes(1);
+      expect(outcome).toBe("pending");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(outcome).toBeInstanceOf(CantonPrivyError);
+      expect(outcome).toMatchObject({ code: "PRIVY_IDENTITY_REQUIRED" });
+    } finally {
+      vi.useRealTimers();
+      session.dispose();
+    }
+  });
+
+  it("connect() rejects PRIVY_IDENTITY_REQUIRED soon after a login promise settles while Privy is still logged out", async () => {
+    const key = await createEd25519Key();
+    const { session, hook } = await sessionOver({ key });
+    const login = vi.fn(async () => undefined);
+    session.update(hook({ authenticated: false, user: null, login }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let outcome: unknown = "pending";
+      session.connect().catch((caught: unknown) => (outcome = caught));
+      await vi.advanceTimersByTimeAsync(CONNECT_LOGIN_SETTLE_MS - 1);
+      expect(outcome).toBe("pending");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(outcome).toMatchObject({ code: "PRIVY_IDENTITY_REQUIRED" });
+    } finally {
+      vi.useRealTimers();
+      session.dispose();
+    }
+  });
+
+  it("connect() still finishes when a login promise settles and update() reports the login just after", async () => {
+    const key = await createEd25519Key();
+    const { session, confirm, hook } = await sessionOver({ key });
+    const login = vi.fn(async () => {
+      setTimeout(() => session.update(hook({ login })), 5);
+    });
+    session.update(hook({ authenticated: false, user: null, login }));
+    const provider = await session.connect();
+    expect(provider).toBe(session.live.getProvider());
+    expect(confirm).toHaveBeenCalledTimes(1);
     session.dispose();
   });
 

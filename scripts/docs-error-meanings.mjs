@@ -24,7 +24,7 @@ export const ERROR_MEANINGS = {
   PRIVY_IDENTITY_REQUIRED: {
     retryable: "no",
     meaning:
-      "A verified Privy identity (identity token) is required and was not given.",
+      "A verified Privy identity (identity token) is required and was not given, or the session's `connect()` found the user logged out and its login did not report a session within its bound.",
   },
   PRIVY_LINKED_WALLET_REQUIRED: {
     retryable: "no",
@@ -158,7 +158,7 @@ export const ERROR_MEANINGS = {
   NO_CANTON_WALLET: {
     retryable: "no",
     meaning:
-      "The Privy user has no `canton` embedded wallet (or none at the requested address) that can sign here (`userWallet`, the session's wallet step). Create one with Privy's `useCreateWallet`.",
+      "The Privy user has no `canton` embedded wallet (or none at the requested address) that can sign here (`userWallet`, the session's wallet step, after a bounded wait while Privy's list still shows another login's wallet). Create one with Privy's `useCreateWallet`.",
   },
   SIGNER_NOT_GRANTED: {
     retryable: "no",
