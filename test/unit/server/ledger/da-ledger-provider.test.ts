@@ -133,7 +133,10 @@ describe("DA's LedgerProvider as the transport", () => {
     const { backend } = await createTestBackend({ ledger: ledger as never });
 
     const prepared = await backend.handle(
-      envelope("prepare", key, { commandId: "cmd-1", command: mintAccept() }),
+      envelope("prepare", key, {
+        commandId: "cmd-1",
+        commands: [mintAccept()],
+      }),
       { type: "session" },
     );
     const op = (prepared.body as { result: Record<string, string> }).result;

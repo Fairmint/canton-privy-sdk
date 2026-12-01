@@ -544,7 +544,10 @@ describe("built-in ledger port", () => {
     const first = await createTestBackend({ ledger: ledger as never });
     const second = await createTestBackend({ ledger: ledger as never });
     const prepared = await first.backend.handle(
-      envelope("prepare", key, { commandId: "cmd-1", command: mintAccept() }),
+      envelope("prepare", key, {
+        commandId: "cmd-1",
+        commands: [mintAccept()],
+      }),
       { type: "session" },
     );
     const op = (prepared.body as { result: Record<string, string> }).result;
@@ -604,7 +607,10 @@ describe("built-in ledger port", () => {
     const { backend } = await createTestBackend({ ledger: ledger as never });
     await expect(
       backend.handle(
-        envelope("prepare", key, { commandId: "cmd-1", command: mintAccept() }),
+        envelope("prepare", key, {
+          commandId: "cmd-1",
+          commands: [mintAccept()],
+        }),
         { type: "session" },
       ),
     ).resolves.toMatchObject({
@@ -893,7 +899,10 @@ describe("built-in ledger port: the outcome of a deduplicated execute", () => {
     const run = async (ledger: unknown) => {
       const { backend } = await createTestBackend({ ledger: ledger as never });
       const prepared = await backend.handle(
-        envelope("prepare", key, { commandId: "cmd-1", command: mintAccept() }),
+        envelope("prepare", key, {
+          commandId: "cmd-1",
+          commands: [mintAccept()],
+        }),
         { type: "session" },
       );
       const op = (prepared.body as { result: Record<string, string> }).result;

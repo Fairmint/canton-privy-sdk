@@ -931,9 +931,11 @@ describe("token-wallet policy", () => {
       backend.handle(
         envelope("prepare", key, {
           commandId,
-          command: nodeSdk.requestBurn({
-            burn: { holder: key.partyId, executeBefore },
-          }),
+          commands: [
+            nodeSdk.requestBurn({
+              burn: { holder: key.partyId, executeBefore },
+            }),
+          ],
         }),
         { type: "session" },
       );
@@ -1056,7 +1058,7 @@ async function prepareAndExecute(
   commandId = "cmd-1",
 ) {
   const prepared = await backend.handle(
-    envelope("prepare", key, { commandId, command }),
+    envelope("prepare", key, { commandId, commands: [command] }),
     { type: "session" },
   );
   if (!("result" in prepared.body)) return prepared;
@@ -1099,7 +1101,7 @@ describe("backend defaults", () => {
       backend.handle(
         envelope("prepare", key, {
           commandId,
-          command: nodeSdk.createPreapproval({ receiver: key.partyId }),
+          commands: [nodeSdk.createPreapproval({ receiver: key.partyId })],
         }),
         { type: "session" },
       );
@@ -1132,7 +1134,7 @@ describe("backend defaults", () => {
     await backend.handle(
       envelope("prepare", key, {
         commandId: "cmd-3",
-        command: nodeSdk.transfer(),
+        commands: [nodeSdk.transfer()],
       }),
       { type: "session" },
     );
@@ -1152,7 +1154,7 @@ describe("backend defaults", () => {
     const refused = await backend.handle(
       envelope("prepare", key, {
         commandId: "cmd-2",
-        command: nodeSdk.transfer(),
+        commands: [nodeSdk.transfer()],
       }),
       { type: "session" },
     );
@@ -1244,7 +1246,7 @@ describe("error causes", () => {
       onError: (event) => events.push(event),
     });
     const response = await backend.handle(
-      envelope("prepare", key, { commandId: "cmd", command: mintAccept() }),
+      envelope("prepare", key, { commandId: "cmd", commands: [mintAccept()] }),
       { type: "session" },
     );
     return { response, events, key };
@@ -1322,7 +1324,10 @@ describe("error causes", () => {
         },
       });
       const response = await backend.handle(
-        envelope("prepare", key, { commandId: "cmd", command: mintAccept() }),
+        envelope("prepare", key, {
+          commandId: "cmd",
+          commands: [mintAccept()],
+        }),
         { type: "session" },
       );
       expect(response.body).toMatchObject({ error: { code: -32000 } });
@@ -1406,7 +1411,7 @@ describe("error causes", () => {
       },
     });
     const response = await backend.handle(
-      envelope("prepare", key, { commandId: "cmd", command: mintAccept() }),
+      envelope("prepare", key, { commandId: "cmd", commands: [mintAccept()] }),
       { type: "session" },
     );
     expect(response.body).toMatchObject({
@@ -1571,7 +1576,7 @@ describe("error causes", () => {
     const prepared = await long.backend.handle(
       envelope("prepare", key, {
         commandId: "cmd-mixed",
-        command: mintAccept(),
+        commands: [mintAccept()],
       }),
       { type: "session" },
     );
@@ -2905,9 +2910,12 @@ describe("prepared-operation lifetime", () => {
     command: Cip103Command = mintAccept(),
     commandId = "cmd-life",
   ) {
-    return backend.handle(envelope("prepare", key, { commandId, command }), {
-      type: "session",
-    });
+    return backend.handle(
+      envelope("prepare", key, { commandId, commands: [command] }),
+      {
+        type: "session",
+      },
+    );
   }
 
   async function executeOp(backend: Backend, key: TestKey, op: Prepared) {

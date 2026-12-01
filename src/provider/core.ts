@@ -6,7 +6,14 @@
  */
 
 import { parsePartyId } from "@fairmint/canton-protocol/party";
-import type { Cip103Account } from "../core/cip103-types.js";
+import {
+  CIP103_MAX_QUEUED_REQUESTS,
+  type Cip103Account,
+  type Cip103ProviderEvents,
+  type Cip103RequestArgs,
+  type Cip103RpcMethods,
+  type Cip103Wallet,
+} from "../core/cip103-types.js";
 import { base64ToBytes, bytesToBase64 } from "../core/encoding.js";
 import {
   CantonPrivyError,
@@ -31,7 +38,12 @@ import {
 } from "../internal/keys.js";
 import { DEFAULT_PREPARED_TTL_MS } from "../internal/lifetime.js";
 import { registerCantonPrivyProvider } from "../internal/registry.js";
-import { ledgerApi, prepareExecuteAndWait, signMessage } from "./requests.js";
+import {
+  ledgerApi,
+  prepareExecute,
+  prepareExecuteAndWait,
+  signMessage,
+} from "./requests.js";
 import {
   validateClient,
   validateIdentifier,
@@ -39,19 +51,44 @@ import {
 } from "./seam.js";
 
 /**
- * A CIP-0103 provider (EIP-1193 style), usable by DA's dapp-sdk and wallet-sdk, Fairmint's Canton node SDK, or any
- * CIP-0103 client.
+ * A CIP-0103 provider (EIP-1193 style) usable by dapp-sdk, wallet-sdk, node-sdk or any CIP-0103 client: `request` is
+ * typed by {@link Cip103RpcMethods} and the events by {@link Cip103ProviderEvents}, the same names and shapes as DA's
+ * dApp API `RpcTypes`, so it is assignable to DA's `Provider<RpcTypes>` as it is.
+ *
+ * Requests that wait for approval (`prepareExecute`, `prepareExecuteAndWait`, `signMessage`) run one at a time, in
+ * order: while one waits, up to {@link CIP103_MAX_QUEUED_REQUESTS} more wait in line, and one past that is refused
+ * (-32005 limit exceeded, `submitted: false`). A disconnect refuses everything in line (4900, `submitted: false`).
  */
 export interface Cip103Provider {
+  request<M extends keyof Cip103RpcMethods>(
+    args: Cip103RequestArgs<M>,
+  ): Promise<Cip103RpcMethods[M]["result"]>;
+  /**
+   * Any other request, for clients that type params as `unknown` (node-sdk's `Cip103Provider`): checked at run time, an
+   * unknown method is refused (4200).
+   */
   request(args: {
     readonly method: string;
     readonly params?: unknown;
   }): Promise<unknown>;
-  on(event: string, listener: (...args: unknown[]) => void): Cip103Provider;
+  on<E extends keyof Cip103ProviderEvents>(
+    event: E,
+    listener: (event: Cip103ProviderEvents[E]) => void,
+  ): Cip103Provider;
+  /** Any other event name: this provider emits only {@link Cip103ProviderEvents}. */
+  on(event: string, listener: (...args: never[]) => void): Cip103Provider;
+  removeListener<E extends keyof Cip103ProviderEvents>(
+    event: E,
+    listener: (event: Cip103ProviderEvents[E]) => void,
+  ): Cip103Provider;
   removeListener(
     event: string,
-    listener: (...args: unknown[]) => void,
+    listener: (...args: never[]) => void,
   ): Cip103Provider;
+  emit<E extends keyof Cip103ProviderEvents>(
+    event: E,
+    payload: Cip103ProviderEvents[E],
+  ): boolean;
   emit(event: string, ...args: unknown[]): boolean;
 }
 
@@ -83,10 +120,9 @@ export interface Cip103SigningSeam<TContext> {
 
 const NETWORK_ID_PATTERN = /^canton:[A-Za-z0-9_-]{1,32}$/u;
 
-/** The provider state its requests change: connected, and whether a request is waiting for approval. */
+/** The provider state its requests change: whether it is connected. */
 export interface ProviderState {
   connected: boolean;
-  busy: boolean;
 }
 
 /** What one provider's requests share, built once by {@link createCip103ProviderCore}. */
@@ -111,7 +147,20 @@ export interface ProviderContext<TContext> {
     readonly signal: AbortSignal;
     readonly release: () => boolean;
   };
-  readonly acquire: () => void;
+  /**
+   * Takes a place in line among the approval requests (see {@link Cip103Provider}): the promise resolves, on this
+   * request's turn, to the function that hands the turn on. Throws at once, before anything was prepared, when the line
+   * is full (-32005) or the provider is disconnected (4900); the promise rejects (4900) when the provider disconnects
+   * while the request waits. Each refusal carries `data` as given plus `submitted: false`.
+   */
+  readonly enqueue: (
+    data?: Readonly<Record<string, unknown>>,
+  ) => Promise<() => void>;
+  /** Emits one event to its listeners; a listener's throw never reaches the request. */
+  readonly emit: <E extends keyof Cip103ProviderEvents>(
+    event: E,
+    payload: Cip103ProviderEvents[E],
+  ) => void;
   readonly provider: Cip103Provider;
   readonly seam: Cip103SigningSeam<TContext>;
   readonly allowMessage: ((message: string) => boolean) | undefined;
@@ -121,13 +170,22 @@ export interface ProviderContext<TContext> {
  * The CIP-0103 provider for one party. The seam decides who approves and how the wallet signs; this core runs every
  * method the same way for both wallet kinds:
  *
- * - `prepareExecuteAndWait`: backend `prepare`, check the prepared operation, `authorize`, recheck, `sign`, recheck and
- *   verify the signature, backend `execute`. Before the backend executes, a failure is 4001 (declined, or the managed
- *   policy denied it), 4900 (disconnected) or a not-submitted code (-32602, -32000, ...), each with
- *   `data.submitted: false`. After it, a ledger rejection is -32003 and anything else -32002 (do not resubmit).
+ * - `prepareExecuteAndWait`: 1 to `MAX_COMMANDS_PER_SUBMISSION` (8) commands as one transaction: backend `prepare`,
+ *   check the prepared operation, `authorize`, recheck, `sign`, recheck and verify the signature, backend `execute`
+ *   (once: the binding token is claimed, and the ledger deduplicates the command). `txChanged` follows it: `pending`,
+ *   `signed`, then `executed` or `failed` with the error. Before the backend executes, a failure is 4001 (declined, or
+ *   the managed policy denied it), 4900 (disconnected), -32005 (too many requests waiting) or a not-submitted code
+ *   (-32602, -32000, ...), each with `data.submitted: false`. After it, a ledger rejection is -32003 and anything else
+ *   -32002 (outcome unknown: do not resubmit under a new command ID; no `failed` event, since it may have executed).
+ * - `prepareExecute`: the same run, answered with `null` once the params are checked and the request is in line; the
+ *   outcome arrives only through `txChanged`, where -32002 is a `failed` event too (its only channel).
  * - `signMessage`: Ed25519 over the message's UTF-8 bytes, base64. Only text of 64-8192 bytes without control
  *   characters. For `server`, a message is signed only if `allowMessage` allows it and the policy authorizes it.
- * - `ledgerApi`: relayed to the backend, which pins it to this party.
+ * - `ledgerApi`: relayed to the backend, which serves its reads only and rebuilds their filters for this party. `query`
+ *   may be empty or carry `limit` and `stream_idle_timeout_ms`; `path` is refused (4200).
+ *
+ * The approval requests (`prepareExecute`, `prepareExecuteAndWait`, `signMessage`) run one at a time, in order, with
+ * at most `CIP103_MAX_QUEUED_REQUESTS` (8) waiting.
  */
 export function createCip103ProviderCore<TContext>(options: {
   readonly seam: Cip103SigningSeam<TContext>;
@@ -178,7 +236,7 @@ export function createCip103ProviderCore<TContext>(options: {
   const abortPhase: CantonPrivyErrorPhase =
     seam.kind === "server" ? "raw-sign" : "browser-sign";
 
-  const account = Object.freeze({
+  const account: Cip103Wallet = Object.freeze({
     primary: true,
     partyId,
     status: "allocated",
@@ -194,9 +252,16 @@ export function createCip103ProviderCore<TContext>(options: {
     publicKeyDer,
   });
 
-  const state: ProviderState = { connected: true, busy: false };
+  const state: ProviderState = { connected: true };
   const inFlight = new Set<AbortController>();
-  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  const listeners = new Map<string, Set<(...args: never[]) => void>>();
+  /** Whether an approval request holds the turn, and the requests waiting for it, in order. */
+  let turnHeld = false;
+  const waiting: {
+    readonly grant: () => void;
+    readonly refuse: (error: CantonProviderError) => void;
+    readonly data: Readonly<Record<string, unknown>> | undefined;
+  }[] = [];
 
   const fail = (
     code: number,
@@ -234,45 +299,86 @@ export function createCip103ProviderCore<TContext>(options: {
       release: () => inFlight.delete(controller),
     };
   };
-  const acquire = () => {
-    if (state.busy) {
+  const handOn = () => {
+    const next = waiting.shift();
+    if (next) next.grant();
+    else turnHeld = false;
+  };
+  const turn = () => {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      handOn();
+    };
+  };
+  const enqueue = (
+    data?: Readonly<Record<string, unknown>>,
+  ): Promise<() => void> => {
+    requireConnected({ ...data, submitted: false });
+    if (!turnHeld) {
+      turnHeld = true;
+      return Promise.resolve(turn());
+    }
+    if (waiting.length >= CIP103_MAX_QUEUED_REQUESTS) {
       throw fail(
-        CODES.invalidInput,
-        "Another Canton request is waiting for approval; nothing was submitted.",
-        { submitted: false },
+        CODES.limitExceeded,
+        `${String(CIP103_MAX_QUEUED_REQUESTS)} Canton requests are already waiting for approval; nothing was submitted.`,
+        { ...data, submitted: false },
       );
     }
-    state.busy = true;
+    return new Promise((resolve, reject) => {
+      waiting.push({
+        grant: () => resolve(turn()),
+        refuse: reject,
+        data,
+      });
+    });
+  };
+  const emitEvent = <E extends keyof Cip103ProviderEvents>(
+    event: E,
+    payload: Cip103ProviderEvents[E],
+  ) => {
+    provider.emit(event, payload);
   };
 
+  const on = (
+    event: string,
+    listener: (...args: never[]) => void,
+  ): Cip103Provider => {
+    let set = listeners.get(event);
+    if (!set) {
+      set = new Set();
+      listeners.set(event, set);
+    }
+    set.add(listener);
+    return provider;
+  };
+  const removeListener = (
+    event: string,
+    listener: (...args: never[]) => void,
+  ): Cip103Provider => {
+    listeners.get(event)?.delete(listener);
+    return provider;
+  };
   const provider: Cip103Provider = {
-    async request(args) {
+    // Each method's answer is built to its result type; the dispatch checks the request at run time.
+    request: (async (args: unknown): Promise<unknown> => {
       try {
         return await dispatch(args);
       } catch (error) {
         if (error instanceof CantonProviderError) throw error;
         throw fail(CODES.internalError, "The Privy Canton provider failed.");
       }
-    },
-    on(event, listener) {
-      let set = listeners.get(event);
-      if (!set) {
-        set = new Set();
-        listeners.set(event, set);
-      }
-      set.add(listener);
-      return provider;
-    },
-    removeListener(event, listener) {
-      listeners.get(event)?.delete(listener);
-      return provider;
-    },
-    emit(event, ...args) {
+    }) as Cip103Provider["request"],
+    on,
+    removeListener,
+    emit(event: string, ...args: unknown[]) {
       const set = listeners.get(event);
       if (!set || set.size === 0) return false;
       for (const listener of [...set]) {
         try {
-          listener(...args);
+          (listener as (...values: unknown[]) => void)(...args);
         } catch {
           // A listener's failure must not change the request's outcome.
         }
@@ -295,7 +401,8 @@ export function createCip103ProviderCore<TContext>(options: {
     fail,
     requireConnected,
     track,
-    acquire,
+    enqueue,
+    emit: emitEvent,
     provider,
     seam,
     allowMessage,
@@ -316,8 +423,8 @@ export function createCip103ProviderCore<TContext>(options: {
       case "connect":
         if (!state.connected) {
           state.connected = true;
-          provider.emit("statusChanged", status());
-          provider.emit("accountsChanged", [account]);
+          emitEvent("statusChanged", status());
+          emitEvent("accountsChanged", [account]);
         }
         return connection();
       case "isConnected":
@@ -333,12 +440,21 @@ export function createCip103ProviderCore<TContext>(options: {
       case "listAccounts":
         requireConnected();
         return [account];
+      case "prepareExecute":
+        return prepareExecute(ctx, params);
       case "prepareExecuteAndWait":
         return prepareExecuteAndWait(ctx, params);
       case "signMessage":
         return signMessage(ctx, params);
       case "ledgerApi":
         return ledgerApi(ctx, params);
+      case "accountsChanged":
+      case "txChanged":
+      case "messageSignature":
+        throw fail(
+          CODES.unsupportedMethod,
+          `${args["method"]} is an event: subscribe to it with on("${args["method"]}", listener).`,
+        );
       default:
         throw fail(
           CODES.unsupportedMethod,
@@ -351,8 +467,17 @@ export function createCip103ProviderCore<TContext>(options: {
     if (!state.connected) return;
     state.connected = false;
     for (const controller of inFlight) controller.abort();
-    provider.emit("statusChanged", status());
-    provider.emit("accountsChanged", []);
+    // Nothing waiting in line was prepared: each is refused as not submitted.
+    for (const queued of waiting.splice(0)) {
+      queued.refuse(
+        fail(CODES.disconnected, "The Privy Canton provider disconnected.", {
+          ...queued.data,
+          submitted: false,
+        }),
+      );
+    }
+    emitEvent("statusChanged", status());
+    emitEvent("accountsChanged", []);
   }
 
   registerCantonPrivyProvider(provider);

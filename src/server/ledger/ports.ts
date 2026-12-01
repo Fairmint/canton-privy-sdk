@@ -60,7 +60,8 @@ export async function ledgerRequest(
  *   earlier answer was lost), it looks the earlier attempt up in `/v2/commands/completions` by its `submissionId`,
  *   this user and the party, from that offset, and returns its `updateId` and offset when it succeeded. Not found,
  *   failed, or a lookup that fails: it throws the duplicate (outcome unknown). It never sends the execute again.
- * - `read` forwards the backend's constant reads. Once the participant answered the paged read with 404, 405 or 501
+ * - `read` forwards the backend's reads (with their bounded query). Once the participant answered the paged read with 404,
+ *   405 or 501
  *   (Canton 3.5 serves it as GET only), later paged reads answer 404 without a round trip, so the caller falls back to
  *   the unpaged read at once. A transport that rejects with the answer's body alone (DA's `LedgerProvider`: no status,
  *   no Canton error) is answered 404 for that read too, without remembering it.
@@ -231,6 +232,7 @@ export function createBuiltInLedgerPort(
         requestMethod: "post",
         resource: input.resource,
         body: input.body,
+        ...(input.query !== undefined ? { query: input.query } : {}),
       } as const;
       if (!paged) return ledgerRequest(ledgerApi, params, "read");
       let raw: unknown;

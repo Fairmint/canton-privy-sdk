@@ -2,10 +2,11 @@
  * Pure helpers the browser and server entries share. Not a package entry point: import them through `./browser` or
  * `./server`. Browser-safe: nothing here may import server code.
  */
-import type {
-  Cip103Command,
-  Cip103CommandKind,
-  Cip103DisclosedContract,
+import {
+  MAX_COMMANDS_PER_SUBMISSION,
+  type Cip103Command,
+  type Cip103CommandKind,
+  type Cip103DisclosedContract,
 } from "../core/cip103-types.js";
 import { CantonPrivyError } from "../core/errors.js";
 import {
@@ -101,6 +102,32 @@ export function parseCip103Command(value: unknown): Cip103Command | null {
   if (!isRecord(body)) return null;
   if (JSON.stringify(body).length > MAX_COMMAND_JSON_LENGTH) return null;
   return Object.freeze({ [kind]: body }) as Cip103Command;
+}
+
+/**
+ * 1 to {@link MAX_COMMANDS_PER_SUBMISSION} commands, each as {@link parseCip103Command} reads it (a frozen copy), in
+ * order, or null.
+ */
+export function parseCip103Commands(
+  value: unknown,
+): readonly [Cip103Command, ...Cip103Command[]] | null {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > MAX_COMMANDS_PER_SUBMISSION
+  ) {
+    return null;
+  }
+  const commands: Cip103Command[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const command = index in value ? parseCip103Command(value[index]) : null;
+    if (!command) return null;
+    commands.push(command);
+  }
+  return Object.freeze(commands) as unknown as readonly [
+    Cip103Command,
+    ...Cip103Command[],
+  ];
 }
 
 /**

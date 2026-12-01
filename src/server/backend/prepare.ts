@@ -1,9 +1,10 @@
 /** `prepare`: an interactive submission prepared, checked and bound to the caller. */
 
-import type {
-  Cip103Account,
-  Cip103Command,
-  Cip103DisclosedContract,
+import {
+  MAX_COMMANDS_PER_SUBMISSION,
+  type Cip103Account,
+  type Cip103Command,
+  type Cip103DisclosedContract,
 } from "../../core/cip103-types.js";
 import { CantonPrivyError } from "../../core/errors.js";
 import type { CantonPrivyCommandCheckInput } from "../../core/policy-types.js";
@@ -17,7 +18,7 @@ import {
   isBoundedIdentifier,
   isCip103CommandId,
   isRecord,
-  parseCip103Command,
+  parseCip103Commands,
   parseCip103DisclosedContracts,
 } from "../../internal/cip103.js";
 import type { CantonPrivyJsonValue } from "../../internal/issuer.js";
@@ -67,7 +68,7 @@ export async function prepare<TAuth>(
     !isRecord(params) ||
     !hasOnlyKeys(params, [
       "commandId",
-      "command",
+      "commands",
       "disclosedContracts",
       "synchronizerId",
       "packageIdSelectionPreference",
@@ -75,16 +76,18 @@ export async function prepare<TAuth>(
     ])
   ) {
     throw badParams(
-      "prepare takes { commandId, command, disclosedContracts?, synchronizerId?, packageIdSelectionPreference?, organization? }.",
+      "prepare takes { commandId, commands, disclosedContracts?, synchronizerId?, packageIdSelectionPreference?, organization? }.",
     );
   }
   const commandId = params["commandId"];
   if (!isCip103CommandId(commandId)) {
     throw badParams("commandId is invalid.");
   }
-  const command = parseCip103Command(params["command"]);
-  if (!command) {
-    throw badParams("command must be exactly one Ledger API command.");
+  const commands = parseCip103Commands(params["commands"]);
+  if (!commands) {
+    throw badParams(
+      `commands must hold 1 to ${String(MAX_COMMANDS_PER_SUBMISSION)} Ledger API commands, each exactly one command.`,
+    );
   }
   const disclosedContracts =
     params["disclosedContracts"] === undefined
@@ -126,6 +129,10 @@ export async function prepare<TAuth>(
         `organization takes { ttlMs? }, from 1 second to ${String(organizationMaxTtlMs)} ms.`,
       );
     }
+    // An organization's approval reads back exactly one command (its ticket check), so it prepares exactly one.
+    if (commands.length !== 1) {
+      throw badParams("An organization operation carries exactly one command.");
+    }
     requestedTtlMs = organizationParam["ttlMs"] as number | undefined;
     // Deny by default, before the command policy and its reads.
     await assertActor(ctx, organization, {
@@ -154,19 +161,20 @@ export async function prepare<TAuth>(
         }
       : {}),
   };
-  // A transfer's or burn request's `executeBefore` bounds the lifetime.
-  let action: CantonTokenCommand | null;
-  try {
-    action = parseCantonTokenCommand(command);
-  } catch {
-    action = null;
-  }
+  // A transfer's or burn request's `executeBefore` bounds the lifetime, the earliest of them for several commands.
+  const actions = commands.map((command): CantonTokenCommand | null => {
+    try {
+      return parseCantonTokenCommand(command);
+    } catch {
+      return null;
+    }
+  });
   const replaced = await assertCommandAllowed(ctx, {
     operation: "prepare",
     caller: auth,
     account,
     organization: organizationParam !== undefined,
-    command,
+    commands,
     disclosedContracts,
     ...synchronizerAndPreference,
   });
@@ -189,7 +197,10 @@ export async function prepare<TAuth>(
   const preparedAtMs = now();
   let notAfterMs = preparedAtMs + lifetimeMs;
   let boundByExecuteBefore = false;
-  if (action?.action === "transfer" || action?.action === "burn.request") {
+  for (const action of actions) {
+    if (action?.action !== "transfer" && action?.action !== "burn.request") {
+      continue;
+    }
     const deadline = Date.parse(action.executeBefore);
     if (Number.isFinite(deadline) && deadline <= notAfterMs) {
       notAfterMs = deadline;
@@ -200,7 +211,8 @@ export async function prepare<TAuth>(
   // a wallet stamps requestedAt when it builds the command, before the approval window opens: the operation must
   // expire safely before then.
   let boundByRequestedAt = false;
-  if (action?.action === "transfer") {
+  for (const action of actions) {
+    if (action?.action !== "transfer") continue;
     const requestedAtDeadline =
       Date.parse(action.requestedAt) +
       SPLICE_REQUESTED_AT_MAX_AGE_MS -
@@ -230,7 +242,7 @@ export async function prepare<TAuth>(
     const common = {
       partyId: account.partyId,
       commandId,
-      commands: [command],
+      commands,
       disclosedContracts: forwardedContracts,
       synchronizerId,
       ...(preference !== undefined
@@ -370,7 +382,8 @@ export async function prepare<TAuth>(
           ? {
               organization: true,
               signers,
-              command: command as unknown as CantonPrivyJsonValue,
+              // Exactly one (checked above): the organization ticket reads it as `command`.
+              command: commands[0] as unknown as CantonPrivyJsonValue,
               disclosedContracts:
                 disclosedContracts as unknown as CantonPrivyJsonValue,
               ...(requested !== undefined
@@ -426,7 +439,8 @@ export interface CommandCheck<TAuth> {
   readonly account: Cip103Account;
   /** True for an organization operation. */
   readonly organization: boolean;
-  readonly command: Cip103Command;
+  /** 1 to `MAX_COMMANDS_PER_SUBMISSION` commands, in order. */
+  readonly commands: readonly Cip103Command[];
   readonly disclosedContracts: readonly Cip103DisclosedContract[];
   readonly synchronizerId?: string;
   readonly packageIdSelectionPreference?: readonly string[];
@@ -453,7 +467,7 @@ export async function assertCommandAllowed<TAuth>(
       publicKeyDer: check.account.publicKeyDer,
       organization: check.organization,
     }),
-    commands: Object.freeze([check.command]),
+    commands: Object.freeze([...check.commands]),
     disclosedContracts: check.disclosedContracts,
     // Read-only: the policy reaches the ledger port's reads only.
     ledger: Object.freeze({
