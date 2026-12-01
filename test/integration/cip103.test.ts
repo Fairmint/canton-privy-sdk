@@ -39,6 +39,7 @@ import { createCantonPrivyOperationIssuer } from "../../src/internal/issuer.js";
 import { readFileSync } from "node:fs";
 import { isCantonPrivyUserRejection } from "../../src/index.js";
 import { toCantonPrivyError } from "../../src/core/rpc-errors.js";
+import { classifyPrivySignFailure } from "../../src/internal/privy-decline.js";
 import {
   PRIVY_DECLINES,
   PRIVY_FAILURES,
@@ -641,9 +642,16 @@ describe("CIP-0103 provider", () => {
             retryAfterMs: 20_000,
           });
         }
-        expect(toCantonPrivyError(error)).toMatchObject({
-          code: code === "PRIVY_SIGNING_FAILED" ? "BACKEND_REFUSED" : code,
-        });
+        expect(toCantonPrivyError(error)).toMatchObject(
+          code === "PRIVY_SIGNING_FAILED"
+            ? { code: "BACKEND_REFUSED" }
+            : {
+                code,
+                outcome: "not-submitted",
+                // The source's retryability survives the wire (a timed-out MFA may be retried, max attempts not).
+                retryable: classifyPrivySignFailure(make()).retryable,
+              },
+        );
         expect(isCantonPrivyUserRejection(error)).toBe(false);
         expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
         expect(ledger.mocks.executeSubmissionAndWait).not.toHaveBeenCalled();
@@ -679,7 +687,51 @@ describe("CIP-0103 provider", () => {
             ? { code: -32603 }
             : { code: -32000, data: { backendCode: code } },
         );
+        if (code === "PRIVY_RATE_LIMITED") {
+          expect(error).toMatchObject({
+            category: "rate-limited",
+            retryAfterMs: 20_000,
+          });
+        }
+        expect(toCantonPrivyError(error)).toMatchObject(
+          code === "PRIVY_SIGNING_FAILED"
+            ? { code: "BACKEND_REFUSED", retryable: false }
+            : {
+                code,
+                outcome: "not-submitted",
+                retryable: classifyPrivySignFailure(make()).retryable,
+              },
+        );
         expect(isCantonPrivyUserRejection(error)).toBe(false);
+      },
+    );
+
+    it.each([
+      ["mfa_timeout", true],
+      ["missing_or_invalid_mfa", true],
+      ["mfa_verification_max_attempts_reached", false],
+    ] as const)(
+      "%s keeps retryable %s through the provider and toCantonPrivyError",
+      async (type, retryable) => {
+        const { key, provider, privy } = await setup();
+        for (const request of [
+          prepareExecute({ commandId: `cmd-${type}` }),
+          {
+            method: "signMessage",
+            params: { message: ownershipMessage(key.partyId) },
+          },
+        ] as const) {
+          privy.signRawHash.mockRejectedValueOnce(
+            Object.assign(new Error("MFA"), { type }),
+          );
+          const error: unknown = await provider
+            .request(request)
+            .catch((caught: unknown) => caught);
+          expect(toCantonPrivyError(error)).toMatchObject({
+            code: "PRIVY_MFA_FAILED",
+            retryable,
+          });
+        }
       },
     );
 

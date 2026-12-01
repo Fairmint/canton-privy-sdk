@@ -224,6 +224,31 @@ function safeData(
   return context;
 }
 
+/** Privy's named signing failures, which carry their own `retryable` on the wire (see the provider's `signingError`). */
+const PRIVY_BACKEND_CODES: ReadonlySet<unknown> = new Set([
+  "PRIVY_MFA_REQUIRED",
+  "PRIVY_MFA_FAILED",
+  "PRIVY_POLICY_DENIED",
+  "PRIVY_RATE_LIMITED",
+]);
+
+/**
+ * Whether a wrapped backend failure may be retried: a Privy signing failure says so itself (`data.retryable`, true only
+ * when exactly true), anything else is retryable when its category is a rate limit, a timeout or an outage.
+ */
+function rpcRetryable(error: CantonProviderError): boolean {
+  if (PRIVY_BACKEND_CODES.has(error.data?.["backendCode"])) {
+    return (
+      error.data?.["retryable"] === true || error.category === "rate-limited"
+    );
+  }
+  return (
+    error.category === "rate-limited" ||
+    error.category === "timeout" ||
+    error.category === "unavailable"
+  );
+}
+
 /**
  * A backend (CIP-0103) failure as the {@link CantonPrivyError} every SDK function but `provider.request` throws: its
  * code is the SDK's reading of the failure, `rpcCode` the backend's code, `outcome`, `category`, `cantonErrorId`,
@@ -244,10 +269,7 @@ export function toCantonPrivyError(error: unknown): unknown {
     ...(error.retryAfterMs !== undefined
       ? { retryAfterMs: error.retryAfterMs }
       : {}),
-    retryable:
-      error.category === "rate-limited" ||
-      error.category === "timeout" ||
-      error.category === "unavailable",
+    retryable: rpcRetryable(error),
     cause: error,
   });
 }

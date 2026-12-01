@@ -643,10 +643,16 @@ Privy shows no approval UI for a raw-hash signature, so the app's own dialog is 
 - Declines are recognized by code, never by message. Privy's only UI on `signRawHash` is MFA (when the wallet has it):
   the user cancelling it is a decline (4001), detected from Privy's codes: `@privy-io/js-sdk-core`'s `mfa_canceled`
   (enrollment) and `@privy-io/react-auth`'s client error "MFA canceled" (verification). A numeric 4001 thrown by an app
-  that wraps `signRawHash` behind its own prompt is a decline too. Every other Privy error (an API error such as
-  `mfa_required` or `policy_violation`, an MFA timeout or failed verification, "Wallet not found", anything unknown) is a
-  not-submitted failure: -32000 for a transaction, -32603 for a message, `PRIVY_SIGNING_FAILED` in onboarding, even
-  when its message reads like a decline. In onboarding, `safeContext.declinedIn` says where the user declined
+  that wraps `signRawHash` behind its own prompt is a decline too. Every other Privy error is a failure with
+  `outcome: "not-submitted"`, even when its message reads like a decline, and keeps a code of its own when Privy names
+  one: `mfa_required` or `missing_mfa_enrollment` is `PRIVY_MFA_REQUIRED`; a failed or timed-out MFA verification
+  (`missing_or_invalid_mfa`, `mfa_timeout`, retryable; `mfa_verification_max_attempts_reached`, not retryable) is
+  `PRIVY_MFA_FAILED`; `policy_violation` is `PRIVY_POLICY_DENIED`; `too_many_requests` or HTTP 429 is
+  `PRIVY_RATE_LIMITED`, retryable, with `retryAfterMs` when Privy gave one. Onboarding throws those codes. Through the
+  provider each is -32000 (transaction or message) with the code as `data.backendCode` and `data.retryable`, a rate
+  limit also with `category: "rate-limited"`, and `toCantonPrivyError` restores the code and `retryable`. Anything
+  else ("Wallet not found", unknown errors) is -32000 for a transaction, -32603 for a message, `PRIVY_SIGNING_FAILED`
+  in onboarding. In onboarding, `safeContext.declinedIn` says where the user declined
   (`app-confirm`, `privy-mfa`, or `app-sign-wrapper` for the app's own prompt around `signRawHash` rejecting with 4001).
 - A decline is not a failure: `isCantonPrivyUserRejection(error)` (root) is true for the provider's 4001 (the app's
   confirm resolved false, or the user cancelled Privy's MFA step) and onboarding's `USER_REJECTED`, and false for a
@@ -1174,7 +1180,9 @@ the member can. `approvalRequest` needs `privyServerWallets(client, { authorizat
 changes have no browser helper: approve them with a token, the app's key, or a signature made with Privy's own
 `generateAuthorizationSignature` over `approvalRequest(ticket)`.
 
-`policy.organization.actor` is asked, deny by default, for every call but `approvalRequest`, with `kind`
+`policy.organization.actor` is asked, deny by default, on `propose`, `status`, `approve`, `reject` and
+`resumeByIntent` (not on `createWallet`, `deadline`, `listIntents`, `recoverSigners`, `recoverChanges` or
+`approvalRequest`), with `kind`
 (`transaction`, `party`, `signers` or `change`), `caller`, the account or signer sets, and on `approve` the `approver`
 above. Every user ID it receives is canonical (no `did:privy:`). It decides who may propose, approve, reject or change
 the signers; the SDK enforces no signer policy of its own.

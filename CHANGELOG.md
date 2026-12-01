@@ -393,6 +393,9 @@ timestamp }` is `INVALID_SIGNING_REQUEST`). The actor hook receives `approver: {
 - A provider reports them as -32000 with `data.backendCode` (and, for a rate limit, `category: "rate-limited"` and
   `retryAfterMs`); a policy refusal also carries `category: "not-allowed"`. A `signMessage` refused this way is -32000,
   not -32603. `toCantonPrivyError` maps the `backendCode` back to the SDK code.
+- Their retryability crosses the wire too: `data.retryable` is true for a timed-out or wrong MFA code and a rate limit,
+  false for MFA max attempts, a missing MFA enrollment and a policy refusal, and `toCantonPrivyError` keeps it. Before,
+  a retryable MFA failure came back from `toCantonPrivyError` as `retryable: false`.
 - A `signMessage` signature is checked with canton-protocol's `verifyEd25519Signature` directly; the internal
   `verifyMessageSignature` wrapper is gone.
 

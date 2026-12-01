@@ -183,17 +183,21 @@ export function signingError<TContext>(
 
 /**
  * Privy's named signing failures (MFA, rate limit; see `privySignFailureError`) as wire data: the SDK code as
- * `backendCode`, and for a rate limit `category: "rate-limited"` with Privy's bounded `retryAfterMs`, so a dApp can tell
- * "complete MFA" and "retry later" from a generic failure. Never Privy's message or payload.
+ * `backendCode`, whether it may be retried as `retryable` (a timed-out or wrong MFA code may, the maximum attempts may
+ * not), and for a rate limit `category: "rate-limited"` with Privy's bounded `retryAfterMs`, so a dApp can tell
+ * "complete MFA" and "retry later" from a generic failure, and `toCantonPrivyError` restores the same error. Never
+ * Privy's message or payload.
  */
 function privyFailureData(error: CantonPrivyError): Readonly<{
   backendCode: string;
+  retryable: boolean;
   category?: "rate-limited";
   retryAfterMs?: number;
 }> {
-  if (error.code !== "PRIVY_RATE_LIMITED") return { backendCode: error.code };
+  const named = { backendCode: error.code, retryable: error.retryable };
+  if (error.code !== "PRIVY_RATE_LIMITED") return named;
   return {
-    backendCode: error.code,
+    ...named,
     category: "rate-limited",
     ...(error.retryAfterMs === undefined
       ? {}
