@@ -18,8 +18,6 @@ function sessionOver(
   return {
     storage,
     storageKey: KEY,
-    // Ignored now; kept so the test runs against the per-session write queue it replaced and fails there.
-    storageWrites: Promise.resolve(),
   } as unknown as SessionContext<PrivyCantonBrowserWallet>;
 }
 
@@ -68,7 +66,7 @@ describe("the remembered hint", () => {
     });
   });
 
-  it("goes on with no remembered hint when a pending write never settles", async () => {
+  it("reads the storage when the wait for pending writes times out", async () => {
     vi.useFakeTimers();
     const data = new Map<string, string>([
       [KEY, JSON.stringify({ "wallet-a": "alice" })],
@@ -79,7 +77,9 @@ describe("the remembered hint", () => {
       removeItem: () => {},
     };
     const session = sessionOver(hanging);
+    // Two writes that never settle: the chain takes two write timeouts, longer than the read's wait.
     rememberHint(session, "wallet-b", "bob");
+    rememberHint(session, "wallet-c", "carol");
     let answer: string | null | undefined;
     void rememberedHint(session, "wallet-a").then((hint) => {
       answer = hint;
@@ -87,6 +87,138 @@ describe("the remembered hint", () => {
     await vi.advanceTimersByTimeAsync(1_999);
     expect(answer).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1);
-    expect(answer).toBeNull();
+    expect(answer).toBe("alice");
+  });
+
+  it("writes another session's hint after a write that never settles", async () => {
+    vi.useFakeTimers();
+    const data = new Map<string, string>([
+      [KEY, JSON.stringify({ "wallet-x": "xavier" })],
+    ]);
+    let writes = 0;
+    const storage: CantonPrivyStorageLike = {
+      getItem: (key) => data.get(key) ?? null,
+      setItem: (key, value) => {
+        writes += 1;
+        // The first write (session A's) never settles and never lands.
+        if (writes === 1) return new Promise<void>(() => {});
+        data.set(key, value);
+      },
+      removeItem: () => {},
+    };
+    const a = sessionOver(storage);
+    const b = sessionOver(storage);
+    rememberHint(a, "wallet-a", "alice");
+    rememberHint(b, "wallet-b", "bob");
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(JSON.parse(data.get(KEY)!)).toEqual({ "wallet-x": "xavier" });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(JSON.parse(data.get(KEY)!)).toEqual({
+      "wallet-x": "xavier",
+      "wallet-b": "bob",
+    });
+    // The chain was cleaned up: a read no longer waits on the hung write.
+    let answer: string | null | undefined;
+    void rememberedHint(a, "wallet-b").then((hint) => {
+      answer = hint;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(answer).toBe("bob");
+  });
+
+  it("keeps the stored hints when the read before a write takes too long", async () => {
+    vi.useFakeTimers();
+    const data = new Map<string, string>([
+      [KEY, JSON.stringify({ "wallet-a": "alice" })],
+    ]);
+    let reads = 0;
+    const storage: CantonPrivyStorageLike = {
+      getItem: (key) => {
+        reads += 1;
+        // The write's read never answers; later reads do.
+        if (reads === 1) return new Promise<string | null>(() => {});
+        return data.get(key) ?? null;
+      },
+      setItem: (key, value) => {
+        data.set(key, value);
+      },
+      removeItem: () => {},
+    };
+    const session = sessionOver(storage);
+    rememberHint(session, "wallet-b", "bob");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(JSON.parse(data.get(KEY)!)).toEqual({ "wallet-a": "alice" });
+    let answer: string | null | undefined;
+    void rememberedHint(session, "wallet-a").then((hint) => {
+      answer = hint;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(answer).toBe("alice");
+  });
+
+  it("keeps the stored hints when the read before a write fails", async () => {
+    const data = new Map<string, string>([
+      [KEY, JSON.stringify({ "wallet-a": "alice" })],
+    ]);
+    let reads = 0;
+    const storage: CantonPrivyStorageLike = {
+      getItem: (key) => {
+        reads += 1;
+        if (reads === 1) throw new Error("storage unavailable");
+        if (reads === 2)
+          return Promise.reject(new Error("storage unavailable"));
+        return data.get(key) ?? null;
+      },
+      setItem: (key, value) => {
+        data.set(key, value);
+      },
+      removeItem: () => {},
+    };
+    const session = sessionOver(storage);
+    rememberHint(session, "wallet-b", "bob");
+    rememberHint(session, "wallet-c", "carol");
+    rememberHint(session, "wallet-d", "dave");
+    await expect(rememberedHint(session, "wallet-d")).resolves.toBe("dave");
+    expect(JSON.parse(data.get(KEY)!)).toEqual({
+      "wallet-a": "alice",
+      "wallet-d": "dave",
+    });
+  });
+
+  it("writes a first hint when the key holds nothing", async () => {
+    const storage = asyncStorage();
+    const session = sessionOver(storage);
+    rememberHint(session, "wallet-a", "alice");
+    await expect(rememberedHint(session, "wallet-a")).resolves.toBe("alice");
+    expect(JSON.parse(storage.data.get(KEY)!)).toEqual({ "wallet-a": "alice" });
+  });
+
+  it("keeps every session's hint when sessions interleave over a synchronous storage", async () => {
+    const data = new Map<string, string>();
+    const storage: CantonPrivyStorageLike = {
+      getItem: (key) => data.get(key) ?? null,
+      setItem: (key, value) => {
+        data.set(key, value);
+      },
+      removeItem: (key) => {
+        data.delete(key);
+      },
+    };
+    const a = sessionOver(storage);
+    const b = sessionOver(storage);
+    rememberHint(a, "wallet-a", "alice");
+    const readByB = rememberedHint(b, "wallet-a");
+    rememberHint(b, "wallet-b", "bob");
+    rememberHint(a, "wallet-a", "alice-2");
+    const readByA = rememberedHint(a, "wallet-b");
+    rememberHint(b, "wallet-c", "carol");
+    await expect(readByB).resolves.toBe("alice");
+    await expect(readByA).resolves.toBe("bob");
+    await expect(rememberedHint(b, "wallet-a")).resolves.toBe("alice-2");
+    expect(JSON.parse(data.get(KEY)!)).toEqual({
+      "wallet-a": "alice-2",
+      "wallet-b": "bob",
+      "wallet-c": "carol",
+    });
   });
 });
