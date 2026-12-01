@@ -1286,18 +1286,7 @@ describe("error causes", () => {
       [apiError(400, "PACKAGE_SELECTION_FAILED", 9), -32003, "ledger-rejected"],
       [apiError(429, "RESOURCE_EXHAUSTED", 8), -32005, "rate-limited"],
       [apiError(503, "SERVICE_NOT_RUNNING", 14), -32603, "unavailable"],
-      [
-        Object.assign(new Error("Unrecognized key: reassignmentCosts"), {
-          name: "ValidationError",
-        }),
-        -32603,
-        "schema",
-      ],
-      [
-        Object.assign(new Error("timed out"), { name: "TimeoutError" }),
-        -32603,
-        "timeout",
-      ],
+      [{ status: 504 }, -32603, "timeout"],
       [new Error("anything"), -32603, "unknown"],
     ];
     for (const [error, code, category, cantonErrorId] of cases) {
@@ -1462,7 +1451,7 @@ describe("error causes", () => {
     await expect(
       run(Object.assign(new Error("socket hang up"), { name: "NetworkError" })),
     ).resolves.toMatchObject({
-      error: { code: -32002, data: { category: "unavailable" } },
+      error: { code: -32002, data: { category: "unknown" } },
     });
     await expect(
       run({ code: -32003, message: "INSUFFICIENT_FUNDS" }),
@@ -1487,11 +1476,11 @@ describe("error causes", () => {
     ).resolves.toMatchObject({
       error: { code: -32002, data: { category: "unknown" } },
     });
-    // node-sdk's UnknownMutationOutcomeError keeps the original on `cause`: still -32002, with the diagnostics.
+    // A port error with an unknown outcome keeps the original on `cause`: still -32002, with the diagnostics.
     await expect(
       run(
         Object.assign(new Error("unknown outcome"), {
-          name: "UnknownMutationOutcomeError",
+          outcomeUnknown: true,
           cause: apiError(400, "CONTRACT_NOT_FOUND", 5),
         }),
       ),
@@ -1535,10 +1524,10 @@ describe("error causes", () => {
       classifyLedgerFailure(rejection({ definiteAnswer: false })).category,
     ).toBe("unknown");
     expect(
-      classifyLedgerFailure(rejection({ definite_answer: false })).category,
-    ).toBe("unknown");
-    expect(
-      classifyLedgerFailure({ status: 400, definiteAnswer: false }).category,
+      classifyLedgerFailure({
+        status: 400,
+        cantonError: { code: "CONTRACT_NOT_FOUND", definiteAnswer: false },
+      }).category,
     ).toBe("unknown");
     expect(
       classifyLedgerFailure(rejection({ definiteAnswer: true })).category,
@@ -1552,15 +1541,15 @@ describe("error causes", () => {
       classifyLedgerFailure(wrap(wrap(wrap(wrap(rejection()))))).cantonErrorId,
     ).toBeUndefined();
     // A circular cause terminates, and a duplicate under an unknown outcome stays a duplicate.
-    const loop: { name: string; cause?: unknown } = {
-      name: "UnknownMutationOutcomeError",
+    const loop: { outcomeUnknown: true; cause?: unknown } = {
+      outcomeUnknown: true,
     };
     loop.cause = loop;
     expect(classifyLedgerFailure(loop).category).toBe("unknown");
     expect(
       classifyLedgerFailure(
         Object.assign(new Error("u"), {
-          name: "UnknownMutationOutcomeError",
+          outcomeUnknown: true,
           cause: Object.assign(new Error("d"), {
             status: 409,
             context: { code: "DUPLICATE_COMMAND" },

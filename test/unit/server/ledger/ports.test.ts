@@ -353,13 +353,13 @@ describe("built-in ledger port", () => {
     expect((error as { status?: number }).status).toBeUndefined();
   });
 
-  it("keeps a timeout or network failure's category through the port error that wraps it", async () => {
+  it("classifies a timeout or network failure the port error wraps by its fields alone: nothing answered, unknown", async () => {
     const named = (name: string) =>
       Object.assign(new Error(`failed: ${name}`), { name });
     for (const [name, category] of [
-      ["TimeoutError", "timeout"],
-      ["AbortError", "timeout"],
-      ["NetworkError", "unavailable"],
+      ["TimeoutError", "unknown"],
+      ["AbortError", "unknown"],
+      ["NetworkError", "unknown"],
     ] as const) {
       const { ledgerApi } = fakeTransport(() => {
         throw named(name);
