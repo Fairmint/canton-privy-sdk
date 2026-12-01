@@ -1149,6 +1149,23 @@ describe("load and the returning visit", () => {
     );
   });
 
+  it("does not restore a stored party whose hint has surrounding whitespace: the load succeeds at choose-party", async () => {
+    const key = await createEd25519Key();
+    const t = await setup({
+      keys: [key],
+      existing: (k) => [`spaced ::${k.fingerprint}`],
+      partyPolicy: { storedPartyId: `spaced ::${key.fingerprint}` },
+    });
+    t.session.update(t.hook());
+    await t.session.load({ recoverPreferred: true });
+    expect(t.session.getSnapshot()).toMatchObject({
+      phase: "choose-party",
+      partyId: null,
+      error: null,
+    });
+    expect(t.purposes).not.toContain("recover-party");
+  });
+
   it("waits for the user when nothing is preferred, and without recoverPreferred", async () => {
     const t = await setup({ existing: (key) => [`alice::${key.fingerprint}`] });
     t.session.update(t.hook());

@@ -145,7 +145,8 @@ reason? }`), whenever a policy step refused the request. The trace holds no call
   either (a stray space is `charset`), and the browser session's `create` and `choose` take a hint exactly as given.
   Whitespace alone is still "partyHint is invalid". Spaces inside a hint are unchanged. A party made elsewhere whose
   hint has surrounding whitespace is still listed, but the session's `choose` refuses it with the new reason
-  `unsupported-hint` (it does not throw).
+  `unsupported-hint` (it does not throw), and `load({ recoverPreferred: true })` does not restore it (the session stays
+  at the party picker).
 - `docs/token-standard.md` no longer names particular registries beyond the two the SDK ships rules for.
 
 - **`@fairmint/canton-protocol` 0.2.0** (was 0.1.0), and the SDK's own copies of what it now provides are gone:

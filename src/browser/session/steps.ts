@@ -357,6 +357,9 @@ export function load<TWallet extends PrivyCantonBrowserWallet>(
       ...(ctx.partyPolicy ? { partyPolicy: ctx.partyPolicy } : {}),
     });
     if (!preferred) return;
+    // A preferred party made elsewhere whose hint has surrounding whitespace is not restored: the SDK refuses such a hint
+    // (as choose answers unsupported-hint), so the session stays at choose-party instead of failing the load.
+    if (hasSurroundingWhitespace(preferred.partyHint)) return;
     // A miss (the stored party is gone) leaves the session at choose-party: creating one is the user's action.
     const listedPreferred = listed.parties.find(
       (party) => party.partyId === preferred.partyId,
