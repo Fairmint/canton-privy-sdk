@@ -1,6 +1,6 @@
 /** The signers change's ticket, key-quorum update intent, status and read-back. */
 
-import { type AdapterApproval, readOrganizationApproval } from "./approval.js";
+import { type CheckedApproval, readOrganizationApproval } from "./approval.js";
 import { CantonPrivyError } from "../../core/errors.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import {
@@ -194,16 +194,14 @@ export function parseSignersTicket(
 }
 
 /**
- * One approval of a signers change: the app's key, or a distinct member of `from` with a JWT (and MFA token) or a
- * signature made within Privy's window (never quoted).
+ * One approval of a signers change: the app's key, a member of `from` with a JWT (and MFA token), or a signature made
+ * within Privy's window (never quoted; it names no member). A JWT is bound to its member by `bindApprovalCredential`.
  */
 export function readSignersApproval(
   ctx: Pick<SignersContext, "spec" | "now">,
   from: PrivyKeyQuorumOwner,
   value: unknown,
-):
-  | { readonly authorizationKey: true }
-  | { readonly userId: string; readonly adapter: AdapterApproval } {
+): { readonly authorizationKey: true } | CheckedApproval {
   if (
     isRecord(value) &&
     hasOnlyKeys(value, ["authorizationKey"]) &&
@@ -211,21 +209,34 @@ export function readSignersApproval(
   ) {
     return { authorizationKey: true };
   }
-  // The app's key is checked against the wallet Privy holds, once it is read; here only users are.
+  // The app's key is checked against the wallet Privy holds, once it is read; here only users and signatures are.
   const checked = readOrganizationApproval(
     from,
     value,
     { isMember: false, keyRef: "" },
     ctx.now(),
   );
-  if (checked.approver.kind !== "user") {
+  if (checked.approver.kind === "authorization-key") {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
       "approval.authorizationKey must be true.",
     );
   }
-  return { userId: checked.approver.userId, adapter: checked.adapter };
+  return checked;
+}
+
+/** What a signers or change actor hook is told about an approval (never the token or signature). */
+export function hookApproval(
+  approval: { readonly authorizationKey: true } | CheckedApproval,
+):
+  | { readonly userId: string }
+  | { readonly authorizationKey: true }
+  | { readonly signature: true } {
+  if ("authorizationKey" in approval) return { authorizationKey: true };
+  return approval.approver.kind === "user"
+    ? { userId: approval.approver.userId }
+    : { signature: true };
 }
 
 export async function readSignersIntent(

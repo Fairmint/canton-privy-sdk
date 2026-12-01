@@ -122,6 +122,58 @@ describe("createCantonPrivyBrowserSigner", () => {
     expect(s.signRawHash).not.toHaveBeenCalled();
   });
 
+  it("reports a confirm that throws, even with a decline code, as a failure, signing nothing", async () => {
+    for (const thrown of [
+      Object.assign(new Error("user rejected"), { code: 4001 }),
+      Object.assign(new Error("MFA canceled"), { code: "mfa_canceled" }),
+      Object.assign(new Error("MFA canceled"), { type: "client_error" }),
+      new Error("app bug"),
+    ]) {
+      const s = await setup();
+      s.confirm.mockRejectedValueOnce(thrown);
+      const tx = await buildPreparedTransaction({
+        partyId: s.key.partyId,
+        commandId: "cmd-1",
+      });
+      const error: unknown = await s.signer
+        .signPreparedTransaction({
+          preparedTransaction: tx.preparedTransaction,
+          preparedTransactionHash: tx.preparedTransactionHashHex,
+          hashingSchemeVersion: tx.hashingSchemeVersion,
+        })
+        .catch((caught: unknown) => caught);
+      expect(error).toMatchObject({
+        code: "PRIVY_SIGNING_FAILED",
+        outcome: "not-submitted",
+      });
+      expect(s.signRawHash).not.toHaveBeenCalled();
+    }
+  });
+
+  it("reports Privy's MFA cancel and a wrapper's 4001 around signRawHash as USER_REJECTED", async () => {
+    for (const [thrown, declinedIn] of [
+      [Object.assign(new Error("x"), { code: "mfa_canceled" }), "privy-mfa"],
+      [Object.assign(new Error("x"), { code: 4001 }), "app-sign-wrapper"],
+    ] as const) {
+      const s = await setup();
+      s.signRawHash.mockRejectedValueOnce(thrown);
+      const tx = await buildPreparedTransaction({
+        partyId: s.key.partyId,
+        commandId: "cmd-1",
+      });
+      await expect(
+        s.signer.signPreparedTransaction({
+          preparedTransaction: tx.preparedTransaction,
+          preparedTransactionHash: tx.preparedTransactionHashHex,
+          hashingSchemeVersion: tx.hashingSchemeVersion,
+        }),
+      ).rejects.toMatchObject({
+        code: "USER_REJECTED",
+        safeContext: { declinedIn },
+      });
+    }
+  });
+
   it("refuses a signature by another key", async () => {
     const s = await setup();
     const impostor = await createEd25519Key("mallory");

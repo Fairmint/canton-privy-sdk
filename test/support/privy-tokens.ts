@@ -93,3 +93,9 @@ export function signWebhook(
     "svix-signature": `v1,${signature}`,
   };
 }
+
+/**
+ * One token signer the fake Privy API's users share: `addUser`'s `jwt` is a real access token from it, so a
+ * `PrivyClient` built with `jwtVerificationKey: PRIVY_TOKENS.verificationKey` verifies it as Privy's own.
+ */
+export const PRIVY_TOKENS = createPrivyTokens();

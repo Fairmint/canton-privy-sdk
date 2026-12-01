@@ -439,14 +439,25 @@ describe("organization party: refusals", () => {
       status: "pending",
     });
     env.privy.adapter.authorizeIntent.mockClear();
+    // Bob approved already: his own token again is refused (a member approves once).
     await expect(
       approveCantonPrivyOrganizationParty({
         ...env.partyBase(BOB),
         ticket,
-        // Bob approved already: Carol's token under Bob's name would pass on Bob's earlier signed_at.
-        approval: { userId: BOB, jwt: JWTS[CAROL] as string },
+        approval: { userId: BOB, jwt: JWTS[BOB] as string },
       }),
     ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
+    // Carol's token under Bob's name is refused before that: the token is not Bob's.
+    await expect(
+      approveCantonPrivyOrganizationParty({
+        ...env.partyBase(BOB),
+        ticket,
+        approval: { userId: BOB, jwt: JWTS[CAROL] as string },
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
+    });
     expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
     expect(env.partyLedger.allocate).not.toHaveBeenCalled();
   });

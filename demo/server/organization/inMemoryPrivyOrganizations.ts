@@ -213,6 +213,18 @@ export class InMemoryPrivyOrganizations implements CantonPrivyServerWalletAdapte
     return this.#view(this.#intent(input.intentId));
   }
 
+  /**
+   * The user an access token names, as `privyServerWallets` verifies it locally (`utils().auth().verifyAccessToken`):
+   * the SDK binds a token approval to the member it names before Privy is asked.
+   */
+  async verifyUserJwt(input: {
+    readonly jwt: string;
+  }): Promise<{ readonly userId: string }> {
+    const userId = this.#sessions.get(input.jwt);
+    if (userId === undefined) throw new Error("invalid access token");
+    return { userId };
+  }
+
   /** One member's approval: Privy checks the token is a member's of the quorum the intent needs. */
   async authorizeIntent(input: {
     readonly intentId: string;

@@ -26,6 +26,7 @@ import {
   openSigners,
   organizationSpec,
   parseSignersTicket,
+  hookApproval,
   readSignersApproval,
   readSignersIntent,
   requireFoundWallet,
@@ -37,6 +38,7 @@ import {
   type AdapterApproval,
   assertApproverSigned,
   assertApproverUnsigned,
+  bindApprovalCredential,
 } from "./approval.js";
 import {
   type CantonPrivyOrganizationApproval,
@@ -122,9 +124,14 @@ export interface CantonPrivyOrganizationSignersActorInput {
   readonly to: PrivyKeyQuorumOwner;
   /** Privy's intent, for every action but `propose`. */
   readonly intentId?: string;
-  /** For `approve`: whose approval it is, a member of `from` (never the token). */
+  /**
+   * For `approve`: whose approval it is (never the token or signature): a member of `from` whose access token the SDK
+   * verified names them, the app's key, or a member's precomputed signature, which names no member.
+   */
   readonly approval?:
-    { readonly userId: string } | { readonly authorizationKey: true };
+    | { readonly userId: string }
+    | { readonly authorizationKey: true }
+    | { readonly signature: true };
 }
 
 /** What every signers call takes. */
@@ -299,6 +306,9 @@ export async function approveCantonPrivyOrganizationSigners(
   const ticket = parseSignersTicket(options.ticket, ctx, true);
   const approval = readSignersApproval(ctx, ticket.from, options.approval);
   const { signal } = options;
+  if (!("authorizationKey" in approval)) {
+    await bindApprovalCredential(ctx.adapter, ctx.spec.privy, approval, signal);
+  }
   await authorizeSignersActor(
     ctx,
     {
@@ -307,10 +317,7 @@ export async function approveCantonPrivyOrganizationSigners(
       from: ticket.from,
       to: ticket.to,
       intentId: ticket.intentId,
-      approval:
-        "userId" in approval
-          ? { userId: approval.userId }
-          : { authorizationKey: true },
+      approval: hookApproval(approval),
     },
     signal,
   );
@@ -318,8 +325,8 @@ export async function approveCantonPrivyOrganizationSigners(
   if (current.status !== "pending") {
     return signersStatus(ctx, ticket, current, signal);
   }
-  if ("userId" in approval) {
-    assertApproverUnsigned(current, { kind: "user", userId: approval.userId });
+  if (!("authorizationKey" in approval)) {
+    assertApproverUnsigned(current, approval.approver);
   }
   if (!sameQuorum(ctx.spec.keyQuorum, ticket.from)) {
     throw new CantonPrivyError(
@@ -336,7 +343,7 @@ export async function approveCantonPrivyOrganizationSigners(
   });
   assertSignersWallet(resolved.wallet, ticket);
   let approver: AdapterApproval;
-  if ("userId" in approval) {
+  if (!("authorizationKey" in approval)) {
     approver = approval.adapter;
   } else {
     if (!resolved.appKeyIsQuorumMember) {
@@ -360,12 +367,8 @@ export async function approveCantonPrivyOrganizationSigners(
       "Privy could not record the approval.",
       "wallet",
     );
-    if ("userId" in approval) {
-      assertApproverSigned(
-        answer,
-        { kind: "user", userId: approval.userId },
-        "wallet",
-      );
+    if (!("authorizationKey" in approval)) {
+      assertApproverSigned(answer, approval.approver, "wallet");
     }
     return answer;
   });

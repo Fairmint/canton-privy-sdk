@@ -1406,7 +1406,7 @@ await org.rejectTransaction({ caller: { userId: "did:privy:alice" }, ticket });
   To require n - m + 1 rejections instead, record each member's rejection in the app and allow `reject` only once
   enough did. A cap on proposals waiting at once is the app's too (`policy.organization.actor` for `propose`).
 - **Where members approve.** `approval: { userId, jwt }` relays the member's Privy access token to the server for that
-  one call (never stored, never in an error or event). A member may instead approve in Privy's dashboard; a resume
+  one call (never stored, never in an error or event), after the SDK verified locally that the token names `userId`. A member may instead approve in Privy's dashboard; a resume
   (a job, or Privy's `intent.executed` webhook) then executes it. Which one, and the UX around it, is the app's.
 - **Not supported.** Nested key quorums; intents for messages.
 

@@ -90,6 +90,7 @@ import {
   type FakeUser,
   type RecordedRequest,
 } from "../../support/privy-api.js";
+import { createPrivyTokens, PRIVY_TOKENS } from "../../support/privy-tokens.js";
 import { proposeOrganizationTransaction } from "../../support/privy-organization.js";
 
 const MINT_OFFER =
@@ -132,6 +133,7 @@ async function setup(
     fetch: api.fetch,
     maxRetries: 0,
     logLevel: "off",
+    jwtVerificationKey: PRIVY_TOKENS.verificationKey,
   });
   const authorizationKey = await privyNodeAuthorizationKey({
     keyRef: "stage",
@@ -814,6 +816,7 @@ describe("createPrivyAdapter over a fake Privy API", () => {
         },
         maxRetries: 0,
         logLevel: "off",
+        jwtVerificationKey: PRIVY_TOKENS.verificationKey,
       });
       const privy = createPrivyAdapter({
         client,
@@ -927,6 +930,7 @@ async function orgSetup(
     fetch: api.fetch,
     maxRetries: 0,
     logLevel: "off",
+    jwtVerificationKey: PRIVY_TOKENS.verificationKey,
   });
   const app = await generateP256KeyPair();
   const authorizationKey = await privyNodeAuthorizationKey({
@@ -2439,15 +2443,31 @@ describe("organization signers over a fake Privy API", () => {
     );
     expect(proposed.expiresAtMs).toBe(s.at + HOUR);
 
-    // A token Privy does not accept is its 401, without the token.
+    // A token the client's verifier does not accept (not Privy's signature) is refused locally, never relayed.
+    const authorized = s.api.calls("POST", /\/authorize$/u).length;
     const unknownJwt = "eyJunknown.payload-unknown-0123456789.signature-x";
     const refused: unknown = await approveCantonPrivyOrganizationSigners({
       ...s.signers(),
       ticket,
       approval: { userId: alice.userId, jwt: unknownJwt },
     }).catch((error: unknown) => error);
-    expect(refused).toMatchObject({ code: "PRIVY_UNAVAILABLE" });
+    expect(refused).toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
+    });
     expectNoSecrets(refused, [unknownJwt, alice.jwt, bob.jwt, APP_SECRET]);
+    // Bob's real access token relayed under Alice's name: verified, names Bob, refused before Privy counts Bob.
+    const relayed: unknown = await approveCantonPrivyOrganizationSigners({
+      ...s.signers(),
+      ticket,
+      approval: { userId: alice.userId, jwt: bob.jwt },
+    }).catch((error: unknown) => error);
+    expect(relayed).toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
+    });
+    expectNoSecrets(relayed, [alice.jwt, bob.jwt, APP_SECRET]);
+    expect(s.api.calls("POST", /\/authorize$/u)).toHaveLength(authorized);
 
     await expect(
       approveCantonPrivyOrganizationSigners({
@@ -2798,6 +2818,7 @@ describe("createPrivyNodeOrganizationQuorum", () => {
       fetch: api.fetch,
       maxRetries: 0,
       logLevel: "off",
+      jwtVerificationKey: PRIVY_TOKENS.verificationKey,
     });
     const create = (
       overrides: Partial<
@@ -3158,6 +3179,40 @@ describe("privyNodeAuthorizationKey", () => {
   });
 });
 
+describe("verifyUserJwt (createPrivyAdapter)", () => {
+  it("returns the user a real access token names, and refuses a foreign or expired one without quoting it", async () => {
+    const client = new PrivyClient({
+      appId: APP_ID,
+      appSecret: APP_SECRET,
+      logLevel: "off",
+      jwtVerificationKey: PRIVY_TOKENS.verificationKey,
+    });
+    const adapter = createPrivyAdapter({
+      client,
+      authorizationContext: () => undefined,
+    });
+    const token = PRIVY_TOKENS.accessToken("did:privy:alice");
+    await expect(adapter.verifyUserJwt!({ jwt: token })).resolves.toEqual({
+      userId: "did:privy:alice",
+    });
+    const foreign = createPrivyTokens().accessToken("did:privy:alice");
+    const expired = PRIVY_TOKENS.accessToken("did:privy:alice", {
+      expiresIn: -60,
+    });
+    for (const jwt of [foreign, expired, "not-a-jwt", ""]) {
+      const refused: unknown = await adapter.verifyUserJwt!({ jwt }).catch(
+        (error: unknown) => error,
+      );
+      expect(refused).toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        outcome: "not-submitted",
+      });
+      expect((refused as Error).cause).toBeUndefined();
+      if (jwt) expectNoSecrets(refused, [jwt]);
+    }
+  });
+});
+
 describe("createPrivyAdapter options", () => {
   it("refuses a missing client or authorizationContext", () => {
     const client = new PrivyClient({ appId: APP_ID, appSecret: APP_SECRET });
@@ -3275,7 +3330,7 @@ describe("approvals by signature and with MFA over a fake Privy API", () => {
       approveCantonPrivyOrganizationTransaction({
         ...s.base(alice.userId, wallet),
         ticket,
-        approval: { userId: alice.userId, signature, timestamp },
+        approval: { signature, timestamp },
       }),
     ).resolves.toMatchObject({ status: "pending", signed: 1, required: 2 });
     const authorizations = s.api.calls("POST", /\/authorize$/u);
@@ -3318,7 +3373,7 @@ describe("approvals by signature and with MFA over a fake Privy API", () => {
       approveCantonPrivyOrganizationTransaction({
         ...s.base(alice.userId, wallet),
         ticket: second,
-        approval: { userId: alice.userId, signature, timestamp },
+        approval: { signature, timestamp },
       }),
     ).rejects.toBeInstanceOf(CantonPrivyError);
     expect(s.api.intents.get(second.intentId)?.signers.size).toBe(0);

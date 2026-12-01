@@ -394,6 +394,14 @@ export function createFakePrivyOrganization(input: {
     getIntent: vi.fn<NonNullable<CantonPrivyServerWalletAdapter["getIntent"]>>(
       async ({ intentId }) => view(find(intentId)),
     ),
+    // Privy's access-token verification: the user a token names (`sub`, with `did:privy:` as Privy writes it).
+    verifyUserJwt: vi.fn<
+      NonNullable<CantonPrivyServerWalletAdapter["verifyUserJwt"]>
+    >(async ({ jwt }) => {
+      const userId = Object.keys(JWTS).find((id) => JWTS[id] === jwt);
+      if (userId === undefined) throw new Error("invalid access token");
+      return { userId };
+    }),
     authorizeIntent: vi.fn<
       NonNullable<CantonPrivyServerWalletAdapter["authorizeIntent"]>
     >(async (request) => {

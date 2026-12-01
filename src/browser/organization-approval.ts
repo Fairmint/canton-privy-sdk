@@ -12,7 +12,10 @@ import {
   type CantonPrivyOrganizationTicketCheck,
   readPrivyAuthorizationRequest,
 } from "../internal/organization-ticket.js";
-import { privySignFailureError } from "../internal/privy-decline.js";
+import {
+  classifyPrivySignRejection,
+  privySignFailureError,
+} from "../internal/privy-decline.js";
 
 /** What {@link signCantonPrivyOrganizationApproval} takes. */
 export interface SignCantonPrivyOrganizationApprovalOptions {
@@ -33,7 +36,7 @@ export interface SignCantonPrivyOrganizationApprovalOptions {
   readonly now?: () => number;
 }
 
-/** A member's approval to relay to the app's server: `approve(ticket, { userId, signature, timestamp })`. */
+/** A member's approval to relay to the app's server: `approve(ticket, { signature, timestamp })`. */
 export interface CantonPrivyOrganizationApprovalSignature {
   readonly signature: string;
   /** The signed request's timestamp, in Unix milliseconds: relay it unchanged. */
@@ -107,6 +110,20 @@ export async function signCantonPrivyOrganizationApproval(
   try {
     signed = await options.generateAuthorizationSignature(request.input);
   } catch (error) {
+    // The member cancelling Privy's prompt or MFA is a decline, never a retryable failure (as around signRawHash).
+    const rejection = classifyPrivySignRejection(error);
+    if (rejection !== "failure") {
+      throw new CantonPrivyError(
+        "USER_REJECTED",
+        "browser-sign",
+        "The member cancelled Privy's verification; nothing was signed.",
+        {
+          cause: error,
+          outcome: "not-submitted",
+          safeContext: { declinedIn: rejection.declinedIn },
+        },
+      );
+    }
     throw privySignFailureError(error);
   }
   const signature = isRecord(signed) ? signed["signature"] : undefined;

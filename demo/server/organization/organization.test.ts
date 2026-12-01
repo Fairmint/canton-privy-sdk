@@ -93,6 +93,23 @@ describe("the example app's checks", () => {
     expect(app.ledger.getState().parties).toHaveLength(0);
   });
 
+  it("refuses a member relaying another member's token under their own name, before Privy is asked", async () => {
+    const { app, org, ticket } = await pendingParty();
+    const authorize = vi.spyOn(app.privy, "authorizeIntent");
+
+    await expect(
+      app.organization(org, ALICE).approve(ticket, {
+        userId: ALICE.userId,
+        jwt: app.privy.signIn(BOB.userId),
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
+    });
+    expect(authorize).not.toHaveBeenCalled();
+    expect(app.ledger.getState().parties).toHaveLength(0);
+  });
+
   it("the app's signer policy refuses a change to a single signer before Privy is asked", async () => {
     const { app, org } = await pendingParty();
     const open = vi.spyOn(app.privy, "createKeyQuorumUpdateIntent");

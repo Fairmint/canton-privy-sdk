@@ -508,7 +508,7 @@ describe("intents opened under old signers", () => {
 });
 
 describe("approvals by signature and with MFA", () => {
-  it("approves with a member's signature of approvalRequest, telling the actor hook whose approval it is", async () => {
+  it("approves with a member's signature of approvalRequest, telling the actor hook it names no member", async () => {
     const env = await setup();
     const org = organization(env, env.quorum, ALICE);
     const ticket = await proposeRaw(org);
@@ -531,7 +531,6 @@ describe("approvals by signature and with MFA", () => {
     );
     await expect(
       org.approve(ticket, {
-        userId: ALICE,
         signature,
         timestamp: request.input.timestamp,
       }),
@@ -545,7 +544,7 @@ describe("approvals by signature and with MFA", () => {
     expect(env.authorizeActor).toHaveBeenCalledWith(
       expect.objectContaining({
         action: "approve",
-        approver: { kind: "user", userId: ALICE },
+        approver: { kind: "signature" },
       }),
     );
     expect(JSON.stringify(env.authorizeActor.mock.calls)).not.toContain(
@@ -576,10 +575,12 @@ describe("approvals by signature and with MFA", () => {
     const timestamp = request.input.timestamp;
     const signature = fakeApprovalSignature(ALICE, ticket.intentId, timestamp);
     const refusals = [
-      { userId: ALICE, signature, timestamp: timestamp - 6 * 60_000 },
-      { userId: ALICE, signature: "not base64!", timestamp },
+      { signature, timestamp: timestamp - 6 * 60_000 },
+      { signature: "not base64!", timestamp },
+      // A signature never names a member: the SDK cannot tell whose it is.
+      { userId: ALICE, signature, timestamp },
       { userId: MALLORY, signature, timestamp },
-      { userId: ALICE, signature, timestamp, jwt: JWTS[ALICE] },
+      { signature, timestamp, jwt: JWTS[ALICE] },
       { userId: ALICE, mfaToken: "mfa" },
       { authorizationKey: true, userId: ALICE },
     ];
@@ -714,12 +715,13 @@ describe("signCantonPrivyOrganizationApproval (/browser)", () => {
     });
     expect(Object.keys(approval).sort()).toEqual(["signature", "timestamp"]);
     expect(generateAuthorizationSignature).toHaveBeenCalledWith(request.input);
-    await expect(
-      org.approve(ticket, { userId: ALICE, ...approval }),
-    ).resolves.toMatchObject({ state: "pending", approvals: 1 });
+    await expect(org.approve(ticket, approval)).resolves.toMatchObject({
+      state: "pending",
+      approvals: 1,
+    });
   });
 
-  it("a member cannot relay another member's signature under their own userId", async () => {
+  it("a signature approval cannot name a member, so the actor hook is never told it is someone's", async () => {
     const { env, org, ticket, request } = await prepared();
     // Bob's own signature of the request, relayed by a caller who names Carol (both are members).
     const bobs = fakeApprovalSignature(
@@ -727,17 +729,56 @@ describe("signCantonPrivyOrganizationApproval (/browser)", () => {
       request.intentId,
       request.input.timestamp,
     );
+    env.privy.adapter.authorizeIntent.mockClear();
     await expect(
       org.approve(ticket, {
         userId: CAROL,
         signature: bobs,
         timestamp: request.input.timestamp,
-      }),
+      } as never),
     ).rejects.toMatchObject({
-      code: "SIGNER_PARTY_MISMATCH",
-      outcome: "unknown",
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
     });
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("reports a member cancelling Privy's prompt or MFA as USER_REJECTED, and a Privy failure as its code", async () => {
+    const { env, request, verified } = await prepared();
+    const cases: readonly [unknown, Record<string, unknown>][] = [
+      [
+        Object.assign(new Error("x"), { code: "mfa_canceled" }),
+        { code: "USER_REJECTED", safeContext: { declinedIn: "privy-mfa" } },
+      ],
+      [
+        Object.assign(new Error("MFA canceled"), { type: "client_error" }),
+        { code: "USER_REJECTED", safeContext: { declinedIn: "privy-mfa" } },
+      ],
+      [
+        Object.assign(new Error("x"), { code: 4001 }),
+        {
+          code: "USER_REJECTED",
+          safeContext: { declinedIn: "app-sign-wrapper" },
+        },
+      ],
+      [
+        Object.assign(new Error("x"), { code: "mfa_required" }),
+        { code: "PRIVY_MFA_REQUIRED", retryable: false },
+      ],
+      [new Error("network down"), { code: "PRIVY_SIGNING_FAILED" }],
+    ];
+    for (const [thrown, expected] of cases) {
+      const error: unknown = await signCantonPrivyOrganizationApproval({
+        request,
+        verified,
+        generateAuthorizationSignature: vi.fn(async () => {
+          throw thrown;
+        }),
+        now: env.now,
+      }).catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ ...expected, outcome: "not-submitted" });
+    }
   });
 
   it("signs nothing for another intent, another hash, or an expired request", async () => {
@@ -835,8 +876,26 @@ describe("organizationAction wire (backend)", () => {
         approver: { kind: "user", userId: ALICE },
       }),
     );
+    // A signature approval names no member.
+    const signed = await wire(env, {
+      action: "approve",
+      approver: { kind: "signature" },
+      ...operation(ticket),
+    });
+    expect(signed.body).toMatchObject({ result: { action: "approve" } });
+    expect(env.authorizeActor).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: "approve",
+        approver: { kind: "signature" },
+      }),
+    );
     for (const params of [
       { action: "approve", approver: { kind: "user" }, ...operation(ticket) },
+      {
+        action: "approve",
+        approver: { kind: "signature", userId: ALICE },
+        ...operation(ticket),
+      },
       {
         action: "approve",
         approver: { kind: "user", userId: "two words" },

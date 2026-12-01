@@ -374,7 +374,7 @@ export interface CantonPrivyOrganization<TCaller = unknown> {
    * The exact request a member signs to approve the proposal in their own browser (`signCantonPrivyOrganizationApproval`
    * in `/browser`, after `verifyCantonPrivyOrganizationTicket`), read from Privy's intent, which must be the ticket's
    * and pending (`STATE_CONFLICT` otherwise). Relay back only the signature and its timestamp, to
-   * `approve(ticket, { userId, signature, timestamp })`, within 5 minutes (`signBeforeMs`). Recommended over relaying
+   * `approve(ticket, { signature, timestamp })`, within 5 minutes (`signBeforeMs`). Recommended over relaying
    * a member's access token. Needs the adapter's `intentAuthorizationRequest` (`privyServerWallets(client, {
    * authorizationKey, appId })`). Asks no hook: approving is asked at `approve`.
    */

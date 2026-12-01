@@ -17,6 +17,7 @@ import {
 } from "@privy-io/node";
 
 import { fromHex, toHex, type TestKey } from "./index.js";
+import { PRIVY_TOKENS } from "./privy-tokens.js";
 
 export const APP_ID = "test-app";
 export const APP_SECRET = "privy-app-secret-0123456789abcdef-never-logged";
@@ -1040,12 +1041,13 @@ export function createFakePrivyApi(key: TestKey) {
       requests.filter(
         (request) => request.method === method && pattern.test(request.path),
       ),
-    /** A Privy user with a signing key, whose `jwt` the authenticate route accepts. */
+    /** A Privy user with a signing key, whose `jwt` (a real access token) the authenticate route accepts. */
     addUser: async (name: string): Promise<FakeUser> => {
       const pair = await generateP256KeyPair();
       const user: FakeUser = {
         userId: `did:privy:${name}`,
-        jwt: `eyJ${name}.payload-${name}-0123456789.signature-${name}`,
+        // A real access token (ES256, issuer privy.io, audience the app): verifiable with PRIVY_TOKENS.verificationKey.
+        jwt: PRIVY_TOKENS.accessToken(`did:privy:${name}`),
         publicKey: pair.publicKey,
         privateKey: pair.privateKey,
       };

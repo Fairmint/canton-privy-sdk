@@ -43,6 +43,7 @@ import {
   CAROL,
   HOUR,
   JWTS,
+  fakeApprovalSignature,
   MALLORY,
   NOW,
   setup,
@@ -734,26 +735,59 @@ describe("whose approval Privy counted", () => {
       approveCantonPrivyOrganizationSigners({
         ...env.signers(),
         ticket,
-        // Alice approved already: Bob's token under Alice's name would pass on Alice's earlier signed_at.
-        approval: { userId: ALICE, jwt: JWTS[BOB] as string },
+        // Alice approved already: her own token again is refused (a member approves once).
+        approval: { userId: ALICE, jwt: JWTS[ALICE] as string },
       }),
     ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
     expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
   });
 
-  it("refuses a member relaying another member's token under their own userId", async () => {
+  it("refuses a member relaying another member's token under their own userId, before the actor hook or Privy is asked", async () => {
     const env = await signersSetup();
     const ticket = await propose(env);
+    env.signersActor.mockClear();
+    env.privy.adapter.authorizeIntent.mockClear();
+    const refused: unknown = await approveCantonPrivyOrganizationSigners({
+      ...env.signers(),
+      ticket,
+      approval: { userId: ALICE, jwt: JWTS[BOB] as string },
+    }).catch((error: unknown) => error);
+    expect(refused).toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
+    });
+    expect(JSON.stringify(refused) + String(refused)).not.toContain(JWTS[BOB]);
+    expect(env.signersActor).not.toHaveBeenCalled();
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+  });
+
+  it("tells the actor hook a signature approval names no member, and refuses one that names a userId", async () => {
+    const env = await signersSetup();
+    const ticket = await propose(env);
+    const timestamp = env.now();
+    const signature = fakeApprovalSignature(BOB, ticket.intentId, timestamp);
     await expect(
       approveCantonPrivyOrganizationSigners({
         ...env.signers(),
         ticket,
-        approval: { userId: ALICE, jwt: JWTS[BOB] as string },
+        approval: { userId: ALICE, signature, timestamp } as never,
       }),
-    ).rejects.toMatchObject({
-      code: "SIGNER_PARTY_MISMATCH",
-      outcome: "unknown",
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    env.signersActor.mockClear();
+    await expect(
+      approveCantonPrivyOrganizationSigners({
+        ...env.signers(),
+        ticket,
+        approval: { signature, timestamp },
+      }),
+    ).resolves.toMatchObject({ status: "pending" });
+    expect(env.signersActor.mock.calls[0]?.[0]).toMatchObject({
+      action: "approve",
+      approval: { signature: true },
     });
+    expect(JSON.stringify(env.signersActor.mock.calls)).not.toContain(
+      signature,
+    );
   });
 });
 

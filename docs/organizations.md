@@ -303,11 +303,11 @@ attached a policy that allows it (`exportPrivyCantonKey`, [Exporting a key](reco
 
 `approve(ticket, approval)` takes one member's approval:
 
-| Approval                                         | Who signs                                              | What crosses the network     |
-| ------------------------------------------------ | ------------------------------------------------------ | ---------------------------- |
-| `{ userId, signature, timestamp }` (recommended) | the member, in their browser                           | a signature over one request |
-| `{ userId, jwt, mfaToken? }`                     | Privy, with the member's key exchanged for their token | the member's access token    |
-| `{ authorizationKey: true }`                     | the app's key, when it is a quorum member              | nothing                      |
+| Approval                                 | Who signs                                              | What crosses the network     |
+| ---------------------------------------- | ------------------------------------------------------ | ---------------------------- |
+| `{ signature, timestamp }` (recommended) | a member, in their browser                             | a signature over one request |
+| `{ userId, jwt, mfaToken? }`             | Privy, with the member's key exchanged for their token | the member's access token    |
+| `{ authorizationKey: true }`             | the app's key, when it is a quorum member              | nothing                      |
 
 By signature: the server hands the browser `org.approvalRequest(ticket)`; the browser checks the ticket against the
 intent it reads from Privy, shows what it does, signs, and relays only the signature:
@@ -331,17 +331,25 @@ const { signature, timestamp } = await signCantonPrivyOrganizationApproval({
   verified,
   generateAuthorizationSignature,
 });
-// POST { signature, timestamp } to the server, which calls org.approve(ticket, { userId, signature, timestamp })
+// POST { signature, timestamp } to the server, which calls org.approve(ticket, { signature, timestamp })
 ```
 
 Privy refuses a signature more than 5 minutes from its clock: sign and relay before `request.signBeforeMs`.
-`policy.organization.actor` receives `approver` (`{ kind: "user", userId }` or `{ kind: "authorization-key" }`) on
-`approve`: check the member is the caller, and decide who may use the app's key. `userId` is the caller's claim: Privy
-only checks the token or signature is some member's and is never told `userId`, so after Privy counts the approval the
-SDK requires Privy's answer to show that member signed, and fails with `SIGNER_PARTY_MISMATCH` (outcome `unknown`:
-Privy counted another member's approval; resume to read the intent) otherwise. A member approves once: naming a
-member who already signed the intent is `STATE_CONFLICT` before Privy is asked, since that member's earlier signature
-would otherwise cover whoever's token or signature was relayed under their name.
+`policy.organization.actor` receives `approver` on `approve` (signers and change hooks receive `approval`):
+
+- `{ kind: "user", userId }` for an access token. Privy counts whoever the token belongs to and is never told
+  `userId`, so before the hook or Privy is asked the SDK verifies the token locally (the adapter's `verifyUserJwt`,
+  `utils().auth().verifyAccessToken` in `privyServerWallets`) and requires it to name `userId`, with or without
+  `did:privy:`. A token that does not verify, or names another user, is `INVALID_SIGNING_REQUEST` (outcome
+  `not-submitted`) and is never relayed; an adapter without `verifyUserJwt` refuses every token approval. Check the
+  member is the caller. A member approves once: naming a member who already signed is `STATE_CONFLICT` before Privy
+  is asked, and Privy's answer must still show the member signed (`SIGNER_PARTY_MISMATCH`, outcome `unknown`).
+- `{ kind: "signature" }` for a signature. It names no member: the signature is made with a key Privy holds for the
+  member and never exposes, so neither the SDK nor the app can tell whose it is before Privy counts it. Decide whether
+  the caller may relay a member's signed approval; Privy counts it only as a quorum member's signature over exactly
+  this intent's request, made after Privy's own prompt. An approval `{ userId, signature, timestamp }` is refused
+  (`INVALID_SIGNING_REQUEST`). If the hook must judge the approving member themselves, approve with their token.
+- `{ kind: "authorization-key" }`: decide who may use the app's key.
 
 A signers change has no browser helper yet: `signCantonPrivyOrganizationApproval` takes a transaction or party
 proposal's `verifyCantonPrivyOrganizationTicket` result and refuses a signers change's `PATCH` request. Approve a

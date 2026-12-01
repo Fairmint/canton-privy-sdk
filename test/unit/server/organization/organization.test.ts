@@ -694,24 +694,159 @@ describe("approval over time (Privy intents)", () => {
     ).resolves.toMatchObject({ status: "pending" });
   });
 
-  it("refuses a member relaying another member's token under their own userId, and never reports it as theirs", async () => {
+  it("refuses a member relaying another member's token under their own userId, before the actor hook or Privy is asked", async () => {
     const env = await setup({ appKeyMember: false });
     const ticket = await propose(env);
+    env.authorizeActor.mockClear();
+    const refused: unknown = await approveCantonPrivyOrganizationTransaction({
+      ...env.base(ALICE),
+      ticket,
+      // Alice names herself, with Carol's token: Privy would count Carol.
+      approval: { userId: ALICE, jwt: JWTS[CAROL] as string },
+    }).catch((error: unknown) => error);
+    expect(refused).toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
+    });
+    const text = JSON.stringify(refused) + String(refused);
+    expect(text).not.toContain(JWTS[CAROL]);
+    expect(env.privy.adapter.verifyUserJwt).toHaveBeenCalledWith(
+      expect.objectContaining({ jwt: JWTS[CAROL] }),
+    );
+    expect(env.authorizeActor).not.toHaveBeenCalled();
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("refuses the concurrent race: two approvals naming Alice, the second with Bob's token, count only Alice", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await propose(env);
+    // Both read the intent with Alice unsigned before either is counted (the race the unsigned check cannot close):
+    // Alice's authorize waits for Bob's to arrive (or 50 ms, when it never does), and Bob's waits for Alice's to finish.
+    // Without the token's binding, Bob's answer then shows Alice's signed_at and the 2-of-3 threshold is met.
+    const original = env.privy.adapter.authorizeIntent.getMockImplementation()!;
+    let bobArrived!: () => void;
+    const bobArrives = new Promise<void>((resolve) => (bobArrived = resolve));
+    let aliceCounted!: () => void;
+    const aliceDone = new Promise<void>((resolve) => (aliceCounted = resolve));
+    env.privy.adapter.authorizeIntent.mockImplementation(async (request) => {
+      if (request.userJwt === JWTS[BOB]) {
+        bobArrived();
+        await aliceDone;
+        return original(request);
+      }
+      await Promise.race([
+        bobArrives,
+        new Promise((resolve) => setTimeout(resolve, 50)),
+      ]);
+      try {
+        return await original(request);
+      } finally {
+        aliceCounted();
+      }
+    });
+    const [mine, relayed] = await Promise.allSettled([
+      approveCantonPrivyOrganizationTransaction({
+        ...env.base(ALICE),
+        ticket,
+        approval: { userId: ALICE, jwt: JWTS[ALICE] as string },
+      }),
+      approveCantonPrivyOrganizationTransaction({
+        ...env.base(ALICE),
+        ticket,
+        approval: { userId: ALICE, jwt: JWTS[BOB] as string },
+      }),
+    ]);
+    expect(mine).toMatchObject({
+      status: "fulfilled",
+      value: { status: "pending" },
+    });
+    expect(relayed).toMatchObject({
+      status: "rejected",
+      reason: { code: "INVALID_SIGNING_REQUEST", outcome: "not-submitted" },
+    });
+    // Bob's token never reached Privy: only Alice's approval was counted, and the 2-of-3 threshold is not met.
+    expect(env.privy.adapter.authorizeIntent).toHaveBeenCalledTimes(1);
+    expect(env.privy.adapter.authorizeIntent).toHaveBeenCalledWith(
+      expect.objectContaining({ userJwt: JWTS[ALICE] }),
+    );
+    expect(
+      env.privy.adapter.authorizeIntent.mock.calls.some(
+        ([request]) => request.userJwt === JWTS[BOB],
+      ),
+    ).toBe(false);
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("binds a token to its member with or without did:privy:, and refuses a token the verifier does not accept", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await propose(env);
+    // Privy's verifier names Alice without the prefix; the approval names her without it too: both match canonically.
+    env.privy.adapter.verifyUserJwt.mockResolvedValueOnce({ userId: "alice" });
     await expect(
       approveCantonPrivyOrganizationTransaction({
         ...env.base(ALICE),
         ticket,
-        // Alice names herself, with Carol's token: Privy counts Carol.
-        approval: { userId: ALICE, jwt: JWTS[CAROL] as string },
+        approval: { userId: "alice", jwt: JWTS[ALICE] as string },
       }),
-    ).rejects.toMatchObject({
-      code: "SIGNER_PARTY_MISMATCH",
-      outcome: "unknown",
+    ).resolves.toMatchObject({ status: "pending" });
+    expect(env.authorizeActor).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: "approve",
+        approver: { kind: "user", userId: ALICE },
+      }),
+    );
+    // A verifier that refuses (an expired or foreign token): refused, never relayed, the verifier's error not quoted.
+    const counted = env.privy.adapter.authorizeIntent.mock.calls.length;
+    env.privy.adapter.verifyUserJwt.mockRejectedValueOnce(
+      new Error(`bad token ${JWTS[BOB]}`),
+    );
+    const refused: unknown = await approveCantonPrivyOrganizationTransaction({
+      ...env.base(BOB),
+      ticket,
+      approval: { userId: "bob", jwt: JWTS[BOB] as string },
+    }).catch((error: unknown) => error);
+    expect(refused).toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
     });
-    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    expect((refused as Error).cause).toBeUndefined();
+    expect(JSON.stringify(refused) + String(refused)).not.toContain(JWTS[BOB]);
+    expect(env.privy.adapter.authorizeIntent).toHaveBeenCalledTimes(counted);
+    // Bob's own token, named without the prefix: counted, and the threshold met.
+    await expect(
+      approveCantonPrivyOrganizationTransaction({
+        ...env.base(BOB),
+        ticket,
+        approval: { userId: "bob", jwt: JWTS[BOB] as string },
+      }),
+    ).resolves.toMatchObject({ status: "executed" });
   });
 
-  it("refuses a relay under the name of a member who already approved, before Privy counts it", async () => {
+  it("refuses a token approval when the adapter cannot verify tokens", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await propose(env);
+    const verify = env.privy.adapter.verifyUserJwt;
+    (env.privy.adapter as { verifyUserJwt?: unknown }).verifyUserJwt =
+      undefined;
+    try {
+      await expect(
+        approveCantonPrivyOrganizationTransaction({
+          ...env.base(ALICE),
+          ticket,
+          approval: { userId: ALICE, jwt: JWTS[ALICE] as string },
+        }),
+      ).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        outcome: "not-submitted",
+      });
+    } finally {
+      (env.privy.adapter as { verifyUserJwt?: unknown }).verifyUserJwt = verify;
+    }
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+  });
+
+  it("refuses a second approval by a member who already approved, before Privy counts it", async () => {
     const env = await setup({ appKeyMember: false });
     const ticket = await propose(env);
     await expect(
@@ -722,12 +857,11 @@ describe("approval over time (Privy intents)", () => {
       }),
     ).resolves.toMatchObject({ status: "pending" });
     const counted = env.privy.adapter.authorizeIntent.mock.calls.length;
-    // Alice approved already; Carol's token relayed under Alice's name would pass on Alice's earlier signed_at.
     await expect(
       approveCantonPrivyOrganizationTransaction({
         ...env.base(ALICE),
         ticket,
-        approval: { userId: ALICE, jwt: JWTS[CAROL] as string },
+        approval: { userId: ALICE, jwt: JWTS[ALICE] as string },
       }),
     ).rejects.toMatchObject({
       code: "STATE_CONFLICT",

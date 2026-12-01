@@ -185,12 +185,10 @@ async function route(request: Request, caller: Caller): Promise<Response> {
       readonly signature: string;
       readonly timestamp: number;
     };
+    // A signature names no member (whose it is cannot be told before Privy counts it): the actor hook judges the
+    // caller relaying it, and Privy counts it only as a quorum member's own signature over this intent's request.
     return Response.json(
-      await members.approve(ticket, {
-        userId: caller.userId,
-        signature,
-        timestamp,
-      }),
+      await members.approve(ticket, { signature, timestamp }),
     );
   }
   if (request.method === "POST" && verb === "reject") {

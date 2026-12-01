@@ -106,14 +106,8 @@ export function createCantonPrivyBrowserSigner(
             "Signing was cancelled.",
           );
         }
-        if (classifyPrivySignRejection(cause) !== "failure") {
-          throw new CantonPrivyError(
-            "USER_REJECTED",
-            "browser-sign",
-            "The user declined the app's signing prompt; nothing was signed.",
-            { cause, safeContext: { declinedIn: "app-confirm" } },
-          );
-        }
+        // A throw is the app failing, never the user declining, whatever it carries (CantonPrivyAppConfirm: a decline
+        // resolves false). Privy's decline codes are read around signRawHash only.
         throw new CantonPrivyError(
           "PRIVY_SIGNING_FAILED",
           "browser-sign",

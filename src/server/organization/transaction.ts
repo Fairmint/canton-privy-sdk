@@ -28,6 +28,7 @@ import { authorizeManagedIntent } from "../managed/seam.js";
 import {
   assertApproverSigned,
   assertApproverUnsigned,
+  bindApprovalCredential,
   type CantonPrivyOrganizationApproval,
   type CheckedApproval,
   readOrganizationApproval,
@@ -374,10 +375,12 @@ export type ApproveCantonPrivyOrganizationTransactionOptions<TAuth> =
  * asks the hook for `close` while the operation has not expired. Server only.
  *
  * `approval` is the app's own key (`{ authorizationKey: true }`, only when it is a quorum member), a member's Privy
- * access token (`{ userId, jwt, mfaToken? }`) or a member's signature of `approvalRequest(ticket)`
- * (`{ userId, signature, timestamp }`); Privy checks the token or signature is a member's, and the SDK then requires
- * that Privy's answer shows the named member signed (`SIGNER_PARTY_MISMATCH`, outcome `unknown`, otherwise). The actor hook is told
- * whose approval it is (`approver`). Tokens and signatures go to the adapter only.
+ * access token (`{ userId, jwt, mfaToken? }`, verified locally to name `userId` before the actor hook or Privy is asked:
+ * `INVALID_SIGNING_REQUEST`, outcome `not-submitted`, otherwise) or a member's signature of `approvalRequest(ticket)`
+ * (`{ signature, timestamp }`, naming no member). Privy checks the token or signature is a member's; for a token the SDK
+ * also requires Privy's answer to show the named member signed (`SIGNER_PARTY_MISMATCH`, outcome `unknown`). The actor
+ * hook is told whose approval it is (`approver`: `user`, `authorization-key` or `signature`). Tokens and signatures go
+ * to the adapter only.
  */
 export async function approveCantonPrivyOrganizationTransaction<TAuth>(
   options: ApproveCantonPrivyOrganizationTransactionOptions<TAuth>,
@@ -385,6 +388,12 @@ export async function approveCantonPrivyOrganizationTransaction<TAuth>(
   const org = await openOrganization(options, ["getIntent", "authorizeIntent"]);
   const stored = parseOrganizationTicket(options.ticket, org);
   const approver = readApprover(org, options.approval);
+  await bindApprovalCredential(
+    org.adapter,
+    org.spec.privy,
+    approver,
+    options.signal,
+  );
   const { ticket } = await authenticateOrganizationTicket(
     org,
     stored,

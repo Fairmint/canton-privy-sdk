@@ -42,6 +42,7 @@ import {
   type AdapterApproval,
   assertApproverSigned,
   assertApproverUnsigned,
+  bindApprovalCredential,
   type CantonPrivyOrganizationApproval,
 } from "./approval.js";
 import {
@@ -56,6 +57,7 @@ import {
 } from "./intent.js";
 import {
   organizationSpec,
+  hookApproval,
   readSignersApproval,
   requireFoundWallet,
   sameQuorum,
@@ -192,9 +194,14 @@ export interface CantonPrivyOrganizationChangeActorInput {
   readonly change: CantonPrivyOrganizationChange;
   /** Privy's intent, for every action but `propose`. */
   readonly intentId?: string;
-  /** For `approve`: whose approval it is, a member of `from` (never the token). */
+  /**
+   * For `approve`: whose approval it is (never the token or signature): a member of `from` whose access token the SDK
+   * verified names them, the app's key, or a member's precomputed signature, which names no member.
+   */
   readonly approval?:
-    { readonly userId: string } | { readonly authorizationKey: true };
+    | { readonly userId: string }
+    | { readonly authorizationKey: true }
+    | { readonly signature: true };
   /** The ticket came from `recoverChanges` and the app has not confirmed it as its own (see the ticket's field). */
   readonly recovered?: true;
 }
@@ -369,15 +376,15 @@ export async function approveCantonPrivyOrganizationChange(
   assertConfirmedOwnerMove(ticket);
   const approval = readSignersApproval(ctx, ticket.from, options.approval);
   const { signal } = options;
+  if (!("authorizationKey" in approval)) {
+    await bindApprovalCredential(ctx.adapter, ctx.spec.privy, approval, signal);
+  }
   await authorizeChangeActor(
     ctx,
     {
       ...actorBase(ticket),
       action: "approve",
-      approval:
-        "userId" in approval
-          ? { userId: approval.userId }
-          : { authorizationKey: true },
+      approval: hookApproval(approval),
     },
     signal,
   );
@@ -388,8 +395,8 @@ export async function approveCantonPrivyOrganizationChange(
   ) {
     return changeStatus(ctx, ticket, current, signal);
   }
-  if ("userId" in approval) {
-    assertApproverUnsigned(current, { kind: "user", userId: approval.userId });
+  if (!("authorizationKey" in approval)) {
+    assertApproverUnsigned(current, approval.approver);
   }
   // Privy holds `from` now, and the wallet is the ticket's, before the approval is counted.
   const resolved = await resolveManagedWallet(ctx.spec, {
@@ -406,7 +413,7 @@ export async function approveCantonPrivyOrganizationChange(
     signal,
   );
   let approver: AdapterApproval;
-  if ("userId" in approval) {
+  if (!("authorizationKey" in approval)) {
     approver = approval.adapter;
   } else {
     if (!resolved.appKeyIsQuorumMember) {
@@ -428,12 +435,8 @@ export async function approveCantonPrivyOrganizationChange(
       "Privy could not record the approval.",
       "wallet",
     );
-    if ("userId" in approval) {
-      assertApproverSigned(
-        answer,
-        { kind: "user", userId: approval.userId },
-        "wallet",
-      );
+    if (!("authorizationKey" in approval)) {
+      assertApproverSigned(answer, approval.approver, "wallet");
     }
     return answer;
   });

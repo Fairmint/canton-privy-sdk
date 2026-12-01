@@ -260,9 +260,19 @@ additionalSignerIds? }`); `auth` is the caller acting now; `authorizeSigners` an
   thrown. Approvals count the current members canonically; a proposal opened under replaced signers is closed
   (`STATE_CONFLICT`).
 - `approve(ticket, approval)` takes `{ authorizationKey: true }`, `{ userId, jwt, mfaToken? }` or
-  `{ userId, signature, timestamp }`, the signature over `approvalRequest(ticket)`; Privy's answer must show the named
+  `{ signature, timestamp }`, the signature over `approvalRequest(ticket)`; Privy's answer must show the named
   member signed (`SIGNER_PARTY_MISMATCH`), and a member who already signed is `STATE_CONFLICT`.
   `policy.organization.actor` receives `approver` on `approve` (wire op `approver` field).
+- A token approval is bound to its member before the actor hook or Privy is asked: the adapter's new
+  `verifyUserJwt` (`utils().auth().verifyAccessToken` in `privyServerWallets`) verifies the token locally and it must
+  name `userId` (canonically, with or without `did:privy:`); otherwise `INVALID_SIGNING_REQUEST`, outcome
+  `not-submitted`, and the token is never relayed. Two concurrent approvals naming one member could both pass the
+  `STATE_CONFLICT` check, and the second could relay another member's token past the hook's judgement of the named
+  member. An adapter without `verifyUserJwt` refuses token approvals.
+- A signature approval is `{ signature, timestamp }` and names no member: the SDK cannot tell whose signature it is
+  (Privy never exposes the member's key), so it no longer attributes one to a `userId` (`{ userId, signature,
+timestamp }` is `INVALID_SIGNING_REQUEST`). The actor hook receives `approver: { kind: "signature" }` (signers and
+  change hooks: `approval: { signature: true }`).
 - Webhooks and the sweep (ENG-2969): `resumeByIntent({ intentId, loadTicket })` resumes the proposal behind a verified
   delivery or a listed intent, re-reading the intent from Privy, idempotent through the replay claim (others answer
   `{ state: "claimed" }`). `listIntents({ status?, pendingMemberId?, cursor?, includeSuperseded? })` pages the
@@ -288,6 +298,12 @@ additionalSignerIds? }`); `auth` is the caller acting now; `authorizeSigners` an
 - `exportCantonPrivyKey({ wallet, exportWallet, confirm })` opens Privy's export modal after `confirm` with a new
   `export` intent; the key never reaches the app.
 - These map react-auth's MFA and API errors to `PRIVY_MFA_FAILED` and the codes above, `outcome: "not-submitted"`.
+- `signCantonPrivyOrganizationApproval` reports a member cancelling Privy's prompt or MFA (`mfa_canceled`, the MFA
+  `client_error`, a wrapper's 4001) as `USER_REJECTED` with `safeContext.declinedIn`, not a retryable
+  `PRIVY_SIGNING_FAILED`.
+- `createCantonPrivyBrowserSigner` reports a `confirm` that throws as `PRIVY_SIGNING_FAILED` (outcome
+  `not-submitted`) whatever code it carries, as `CantonPrivyAppConfirm` says (a decline resolves false); Privy's
+  decline codes are read around `signRawHash` only.
 
 **Docs, examples and live checks**
 

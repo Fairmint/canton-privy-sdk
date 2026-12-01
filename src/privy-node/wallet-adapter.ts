@@ -155,7 +155,10 @@ export interface PrivyAdapterOptions {
  *   (`intents.updateWallet`, `updatePolicy`, `createPolicyRule`, `updatePolicyRule` or `deletePolicyRule` with the
  *   change's own request, the body the core compares the intent against, and the expiry), `getIntent`,
  *   `authorizeIntent` (one member: a user's access token, with its MFA token as `user_auth`, a key reference's context,
- *   or a member's precomputed `{ signature, timestamp }` through `intents._authorize`; exactly one),
+ *   or a member's precomputed `{ signature, timestamp }` through `intents._authorize`; exactly one), `verifyUserJwt`
+ *   (`utils().auth().verifyAccessToken`, locally: the user an access token names, so the core binds a token to the
+ *   member it is relayed for before Privy counts it; any failure is one refusal that quotes neither the token nor
+ *   Privy's error),
  *   `intentAuthorizationRequest` (the intent's request as a member signs it, built with
  *   `formatRequestForAuthorizationSignature`; needs `appId`), `rejectIntent`, `listIntents` (`intents.list` by
  *   `resource_id`, `status` and `intent_type`, every page, at most 1,000 intents) and `listIntentPage` (one page of it,
@@ -784,6 +787,32 @@ export function createPrivyAdapter(
         "intent approval",
         tracked.failed,
       );
+    },
+
+    async verifyUserJwt({ jwt }) {
+      const refused = () =>
+        new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "The member's access token is not a valid Privy access token for this app (malformed, expired or signed by another key).",
+          { outcome: "not-submitted" },
+        );
+      if (typeof jwt !== "string" || !jwt) throw refused();
+      let claims: unknown;
+      try {
+        claims = await client.utils().auth().verifyAccessToken(jwt);
+      } catch {
+        // Never the token or Privy's error (it may quote a claim).
+        throw refused();
+      }
+      if (
+        !isRecord(claims) ||
+        typeof claims.user_id !== "string" ||
+        !claims.user_id
+      ) {
+        throw refused();
+      }
+      return { userId: claims.user_id };
     },
 
     async intentAuthorizationRequest({ intentId, timestamp, signal }) {

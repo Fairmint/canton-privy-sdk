@@ -5,7 +5,10 @@ import { canonicalPrivyUserId } from "../../core/privy-keys.js";
 import { PRIVY_AUTHORIZATION_SIGNATURE_WINDOW_MS } from "../../core/privy-limits.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import type { CantonPrivyOrganizationApprover } from "../backend/organization-op.js";
-import type { PrivyIntentRecord } from "../managed/types.js";
+import type {
+  CantonPrivyServerWalletAdapter,
+  PrivyIntentRecord,
+} from "../managed/types.js";
 import type { PrivyKeyQuorumOwner } from "../managed/types.js";
 import { validateRequiredString } from "../ledger-shared.js";
 
@@ -14,15 +17,19 @@ import { validateRequiredString } from "../ledger-shared.js";
  *
  * - `{ authorizationKey: true }`: the app's own key, only when it is a member of the quorum.
  * - `{ userId, jwt, mfaToken? }`: a member's Privy access token, which Privy exchanges for the member's signing key
- *   (`mfaToken` from the member's completed MFA, when their account requires it). The token is relayed to Privy.
- * - `{ userId, signature, timestamp }`: a member's own signature of `approvalRequest(ticket)`, made in their browser
- *   (`signCantonPrivyOrganizationApproval`); recommended, since no token leaves the member's device. `timestamp` is the
- *   request's `input.timestamp`, and Privy refuses it more than 5 minutes from its clock.
+ *   (`mfaToken` from the member's completed MFA, when their account requires it). Before anything is asked, the SDK
+ *   verifies the token locally (the adapter's `verifyUserJwt`) and requires it to name `userId` (with or without
+ *   `did:privy:`); otherwise the approval is refused (`INVALID_SIGNING_REQUEST`, outcome `not-submitted`) and the token
+ *   is never relayed. Privy counts whoever the token belongs to, so this binds the actor hook's `userId` to the member
+ *   Privy counts.
+ * - `{ signature, timestamp }`: a member's own signature of `approvalRequest(ticket)`, made in their browser
+ *   (`signCantonPrivyOrganizationApproval`), so no token leaves the member's device. `timestamp` is the request's
+ *   `input.timestamp`, and Privy refuses it more than 5 minutes from its clock. It names no member: the signature is by
+ *   a key Privy holds for the member and never exposes, so neither the SDK nor the app can tell whose it is before
+ *   Privy counts it. The actor hook is told `{ kind: "signature" }` and judges whether the caller may relay a member's
+ *   signed approval; Privy counts it only when it is a quorum member's signature over this intent's request.
  *
- * `userId` is a member of the quorum (with or without `did:privy:`). Privy checks only that the token or signature is
- * some member's, and is never told `userId`; so once Privy counted the approval, the SDK requires that member's own
- * `signed_at` in Privy's answer, and fails with `SIGNER_PARTY_MISMATCH` (outcome `unknown`: Privy counted someone's
- * approval) when it is not. Tokens and signatures go to Privy only, never into an error or the actor hook.
+ * Tokens and signatures go to Privy only, never into an error or the actor hook.
  */
 export type CantonPrivyOrganizationApproval =
   | { readonly authorizationKey: true }
@@ -32,7 +39,6 @@ export type CantonPrivyOrganizationApproval =
       readonly mfaToken?: string;
     }
   | {
-      readonly userId: string;
       readonly signature: string;
       readonly timestamp: number;
     };
@@ -59,8 +65,9 @@ const SIGNATURE = /^[A-Za-z0-9+/]{1,1024}={0,2}$/u;
 
 /**
  * Checks an approval against `quorum` (the members who must approve now) before anything is asked: the app's key must
- * be a member (`appKey` when it is), a user a member, with a well-formed token or a signature made within Privy's
- * 5-minute window of `nowMs`. `INVALID_SIGNING_REQUEST` otherwise, never quoting a token or signature.
+ * be a member (`appKey` when it is), a user a member with a well-formed token, or a signature made within Privy's
+ * 5-minute window of `nowMs`. `INVALID_SIGNING_REQUEST` otherwise, never quoting a token or signature. A token is bound
+ * to its member by {@link bindApprovalCredential}, which every approval runs before the actor hook is asked.
  */
 export function readOrganizationApproval(
   quorum: PrivyKeyQuorumOwner,
@@ -72,7 +79,7 @@ export function readOrganizationApproval(
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
   if (!isRecord(value)) {
     throw invalid(
-      "approval is { authorizationKey: true }, { userId, jwt, mfaToken? } or { userId, signature, timestamp }.",
+      "approval is { authorizationKey: true }, { userId, jwt, mfaToken? } or { signature, timestamp }.",
     );
   }
   if (hasOnlyKeys(value, ["authorizationKey"])) {
@@ -90,10 +97,13 @@ export function readOrganizationApproval(
     });
   }
   if ("signature" in value || "timestamp" in value) {
-    if (!hasOnlyKeys(value, ["userId", "signature", "timestamp"])) {
+    if ("userId" in value) {
       throw invalid(
-        "A signature approval is { userId, signature, timestamp }.",
+        "A signature approval names no member ({ signature, timestamp }): the SDK cannot tell whose signature it is, so it never attributes one to a userId.",
       );
+    }
+    if (!hasOnlyKeys(value, ["signature", "timestamp"])) {
+      throw invalid("A signature approval is { signature, timestamp }.");
     }
     const { signature, timestamp } = value;
     if (typeof signature !== "string" || !SIGNATURE.test(signature)) {
@@ -109,17 +119,16 @@ export function readOrganizationApproval(
         "approval.timestamp must be the signed request's timestamp, within 5 minutes of now (sign a fresh approvalRequest).",
       );
     }
-    const userId = memberOf(quorum, value["userId"]);
     return Object.freeze({
       adapter: Object.freeze({
         signature: Object.freeze({ signature, timestamp }),
       }),
-      approver: Object.freeze({ kind: "user", userId }),
+      approver: Object.freeze({ kind: "signature" }),
     });
   }
   if (!hasOnlyKeys(value, ["userId", "jwt", "mfaToken"])) {
     throw invalid(
-      "approval is { authorizationKey: true }, { userId, jwt, mfaToken? } or { userId, signature, timestamp }.",
+      "approval is { authorizationKey: true }, { userId, jwt, mfaToken? } or { signature, timestamp }.",
     );
   }
   const { mfaToken } = value;
@@ -172,11 +181,10 @@ function memberOf(quorum: PrivyKeyQuorumOwner, value: unknown): string {
 }
 
 /**
- * After Privy counted an approval: a user's approval must show that member's own `signed_at` in Privy's answer, since
- * Privy is never told who the app says approves and checks only that the token or signature is some member's. Without
- * this, a member could relay another member's token or signature under their own `userId`, and the actor hook would
- * have authorized the wrong person. `SIGNER_PARTY_MISMATCH` otherwise (never quoting an ID). The app's own key needs no
- * check: the app chose it.
+ * After Privy counted an approval: a user's approval must show that member's own `signed_at` in Privy's answer. The
+ * token was already bound to the member before Privy was asked ({@link bindApprovalCredential}); this is a second check
+ * of Privy's answer. `SIGNER_PARTY_MISMATCH` otherwise (never quoting an ID). The app's own key and a signature (which
+ * names no member) need no check.
  */
 export function assertApproverSigned(
   record: PrivyIntentRecord,
@@ -206,10 +214,10 @@ function memberSigned(record: PrivyIntentRecord, userId: string): boolean {
 }
 
 /**
- * Before Privy is asked to count an approval: the named member must not have signed the intent already. Otherwise
- * {@link assertApproverSigned} would pass on that member's earlier `signed_at` while Privy counted whoever's token or
- * signature was relayed under their name. A member approves once; `STATE_CONFLICT` (nothing asked, nothing submitted)
- * otherwise. The app's own key needs no check: the app chose it.
+ * Before Privy is asked to count an approval: the named member must not have signed the intent already (a member
+ * approves once; `STATE_CONFLICT`, nothing asked, nothing submitted, otherwise). This is not what binds a token to its
+ * member: two concurrent approvals can both pass it, which is why {@link bindApprovalCredential} verifies the token
+ * itself first. The app's own key and a signature need no check.
  */
 export function assertApproverUnsigned(
   record: PrivyIntentRecord,
@@ -224,4 +232,65 @@ export function assertApproverUnsigned(
     "The named member already approved this intent: a member approves once.",
     { safeContext: { intentId: record.intentId }, outcome: "not-submitted" },
   );
+}
+
+/**
+ * Binds a `{ userId, jwt }` approval's token to its member before anything is asked: the adapter verifies the token
+ * locally (`verifyUserJwt`) and the user it names must be the approval's `userId`, compared canonically (with or
+ * without `did:privy:`). Privy counts whoever the token belongs to and is never told `userId`, and the actor hook judges
+ * `userId`; a check of Privy's answer afterwards cannot undo a counted approval, and two concurrent approvals naming
+ * one member can both pass {@link assertApproverUnsigned}. So a token that is not the named member's is never relayed.
+ *
+ * `INVALID_SIGNING_REQUEST` (outcome `not-submitted`) for an adapter without `verifyUserJwt`, a token it does not
+ * accept, or one naming another user; never quoting the token, the verifier's error or either ID. The app's key and a
+ * signature (which names no member) need nothing here.
+ */
+export async function bindApprovalCredential(
+  adapter: Pick<CantonPrivyServerWalletAdapter, "verifyUserJwt">,
+  thisArg: unknown,
+  approval: {
+    readonly adapter: AdapterApproval;
+    readonly approver: CantonPrivyOrganizationApprover;
+  },
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  if (!("userJwt" in approval.adapter)) return;
+  const refuse = (message: string) =>
+    new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message, {
+      outcome: "not-submitted",
+    });
+  if (approval.approver.kind !== "user") {
+    throw refuse("An approval with an access token names its member.");
+  }
+  if (typeof adapter.verifyUserJwt !== "function") {
+    throw refuse(
+      "Approvals with an access token need an adapter that verifies it (verifyUserJwt; privyServerWallets has it).",
+    );
+  }
+  signal?.throwIfAborted();
+  let named: unknown;
+  try {
+    const answer: unknown = await adapter.verifyUserJwt.call(thisArg, {
+      jwt: approval.adapter.userJwt,
+      ...(signal ? { signal } : {}),
+    });
+    named = isRecord(answer) ? answer["userId"] : undefined;
+  } catch {
+    // Never the verifier's error: it may quote the token or a claim.
+    signal?.throwIfAborted();
+    throw refuse(
+      "The member's access token could not be verified: it is not a valid Privy access token for this app.",
+    );
+  }
+  signal?.throwIfAborted();
+  if (
+    typeof named !== "string" ||
+    !canonicalPrivyUserId(named) ||
+    canonicalPrivyUserId(named) !==
+      canonicalPrivyUserId(approval.approver.userId)
+  ) {
+    throw refuse(
+      "The access token is not the named member's: an approval relays only that member's own token.",
+    );
+  }
 }

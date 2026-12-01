@@ -34,7 +34,7 @@ import type {
   CantonPrivyServerWalletAuth,
   ManagedWalletConfig,
 } from "../managed/types.js";
-import { assertApproverUnsigned } from "./approval.js";
+import { assertApproverUnsigned, bindApprovalCredential } from "./approval.js";
 import {
   callIntentAdapter,
   findReusableRawSignIntent,
@@ -348,6 +348,12 @@ export async function approveCantonPrivyOrganizationParty<TAuth>(
     "authorizeIntent",
   ]);
   const approver = readApprover(org, options.approval);
+  await bindApprovalCredential(
+    org.adapter,
+    org.spec.privy,
+    approver,
+    options.signal,
+  );
   return recoverOrganizationParty(org, stored, options.signal, async () => {
     const { ticket } = await authenticateOrganizationTicket(
       org,

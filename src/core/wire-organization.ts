@@ -26,14 +26,15 @@ export interface OrganizationActionWire {
     readonly kind?: "transaction" | "party";
     /**
      * For `approve` only: whose approval it is, which `policy.organization.actor` receives as `approver`. The app's own
-     * key (`authorization-key`), or a member's (`user`, the Privy user ID as the organization's signers declare it;
-     * caller-asserted here: Privy checks only that the token or signature is some member's, and the SDK fails the
-     * approval with `SIGNER_PARTY_MISMATCH` unless Privy's answer then shows this member signed; the app checks the
-     * member is the caller). Absent: the hook is not told.
+     * key (`authorization-key`); a member's access token (`user`, the Privy user ID as the organization's signers
+     * declare it: the SDK verified the token names this member before sending this, and the app checks the member is
+     * the caller); or a member's precomputed signature (`signature`, naming no member: neither the SDK nor the app can
+     * tell whose signature it is before Privy counts it). Absent: the hook is not told.
      */
     readonly approver?:
       | { readonly kind: "authorization-key" }
-      | { readonly kind: "user"; readonly userId: string };
+      | { readonly kind: "user"; readonly userId: string }
+      | { readonly kind: "signature" };
     readonly operationId: string;
     readonly requestId: string;
     readonly bindingToken: string;
@@ -84,7 +85,7 @@ export type PrivyAuthorizationJson =
  * Privy's `useAuthorizationSignature().generateAuthorizationSignature`): `server.organization(spec).approvalRequest()`
  * builds it from the intent Privy holds, and `signCantonPrivyOrganizationApproval` (`/browser`) signs it after checking
  * it is the intent of the ticket `verifyCantonPrivyOrganizationTicket` verified. The signature and `input.timestamp` go
- * back to `approve(ticket, { userId, signature, timestamp })`. It holds no secret.
+ * back to `approve(ticket, { signature, timestamp })`. It holds no secret.
  */
 export interface PrivyAuthorizationRequest {
   /** The Privy intent it approves. */

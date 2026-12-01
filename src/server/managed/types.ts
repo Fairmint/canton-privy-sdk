@@ -411,6 +411,18 @@ export interface CantonPrivyServerWalletAdapter {
     readonly signal?: AbortSignal;
   }) => Promise<PrivyIntentRecord>;
   /**
+   * Verifies a member's Privy access token locally (`utils().auth().verifyAccessToken`: signature against the app's
+   * verification key, issuer `privy.io`, audience the app ID, not expired) and returns the user it names (`sub`, as
+   * Privy writes it). The core asks it before relaying a `{ userId, jwt }` approval, and refuses the approval unless the
+   * token names that member: Privy counts whoever the token belongs to and is never told `userId`. Throws (anything)
+   * for a token it does not accept; the core then refuses without quoting the token or the error. Required for
+   * approvals with an access token (`privyServerWallets` has it); without it they are refused.
+   */
+  readonly verifyUserJwt?: (input: {
+    readonly jwt: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<{ readonly userId: string }>;
+  /**
    * The exact request a member signs to approve an intent elsewhere (a browser, with Privy's
    * `generateAuthorizationSignature`): the intent's `request_details`, its ID, the app ID and its custom expiry, at
    * `timestamp`, serialized with `@privy-io/node`'s `formatRequestForAuthorizationSignature`. Returns the intent it

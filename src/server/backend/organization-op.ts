@@ -25,7 +25,9 @@ import type {
 /** Whose approval an `approve` is, as `policy.organization.actor` receives it (`approver`). */
 export type CantonPrivyOrganizationApprover =
   | { readonly kind: "authorization-key" }
-  | { readonly kind: "user"; readonly userId: string };
+  | { readonly kind: "user"; readonly userId: string }
+  /** A member's precomputed signature: it names no member (the SDK cannot tell whose signature it is). */
+  | { readonly kind: "signature" };
 
 /** The `policy.organization.actor` hook: exactly true, or 4100 with `submitted: false`. */
 export async function assertActor<TAuth>(
@@ -280,13 +282,16 @@ export async function organizationAction<TAuth>(
   };
 }
 
-/** The `approve` action's `approver`: the app's key, or a member's Privy user ID (bounded, one line); else undefined. */
+/** The `approve` action's `approver`: the app's key, a member's Privy user ID (bounded, one line), or a signature; else undefined. */
 function readApprover(
   value: unknown,
 ): CantonPrivyOrganizationApprover | undefined {
   if (!isRecord(value)) return undefined;
   if (hasOnlyKeys(value, ["kind"]) && value["kind"] === "authorization-key") {
     return Object.freeze({ kind: "authorization-key" });
+  }
+  if (hasOnlyKeys(value, ["kind"]) && value["kind"] === "signature") {
+    return Object.freeze({ kind: "signature" });
   }
   const userId = value["userId"];
   if (
