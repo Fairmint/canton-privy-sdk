@@ -45,6 +45,12 @@ The same runs also passed, without a separate update ID on this page:
 - The app secret alone refused for a quorum-owned wallet: 401, and 403 on an owner change.
 - Privy enforcing a wallet's `policy_ids` on canton raw signing (`PRIVY_POLICY_DENIED`).
 
+Observed in the same runs:
+
+- Approvals count from Privy's `signed_at`.
+- Privy names intent members without `did:privy:` while quorums carry it; the SDK compares both forms as one.
+- Privy leaves open intents pending after a quorum change until they expire.
+
 ## Not verified live yet
 
 - **Rejecting an intent with a JSON body.** `@privy-io/node` 0.42's `intents.reject` sends no body and Privy answers 415. The `/privy-node` adapter sends `{}`. That fix is tested against the test suite's fake Privy only.

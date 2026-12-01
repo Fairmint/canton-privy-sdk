@@ -128,6 +128,8 @@ What each option does:
   verified Privy identity. Add your own check that the party is theirs.
 - `policy.commands` decides what may be prepared. `tokenStandardPolicy()` allows the token-standard and CNTN registry
   actions with their argument checks. Add your own Daml choices with `allowChoices` ([token-standard.md](token-standard.md)).
+  It is also the default when `policy.commands` is omitted: the actions in `DEFAULT_TOKEN_ACTIONS` (the CNTN actions
+  and `lock.release`). Any other command needs an explicit rule.
 - `privy` (Privy's server-wallet API) is needed only for server wallets and organizations; see below.
 
 For more than one server instance, also pass a shared `replayStore` ([replay-stores.md](replay-stores.md)).
@@ -206,6 +208,8 @@ const provider = await canton.connect(wallet, { partyId });
 ```
 
 - `getHeaders` returns Privy's access token and identity token as the headers `verifyPrivyRequest` reads.
+- `connectCantonPrivy` reads the route's `GET` once: protocol version, audience, network and whether it creates
+  parties. You never pass them by hand.
 - `user` is `usePrivy().user`; `signRawHash` is `useSignRawHash().signRawHash` from Privy's `extended-chains` entry.
 - `confirm(intent, { signal })` is your dialog. It resolves `true` to approve. `createCantonPrivyConfirmQueue()` gives a
   framework-free queue to drive it.
