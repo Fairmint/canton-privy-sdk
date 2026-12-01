@@ -1,7 +1,7 @@
 /**
  * The backend's rules for the `canton-privy-note` package (`daml/Note.daml`): what a caller may sign and what the
- * approval prompt says. An app writes these next to its own Daml package and passes them to `allowChoices` (the
- * command policy) and, for the prompt, to `describeCantonPrivySigningIntent` as `describers`.
+ * approval prompt says. An app writes these next to its own Daml package, passes them to `allowChoices` (the command
+ * policy) and, for the prompt, passes the choice rule to `describeCantonPrivySigningIntent` in `describers`.
  *
  * Only types are imported, so the rules are plain data the server and the browser can both load.
  */
@@ -82,5 +82,8 @@ export const noteEditRule: CantonRule & CantonChoiceDescriber = {
   disclosed: [],
 };
 
-/** Every rule of the example: pass to `allowChoices(NOTE_RULES)`, and as `describers` for the prompt. */
+/**
+ * Every rule of the example: pass to `allowChoices(NOTE_RULES)`. For the prompt pass `[noteEditRule]` as `describers`:
+ * `CantonRule.choice` is optional, so a `CantonRule[]` is not a `CantonChoiceDescriber[]`.
+ */
 export const NOTE_RULES: readonly CantonRule[] = [noteCreateRule, noteEditRule];
