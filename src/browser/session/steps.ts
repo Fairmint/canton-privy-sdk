@@ -11,6 +11,7 @@ import {
   type CantonPrivyPartyPolicy,
   preferredCantonPrivyParty,
 } from "../../internal/party-choice.js";
+import { hasSurroundingWhitespace } from "../../internal/identifier.js";
 import type { CantonPrivyPartyLookup } from "../../provider/onboarding.js";
 import type { PrivyCantonBrowserWallet } from "../user-wallet.js";
 import type { SessionContext } from "./context.js";
@@ -464,6 +465,11 @@ export function choose<TWallet extends PrivyCantonBrowserWallet>(
   // The listed hint exactly: a hint is never trimmed.
   const row = rows.find((candidate) => candidate.partyHint === hint);
   if (!row) return Promise.resolve(refused("unknown-party"));
+  // A party made elsewhere with surrounding whitespace in its hint: listed, but the SDK refuses such a hint (onboarding
+  // and the backend's lookup would), so choosing it is refused here rather than thrown later.
+  if (hasSurroundingWhitespace(row.partyHint)) {
+    return Promise.resolve(refused("unsupported-hint"));
+  }
   // A `missing` row is looked up again, not refused up front: the party may have appeared since.
   return runStep(session, "choose-party", async (scope) => {
     const wallet = selectedWallet(session);
