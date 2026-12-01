@@ -6,7 +6,7 @@
  *
  * Server only.
  */
-import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-protocol/party";
+import { encodeCantonPublicKey } from "@fairmint/canton-protocol/party";
 import {
   cantonPrivyOrganizationTokenActions,
   createCantonPrivyServer,
@@ -120,8 +120,8 @@ export class OrganizationApp {
           const org = byParty(claimed.partyId);
           if (
             !org ||
-            normalizeEd25519PublicKeyForCanton(claimed.publicKeyDer) !==
-              normalizeEd25519PublicKeyForCanton(org.publicKeyDer) ||
+            encodeCantonPublicKey(claimed.publicKeyDer) !==
+              encodeCantonPublicKey(org.publicKeyDer) ||
             (auth.userId !== RESUME_JOB.userId && !isMember(org, auth))
           ) {
             return null;

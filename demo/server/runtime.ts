@@ -6,7 +6,7 @@ import {
 } from "@fairmint/canton-privy-sdk";
 import {
   fingerprintEd25519PublicKey,
-  normalizeEd25519PublicKeyForCanton,
+  encodeCantonPublicKey,
 } from "@fairmint/canton-protocol/party";
 import {
   type CantonPrivyRpcResponse,
@@ -186,9 +186,7 @@ export class SimulationRuntime {
         outcome: "executed",
         updateId: result.tx.payload.updateId,
       },
-      signer: this.#signer(
-        normalizeEd25519PublicKeyForCanton(account.publicKey),
-      ),
+      signer: this.#signer(encodeCantonPublicKey(account.publicKey)),
     };
   }
 

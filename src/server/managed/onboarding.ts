@@ -1,6 +1,6 @@
 /** A managed wallet's party onboarding, in process. */
 
-import { buildExternalPartyId } from "@fairmint/canton-protocol/party";
+import { assertPartyHint } from "@fairmint/canton-protocol/party";
 import { CantonPrivyError } from "../../core/errors.js";
 import type { CantonPrivyPartyResult } from "../../core/party.js";
 import {
@@ -137,9 +137,6 @@ export async function onboardCantonPrivyParty<TAuth>(
   });
 }
 
-/** A canonical Canton hash that stands in for a key not looked up yet, so `buildExternalPartyId` checks only the hint. */
-const HINT_CHECK_PLACEHOLDER_FINGERPRINT = `1220${"0".repeat(64)}`;
-
 /**
  * A managed party's required hint, checked against every rule the party ID will be held to (characters, no `::`, no
  * trailing `:`, length), none of which needs the key: a hint the party ID would refuse must not first find or create a
@@ -161,10 +158,10 @@ export function readManagedPartyHint(value: unknown): string {
       "partyHint must not contain the Canton party separator (::).",
     );
   }
-  // canton-protocol's own hint rules and messages, run with a placeholder fingerprint since there is no key yet: its
-  // refusal is the one the party ID would get, carried as the cause.
-  withInputErrors(() =>
-    buildExternalPartyId(partyHint, HINT_CHECK_PLACEHOLDER_FINGERPRINT),
-  );
+  // canton-protocol's own hint rules and messages (the ones buildExternalPartyId applies): its refusal is the one the
+  // party ID would get, carried as the cause.
+  withInputErrors(() => {
+    assertPartyHint(partyHint);
+  });
   return partyHint;
 }

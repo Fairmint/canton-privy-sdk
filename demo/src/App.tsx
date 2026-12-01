@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-protocol/party";
+import { encodeCantonPublicKey } from "@fairmint/canton-protocol/party";
 import {
   createCantonPrivyProvider,
   onboardCantonPrivyParty,
@@ -115,7 +115,7 @@ export function App() {
   // The browser party is the one whose key is the current wallet's (a rotated key has no party yet).
   const browserParty = useMemo(() => {
     if (!wallet.publicKeyDer) return undefined;
-    const key = normalizeEd25519PublicKeyForCanton(wallet.publicKeyDer);
+    const key = encodeCantonPublicKey(wallet.publicKeyDer);
     return [...state.parties]
       .reverse()
       .find(

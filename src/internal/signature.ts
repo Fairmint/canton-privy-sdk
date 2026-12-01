@@ -1,12 +1,15 @@
 /**
  * Ed25519 signature checks before anything signed is used. A Canton hash (a prepared transaction's 32-byte hash or a
  * topology transaction's 34-byte multi-hash) is checked with `@fairmint/canton-protocol/signature`; a CIP-0103
- * `signMessage` text, which is not a Canton hash, with WebCrypto here. Both keep one contract: a malformed key, hex
+ * `signMessage` text, which is not a Canton hash, with its `verifyEd25519Signature`. Both keep one contract: a malformed key, hex
  * payload or base64 signature throws `CantonPrivyError` `INVALID_SIGNING_REQUEST`; anything else that is not a valid
  * signature, including a platform without Ed25519, resolves `false`. A failure never resolves `true`. Browser-safe.
  * Internal: not part of the public API (apps use `verifyCantonHashSignature` from `@fairmint/canton-protocol/signature`).
  */
-import { verifyCantonHashSignature } from "@fairmint/canton-protocol/signature";
+import {
+  verifyCantonHashSignature,
+  verifyEd25519Signature,
+} from "@fairmint/canton-protocol/signature";
 
 import { base64ToBytes, hexToBytes } from "../core/encoding.js";
 import { decodeCantonPublicKey } from "./keys.js";
@@ -47,26 +50,15 @@ export async function verifyMessageSignature(input: {
   const signature = base64ToBytes(input.signatureBase64);
   if (signature.length !== SIGNATURE_LENGTH) return false;
   try {
-    const cryptoKey = await globalThis.crypto.subtle.importKey(
-      "raw",
-      toArrayBuffer(publicKey),
-      { name: "Ed25519" },
-      false,
-      ["verify"],
-    );
+    // canton-protocol's WebCrypto check; a platform without Ed25519 (UNSUPPORTED) is not a valid signature here.
     return (
-      (await globalThis.crypto.subtle.verify(
-        { name: "Ed25519" },
-        cryptoKey,
-        toArrayBuffer(signature),
-        toArrayBuffer(input.message),
-      )) === true
+      (await verifyEd25519Signature({
+        message: input.message,
+        signature,
+        publicKey,
+      })) === true
     );
   } catch {
     return false;
   }
-}
-
-function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  return Uint8Array.from(bytes).buffer;
 }

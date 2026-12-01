@@ -10,7 +10,7 @@ import {
   CantonProviderError,
   deriveCantonPrivyStableId,
 } from "../../../../src/index.js";
-import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-protocol/party";
+import { encodeCantonPublicKey } from "@fairmint/canton-protocol/party";
 import {
   CantonPrivyPartyRefusedError,
   createInMemoryCantonPrivyReplayStore,
@@ -166,7 +166,7 @@ describe("organization party: approval over time", () => {
     expect(allocated).toMatchObject({
       status: "allocated",
       partyId: env.partyId,
-      publicKeyDer: normalizeEd25519PublicKeyForCanton(env.key.publicKeyDer),
+      publicKeyDer: encodeCantonPublicKey(env.key.publicKeyDer),
       outcome: "created",
       receipt: {
         operationId: ticket.prepared.operationId,

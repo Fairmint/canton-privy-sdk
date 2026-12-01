@@ -1,11 +1,13 @@
 /**
  * The token-wallet commands `@fairmint/canton-node-sdk`'s `createWallet` builds, read back from a CIP-0103 command
  * as the frozen {@link CantonTokenCommand} (`../core/token-actions.ts`): the backend's default rules judge them, and the
- * approval describers show them. Pure and browser-safe; it imports only types, so the root entry can use it.
+ * approval describers show them. Pure and browser-safe: besides types it imports only canton-protocol's `parsePartyId`
+ * (from `./party`, which the root entry already loads), so the root entry can use it.
  *
  * Each reader accepts exactly node-sdk's shape (the same keys, no extras) and returns null for anything else, so a
  * rule built on it is deny by default and a describer falls back to the raw command.
  */
+import { parsePartyId } from "@fairmint/canton-protocol/party";
 import type {
   CantonInstrumentId,
   CantonTokenCommand,
@@ -56,7 +58,7 @@ export const SPLICE_REQUESTED_AT_MAX_AGE_MS = 24 * 60 * 60_000;
 export const SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS = 5 * 60_000;
 
 const MAX_TEXT_LENGTH = 512;
-const PARTY_ID_PATTERN = /^[A-Za-z0-9_-][A-Za-z0-9:_-]*::[0-9a-f]+$/u;
+const NAMESPACE_PATTERN = /^[0-9a-f]+$/u;
 const CONTRACT_ID_PATTERN = /^[0-9a-f]+$/u;
 /** The longest transfer memo a rule accepts. */
 export const MAX_TRANSFER_MEMO_LENGTH = 280;
@@ -462,8 +464,15 @@ function isIdentifier(value: unknown, max = MAX_TEXT_LENGTH): value is string {
  * A Canton party id, `hint::fingerprint`: the hint in Daml-LF's party alphabet without its space (letters, digits, `-`,
  * `_`, `:`), the namespace a hex fingerprint. No whitespace or other character an approval could show ambiguously.
  */
+/**
+ * A party ID by canton-protocol's rule (`parsePartyId`: a Daml-LF Party of at most 255 characters with exactly one
+ * `::`), whose namespace is a key fingerprint's lowercase hex. A hint may hold ASCII spaces, as managed onboarding
+ * allocates them; any other whitespace is not a Daml-LF Party character.
+ */
 function isPartyId(value: unknown): value is string {
-  return isText(value) && PARTY_ID_PATTERN.test(value);
+  if (!isText(value)) return false;
+  const parsed = parsePartyId(value);
+  return parsed !== null && NAMESPACE_PATTERN.test(parsed.namespace);
 }
 
 /** A Canton contract id: lowercase hex (`00` + discriminator + suffix), never whitespace. */

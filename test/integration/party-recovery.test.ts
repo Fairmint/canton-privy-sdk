@@ -11,7 +11,7 @@ import {
   buildExternalPartyId,
   fingerprintEd25519PublicKey,
   isCantonProtocolError,
-  normalizeEd25519PublicKeyForCanton,
+  encodeCantonPublicKey,
   readPartyNamespace,
 } from "@fairmint/canton-protocol/party";
 import {
@@ -162,14 +162,14 @@ describe("backend findParty", () => {
     });
     expect(partyLedger?.findPartyMock).toHaveBeenCalledWith({
       partyId: key.partyId,
-      publicKeyDer: normalizeEd25519PublicKeyForCanton(key.publicKeyDer),
+      publicKeyDer: encodeCantonPublicKey(key.publicKeyDer),
       publicKeyFingerprint: key.fingerprint,
     });
     expect(onAllocated).toHaveBeenCalledWith({
       caller: "session",
       account: {
         partyId: key.partyId,
-        publicKeyDer: normalizeEd25519PublicKeyForCanton(key.publicKeyDer),
+        publicKeyDer: encodeCantonPublicKey(key.publicKeyDer),
       },
       partyId: key.partyId,
       partyHint: "alice",
@@ -405,7 +405,7 @@ describe("onboarding with recovery", () => {
     await expect(setup.onboard({ partyHint: "alice" })).resolves.toEqual({
       walletKind: "user",
       partyId: setup.key.partyId,
-      publicKeyDer: normalizeEd25519PublicKeyForCanton(setup.key.publicKeyDer),
+      publicKeyDer: encodeCantonPublicKey(setup.key.publicKeyDer),
       outcome: "recovered",
       recovered: true,
     });
@@ -642,7 +642,7 @@ describe("onboarding with recovery", () => {
     await expect(onboard()).resolves.toEqual({
       walletKind: "server",
       partyId: `${hint}::${key.fingerprint}`,
-      publicKeyDer: normalizeEd25519PublicKeyForCanton(key.publicKeyDer),
+      publicKeyDer: encodeCantonPublicKey(key.publicKeyDer),
       outcome: "recovered",
       recovered: true,
     });
@@ -717,7 +717,8 @@ describe("onboarding with recovery", () => {
     ]) {
       let expected: unknown;
       try {
-        buildExternalPartyId(partyHint, key.fingerprint);
+        // The backend trims the hint (readManagedPartyHint's identifier rule), then holds it to canton-protocol's.
+        buildExternalPartyId(partyHint.trim(), key.fingerprint);
       } catch (error) {
         expected = error;
       }
@@ -749,7 +750,7 @@ describe("onboarding with recovery", () => {
     expect(refused).toBe(8);
     expect(adapter.findWalletByExternalId).not.toHaveBeenCalled();
     expect(adapter.createWallet).not.toHaveBeenCalled();
-    // The hints it accepts reach the wallet lookup: the placeholder key refuses nothing the real one would accept.
+    // The hints it accepts reach the wallet lookup: the hint check refuses nothing the party ID would accept.
     for (const partyHint of [
       "x".repeat(185),
       ` ${"x".repeat(185)} `,
@@ -757,7 +758,7 @@ describe("onboarding with recovery", () => {
       "with space",
     ]) {
       expect(() =>
-        buildExternalPartyId(partyHint, key.fingerprint),
+        buildExternalPartyId(partyHint.trim(), key.fingerprint),
       ).not.toThrow();
       await expect(
         onboardManagedParty({
@@ -788,7 +789,7 @@ describe("party hint helpers", () => {
     // DER or raw, the same key gives the same ID.
     expect(
       deriveCantonPrivyPartyId(
-        normalizeEd25519PublicKeyForCanton(key.publicKeyDer),
+        encodeCantonPublicKey(key.publicKeyDer),
         "alice",
       ),
     ).toBe(partyId);
@@ -852,7 +853,7 @@ describe("createTestPartyPort", () => {
       key,
       partyId: key.partyId,
       partyHint: "alice",
-      publicKeyDer: normalizeEd25519PublicKeyForCanton(key.publicKeyDer),
+      publicKeyDer: encodeCantonPublicKey(key.publicKeyDer),
       publicKeyFingerprint: key.fingerprint,
       synchronizerId: "sync::1220",
     };
