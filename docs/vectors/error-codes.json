@@ -1,0 +1,343 @@
+{
+  "description": "Every CantonPrivyError code (frozen for 1.0; append-only): its default outcome and category, the wire code (and data) a backend answers it with when it has one, when it is retryable, and what it means.",
+  "codes": [
+    {
+      "code": "INVALID_SIGNING_REQUEST",
+      "outcome": "not-submitted",
+      "category": "invalid-input",
+      "rpc": {
+        "code": -32602
+      },
+      "retryable": "no",
+      "meaning": "A request, an option, a prepared operation or a binding token is malformed or out of range. Also a Privy HTTP 415 (category `schema`: a request shape Privy does not accept) and a Privy HTTP 400 on intent creation (for example an expiry beyond 72 hours). Never transient."
+    },
+    {
+      "code": "SIGNING_REQUEST_EXPIRED",
+      "outcome": "not-submitted",
+      "category": "expired",
+      "retryable": "no: prepare a new operation",
+      "meaning": "The prepared operation expired before it was signed. A backend answers an expired binding token at `execute` with -32002, not with this code: the operation may have executed earlier."
+    },
+    {
+      "code": "SIGNER_PARTY_MISMATCH",
+      "outcome": "not-submitted",
+      "category": "identity",
+      "retryable": "no",
+      "meaning": "The party, the key and the fingerprint do not name one key, or the prepared operation belongs to another party or key. A backend answers it with 4100."
+    },
+    {
+      "code": "PRIVY_IDENTITY_REQUIRED",
+      "outcome": "not-submitted",
+      "category": "identity",
+      "retryable": "no",
+      "meaning": "A verified Privy identity (identity token) is required and was not given."
+    },
+    {
+      "code": "PRIVY_LINKED_WALLET_REQUIRED",
+      "outcome": "not-submitted",
+      "category": "identity",
+      "retryable": "no",
+      "meaning": "The key is not a Privy `canton` wallet linked to the caller's verified identity (the wrong linked key). A backend answers it with 4100."
+    },
+    {
+      "code": "USER_REJECTED",
+      "outcome": "not-submitted",
+      "category": "user-rejected",
+      "rpc": {
+        "code": 4001
+      },
+      "retryable": "no",
+      "meaning": "The user declined: the app's confirm dialog answered false, or the user cancelled Privy's MFA step. A normal outcome, not a failure."
+    },
+    {
+      "code": "SIGNING_ABORTED",
+      "outcome": "not-submitted",
+      "category": "aborted",
+      "rpc": {
+        "code": 4900
+      },
+      "retryable": "no",
+      "meaning": "The caller cancelled (its signal aborted) or the provider disconnected."
+    },
+    {
+      "code": "SIGNING_TIMEOUT",
+      "outcome": "not-submitted",
+      "category": "timeout",
+      "retryable": "yes",
+      "meaning": "Privy did not sign within the signing timeout (120 seconds by default)."
+    },
+    {
+      "code": "PRIVY_SIGNING_FAILED",
+      "outcome": "not-submitted",
+      "category": "unavailable",
+      "retryable": "per throw site (`retryable` says)",
+      "meaning": "Privy did not sign: a raw-sign request failed, or a raw-sign intent ended `failed` or `dismissed` for another reason than Privy's policy."
+    },
+    {
+      "code": "PRIVY_SIGNATURE_INVALID",
+      "outcome": "not-submitted",
+      "category": "integrity",
+      "retryable": "no",
+      "meaning": "The signature does not verify against the party's key and the prepared payload. A backend answers it with -32602."
+    },
+    {
+      "code": "MANAGED_POLICY_DENIED",
+      "outcome": "not-submitted",
+      "category": "not-allowed",
+      "rpc": {
+        "code": -32000,
+        "data": {
+          "backendCode": "MANAGED_POLICY_DENIED",
+          "category": "not-allowed"
+        }
+      },
+      "retryable": "no",
+      "meaning": "The app's own policy for a server wallet refused to sign. Never the user."
+    },
+    {
+      "code": "MANAGED_POLICY_INVALID",
+      "outcome": "not-submitted",
+      "category": "invalid-input",
+      "retryable": "no",
+      "meaning": "A server wallet's policy is malformed or answered something other than a decision."
+    },
+    {
+      "code": "MANAGED_WALLET_REQUIRES_RECOVERY",
+      "outcome": "not-submitted",
+      "category": "identity",
+      "retryable": "no",
+      "meaning": "The server wallet is missing or not in the state its record says; recover it before signing."
+    },
+    {
+      "code": "AUTHORIZATION_KEY_UNAVAILABLE",
+      "outcome": "not-submitted",
+      "category": "unavailable",
+      "retryable": "per throw site (`retryable` says)",
+      "meaning": "The authorization key a server or organization wallet signs with is missing or cannot be read. Nothing reaches Privy."
+    },
+    {
+      "code": "WALLET_OWNERSHIP_MISMATCH",
+      "outcome": "not-submitted",
+      "category": "identity",
+      "retryable": "no",
+      "meaning": "The Privy wallet is owned by someone other than the expected owner or key quorum."
+    },
+    {
+      "code": "WALLET_POLICY_MISMATCH",
+      "outcome": "not-submitted",
+      "category": "identity",
+      "retryable": "no",
+      "meaning": "The Privy wallet's policies are not the ones its spec names."
+    },
+    {
+      "code": "WALLET_PUBLIC_KEY_MISMATCH",
+      "outcome": "not-submitted",
+      "category": "identity",
+      "retryable": "no",
+      "meaning": "The Privy wallet's key is not the key its record names."
+    },
+    {
+      "code": "STATE_CONFLICT",
+      "outcome": "not-submitted",
+      "category": "conflict",
+      "retryable": "per throw site (`retryable` says)",
+      "meaning": "The state changed under the operation: already claimed, closed or superseded, or a party list that came back incomplete."
+    },
+    {
+      "code": "PRIVY_UNAVAILABLE",
+      "outcome": "unknown",
+      "category": "unavailable",
+      "retryable": "yes for a connection failure, 408, 429 and 5xx; no otherwise",
+      "meaning": "A Privy request failed. Privy may have acted, so the outcome is `unknown`. `safeContext.privyStatus` holds the HTTP status."
+    },
+    {
+      "code": "PRIVY_INVALID_RESPONSE",
+      "outcome": "unknown",
+      "category": "schema",
+      "retryable": "per throw site (`retryable` says)",
+      "meaning": "Privy answered something the SDK cannot read. Privy may have acted, so the outcome is `unknown`."
+    },
+    {
+      "code": "TRANSPORT_FAILED",
+      "outcome": "unknown",
+      "category": "unavailable",
+      "retryable": "no for a write (outcome unknown); yes for a read",
+      "meaning": "The browser could not reach the backend, or the call timed out after it was sent."
+    },
+    {
+      "code": "TRANSPORT_INVALID_RESPONSE",
+      "outcome": "unknown",
+      "category": "schema",
+      "retryable": "no",
+      "meaning": "The backend answered something the client cannot read (for example an invalid prepared operation)."
+    },
+    {
+      "code": "WALLET_KIND_UNSUPPORTED",
+      "outcome": "not-submitted",
+      "category": "invalid-input",
+      "retryable": "no",
+      "meaning": "The wallet kind (`user`, `server`) is not the one this function or entry takes."
+    },
+    {
+      "code": "QUORUM_APPROVALS_INSUFFICIENT",
+      "outcome": "not-submitted",
+      "category": "not-allowed",
+      "rpc": {
+        "code": -32000,
+        "data": {
+          "backendCode": "QUORUM_APPROVALS_INSUFFICIENT"
+        }
+      },
+      "retryable": "no",
+      "meaning": "The wallet's key quorum needs more approvals than were given; propose the operation for approval instead."
+    },
+    {
+      "code": "PRIVY_POLICY_DENIED",
+      "outcome": "not-submitted",
+      "category": "not-allowed",
+      "rpc": {
+        "code": -32000,
+        "data": {
+          "backendCode": "PRIVY_POLICY_DENIED",
+          "category": "not-allowed"
+        }
+      },
+      "retryable": "no",
+      "meaning": "Privy's policy refused: a synchronous raw sign answered HTTP 400, or a raw-sign intent ended `failed` with `action_result.status_code` 400. A provider rejects with -32000, `data.backendCode` and `category: \"not-allowed\"`."
+    },
+    {
+      "code": "PRIVY_MFA_REQUIRED",
+      "outcome": "not-submitted",
+      "category": "identity",
+      "retryable": "no",
+      "meaning": "Reserved (H3): the wallet needs an MFA verification first."
+    },
+    {
+      "code": "PRIVY_MFA_FAILED",
+      "outcome": "not-submitted",
+      "category": "identity",
+      "retryable": "no",
+      "meaning": "Reserved (H3): the MFA verification failed."
+    },
+    {
+      "code": "PRIVY_RATE_LIMITED",
+      "outcome": "not-submitted",
+      "category": "rate-limited",
+      "retryable": "yes, after `retryAfterMs`",
+      "meaning": "Reserved (H3): Privy rate-limited the request."
+    },
+    {
+      "code": "NO_CANTON_WALLET",
+      "outcome": "not-submitted",
+      "category": "identity",
+      "retryable": "no",
+      "meaning": "Reserved (H4 browser facade): the Privy user has no `canton` embedded wallet."
+    },
+    {
+      "code": "SIGNER_NOT_GRANTED",
+      "outcome": "not-submitted",
+      "category": "not-allowed",
+      "retryable": "no",
+      "meaning": "Reserved (H3): the app's signer was not granted on the user's wallet."
+    },
+    {
+      "code": "WEBHOOK_INVALID",
+      "outcome": "not-submitted",
+      "category": "integrity",
+      "retryable": "no",
+      "meaning": "Reserved (H3): a Privy webhook's signature or body is invalid."
+    },
+    {
+      "code": "DISCLOSED_CONTRACT_REFUSED",
+      "outcome": "not-submitted",
+      "category": "not-allowed",
+      "retryable": "no",
+      "meaning": "The command policy refused a disclosed contract. On the wire: -32000 with `data.backendCode: \"DISCLOSED_CONTRACT_REFUSED\"` and `category: \"not-allowed\"`, which the client reads as `POLICY_DENIED`."
+    },
+    {
+      "code": "HASH_MISMATCH",
+      "outcome": "not-submitted",
+      "category": "integrity",
+      "rpc": {
+        "code": -32603,
+        "data": {
+          "category": "integrity",
+          "submitted": false
+        }
+      },
+      "retryable": "no",
+      "meaning": "A prepared transaction's or topology's hash or content is not what was requested (a substituted payload, another party, another command, a preparation time outside the clock-skew window)."
+    },
+    {
+      "code": "LEDGER_OUTCOME_UNKNOWN",
+      "outcome": "unknown",
+      "category": "unknown",
+      "rpc": {
+        "code": -32002
+      },
+      "retryable": "no: never resubmit automatically; look the outcome up",
+      "meaning": "The ledger may have executed the operation (a lost answer, a replayed or expired token, a duplicate)."
+    },
+    {
+      "code": "SUBMISSION_MISMATCH",
+      "outcome": "not-submitted",
+      "category": "integrity",
+      "retryable": "no",
+      "meaning": "Reserved (H3): an organization action's submission is not that action."
+    },
+    {
+      "code": "UNSUPPORTED_TRANSACTION",
+      "outcome": "not-submitted",
+      "category": "invalid-input",
+      "retryable": "no",
+      "meaning": "Reserved (H2): a prepared transaction the SDK cannot read as commands; signers refuse it."
+    },
+    {
+      "code": "POLICY_DENIED",
+      "outcome": "not-submitted",
+      "category": "not-allowed",
+      "rpc": {
+        "code": 4100,
+        "data": {
+          "category": "not-allowed"
+        }
+      },
+      "retryable": "no",
+      "meaning": "A backend policy (writes, account, command, party, organization actor) refused the call. Read from -32000 or 4100 with `category: \"not-allowed\"`."
+    },
+    {
+      "code": "LEDGER_REJECTED",
+      "outcome": "rejected",
+      "category": "ledger-rejected",
+      "rpc": {
+        "code": -32003
+      },
+      "retryable": "no",
+      "meaning": "The ledger refused the operation; nothing executed. `cantonErrorId` names Canton's error when known."
+    },
+    {
+      "code": "RATE_LIMITED",
+      "outcome": "not-submitted",
+      "category": "rate-limited",
+      "rpc": {
+        "code": -32005,
+        "data": {
+          "category": "rate-limited",
+          "retryAfterMs": 60000
+        }
+      },
+      "retryable": "yes, after `retryAfterMs`",
+      "meaning": "The backend refused the call for now (429)."
+    },
+    {
+      "code": "BACKEND_REFUSED",
+      "outcome": "unknown",
+      "category": "unknown",
+      "rpc": {
+        "code": -32603
+      },
+      "retryable": "no",
+      "meaning": "Any other backend refusal; `rpcCode` and `category` say which. The outcome is `unknown` unless `data.submitted` is false."
+    }
+  ]
+}
