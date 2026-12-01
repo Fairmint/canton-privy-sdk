@@ -1,9 +1,10 @@
 /** `prepare`: an interactive submission prepared, checked and bound to the caller. */
 
-import type {
-  Cip103Account,
-  Cip103Command,
-  Cip103DisclosedContract,
+import {
+  MAX_COMMANDS_PER_SUBMISSION,
+  type Cip103Account,
+  type Cip103Command,
+  type Cip103DisclosedContract,
 } from "../../core/cip103-types.js";
 import { CantonPrivyError } from "../../core/errors.js";
 import type { CantonPrivyCommandCheckInput } from "../../core/policy-types.js";
@@ -17,7 +18,7 @@ import {
   isBoundedIdentifier,
   isCip103CommandId,
   isRecord,
-  parseCip103Command,
+  parseCip103Commands,
   parseCip103DisclosedContracts,
 } from "../../internal/cip103.js";
 import type { CantonPrivyJsonValue } from "../../internal/issuer.js";
@@ -38,6 +39,7 @@ import type { BackendContext, Cip103SubmissionState } from "./context.js";
 import { ledgerFailure } from "./errors.js";
 import { CLOCK_SKEW_MS } from "./options.js";
 import { assertActor, currentSignersDigest } from "./organization-op.js";
+import { recordDecision, tracedStep } from "./decisions.js";
 import type { CantonLedgerPort } from "./ports.js";
 
 /** A Canton prepared-transaction hash: SHA-256, 32 bytes, as hex. */
@@ -63,11 +65,22 @@ export async function prepare<TAuth>(
     fail,
     badParams,
   } = ctx;
+  // A client from before `commands` (0.2.0-rc.0 sends a single `command` under the same PROTOCOL_VERSION): say so, so
+  // the dApp can tell a stale page from a malformed request.
+  if (
+    isRecord(params) &&
+    params["command"] !== undefined &&
+    params["commands"] === undefined
+  ) {
+    throw badParams(
+      "prepare takes commands (a list) instead of command since 0.2.0: load the page again so its SDK matches the backend's.",
+    );
+  }
   if (
     !isRecord(params) ||
     !hasOnlyKeys(params, [
       "commandId",
-      "command",
+      "commands",
       "disclosedContracts",
       "synchronizerId",
       "packageIdSelectionPreference",
@@ -75,16 +88,18 @@ export async function prepare<TAuth>(
     ])
   ) {
     throw badParams(
-      "prepare takes { commandId, command, disclosedContracts?, synchronizerId?, packageIdSelectionPreference?, organization? }.",
+      "prepare takes { commandId, commands, disclosedContracts?, synchronizerId?, packageIdSelectionPreference?, organization? }.",
     );
   }
   const commandId = params["commandId"];
   if (!isCip103CommandId(commandId)) {
     throw badParams("commandId is invalid.");
   }
-  const command = parseCip103Command(params["command"]);
-  if (!command) {
-    throw badParams("command must be exactly one Ledger API command.");
+  const commands = parseCip103Commands(params["commands"]);
+  if (!commands) {
+    throw badParams(
+      `commands must hold 1 to ${String(MAX_COMMANDS_PER_SUBMISSION)} Ledger API commands, each exactly one command.`,
+    );
   }
   const disclosedContracts =
     params["disclosedContracts"] === undefined
@@ -126,14 +141,20 @@ export async function prepare<TAuth>(
         `organization takes { ttlMs? }, from 1 second to ${String(organizationMaxTtlMs)} ms.`,
       );
     }
+    // An organization's approval reads back exactly one command (its ticket check), so it prepares exactly one.
+    if (commands.length !== 1) {
+      throw badParams("An organization operation carries exactly one command.");
+    }
     requestedTtlMs = organizationParam["ttlMs"] as number | undefined;
     // Deny by default, before the command policy and its reads.
-    await assertActor(ctx, organization, {
-      caller: auth,
-      account,
-      action: "propose",
-      kind: "transaction",
-    });
+    await tracedStep(ctx, "organization.actor", () =>
+      assertActor(ctx, organization, {
+        caller: auth,
+        account,
+        action: "propose",
+        kind: "transaction",
+      }),
+    );
     // The signers it is prepared under: its execute is refused once they change.
     signers = await currentSignersDigest(
       ctx,
@@ -154,19 +175,20 @@ export async function prepare<TAuth>(
         }
       : {}),
   };
-  // A transfer's or burn request's `executeBefore` bounds the lifetime.
-  let action: CantonTokenCommand | null;
-  try {
-    action = parseCantonTokenCommand(command);
-  } catch {
-    action = null;
-  }
+  // A transfer's or burn request's `executeBefore` bounds the lifetime, the earliest of them for several commands.
+  const actions = commands.map((command): CantonTokenCommand | null => {
+    try {
+      return parseCantonTokenCommand(command);
+    } catch {
+      return null;
+    }
+  });
   const replaced = await assertCommandAllowed(ctx, {
     operation: "prepare",
     caller: auth,
     account,
     organization: organizationParam !== undefined,
-    command,
+    commands,
     disclosedContracts,
     ...synchronizerAndPreference,
   });
@@ -178,6 +200,7 @@ export async function prepare<TAuth>(
     ctx,
     requested,
     forwardedContracts,
+    account.partyId,
   );
   // Lifetime: min(ttlMs (or an organization operation's own `ttlMs`), the command's executeBefore, the maxRecordTime
   // the prepared transaction carries), never more than MAX_PREPARED_TTL_MS. Under hashing scheme V3 the
@@ -188,7 +211,10 @@ export async function prepare<TAuth>(
   const preparedAtMs = now();
   let notAfterMs = preparedAtMs + lifetimeMs;
   let boundByExecuteBefore = false;
-  if (action?.action === "transfer" || action?.action === "burn.request") {
+  for (const action of actions) {
+    if (action?.action !== "transfer" && action?.action !== "burn.request") {
+      continue;
+    }
     const deadline = Date.parse(action.executeBefore);
     if (Number.isFinite(deadline) && deadline <= notAfterMs) {
       notAfterMs = deadline;
@@ -196,9 +222,11 @@ export async function prepare<TAuth>(
     }
   }
   // Splice 0.10.x refuses a transfer whose requestedAt is over 24 hours old when the ledger processes it, and
-  // node-sdk stamps requestedAt before the approval window opens: the operation must expire safely before then.
+  // a wallet stamps requestedAt when it builds the command, before the approval window opens: the operation must
+  // expire safely before then.
   let boundByRequestedAt = false;
-  if (action?.action === "transfer") {
+  for (const action of actions) {
+    if (action?.action !== "transfer") continue;
     const requestedAtDeadline =
       Date.parse(action.requestedAt) +
       SPLICE_REQUESTED_AT_MAX_AGE_MS -
@@ -228,7 +256,7 @@ export async function prepare<TAuth>(
     const common = {
       partyId: account.partyId,
       commandId,
-      command,
+      commands,
       disclosedContracts: forwardedContracts,
       synchronizerId,
       ...(preference !== undefined
@@ -368,7 +396,8 @@ export async function prepare<TAuth>(
           ? {
               organization: true,
               signers,
-              command: command as unknown as CantonPrivyJsonValue,
+              // Exactly one (checked above): the organization ticket reads it as `command`.
+              command: commands[0] as unknown as CantonPrivyJsonValue,
               disclosedContracts:
                 disclosedContracts as unknown as CantonPrivyJsonValue,
               ...(requested !== undefined
@@ -424,7 +453,8 @@ export interface CommandCheck<TAuth> {
   readonly account: Cip103Account;
   /** True for an organization operation. */
   readonly organization: boolean;
-  readonly command: Cip103Command;
+  /** 1 to `MAX_COMMANDS_PER_SUBMISSION` commands, in order. */
+  readonly commands: readonly Cip103Command[];
   readonly disclosedContracts: readonly Cip103DisclosedContract[];
   readonly synchronizerId?: string;
   readonly packageIdSelectionPreference?: readonly string[];
@@ -451,7 +481,7 @@ export async function assertCommandAllowed<TAuth>(
       publicKeyDer: check.account.publicKeyDer,
       organization: check.organization,
     }),
-    commands: Object.freeze([check.command]),
+    commands: Object.freeze([...check.commands]),
     disclosedContracts: check.disclosedContracts,
     // Read-only: the policy reaches the ledger port's reads only.
     ledger: Object.freeze({
@@ -470,6 +500,7 @@ export async function assertCommandAllowed<TAuth>(
   try {
     decision = await commandPolicy.check(input);
   } catch (error) {
+    recordDecision(ctx, "commands", { code: "THREW" });
     throw fail(
       CODES.internalError,
       "The command policy failed.",
@@ -479,10 +510,17 @@ export async function assertCommandAllowed<TAuth>(
   }
   // Deny wins: anything but exactly `{ allow: true }` refuses.
   if (!isRecord(decision) || decision["allow"] !== true) {
-    if (refusal) throw refusal();
     const denial = isRecord(decision) ? decision : {};
     const code = denial["code"];
     const reason = readCip103Reason(denial["reason"]);
+    recordDecision(ctx, "commands", {
+      code:
+        code === "DISCLOSED_CONTRACT_REFUSED" || code === "POLICY_DENIED"
+          ? code
+          : "DENIED",
+      reason,
+    });
+    if (refusal) throw refusal();
     throw fail(
       CODES.invalidInput,
       "Command not allowed.",
@@ -499,22 +537,31 @@ export async function assertCommandAllowed<TAuth>(
     );
   }
   const replaced = decision["replaceDisclosedContracts"];
-  if (replaced === undefined) return undefined;
-  const parsed = parseCip103DisclosedContracts(replaced);
-  if (!parsed) {
+  const parsed =
+    replaced === undefined
+      ? undefined
+      : parseCip103DisclosedContracts(replaced);
+  if (parsed === null) {
+    recordDecision(ctx, "commands", { code: "INVALID" });
     throw fail(
       CODES.internalError,
       "The command policy's disclosed contracts are invalid.",
       { submitted: false },
     );
   }
+  recordDecision(ctx, "commands");
   return parsed;
 }
 
+/**
+ * The synchronizer a submission goes to: the one requested, else the one its disclosed contracts name, else the default
+ * ({@link defaultSynchronizer}) for `partyId`.
+ */
 export async function resolveSynchronizer<TAuth>(
   ctx: BackendContext<TAuth>,
   requested: string | undefined,
   disclosed: readonly Cip103DisclosedContract[],
+  partyId?: string,
 ): Promise<string> {
   const { badParams } = ctx;
   if (requested !== undefined) return requested;
@@ -530,11 +577,19 @@ export async function resolveSynchronizer<TAuth>(
   }
   const [shared] = named;
   if (shared !== undefined) return shared;
-  return defaultSynchronizer(ctx);
+  return defaultSynchronizer(ctx, partyId);
 }
 
+/** Most parties whose connected synchronizer one backend keeps; past it, the cache starts over. */
+const SYNCHRONIZER_CACHE_ENTRIES = 1_000;
+
+/**
+ * The configured `synchronizerId`, else the ledger's one connected synchronizer for `partyId` (the participant's own
+ * without one), cached per party for {@link SYNCHRONIZER_CACHE_MS}.
+ */
 export async function defaultSynchronizer<TAuth>(
   ctx: BackendContext<TAuth>,
+  partyId?: string,
 ): Promise<string> {
   const { ledger, now, fail, options, synchronizerCache } = ctx;
   const notConfigured = (cause: unknown) =>
@@ -560,15 +615,16 @@ export async function defaultSynchronizer<TAuth>(
     return configured;
   }
   const at = now();
-  if (
-    synchronizerCache.connected !== undefined &&
-    at - synchronizerCache.connected.at < SYNCHRONIZER_CACHE_MS
-  ) {
-    return synchronizerCache.connected.id;
+  const cacheKey = partyId ?? "";
+  const cached = synchronizerCache.get(cacheKey);
+  if (cached !== undefined && at - cached.at < SYNCHRONIZER_CACHE_MS) {
+    return cached.id;
   }
   let ids: unknown;
   try {
-    ids = await ledger.connectedSynchronizers?.();
+    ids = await ledger.connectedSynchronizers?.(
+      partyId !== undefined ? { partyId } : {},
+    );
   } catch (error) {
     throw notConfigured(error);
   }
@@ -586,6 +642,9 @@ export async function defaultSynchronizer<TAuth>(
       ),
     );
   }
-  synchronizerCache.connected = { id: unique[0], at };
+  if (synchronizerCache.size >= SYNCHRONIZER_CACHE_ENTRIES) {
+    synchronizerCache.clear();
+  }
+  synchronizerCache.set(cacheKey, { id: unique[0], at });
   return unique[0];
 }

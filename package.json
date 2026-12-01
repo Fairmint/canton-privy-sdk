@@ -36,10 +36,6 @@
       "types": "./dist/server.d.ts",
       "import": "./dist/server.js"
     },
-    "./node-sdk": {
-      "types": "./dist/node-sdk.d.ts",
-      "import": "./dist/node-sdk.js"
-    },
     "./privy-node": {
       "types": "./dist/privy-node.d.ts",
       "import": "./dist/privy-node.js"
@@ -64,7 +60,6 @@
     "api:update": "npm run build && node scripts/api-snapshot.mjs update",
     "build": "tsc",
     "check:boundaries": "npm run clean && npm run build && node scripts/check-entry-boundaries.mjs",
-    "check:node-sdk-compat": "node scripts/check-canton-node-sdk-compatibility.mjs",
     "clean": "rm -rf dist",
     "conformance": "node scripts/conformance.mjs",
     "conformance:ts": "npm run build && node scripts/conformance-ts-server.mjs --check",
@@ -96,7 +91,6 @@
     "zod": "4.6.7"
   },
   "peerDependencies": {
-    "@fairmint/canton-node-sdk": ">=0.0.301 <0.1.0",
     "@noble/curves": ">=1.9.7 <2",
     "@privy-io/expo": ">=0.80.0 <0.81.0",
     "@privy-io/node": ">=0.42.0 <0.43.0",
@@ -104,9 +98,6 @@
     "react": ">=18.0.0 <20"
   },
   "peerDependenciesMeta": {
-    "@fairmint/canton-node-sdk": {
-      "optional": true
-    },
     "@noble/curves": {
       "optional": true
     },
@@ -125,9 +116,11 @@
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
+    "@canton-network/core-provider-ledger": "1.18.0",
     "@canton-network/core-tx-hashing": "1.2.0",
     "@canton-network/core-tx-visualizer": "1.18.0",
-    "@fairmint/canton-node-sdk": "0.0.301",
+    "@canton-network/core-wallet-dapp-rpc-client": "1.18.0",
+    "@canton-network/core-wallet-discovery": "1.18.0",
     "@hpke/chacha20poly1305": "1.8.1",
     "@hpke/core": "1.10.1",
     "@noble/curves": "1.9.7",

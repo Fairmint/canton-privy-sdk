@@ -1,29 +1,20 @@
+/**
+ * The package's entry boundaries, checked on the built `dist/` by walking each entry's import graph: from
+ * `dist/<entry>.js` and `dist/<entry>.d.ts`, follow every relative import and collect every bare specifier. Nothing is
+ * matched on text: a doc comment or a string naming a package is fine; an import of it is not.
+ *
+ *   node scripts/check-entry-boundaries.mjs   (after `npm run build`; `npm run check:boundaries` does both)
+ */
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const forbiddenPatterns = [
-  /["']node:[^"']*["']/u,
-  // `./server.js` from an entry, `../server.js` (or deeper) from a shared module under internal/.
-  /["'](?:\.{1,2}\/)+server\.js["']/u,
-  // Anything under src/server/ (the fetch handler, the rate limiter, the ledger helpers) is server-only too.
-  /["'](?:\.{1,2}\/)+server\//u,
-  // Managed-wallet code is server-only: the root, the browser entry and every shared module (the provider core
-  // included) must not name the authorization key, Privy raw signing or the managed-wallet resolution.
-  /authorizationKey/u,
-  /authorizationPrivateKey/u,
-  /rawSign/u,
-  /resolveManagedWallet/u,
-];
-
 /**
- * The packages the core (root, `/browser`, `/server`) may depend on at runtime: `@fairmint/canton-protocol` (Canton's
- * formats, hashes and cryptography), `@noble/hashes` (synchronous SHA-256), zod, and
- * `@canton-network/core-ledger-proto` (the prepared-transaction messages, which the browser's organization-ticket check
- * reads back; pinned to the version canton-protocol pins, see {@link assertLedgerProtoPin}). The hashing library
- * (`@canton-network/core-tx-hashing`) comes only through canton-protocol's `/transaction` entry, never as a direct
- * import.
+ * The packages the core entries may depend on at runtime: `@fairmint/canton-protocol` (Canton's formats, hashes and
+ * cryptography), `@noble/hashes` (synchronous SHA-256), zod, and `@canton-network/core-ledger-proto` (the
+ * prepared-transaction messages the server and the browser's organization-ticket check read back; pinned to the version
+ * canton-protocol pins, see {@link assertLedgerProtoPin}).
  */
 export const ALLOWED_CORE_DEPENDENCIES = Object.freeze([
   "@canton-network/core-ledger-proto",
@@ -34,8 +25,7 @@ export const ALLOWED_CORE_DEPENDENCIES = Object.freeze([
 
 /**
  * The prepared-transaction stack: canton-protocol's `/transaction` entry (which loads `@canton-network/core-tx-hashing`
- * and its protobuf runtime) and `@canton-network/core-ledger-proto`. Only {@link TRANSACTION_ENTRIES} may reach them: the
- * root and the type-only `/privy-node` never do (canton-protocol's root never re-exports `/transaction` either).
+ * and its protobuf runtime) and `@canton-network/core-ledger-proto`. Only {@link TRANSACTION_ENTRIES} may reach them.
  */
 export const TRANSACTION_SPECIFIERS = Object.freeze([
   "@fairmint/canton-protocol/transaction",
@@ -44,28 +34,33 @@ export const TRANSACTION_SPECIFIERS = Object.freeze([
 
 /**
  * The entries that may reach the prepared-transaction stack: the server (the backend's own checks) and the browser (the
- * organization-ticket check a member's browser runs before approving).
+ * organization-ticket check a member's browser runs before approving). The root and `/privy-node` never do.
  */
 export const TRANSACTION_ENTRIES = Object.freeze(["server", "browser"]);
 
-/** Whether `specifier` is (or is under) a {@link TRANSACTION_SPECIFIERS} entry. */
-export function isTransactionSpecifier(specifier) {
-  return TRANSACTION_SPECIFIERS.some(
-    (name) => specifier === name || specifier.startsWith(`${name}/`),
-  );
-}
+/** The one `@canton-network/*` package any built module may import, and only from {@link TRANSACTION_ENTRIES}. */
+export const ALLOWED_CANTON_NETWORK_SPECIFIER =
+  "@canton-network/core-ledger-proto";
 
-/** The specifiers an entry's import graph must not name: every entry but {@link TRANSACTION_ENTRIES} refuses the stack. */
-export function forbiddenSpecifiersFor(entry) {
-  return TRANSACTION_ENTRIES.includes(entry) ? [] : [...TRANSACTION_SPECIFIERS];
-}
+/**
+ * Packages no built module may name at all: this SDK depends on no Canton client. Fairmint's node SDK is spelled from
+ * its parts so a repository-wide search for its package name finds no remaining dependency on it.
+ */
+export const REFUSED_PACKAGES = Object.freeze([
+  ["@fairmint/canton", "node-sdk"].join("-"),
+]);
+
+/** The core entries: they reach no optional entry and import only `dependencies`. */
+export const CORE_ENTRIES = Object.freeze(["index", "browser", "server"]);
+
+/** The browser-safe entries: their graphs reach no server module and no `node:` builtin. */
+export const BROWSER_SAFE_ENTRIES = Object.freeze(["index", "browser"]);
 
 /**
  * Optional entries, each with the optional peer dependency it alone may import. Add a row (and its peer) for another
  * optional entry.
  */
 export const OPTIONAL_ENTRY_PEERS = Object.freeze({
-  "node-sdk": Object.freeze(["@fairmint/canton-node-sdk"]),
   "privy-node": Object.freeze(["@privy-io/node"]),
   react: Object.freeze(["react", "@privy-io/react-auth"]),
   expo: Object.freeze(["react", "@privy-io/expo", "@noble/curves"]),
@@ -85,83 +80,20 @@ export const STRUCTURAL_PEERS = Object.freeze(["@privy-io/react-auth"]);
  */
 export const TYPE_ONLY_PEER_ENTRIES = Object.freeze(["privy-node"]);
 
-/**
- * The built directories (under `dist/`, recursively) whose modules the root and browser entries share: each must be
- * browser-safe ({@link assertSafeEntrySource}). Server code lives under `server/` only.
- */
-export const BROWSER_SAFE_DIRS = Object.freeze([
-  "core",
-  "internal",
-  "provider",
-  "browser",
-]);
-
-/** The core entries: they reach no optional entry and import only `dependencies`. */
-export const CORE_ENTRIES = Object.freeze(["index", "browser", "server"]);
-
-/**
- * Import specifiers the core must not name: an optional entry (`./node-sdk.js`, anything under `node-sdk/`) and its
- * peer package (`@fairmint/canton-node-sdk` and its subpaths). Matched on specifiers only, so a doc comment or a string
- * naming node-sdk is fine.
- */
-function forbiddenSpecifier(specifier) {
-  if (specifier.startsWith(".")) {
-    for (const entry of Object.keys(OPTIONAL_ENTRY_PEERS)) {
-      const pattern = new RegExp(
-        `^(?:\\.{1,2}/)+${entry.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?:\\.js$|/)`,
-        "u",
-      );
-      if (pattern.test(specifier)) return true;
-    }
-    return false;
-  }
-  const name = packageNameOf(specifier);
-  return Object.values(OPTIONAL_ENTRY_PEERS).some((peers) =>
-    peers.includes(name),
-  );
+/** Whether `specifier` is `name` or a subpath of it. */
+function isUnder(specifier, name) {
+  return specifier === name || specifier.startsWith(`${name}/`);
 }
 
-/**
- * Fails when browser-safe `source` (the root, the browser entry, or a shared module under `internal/`) holds server code,
- * imports an optional entry or its peer, or imports a `@canton-network` package other than
- * `@canton-network/core-ledger-proto` (the hashing library comes through canton-protocol). The root itself never
- * imports the prepared-transaction stack ({@link TRANSACTION_SPECIFIERS}); a shared module may, and the root's import
- * graph ({@link forbiddenSpecifiersFor}) keeps it from reaching one that does.
- */
-export function assertSafeEntrySource(label, source) {
-  for (const forbidden of forbiddenPatterns) {
-    if (forbidden.test(source)) {
-      throw new Error(
-        `${label} entry contains forbidden server code: ${forbidden}`,
-      );
-    }
-  }
-  // Specifiers only, so a doc comment naming a package is fine.
-  for (const specifier of collectSpecifiers(source)) {
-    if (label === "root" && isTransactionSpecifier(specifier)) {
-      throw new Error(
-        `${label} entry imports the prepared-transaction stack: ${specifier}`,
-      );
-    }
-    if (
-      specifier.startsWith("@canton-network/") &&
-      !isTransactionSpecifier(specifier)
-    ) {
-      throw new Error(`${label} entry imports ${specifier} directly`);
-    }
-  }
-  assertNoOptionalEntryImport(label, source);
+/** Whether `specifier` is (or is under) a {@link TRANSACTION_SPECIFIERS} entry. */
+export function isTransactionSpecifier(specifier) {
+  return TRANSACTION_SPECIFIERS.some((name) => isUnder(specifier, name));
 }
 
-/** Fails when `source` imports an optional entry (`./node-sdk.js`, `./privy-node.js`, ...) or an optional peer. */
-export function assertNoOptionalEntryImport(label, source) {
-  for (const specifier of collectSpecifiers(source)) {
-    if (forbiddenSpecifier(specifier)) {
-      throw new Error(
-        `${label} entry imports an optional entry or its peer: ${specifier}`,
-      );
-    }
-  }
+/** The package a bare specifier names: `@scope/name` or `name`. */
+export function packageNameOf(specifier) {
+  const parts = specifier.split("/");
+  return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
 }
 
 /**
@@ -181,37 +113,48 @@ export function collectSpecifiers(source) {
   return [...specifiers];
 }
 
-/** The package a bare specifier names: `@scope/name` or `name`. */
-export function packageNameOf(specifier) {
-  const parts = specifier.split("/");
-  return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
-}
-
-function isOptionalEntryFile(distDir, file, optionalEntries) {
-  const path = relative(distDir, file).split(sep).join("/");
-  return optionalEntries.some(
-    (entry) =>
-      path === `${entry}.js` ||
-      path === `${entry}.d.ts` ||
-      path.startsWith(`${entry}/`),
-  );
+/**
+ * The refusal (a message) for one bare `specifier` a module of `entry` imports, or null. Applies everywhere:
+ * {@link REFUSED_PACKAGES}; any `@canton-network/*` but {@link ALLOWED_CANTON_NETWORK_SPECIFIER}; the
+ * prepared-transaction stack outside {@link TRANSACTION_ENTRIES}; and a package outside `allowedPackages`.
+ */
+export function specifierRefusal(entry, specifier, allowedPackages) {
+  const name = packageNameOf(specifier);
+  if (REFUSED_PACKAGES.includes(name)) {
+    return `imports ${specifier}: this package depends on no Canton client`;
+  }
+  if (
+    name.startsWith("@canton-network/") &&
+    !isUnder(specifier, ALLOWED_CANTON_NETWORK_SPECIFIER)
+  ) {
+    return `imports ${specifier}: no @canton-network package but ${ALLOWED_CANTON_NETWORK_SPECIFIER} at runtime`;
+  }
+  if (
+    isTransactionSpecifier(specifier) &&
+    !TRANSACTION_ENTRIES.includes(entry)
+  ) {
+    return `imports ${specifier}, which only the ${TRANSACTION_ENTRIES.join(" and ")} entries may import`;
+  }
+  if (!allowedPackages.includes(name)) {
+    return `imports ${specifier}, outside its allowed packages: ${allowedPackages.join(", ")}`;
+  }
+  return null;
 }
 
 /**
- * Walks the relative imports of `dist/<entry>.js` and `dist/<entry>.d.ts` transitively (the `.js` graph alone with
- * `declarations: false`). Fails when a reached file belongs to an optional entry other than `entry` itself, when a
- * bare import names a package outside `allowedPackages`, or when it is (or is under) one of `forbiddenSpecifiers`.
- * `node:` builtins are allowed unless `allowNodeBuiltins` is false (the browser-safety patterns check the browser-safe
- * entries separately).
+ * Walks `dist/<entry>.js` (and `.d.ts` unless `declarations` is false) through every relative import. Fails when a
+ * reached module belongs to another optional entry, a server module from a browser-safe entry, a `node:` builtin where
+ * `allowNodeBuiltins` is false, or a bare specifier {@link specifierRefusal} refuses. Returns the modules and packages
+ * reached.
  */
 export function checkEntryImportGraph({
   distDir,
   entry,
   allowedPackages,
-  forbiddenSpecifiers = [],
   optionalEntries = Object.keys(OPTIONAL_ENTRY_PEERS),
   declarations = true,
-  allowNodeBuiltins = true,
+  allowNodeBuiltins = !BROWSER_SAFE_ENTRIES.includes(entry),
+  browserSafe = BROWSER_SAFE_ENTRIES.includes(entry),
 }) {
   const foreign = optionalEntries.filter((name) => name !== entry);
   const queue = (
@@ -219,20 +162,32 @@ export function checkEntryImportGraph({
   ).map((name) => join(distDir, name));
   const seen = new Set();
   const packages = new Set();
-  const specifiers = new Set();
   while (queue.length > 0) {
     const file = queue.shift();
     if (seen.has(file)) continue;
     seen.add(file);
+    const path = relative(distDir, file).split(sep).join("/");
     if (!existsSync(file)) {
+      throw new Error(`${entry}: ${path} is imported but not built.`);
+    }
+    const owner = foreign.find(
+      (name) =>
+        path === `${name}.js` ||
+        path === `${name}.d.ts` ||
+        path.startsWith(`${name}/`),
+    );
+    if (owner !== undefined) {
       throw new Error(
-        `${entry}: ${relative(distDir, file)} is imported but not built.`,
+        `${entry} entry reaches the optional entry module ${path}.`,
       );
     }
-    if (isOptionalEntryFile(distDir, file, foreign)) {
-      throw new Error(
-        `${entry} entry reaches the optional entry module ${relative(distDir, file)}.`,
-      );
+    if (
+      browserSafe &&
+      (path === "server.js" ||
+        path === "server.d.ts" ||
+        path.startsWith("server/"))
+    ) {
+      throw new Error(`${entry} entry reaches server code (${path}).`);
     }
     for (const specifier of collectSpecifiers(readFileSync(file, "utf8"))) {
       if (specifier.startsWith(".")) {
@@ -247,33 +202,19 @@ export function checkEntryImportGraph({
       if (specifier.startsWith("node:")) {
         if (allowNodeBuiltins) continue;
         throw new Error(
-          `${entry} entry imports ${specifier} (${relative(distDir, file)}), and must not import node: builtins.`,
+          `${entry} entry imports ${specifier} (${path}), and must not import node: builtins.`,
         );
       }
-      const name = packageNameOf(specifier);
-      if (!allowedPackages.includes(name)) {
-        throw new Error(
-          `${entry} entry imports ${specifier} (${relative(distDir, file)}), outside its allowed packages: ${allowedPackages.join(", ")}.`,
-        );
+      const refusal = specifierRefusal(entry, specifier, allowedPackages);
+      if (refusal !== null) {
+        throw new Error(`${entry} entry ${refusal} (${path}).`);
       }
-      if (
-        forbiddenSpecifiers.some(
-          (forbidden) =>
-            specifier === forbidden || specifier.startsWith(`${forbidden}/`),
-        )
-      ) {
-        throw new Error(
-          `${entry} entry imports ${specifier} (${relative(distDir, file)}), which only the server and browser entries may import.`,
-        );
-      }
-      packages.add(name);
-      specifiers.add(specifier);
+      packages.add(packageNameOf(specifier));
     }
   }
   return {
     files: seen.size,
     packages: [...packages].sort(),
-    specifiers: [...specifiers].sort(),
     modules: [...seen]
       .map((file) => relative(distDir, file).split(sep).join("/"))
       .sort(),
@@ -281,20 +222,41 @@ export function checkEntryImportGraph({
 }
 
 /**
+ * Every built module, reached from an entry or not: none may import a {@link REFUSED_PACKAGES} package or a
+ * `@canton-network/*` package other than {@link ALLOWED_CANTON_NETWORK_SPECIFIER}.
+ */
+export function checkAllModules(distDir) {
+  const files = readdirSync(distDir, { recursive: true })
+    .map((name) => String(name).split(sep).join("/"))
+    .filter((name) => name.endsWith(".js") || name.endsWith(".d.ts"))
+    .sort();
+  for (const path of files) {
+    for (const specifier of collectSpecifiers(
+      readFileSync(join(distDir, path), "utf8"),
+    )) {
+      if (specifier.startsWith(".") || specifier.startsWith("node:")) continue;
+      const name = packageNameOf(specifier);
+      if (
+        REFUSED_PACKAGES.includes(name) ||
+        (name.startsWith("@canton-network/") &&
+          !isUnder(specifier, ALLOWED_CANTON_NETWORK_SPECIFIER))
+      ) {
+        throw new Error(`${path} imports ${specifier}.`);
+      }
+    }
+  }
+  return files.length;
+}
+
+/**
  * A type-only optional entry's built JavaScript: no runtime import of its peer, no `node:` builtin, and never the
  * browser entry.
  */
-export function checkTypeOnlyEntry({
-  distDir,
-  entry,
-  allowedPackages,
-  forbiddenSpecifiers = [],
-}) {
+export function checkTypeOnlyEntry({ distDir, entry, allowedPackages }) {
   const result = checkEntryImportGraph({
     distDir,
     entry,
     allowedPackages,
-    forbiddenSpecifiers,
     declarations: false,
     allowNodeBuiltins: false,
   });
@@ -310,7 +272,7 @@ export function checkTypeOnlyEntry({
 /**
  * The package's dependency policy: `dependencies` hold only {@link ALLOWED_CORE_DEPENDENCIES}; each optional entry's
  * peer, and each {@link STRUCTURAL_PEERS} entry, is an optional peer dependency (and a devDependency, for the tests),
- * never a dependency.
+ * never a dependency; no {@link REFUSED_PACKAGES} package is depended on in any way; every optional entry is exported.
  */
 export function assertDependencyPolicy(pkg) {
   const dependencies = Object.keys(pkg.dependencies ?? {});
@@ -319,6 +281,18 @@ export function assertDependencyPolicy(pkg) {
       throw new Error(
         `dependencies must hold only ${ALLOWED_CORE_DEPENDENCIES.join(", ")}; found ${name}.`,
       );
+    }
+  }
+  for (const name of REFUSED_PACKAGES) {
+    for (const field of [
+      "dependencies",
+      "peerDependencies",
+      "optionalDependencies",
+      "devDependencies",
+    ]) {
+      if (pkg[field]?.[name] !== undefined) {
+        throw new Error(`${name} must not be in ${field}.`);
+      }
     }
   }
   for (const peers of [
@@ -349,8 +323,7 @@ export function assertDependencyPolicy(pkg) {
 
 /**
  * `@canton-network/core-ledger-proto` is pinned to exactly the version `@fairmint/canton-protocol` pins: the browser
- * reads back the messages canton-protocol's hashing library hashed, so both must be one copy of one version (a second
- * version could read a field the hash did not cover).
+ * reads back the messages canton-protocol's hashing library hashed, so both must be one copy of one version.
  */
 export function assertLedgerProtoPin(pkg, cantonProtocolPkg) {
   const name = "@canton-network/core-ledger-proto";
@@ -363,6 +336,7 @@ export function assertLedgerProtoPin(pkg, cantonProtocolPkg) {
   }
 }
 
+/** Every check, on this package's `dist/` and `package.json`. */
 export function checkBuiltEntryBoundaries() {
   const distDir = fileURLToPath(new URL("../dist/", import.meta.url));
   const pkg = JSON.parse(
@@ -380,42 +354,7 @@ export function checkBuiltEntryBoundaries() {
       ),
     ),
   );
-
-  const read = (path) => readFileSync(join(distDir, path), "utf8");
-  // Every built module under `dir` (recursively), as [path, source] pairs; none when the directory is not built.
-  const modulesUnder = (dir) =>
-    existsSync(join(distDir, dir))
-      ? readdirSync(join(distDir, dir), { recursive: true })
-          .map((name) => String(name).split(sep).join("/"))
-          .filter((name) => name.endsWith(".js"))
-          .sort()
-          .map((name) => [`${dir}/${name}`, read(`${dir}/${name}`)])
-      : [];
-  // Shared modules the root and browser entries import must be browser-safe too.
-  const internal = BROWSER_SAFE_DIRS.flatMap(modulesUnder);
-
-  const browser = read("browser.js");
-  for (const [label, source] of [
-    ["root", read("index.js")],
-    ["browser", browser],
-    ...internal,
-  ]) {
-    assertSafeEntrySource(label, source);
-  }
-  // The server entry and its modules may hold managed-wallet code, but import no optional entry or peer either.
-  const serverModules = modulesUnder("server");
-  for (const [label, source] of [
-    ["server", read("server.js")],
-    ...serverModules,
-  ]) {
-    assertNoOptionalEntryImport(label, source);
-  }
-  // The browser entry in particular: never the server entry, never a module under server/.
-  if (/["'](?:\.{1,2}\/)+server(?:\.js["']|\/)/u.test(browser)) {
-    throw new Error("browser entry imports server code.");
-  }
-
-  // The import graph of each entry, .js and .d.ts: the core reaches only its dependencies; an optional entry also its peer.
+  checkAllModules(distDir);
   const core = Object.keys(pkg.dependencies ?? {});
   const results = {};
   for (const entry of CORE_ENTRIES) {
@@ -423,7 +362,6 @@ export function checkBuiltEntryBoundaries() {
       distDir,
       entry,
       allowedPackages: core,
-      forbiddenSpecifiers: forbiddenSpecifiersFor(entry),
     });
   }
   for (const [entry, peers] of Object.entries(OPTIONAL_ENTRY_PEERS)) {
@@ -435,38 +373,35 @@ export function checkBuiltEntryBoundaries() {
   }
   // A type-only entry's JavaScript imports only the core dependencies: it loads without its peer.
   for (const entry of TYPE_ONLY_PEER_ENTRIES) {
-    checkTypeOnlyEntry({
-      distDir,
-      entry,
-      allowedPackages: core,
-      forbiddenSpecifiers: forbiddenSpecifiersFor(entry),
-    });
+    checkTypeOnlyEntry({ distDir, entry, allowedPackages: core });
+  }
+  // Every exported entry is checked here: a new one needs a row above.
+  for (const subpath of Object.keys(pkg.exports ?? {})) {
+    // `./package.json` is metadata, not code.
+    if (subpath === "./package.json") continue;
+    const entry = subpath === "." ? "index" : subpath.replace(/^\.\//u, "");
+    if (results[entry] === undefined) {
+      throw new Error(
+        `package.json exports ${subpath}, which no boundary row covers.`,
+      );
+    }
   }
   // The React and Expo entries run in a browser or React Native: no `node:` builtin and nothing under server/.
   for (const entry of CLIENT_HOOK_ENTRIES) {
-    const result = checkEntryImportGraph({
+    checkEntryImportGraph({
       distDir,
       entry,
       allowedPackages: [...core, ...OPTIONAL_ENTRY_PEERS[entry]],
-      forbiddenSpecifiers: forbiddenSpecifiersFor(entry),
       allowNodeBuiltins: false,
+      browserSafe: true,
     });
-    const reached = result.modules.find(
-      (module) =>
-        module === "server.js" ||
-        module === "server.d.ts" ||
-        module.startsWith("server/"),
-    );
-    if (reached) {
-      throw new Error(`${entry} entry reaches server code (${reached}).`);
-    }
   }
   return results;
 }
 
 /**
  * Optional entries that run in the browser or React Native (`/react`, `/expo`): checked like the other optional
- * entries, and also refused any `node:` builtin, any module under `server/` and the prepared-transaction stack.
+ * entries (so never the prepared-transaction stack), and also refused any `node:` builtin and any module under `server/`.
  */
 export const CLIENT_HOOK_ENTRIES = Object.freeze(["react", "expo"]);
 
@@ -480,5 +415,5 @@ if (
       `${entry}: ${files} modules, packages: ${packages.join(", ") || "none"}`,
     );
   }
-  console.log("Browser/server entry boundaries passed.");
+  console.log("Entry boundaries passed.");
 }

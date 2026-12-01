@@ -7,17 +7,24 @@ import {
   CIP103_ERROR_CODES as CODES,
   isCip103ErrorCode,
 } from "../core/rpc-errors.js";
+import {
+  MAX_COMMANDS_PER_SUBMISSION,
+  type Cip103Command,
+  type Cip103DisclosedContract,
+  type Cip103FailureError,
+  type Cip103TxExecutedEvent,
+} from "../core/cip103-types.js";
 import type { CantonPrivyPreparedOperation } from "../core/wire.js";
 import {
   hasOnlyKeys,
   isBoundedIdentifier,
   isCip103CommandId,
   isRecord,
-  parseCip103Command,
+  parseCip103Commands,
   parseCip103DisclosedContracts,
   validatePreparedOperation,
 } from "../internal/cip103.js";
-import type { ProviderContext } from "./core.js";
+import type { ProviderContext, ProviderTurn } from "./core.js";
 import { afterSubmitError, beforeSubmitError, signingError } from "./errors.js";
 import {
   abortedBeforeDispatch,
@@ -47,44 +54,38 @@ const PREPARE_EXECUTE_KEYS = [
   "packageIdSelectionPreference",
 ] as const;
 
-export async function prepareExecuteAndWait<TContext>(
+/** One transaction request's params, read and copied once: what is approved, prepared and signed. */
+interface TransactionRequest {
+  readonly commands: readonly [Cip103Command, ...Cip103Command[]];
+  readonly commandId: string;
+  readonly disclosedContracts: readonly Cip103DisclosedContract[];
+  readonly synchronizerId: string | undefined;
+  readonly preference: readonly string[] | undefined;
+}
+
+/**
+ * Reads `prepareExecute`'s and `prepareExecuteAndWait`'s params: 1 to {@link MAX_COMMANDS_PER_SUBMISSION} commands,
+ * acting as the wallet's party only. Every refusal is -32602 with `submitted: false`.
+ */
+function readTransactionRequest<TContext>(
   ctx: ProviderContext<TContext>,
+  method: "prepareExecute" | "prepareExecuteAndWait",
   params: unknown,
-): Promise<unknown> {
-  const {
-    publicKeyDer,
-    fingerprint,
-    partyId,
-    audience,
-    client,
-    maxPreparedTtlMs,
-    now,
-    abortPhase,
-    wireAccount,
-    state,
-    fail,
-    requireConnected,
-    track,
-    acquire,
-    provider,
-  } = ctx;
-  // Every failure here, before anything was prepared, carries `submitted: false` as the later ones do.
-  requireConnected({ submitted: false });
+): TransactionRequest {
+  const { partyId, fail } = ctx;
   const badParams = (message: string) =>
     fail(CODES.invalidParams, message, { submitted: false });
-  function readParams() {
+  function read(): TransactionRequest {
     if (!isRecord(params) || !hasOnlyKeys(params, PREPARE_EXECUTE_KEYS)) {
       throw badParams(
-        "prepareExecuteAndWait takes { commands, commandId?, actAs?, readAs?, disclosedContracts?, synchronizerId?, packageIdSelectionPreference? }.",
+        `${method} takes { commands, commandId?, actAs?, readAs?, disclosedContracts?, synchronizerId?, packageIdSelectionPreference? }.`,
       );
     }
-    const commands = params["commands"];
-    const command =
-      Array.isArray(commands) && commands.length === 1
-        ? parseCip103Command(commands[0])
-        : null;
-    if (!command) {
-      throw badParams("commands must hold exactly one Ledger API command.");
+    const commands = parseCip103Commands(params["commands"]);
+    if (!commands) {
+      throw badParams(
+        `commands must hold 1 to ${String(MAX_COMMANDS_PER_SUBMISSION)} Ledger API commands, each exactly one of CreateCommand, ExerciseCommand, CreateAndExerciseCommand or ExerciseByKeyCommand.`,
+      );
     }
     const rawCommandId = params["commandId"];
     if (rawCommandId !== undefined && !isCip103CommandId(rawCommandId)) {
@@ -110,13 +111,15 @@ export async function prepareExecuteAndWait<TContext>(
         ? []
         : parseCip103DisclosedContracts(params["disclosedContracts"]);
     if (!disclosedContracts) {
-      throw badParams("disclosedContracts is invalid.");
+      throw badParams(
+        "disclosedContracts is invalid (each needs its contractId and createdEventBlob).",
+      );
     }
     const synchronizerId = params["synchronizerId"];
     if (synchronizerId !== undefined && !isBoundedIdentifier(synchronizerId)) {
       throw badParams("synchronizerId is invalid.");
     }
-    // Copied before it is checked, like the command and disclosed contracts, so the caller cannot change it while
+    // Copied before it is checked, like the commands and disclosed contracts, so the caller cannot change it while
     // approval is open, and the copy checked is the copy sent.
     const rawPreference = params["packageIdSelectionPreference"];
     const preference =
@@ -133,37 +136,144 @@ export async function prepareExecuteAndWait<TContext>(
         "packageIdSelectionPreference must be a list of package IDs.",
       );
     }
-    const commandId = rawCommandId ?? randomId();
     return {
-      command,
-      commandId,
+      commands,
+      commandId: rawCommandId ?? randomId(),
       disclosedContracts,
       synchronizerId: synchronizerId as string | undefined,
       preference: preference as readonly string[] | undefined,
     };
   }
   // A throwing getter or proxy in params is a parameter error too, never -32603 without `submitted: false`.
-  let parsed: ReturnType<typeof readParams>;
   try {
-    parsed = readParams();
+    return read();
   } catch (error) {
     if (error instanceof CantonProviderError) throw error;
-    throw badParams("prepareExecuteAndWait params could not be read.");
+    throw badParams(`${method} params could not be read.`);
   }
-  const { command, commandId, disclosedContracts, synchronizerId, preference } =
-    parsed;
+}
 
-  acquire();
-  const { signal, release } = track();
-  let submitted = false;
-  provider.emit("txChanged", { status: "pending", commandId });
+/**
+ * Takes the transaction's place in line and announces it (`txChanged` `pending`), then runs it on its turn. Throws at
+ * once when the provider refuses it (disconnected, or the line is full); otherwise returns the run.
+ */
+function startTransaction<TContext>(
+  ctx: ProviderContext<TContext>,
+  request: TransactionRequest,
+): Promise<Cip103TxExecutedEvent> {
+  const { commandId } = request;
+  const turn = ctx.enqueue({ commandId });
+  ctx.emit("txChanged", { status: "pending", commandId });
+  return runTransaction(ctx, request, turn);
+}
+
+/**
+ * `prepareExecuteAndWait`: the transaction, run to its end. Resolves to the `executed` event; rejects with the CIP-0103
+ * error, after a `txChanged` `failed` event carrying it (none for -32002, outcome unknown: see
+ * {@link createCip103ProviderCore}).
+ */
+export async function prepareExecuteAndWait<TContext>(
+  ctx: ProviderContext<TContext>,
+  params: unknown,
+): Promise<{ readonly tx: Cip103TxExecutedEvent }> {
+  // Every failure here, before anything was prepared, carries `submitted: false` as the later ones do.
+  ctx.requireConnected({ submitted: false });
+  const request = readTransactionRequest(ctx, "prepareExecuteAndWait", params);
+  return { tx: await startTransaction(ctx, request) };
+}
+
+/**
+ * `prepareExecute`: checks the params and takes the transaction's place in line, then answers `null` at once. The same
+ * run as `prepareExecuteAndWait` (one prepare, one binding token, executed at most once) continues in the background,
+ * and its outcome arrives only as `txChanged` events: `pending`, `signed`, then `executed`, or `failed` with the
+ * CIP-0103 `error` (-32002 included: the outcome is unknown, so do not resubmit under a new command ID).
+ */
+export function prepareExecute<TContext>(
+  ctx: ProviderContext<TContext>,
+  params: unknown,
+): null {
+  ctx.requireConnected({ submitted: false });
+  const request = readTransactionRequest(ctx, "prepareExecute", params);
+  startTransaction(ctx, request).catch((error: unknown) => {
+    // The `failed` event already went out for every code but -32002; this request has no other channel.
+    if (
+      error instanceof CantonProviderError &&
+      error.code === CODES.resourceUnavailable
+    ) {
+      ctx.emit("txChanged", {
+        status: "failed",
+        commandId: request.commandId,
+        error: failureError(error),
+      });
+    }
+  });
+  return null;
+}
+
+/** A CIP-0103 error as an event's `error`. */
+function failureError(error: CantonProviderError): Cip103FailureError {
+  return {
+    code: error.code,
+    message: error.message,
+    ...(error.data !== undefined ? { data: error.data } : {}),
+  };
+}
+
+async function runTransaction<TContext>(
+  ctx: ProviderContext<TContext>,
+  request: TransactionRequest,
+  turn: Promise<ProviderTurn>,
+): Promise<Cip103TxExecutedEvent> {
+  const {
+    publicKeyDer,
+    fingerprint,
+    partyId,
+    audience,
+    client,
+    maxPreparedTtlMs,
+    now,
+    abortPhase,
+    wireAccount,
+    fail,
+    emit,
+  } = ctx;
+  const {
+    commands,
+    commandId,
+    disclosedContracts,
+    synchronizerId,
+    preference,
+  } = request;
+  let granted: ProviderTurn;
   try {
+    granted = await turn;
+  } catch (error) {
+    // Refused while it waited (the provider disconnected): nothing was prepared.
+    const refused =
+      error instanceof CantonProviderError
+        ? error
+        : fail(CODES.disconnected, "The Privy Canton provider disconnected.", {
+            commandId,
+            submitted: false,
+          });
+    emit("txChanged", {
+      status: "failed",
+      commandId,
+      error: failureError(refused),
+    });
+    throw refused;
+  }
+  const { signal } = granted;
+  let submitted = false;
+  try {
+    // The provider may have disconnected between the turn being granted and this request resuming.
+    throwIfAborted(signal, abortPhase);
     const preparedRaw = await client.call(
       "prepare",
       wireAccount,
       {
         commandId,
-        command,
+        commands,
         ...(disclosedContracts.length > 0 ? { disclosedContracts } : {}),
         ...(synchronizerId !== undefined ? { synchronizerId } : {}),
         ...(preference !== undefined
@@ -201,7 +311,7 @@ export async function prepareExecuteAndWait<TContext>(
         kind: "transaction",
         partyId,
         commandId,
-        commands: [command],
+        commands,
         disclosedContracts,
         ...(synchronizerId !== undefined ? { synchronizerId } : {}),
         ...(preference !== undefined
@@ -213,7 +323,7 @@ export async function prepareExecuteAndWait<TContext>(
       signal,
       recheck,
     );
-    provider.emit("txChanged", {
+    emit("txChanged", {
       status: "signed",
       commandId,
       payload: {
@@ -255,9 +365,13 @@ export async function prepareExecuteAndWait<TContext>(
         "The backend returned an invalid execution result.",
       );
     }
-    const payload = { updateId, completionOffset };
-    provider.emit("txChanged", { status: "executed", commandId, payload });
-    return { tx: { status: "executed", commandId, payload } };
+    const event: Cip103TxExecutedEvent = {
+      status: "executed",
+      commandId,
+      payload: { updateId, completionOffset },
+    };
+    emit("txChanged", event);
+    return event;
   } catch (error) {
     // An abort the client found before dispatching `execute` sent nothing.
     const mapped =
@@ -265,12 +379,15 @@ export async function prepareExecuteAndWait<TContext>(
         ? afterSubmitError(ctx, error, commandId)
         : beforeSubmitError(ctx, error, commandId, signal);
     if (mapped.code !== CODES.resourceUnavailable) {
-      provider.emit("txChanged", { status: "failed", commandId });
+      emit("txChanged", {
+        status: "failed",
+        commandId,
+        error: failureError(mapped),
+      });
     }
     throw mapped;
   } finally {
-    release();
-    state.busy = false;
+    granted.end();
   }
 }
 
@@ -300,17 +417,15 @@ export async function authorizeAndSign<TContext>(
 export async function signMessage<TContext>(
   ctx: ProviderContext<TContext>,
   params: unknown,
-): Promise<unknown> {
+): Promise<{ readonly signature: string }> {
   const {
     partyId,
     allowMessage,
     abortPhase,
-    state,
     fail,
     requireConnected,
-    track,
-    acquire,
-    provider,
+    enqueue,
+    emit,
     seam,
   } = ctx;
   requireConnected();
@@ -350,11 +465,27 @@ export async function signMessage<TContext>(
   if (allowed !== true) {
     throw fail(CODES.invalidParams, "This message is not allowed.");
   }
-  acquire();
-  const { signal, release } = track();
   const messageId = randomId();
-  provider.emit("messageSignature", { status: "pending", messageId });
+  const turn = enqueue();
+  emit("messageSignature", { status: "pending", messageId });
+  let granted: ProviderTurn;
   try {
+    granted = await turn;
+  } catch (error) {
+    const refused =
+      error instanceof CantonProviderError
+        ? error
+        : fail(CODES.disconnected, "The Privy Canton provider disconnected.");
+    emit("messageSignature", {
+      status: "failed",
+      messageId,
+      error: failureError(refused),
+    });
+    throw refused;
+  }
+  const { signal } = granted;
+  try {
+    throwIfAborted(signal, abortPhase);
     const intent = Object.freeze({
       kind: "message",
       partyId,
@@ -370,20 +501,27 @@ export async function signMessage<TContext>(
       recheck: () => undefined,
       abortPhase,
     });
-    provider.emit("messageSignature", {
+    emit("messageSignature", {
       status: "signed",
       messageId,
       signature,
     });
     return { signature };
   } catch (error) {
-    provider.emit("messageSignature", { status: "failed", messageId });
-    throw signingError(ctx, error, signal);
+    const mapped = signingError(ctx, error, signal);
+    emit("messageSignature", {
+      status: "failed",
+      messageId,
+      error: failureError(mapped),
+    });
+    throw mapped;
   } finally {
-    release();
-    state.busy = false;
+    granted.end();
   }
 }
+
+/** The `query` keys a ledger read takes, each a non-negative integer (a number, or its decimal digits). */
+const LEDGER_QUERY_KEYS = ["limit", "stream_idle_timeout_ms"] as const;
 
 export async function ledgerApi<TContext>(
   ctx: ProviderContext<TContext>,
@@ -391,37 +529,43 @@ export async function ledgerApi<TContext>(
 ): Promise<unknown> {
   const { client, wireAccount, fail, requireConnected, track } = ctx;
   requireConnected();
-  if (!isRecord(params)) {
-    throw fail(
-      CODES.invalidParams,
-      "ledgerApi takes { requestMethod, resource, body? }.",
-    );
-  }
-  if ("query" in params || "path" in params) {
+  const usage = "ledgerApi takes { requestMethod, resource, body?, query? }.";
+  if (!isRecord(params)) throw fail(CODES.invalidParams, usage);
+  if (params["path"] !== undefined) {
     throw fail(
       CODES.unsupportedMethod,
-      "ledgerApi query and path parameters are not supported.",
+      "ledgerApi path parameters are not supported: put the values in resource.",
     );
   }
   const requestMethod = params["requestMethod"];
   const resource = params["resource"];
   if (
-    !hasOnlyKeys(params, ["requestMethod", "resource", "body"]) ||
+    !hasOnlyKeys(params, [
+      "requestMethod",
+      "resource",
+      "body",
+      "query",
+      "path",
+    ]) ||
     typeof requestMethod !== "string" ||
     typeof resource !== "string" ||
     resource.length === 0 ||
     resource.length > 2_048
   ) {
-    throw fail(
-      CODES.invalidParams,
-      "ledgerApi takes { requestMethod, resource, body? }.",
-    );
+    throw fail(CODES.invalidParams, usage);
   }
   const method = requestMethod.toLowerCase();
   if (method !== "get" && method !== "post") {
     throw fail(
       CODES.unsupportedMethod,
       `ledgerApi does not support ${requestMethod}.`,
+    );
+  }
+  const query = readLedgerQuery(params["query"]);
+  if (query === null) {
+    throw fail(
+      CODES.invalidParams,
+      `ledgerApi query takes only ${LEDGER_QUERY_KEYS.join(" and ")}, each a non-negative integer.`,
     );
   }
   const { signal, release } = track();
@@ -433,6 +577,7 @@ export async function ledgerApi<TContext>(
         requestMethod: method,
         resource,
         ...(params["body"] !== undefined ? { body: params["body"] } : {}),
+        ...(Object.keys(query).length > 0 ? { query } : {}),
       },
       { signal },
     );
@@ -447,4 +592,31 @@ export async function ledgerApi<TContext>(
   } finally {
     release();
   }
+}
+
+/**
+ * A ledger read's `query`: absent or `{}` is empty; otherwise only {@link LEDGER_QUERY_KEYS}, each a non-negative safe
+ * integer or its decimal digits (an `undefined` value is dropped, as a URL would). Null when invalid.
+ */
+function readLedgerQuery(
+  value: unknown,
+): Readonly<Record<string, number>> | null {
+  if (value === undefined) return {};
+  if (!isRecord(value) || !hasOnlyKeys(value, LEDGER_QUERY_KEYS)) return null;
+  const query: Record<string, number> = {};
+  for (const key of LEDGER_QUERY_KEYS) {
+    const raw = value[key];
+    if (raw === undefined) continue;
+    const number =
+      typeof raw === "string" && /^[0-9]{1,15}$/u.test(raw) ? Number(raw) : raw;
+    if (
+      typeof number !== "number" ||
+      !Number.isSafeInteger(number) ||
+      number < 0
+    ) {
+      return null;
+    }
+    query[key] = number;
+  }
+  return Object.freeze(query);
 }

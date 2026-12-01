@@ -5,6 +5,8 @@ on:
   push:
     branches:
       - main
+  # Manual runs; the opt-in LocalNet job runs only on these, or on a pull request carrying the `localnet` label.
+  workflow_dispatch:
 
 jobs:
   validate:
@@ -34,9 +36,6 @@ jobs:
       - name: Check browser/server boundaries
         run: npm run check:boundaries
 
-      - name: Check current Canton node SDK compatibility
-        run: npm run check:node-sdk-compat
-
       - name: Check package contents
         run: npm run pack:check
 
@@ -55,8 +54,10 @@ jobs:
       - name: Build demo
         run: npm --prefix demo run build
 
+  # H1: every example under examples/ typechecks against its own pinned dependencies (devnet-reference: DA's
+  # wallet-sdk 1.7.0 and Fairmint's node SDK 0.0.301). The examples compile the SDK from src, so the root installs first.
   examples-typecheck:
-    name: Examples typecheck (react-user-wallet, organization-approvals page)
+    name: Examples typecheck (every example, organization-approvals page)
     runs-on: ubuntu-latest
 
     steps:
@@ -74,9 +75,34 @@ jobs:
       - name: Install dependencies
         run: npm install --package-lock=false
 
-      # Builds the package, installs react-user-wallet (it links the repository root) and typechecks both examples.
+      # Builds the package, installs react-user-wallet (it links the repository root through dist/) and typechecks it
+      # and the organization-approvals browser page, which has no package.json of its own.
       - name: Typecheck the examples against the built package
         run: npm run examples:typecheck
+
+      - name: Install and typecheck each example
+        run: |
+          for example in examples/*/; do
+            if [ ! -f "${example}package.json" ]; then continue; fi
+            echo "::group::${example}"
+            npm --prefix "$example" install --package-lock=false
+            npm --prefix "$example" run typecheck
+            echo "::endgroup::"
+          done
+
+      - name: Check the devnet-reference wirings differ only in ledgerApi
+        run: node examples/devnet-reference/scripts/check-wirings.mjs
+
+      - name: The devnet-reference node-sdk adapter against a stub client
+        run: npm --prefix examples/devnet-reference test
+
+      # The replay recipes depend on the SDK as `file:../../..`, which resolves through the built `dist/`.
+      - name: Replay-store recipes (Postgres, Redis) against the contract kit
+        run: |
+          npm run build
+          npm --prefix examples/devnet-reference/replay install --package-lock=false
+          npm --prefix examples/devnet-reference/replay run typecheck
+          npm --prefix examples/devnet-reference/replay test
 
   docs-vectors:
     runs-on: ubuntu-latest
@@ -103,7 +129,7 @@ jobs:
   docs-typecheck:
     name: README and docs TypeScript blocks
     runs-on: ubuntu-latest
-    # Non-blocking until the final pass: some blocks show H1-H3 APIs that are not merged yet. They carry a
+    # Non-blocking until the final pass: some blocks show H3 APIs that are not merged yet. They carry a
     # `docs-typecheck: skip` marker (listed in docs/_todo-final-pass.md). Remove continue-on-error after the
     # final pass removes those markers.
     continue-on-error: true
@@ -229,3 +255,58 @@ jobs:
 
       - name: Lint the TSDoc of the public declarations
         run: npm run check:docs-dts
+
+  # H1: opt-in (manual dispatch, or a push to a pull request labelled `localnet`). Starts Canton LocalNet with
+  # @fairmint/canton-dev-tools (Docker) and runs the reference flow's headless part on both wirings. The signed steps
+  # need a Privy user and run in the page (examples/devnet-reference/README.md).
+  devnet-reference-localnet:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'localnet'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CANTON_LOCALNET_AUTH_MODE: shared-secret
+      NETWORK_ID: canton:localnet
+      LEDGER_API_URL: http://localhost:3975
+      LEDGER_USER_ID: ledger-api-user
+      LEDGER_SHARED_SECRET: unsafe
+      LEDGER_AUDIENCE: https://canton.network.global
+      SCAN_API_URL: http://localhost:4000/api/scan
+      REGISTRY_URL: http://localhost:4000/api/scan
+      # Not secrets: LocalNet-only values. The smoke never verifies a Privy token (it checks that calls without one
+      # are refused), so the Privy app is a placeholder.
+      BINDING_SECRET: devnet-reference-localnet-binding-secret-0123456789
+      PRIVY_APP_ID: localnet-smoke
+      PRIVY_APP_SECRET: localnet-smoke
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: |
+          npm install --package-lock=false
+          npm --prefix examples/devnet-reference install --package-lock=false
+
+      - name: Start LocalNet
+        run: |
+          npx --yes @fairmint/canton-dev-tools@0.2.1 start
+          npx --yes @fairmint/canton-dev-tools@0.2.1 readiness
+
+      - name: Reference flow, headless, both wirings
+        run: npm --prefix examples/devnet-reference run smoke:localnet
+
+      - name: LocalNet diagnostics
+        if: failure()
+        run: npx --yes @fairmint/canton-dev-tools@0.2.1 diagnostics
+
+      - name: Stop LocalNet
+        if: always()
+        run: npx --yes @fairmint/canton-dev-tools@0.2.1 teardown

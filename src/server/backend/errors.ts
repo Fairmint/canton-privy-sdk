@@ -110,9 +110,9 @@ export function outcomeUnknown<TAuth>(
 
 /**
  * An execute the ledger port failed. `{ code: -32003 }` is a rejection. Otherwise the error is classified: a definite
- * refusal (the participant answered 4xx: an invalid command, a contract not found, a Daml error) is -32003 too; a
- * duplicate (`DUPLICATE_COMMAND`: a replay, or a retry of an operation that already ran) and anything else is -32002,
- * since the operation may have executed.
+ * refusal (an invalid command, a contract not found, a Daml error) is -32003 too; a duplicate (`DUPLICATE_COMMAND`: a
+ * replay, or a retry of an operation that already ran, whose success the built-in port did not find in the
+ * completions) and anything else is -32002, since the operation may have executed.
  */
 export function executeFailure<TAuth>(
   ctx: BackendContext<TAuth>,

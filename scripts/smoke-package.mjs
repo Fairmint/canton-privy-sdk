@@ -38,11 +38,6 @@ const PRODUCTION_TREE_PACKAGES = Object.freeze([
 ]);
 /** What each optional entry exports, checked once its peer is installed. */
 const OPTIONAL_ENTRY_EXPORTS = {
-  "node-sdk": [
-    "createNodeSdkLedgerPort",
-    "createNodeSdkPartyPort",
-    "createNodeSdkCantonPrivyServer",
-  ],
   "privy-node": [
     "createPrivyNodeServerWalletAdapter",
     "privyNodeAuthorizationKey",
@@ -233,6 +228,8 @@ try {
       '    "createInMemoryCantonPrivyReplayStore",',
       '    "findPrivyIdentityLinkedCantonKey",',
       '    "createCantonPrivyServer",',
+      '    "createLedgerApiFetch",',
+      '    "isCantonLedgerPortError",',
       '    "createInMemoryCantonPrivyRateLimiter",',
       "  ],",
       "};",
@@ -325,7 +322,8 @@ try {
       '    "resumeCantonPrivyOrganizationParty",',
       '    "rejectCantonPrivyOrganizationParty",',
       '    "proposeCantonPrivyOrganizationSigners",',
-      "    // Served by @fairmint/canton-privy-sdk/node-sdk.",
+      "    // Removed in 1.0: a ledger client is passed in as ledgerApi; the server builds its own ports.",
+      '    "createNodeSdkCantonPrivyServer",',
       '    "createNodeSdkLedgerPort",',
       '    "createNodeSdkPartyPort",',
       "  ],",

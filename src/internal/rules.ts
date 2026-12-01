@@ -44,9 +44,16 @@ export type CantonLedgerRead =
   | {
       readonly requestMethod: "post";
       readonly resource:
-        "/v2/state/active-contracts-page" | "/v2/state/active-contracts";
+        | "/v2/state/active-contracts-page"
+        | "/v2/state/active-contracts"
+        | "/v2/updates";
       /** Rebuilt and validated: filtered to the caller's party only. */
       readonly body: Readonly<Record<string, unknown>>;
+      /** The read's query string: a bounded `limit` and `stream_idle_timeout_ms` only. */
+      readonly query?: {
+        readonly limit?: number;
+        readonly stream_idle_timeout_ms?: number;
+      };
     };
 
 /** What a rule's `allows` predicate judges. */
@@ -381,7 +388,7 @@ export function ruleCheck(
         return (
           rule.allows({
             account: input.account,
-            command: Object.freeze({ [parts.kind]: parts.body }),
+            command: parts.command,
             argument,
             disclosedContracts: input.disclosedContracts ?? [],
             now: now(),

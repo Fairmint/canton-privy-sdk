@@ -53,9 +53,6 @@ jobs:
       - name: Check browser/server boundaries
         run: npm run check:boundaries
 
-      - name: Check current Canton node SDK compatibility
-        run: npm run check:node-sdk-compat
-
       - name: Prepare release
         id: release
         run: npm run prepare-release

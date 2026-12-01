@@ -1,0 +1,27 @@
+{
+  "name": "canton-privy-sdk-dapp-sdk-browser",
+  "version": "0.0.0",
+  "private": true,
+  "description": "DA's dapp-sdk with the Privy wallet: a Vite page that logs in with Privy and submits through sdk.prepareExecuteAndWait.",
+  "type": "module",
+  "scripts": {
+    "build": "npm run typecheck && vite build",
+    "dev": "vite",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@canton-network/dapp-sdk": "1.10.0",
+    "@privy-io/react-auth": "3.52.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "typescript": "7.0.2",
+    "vite": "8.3.8"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

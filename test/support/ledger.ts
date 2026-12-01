@@ -2,16 +2,17 @@
  * The participant's ledger and party ports for the suites, built over an in-memory Ledger JSON API
  * ({@link TestLedgerApi}): the suites describe what the participant answers, never which client library talks to it.
  *
- * Frozen at Phase 0: these names and signatures never change; only their implementations do. Today they build
- * `@fairmint/canton-node-sdk`'s ports (`/node-sdk`) over a structural client; the ledger-neutral core builds its own
- * ports over a fake transport instead, and no suite changes.
+ * Frozen at Phase 0: these names and signatures never change; only their implementations do. They build the server's
+ * built-in ports over a structural fake {@link CantonLedgerApi} transport that hands each request to the
+ * {@link TestLedgerApi}.
  */
-import {
-  createNodeSdkLedgerPort,
-  createNodeSdkPartyPort,
-  type CantonPrivyNodeSdkLedgerClient,
-} from "../../src/node-sdk.js";
-import type { CantonLedgerPort, CantonPartyPort } from "../../src/server.js";
+import type {
+  CantonLedgerApi,
+  CantonLedgerPort,
+  CantonPartyPort,
+} from "../../src/server.js";
+import { createBuiltInPartyPort } from "../../src/server/ledger/party-directory.js";
+import { createBuiltInLedgerPort } from "../../src/server/ledger/ports.js";
 
 /** One request a port sends to the participant's Ledger JSON API. */
 export interface TestLedgerApiRequest {
@@ -78,11 +79,21 @@ export interface TestPartyPortOptions {
 export function createTestLedgerPort(
   options: TestLedgerPortOptions,
 ): Required<CantonLedgerPort> {
-  const { ledgerApi, ...rest } = options;
-  return createNodeSdkLedgerPort({
-    ledgerClient: clientOf(ledgerApi),
-    ...rest,
+  const port = createBuiltInLedgerPort({
+    ledgerApi: fakeLedgerApi(options.ledgerApi),
+    userId: options.userId,
   });
+  const { synchronizerParty } = options;
+  if (synchronizerParty === undefined) return port;
+  // A suite that names the party connected synchronizers are asked about: used when the server names none.
+  return {
+    ...port,
+    connectedSynchronizers: (input) =>
+      port.connectedSynchronizers({
+        ...input,
+        partyId: input?.partyId ?? synchronizerParty,
+      }),
+  };
 }
 
 /** The server's party port over the in-memory participant. */
@@ -90,30 +101,48 @@ export function createTestPartyPort(
   options: TestPartyPortOptions,
 ): CantonPartyPort {
   const { ledgerApi, ...rest } = options;
-  return createNodeSdkPartyPort({ ledgerClient: clientOf(ledgerApi), ...rest });
+  return createBuiltInPartyPort({
+    ledgerApi: fakeLedgerApi(ledgerApi),
+    ...rest,
+  });
 }
 
-const BASE_URL = "https://participant.example";
-
-function clientOf(ledgerApi: TestLedgerApi): CantonPrivyNodeSdkLedgerClient {
-  const pathOf = (url: string) =>
-    url.startsWith(BASE_URL) ? url.slice(BASE_URL.length) : url;
+/**
+ * A structural {@link CantonLedgerApi} over the in-memory participant: the resource with its `{name}` placeholders
+ * filled from `path` and its query string (an array repeats its key) is the request's `path`; what the participant
+ * throws is what the transport throws.
+ */
+function fakeLedgerApi(ledgerApi: TestLedgerApi): CantonLedgerApi {
   return {
-    getApiUrl: () => BASE_URL,
-    makeGetRequest: async <T>(
-      url: string,
-      _config?: unknown,
-      options?: { readonly signal?: AbortSignal },
-    ): Promise<T> =>
-      (await ledgerApi({
-        method: "get",
-        path: pathOf(url),
+    async request(args, options) {
+      const { requestMethod, resource, body, query, path } = args.params;
+      const values = (path ?? {}) as Record<string, unknown>;
+      const expanded = resource.replace(
+        /\{([^{}/]+)\}/gu,
+        (_match, name: string) => encodeURIComponent(String(values[name])),
+      );
+      const search = new URLSearchParams();
+      for (const [key, value] of Object.entries(
+        (query ?? {}) as Record<string, unknown>,
+      )) {
+        for (const item of Array.isArray(value) ? value : [value]) {
+          if (item !== undefined && item !== null)
+            search.append(key, String(item));
+        }
+      }
+      const queryString = search.toString();
+      const method = requestMethod.toLowerCase();
+      if (method !== "get" && method !== "post") {
+        throw new Error(
+          `The test participant serves GET and POST only, not ${requestMethod}.`,
+        );
+      }
+      return ledgerApi({
+        method,
+        path: queryString === "" ? expanded : `${expanded}?${queryString}`,
+        ...(method === "post" ? { body } : {}),
         ...(options?.signal !== undefined ? { signal: options.signal } : {}),
-      })) as T,
-    makePostRequest: async <T, Body = unknown>(
-      url: string,
-      body: Body,
-    ): Promise<T> =>
-      (await ledgerApi({ method: "post", path: pathOf(url), body })) as T,
+      });
+    },
   };
 }
