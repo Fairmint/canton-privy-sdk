@@ -1,0 +1,45 @@
+# Organization approvals: the member's page
+
+An organization's wallet is owned by a key quorum of people. A proposal runs only after enough members approve it.
+This page is one member's side. The backend half (`../server.ts`) proposes and executes.
+
+What the page does:
+
+1. The member signs in with Privy.
+2. It loads the proposal: the ticket, the Privy intent and the approval request (`verify.ts`).
+3. It calls `verifyCantonPrivyOrganizationTicket`. The hash is recomputed in the browser from the ticket's bytes and
+   compared with the intent's hash. A ticket that is not what the intent signs is refused and nothing is shown.
+4. It shows the command the approval signs, every line in full.
+5. On approve, `signCantonPrivyOrganizationApproval` signs Privy's approval request with the member's own key
+   (`useAuthorizationSignature`). Only `{ signature, timestamp }` goes to the server.
+
+The server never holds a member's session or key, and a hash the member did not see cannot be signed.
+
+## Run it
+
+1. Start the backend of this example against LocalNet (see its README) and note the proposal id it prints.
+2. Create a Privy dev app and allow `http://localhost:5173`. Put its id in `.env.local` next to this file:
+
+   ```sh
+   VITE_PRIVY_APP_ID=<your dev app id>
+   VITE_ORG_API=http://localhost:3000/api/organization
+   ```
+
+3. Install and start. This folder has no `package.json` (the example's is the backend's), so use the
+   `react-user-wallet` example's install:
+
+   ```sh
+   npm run build                                   # at the repository root
+   npm --prefix examples/react-user-wallet install --package-lock=false
+   examples/react-user-wallet/node_modules/.bin/vite examples/organization-approvals/browser
+   ```
+
+4. Open `http://localhost:5173/?proposal=<id>` as a member of the organization.
+
+## Typecheck
+
+`npm run examples:typecheck` at the repository root checks this folder with `../tsconfig.browser.json`.
+
+TODO(H3): `main.tsx` is excluded from that check until `signCantonPrivyOrganizationApproval` is in
+`src/browser`. The routes and field names in `verify.ts` and `main.tsx` follow handoff 03 and are marked `TODO(H3)`
+where `server.ts` must confirm them.
