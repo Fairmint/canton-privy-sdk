@@ -5,8 +5,8 @@
  *   npm run docs:prompts               build, then rewrite the generated part of docs/prompts.md
  *   npm run docs:prompts -- --check    build, then fail when docs/prompts.md differs from what the build writes (CI)
  *
- * Only the part between the two GENERATED markers is written; the text above the first marker is hand-written and kept
- * as it is. Deterministic: one fixed clock, fixture parties only, nothing read from the environment. Conflicts are
+ * Everything from the BEGIN GENERATED marker to the end of the file is generated; the text above that marker is
+ * hand-written and kept as it is (hand-written text after the END marker is not kept, and `--check` reports it as drift). Deterministic: one fixed clock, fixture parties only, nothing read from the environment. Conflicts are
  * resolved by re-running `npm run docs:prompts`, never by hand. `test/unit/core/prompts-doc.test.ts` runs the same
  * renderer against `src/` in `npm test`.
  */
@@ -35,7 +35,11 @@ const REGISTRAR = `registrar::1220${"1".repeat(64)}`;
 const DSO = `DSO::1220${"6".repeat(64)}`;
 const SYNCHRONIZER = `fixture-synchronizer::1220${"7".repeat(64)}`;
 
-/** The fixtures the current reader reads (the same list as `token-wallet-fixtures.test.ts`). */
+/**
+ * The fixtures the current reader reads (the same list as `token-wallet-fixtures.test.ts`). `checkReaderCoverage` holds
+ * it to the reader: every fixture listed here must be described, and every other fixture must be shown raw, so the
+ * document fails to render when the reader's coverage changes and this list does not.
+ */
 const READ_FIXTURES = Object.freeze([
   "node-sdk:transfer",
   "node-sdk:transfer-instruction.accept",
@@ -349,6 +353,46 @@ function cases(fixtures) {
   return list;
 }
 
+/** The title of the prompt for a single command the SDK cannot describe (its raw JSON). */
+const RAW_TITLE = "Approve Canton transaction";
+
+/** The title, button and description of a prompt: what the document shows of it. */
+function shown(prompt) {
+  return [prompt.title, prompt.buttonText, prompt.description].join("\n");
+}
+
+/**
+ * Fails unless `READ_FIXTURES` is exactly the set of fixtures the reader describes: each listed fixture gets a described
+ * title, every other fixture renders raw.
+ */
+function checkReaderCoverage(sdk, fixtures) {
+  const listed = new Set(READ_FIXTURES);
+  const problems = [];
+  for (const [key, fixture] of fixtures) {
+    const intent = transaction(
+      fixture.actAs[0],
+      fixture.commands,
+      fixture.disclosedContracts,
+    );
+    const raw =
+      sdk.describeCantonPrivySigningIntent(intent).title === RAW_TITLE;
+    if (listed.has(key) && raw) {
+      problems.push(`${key} is in READ_FIXTURES but renders raw`);
+    }
+    if (!listed.has(key) && !raw) {
+      problems.push(`${key} is described but missing from READ_FIXTURES`);
+    }
+  }
+  for (const key of READ_FIXTURES) {
+    if (!fixtures.has(key)) problems.push(`No token-standard fixture ${key}`);
+  }
+  if (problems.length > 0) {
+    throw new Error(
+      `READ_FIXTURES does not match what the reader describes:\n${problems.join("\n")}`,
+    );
+  }
+}
+
 /** A code fence longer than any backtick run in `text`. */
 function fence(text) {
   const longest = Math.max(
@@ -361,6 +405,7 @@ function fence(text) {
 /** The generated part of the document, rendered with the given SDK module (built `dist/` or `src/`). */
 export function renderGenerated(sdk) {
   const fixtures = loadFixtures();
+  checkReaderCoverage(sdk, fixtures);
   const out = [];
   let group = null;
   for (const entry of cases(fixtures)) {
@@ -370,7 +415,7 @@ export function renderGenerated(sdk) {
     );
     if (entry.onlyIfChanged) {
       const plain = sdk.describeCantonPrivySigningIntent(entry.intent);
-      if (plain.description === described.description) continue;
+      if (shown(plain) === shown(described)) continue;
     }
     if (entry.group !== group) {
       group = entry.group;
