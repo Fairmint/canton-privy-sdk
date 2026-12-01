@@ -8,7 +8,7 @@ import {
 import { deriveCantonPrivyStableId } from "@fairmint/canton-privy-sdk";
 import {
   fingerprintEd25519PublicKey,
-  normalizeEd25519PublicKeyForCanton,
+  encodeCantonPublicKey,
 } from "@fairmint/canton-protocol/party";
 import type {
   PrivyAuthorizationKeyRef,
@@ -178,9 +178,9 @@ export class InMemoryPrivyAdapter implements CantonPrivyServerWalletAdapter {
 
   /** Whether `publicKeyDer` (raw or DER) is one of these managed wallets' keys. */
   hasWalletKey(publicKeyDer: string): boolean {
-    const key = normalizeEd25519PublicKeyForCanton(publicKeyDer);
+    const key = encodeCantonPublicKey(publicKeyDer);
     for (const { wallet } of this.#walletsById.values()) {
-      if (normalizeEd25519PublicKeyForCanton(wallet.publicKeyDer) === key) {
+      if (encodeCantonPublicKey(wallet.publicKeyDer) === key) {
         return true;
       }
     }

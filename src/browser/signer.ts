@@ -6,7 +6,10 @@
  */
 
 import { CantonPrivyError } from "../core/errors.js";
-import { privyCantonWalletPublicKeyDer } from "../core/privy-keys.js";
+import {
+  normalizePrivySignatureBytes,
+  privyCantonWalletPublicKeyDer,
+} from "../core/privy-keys.js";
 import { isRecord } from "../internal/cip103.js";
 import {
   cantonPublicKeyOf,
@@ -17,7 +20,6 @@ import {
   classifyPrivySignRejection,
   privySignFailureError,
 } from "../internal/privy-decline.js";
-import { privyRawSignatureToBytes } from "../internal/raw-signature.js";
 import { isParticipantUid } from "@fairmint/canton-protocol/topology";
 import type {
   CantonPrivyAppConfirm,
@@ -151,7 +153,8 @@ export function createCantonPrivyBrowserSigner(
         }
         throw privySignFailureError(error);
       }
-      return privyRawSignatureToBytes(answer);
+      // The SDK's one Privy signature reader; the signer verifies the bytes against the key before returning them.
+      return normalizePrivySignatureBytes(answer);
     },
   });
 }

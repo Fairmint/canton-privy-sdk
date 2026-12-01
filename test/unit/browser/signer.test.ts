@@ -9,10 +9,12 @@ import {
   createCantonPrivyBrowserSigner,
   type CantonPrivyAppConfirm,
 } from "../../../src/browser.js";
+import { base64ToBytes } from "../../../src/core/encoding.js";
 import { CantonPrivyError } from "../../../src/index.js";
 import {
   buildPreparedTransaction,
   createEd25519Key,
+  fromHex,
   privyCantonWallet,
   signRawHashWith,
   TEST_PARTICIPANT_UID,
@@ -286,5 +288,51 @@ describe("createCantonPrivyBrowserSigner", () => {
       kind: "message",
       message: "hello",
     });
+  });
+
+  it("reads Privy's answer with the SDK's one reader: bytes are accepted and verified, other shapes refused", async () => {
+    const key = await createEd25519Key("alice");
+    const tx = await buildPreparedTransaction({
+      partyId: key.partyId,
+      commandId: "cmd-answer",
+    });
+    const input = {
+      preparedTransaction: tx.preparedTransaction,
+      preparedTransactionHash: tx.preparedTransactionHashHex,
+      hashingSchemeVersion: tx.hashingSchemeVersion,
+    };
+    const signerAnswering = (answer: (hashHex: string) => Promise<unknown>) =>
+      createCantonPrivyBrowserSigner({
+        wallet: privyCantonWallet(key),
+        signRawHash: async (request) => answer(request.hash.slice(2)),
+        confirm: async () => true,
+        participantId: TEST_PARTICIPANT_UID,
+      });
+    const bytes = async (hashHex: string) =>
+      fromHex(await key.signHex(hashHex));
+    const signature = await signerAnswering(async (hashHex) => ({
+      data: await bytes(hashHex),
+    })).signPreparedTransaction(input);
+    await expect(
+      verifyCantonHashSignature({
+        hash: tx.preparedTransactionHashHex,
+        signature,
+        publicKey: base64ToBytes(key.publicKeyDer),
+      }),
+    ).resolves.toBe(true);
+    expect(
+      await codeOf(
+        signerAnswering(async () => ({
+          signature: 42,
+        })).signPreparedTransaction(input),
+      ),
+    ).toBe("PRIVY_INVALID_RESPONSE");
+    expect(
+      await codeOf(
+        signerAnswering(async (hashHex) =>
+          (await bytes(hashHex)).slice(1),
+        ).signPreparedTransaction(input),
+      ),
+    ).toBe("PRIVY_SIGNATURE_INVALID");
   });
 });

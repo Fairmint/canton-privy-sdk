@@ -131,10 +131,10 @@ describe("checkPartyTopology over canton-protocol", () => {
         ok: false,
         reason: "mismatch",
       });
-      // The malformed hash is never what canton-protocol is asked to verify.
-      expect(verify).toHaveBeenLastCalledWith(
-        expect.objectContaining({ multiHash: `1220${"00".repeat(32)}` }),
-      );
+      // The malformed hash is never what canton-protocol is asked to verify: it is left out.
+      expect(
+        "multiHash" in (verify.mock.lastCall?.[0] as Record<string, unknown>),
+      ).toBe(false);
     }
   });
 });

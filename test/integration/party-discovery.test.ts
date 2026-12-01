@@ -2,7 +2,10 @@
  * Party discovery before onboarding (`listParties`, `listCantonPrivyParties`, the short default hint) and the
  * onboarding `allocate` hook with its typed refusal.
  */
-import { ExternalPartyDiscoveryError } from "@fairmint/canton-protocol/party";
+import {
+  CantonProtocolError,
+  ExternalPartyDiscoveryError,
+} from "@fairmint/canton-protocol/party";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -489,7 +492,7 @@ describe("backend listParties", () => {
     });
   });
 
-  it("answers a port's canton-protocol INVALID_RESPONSE, thrown or returned, as an invalid answer", async () => {
+  it("answers a port's ExternalPartyDiscoveryError INVALID_RESPONSE, thrown or returned, as an invalid answer", async () => {
     const key = await createEd25519Key();
     // Thrown by the list port: passed through discovery as it is.
     const listing = createTestPartyLedger();
@@ -553,7 +556,7 @@ describe("backend listParties", () => {
     });
   });
 
-  it("answers a port's canton-protocol ABORTED as a transport failure, and its other codes as the port's failure", async () => {
+  it("answers a port's ExternalPartyDiscoveryError ABORTED as a transport failure, and any other error as the port's failure", async () => {
     const key = await createEd25519Key();
     const aborted = createTestPartyLedger();
     aborted.listPartiesMock.mockRejectedValueOnce(
@@ -571,18 +574,20 @@ describe("backend listParties", () => {
     ).toMatchObject({
       error: { code: -32603, data: { submitted: false } },
     });
-    // Discovery passes only ABORTED and INVALID_RESPONSE through. Any other canton-protocol code a port throws (node-sdk's
-    // directory throws ExternalPartyDiscoveryError) is wrapped as the port's failure (LIST_FAILED), and the backend classifies
-    // it like any other port error, still not submitted: a port's INVALID_INPUT is never the caller's bad params.
-    for (const code of [
-      "INVALID_INPUT",
-      "LIST_FAILED",
-      "LOOKUP_FAILED",
-    ] as const) {
+    // Discovery passes only an ExternalPartyDiscoveryError ABORTED or INVALID_RESPONSE through. Anything else a port
+    // throws (its own discovery codes, a CantonProtocolError, such as node-sdk's directory throws before its bump to
+    // canton-protocol 0.2) is wrapped as the port's failure (LIST_FAILED), and the backend classifies it like any other
+    // port error, still not submitted: a port's INVALID_INPUT is never the caller's bad params.
+    for (const thrown of [
+      new ExternalPartyDiscoveryError("INVALID_INPUT", "port INVALID_INPUT"),
+      new ExternalPartyDiscoveryError("LIST_FAILED", "port LIST_FAILED"),
+      new ExternalPartyDiscoveryError("LOOKUP_FAILED", "port LOOKUP_FAILED"),
+      new CantonProtocolError("INVALID_INPUT", "port INVALID_INPUT"),
+      new CantonProtocolError("UNSUPPORTED", "port UNSUPPORTED"),
+    ]) {
+      const code = `${thrown.name} ${thrown.code}`;
       const port = createTestPartyLedger();
-      port.listPartiesMock.mockRejectedValueOnce(
-        new ExternalPartyDiscoveryError(code, `port ${code}`),
-      );
+      port.listPartiesMock.mockRejectedValueOnce(thrown);
       expect(
         (
           await (

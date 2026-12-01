@@ -717,7 +717,8 @@ describe("onboarding with recovery", () => {
     ]) {
       let expected: unknown;
       try {
-        buildExternalPartyId(partyHint, key.fingerprint);
+        // The backend trims the hint (readManagedPartyHint's identifier rule), then holds it to canton-protocol's.
+        buildExternalPartyId(partyHint.trim(), key.fingerprint);
       } catch (error) {
         expected = error;
       }
@@ -749,14 +750,13 @@ describe("onboarding with recovery", () => {
     expect(refused).toBe(8);
     expect(adapter.findWalletByExternalId).not.toHaveBeenCalled();
     expect(adapter.createWallet).not.toHaveBeenCalled();
-    // The hints it accepts reach the wallet lookup: the placeholder key refuses nothing the real one would accept.
+    // The hints it accepts reach the wallet lookup: the hint check refuses nothing the party ID would accept.
     for (const partyHint of [
       "x".repeat(185),
       ` ${"x".repeat(185)} `,
       "a:b",
       "with space",
     ]) {
-      // The SDK trims the hint it is given; canton-protocol (0.2.0) takes a hint as it is.
       expect(() =>
         buildExternalPartyId(partyHint.trim(), key.fingerprint),
       ).not.toThrow();
