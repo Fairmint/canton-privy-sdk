@@ -183,11 +183,12 @@ describe("built-in ledger port", () => {
     }
   });
 
-  it("executes as a mutation with the deduplication period and a RAW Ed25519 signature", async () => {
-    const { ledgerApi, calls } = fakeTransport(() => ({
-      updateId: "u-1",
-      completionOffset: 12,
-    }));
+  it("executes as a mutation with the deduplication period and a RAW Ed25519 signature, after reading the ledger end", async () => {
+    const { ledgerApi, calls } = fakeTransport((params) =>
+      params.resource === "/v2/state/ledger-end"
+        ? { offset: 7 }
+        : { updateId: "u-1", completionOffset: 12 },
+    );
     const port = createBuiltInLedgerPort({ ledgerApi, userId: "app-user" });
     await expect(
       port.executeSubmissionAndWait({
@@ -201,6 +202,10 @@ describe("built-in ledger port", () => {
       }),
     ).resolves.toEqual({ updateId: "u-1", completionOffset: 12 });
     expect(calls).toEqual([
+      {
+        params: { requestMethod: "get", resource: "/v2/state/ledger-end" },
+        semantics: "read",
+      },
       {
         params: {
           requestMethod: "post",
@@ -246,7 +251,7 @@ describe("built-in ledger port", () => {
         deduplicationPeriodMs: 999,
       }),
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
   });
 
   it("reads as reads, and answers later paged reads 404 once the participant does not serve them", async () => {
@@ -353,13 +358,13 @@ describe("built-in ledger port", () => {
     expect((error as { status?: number }).status).toBeUndefined();
   });
 
-  it("keeps a timeout or network failure's category through the port error that wraps it", async () => {
+  it("classifies a timeout or network failure the port error wraps by its fields alone: nothing answered, unknown", async () => {
     const named = (name: string) =>
       Object.assign(new Error(`failed: ${name}`), { name });
     for (const [name, category] of [
-      ["TimeoutError", "timeout"],
-      ["AbortError", "timeout"],
-      ["NetworkError", "unavailable"],
+      ["TimeoutError", "unknown"],
+      ["AbortError", "unknown"],
+      ["NetworkError", "unknown"],
     ] as const) {
       const { ledgerApi } = fakeTransport(() => {
         throw named(name);
@@ -516,6 +521,9 @@ describe("built-in ledger port", () => {
     });
     let executes = 0;
     const { ledgerApi, calls } = fakeTransport((params) => {
+      if (params.resource === "/v2/state/ledger-end") return { offset: 0 };
+      // The earlier attempt is not among the completions (another user's, say): the outcome stays unknown.
+      if (params.resource === "/v2/commands/completions") return [];
       if (params.resource.endsWith("/prepare")) {
         return {
           preparedTransaction: built.preparedTransaction,
@@ -606,5 +614,317 @@ describe("built-in ledger port", () => {
     expect(calls.map((call) => call.params.resource)).toEqual([
       "/v2/interactive-submission/prepare",
     ]);
+  });
+});
+
+describe("built-in ledger port: the outcome of a deduplicated execute", () => {
+  const DUPLICATE = {
+    code: "DUPLICATE_COMMAND",
+    cause: `A command with the given command id has already been successfully processed for ${ALICE}`,
+    context: { party: ALICE },
+    errorCategory: 10,
+    grpcCodeValue: 6,
+    definiteAnswer: false,
+  };
+
+  const completion = (
+    fields: Record<string, unknown> = {},
+  ): Record<string, unknown> => ({
+    completionResponse: {
+      Completion: {
+        value: {
+          commandId: "cmd-1",
+          submissionId: "op-1",
+          userId: "app-user",
+          actAs: [ALICE],
+          updateId: "u-earlier",
+          offset: 21,
+          synchronizerTime: { synchronizerId: "sync::1220" },
+          ...fields,
+        },
+      },
+    },
+  });
+
+  const checkpoint = (offset: number) => ({
+    completionResponse: {
+      OffsetCheckpoint: { value: { offset, synchronizerTimes: [] } },
+    },
+  });
+
+  /**
+   * A participant whose ledger end is 20 and whose execute answers DUPLICATE_COMMAND (DA's bare body); `completions`
+   * answers each completions page (a throw fails it).
+   */
+  function deduplicating(
+    completions: (body: unknown, page: number) => unknown,
+    options: { readonly ledgerEnd?: () => unknown } = {},
+  ) {
+    let pages = 0;
+    const transport = fakeTransport((params) => {
+      switch (params.resource) {
+        case "/v2/state/ledger-end":
+          return options.ledgerEnd?.() ?? { offset: 20 };
+        case "/v2/interactive-submission/executeAndWait":
+          throw DUPLICATE;
+        case "/v2/commands/completions":
+          pages += 1;
+          return completions(params.body, pages);
+        default:
+          throw new Error(`unexpected ${params.resource}`);
+      }
+    });
+    const port = createBuiltInLedgerPort({
+      ledgerApi: transport.ledgerApi,
+      userId: "app-user",
+    });
+    const execute = () =>
+      port.executeSubmissionAndWait({
+        partyId: ALICE,
+        publicKeyFingerprint: "1220ab",
+        signatureBase64: "c2ln",
+        preparedTransaction: "dHg=",
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+        submissionId: "op-1",
+        deduplicationPeriodMs: 600_000,
+      });
+    const executes = () =>
+      transport.calls.filter((call) =>
+        call.params.resource.endsWith("/executeAndWait"),
+      ).length;
+    return { ...transport, execute, executes };
+  }
+
+  it("answers the earlier attempt's update when it succeeded, looked up from the ledger end as a read", async () => {
+    const participant = deduplicating(() => [
+      completion({ submissionId: "op-other", updateId: "u-other", offset: 21 }),
+      completion({ offset: 22 }),
+    ]);
+    await expect(participant.execute()).resolves.toEqual({
+      updateId: "u-earlier",
+      completionOffset: 22,
+    });
+    expect(participant.executes()).toBe(1);
+    expect(
+      participant.calls.find(
+        (call) => call.params.resource === "/v2/commands/completions",
+      ),
+    ).toEqual({
+      params: {
+        requestMethod: "post",
+        resource: "/v2/commands/completions",
+        body: { userId: "app-user", parties: [ALICE], beginExclusive: 20 },
+        query: { limit: 100, stream_idle_timeout_ms: 1_000 },
+      },
+      semantics: "read",
+    });
+  });
+
+  it("reads later pages from the last offset, at most five", async () => {
+    const full = (from: number) =>
+      Array.from({ length: 100 }, (_, index) =>
+        completion({
+          submissionId: `op-x${String(index)}`,
+          offset: from + index,
+        }),
+      );
+    const found = deduplicating((body, page) => {
+      expect(body).toMatchObject({
+        beginExclusive: page === 1 ? 20 : 120,
+      });
+      return page === 1
+        ? full(21)
+        : [checkpoint(121), completion({ offset: 130 })];
+    });
+    await expect(found.execute()).resolves.toEqual({
+      updateId: "u-earlier",
+      completionOffset: 130,
+    });
+
+    let pages = 0;
+    const endless = deduplicating((_body, page) => {
+      pages = page;
+      return full(21 + (page - 1) * 100);
+    });
+    await expect(endless.execute()).rejects.toMatchObject({
+      cantonError: { code: "DUPLICATE_COMMAND" },
+    });
+    expect(pages).toBe(5);
+    expect(endless.executes()).toBe(1);
+  });
+
+  it("throws the duplicate (outcome unknown) when the earlier attempt is not found, failed, or the lookup fails", async () => {
+    const cases: [string, (body: unknown, page: number) => unknown][] = [
+      ["none", () => []],
+      ["another submission", () => [completion({ submissionId: "op-2" })]],
+      ["another user", () => [completion({ userId: "other-user" })]],
+      ["another party", () => [completion({ actAs: ["bob::1220"] })]],
+      [
+        "failed",
+        () => [
+          completion({
+            status: { code: 9, message: "DAML_INTERPRETATION_ERROR" },
+            updateId: undefined,
+          }),
+        ],
+      ],
+      ["no update ID", () => [completion({ updateId: undefined })]],
+      ["unreadable", () => ({ unexpected: true })],
+      [
+        "lookup fails",
+        () => {
+          throw { status: 503 };
+        },
+      ],
+    ];
+    for (const [name, completions] of cases) {
+      const participant = deduplicating(completions);
+      const error: unknown = await participant
+        .execute()
+        .catch((thrown: unknown) => thrown);
+      expect(error, name).toMatchObject({
+        name: "CantonLedgerPortError",
+        cantonError: { code: "DUPLICATE_COMMAND" },
+      });
+      expect(classifyLedgerFailure(error).category, name).toBe("duplicate");
+      expect(participant.executes(), name).toBe(1);
+    }
+  });
+
+  it("does not look up without a ledger end read before the execute, nor for any other failure", async () => {
+    for (const ledgerEnd of [
+      () => {
+        throw { status: 500 };
+      },
+      () => ({ offset: -1 }),
+      () => ({}),
+    ]) {
+      const participant = deduplicating(() => [completion()], { ledgerEnd });
+      await expect(participant.execute()).rejects.toMatchObject({
+        cantonError: { code: "DUPLICATE_COMMAND" },
+      });
+      expect(
+        participant.calls.map((call) => call.params.resource),
+      ).not.toContain("/v2/commands/completions");
+    }
+    const { ledgerApi, calls } = fakeTransport((params) => {
+      if (params.resource === "/v2/state/ledger-end") return { offset: 20 };
+      throw {
+        code: "CONTRACT_NOT_FOUND",
+        errorCategory: 11,
+        grpcCodeValue: 5,
+      };
+    });
+    await expect(
+      createBuiltInLedgerPort({
+        ledgerApi,
+        userId: "app-user",
+      }).executeSubmissionAndWait({
+        partyId: ALICE,
+        publicKeyFingerprint: "1220ab",
+        signatureBase64: "c2ln",
+        preparedTransaction: "dHg=",
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+        submissionId: "op-1",
+        deduplicationPeriodMs: 600_000,
+      }),
+    ).rejects.toMatchObject({ cantonError: { code: "CONTRACT_NOT_FOUND" } });
+    expect(calls.map((call) => call.params.resource)).toEqual([
+      "/v2/state/ledger-end",
+      "/v2/interactive-submission/executeAndWait",
+    ]);
+  });
+
+  it("drives the backend: a retried execute that ran answers executed with its update; a custom port without the lookup -32002", async () => {
+    const key = await createEd25519Key();
+    const built = await buildPreparedTransaction({
+      partyId: key.partyId,
+      commandId: "cmd-1",
+    });
+    let executes = 0;
+    let submissionId: unknown;
+    const { ledgerApi } = fakeTransport((params) => {
+      switch (params.resource) {
+        case "/v2/interactive-submission/prepare":
+          return {
+            preparedTransaction: built.preparedTransaction,
+            preparedTransactionHash: bytesToBase64(
+              fromHex(built.preparedTransactionHashHex),
+            ),
+            hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+          };
+        case "/v2/state/ledger-end":
+          return { offset: 40 };
+        case "/v2/interactive-submission/executeAndWait":
+          // The transport's first attempt ran but its answer was lost; its retry is deduplicated.
+          executes += 1;
+          submissionId = (params.body as { submissionId: unknown })
+            .submissionId;
+          throw DUPLICATE;
+        case "/v2/commands/completions":
+          return [
+            {
+              completionResponse: {
+                Completion: {
+                  value: {
+                    commandId: "cmd-1",
+                    submissionId,
+                    userId: "app-user",
+                    actAs: [key.partyId],
+                    updateId: "u-ran",
+                    offset: 41,
+                  },
+                },
+              },
+            },
+          ];
+        default:
+          throw new Error(`unexpected ${params.resource}`);
+      }
+    });
+    const builtIn = createBuiltInLedgerPort({ ledgerApi, userId: "app-user" });
+    // An escape-hatch port: the same participant, without the lookup.
+    const custom = {
+      ...builtIn,
+      async executeSubmissionAndWait(): Promise<never> {
+        throw { cantonError: { code: "DUPLICATE_COMMAND", errorCategory: 10 } };
+      },
+    };
+    const run = async (ledger: unknown) => {
+      const { backend } = await createTestBackend({ ledger: ledger as never });
+      const prepared = await backend.handle(
+        envelope("prepare", key, { commandId: "cmd-1", command: mintAccept() }),
+        { type: "session" },
+      );
+      const op = (prepared.body as { result: Record<string, string> }).result;
+      return backend.handle(
+        envelope("execute", key, {
+          operationId: op["operationId"],
+          requestId: op["requestId"],
+          bindingToken: op["bindingToken"],
+          publicKeyDer: key.publicKeyDer,
+          signatureBase64: bytesToBase64(
+            await key.sign(fromHex(op["payloadHex"] ?? "")),
+          ),
+        }),
+        { type: "session" },
+      );
+    };
+    await expect(run(builtIn)).resolves.toMatchObject({
+      status: 200,
+      body: {
+        result: { commandId: "cmd-1", updateId: "u-ran", completionOffset: 41 },
+      },
+    });
+    expect(executes).toBe(1);
+    await expect(run(custom)).resolves.toMatchObject({
+      body: {
+        error: {
+          code: -32002,
+          data: { category: "duplicate", cantonErrorId: "DUPLICATE_COMMAND" },
+        },
+      },
+    });
+    expect(executes).toBe(1);
   });
 });

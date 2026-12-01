@@ -70,6 +70,11 @@ export interface CantonLedgerPort {
    * across instances, and what makes a transport's retry of an execute safe; a port that drops it falls back to the
    * participant's default.
    *
+   * A transport may retry reads and prepares freely, and may retry this execute: the participant deduplicates the
+   * second copy, and the built-in port then looks the first one's completion up (by `submissionId`, in
+   * `/v2/commands/completions` from the ledger end it read before sending) and returns its `updateId` when it
+   * succeeded. A port of your own should do the same or throw the duplicate; never resubmit.
+   *
    * Throw `{ code: -32003, message }` when the ledger rejected the transaction, or a `CantonLedgerPortError` (its
    * `status`, Canton error and `outcomeUnknown`), which the backend classifies: a definite refusal is -32003, a
    * duplicate or anything else -32002 (outcome unknown).
