@@ -189,9 +189,11 @@ new user's wallet when it can, else waits up to 30 seconds for the list before `
 The dialog is the only consent. Show every line in full; never shorten an amount or a party ID. Key it by `request.id`
 and answer with that id (`approve(request.id)`): an id that is no longer the open request's does nothing, so a click
 aimed at a request that closed never answers the one that replaced it. The text comes from the
-SDK's describer, `describeCantonPrivySigningIntent`; your own choices use your rules' `describe`
-([token-standard.md](token-standard.md#describing-app-choices)). A transaction of 2 to 8 commands shows one section per command, in
-order (`Command i of n`); more than 8 is refused, never submitted.
+SDK's describer, `describeCantonPrivySigningIntent`, called without app describers: a token action is shown in the
+SDK's words and your own choices as raw JSON. To show your choices in your rules' words, pass your own `confirm` that
+renders `describeCantonPrivySigningIntent(intent, { describers })`
+([token-standard.md](token-standard.md#describing-app-choices)). A transaction of 2 to 8 commands shows one section per
+command, in order (`Command i of n`); more than 8 is refused, never submitted.
 
 ### Without React
 

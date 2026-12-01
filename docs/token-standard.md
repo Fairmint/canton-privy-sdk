@@ -193,6 +193,26 @@ template or a token-standard choice, so an app cannot relabel a token action. A 
 anything but a valid prompt is not used, and the command shows as raw JSON. `describe` must show amounts and parties
 in full: the app's dialog is the only consent.
 
+A describer applies only to an `ExerciseCommand` whose template and choice match exactly (a package-name reference is
+not resolved to a package id, nor the reverse) and that the SDK would otherwise show as raw JSON. The first matching
+describer that has a `describe` is used, so a rule list with entries that only `allows` still works as describers. Its
+prompt must have:
+
+- a `title` and a `buttonText`, each plain single-line text, shown exactly as written;
+- a `description`;
+- at most 32 `details` (`{ label, value }`), each label ASCII words separated by single spaces, ending in a letter or
+  digit, and not starting with a label the SDK writes itself: `Action`, `Warning`, `Party`, `Message`, `Expires`,
+  `Synchronizer`, `Package preference`, `Disclosed contracts`, `Command`, `Summary`, `JSON`, `Template`, `Choice`,
+  `Contract`, `Not described` (compared without case or punctuation, so `Party.` and `Command 2 of 2` are refused too).
+
+The SDK adds the `Template`, `Choice` and `Contract` lines itself. A prompt that breaks any of these is not used, not
+partly: the command shows as raw JSON.
+
+Whatever describes it, `describeCantonPrivySigningIntent` shows every value losslessly: hidden characters,
+right-to-left characters, unusual whitespace and invisible line breaks are marked `\u{XXXX}` with a `Warning` line, and
+nothing is trimmed or cut. `details` opens with an `Action` line. Every token-wallet action shows its amount,
+instrument and admin, the full counterparty, and the memo or burn reference.
+
 ## Fetching a registry's choice context
 
 Registry actions need the registry's choice context and disclosed contracts, which the app fetches from the

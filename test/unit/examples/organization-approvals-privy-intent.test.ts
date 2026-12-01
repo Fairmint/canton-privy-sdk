@@ -101,6 +101,27 @@ async function readOne(): Promise<PrivyIntentAsRead> {
 }
 
 describe("readPrivyIntent", () => {
+  it("without fetchImpl, calls the global fetch as globalThis.fetch, looked up at call time", async () => {
+    const receivers: unknown[] = [];
+    const answer = fetchAnswering(privyIntent());
+    vi.stubGlobal("fetch", function (this: unknown) {
+      receivers.push(this);
+      if (this !== globalThis) throw new TypeError("Illegal invocation");
+      return answer();
+    });
+    try {
+      const read = await readPrivyIntent({
+        appId: APP_ID,
+        intentId: "intent-1",
+        accessToken: "member-token",
+      });
+      expect(read.intent.intentId).toBe("intent-1");
+      expect(receivers).toEqual([globalThis]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("reads the intent from Privy with the member's own token", async () => {
     const fetchImpl = fetchAnswering(privyIntent());
     const read = await readPrivyIntent({

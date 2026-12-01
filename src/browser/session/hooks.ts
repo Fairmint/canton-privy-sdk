@@ -270,8 +270,9 @@ export function createCantonPrivyHookController(
   const connection = connectCantonPrivy({
     url,
     getHeaders: () => (options().getHeaders ?? privyHeaders)(),
-    // The app's fetch is read at each call; without one, the global fetch is called as `globalThis.fetch(...)`,
-    // looked up at call time: a browser's fetch is a Window method, and another receiver throws "Illegal invocation".
+    // The app's fetch is read at each call; without one, the global fetch is looked up at call time and called as
+    // `globalThis.fetch(...)`, with its own receiver. (Browsers also accept an undefined receiver for it; only another
+    // object as receiver throws "Illegal invocation". The explicit call does not rely on that.)
     fetch: (input, init) => {
       const appFetch = options().fetch;
       return appFetch ? appFetch(input, init) : globalThis.fetch(input, init);

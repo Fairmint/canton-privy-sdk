@@ -80,8 +80,9 @@ async function harness(
 }
 
 /**
- * Installs a global fetch that behaves like a browser's: a Window method that throws "Illegal invocation" unless it
- * is called with `globalThis` as its receiver.
+ * Installs a global fetch that throws "Illegal invocation" unless it is called with `globalThis` as its receiver. This
+ * is stricter than a browser, which also accepts an undefined receiver for its Window fetch (WebIDL's [Global] rule) and
+ * throws only for another object: it pins that the SDK calls the global fetch as `globalThis.fetch(...)`.
  */
 function installReceiverCheckingFetch(
   handle: (
@@ -340,7 +341,7 @@ describe("useCantonPrivy's connect and onboard", () => {
 });
 
 describe("useCantonPrivy without an app fetch", () => {
-  it("calls the global fetch with globalThis as its receiver (hook controller)", async () => {
+  it("calls the global fetch as globalThis.fetch (hook controller, src/browser/session/hooks.ts)", async () => {
     const key = await createEd25519Key();
     const { controller, fetch: backend } = await harness(
       key,
@@ -363,7 +364,7 @@ describe("useCantonPrivy without an app fetch", () => {
     }
   });
 
-  it("calls the global fetch with globalThis as its receiver (connectCantonPrivy)", async () => {
+  it("calls the global fetch as globalThis.fetch (connectCantonPrivy's own default, which the hook does not use)", async () => {
     const key = await createEd25519Key();
     const { controller, fetch: backend } = await harness(
       key,

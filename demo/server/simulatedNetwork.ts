@@ -24,6 +24,9 @@ export function installSimulatedNetwork(
   getLedger: () => SimulationLedger,
 ): () => void {
   const original = globalThis.fetch;
+  // Called with its own receiver, as a browser's Window fetch expects.
+  const passThrough: typeof fetch = (input, init) =>
+    original.call(globalThis, input, init);
   const simulated: typeof fetch = async (input, init) => {
     const href =
       typeof input === "string"
@@ -33,7 +36,7 @@ export function installSimulatedNetwork(
           : input.url;
     const origin = URL.canParse(href) ? new URL(href).origin : "";
     if (origin !== SIM_PARTICIPANT_URL && origin !== SIM_REGISTRY_URL) {
-      return original(input, init);
+      return passThrough(input, init);
     }
     // openapi-fetch passes a `Request`; a string or URL comes with its own `init`.
     const request = new Request(input, init);
@@ -59,15 +62,18 @@ export function installSimulatedRegistryProxy(
   serverOrigin: string,
 ): () => void {
   const original = globalThis.fetch;
+  // Called with its own receiver, as a browser's Window fetch expects.
+  const passThrough: typeof fetch = (input, init) =>
+    original.call(globalThis, input, init);
   const proxied: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
-    if (url.origin !== SIM_REGISTRY_URL) return original(input, init);
+    if (url.origin !== SIM_REGISTRY_URL) return passThrough(input, init);
     const body =
       request.method === "GET" || request.method === "HEAD"
         ? undefined
         : await request.text();
-    return original(
+    return passThrough(
       `${serverOrigin}${SIM_REGISTRY_PROXY_PATH}${url.pathname}${url.search}`,
       {
         method: request.method,

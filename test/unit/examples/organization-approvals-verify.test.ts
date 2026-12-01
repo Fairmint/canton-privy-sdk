@@ -16,7 +16,7 @@ vi.mock(
   () => import("../../../src/browser.js"),
 );
 
-const { verifyProposal } =
+const { loadProposal, verifyProposal } =
   await import("../../../examples/organization-approvals/browser/verify.js");
 
 const APP_ID = "app-test";
@@ -104,6 +104,30 @@ async function proposal() {
 }
 
 describe("verifyProposal (organization-approvals example)", () => {
+  it("loadProposal without fetchImpl calls the global fetch as globalThis.fetch, looked up at call time", async () => {
+    const receivers: unknown[] = [];
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", function (this: unknown, input: string) {
+      receivers.push(this);
+      urls.push(input);
+      if (this !== globalThis) throw new TypeError("Illegal invocation");
+      return Promise.resolve(
+        new Response(JSON.stringify({ id: "p 1" }), {
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    });
+    try {
+      await expect(
+        loadProposal("https://org.example/api", "p 1", "member-token"),
+      ).resolves.toEqual({ id: "p 1" });
+      expect(urls).toEqual(["https://org.example/api/proposals/p%201"]);
+      expect(receivers).toEqual([globalThis]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("reads the intent from Privy, verifies the ticket against it, and accepts that intent's request", async () => {
     const { stored, approvalRequest, fetchImpl, verify } = await proposal();
     const request = approvalRequest();
