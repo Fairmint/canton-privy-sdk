@@ -74,6 +74,23 @@ README's organization section lists what was verified ("Verified on DevNet").
   `classifyPrivySignFailure` and `privySignFailureError` (internal, for the session) map react-auth's MFA errors
   (`errorIndicatesMfaVerificationFailed`, `errorIndicatesMaxMfaRetries`, `errorIndicatesMfaTimeout`) to
   `PRIVY_MFA_FAILED` and `PrivyApiError` codes as above, all `outcome: "not-submitted"`.
+- `/privy-node`: `createPrivyKeyQuorum({ client, userIds, publicKeysDer?, includeAppKey?, threshold, displayName,
+keyQuorumId? })` makes a key quorum of users (sent as `did:privy:<id>`) and P-256 authorization keys (base64 DER
+  SPKI, the app's own with `includeAppKey`); `threshold` is at most users plus keys. Privy's answer, and a resumed
+  quorum, are checked exactly: users canonically, keys byte for byte, threshold, display name, no nested quorums.
+- `/privy-node`: `createPrivyCantonPolicy({ client, name, owner: { publicKeyDer } | { keyQuorumId }, denyExport?,
+ruleName?, validFromMs?, validUntilMs? })`: ALLOW `*` (optionally within a window) and DENY `exportPrivateKey`,
+  always. Idempotent by name and owner (the app's policies are listed first; a match with other rules is
+  `STATE_CONFLICT`). Names are bounded at Privy's limits: policy 100, rule 50.
+- `/privy-node`: `createPrivyNodeOrganizationQuorum` now builds on both: it takes `publicKeysDer` and `includeAppKey`,
+  its resume compares keys instead of refusing them, and its policy also denies private key export (breaking: the
+  policy is found by name and owner instead of an idempotency key of the organization).
+- `/privy-node`: `pregenerateCantonPrivyUserWallet({ client, user: { userId } | { email }, delegatedSigner? })` gives a
+  user one `canton` wallet before they sign in (an existing one is returned, never a second; an existing wallet
+  without the requested signer is `SIGNER_NOT_GRANTED`), `resolvePrivyUserIds({ client, emails, createMissing? })` maps
+  emails to canonical user IDs, and `listPrivyCantonWallets({ client, owner, includeArchived?, cursor? })` lists one
+  page of a user's or a key's `canton` wallets, each key checked against its address. `PrivyNodeClient.policies()`
+  adds `get` and `list`.
 
 ### Developer experience
 

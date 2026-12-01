@@ -57,6 +57,8 @@ export function createFakePrivyApi(key: TestKey) {
   /** The Privy user (`did:privy:<id>`) each user-owned wallet belongs to. */
   const walletUsers = new Map<string, string>();
   const policyByIdempotencyKey = new Map<string, Record<string, unknown>>();
+  /** Privy's users (`/v1/users`), by `did:privy:<id>`: linked accounts in the shape `@privy-io/node` reads. */
+  const accounts = new Map<string, FakeAccount>();
   const state: {
     override?: Override;
     signWith: TestKey;
@@ -200,6 +202,60 @@ export function createFakePrivyApi(key: TestKey) {
         : {}),
     };
     return state.transformIntent ? state.transformIntent(view) : view;
+  };
+
+  /**
+   * A user-owned `canton` embedded wallet for `account` (Privy never refuses a second here: the SDK must not ask), and
+   * its linked account in the shape `@privy-io/node` types (`LinkedAccountCurveSigningEmbeddedWallet`).
+   */
+  const pregenerate = (
+    account: FakeAccount,
+    input: Record<string, unknown>,
+  ): Response | undefined => {
+    const signers = input["additional_signers"] ?? [];
+    if (input["chain_type"] !== "canton" || !Array.isArray(signers)) {
+      return json(400, { error: "Invalid wallet request" });
+    }
+    ids += 1;
+    const wallet: Wallet = {
+      id: `wallet-${String(ids)}`,
+      address: key.address,
+      chain_type: "canton",
+      created_at: 1_700_000_000_000,
+      exported_at: null,
+      imported_at: null,
+      owner_id: null,
+      policy_ids: [],
+      additional_signers: (
+        signers as { signer_id: string; override_policy_ids?: string[] }[]
+      ).map(({ signer_id, override_policy_ids }) => ({
+        signer_id,
+        override_policy_ids: override_policy_ids ?? [],
+      })),
+      public_key: key.privyPublicKey,
+    };
+    wallets.push(wallet);
+    walletUsers.set(wallet.id, account.id);
+    account.linked_accounts.push({
+      type: "wallet",
+      id: wallet.id,
+      address: key.address,
+      chain_type: "canton",
+      chain_id: "canton:devnet",
+      connector_type: "embedded",
+      wallet_client: "privy",
+      wallet_client_type: "privy",
+      public_key: key.privyPublicKey,
+      delegated: false,
+      imported: false,
+      recovery_method: "privy",
+      user_can_sign: true,
+      wallet_index: 0,
+      verified_at: 1_700_000_000,
+      first_verified_at: null,
+      latest_verified_at: null,
+    });
+    return undefined;
   };
 
   const fetch = async (
@@ -400,13 +456,42 @@ export function createFakePrivyApi(key: TestKey) {
       const existing = policyByIdempotencyKey.get(idempotencyKey);
       if (existing) return json(200, existing);
       const rules = body?.rules;
+      const policyOwner = body?.owner as { public_key?: unknown } | undefined;
+      let keyOwnerId: string | undefined;
       if (
-        body?.chain_type !== "canton" ||
-        typeof body.owner_id !== "string" ||
-        !quorums.has(body.owner_id) ||
+        body !== undefined &&
+        body.owner_id === undefined &&
+        policyOwner !== undefined &&
+        typeof policyOwner.public_key === "string"
+      ) {
+        // A key owner: Privy keeps it as a key quorum of that one key.
+        ids += 1;
+        const ownerQuorum: KeyQuorum = {
+          id: `kq-${ids}`,
+          authorization_keys: [
+            { public_key: policyOwner.public_key, display_name: null },
+          ],
+          authorization_threshold: 1,
+          display_name: null,
+          user_ids: null,
+        };
+        quorums.set(ownerQuorum.id, ownerQuorum);
+        keyOwnerId = ownerQuorum.id;
+      }
+      const policyBody: Record<string, unknown> | undefined =
+        keyOwnerId === undefined
+          ? body
+          : (({ owner: _owner, ...rest }) => ({
+              ...rest,
+              owner_id: keyOwnerId,
+            }))(body as Record<string, unknown>);
+      if (
+        policyBody?.chain_type !== "canton" ||
+        typeof policyBody.owner_id !== "string" ||
+        !quorums.has(policyBody.owner_id) ||
         // Privy's limits: a policy name of at most 100 characters, a rule name of at most 50 (54 was refused live).
-        typeof body.name !== "string" ||
-        body.name.length > 100 ||
+        typeof policyBody.name !== "string" ||
+        policyBody.name.length > 100 ||
         !Array.isArray(rules) ||
         !rules.every(
           (rule: unknown) =>
@@ -418,13 +503,110 @@ export function createFakePrivyApi(key: TestKey) {
       }
       ids += 1;
       const policy = {
-        ...body,
+        ...policyBody,
+        version: "1.0",
+        rules: (rules as Record<string, unknown>[]).map((rule, index) => ({
+          ...rule,
+          id: `rule-${String(ids)}-${String(index)}`,
+        })),
         id: `policy-${ids}`,
         created_at: 1_700_000_000_000,
       };
       policies.set(policy.id, policy);
       if (idempotencyKey) policyByIdempotencyKey.set(idempotencyKey, policy);
       return json(200, policy);
+    }
+    if (request.method === "GET" && request.path === "/v1/policies") {
+      // Privy's listing: policies without their rules, a page at a time.
+      const all = [...policies.values()].map(
+        ({ rules: _rules, ...item }) => item,
+      );
+      const start = Number(request.search.get("cursor") ?? "0");
+      const next = start + state.pageSize;
+      return json(200, {
+        data: all.slice(start, next),
+        next_cursor: next < all.length ? String(next) : null,
+      });
+    }
+    const policyMatch = /^\/v1\/policies\/([^/]+)$/u.exec(request.path);
+    if (request.method === "GET" && policyMatch) {
+      const policy = policies.get(decodeURIComponent(policyMatch[1] ?? ""));
+      return policy ? json(200, policy) : json(404, { error: "Not found" });
+    }
+    if (
+      request.method === "POST" &&
+      request.path === "/v1/users/email/address"
+    ) {
+      const account = [...accounts.values()].find((candidate) =>
+        candidate.linked_accounts.some(
+          (linked) =>
+            linked["type"] === "email" && linked["address"] === body?.address,
+        ),
+      );
+      return account ? json(200, account) : json(404, { error: "Not found" });
+    }
+    if (request.method === "POST" && request.path === "/v1/users") {
+      const linked = body?.linked_accounts;
+      const emails = Array.isArray(linked)
+        ? (linked as Record<string, unknown>[])
+            .filter((entry) => entry["type"] === "email")
+            .map((entry) => entry["address"])
+        : [];
+      if (emails.length !== 1 || typeof emails[0] !== "string") {
+        return json(400, { error: "Invalid user request" });
+      }
+      const taken = [...accounts.values()].some((account) =>
+        account.linked_accounts.some(
+          (entry) =>
+            entry["type"] === "email" && entry["address"] === emails[0],
+        ),
+      );
+      if (taken) return json(409, { error: "User already exists" });
+      ids += 1;
+      const account: FakeAccount = {
+        id: `did:privy:user${String(ids)}`,
+        created_at: 1_700_000_000,
+        has_accepted_terms: false,
+        is_guest: false,
+        mfa_methods: [],
+        linked_accounts: [
+          {
+            type: "email",
+            address: emails[0],
+            verified_at: 1_700_000_000,
+            first_verified_at: null,
+            latest_verified_at: null,
+          },
+        ],
+      };
+      accounts.set(account.id, account);
+      const requested = body?.wallets;
+      if (Array.isArray(requested)) {
+        for (const input of requested as Record<string, unknown>[]) {
+          const refused = pregenerate(account, input);
+          if (refused) return refused;
+        }
+      }
+      return json(200, account);
+    }
+    const userMatch = /^\/v1\/users\/([^/]+)(\/wallets)?$/u.exec(request.path);
+    if (userMatch) {
+      const account = accounts.get(decodeURIComponent(userMatch[1] ?? ""));
+      if (!account) return json(404, { error: "Not found" });
+      if (request.method === "GET" && userMatch[2] === undefined) {
+        return json(200, account);
+      }
+      if (request.method === "POST" && userMatch[2] === "/wallets") {
+        const requested = body?.wallets;
+        if (!Array.isArray(requested) || requested.length === 0) {
+          return json(400, { error: "Invalid wallets request" });
+        }
+        for (const input of requested as Record<string, unknown>[]) {
+          const refused = pregenerate(account, input);
+          if (refused) return refused;
+        }
+        return json(200, account);
+      }
     }
     const quorumMatch = /^\/v1\/key_quorums\/([^/]+)$/u.exec(request.path);
     if (request.method === "GET" && quorumMatch) {
@@ -664,6 +846,7 @@ export function createFakePrivyApi(key: TestKey) {
     policies,
     intents,
     users,
+    accounts,
     state,
     calls: (method: string, pattern: RegExp) =>
       requests.filter(
@@ -682,6 +865,16 @@ export function createFakePrivyApi(key: TestKey) {
       return user;
     },
   };
+}
+
+/** A Privy user as `/v1/users` answers it. */
+export interface FakeAccount {
+  readonly id: string;
+  readonly created_at: number;
+  readonly has_accepted_terms: boolean;
+  readonly is_guest: boolean;
+  readonly mfa_methods: unknown[];
+  readonly linked_accounts: Record<string, unknown>[];
 }
 
 export interface FakeUser {

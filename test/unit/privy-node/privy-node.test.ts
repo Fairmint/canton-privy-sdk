@@ -1137,14 +1137,24 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
             },
           ],
         },
+        // Private key export is always denied.
+        {
+          name: "Deny private key export",
+          method: "exportPrivateKey",
+          action: "DENY",
+          conditions: [
+            {
+              field_source: "system",
+              field: "current_unix_timestamp",
+              operator: "gt",
+              value: "0",
+            },
+          ],
+        },
       ],
     });
-    expect(policy[0]?.headers.get("privy-idempotency-key")).toBe(
-      deriveCantonPrivyStableId("privy_org_policy", [
-        "kq-1",
-        ORGANIZATION_ID,
-        "Acme canton signatures",
-      ]),
+    expect(policy[0]?.headers.get("privy-idempotency-key")).toMatch(
+      /^privy_policy_[A-Za-z0-9_-]{43}$/u,
     );
     expect(s.organization).toEqual({
       keyQuorum: {
@@ -3002,7 +3012,10 @@ describe("createPrivyNodeOrganizationQuorum", () => {
     const [first] = s.api.calls("POST", /^\/v1\/policies$/u);
     expect(first?.body).toMatchObject({
       name: policyName,
-      rules: [{ name: policyName.slice(0, 50).trimEnd() }],
+      rules: [
+        { name: policyName.slice(0, 50).trimEnd() },
+        { name: "Deny private key export" },
+      ],
     });
     expect(
       (first?.body?.["rules"] as { name: string }[])[0]?.name.length,
@@ -3011,7 +3024,10 @@ describe("createPrivyNodeOrganizationQuorum", () => {
     const other = await quorumSetup();
     await other.create({ policyName, policyRuleName: "Acme canton" });
     expect(other.api.calls("POST", /^\/v1\/policies$/u)[0]?.body).toMatchObject(
-      { name: policyName, rules: [{ name: "Acme canton" }] },
+      {
+        name: policyName,
+        rules: [{ name: "Acme canton" }, { name: "Deny private key export" }],
+      },
     );
   });
 
@@ -3025,7 +3041,7 @@ describe("createPrivyNodeOrganizationQuorum", () => {
     expect(first.policyId).not.toBe(second.policyId);
     expect(s.api.quorums.size).toBe(2);
     expect(s.api.policies.size).toBe(2);
-    // The same organization again: Privy answers its own quorum, and the policy's idempotency key its own policy.
+    // The same organization again: Privy answers its own quorum, and the listing its own policy (no second create).
     await expect(
       s.create({ organizationId: "organization-0001-a" }),
     ).resolves.toEqual(first);
@@ -3034,19 +3050,8 @@ describe("createPrivyNodeOrganizationQuorum", () => {
     const keys = s.api
       .calls("POST", /^\/v1\/policies$/u)
       .map((request) => request.headers.get("privy-idempotency-key"));
-    expect(keys).toEqual([
-      deriveCantonPrivyStableId("privy_org_policy", [
-        first.keyQuorum.keyQuorumId,
-        "organization-0001-a",
-        "Acme canton signatures",
-      ]),
-      deriveCantonPrivyStableId("privy_org_policy", [
-        second.keyQuorum.keyQuorumId,
-        "organization-0001-b",
-        "Acme canton signatures",
-      ]),
-      keys[0],
-    ]);
+    expect(keys).toHaveLength(2);
+    expect(new Set(keys).size).toBe(2);
   });
 
   it("names the created quorum when its policy fails, and resumes with it without creating another", async () => {
@@ -3083,7 +3088,7 @@ describe("createPrivyNodeOrganizationQuorum", () => {
   it("resumes after Privy created the policy but answered 503, with no second policy", async () => {
     const s = await quorumSetup();
     s.api.state.replaceResponse = (request) =>
-      request.path === "/v1/policies"
+      request.method === "POST" && request.path === "/v1/policies"
         ? json(503, { error: `${APP_SECRET} ${BASIC}` })
         : undefined;
     const error = await s.create().catch((caught: unknown) => caught);
@@ -3101,13 +3106,9 @@ describe("createPrivyNodeOrganizationQuorum", () => {
     expect(resumed.keyQuorum.keyQuorumId).toBe("kq-1");
     expect(s.api.policies.size).toBe(1);
     expect(resumed.policyId).toBe([...s.api.policies.keys()][0]);
-    const policyRequests = s.api.calls("POST", /^\/v1\/policies$/u);
-    expect(policyRequests).toHaveLength(2);
-    const [firstKey, secondKey] = policyRequests.map((request) =>
-      request.headers.get("privy-idempotency-key"),
-    );
-    expect(firstKey).toMatch(/^privy_org_policy_/u);
-    expect(secondKey).toBe(firstKey);
+    // The resume finds the policy by name and owner: no second create.
+    expect(s.api.calls("POST", /^\/v1\/policies$/u)).toHaveLength(1);
+    expect(s.api.calls("GET", /^\/v1\/policies$/u).length).toBeGreaterThan(0);
     expect(s.api.calls("POST", /^\/v1\/key_quorums$/u)).toHaveLength(1);
   });
 
@@ -3186,7 +3187,7 @@ describe("createPrivyNodeOrganizationQuorum", () => {
     await expect(resume()).rejects.toMatchObject({
       code: "WALLET_OWNERSHIP_MISMATCH",
       message:
-        "The key quorum does not have exactly these users and threshold, and no other members.",
+        "The key quorum does not have exactly these users, keys and threshold, and no other members.",
       safeContext: { keyQuorumId: quorum.id },
     });
     quorum.authorization_keys = [];
@@ -3195,7 +3196,7 @@ describe("createPrivyNodeOrganizationQuorum", () => {
     await expect(resume()).rejects.toMatchObject({
       code: "WALLET_OWNERSHIP_MISMATCH",
       message:
-        "The key quorum does not have exactly these users and threshold, and no other members.",
+        "The key quorum does not have exactly these users, keys and threshold, and no other members.",
       safeContext: { keyQuorumId: quorum.id },
     });
     delete quorum.key_quorum_ids;
@@ -3205,7 +3206,7 @@ describe("createPrivyNodeOrganizationQuorum", () => {
       resume({ organizationId: "another-organization" }),
     ).rejects.toMatchObject({
       code: "WALLET_OWNERSHIP_MISMATCH",
-      message: "The key quorum was not created for this organization.",
+      message: "The key quorum's display name is not the one requested.",
       safeContext: { keyQuorumId: quorum.id },
     });
     expect(policies()).toBe(before);

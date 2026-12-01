@@ -19,6 +19,8 @@ import type {
   IntentListParams,
   KeyQuorumCreateParams,
   KeyQuorumUpdateIntentResponse,
+  PolicyListItem,
+  PolicyListParams,
   UserCreateParams,
   UserGetByEmailAddressParams,
   UserPregenerateWalletsParams,
@@ -75,6 +77,13 @@ export interface PrivyNodeKeyQuorums {
 /** `client.policies()`. */
 export interface PrivyNodePolicies {
   create(input: PrivyPoliciesService.CreateInput): PromiseLike<Policy>;
+  /** `GET /v1/policies/:id`: the policy with its rules. */
+  get(policyId: string, options?: PrivyNodeRequestOptions): PromiseLike<Policy>;
+  /** The app's policies without their rules, every page, as `PrivyClient`'s listing iterates them. */
+  list(
+    query?: PolicyListParams | null,
+    options?: PrivyNodeRequestOptions,
+  ): AsyncIterable<PolicyListItem>;
 }
 
 /** `client.intents()`. */

@@ -16,7 +16,6 @@ import type {
   PrivyKeyQuorumUpdateIntentRecord,
 } from "../server/managed/types.js";
 import { boundedRetryAfterMs } from "../core/privy-limits.js";
-import { invalidQuorum } from "./organization-quorum.js";
 
 /**
  * Privy's key quorum (`key-quorums.get` or `create`) as the core reads it, strictly: an ID equal to the one asked for,
@@ -569,6 +568,14 @@ export function privyFailure(
       safeContext,
       ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
     },
+  );
+}
+
+export function invalidQuorum(): CantonPrivyError {
+  return new CantonPrivyError(
+    "PRIVY_INVALID_RESPONSE",
+    "wallet",
+    "Privy returned an invalid key quorum.",
   );
 }
 

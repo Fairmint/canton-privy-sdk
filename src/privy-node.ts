@@ -3,7 +3,8 @@
  * {@link privyServerWallets} is the server's `privy` option (server and organization wallets, the app's authorization
  * key passed once); {@link verifyPrivyRequest} is a server's `authenticate`; {@link verifyPrivyWebhook} verifies and
  * narrows Privy's webhooks; {@link createPrivyNodeOrganizationQuorum} creates an organization's key quorum and the policy
- * it owns. Server only.
+ * it owns, over {@link createPrivyKeyQuorum} and {@link createPrivyCantonPolicy}; {@link pregenerateCantonPrivyUserWallet}
+ * and {@link resolvePrivyUserIds} prepare users before they sign in. Server only.
  *
  * The app passes its own `PrivyClient`, so this entry imports `@privy-io/node` for its types only: it loads without the
  * package. `@privy-io/node` (>= 0.42.0, the first release with the `canton` chain type) is an optional peer dependency;
@@ -44,6 +45,27 @@ export {
   createPrivyNodeOrganizationQuorum,
   type PrivyNodeOrganizationQuorumOptions,
 } from "./privy-node/organization-quorum.js";
+export {
+  createPrivyKeyQuorum,
+  type CreatePrivyKeyQuorumOptions,
+  type PrivyKeyQuorum,
+} from "./privy-node/key-quorum.js";
+export {
+  createPrivyCantonPolicy,
+  type CreatePrivyCantonPolicyOptions,
+} from "./privy-node/policy.js";
+export {
+  listPrivyCantonWallets,
+  type ListPrivyCantonWalletsOptions,
+  pregenerateCantonPrivyUserWallet,
+  type PregenerateCantonPrivyUserWalletOptions,
+  type PrivyCantonWalletSummary,
+  type PrivyDelegatedSignerRequest,
+  type PrivyUserCantonWallet,
+  type PrivyUserReference,
+  resolvePrivyUserIds,
+  type ResolvePrivyUserIdsOptions,
+} from "./privy-node/users.js";
 export {
   type CantonPrivyAuthorizationKey,
   privyNodeAuthorizationKey,
