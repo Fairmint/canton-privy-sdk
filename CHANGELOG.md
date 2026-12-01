@@ -81,8 +81,8 @@ README's organization section lists what was verified ("Verified on DevNet").
   its CIP-0103 `error`). It uses the same prepare, binding token and execute path, so a transaction still executes at
   most once.
 - **Breaking: `prepareExecute` and `prepareExecuteAndWait` take 1 to `MAX_COMMANDS_PER_SUBMISSION` (8) commands** as one
-  transaction, and the wire `prepare` op takes `commands` instead of `command`. An organization operation still carries
-  exactly one command.
+  transaction, and the wire `prepare` op takes `commands` instead of `command`. A raw organization submission carries 1
+  to 8 commands too (see Privy capabilities); an organization action proposal carries exactly one.
 - **A second approval request waits in line instead of being refused.** Up to `CIP103_MAX_QUEUED_REQUESTS` (8) wait;
   one more is -32005 with `submitted: false`; a disconnect refuses what waits (4900).
 - **`ledgerApi` accepts `query`** (`{}`, `limit`, `stream_idle_timeout_ms`) and refuses `path` with a clear 4200. The
@@ -175,7 +175,7 @@ reason? }`), whenever a policy step refused the request. The trace holds no call
   single raw `Commands` line. More than 8 commands is refused with `INVALID_SIGNING_REQUEST` (not submitted).
 - The prepared-transaction reader (`readPreparedCommands`, internal) reads one command per root node, in order, 1 to 8,
   with known contracts and metadata; no root, more than 8, or a fetch or rollback root is refused. The organization
-  ticket check still requires exactly one command (a multi-root transaction is refused, never cut to its first).
+  ticket check returns every command (1 to 8, see Privy capabilities), never cut to its first.
 - Token-standard fixtures generated from DA wallet-sdk 1.7.0 (core-token-standard-service 2.4.0: CIP-56 V1 and V2
   transfers, instruction accept/reject/withdraw, allocations) and node-sdk 0.0.301 (its 11 token-wallet actions), with
   disclosed contracts and choice context, all ids fake (`npm run fixtures:token-standard`, `-- --check` fails on
@@ -288,6 +288,11 @@ userId } | { kind: "signature" }`, never the token or signature). Signers and ch
   signer set's `userIds`, `approver.userId`) is a Privy user ID without `did:privy:`, whichever form the app declares.
   A signers or change `approvalRequest` asks no hook and needs neither `auth` nor the server's actor hook. The
   README's organization-server example branches on `kind`: one hook now also judges signers and wallet changes.
+  **Upgrading:** a hook that does not branch on `kind` (for example `({ caller }) => isMember(caller)`) now also lets
+  every member propose and approve signer changes and wallet owner or policy changes, a single-signer `to` included;
+  return false for `signers` and `change` unless you mean it. `canonicalPrivyUserId` is exported from the root entry,
+  so the caller's user ID compares in the hook's form (only the exact, case-sensitive `did:privy:` prefix is removed);
+  the demo and the organization-approvals example use it.
 - **Raw organization submissions of 1 to 8 commands, end to end.** The backend's organization `prepare` no longer
   refuses more than one command; its binding state keeps `commands` (1 to 8, in order) and the organization execute
   asks the command policy about all of them again. `propose({ kind: "transaction" })` without `action` takes

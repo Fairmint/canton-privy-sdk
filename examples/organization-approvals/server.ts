@@ -25,6 +25,7 @@
 import { createServer } from "node:http";
 
 import {
+  canonicalPrivyUserId,
   isCantonPrivyError,
   toSafeCantonPrivyError,
 } from "@fairmint/canton-privy-sdk";
@@ -63,9 +64,10 @@ const organization = JSON.parse(env("ORGANIZATION")) as {
   readonly partyId: string;
   readonly keyQuorum: PrivyKeyQuorumOwner;
 };
-const canonical = (userId: string) => userId.replace(/^did:privy:/, "");
 const isMember = (userId: string) =>
-  organization.keyQuorum.userIds.some((id) => canonical(id) === userId);
+  organization.keyQuorum.userIds.some(
+    (id) => canonicalPrivyUserId(id) === canonicalPrivyUserId(userId),
+  );
 
 /** The CNTN actions this organization takes: one declaration builds the wallet policy and the command policy. */
 const actions = cantonPrivyOrganizationTokenActions({

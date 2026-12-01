@@ -290,7 +290,13 @@ The SDK enforces none of these; put them in the server's `policy.organization.ac
 every kind of proposal: `transaction` and `party` (with the account and operation), `signers` (with `from` and `to`, each
 `{ userIds, publicKeysDer, threshold }`) and `change` (with `from` and the change), and on `approve` with `approver`
 (whose approval it is). Every user ID the hook receives, in `from`, `to` and `approver.userId`, is a Privy user ID
-without `did:privy:`, whichever form you declare: strip the prefix from the caller's user ID before comparing.
+without `did:privy:`, whichever form you declare. Compare the caller's user ID in the same form with
+`canonicalPrivyUserId` (root entry), which removes only the exact, case-sensitive `did:privy:` prefix.
+
+**Upgrading:** signers and change proposals no longer have their own opt-in (`authorizeSigners`, `authorizeChange`).
+The same hook now judges them, so a hook that does not branch on `kind` (for example `({ caller }) => isMember(caller)`)
+now also lets every member propose and approve signer changes and wallet owner or policy changes, a single-signer `to`
+included. Return false for `signers` and `change` unless you mean it.
 
 - who may propose, approve, reject or change the signers, and whether a member may veto their own removal;
 - a minimum threshold, a required backup signer, a cap on pending proposals;
@@ -307,7 +313,7 @@ organization: {
   actor: (input) => {
     if (input.kind === "signers") {
       return (
-        input.from.userIds.includes(input.caller.userId.replace(/^did:privy:/u, "")) &&
+        input.from.userIds.includes(canonicalPrivyUserId(input.caller.userId)) &&
         input.to.userIds.length + input.to.publicKeysDer.length > input.to.threshold // keeps a backup
       );
     }

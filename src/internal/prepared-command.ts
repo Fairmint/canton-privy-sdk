@@ -92,8 +92,8 @@ class Unreadable extends Error {}
  * `INVALID_SIGNING_REQUEST` (field `command`) and returns every command; the signers and the Wallet Gateway driver
  * refuse it as `UNSUPPORTED_TRANSACTION`.
  *
- * TODO(canton-protocol 0.2.0): decode with canton-protocol's `decodePreparedTransaction` instead of
- * `@canton-network/core-ledger-proto` directly, once it is published.
+ * TODO(canton-protocol): decode through canton-protocol instead of `@canton-network/core-ledger-proto` directly once it
+ * exports a full prepared-transaction decode. The pinned 0.2.0 exports only `decodePreparedTransactionMetadata`.
  */
 export function readPreparedCommands(
   preparedTransaction: string,

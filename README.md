@@ -1184,8 +1184,9 @@ changes have no browser helper: approve them with a token, the app's key, or a s
 `resumeByIntent` (not on `createWallet`, `deadline`, `listIntents`, `recoverSigners`, `recoverChanges` or
 `approvalRequest`), with `kind`
 (`transaction`, `party`, `signers` or `change`), `caller`, the account or signer sets, and on `approve` the `approver`
-above. Every user ID it receives is canonical (no `did:privy:`). It decides who may propose, approve, reject or change
-the signers; the SDK enforces no signer policy of its own.
+above. Every user ID it receives in a signer set or `approver` is canonical (no `did:privy:`); compare the caller's
+with `canonicalPrivyUserId` (root entry). It decides who may propose, approve, reject or change the signers; the SDK
+enforces no signer policy of its own, so a hook that does not branch on `kind` also allows signers and wallet changes.
 
 ### Webhooks and the sweep
 

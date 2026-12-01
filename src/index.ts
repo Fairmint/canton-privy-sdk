@@ -98,6 +98,7 @@ export {
 
 // ---- H3: privy ----
 export {
+  canonicalPrivyUserId,
   privyCantonWalletPublicKeyDer,
   type PrivyCantonWalletPublicKeyDerOptions,
   deriveCantonPrivyStableId,
