@@ -150,25 +150,26 @@ function CantonWallet() {
     url: "/api/canton",
   });
   const approval = useConfirmQueue();
+  const request = approval.current;
 
   return (
     <>
       <button onClick={connect}>Connect Canton wallet</button>
       {snapshot.phase === "ready" && <p>Party: {snapshot.partyId}</p>}
       {error && <p role="alert">{error.message}</p>}
-      {approval.current && (
-        <dialog open>
-          <h2>{approval.current.title}</h2>
+      {request && (
+        <dialog open key={request.id}>
+          <h2>{request.title}</h2>
           <dl>
-            {approval.current.lines.map(([label, value], i) => (
+            {request.lines.map(([label, value], i) => (
               <div key={i}>
                 <dt>{label}</dt>
                 <dd>{value}</dd>
               </div>
             ))}
           </dl>
-          <button onClick={approval.reject}>Reject</button>
-          <button onClick={approval.approve}>Approve</button>
+          <button onClick={() => approval.reject(request.id)}>Reject</button>
+          <button onClick={() => approval.approve(request.id)}>Approve</button>
         </dialog>
       )}
     </>
@@ -180,7 +181,9 @@ Render it under Privy's `PrivyProvider`. `connect()` logs the user in if needed,
 have none, finds or creates their party, and resolves `provider`. A returning user's party is recovered without a
 signature. `connect` never rejects: a failure lands in `error`.
 
-The dialog is the only consent. Show every line in full; never shorten an amount or a party ID. The text comes from the
+The dialog is the only consent. Show every line in full; never shorten an amount or a party ID. Key it by `request.id`
+and answer with that id (`approve(request.id)`): an id that is no longer the open request's does nothing, so a click
+aimed at a request that closed never answers the one that replaced it. The text comes from the
 SDK's describer ([prompts.md](prompts.md)).
 
 ### Without React

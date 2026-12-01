@@ -115,8 +115,15 @@ describe("Privy's hooks fit /react and /expo", () => {
       "login" | "wallet" | "load" | "choose-party" | "build-provider" | "ready"
     >();
     type Queue = ReturnType<typeof react.useConfirmQueue>;
-    expectTypeOf<Queue["approve"]>().toEqualTypeOf<() => void>();
-    expectTypeOf<Queue["reject"]>().toEqualTypeOf<() => void>();
+    // Answers name the request they answer: a stale click can never settle another request.
+    expectTypeOf<Queue["approve"]>().toEqualTypeOf<(id: number) => void>();
+    expectTypeOf<Queue["reject"]>().toEqualTypeOf<(id: number) => void>();
+    expectTypeOf<Queue["approve"]>()
+      .parameter(0)
+      .toEqualTypeOf<NonNullable<Queue["current"]>["id"]>();
+    expectTypeOf<Result["onboard"]>().toEqualTypeOf<
+      (options?: react.CantonPrivyHookOnboardOptions) => Promise<void>
+    >();
     expectTypeOf<NonNullable<Queue["current"]>["lines"]>().toEqualTypeOf<
       readonly (readonly [label: string, value: string])[]
     >();

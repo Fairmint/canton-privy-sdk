@@ -93,14 +93,21 @@ export interface UseCantonPrivyResult {
   readonly error: CantonPrivyError | null;
 }
 
-/** What `useConfirmQueue` returns: the open request, and the answers bound to it. */
+/**
+ * What `useConfirmQueue` returns: the open request, and answers that name the request they answer. Key the dialog by
+ * `current.id` and pass that id to the buttons (`onClick={() => approve(current.id)}`), so a click can only answer the
+ * request its dialog showed.
+ */
 export interface UseConfirmQueueResult {
   /** The open request, or null. Show `title` and every line in full: this dialog is the only consent. */
   readonly current: CantonPrivyApprovalRequest | null;
-  /** Approves `current` (the request this render shows; a request closed meanwhile is left alone). */
-  approve(): void;
-  /** Declines `current`. */
-  reject(): void;
+  /**
+   * Approves the request with this `id` while it is the open one. Any other id (a request closed meanwhile by an
+   * answer or an abort, even when another request opened in its place) does nothing.
+   */
+  approve(id: number): void;
+  /** Declines the request with this `id` while it is the open one; any other id does nothing. */
+  reject(id: number): void;
 }
 
 /** Privy's hook outputs as both SDKs give them, mapped by each entry. */
@@ -112,6 +119,45 @@ export interface PrivyHookInputs {
   readonly identityToken: () => string | null;
   /** Fetches the identity token (react-auth's `getIdentityToken`, Expo's `useIdentityToken().getIdentityToken`). */
   readonly fetchIdentityToken: () => Promise<string | null>;
+}
+
+/**
+ * The hooks' `connect` and `onboard`, stable for the component's life: a call before the controller exists (a child's
+ * mount effect runs before the hook's, and StrictMode remounts) waits for the next one `attach`es, then runs on it.
+ */
+export interface CantonPrivyHookActions {
+  connect(): Promise<void>;
+  onboard(options?: CantonPrivyHookOnboardOptions): Promise<void>;
+  /** Makes `controller` the one calls run on, starts the calls waiting for it, and returns the detach. */
+  attach(controller: CantonPrivyHookController): () => void;
+}
+
+/** Creates the hooks' stable {@link CantonPrivyHookActions}. */
+export function createCantonPrivyHookActions(): CantonPrivyHookActions {
+  let current: CantonPrivyHookController | null = null;
+  let waiting: ((controller: CantonPrivyHookController) => void)[] = [];
+  const dispatch = (
+    call: (controller: CantonPrivyHookController) => Promise<void>,
+  ): Promise<void> => {
+    if (current) return call(current);
+    return new Promise<void>((resolve) => {
+      waiting.push((controller) => resolve(call(controller)));
+    });
+  };
+  return {
+    connect: () => dispatch((controller) => controller.connect()),
+    onboard: (onboardOptions) =>
+      dispatch((controller) => controller.onboard(onboardOptions)),
+    attach(controller) {
+      current = controller;
+      const queued = waiting;
+      waiting = [];
+      for (const run of queued) run(controller);
+      return () => {
+        if (current === controller) current = null;
+      };
+    },
+  };
 }
 
 /** What the hooks hold: a session and its connection for one `url`, and the last action's error. */
@@ -189,14 +235,16 @@ function actionError(caught: unknown): CantonPrivyError {
 }
 
 /**
- * Creates the hooks' controller. `inputs()` is read at each call, so the hooks pass their latest Privy outputs through
- * a ref. Call `session.update(inputs().state)` on every render.
+ * Creates the hooks' controller. `options()` and `inputs()` are read through getters, so the hooks pass their latest
+ * render's options and Privy outputs through refs: `url`, `storageKey` and `storage` are read once here (a new one
+ * starts another controller), while `getHeaders`, `fetch` and `confirm` are read at each call, so a refreshed
+ * credential in `getHeaders` is the one sent. Call `session.update(inputs().state)` on every render.
  */
 export function createCantonPrivyHookController(
-  options: UseCantonPrivyOptions,
+  options: () => UseCantonPrivyOptions,
   inputs: () => PrivyHookInputs,
-  confirm: () => CantonPrivyAppConfirm,
 ): CantonPrivyHookController {
+  const { url, storageKey, storage } = options();
   const listeners = new Set<() => void>();
   let lastError: CantonPrivyError | null = null;
   let state: ReturnType<CantonPrivyHookController["getState"]> = INITIAL_STATE;
@@ -209,22 +257,20 @@ export function createCantonPrivyHookController(
       return typeof id === "string" && id !== "" ? id : null;
     },
   });
-  const getHeaders =
-    options.getHeaders ??
-    (async (): Promise<Readonly<Record<string, string>>> => {
-      const [accessToken, idToken] = await Promise.all([
-        inputs().getAccessToken(),
-        identityToken(),
-      ]);
-      return {
-        ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
-        ...(idToken ? { "privy-id-token": idToken } : {}),
-      };
-    });
+  const privyHeaders = async (): Promise<Readonly<Record<string, string>>> => {
+    const [accessToken, idToken] = await Promise.all([
+      inputs().getAccessToken(),
+      identityToken(),
+    ]);
+    return {
+      ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+      ...(idToken ? { "privy-id-token": idToken } : {}),
+    };
+  };
   const connection = connectCantonPrivy({
-    url: options.url,
-    getHeaders,
-    ...(options.fetch ? { fetch: options.fetch } : {}),
+    url,
+    getHeaders: () => (options().getHeaders ?? privyHeaders)(),
+    fetch: (input, init) => (options().fetch ?? globalThis.fetch)(input, init),
   });
   const session = createCantonPrivySession({
     transport: () => connection.transport,
@@ -232,11 +278,13 @@ export function createCantonPrivyHookController(
       const config = await connection.config({ signal });
       return { audience: config.audience, networkId: config.networkId };
     },
-    confirm: (intent, confirmOptions) => confirm()(intent, confirmOptions),
-    ...(options.storageKey !== undefined
-      ? { storageKey: options.storageKey }
-      : {}),
-    ...(options.storage !== undefined ? { storage: options.storage } : {}),
+    confirm: (intent, confirmOptions) =>
+      (options().confirm ?? sharedConfirmQueue().confirm)(
+        intent,
+        confirmOptions,
+      ),
+    ...(storageKey !== undefined ? { storageKey } : {}),
+    ...(storage !== undefined ? { storage } : {}),
     identityTokenReader: identityToken,
   });
 

@@ -5,10 +5,12 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  createCantonPrivyHookActions,
   createCantonPrivyHookController,
   INITIAL_STATE,
   sharedConfirmQueue,
   type PrivyHookInputs,
+  type UseCantonPrivyOptions,
 } from "../../../src/browser/session/hooks.js";
 import {
   createEd25519Key,
@@ -57,17 +59,20 @@ async function harness(
     },
   };
   const confirm = vi.fn(async () => true);
-  const controller = createCantonPrivyHookController(
-    {
+  const options: { current: UseCantonPrivyOptions } = {
+    current: {
       url: "https://app.example/api/canton",
       fetch: fetch as never,
       storage: null,
+      confirm,
     },
+  };
+  const controller = createCantonPrivyHookController(
+    () => options.current,
     () => inputs.current,
-    () => confirm,
   );
   controller.session.update(inputs.current.state);
-  return { controller, headers, confirm, inputs };
+  return { controller, headers, confirm, inputs, options };
 }
 
 describe("useCantonPrivy's controller", () => {
@@ -185,5 +190,92 @@ describe("useCantonPrivy's controller", () => {
     expect(open?.title).toBe("Approve");
     queue.settle(open!.id, true);
     await expect(answer).resolves.toBe(true);
+  });
+
+  it("sends the latest getHeaders at each call, not the one the session started with", async () => {
+    const key = await createEd25519Key();
+    const { controller, headers, options } = await harness(key);
+    options.current = {
+      ...options.current,
+      getHeaders: () => ({ authorization: "Bearer app-1" }),
+    };
+    await controller.connect();
+    const afterFirst = headers.length;
+    expect(afterFirst).toBeGreaterThan(0);
+    expect(new Set(headers.map((sent) => sent.authorization))).toEqual(
+      new Set(["Bearer app-1"]),
+    );
+    // A re-render with a refreshed credential: the next calls send it.
+    options.current = {
+      ...options.current,
+      getHeaders: async () => ({ authorization: "Bearer app-2" }),
+    };
+    await controller.onboard({ partyHint: "savings" });
+    const afterSecond = headers.length;
+    expect(afterSecond).toBeGreaterThan(afterFirst);
+    for (const sent of headers.slice(afterFirst)) {
+      expect(sent).toEqual({ authorization: "Bearer app-2", identity: null });
+    }
+    // Without its own getHeaders again, the session falls back to Privy's tokens.
+    const { getHeaders: _dropped, ...rest } = options.current;
+    options.current = rest;
+    await controller.onboard({ partyHint: "spending" });
+    expect(headers.length).toBeGreaterThan(afterSecond);
+    for (const sent of headers.slice(afterSecond)) {
+      expect(sent).toEqual({
+        authorization: "Bearer access-1",
+        identity: "identity-1",
+      });
+    }
+    expect(controller.getState().error).toBeNull();
+    controller.dispose();
+  });
+
+  it("asks through the latest confirm", async () => {
+    const key = await createEd25519Key();
+    const { controller, confirm, options } = await harness(key);
+    const later = vi.fn(async () => true);
+    options.current = { ...options.current, confirm: later };
+    await controller.connect();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(later).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+});
+
+describe("useCantonPrivy's connect and onboard", () => {
+  it("wait for the controller when called before it exists (a mount effect), then run on it", async () => {
+    const key = await createEd25519Key();
+    const actions = createCantonPrivyHookActions();
+    const connected = actions.connect();
+    const { controller } = await harness(key);
+    const detach = actions.attach(controller);
+    await connected;
+    expect(controller.getState().snapshot.phase).toBe("ready");
+    detach();
+    controller.dispose();
+  });
+
+  it("survive a StrictMode remount: calls between detach and the next attach run on the new controller", async () => {
+    const key = await createEd25519Key();
+    const actions = createCantonPrivyHookActions();
+    const first = await harness(key);
+    const detachFirst = actions.attach(first.controller);
+    detachFirst();
+    first.controller.dispose();
+    const onboarded = actions.onboard({ partyHint: "savings" });
+    const second = await harness(key);
+    // A stale detach from the first mount leaves the second controller attached.
+    const detachSecond = actions.attach(second.controller);
+    detachFirst();
+    await onboarded;
+    expect(second.controller.getState().snapshot.partyId).toBe(
+      `savings::${key.fingerprint}`,
+    );
+    await actions.connect();
+    expect(second.confirm).toHaveBeenCalledTimes(1);
+    expect(first.confirm).not.toHaveBeenCalled();
+    detachSecond();
+    second.controller.dispose();
   });
 });
