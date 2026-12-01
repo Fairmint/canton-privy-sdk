@@ -5,7 +5,7 @@ import {
   type Cip103Account,
   type Cip103Command,
 } from "../../../../src/index.js";
-import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-protocol/party";
+import { encodeCantonPublicKey } from "@fairmint/canton-protocol/party";
 import {
   tokenStandardPolicy,
   type CantonPrivyCommandDecision,
@@ -367,7 +367,7 @@ describe("backend command policy", () => {
         caller: "session",
         account: {
           partyId: key.partyId,
-          publicKeyDer: normalizeEd25519PublicKeyForCanton(key.publicKeyDer),
+          publicKeyDer: encodeCantonPublicKey(key.publicKeyDer),
           organization: false,
         },
         commands: [mintAccept()],

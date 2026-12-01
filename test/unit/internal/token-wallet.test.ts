@@ -556,12 +556,22 @@ describe("token-wallet rules", () => {
     ).toBe(true);
   });
 
-  it("refuse party ids and contract ids that are not Canton's format (any whitespace included)", () => {
+  it("refuse party ids and contract ids that are not Canton's format (whitespace other than a hint's ASCII spaces included)", () => {
+    // A hint may hold ASCII spaces (a Daml-LF Party character): canton-protocol's party rule, which managed onboarding
+    // allocates by.
+    for (const spaced of [` ${BOB}`, `bob ::1220${"3".repeat(64)}`]) {
+      expect(
+        parseCantonTokenCommand(
+          nodeSdk.transfer({ transfer: { receiver: spaced } }),
+        ),
+        spaced,
+      ).not.toBeNull();
+    }
     const badParties = [
-      ` ${BOB}`,
       `${BOB} `,
-      `bob ::1220${"3".repeat(64)}`,
       `bob::1220 ${"3".repeat(64)}`,
+      `bob::1220${"3".repeat(64)}\t`,
+      `${"b".repeat(186)}::1220${"3".repeat(64)}`,
       `bob\u00A0::1220${"3".repeat(64)}`,
       `b\u2003ob::1220${"3".repeat(64)}`,
       "bob",
@@ -634,6 +644,33 @@ describe("token-wallet rules", () => {
       }
     }
     expect(parseCantonTokenCommand(nodeSdk.transfer())).not.toBeNull();
+  });
+
+  it("read and allow a party whose hint holds a space, as managed onboarding allocates it (canton-protocol's party rule)", async () => {
+    const spaced = `Acme Treasury::1220${"5".repeat(64)}`;
+    const command = nodeSdk.transfer({ transfer: { sender: spaced } });
+    expect(parseCantonTokenCommand(command)).toMatchObject({
+      action: "transfer",
+    });
+    expect(
+      await allow({
+        command,
+        account: { partyId: spaced, publicKeyDer: "unused-by-the-rules" },
+      }),
+    ).toBe(true);
+    // Still not any text: a party ID needs exactly one "::" and Daml-LF Party characters.
+    for (const bad of [
+      "Acme Treasury",
+      "a::b::c",
+      `trésor::1220${"5".repeat(64)}`,
+    ]) {
+      expect(
+        parseCantonTokenCommand(
+          nodeSdk.transfer({ transfer: { sender: bad } }),
+        ),
+        bad,
+      ).toBeNull();
+    }
   });
 
   it("allow a mint offer rejection with any bounded reason an approval can show", () => {
@@ -1666,9 +1703,10 @@ describe("describeCantonPrivySigningIntent", () => {
     expect(detail(prompt, "Memo")).toBe("rent");
   });
 
-  it("keeps whole identifiers (up to the reader's 512 characters) in details", () => {
-    const longAdmin = `registrar::1220${"a".repeat(480)}`;
-    const longReceiver = `bob::1220${"b".repeat(490)}`;
+  it("keeps whole identifiers (party IDs up to Canton's 255 characters) in details", () => {
+    const longAdmin = `${"r".repeat(185)}::1220${"a".repeat(64)}`;
+    const longReceiver = `${"b".repeat(185)}::1220${"b".repeat(64)}`;
+    expect([longAdmin.length, longReceiver.length]).toEqual([255, 255]);
     const prompt = describeCantonPrivySigningIntent(
       intent(
         nodeSdk.transfer({

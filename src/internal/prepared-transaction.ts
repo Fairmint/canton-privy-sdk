@@ -17,11 +17,6 @@ import { MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
 
 /** The participant's hash as the backend takes it: 32 bytes as hex, either case (surrounding whitespace trimmed). */
 const PREPARED_HASH_HEX = /^[0-9a-fA-F]{64}$/u;
-/**
- * Stands in for a hash that is not {@link PREPARED_HASH_HEX}, so the transaction is still read before the hash is
- * refused. It is never the hash of a transaction, and a malformed hash is refused whatever it is.
- */
-const PLACEHOLDER_HASH_HEX = "00".repeat(32);
 
 /** What the backend asked the participant to prepare. */
 export interface PreparedTransactionSubject {
@@ -159,7 +154,9 @@ export async function checkPreparedTransaction(
     verified = await verifyPreparedTransaction({
       preparedTransaction,
       hashingScheme: scheme,
-      hash: wellFormedHash ? trimmedHash : PLACEHOLDER_HASH_HEX,
+      // A malformed hash is left out, so the transaction is still read and bound to the request before the hash is
+      // refused below.
+      ...(wellFormedHash ? { hash: trimmedHash } : {}),
       expected: {
         actAs: [expected.partyId],
         commandId: expected.commandId,
@@ -170,7 +167,7 @@ export async function checkPreparedTransaction(
     return refusalOf(error);
   }
   if (!wellFormedHash || verified.hash !== trimmedHash.toLowerCase()) {
-    // Unreachable for a placeholder in practice (canton-protocol compared the bytes); kept so it never passes.
+    // A malformed hash (left out above); a well-formed one canton-protocol already compared.
     return {
       ok: false,
       reason: "mismatch",

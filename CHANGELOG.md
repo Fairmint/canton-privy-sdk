@@ -138,6 +138,22 @@ reason? }`), whenever a policy step refused the request. The trace holds no call
 
 ### Protocol and semantics
 
+- **`@fairmint/canton-protocol` 0.2.0** (was 0.1.0), and the SDK's own copies of what it now provides are gone:
+  - no placeholder hashes: a malformed participant hash or multi-hash is left out of canton-protocol's check (its
+    `hash` and `multiHash` are optional), so the transaction or topology is still read and bound to the request, then
+    refused as a mismatch;
+  - a managed party's hint is checked with `assertPartyHint` (it was a party ID built on a placeholder fingerprint);
+  - `signMessage` signatures are verified with canton-protocol's `verifyEd25519Signature` (the SDK's own WebCrypto
+    copy is gone; a platform without Ed25519 still answers "not valid");
+  - one reader of Privy's signing answers (`{ signature }`, `data`, bytes, hex with or without `0x`, base64), strings
+    through canton-protocol's `decodeEd25519Signature`; the browser's separate `0x`-hex reader is gone;
+  - base64 input is canonical only: trailing bits that do not round-trip, or padding that does not complete the last
+    quantum, are refused (`INVALID_SIGNING_REQUEST`);
+  - token rules read party IDs by canton-protocol's `parsePartyId` (at most 255 characters, ASCII spaces allowed in
+    the hint, the namespace still lowercase hex): a managed party whose hint holds a space now passes them;
+  - the backend's hashing schemes are canton-protocol's `HASHING_SCHEMES`;
+  - `listParties` reads discovery failures as canton-protocol's `ExternalPartyDiscoveryError`.
+
 - Disclosed contracts are checked by default (D6). A command rule names the templates its command may disclose
   (`disclosed`); `allowChoices` and `tokenStandardPolicy` refuse any other disclosed contract, or one without a
   `templateId`, before the ledger with `DISCLOSED_CONTRACT_REFUSED` (`submitted: false`). Package-id references match

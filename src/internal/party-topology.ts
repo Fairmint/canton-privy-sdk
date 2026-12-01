@@ -25,11 +25,6 @@ export const MAX_TOPOLOGY_TRANSACTION_BASE64_LENGTH = 4096;
 
 /** The participant's multi-hash as the backend issues and signs it: `1220` and a SHA-256 digest, lowercase hex. */
 const MULTI_HASH_HEX = /^1220[0-9a-f]{64}$/u;
-/**
- * Stands in for a multi-hash that is not {@link MULTI_HASH_HEX}, so the topology is still read and bound to the request
- * before the hash is refused. It is never the hash of a transaction, and a malformed hash is refused whatever it is.
- */
-const PLACEHOLDER_MULTI_HASH_HEX = `1220${"00".repeat(32)}`;
 
 /** What the onboarding request asked for: the topology must be exactly this. */
 export interface ExpectedPartyTopology {
@@ -145,9 +140,9 @@ export function checkPartyTopology(
   try {
     ({ multiHash: multiHashHex } = verifyPartyOnboardingTopology({
       transactions: [transaction],
-      multiHash: wellFormedHash
-        ? participantMultiHashHex
-        : PLACEHOLDER_MULTI_HASH_HEX,
+      // A malformed multi-hash is left out, so the topology is still read and bound to the request before the hash is
+      // refused below.
+      ...(wellFormedHash ? { multiHash: participantMultiHashHex } : {}),
       expected: {
         partyId: expected.partyId,
         publicKey,

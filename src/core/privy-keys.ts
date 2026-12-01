@@ -1,12 +1,12 @@
 /** Privy key and signature formats, and the SDK's stable-id derivation. */
 
+import { decodeEd25519Signature } from "@fairmint/canton-protocol/signature";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,
 } from "../internal/keys.js";
 import {
-  base64ToBytes,
   bytesToBase64,
   bytesToBase64Url,
   hexToBytes,
@@ -74,6 +74,13 @@ export function privyCantonWalletPublicKeyDer(
   return publicKeyDer;
 }
 
+/**
+ * The signature bytes of a Privy signing answer, the one reader for every Privy path: the answer itself or its
+ * `signature` / `data` field (nested up to 8 deep, cycles refused); bytes, an `ArrayBuffer` or an array of byte values
+ * as they are; a string as `@fairmint/canton-protocol`'s `decodeEd25519Signature` reads it (64 bytes, as hex with or
+ * without `0x`, or canonical base64). Anything else is `PRIVY_INVALID_RESPONSE`. The caller checks the length of
+ * non-string forms and verifies the signature against the party's key.
+ */
 export function normalizePrivySignatureBytes(value: unknown): Uint8Array {
   const seen = new Set<object>();
   let candidate = value;
@@ -107,7 +114,9 @@ export function normalizePrivySignatureBytes(value: unknown): Uint8Array {
       ) {
         return Uint8Array.from(candidate);
       }
-      if (typeof candidate === "string") return base64ToBytes(candidate);
+      if (typeof candidate === "string") {
+        return decodeEd25519Signature(candidate);
+      }
       break;
     }
   } catch (cause) {

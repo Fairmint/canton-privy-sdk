@@ -9,6 +9,10 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+/**
+ * The bytes of base64 or base64url `value` (trimmed; padding optional), refusing a non-canonical encoding as
+ * `INVALID_SIGNING_REQUEST`.
+ */
 export function base64ToBytes(value: string): Uint8Array {
   const normalized = value.trim().replace(/-/gu, "+").replace(/_/gu, "/");
   if (!normalized || !/^[A-Za-z0-9+/]+={0,2}$/u.test(normalized)) {
@@ -41,7 +45,20 @@ export function base64ToBytes(value: string): Uint8Array {
       { cause },
     );
   }
-  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  // Canonical only: padding, when present, completes the last quantum, and no trailing bits are dropped (the encoding
+  // round-trips), as @fairmint/canton-protocol reads base64. One value, one byte string.
+  if (
+    (unpadded.length !== normalized.length && normalized.length % 4 !== 0) ||
+    bytesToBase64(bytes).replace(/=+$/u, "") !== unpadded
+  ) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "Expected a canonical base64-encoded value.",
+    );
+  }
+  return bytes;
 }
 
 export function hexToBytes(value: string): Uint8Array {
