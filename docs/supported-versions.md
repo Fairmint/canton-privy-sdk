@@ -17,7 +17,7 @@ and runs the whole suite. A peer range widens only after that job passes on the 
 | Topology proto        | v30 and v31                                 | v31 is the default on protocol version 37; v30 comes from protocol version 36. Decoded strictly by `@fairmint/canton-protocol/topology`; anything else is refused.                                      |
 | Hashing scheme        | `HASHING_SCHEME_VERSION_V2`, `_V3`          | V2 is the server default. V3 also signs `maxRecordTime`, so the synchronizer refuses the transaction after its expiry. **V4 is refused**, though DA's wallet-sdk 1.7.0 types include it.                |
 | Preparation tolerance | Canton's default, 24 hours                  | A prepared operation lives at most 24 hours (`MAX_PREPARED_TTL_MS`), inside CIP-0107's window for end-user CC transactions. See [wire-spec.md](wire-spec.md#times-expiry-clock-skew-and-deduplication). |
-| Command deduplication | Participant maximum above `ttl` + 5 minutes | Canton's default maximum is 7 days. Each execute asks for the operation's lifetime plus 5 minutes.                                                                                                      |
+| Command deduplication | Participant maximum above `ttl` + 5 minutes | Canton's default maximum is 7 days. Each execute asks for `ttl` or the operation's lifetime, whichever is longer, plus 5 minutes.                                                                       |
 
 ## Splice
 

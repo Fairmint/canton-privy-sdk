@@ -48,7 +48,8 @@ These pages are the package's public documentation. They replace the old project
 
 ## Examples
 
-Each example is a private package in [`examples/`](../examples/) with its own `package.json`. CI typechecks them.
+Each TypeScript example is a private package in [`examples/`](../examples/), and `npm run examples:typecheck` checks it
+against the built package. `conformance-python` is a Python server: the CI conformance job runs it.
 
 | Example                                                             | What it shows                                                              |
 | ------------------------------------------------------------------- | -------------------------------------------------------------------------- |

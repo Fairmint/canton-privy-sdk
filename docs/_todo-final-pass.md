@@ -30,6 +30,12 @@ this file.
       `/v2/parties/external/*`): match against H1's built-in port.
 - [ ] Multi-command `prepare` (`commands`, 1 to 8): if it lands, check the "Prepare and execute" steps in
       `integration-guide.md`.
+- [ ] Demo off canton-node-sdk (H4 deliverable 10, only partly met): H1 moves `demo/server` off
+      `@fairmint/canton-node-sdk` and `@fairmint/canton-privy-sdk/node-sdk` (`organization/acceptMintOffer.ts`,
+      `simulationService.ts`, `ownershipChallenges.ts`, `runtime.ts`, `simulatedRegistry.ts`, `tokenWallet.test.ts`;
+      also the `/node-sdk` alias in `demo/vite.config.ts` and both demo tsconfigs). Then H4 drops
+      `@fairmint/canton-node-sdk` from `demo/package.json`, fixes the two CHANGELOG "Demo" lines, and re-runs the demo
+      `npm install --package-lock=false`, `npm test` and `npm run build` after H1's merge.
 
 ## H2: protocol and semantics
 
@@ -72,6 +78,14 @@ this file.
       stays "coming" (appendix A).
 - [ ] Example linked that does not exist yet: `examples/wallet-sdk-server-wallet/`, `examples/organization-approvals/`.
 - [ ] `useCantonPrivy` does not expose `grantCantonPrivyServerSigner` or `signCantonPrivyOrganizationApproval`.
+- [ ] `examples/organization-approvals/tsconfig.browser.json` excludes `browser/main.tsx` (the page that signs the
+      approval) until `signCantonPrivyOrganizationApproval` lands in `/browser`. Remove the exclude, run
+      `npm run examples:typecheck`, and drop the "checked once H3's ... lands" sentence from the CHANGELOG examples
+      line.
+- [ ] Ticket v1 and external-ID / default-hint golden vectors (H4 deliverable 4): when H3's `test/vectors/` ticket-v1
+      and derivation cases land, add them to `scripts/docs-vectors.mjs` (new `docs/vectors/organization-ticket.json`
+      and `docs/vectors/derivations.json`), list them in `wire-spec.md`'s vectors table, and remove its "land with H3"
+      sentence.
 - [ ] The `delegated` wallet kind: `versioning.md` says "the kinds 1.0 adds"; name it once it exists.
 
 ## H4: this handoff

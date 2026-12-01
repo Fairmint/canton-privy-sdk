@@ -94,7 +94,8 @@ Details:
 - **Conformance runner**: `npm run conformance -- <url>` checks a server against the spec (31 checks).
   `npm run conformance:ts` runs it against this package's server; `examples/conformance-python/` is a standard-library
   Python server that passes it.
-- **Demo** is now "Playground (simulation)". `demo/src` no longer uses `@fairmint/canton-node-sdk`; its code panel
+- **Demo** is now "Playground (simulation)". `demo/src` no longer uses `@fairmint/canton-node-sdk` (`demo/server` and
+  `demo/package.json` still do, until H1 moves `demo/server`); its code panel
   shows the 1.0 API. The token-wallet panel is gone.
 - **Package metadata for the public release**: a new description and keywords, `homepage` pointing at the README,
   `publishConfig` `access: public` with `provenance: true`. `tsconfig` writes `declarationMap` and `sourceMap`, and the
@@ -118,7 +119,8 @@ Details:
   names a block takes as given. Its CI job does not block yet.
 - **Examples**: `examples/react-user-wallet/` (real `@privy-io/react-auth`, `useCantonPrivy` and `useConfirmQueue`, one
   page) and the member's browser page of `examples/organization-approvals/`. `npm run examples:typecheck` and a CI job
-  check them against the built package.
+  check the React example and the page's ticket check (`verify.ts`) against the built package. The page itself
+  (`main.tsx`) is checked once H3's `signCantonPrivyOrganizationApproval` lands.
 
 ## 0.2.0-rc.0
 

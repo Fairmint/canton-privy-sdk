@@ -432,16 +432,21 @@ genuine submission still executes afterwards.
   the signature covers only the payload, so one payload is one operation (one claim) however many requests name it.
   Preparing the same `commandId` again therefore gives the same `operationId` with a new token.
 - **Privy idempotency keys.** The server-side wallets derive the key they send with every Privy raw-sign request
-  (`idempotency_key`), so a retry after a lost answer is the same request at Privy:
+  and wallet creation (`idempotency_key`), so a retry after a lost answer is the same request at Privy:
   - server wallet, transaction: `stableId("privy_raw_sign", [walletId, operationId, purpose, partyId, publicKeyFingerprint, synchronizerId, policyId, payloadHex, expiresAt, ...approvers])`;
   - server wallet, message: `stableId("privy_raw_sign_message", [walletId, policyId, payloadHex, expiresAt, ...approvers])`;
-  - organization transaction intent: `stableId("privy_raw_sign_intent", [walletId, operationId, policyId, payloadHex, expiresAt])`;
-  - organization party intent: `stableId("privy_raw_sign_party_intent", [walletId, operationId, requestId, policyId, payloadHex, expiresAt])`;
   - wallet creation: `stableId("privy_wallet", [resourceKey, externalId])`.
 
   `expiresAt` is the ISO form, so a retry derives the same key. `approvers` is empty, or `"quorum"`, one `"app-key"`
-  per authorization key and the sorted user IDs. Privy offers no idempotency key for intents, so opening the same
-  draft twice opens two intents over the same hash. Both sign one operation, which executes at most once, but
+  per authorization key and the sorted user IDs.
+
+- **Organization intent keys.** The organization core also derives a key for each intent it opens. These keys are
+  the SDK's own (they are in [`vectors/stable-ids.json`](vectors/stable-ids.json)) and are **not** sent to Privy:
+  - organization transaction intent: `stableId("privy_raw_sign_intent", [walletId, operationId, policyId, payloadHex, expiresAt])`;
+  - organization party intent: `stableId("privy_raw_sign_party_intent", [walletId, operationId, requestId, policyId, payloadHex, expiresAt])`.
+
+  Privy offers no idempotency key for intent creation, so opening the same draft twice opens two intents over the
+  same hash. Both sign one operation, which executes at most once, but
   approvals may be split between them: open a draft once and store its ticket.
 
 ## Replay rejection
@@ -534,7 +539,8 @@ Canton 3.5.10 by Digital Asset, the rest conformance fixtures) with their recomp
 ## Error codes on the wire
 
 Each code's HTTP status and what the SDK's client reads from it when `data` adds nothing (generated from the built
-package into [`vectors/rpc-codes.json`](vectors/rpc-codes.json)). A server MUST use these HTTP statuses. The SDK codes,
+package into [`vectors/rpc-codes.json`](vectors/rpc-codes.json)). A server MUST use these HTTP statuses, except the transport refusals listed in [Transport](#transport) (405, 413,
+415, and 503 for an unavailable rate limiter). The SDK codes,
 with their outcome, category, wire code and retry rule, are in [errors.md](errors.md).
 
 <!-- generated:rpc-codes (npm run docs:vectors) -->
@@ -596,7 +602,7 @@ standard-library server written from this page, and CI runs the runner against b
 ## Grant negative tests
 
 The grant (M1) asks for these refusals to be tested. Each has a stable test today; the conformance runner checks the
-wire side of the first three against any backend.
+wire side of two of them against any backend: party fingerprint mismatch and payload substitution.
 
 | Refusal                                    | Test file                                | Test name                                                                                                                                    | Conformance check               |
 | ------------------------------------------ | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |

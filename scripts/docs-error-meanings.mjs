@@ -158,7 +158,7 @@ export const ERROR_MEANINGS = {
   NO_CANTON_WALLET: {
     retryable: "no",
     meaning:
-      "Reserved (H4 browser facade): the Privy user has no `canton` embedded wallet.",
+      "The Privy user has no `canton` embedded wallet (or none at the requested address) that can sign here (`userWallet`, the session's wallet step). Create one with Privy's `useCreateWallet`.",
   },
   SIGNER_NOT_GRANTED: {
     retryable: "no",

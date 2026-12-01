@@ -70,7 +70,7 @@ const privy = new PrivyClient({
   appSecret: process.env.PRIVY_APP_SECRET!,
 });
 
-export const server = createCantonPrivyServer({
+export const server = await createCantonPrivyServer({
   ledgerApi: new LedgerProvider({
     baseUrl: process.env.LEDGER_API_URL!,
     accessTokenProvider,
@@ -349,10 +349,12 @@ Every wallet kind runs the same two calls against the backend.
 
 **Execute** (`execute` on the wire):
 
-1. The server checks the binding token's MAC, its audience, network, party, key and expiry.
+1. The server checks the binding token's MAC, its audience, party, key and expiry.
 2. It verifies the signature over the hash the token carries.
 3. It claims the operation once. A second execute of the same operation is refused as a replay.
-4. It asks the participant to execute those exact bytes, deduplicated for the operation's lifetime plus 5 minutes.
+4. It asks the participant to execute those exact bytes, deduplicated for the backend's `ttlMs` or the operation's
+   lifetime, whichever is longer, plus 5 minutes (see the
+   [wire spec's Times table](wire-spec.md#times-expiry-clock-skew-and-deduplication)).
 5. It returns the update ID.
 
 Every rule, field and error code is in [wire-spec.md](wire-spec.md). What a signature does and does not authorize is
