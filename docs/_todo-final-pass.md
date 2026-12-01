@@ -7,7 +7,14 @@ this file.
 
 ## H1: ledger-neutral core
 
-H1 merged (PR 111). Its names in the docs were checked against the merged code; one item remains.
+H1 merged (PR 111). Its names in the docs were checked against the merged code; two items remain.
+
+- [ ] Client-side timeouts surface as `BACKEND_REFUSED` (category `unknown`, not retryable). In
+      `src/core/rpc-errors.ts` (`codeForRpc` / `toCantonPrivyError`), map a `CantonProviderError` -32603 whose
+      `data.transport` is `"timeout"` to `TRANSPORT_FAILED`, category `timeout`, retryable for a read. The config
+      GET (`src/browser/connection.ts`, `configTimeoutError`) reuses that mapping, so GET and POST timeouts keep
+      matching. Then update `TIMEOUT` in `test/unit/browser/connection.test.ts`, `docs/errors.md` and the
+      "Retry and timeout" bullet in `docs/wire-spec.md`. (PR 110 review: Bugbot, config GET timeout.)
 
 - [ ] Demo off canton-node-sdk (H4 deliverable 10, only partly met): H1 did not move `demo/server` off
       `@fairmint/canton-node-sdk`. The `/node-sdk` entry and its aliases (`demo/vite.config.ts`, both demo tsconfigs)
