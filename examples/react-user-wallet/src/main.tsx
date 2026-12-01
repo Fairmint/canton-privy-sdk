@@ -23,8 +23,9 @@ function ApprovalDialog() {
           </div>
         ))}
       </dl>
-      <button onClick={approve}>Approve</button>
-      <button onClick={reject}>Reject</button>
+      {/* Each answer names the request it answers: a stale click never settles another one. */}
+      <button onClick={() => approve(current.id)}>Approve</button>
+      <button onClick={() => reject(current.id)}>Reject</button>
     </dialog>
   );
 }

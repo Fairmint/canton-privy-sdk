@@ -155,7 +155,11 @@ Details:
 - **Breaking**: `CantonPrivyStorageLike` methods may answer with a promise, so React Native's `AsyncStorage` plugs in. A
   read that throws, rejects or takes over 2 seconds is empty.
 - **`/react`**: `useCantonPrivy({ url, confirm?, storageKey? })` returns `{ snapshot, connect, onboard, provider, error }`
-  over `@privy-io/react-auth` 3.52; `useConfirmQueue()` returns `{ current, approve, reject }`. New optional peers
+  over `@privy-io/react-auth` 3.52; `useConfirmQueue()` returns `{ current, approve(id), reject(id) }`: each answer
+  names the request it answers, so a click from a dialog whose request closed (an abort opened another in its place)
+  does nothing. `connect` and `onboard` are stable and may be called from a mount effect (they wait for the session,
+  through StrictMode's remount); `getHeaders`, `fetch` and `confirm` are read at each call, so a refreshed credential
+  is the one sent. New optional peers
   `react` (>=18 <20). `@privy-io/react-auth` stays >=3.51.4 <4: the suite and the hook type tests pass on 3.51.4.
 - **`/expo`**: the same hooks over `@privy-io/expo` 0.80, and `installCantonPrivyExpoCrypto()`, which fills a missing
   `crypto.subtle.digest` (SHA-256 only) and Ed25519 `importKey`/`verify`, never replacing an existing implementation.

@@ -82,17 +82,17 @@ export function CantonWallet() {
   const { snapshot, connect, provider, error } = useCantonPrivy({
     url: "/api/canton",
   });
-  const approval = useConfirmQueue();
+  const { current: request, approve, reject } = useConfirmQueue();
 
-  if (approval.current) {
+  if (request) {
     return (
-      <dialog open>
-        <h2>{approval.current.title}</h2>
-        {approval.current.lines.map(([label, value], index) => (
+      <dialog open key={request.id}>
+        <h2>{request.title}</h2>
+        {request.lines.map(([label, value], index) => (
           <p key={index}>{`${label}: ${value}`}</p>
         ))}
-        <button onClick={approval.approve}>Approve</button>
-        <button onClick={approval.reject}>Reject</button>
+        <button onClick={() => approve(request.id)}>Approve</button>
+        <button onClick={() => reject(request.id)}>Reject</button>
       </dialog>
     );
   }
@@ -107,7 +107,8 @@ export function CantonWallet() {
 
 - `connect()` logs in, creates the `canton` wallet if needed, recovers or creates the party and builds the provider.
   It never rejects; a failure lands in `error`.
-- The dialog is the only consent: Privy's `signRawHash` shows no UI. Show every line in full.
+- The dialog is the only consent: Privy's `signRawHash` shows no UI. Show every line in full. Key it by `request.id`
+  and answer with that id: a click on a request that closed (an abort opened another) does nothing.
 - A returning visit recovers the party silently. The hook sends Privy's access and identity tokens to `url`.
 - Expo: import the same hooks from `/expo`. Call `installCantonPrivyExpoCrypto()` once at startup and pass
   `storage: AsyncStorage`. The minimum React Native setup is in [docs/integration-guide.md](docs/integration-guide.md).

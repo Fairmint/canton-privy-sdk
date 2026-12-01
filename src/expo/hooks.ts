@@ -8,28 +8,16 @@ import {
   useCreateWallet,
   useSignRawHash,
 } from "@privy-io/expo/extended-chains";
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
-
-import {
-  createCantonPrivyHookController,
-  INITIAL_STATE,
-  sharedConfirmQueue,
-  type CantonPrivyHookController,
-  type CantonPrivyHookOnboardOptions,
-  type PrivyHookInputs,
-  type UseCantonPrivyOptions,
-  type UseCantonPrivyResult,
-  type UseConfirmQueueResult,
+import type {
+  PrivyHookInputs,
+  UseCantonPrivyOptions,
+  UseCantonPrivyResult,
+  UseConfirmQueueResult,
 } from "../browser/session/hooks.js";
-
-const noSubscription = () => () => {};
-const initialState = () => INITIAL_STATE;
+import {
+  useCantonPrivyWith,
+  useSharedConfirmQueue,
+} from "../internal/react-hooks.js";
 
 /**
  * The user's Canton wallet through Privy in an Expo app, in one hook. Same contract as `/react`'s `useCantonPrivy`,
@@ -59,76 +47,10 @@ export function useCantonPrivy(
     identityToken: () => null,
     fetchIdentityToken: () => getIdentityToken(),
   };
-  const inputsRef = useRef(inputs);
-  inputsRef.current = inputs;
-  const confirmRef = useRef(options.confirm);
-  confirmRef.current = options.confirm;
-
-  const [controller, setController] =
-    useState<CantonPrivyHookController | null>(null);
-  const { url, storageKey, storage, getHeaders, fetch } = options;
-  useEffect(() => {
-    const created = createCantonPrivyHookController(
-      {
-        url,
-        ...(storageKey !== undefined ? { storageKey } : {}),
-        ...(storage !== undefined ? { storage } : {}),
-        ...(getHeaders ? { getHeaders } : {}),
-        ...(fetch ? { fetch } : {}),
-      },
-      () => inputsRef.current,
-      () => confirmRef.current ?? sharedConfirmQueue().confirm,
-    );
-    created.session.update(inputsRef.current.state);
-    void created.session.restore();
-    setController(created);
-    return () => {
-      created.dispose();
-    };
-    // getHeaders and fetch are read when the session starts; a new url, storageKey or storage starts another.
-  }, [url, storageKey, storage]);
-
-  // Privy's state, every render: the session publishes only what changed.
-  useEffect(() => {
-    controller?.session.update(inputs.state);
-  });
-
-  const state = useSyncExternalStore(
-    controller?.subscribe ?? noSubscription,
-    controller?.getState ?? initialState,
-    controller?.getState ?? initialState,
-  );
-  const connect = useCallback(
-    () => controller?.connect() ?? Promise.resolve(),
-    [controller],
-  );
-  const onboard = useCallback(
-    (onboardOptions?: CantonPrivyHookOnboardOptions) =>
-      controller?.onboard(onboardOptions) ?? Promise.resolve(),
-    [controller],
-  );
-  return {
-    snapshot: state.snapshot,
-    connect,
-    onboard,
-    provider: state.snapshot.provider,
-    error: state.error,
-  };
+  return useCantonPrivyWith(options, inputs);
 }
 
-/** The app's approval dialog, as in `/react`: the open request and its answers, bound to the request rendered. */
+/** The app's approval dialog, as in `/react`: the open request, answered by its id. */
 export function useConfirmQueue(): UseConfirmQueueResult {
-  const queue = sharedConfirmQueue();
-  const current = useSyncExternalStore(
-    queue.subscribe,
-    queue.getSnapshot,
-    queue.getSnapshot,
-  );
-  const approve = useCallback(() => {
-    if (current) queue.settle(current.id, true);
-  }, [queue, current]);
-  const reject = useCallback(() => {
-    if (current) queue.settle(current.id, false);
-  }, [queue, current]);
-  return { current, approve, reject };
+  return useSharedConfirmQueue();
 }
