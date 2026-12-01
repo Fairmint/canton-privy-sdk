@@ -2018,7 +2018,7 @@ describe("approval over time (Privy intents)", () => {
         version: 1,
         op: "prepare",
         account,
-        params: { commandId: "plain-1", command: mintOfferCommand() },
+        params: { commandId: "plain-1", commands: [mintOfferCommand()] },
       },
       { userId: ALICE },
     );
@@ -2104,7 +2104,7 @@ describe("approval over time (Privy intents)", () => {
           version: 1,
           op: "prepare",
           account,
-          params: { commandId, command, organization },
+          params: { commandId, commands: [command], organization },
         },
         { userId: ALICE },
       );
@@ -2182,7 +2182,7 @@ describe("approval over time (Privy intents)", () => {
         },
         params: {
           commandId: "slow-mint",
-          command: mintOfferCommand(),
+          commands: [mintOfferCommand()],
           organization: { ttlMs: 2 * HOUR },
         },
       },
@@ -2349,7 +2349,7 @@ describe("organization backend", () => {
           account,
           params: {
             commandId: `cmd-${String(Math.random()).slice(2)}`,
-            command: mintOfferCommand(),
+            commands: [mintOfferCommand()],
             ...(organization !== undefined ? { organization } : {}),
           },
         },
@@ -2807,7 +2807,10 @@ describe("organization accounts that resolveAccount marks (an organization backe
 
   it("refuses an unmarked prepare before the actor hook, the command policy and the ledger; a marked one asks the hook", async () => {
     const { env, call } = await markedSetup();
-    const params = { commandId: "cmd-unmarked", command: mintOfferCommand() };
+    const params = {
+      commandId: "cmd-unmarked",
+      commands: [mintOfferCommand()],
+    };
     expect(await call("prepare", params)).toMatchObject(refusedUnmarked);
     expect(env.authorizeActor).not.toHaveBeenCalled();
     expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
@@ -2830,7 +2833,7 @@ describe("organization accounts that resolveAccount marks (an organization backe
       expect(
         await personal.call("prepare", {
           commandId: "cmd-personal",
-          command: mintOfferCommand(),
+          commands: [mintOfferCommand()],
         }),
       ).toMatchObject({ result: { operationId: expect.any(String) } });
       expect(personal.env.authorizeActor).not.toHaveBeenCalled();
@@ -2880,7 +2883,7 @@ describe("organization accounts that resolveAccount marks (an organization backe
     marked.value = false;
     const prepared = await call("prepare", {
       commandId: "cmd-plain",
-      command: mintOfferCommand(),
+      commands: [mintOfferCommand()],
     });
     expect(prepared.result).toBeDefined();
     const submission = await signed(prepared.result!);
@@ -2910,7 +2913,7 @@ describe("organization accounts that resolveAccount marks (an organization backe
     });
     const prepared = await call("prepare", {
       commandId: "cmd-org",
-      command: mintOfferCommand(),
+      commands: [mintOfferCommand()],
       organization: {},
     });
     expect(
@@ -2940,7 +2943,7 @@ describe("organization accounts that resolveAccount marks (an organization backe
     expect(
       await personal.call("prepare", {
         commandId: "cmd-personal",
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
       }),
     ).toMatchObject({ result: { operationId: expect.any(String) } });
     expect(check).toHaveBeenCalledWith(
@@ -2966,7 +2969,7 @@ describe("organization accounts that resolveAccount marks (an organization backe
       const { env, call, signed } = await markedSetup();
       const prepared = await call("prepare", {
         commandId: "cmd-old-signers",
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
         organization: {},
       });
       const submission = {
@@ -3001,7 +3004,7 @@ describe("organization accounts that resolveAccount marks (an organization backe
       const { env, call, signed } = await markedSetup();
       const prepared = await call("prepare", {
         commandId: "cmd-same-signers",
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
         organization: {},
       });
       env.declare({
@@ -3061,7 +3064,7 @@ describe("organization accounts that resolveAccount marks (an organization backe
         expect(
           await call("prepare", {
             commandId: "cmd-unread",
-            command: mintOfferCommand(),
+            commands: [mintOfferCommand()],
             organization: {},
           }),
         ).toMatchObject({
@@ -3071,7 +3074,7 @@ describe("organization accounts that resolveAccount marks (an organization backe
       expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
       const prepared = await call("prepare", {
         commandId: "cmd-unread",
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
         organization: {},
       });
       const submission = {
@@ -3111,7 +3114,7 @@ describe("organization accounts that resolveAccount marks (an organization backe
         );
       const first = await call("prepare", {
         commandId: "cmd-close-1",
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
         organization: {},
       });
       // Unchanged signers: the caller's word, so the actor hook decides (Mallory is refused, nothing is claimed).
@@ -3129,7 +3132,7 @@ describe("organization accounts that resolveAccount marks (an organization backe
       });
       const second = await call("prepare", {
         commandId: "cmd-close-2",
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
         organization: {},
       });
       env.declare(REPLACED);
@@ -3160,7 +3163,7 @@ describe("organization accounts that resolveAccount marks (an organization backe
           "prepare",
           {
             commandId: "cmd-odd",
-            command: mintOfferCommand(),
+            commands: [mintOfferCommand()],
             organization: {},
           },
         ],

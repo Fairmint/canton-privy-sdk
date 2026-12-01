@@ -36,13 +36,11 @@ const PRODUCTION_TREE_PACKAGES = Object.freeze([
 ]);
 /** What each optional entry exports, checked once its peer is installed. */
 const OPTIONAL_ENTRY_EXPORTS = {
-  "node-sdk": [
-    "createNodeSdkLedgerPort",
-    "createNodeSdkPartyPort",
-    "createNodeSdkCantonPrivyServer",
-  ],
   "privy-node": [
-    "createPrivyNodeServerWalletAdapter",
+    "privyServerWallets",
+    "verifyPrivyRequest",
+    "verifyPrivyWebhook",
+    "createPrivyCantonSigner",
     "privyNodeAuthorizationKey",
   ],
 };
@@ -183,6 +181,8 @@ try {
       '    "createInMemoryCantonPrivyReplayStore",',
       '    "findPrivyIdentityLinkedCantonKey",',
       '    "createCantonPrivyServer",',
+      '    "createLedgerApiFetch",',
+      '    "isCantonLedgerPortError",',
       '    "createInMemoryCantonPrivyRateLimiter",',
       "  ],",
       "};",
@@ -269,7 +269,8 @@ try {
       '    "resumeCantonPrivyOrganizationParty",',
       '    "rejectCantonPrivyOrganizationParty",',
       '    "proposeCantonPrivyOrganizationSigners",',
-      "    // Served by @fairmint/canton-privy-sdk/node-sdk.",
+      "    // Removed in 1.0: a ledger client is passed in as ledgerApi; the server builds its own ports.",
+      '    "createNodeSdkCantonPrivyServer",',
       '    "createNodeSdkLedgerPort",',
       '    "createNodeSdkPartyPort",',
       "  ],",
@@ -325,11 +326,11 @@ try {
       'if (authorizationKey.keyRef !== "k" || authorizationKey.publicKeyDer !== spki) throw new Error("privyNodeAuthorizationKey derived the wrong public key.");',
       "let invalid = null;",
       "try {",
-      "  privyNode.createPrivyNodeServerWalletAdapter({});",
+      "  privyNode.privyServerWallets({}, {});",
       "} catch (error) {",
       "  invalid = error;",
       "}",
-      'if (invalid?.code !== "INVALID_SIGNING_REQUEST") throw new Error(`Expected INVALID_SIGNING_REQUEST, got ${String(invalid?.code)}.`);',
+      'if (invalid?.code !== "AUTHORIZATION_KEY_UNAVAILABLE") throw new Error(`Expected AUTHORIZATION_KEY_UNAVAILABLE, got ${String(invalid?.code)}.`);',
       "",
     ].join("\n"),
   );

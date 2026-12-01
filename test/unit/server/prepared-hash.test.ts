@@ -494,7 +494,7 @@ describe("prepared hash recomputation", () => {
     const prepared = await backend.handle(
       envelope("prepare", key, {
         commandId: "cmd-1",
-        command: MINT_OFFER_ACCEPT,
+        commands: [MINT_OFFER_ACCEPT],
       }),
       { type: "session" },
     );
@@ -957,7 +957,7 @@ describe("binding the prepared transaction's subject and times", () => {
       const prepared = await backend.handle(
         envelope("prepare", key, {
           commandId: "cmd-1",
-          command: MINT_OFFER_ACCEPT,
+          commands: [MINT_OFFER_ACCEPT],
         }),
         { type: "session" },
       );
@@ -1375,7 +1375,7 @@ describe("binding the prepared transaction's subject and times", () => {
     const response = await backend.handle(
       envelope("prepare", key, {
         commandId: "cmd-1",
-        command: MINT_OFFER_ACCEPT,
+        commands: [MINT_OFFER_ACCEPT],
       }),
       { type: "session" },
     );
@@ -1450,7 +1450,7 @@ describe("binding the prepared transaction's subject and times", () => {
     const prepared = await backend.handle(
       envelope("prepare", key, {
         commandId: "cmd-1",
-        command: MINT_OFFER_ACCEPT,
+        commands: [MINT_OFFER_ACCEPT],
       }),
       { type: "session" },
     );
@@ -1493,7 +1493,7 @@ describe("binding the prepared transaction's subject and times", () => {
     const prepared = await backend.handle(
       envelope("prepare", key, {
         commandId: "cmd-1",
-        command: MINT_OFFER_ACCEPT,
+        commands: [MINT_OFFER_ACCEPT],
       }),
       { type: "session" },
     );

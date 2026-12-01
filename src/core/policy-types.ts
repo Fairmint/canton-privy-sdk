@@ -154,7 +154,33 @@ export interface CantonPrivyCommandPolicy<TCaller = unknown> {
   ): Promise<CantonPrivyCommandDecision>;
 }
 
-/** The server's `policy`: who may write, which account a caller is, and what it may create, approve and submit. */
+/**
+ * The server's `policy`: who may write, which account a caller is, and what it may create, approve and submit.
+ *
+ * Evaluation order, for every request `handle` and `call` serve (each step only for the operations it covers):
+ *
+ * 1. `writes(caller, op)`: for a write (`prepare`, `execute`, `prepareParty`, `allocateParty`, and `findParty` when
+ *    `party.onAllocated` is set), after authentication and the rate limit.
+ * 2. `account(caller, claimed, op)`: every operation that names an account.
+ * 3. The party and organization hooks: `organization.actor` first when the operation is an organization's (`propose`
+ *    at `prepare` and `prepareParty`, `execute` at `execute` and `allocateParty`), then `party.allow` (`prepareParty`)
+ *    or `party.allocate` (`allocateParty`).
+ * 4. `commands.check`: at `prepare`, and again at an organization operation's `execute`.
+ *
+ * The first step that refuses ends the request: no later step is asked, nothing is claimed and nothing reaches the
+ * ledger (`submitted: false`). Deny wins and deny is the default: only exactly `true` (`{ allow: true }` for
+ * `commands`, a returned account for `account`) allows. Anything else refuses, and so does a throw or a rejection (a
+ * throw is never read as an allow; `writes`, `commands` and the party hooks answer it -32603, `account` and
+ * `organization.actor` 4100).
+ *
+ * The organization marker: an account `account` returns with `organization: true` writes only as an organization. Its
+ * `prepare`, `prepareParty` and `allocateParty` without the request's `organization` flag are refused before step 3
+ * (-32602), and its `execute` runs only an organization operation's token, so `organization.actor` is always asked for
+ * it.
+ *
+ * When a step refuses, the server's `onError` receives the request's decisions so far, in this order
+ * (`CantonPrivyServerErrorEvent.decisions`, a list of {@link CantonPrivyPolicyDecision}).
+ */
 export interface CantonPrivyPolicy<TCaller> {
   /**
    * Deny by default: `prepare`, `execute`, `prepareParty` and `allocateParty` (and `findParty` when
@@ -225,4 +251,52 @@ export interface CantonPrivyPolicy<TCaller> {
       input: CantonPrivyOrganizationActorInput<TCaller>,
     ): boolean | Promise<boolean>;
   };
+}
+
+/**
+ * A step of {@link CantonPrivyPolicy}, as a {@link CantonPrivyPolicyDecision} names it: the hook asked
+ * (`writes`, `account`, `organization.actor`, `party.allow`, `party.allocate`, `commands`).
+ */
+export type CantonPrivyPolicyStep =
+  | "writes"
+  | "account"
+  | "organization.actor"
+  | "party.allow"
+  | "party.allocate"
+  | "commands";
+
+/**
+ * Why a policy step refused:
+ *
+ * - `DENIED`: the hook answered anything but an allow (`false`, `null`, a denial without a code, a
+ *   `CantonPrivyPartyRefusedError`).
+ * - `THREW`: the hook threw or rejected (deny, never allow).
+ * - `INVALID`: the hook's answer could not be used (a command policy's invalid `replaceDisclosedContracts`, a
+ *   `party.allocate` hook that returned without calling `allocate()`).
+ * - `DISCLOSED_CONTRACT_REFUSED`, `POLICY_DENIED`: a command policy's own denial code.
+ */
+export type CantonPrivyPolicyRefusalCode =
+  | "DENIED"
+  | "THREW"
+  | "INVALID"
+  | "DISCLOSED_CONTRACT_REFUSED"
+  | "POLICY_DENIED";
+
+/**
+ * One policy step's answer for one request. The decisions of a request reach `onError` in evaluation order when a step
+ * refused (the last one is the refusal). A decision never holds the caller, the account, a command, a token, a key or
+ * a hook's error: only the step, the answer, a refusal code and, for a command policy's denial or a
+ * `CantonPrivyPartyRefusedError`, its bounded, showable reason.
+ */
+export interface CantonPrivyPolicyDecision {
+  readonly step: CantonPrivyPolicyStep;
+  readonly allowed: boolean;
+  /** Set on a refusal. */
+  readonly code?: CantonPrivyPolicyRefusalCode;
+  /**
+   * The refusal's own bounded, single-line reason, when it gave one: a command policy's denial `reason` or a
+   * `CantonPrivyPartyRefusedError`'s, the text the caller is sent as `error.data.reason` (an organization operation's
+   * execute answers 4100 without it).
+   */
+  readonly reason?: string;
 }

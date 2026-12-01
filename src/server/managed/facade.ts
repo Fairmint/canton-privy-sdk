@@ -132,11 +132,11 @@ export interface CantonPrivyServerWallet<TCaller> {
   signer(): Promise<CantonPrivySigner>;
 }
 
-/** The server's participant, for a signer's topology fallback: its party port's, else none (such a topology is refused). */
+/** The server's participant, for a signer's topology fallback: its party port's (given or built from `ledgerApi`), else none (such a topology is refused). */
 function serverParticipant<TCaller>(
   context: BackendContext<TCaller>,
 ): () => Promise<string | undefined> {
-  const parties = context.options.parties;
+  const parties = context.onboarding?.ledger;
   return async () =>
     parties === undefined ? undefined : await parties.participantId();
 }
@@ -173,24 +173,22 @@ function behindServerPolicy<TCaller>(
       return "The server's policy marks this account an organization's.";
     }
     if (intent.kind !== "transaction") return undefined;
-    for (const command of intent.commands) {
-      await assertCommandAllowed(context, {
-        operation: "prepare",
-        caller,
-        account,
-        organization: false,
-        command,
-        disclosedContracts: intent.disclosedContracts,
-        ...(intent.synchronizerId !== undefined
-          ? { synchronizerId: intent.synchronizerId }
-          : {}),
-        ...(intent.packageIdSelectionPreference !== undefined
-          ? {
-              packageIdSelectionPreference: intent.packageIdSelectionPreference,
-            }
-          : {}),
-      });
-    }
+    await assertCommandAllowed(context, {
+      operation: "prepare",
+      caller,
+      account,
+      organization: false,
+      commands: intent.commands,
+      disclosedContracts: intent.disclosedContracts,
+      ...(intent.synchronizerId !== undefined
+        ? { synchronizerId: intent.synchronizerId }
+        : {}),
+      ...(intent.packageIdSelectionPreference !== undefined
+        ? {
+            packageIdSelectionPreference: intent.packageIdSelectionPreference,
+          }
+        : {}),
+    });
     return undefined;
   };
   const gated: CantonPrivySignerPolicy = {

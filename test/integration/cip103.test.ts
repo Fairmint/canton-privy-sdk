@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   CANTON_PRIVY_SDK_VERSION,
+  CIP103_MAX_QUEUED_REQUESTS,
   CantonProviderError,
   isCantonPrivyProvider,
   toSafeCantonPrivyError,
   type Cip103Account,
   type CantonPrivyTransport,
   type Cip103Command,
+  type Cip103TxChangedEvent,
   type CantonPrivySigningIntent,
 } from "../../src/index.js";
 import {
@@ -496,7 +498,7 @@ describe("CIP-0103 provider", () => {
     expect(ledger.mocks.prepareSubmission).toHaveBeenCalledWith({
       partyId: key.partyId,
       commandId: "cmd-1",
-      command: mintOfferCommand(),
+      commands: [mintOfferCommand()],
       disclosedContracts: [],
       synchronizerId: SYNCHRONIZER,
       // The backend's scheme (V2 by default), with no maxRecordTime, which V2's hash does not cover.
@@ -560,7 +562,15 @@ describe("CIP-0103 provider", () => {
     ).not.toHaveBeenCalled();
     expect(events).toEqual([
       { status: "pending", commandId: "cmd-d" },
-      { status: "failed", commandId: "cmd-d" },
+      {
+        status: "failed",
+        commandId: "cmd-d",
+        error: {
+          code: 4001,
+          message: "The user did not approve the Canton request.",
+          data: { commandId: "cmd-d", submitted: false },
+        },
+      },
     ]);
   });
 
@@ -578,7 +588,14 @@ describe("CIP-0103 provider", () => {
     ).not.toHaveBeenCalled();
     expect(events).toEqual([
       { status: "pending", commandId: "cmd-r" },
-      { status: "failed", commandId: "cmd-r" },
+      {
+        status: "failed",
+        commandId: "cmd-r",
+        error: expect.objectContaining({
+          code: 4001,
+          data: { commandId: "cmd-r", submitted: false },
+        }) as unknown,
+      },
     ]);
   });
 
@@ -709,7 +726,7 @@ describe("CIP-0103 provider", () => {
     expect(privy.signRawHash).not.toHaveBeenCalled();
   });
 
-  it("validates params: one command, its own party, one request at a time", async () => {
+  it("validates params: 1 to 8 commands, its own party", async () => {
     const other = await createKey("bob");
     let release: ((value: boolean) => void) | undefined;
     const { provider } = await setup({
@@ -718,12 +735,20 @@ describe("CIP-0103 provider", () => {
           release = resolve;
         }),
     });
-    await expect(
-      provider.request({
-        method: "prepareExecuteAndWait",
-        params: { commands: [mintOfferCommand(), mintOfferCommand("00b")] },
-      }),
-    ).rejects.toMatchObject({ code: -32602 });
+    for (const commands of [
+      [],
+      Array.from({ length: 9 }, (_, index) => mintOfferCommand(`00b${index}`)),
+      [mintOfferCommand(), {}],
+      [{ ...mintOfferCommand(), CreateCommand: {} }],
+      "not a list",
+    ]) {
+      await expect(
+        provider.request({
+          method: "prepareExecuteAndWait",
+          params: { commands },
+        }),
+      ).rejects.toMatchObject({ code: -32602, data: { submitted: false } });
+    }
     await expect(
       provider.request(prepareExecute({ actAs: [other.partyId] })),
     ).rejects.toMatchObject({ code: -32602 });
@@ -740,24 +765,293 @@ describe("CIP-0103 provider", () => {
     ).rejects.toMatchObject({ code: -32602 });
     await expect(
       provider.request({ method: "prepareExecute", params: {} }),
-    ).rejects.toMatchObject({ code: 4200 });
+    ).rejects.toMatchObject({ code: -32602, data: { submitted: false } });
+    expect(release).toBeUndefined();
+  });
 
-    const first = provider.request(prepareExecute());
-    await Promise.resolve();
-    // Busy: refused before anything happened, so a not-submitted code.
-    await expect(provider.request(prepareExecute())).rejects.toMatchObject({
-      code: -32000,
-      data: { submitted: false },
+  it("prepares several commands as one transaction, in order", async () => {
+    const { key, provider, ledger } = await setup();
+    const commands = [mintOfferCommand("00a"), mintOfferCommand("00b")];
+    await expect(
+      provider.request({
+        method: "prepareExecuteAndWait",
+        params: { commandId: "cmd-two", commands },
+      }),
+    ).resolves.toMatchObject({
+      tx: { status: "executed", commandId: "cmd-two" },
+    });
+    expect(ledger.mocks.prepareSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({
+        partyId: key.partyId,
+        commandId: "cmd-two",
+        commands,
+      }),
+    );
+  });
+
+  it("prepareExecute answers null at once and delivers the outcome through txChanged, executing once", async () => {
+    let approve: ((value: boolean) => void) | undefined;
+    const { key, provider, ledger, privy } = await setup({
+      confirm: () =>
+        new Promise<boolean>((resolve) => {
+          approve = resolve;
+        }),
+    });
+    const events: Cip103TxChangedEvent[] = [];
+    const done = new Promise<Cip103TxChangedEvent>((resolve) => {
+      provider.on("txChanged", (event) => {
+        events.push(event);
+        if (event.status === "executed" || event.status === "failed") {
+          resolve(event);
+        }
+      });
+    });
+    await expect(
+      provider.request({
+        method: "prepareExecute",
+        params: { commandId: "cmd-async", commands: [mintOfferCommand()] },
+      }),
+    ).resolves.toBeNull();
+    // Answered before anyone approved anything.
+    expect(events).toEqual([{ status: "pending", commandId: "cmd-async" }]);
+    await vi.waitFor(() => expect(approve).toBeDefined());
+    approve?.(true);
+    await expect(done).resolves.toEqual({
+      status: "executed",
+      commandId: "cmd-async",
+      payload: { updateId: "update-1", completionOffset: 42 },
+    });
+    expect(events.map((event) => event.status)).toEqual([
+      "pending",
+      "signed",
+      "executed",
+    ]);
+    expect(events[1]).toMatchObject({
+      payload: {
+        signedBy: fingerprintEd25519PublicKey(key.publicKeyDer),
+        party: key.partyId,
+      },
+    });
+    expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
+    expect(privy.signRawHash).toHaveBeenCalledTimes(1);
+    expect(ledger.mocks.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("prepareExecute reports every failure as a failed txChanged with its CIP-0103 error", async () => {
+    const outcome = (provider: Awaited<ReturnType<typeof setup>>["provider"]) =>
+      new Promise<Cip103TxChangedEvent>((resolve) => {
+        provider.on("txChanged", (event) => {
+          if (event.status === "executed" || event.status === "failed") {
+            resolve(event);
+          }
+        });
+      });
+    const declined = await setup({ confirm: async () => false });
+    const declinedOutcome = outcome(declined.provider);
+    await expect(
+      declined.provider.request({
+        method: "prepareExecute",
+        params: { commandId: "cmd-no", commands: [mintOfferCommand()] },
+      }),
+    ).resolves.toBeNull();
+    await expect(declinedOutcome).resolves.toEqual({
+      status: "failed",
+      commandId: "cmd-no",
+      error: {
+        code: 4001,
+        message: "The user did not approve the Canton request.",
+        data: { commandId: "cmd-no", submitted: false },
+      },
+    });
+    expect(
+      declined.ledger.mocks.executeSubmissionAndWait,
+    ).not.toHaveBeenCalled();
+
+    // An unknown outcome is a failed event too (the request has no other channel), with -32002: do not resubmit.
+    const lost = await setup({
+      hook: async (op, _body, forward) =>
+        op === "execute"
+          ? Promise.reject(new TypeError("Failed to fetch"))
+          : forward(),
+    });
+    const lostOutcome = outcome(lost.provider);
+    await lost.provider.request({
+      method: "prepareExecute",
+      params: { commandId: "cmd-lost", commands: [mintOfferCommand()] },
+    });
+    await expect(lostOutcome).resolves.toMatchObject({
+      status: "failed",
+      commandId: "cmd-lost",
+      error: { code: -32002, data: { commandId: "cmd-lost" } },
+    });
+
+    // Invalid params are refused by the request itself, with no event.
+    const { provider } = await setup();
+    const events: unknown[] = [];
+    provider.on("txChanged", (event) => events.push(event));
+    await expect(
+      provider.request({ method: "prepareExecute", params: { commands: [] } }),
+    ).rejects.toMatchObject({ code: -32602, data: { submitted: false } });
+    expect(events).toEqual([]);
+    // The three events DA lists as methods are events only.
+    for (const method of ["txChanged", "accountsChanged", "messageSignature"]) {
+      await expect(provider.request({ method })).rejects.toMatchObject({
+        code: 4200,
+        message: expect.stringMatching(/is an event/u) as unknown,
+      });
+    }
+  });
+
+  it("queues approval requests in order instead of refusing them, and bounds the line", async () => {
+    const releases: ((value: boolean) => void)[] = [];
+    const { provider, ledger } = await setup({
+      confirm: () =>
+        new Promise<boolean>((resolve) => {
+          releases.push(resolve);
+        }),
+    });
+    const first = provider.request(prepareExecute({ commandId: "q-0" }));
+    const queued = Array.from({ length: CIP103_MAX_QUEUED_REQUESTS }, (_, n) =>
+      provider.request(prepareExecute({ commandId: `q-${String(n + 1)}` })),
+    );
+    // The line is full: one more is refused at once, before anything was prepared.
+    await expect(
+      provider.request(prepareExecute({ commandId: "q-over" })),
+    ).rejects.toMatchObject({
+      code: -32005,
+      data: { commandId: "q-over", submitted: false },
     });
     await expect(
       provider.request({
         method: "signMessage",
         params: { message: "x".repeat(80) },
       }),
-    ).rejects.toMatchObject({ code: -32000 });
+    ).rejects.toMatchObject({ code: -32005, data: { submitted: false } });
+    // One at a time: the next is prepared only once the one before it is done.
+    for (let index = 0; index <= CIP103_MAX_QUEUED_REQUESTS; index += 1) {
+      await vi.waitFor(() => expect(releases).toHaveLength(index + 1));
+      expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(index + 1);
+      expect(
+        ledger.mocks.prepareSubmission.mock.calls[index]?.[0],
+      ).toMatchObject({ commandId: `q-${String(index)}` });
+      releases[index]?.(true);
+    }
+    await expect(first).resolves.toMatchObject({ tx: { commandId: "q-0" } });
+    await expect(Promise.all(queued)).resolves.toHaveLength(
+      CIP103_MAX_QUEUED_REQUESTS,
+    );
+  });
+
+  it("refuses what waits in line when the provider disconnects, as not submitted", async () => {
+    let release: ((value: boolean) => void) | undefined;
+    const { provider, ledger } = await setup({
+      confirm: () =>
+        new Promise<boolean>((resolve) => {
+          release = resolve;
+        }),
+    });
+    const events: unknown[] = [];
+    provider.on("txChanged", (event) => events.push(event));
+    const first = provider.request(prepareExecute({ commandId: "d-0" }));
+    const waiting = provider.request(prepareExecute({ commandId: "d-1" }));
     await vi.waitFor(() => expect(release).toBeDefined());
-    release?.(true);
-    await expect(first).resolves.toMatchObject({ tx: { status: "executed" } });
+    await provider.request({ method: "disconnect" });
+    await expect(first).rejects.toMatchObject({
+      code: 4900,
+      data: { commandId: "d-0", submitted: false },
+    });
+    await expect(waiting).rejects.toMatchObject({
+      code: 4900,
+      data: { commandId: "d-1", submitted: false },
+    });
+    expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
+    expect(events).toContainEqual({
+      status: "failed",
+      commandId: "d-1",
+      error: expect.objectContaining({ code: 4900 }) as unknown,
+    });
+    // Disconnected: refused at once.
+    await expect(provider.request(prepareExecute())).rejects.toMatchObject({
+      code: 4900,
+      data: { submitted: false },
+    });
+  });
+
+  it("refuses, as not submitted, a request whose turn came just before a disconnect", async () => {
+    const prepared: string[] = [];
+    const { provider, ledger, privy } = await setup({
+      hook: (op, body, forward) => {
+        if (op !== "prepare") return forward();
+        const commandId = String(
+          (body["params"] as Record<string, unknown> | undefined)?.[
+            "commandId"
+          ] ?? "",
+        );
+        prepared.push(commandId);
+        return commandId === "t-0"
+          ? Promise.reject(new TypeError("Failed to fetch"))
+          : forward();
+      },
+    });
+    // The head request's `failed` event queues a disconnect: it runs after the head hands its turn to t-1 and before
+    // t-1 resumes, so t-1 is neither waiting in line nor tracked yet.
+    provider.on("txChanged", (event) => {
+      const { status, commandId } = event as {
+        status: string;
+        commandId: string;
+      };
+      if (status === "failed" && commandId === "t-0") {
+        queueMicrotask(() => {
+          void provider.request({ method: "disconnect" });
+        });
+      }
+    });
+    const head = provider.request(prepareExecute({ commandId: "t-0" }));
+    const next = provider.request(prepareExecute({ commandId: "t-1" }));
+    await expect(head).rejects.toMatchObject({
+      data: { commandId: "t-0", submitted: false },
+    });
+    await expect(next).rejects.toMatchObject({
+      code: 4900,
+      data: { commandId: "t-1", submitted: false },
+    });
+    expect(prepared).toEqual(["t-0"]);
+    expect(ledger.mocks.prepareSubmission).not.toHaveBeenCalled();
+    expect(privy.calls).toHaveLength(0);
+  });
+
+  it("refuses a turn granted before a disconnect even after a reconnect", async () => {
+    const { provider, ledger } = await setup();
+    // A synchronous `pending` listener disconnects and reconnects before the request resumes on its turn.
+    provider.on("txChanged", (event) => {
+      if ((event as { status: string }).status === "pending") {
+        void provider.request({ method: "disconnect" });
+        void provider.request({ method: "connect" });
+      }
+    });
+    await expect(
+      provider.request(prepareExecute({ commandId: "r-0" })),
+    ).rejects.toMatchObject({
+      code: 4900,
+      data: { commandId: "r-0", submitted: false },
+    });
+    expect(ledger.mocks.prepareSubmission).not.toHaveBeenCalled();
+  });
+
+  it("signs no message whose turn came just before a disconnect", async () => {
+    const { key, provider, privy } = await setup();
+    provider.on("messageSignature", (event) => {
+      if ((event as { status: string }).status === "pending") {
+        void provider.request({ method: "disconnect" });
+      }
+    });
+    await expect(
+      provider.request({
+        method: "signMessage",
+        params: { message: ownershipMessage(key.partyId) },
+      }),
+    ).rejects.toMatchObject({ code: 4900 });
+    expect(privy.calls).toHaveLength(0);
   });
 
   it("signs nothing when the backend returns a different operation", async () => {
@@ -978,7 +1272,7 @@ describe("CIP-0103 provider", () => {
     });
     expect(ledger.mocks.prepareSubmission).toHaveBeenCalledWith(
       expect.objectContaining({
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
         packageIdSelectionPreference: ["pkg-a"],
       }),
     );
@@ -1071,10 +1365,8 @@ describe("CIP-0103 provider", () => {
     expect(Object.getPrototypeOf(seen)).toBe(Object.prototype);
     expect("receiver" in (seen ?? {})).toBe(false);
     expect(Object.keys(seen ?? {})).toContain("__proto__");
-    const sent = ledger.mocks.prepareSubmission.mock.calls[0]?.[0] as {
-      command: unknown;
-    };
-    expect(JSON.stringify(sent.command)).toBe(JSON.stringify(raw));
+    const sent = ledger.mocks.prepareSubmission.mock.calls[0]?.[0];
+    expect(JSON.stringify(sent?.commands)).toBe(JSON.stringify([raw]));
   });
 
   it("swallows a confirmation that rejects after disconnect won the race", async () => {
@@ -1280,7 +1572,15 @@ describe("CIP-0103 provider", () => {
       message: "CONTRACT_NOT_FOUND",
       data: { commandId: "cmd-r" },
     });
-    expect(events.at(-1)).toEqual({ status: "failed", commandId: "cmd-r" });
+    expect(events.at(-1)).toEqual({
+      status: "failed",
+      commandId: "cmd-r",
+      error: {
+        code: -32003,
+        message: "CONTRACT_NOT_FOUND",
+        data: { commandId: "cmd-r", category: "ledger-rejected" },
+      },
+    });
   });
 
   it("keeps the ledger's category, Canton error ID and status on the provider error", async () => {
@@ -1529,6 +1829,17 @@ describe("CIP-0103 provider", () => {
       }),
     ).rejects.toMatchObject({ code: -32001, message: "not found" });
 
+    // An empty query is no query (DA's ACSReader always sends one); an unknown key is a parameter error.
+    await expect(
+      provider.request({
+        method: "ledgerApi",
+        params: {
+          requestMethod: "get",
+          resource: "/v2/state/ledger-end",
+          query: {},
+        },
+      }),
+    ).resolves.toEqual({ offset: 5 });
     await expect(
       provider.request({
         method: "ledgerApi",
@@ -1538,7 +1849,31 @@ describe("CIP-0103 provider", () => {
           query: { a: 1 },
         },
       }),
-    ).rejects.toMatchObject({ code: 4200 });
+    ).rejects.toMatchObject({ code: -32602 });
+    await expect(
+      provider.request({
+        method: "ledgerApi",
+        params: {
+          requestMethod: "get",
+          resource: "/v2/state/ledger-end",
+          query: { limit: -1 },
+        },
+      }),
+    ).rejects.toMatchObject({ code: -32602 });
+    // `path` is refused clearly: the values go in the resource.
+    await expect(
+      provider.request({
+        method: "ledgerApi",
+        params: {
+          requestMethod: "get",
+          resource: "/v2/parties/{party}",
+          path: { party: "alice" },
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: 4200,
+      message: expect.stringMatching(/path/u) as unknown,
+    });
   });
 
   it("answers 4200 for unknown methods and -32600 for malformed requests", async () => {
@@ -1629,6 +1964,110 @@ function acsBody(partyId: string, extra: Record<string, unknown> = {}) {
 }
 
 describe("CIP-0103 backend", () => {
+  it("prepares 1 to 8 commands as one submission, asking the command policy once with the list", async () => {
+    const { account: alice } = await account();
+    const ledger = createLedger();
+    const check = vi.fn(async () => ({ allow: true as const }));
+    const backend = await backendFor<string>({
+      networkId: NETWORK_ID,
+      audience: AUDIENCE,
+      secret: SECRET,
+      ledger,
+      synchronizerId: SYNCHRONIZER,
+      policy: {
+        writes: () => true,
+        account: async (auth, claimed) => (auth === SESSION ? claimed : null),
+        commands: { check },
+      },
+    });
+    const prepare = (commands: unknown, commandId = "cmd-many") =>
+      backend.handle(
+        envelope("prepare", alice, { commandId, commands }),
+        SESSION,
+      );
+    const eight = Array.from({ length: 8 }, (_, index) =>
+      mintOfferCommand(`00e${String(index)}`),
+    );
+    await expect(prepare(eight)).resolves.toMatchObject({ status: 200 });
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: "prepare", commands: eight }),
+    );
+    expect(ledger.mocks.prepareSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({ commandId: "cmd-many", commands: eight }),
+    );
+    check.mockClear();
+    for (const commands of [
+      [],
+      [...eight, mintOfferCommand("00f")],
+      [mintOfferCommand(), {}],
+      mintOfferCommand(),
+    ]) {
+      await expect(prepare(commands, "cmd-bad")).resolves.toMatchObject({
+        body: { error: { code: -32602, data: { submitted: false } } },
+      });
+    }
+    // The old single-command field is not a fallback.
+    await expect(
+      backend.handle(
+        envelope("prepare", alice, {
+          commandId: "cmd-old",
+          command: mintOfferCommand(),
+        }),
+        SESSION,
+      ),
+    ).resolves.toMatchObject({ body: { error: { code: -32602 } } });
+    expect(check).not.toHaveBeenCalled();
+    expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
+  });
+
+  it("prepares an organization operation with exactly one command, before asking anyone", async () => {
+    const { account: alice } = await account();
+    const ledger = createLedger();
+    const check = vi.fn(async () => ({ allow: true as const }));
+    const actor = vi.fn(() => true);
+    const keyQuorum = vi.fn(() => {
+      throw new Error("not reached");
+    });
+    const backend = await backendFor<string>({
+      networkId: NETWORK_ID,
+      audience: AUDIENCE,
+      secret: SECRET,
+      ledger,
+      synchronizerId: SYNCHRONIZER,
+      replayStore: createInMemoryCantonPrivyReplayStore(),
+      organization: { keyQuorum },
+      policy: {
+        writes: () => true,
+        account: async (auth, claimed) => (auth === SESSION ? claimed : null),
+        commands: { check },
+        organization: { actor },
+      },
+    });
+    await expect(
+      backend.handle(
+        envelope("prepare", alice, {
+          commandId: "cmd-org-two",
+          commands: [mintOfferCommand("00a"), mintOfferCommand("00b")],
+          organization: { ttlMs: 60_000 },
+        }),
+        SESSION,
+      ),
+    ).resolves.toMatchObject({
+      body: {
+        error: {
+          code: -32602,
+          message: "An organization operation carries exactly one command.",
+          data: { submitted: false },
+        },
+      },
+    });
+    expect(actor).not.toHaveBeenCalled();
+    expect(keyQuorum).not.toHaveBeenCalled();
+    expect(check).not.toHaveBeenCalled();
+    expect(ledger.mocks.prepareSubmission).not.toHaveBeenCalled();
+  });
+
   it("refuses callers that do not own the claimed account", async () => {
     const { account: alice } = await account();
     const { account: bob } = await account("bob");
@@ -1682,7 +2121,7 @@ describe("CIP-0103 backend", () => {
     const response = await backend.handle(
       envelope("prepare", alice, {
         commandId: "cmd-1",
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
       }),
       SESSION,
     );
@@ -1710,7 +2149,7 @@ describe("CIP-0103 backend", () => {
       denied.backend.handle(
         envelope("prepare", alice, {
           commandId: "cmd-2",
-          command: mintOfferCommand(),
+          commands: [mintOfferCommand()],
         }),
         SESSION,
       ),
@@ -1723,7 +2162,7 @@ describe("CIP-0103 backend", () => {
       backend.handle(
         envelope("prepare", alice, {
           commandId: "cmd-3",
-          command: { ...mintOfferCommand(), CreateCommand: {} },
+          commands: [{ ...mintOfferCommand(), CreateCommand: {} }],
         }),
         SESSION,
       ),
@@ -1738,7 +2177,7 @@ describe("CIP-0103 backend", () => {
       backend.handle(
         envelope("prepare", alice, {
           commandId: "cmd",
-          command: mintOfferCommand(),
+          commands: [mintOfferCommand()],
           ...params,
         }),
         SESSION,
@@ -1855,7 +2294,7 @@ describe("CIP-0103 backend", () => {
     const prepared = (await backend.handle(
       envelope("prepare", alice, {
         commandId: "cmd",
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
       }),
       SESSION,
     )) as {
@@ -1943,7 +2382,7 @@ describe("CIP-0103 backend", () => {
     const prepared = (await backend.handle(
       envelope("prepare", alice, {
         commandId: "cmd",
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
       }),
       SESSION,
     )) as {
@@ -1986,7 +2425,7 @@ describe("CIP-0103 backend", () => {
     const response = (await backend.handle(
       envelope("prepare", claimed, {
         commandId: "cmd",
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
       }),
       SESSION,
     )) as {
@@ -2118,7 +2557,7 @@ describe("CIP-0103 backend", () => {
     const resultB = (await backend.handle(
       envelope("prepare", alice, {
         commandId: "cmd-b",
-        command: mintOfferCommand("00d2"),
+        commands: [mintOfferCommand("00d2")],
       }),
       SESSION,
     )) as {
@@ -2244,7 +2683,7 @@ describe("CIP-0103 backend", () => {
     );
   });
 
-  it("answers 4200 for a read the participant does not serve, so node-sdk falls back", async () => {
+  it("answers 4200 for a read the participant does not serve, so the caller falls back", async () => {
     const { account: alice } = await account();
     const ledger = createLedger();
     const { backend } = await createBackend({ ledger });
@@ -2379,16 +2818,6 @@ describe("CIP-0103 backend", () => {
         {
           ...acsBody(alice.partyId),
           eventFormat: {
-            ...acsBody(alice.partyId).eventFormat,
-            filtersForAnyParty: {},
-          },
-        },
-        4100,
-      ],
-      [
-        {
-          ...acsBody(alice.partyId),
-          eventFormat: {
             filtersByParty: {
               ...acsBody(alice.partyId).eventFormat.filtersByParty,
               ...acsBody(bob.partyId).eventFormat.filtersByParty,
@@ -2397,7 +2826,7 @@ describe("CIP-0103 backend", () => {
         },
         4100,
       ],
-      [{ ...acsBody(alice.partyId), filtersForAnyParty: {} }, 4100],
+      [{ ...acsBody(alice.partyId), filtersForAnyParty: {} }, -32602],
       [{ activeAtOffset: 5, maxPageSize: 200 }, -32602],
       [acsBody(alice.partyId, { maxPageSize: 1_001 }), -32602],
       [acsBody(alice.partyId, { unknown: 1 }), -32602],
@@ -2452,6 +2881,237 @@ describe("CIP-0103 backend", () => {
     });
   });
 
+  it("rebuilds every read's filter for the caller's party, and bounds its query", async () => {
+    const { account: alice } = await account();
+    const { account: bob } = await account("bob");
+    const ledger = createLedger();
+    const { backend } = await createBackend({ ledger });
+    const read = (params: Record<string, unknown>) =>
+      backend.handle(envelope("ledgerApi", alice, params), SESSION);
+    const holding = acsBody(alice.partyId).eventFormat.filtersByParty[
+      alice.partyId
+    ] as { cumulative: unknown[] };
+    const forwarded = () =>
+      ledger.mocks.read.mock.calls.at(-1)?.[0] as Extract<
+        CantonLedgerRead,
+        { requestMethod: "post" }
+      >;
+
+    // A filter for any party (DA's ACSReader without parties) becomes the caller's own.
+    await expect(
+      read({
+        requestMethod: "post",
+        resource: "/v2/state/active-contracts",
+        body: {
+          activeAtOffset: 5,
+          eventFormat: {
+            filtersByParty: {},
+            filtersForAnyParty: holding,
+            verbose: false,
+          },
+        },
+        query: { limit: 200 },
+      }),
+    ).resolves.toMatchObject({ status: 200 });
+    expect(forwarded()).toEqual({
+      requestMethod: "post",
+      resource: "/v2/state/active-contracts",
+      body: {
+        activeAtOffset: 5,
+        eventFormat: {
+          filtersByParty: { [alice.partyId]: holding },
+          verbose: false,
+        },
+      },
+      query: { limit: 200 },
+    });
+    // An empty identifier list is a wildcard, and wins over a narrower filter it is given with.
+    await read({
+      requestMethod: "post",
+      resource: "/v2/state/active-contracts",
+      body: {
+        activeAtOffset: 5,
+        eventFormat: {
+          filtersByParty: { [alice.partyId]: holding },
+          filtersForAnyParty: { cumulative: [] },
+        },
+      },
+      query: {},
+    });
+    expect(forwarded()).toEqual({
+      requestMethod: "post",
+      resource: "/v2/state/active-contracts",
+      body: {
+        activeAtOffset: 5,
+        eventFormat: { filtersByParty: { [alice.partyId]: {} } },
+      },
+    });
+
+    // Updates: the transactions' and reassignments' filters both rebuilt, the limit always sent.
+    const updates = {
+      beginExclusive: 3,
+      endInclusive: 9,
+      updateFormat: {
+        includeTransactions: {
+          eventFormat: { filtersForAnyParty: holding, verbose: true },
+          transactionShape: "TRANSACTION_SHAPE_ACS_DELTA",
+        },
+        includeReassignments: {
+          filtersByParty: { [alice.partyId]: {} },
+        },
+      },
+    };
+    await expect(
+      read({
+        requestMethod: "POST",
+        resource: "/v2/updates",
+        body: updates,
+        query: { stream_idle_timeout_ms: "1000" },
+      }),
+    ).resolves.toMatchObject({ status: 200, body: { result: [] } });
+    expect(forwarded()).toEqual({
+      requestMethod: "post",
+      resource: "/v2/updates",
+      body: {
+        beginExclusive: 3,
+        endInclusive: 9,
+        updateFormat: {
+          includeTransactions: {
+            eventFormat: {
+              filtersByParty: { [alice.partyId]: holding },
+              verbose: true,
+            },
+            transactionShape: "TRANSACTION_SHAPE_ACS_DELTA",
+          },
+          includeReassignments: { filtersByParty: { [alice.partyId]: {} } },
+        },
+      },
+      query: { stream_idle_timeout_ms: 1000, limit: 1_000 },
+    });
+    await read({
+      requestMethod: "post",
+      resource: "/v2/updates",
+      body: { ...updates, endInclusive: undefined },
+      query: { limit: 25 },
+    });
+    expect(forwarded().query).toEqual({ limit: 25 });
+
+    const calls = ledger.mocks.read.mock.calls.length;
+    const refusals: [Record<string, unknown>, number][] = [
+      // Another party's filter is refused, never answered for the caller instead.
+      [
+        {
+          ...updates,
+          updateFormat: {
+            includeTransactions: {
+              eventFormat: { filtersByParty: { [bob.partyId]: holding } },
+              transactionShape: "TRANSACTION_SHAPE_ACS_DELTA",
+            },
+          },
+        },
+        4100,
+      ],
+      [{ ...updates, filter: {} }, 4100],
+      [{ ...updates, beginExclusive: -1 }, -32602],
+      [{ ...updates, beginExclusive: undefined }, -32602],
+      [{ ...updates, endInclusive: 2 }, -32602],
+      [{ ...updates, verbose: true }, -32602],
+      [{ ...updates, updateFormat: {} }, -32602],
+      [
+        {
+          ...updates,
+          updateFormat: {
+            includeTopologyEvents: {
+              includeParticipantAuthorizationEvents: { parties: [] },
+            },
+          },
+        },
+        -32602,
+      ],
+      [
+        {
+          ...updates,
+          updateFormat: {
+            includeTransactions: {
+              eventFormat: { filtersForAnyParty: holding },
+              transactionShape: "TRANSACTION_SHAPE_ANY",
+            },
+          },
+        },
+        -32602,
+      ],
+      [
+        {
+          ...updates,
+          updateFormat: {
+            includeTransactions: {
+              eventFormat: {},
+              transactionShape: "TRANSACTION_SHAPE_ACS_DELTA",
+            },
+          },
+        },
+        -32602,
+      ],
+      [
+        {
+          ...updates,
+          updateFormat: {
+            includeReassignments: {
+              filtersForAnyParty: { cumulative: "all" },
+            },
+          },
+        },
+        -32602,
+      ],
+    ];
+    for (const [body, code] of refusals) {
+      await expect(
+        read({ requestMethod: "post", resource: "/v2/updates", body }),
+      ).resolves.toMatchObject({ body: { error: { code } } });
+    }
+    for (const query of [
+      { limit: 0 },
+      { limit: 1_001 },
+      { limit: 1.5 },
+      { stream_idle_timeout_ms: 30_001 },
+      { other: 1 },
+      [],
+    ]) {
+      await expect(
+        read({
+          requestMethod: "post",
+          resource: "/v2/updates",
+          body: updates,
+          query,
+        }),
+      ).resolves.toMatchObject({ body: { error: { code: -32602 } } });
+    }
+    // The paged read pages with its body only, and ledger-end takes no query.
+    await expect(
+      read({
+        requestMethod: "post",
+        resource: ACS_PAGE,
+        body: acsBody(alice.partyId),
+        query: { limit: 5 },
+      }),
+    ).resolves.toMatchObject({ body: { error: { code: -32602 } } });
+    await expect(
+      read({
+        requestMethod: "get",
+        resource: "/v2/state/ledger-end",
+        query: { limit: 5 },
+      }),
+    ).resolves.toMatchObject({ body: { error: { code: -32602 } } });
+    await expect(
+      read({
+        requestMethod: "get",
+        resource: "/v2/state/ledger-end",
+        path: {},
+      }),
+    ).resolves.toMatchObject({ body: { error: { code: 4200 } } });
+    expect(ledger.mocks.read).toHaveBeenCalledTimes(calls);
+  });
+
   it("caps a paged read that omits maxPageSize at the configured page size", async () => {
     const { account: alice } = await account();
     const ledger = createLedger();
@@ -2483,7 +3143,7 @@ describe("CIP-0103 backend", () => {
         backend.handle(
           envelope("prepare", alice, {
             commandId,
-            command: mintOfferCommand(),
+            commands: [mintOfferCommand()],
           }),
           SESSION,
         ),
@@ -3395,7 +4055,7 @@ describe("CIP-0103 backend onboarding", () => {
     const prepared = (await backend.handle(
       envelope("prepare", alice, {
         commandId: "cmd",
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
       }),
       SESSION,
     )) as {
@@ -3505,7 +4165,7 @@ describe("CIP-0103 backend onboarding", () => {
         await backend.handle(
           envelope("prepare", alice, {
             commandId: "cmd",
-            command: mintOfferCommand(),
+            commands: [mintOfferCommand()],
           }),
           SESSION,
         )

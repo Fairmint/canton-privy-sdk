@@ -10,11 +10,22 @@ export {
   type CantonPrivyReplayStore,
   createInMemoryCantonPrivyReplayStore,
 } from "./server/backend/replay-store.js";
+export {
+  cantonPrivyReplayStoreContract,
+  type CantonPrivyReplayStoreContractTest,
+} from "./server/backend/replay-store-contract.js";
 export type {
   CantonHashingScheme,
   CantonLedgerPort,
   CantonPartyPort,
 } from "./server/backend/ports.js";
+export {
+  type CantonLedgerApi,
+  type CantonLedgerApiFetchOptions,
+  type CantonLedgerPortError,
+  createLedgerApiFetch,
+  isCantonLedgerPortError,
+} from "./server/ledger/transport.js";
 export { createCantonPrivyServer } from "./server/backend/create.js";
 export type {
   CantonPrivyRpcResponse,
@@ -37,6 +48,9 @@ export type {
   CantonPrivyPartyAllowInput,
   CantonPrivyPartyAllocateInput,
   CantonPrivyPartyAllocatedEvent,
+  CantonPrivyPolicyDecision,
+  CantonPrivyPolicyRefusalCode,
+  CantonPrivyPolicyStep,
 } from "./core/policy-types.js";
 export {
   createInMemoryCantonPrivyRateLimiter,

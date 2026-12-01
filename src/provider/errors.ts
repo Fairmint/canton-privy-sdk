@@ -12,8 +12,8 @@ import {
 import type { ProviderContext } from "./core.js";
 
 /**
- * Codes that tell the dApp the wallet did not take the request on, so nothing was submitted (`@fairmint/canton-node-sdk`
- * reports them as outcome `failed`). Any failure before the signature reaches the backend is reported as one of these,
+ * Codes that tell the dApp the wallet did not take the request on, so nothing was submitted (a CIP-0103 client reports
+ * them as outcome `failed`). Any failure before the signature reaches the backend is reported as one of these,
  * or as 4001 (declined) or 4900 (disconnected).
  */
 const NOT_SUBMITTED_CODES: ReadonlySet<number> = new Set([
