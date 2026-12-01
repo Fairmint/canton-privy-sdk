@@ -310,7 +310,10 @@ const status = await org.status(ticket);
 
 ### Member's browser
 
-The member must see what they approve. The browser checks the ticket against the Privy intent before the member signs:
+The member must see what they approve. The browser reads the Privy intent from Privy itself, with the member's own
+access token (`GET https://api.privy.io/v1/intents/<id>`: Privy answers a user's token only for intents that user must
+approve), never from your server, which built the proposal and is the party being checked. It checks the ticket against
+that intent, and signs your server's approval request only if it is that intent's request over the verified hash:
 
 <!-- docs-typecheck: skip H3 signCantonPrivyOrganizationApproval is not merged -->
 
@@ -320,6 +323,8 @@ import {
   signCantonPrivyOrganizationApproval,
 } from "@fairmint/canton-privy-sdk/browser";
 
+// The intent as Privy holds it, read with the member's token: { intentId, walletId: resource_id, hashHex }.
+const intent = await readIntentFromPrivy(ticket.intentId, accessToken);
 const check = await verifyCantonPrivyOrganizationTicket({
   ticket,
   intent,
@@ -328,7 +333,8 @@ const check = await verifyCantonPrivyOrganizationTicket({
 });
 // show check.description to the member; on approve:
 const approval = await signCantonPrivyOrganizationApproval({
-  request: approvalRequest, // from org.approvalRequest(ticket), via your API
+  request: approvalRequest, // from org.approvalRequest(ticket), via your API: refused unless it is check's intent and hash
+  verified: check,
   generateAuthorizationSignature,
 });
 await fetch("/api/org/approve", {
@@ -338,7 +344,10 @@ await fetch("/api/org/approve", {
 ```
 
 `verifyCantonPrivyOrganizationTicket` recomputes the transaction's hash from its bytes and refuses a ticket whose hash,
-party, wallet or intent differ from what the member is about to sign. It makes no network call.
+party, wallet or intent differ from what the member is about to sign. It makes no network call, so it is only as good
+as the `intent` you pass: read it from Privy in the member's browser. The
+[organization-approvals example](../examples/organization-approvals/browser/) reads the intent and checks the approval
+request's intent ID, method, URL and body against it before signing.
 
 One signer works but is discouraged: if that person loses their Privy login, the organization loses its party. Prefer
 a backup signer. Lifecycle, signer changes and recovery are in [organizations.md](organizations.md).

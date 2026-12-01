@@ -6,14 +6,23 @@ This page is one member's side. The backend half (`../server.ts`) proposes and e
 What the page does:
 
 1. The member signs in with Privy.
-2. It loads the proposal: the ticket, the Privy intent and the approval request (`verify.ts`).
-3. It calls `verifyCantonPrivyOrganizationTicket`. The hash is recomputed in the browser from the ticket's bytes and
-   compared with the intent's hash. A ticket that is not what the intent signs is refused and nothing is shown.
-4. It shows the command the approval signs, every line in full.
-5. On approve, `signCantonPrivyOrganizationApproval` signs Privy's approval request with the member's own key
-   (`useAuthorizationSignature`). Only `{ signature, timestamp }` goes to the server.
+2. It loads the proposal from the app's server: the ticket and the approval request (`verify.ts`). Both are untrusted.
+3. It reads the ticket's Privy intent from Privy itself, `GET https://api.privy.io/v1/intents/<id>` with the member's
+   own access token (`privy-intent.ts`). Privy answers a member's token only for intents that member must approve, so
+   the server that built the proposal never supplies the intent. An intent that is not a pending raw signature is
+   refused.
+4. It calls `verifyCantonPrivyOrganizationTicket` with that intent. The hash is recomputed in the browser from the
+   ticket's bytes and compared with the intent's hash. A ticket that is not what the intent signs is refused and
+   nothing is shown.
+5. It accepts the approval request only if it is exactly that intent's: the same intent ID, Privy's own method, URL
+   and body (so it signs the verified hash), and this app's ID. A server that pairs a harmless ticket with a request
+   for another intent is refused before anything is shown.
+6. It shows the command the approval signs, every line in full.
+7. On approve, `signCantonPrivyOrganizationApproval` signs that request, and only that request, with the member's own
+   key (`useAuthorizationSignature`), checking it against the verified ticket again. Only `{ signature, timestamp }`
+   goes to the server.
 
-The server never holds a member's session or key, and a hash the member did not see cannot be signed.
+The server never holds a member's session or key, and a hash or intent the member did not see cannot be signed.
 
 ## Run it
 

@@ -1,6 +1,7 @@
 /**
- * The member's page: sign in with Privy, load the proposal, verify it, show what it does, sign the approval, send
- * only the signature back. The server never gets the member's session or key.
+ * The member's page: sign in with Privy, load the proposal, read its intent from Privy, verify the ticket and the
+ * approval request against that intent, show what it does, sign the approval, send only the signature back. The server
+ * never gets the member's session or key, and cannot pair a harmless ticket with a request for another intent.
  *
  * Open `/?proposal=<id>`. Run it with the README next to this file.
  */
@@ -13,9 +14,10 @@ import { signCantonPrivyOrganizationApproval } from "@fairmint/canton-privy-sdk/
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 
-import { loadProposal, verifyProposal, type ProposalView } from "./verify";
+import { loadProposal, verifyProposal, type VerifiedProposal } from "./verify";
 
 const API = import.meta.env.VITE_ORG_API ?? "/api/organization";
+const APP_ID = import.meta.env.VITE_PRIVY_APP_ID ?? "";
 const proposalId = new URLSearchParams(location.search).get("proposal") ?? "";
 
 function Approval() {
@@ -24,17 +26,21 @@ function Approval() {
   const [lines, setLines] = useState<readonly (readonly [string, string])[]>(
     [],
   );
-  const [proposal, setProposal] = useState<ProposalView | null>(null);
+  const [proposal, setProposal] = useState<VerifiedProposal | null>(null);
   const [status, setStatus] = useState("Not loaded");
 
   async function review() {
     try {
-      const token = await getAccessToken();
-      const loaded = await loadProposal(API, proposalId, token ?? "");
-      // Throws when the ticket is not what the intent signs. Nothing is shown then.
-      const check = await verifyProposal(loaded);
-      setProposal(loaded);
-      setLines(check.description.lines);
+      const token = (await getAccessToken()) ?? "";
+      const loaded = await loadProposal(API, proposalId, token);
+      // Reads the intent from Privy with the member's own token, then throws when the ticket is not what that intent
+      // signs or the approval request is not that intent's. Nothing is shown then, and nothing can be signed.
+      const verified = await verifyProposal(loaded, {
+        appId: APP_ID,
+        accessToken: token,
+      });
+      setProposal(verified);
+      setLines(verified.check.description.lines);
       setStatus("Verified. Read every line, then approve.");
     } catch (error) {
       setProposal(null);
@@ -46,9 +52,11 @@ function Approval() {
 
   async function approve() {
     if (!proposal) return;
-    // Signs Privy's approval request with the member's own key. The server relays only { signature, timestamp }.
+    // Signs only the request verifyProposal accepted (the intent read from Privy, over the verified hash), with the
+    // member's own key. The helper checks it against `verified` again. The server relays only { signature, timestamp }.
     const { signature, timestamp } = await signCantonPrivyOrganizationApproval({
       request: proposal.approvalRequest,
+      verified: proposal.check,
       generateAuthorizationSignature,
     });
     const response = await fetch(
@@ -90,7 +98,7 @@ function Approval() {
 }
 
 createRoot(document.getElementById("root")!).render(
-  <PrivyProvider appId={import.meta.env.VITE_PRIVY_APP_ID ?? ""}>
+  <PrivyProvider appId={APP_ID}>
     <Approval />
   </PrivyProvider>,
 );
