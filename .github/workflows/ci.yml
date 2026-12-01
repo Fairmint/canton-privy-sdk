@@ -96,8 +96,9 @@ jobs:
           npm --prefix examples/devnet-reference/replay test
 
   # H1: opt-in (manual dispatch, or a push to a pull request labelled `localnet`). Starts Canton LocalNet with
-  # @fairmint/canton-dev-tools (Docker) and runs the reference flow's headless part on both wirings. The signed steps
-  # need a Privy user and run in the page (examples/devnet-reference/README.md).
+  # @fairmint/canton-dev-tools (Docker) and runs the reference backend on both wirings, signing with a local Ed25519 key
+  # (party allocation, its topology update, synchronizers, a tap, duplicate executes). Only the page's Privy signing
+  # needs a Privy user (examples/devnet-reference/README.md).
   devnet-reference-localnet:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'localnet'))
     runs-on: ubuntu-latest

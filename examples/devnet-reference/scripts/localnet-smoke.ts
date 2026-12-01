@@ -5,8 +5,9 @@
  *
  * 0. the route refuses a GET and a write without a Privy identity (401), before the ledger;
  * 1. onboards an external party of a fresh key and hint (`prepareParty`, the topology multi-hash signed RAW by the local
- *    key, `allocateParty` → `created`), then sends the same signed allocation again (the participant's 409
- *    `ALREADY_EXISTS`, confirmed by the party port's lookup → `already-existed`);
+ *    key, `allocateParty` → `created`), then sends the same signed allocation again (the participant's 400
+ *    `INVALID_ARGUMENT`, its rewritten `EXTERNAL_PARTY_ALREADY_EXISTS`, confirmed by the party port's lookup →
+ *    `already-existed`; read from Canton's source, not yet seen on a LocalNet run);
  * 2. finds the topology update that hosted the party (scripts/topology-update.ts, from the ledger end read before the
  *    allocation) and reads it back by id (`/v2/updates/update-by-id`);
  * 3. reads the party's connected synchronizers;
@@ -370,16 +371,19 @@ async function smoke(wiring: LedgerClientKind): Promise<string[]> {
   });
 
   // 2. The allocation's update: the topology transaction that hosted the party, then read back by its id.
-  const hosting = await poll("the party's topology update", async () => {
+  // A bounded lookup is final (another full scan would stop at the same bound): poll returns it, and the step fails
+  // at once instead of retrying until the timeout.
+  const lookup = await poll("the party's topology update", async () => {
     const found = await findPartyTopologyUpdate(ledgerApi, {
       partyId,
       beginExclusive: ledgerEndBefore,
     });
-    if (found.status === "bounded") {
-      fail(`the topology lookup stopped at offset ${String(found.scannedTo)}.`);
-    }
-    return found.status === "found" ? found : undefined;
+    return found.status === "not-found" ? undefined : found;
   });
+  if (lookup.status === "bounded") {
+    fail(`the topology lookup stopped at offset ${String(lookup.scannedTo)}.`);
+  }
+  const hosting = lookup;
   log(
     `2 allocation update ${hosting.updateId} at offset ${String(hosting.offset)} (${hosting.event}, participant ${hosting.participantId ?? "unnamed"}, after ledger end ${String(ledgerEndBefore)}).`,
   );
