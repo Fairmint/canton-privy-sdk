@@ -12,6 +12,8 @@ import {
   type PrivyHookInputs,
   type UseCantonPrivyOptions,
 } from "../../../src/browser/session/hooks.js";
+import { connectCantonPrivy } from "../../../src/browser/connection.js";
+import { userWallet } from "../../../src/browser/user-wallet.js";
 import { CONNECT_LOGIN_WAIT_MS } from "../../../src/browser/session/helpers.js";
 import {
   createEd25519Key,
@@ -25,6 +27,7 @@ import {
 async function harness(
   key: TestKey,
   state: Partial<PrivyHookInputs["state"]> = {},
+  { appFetch = true }: { readonly appFetch?: boolean } = {},
 ) {
   const { server } = await createTestBackend({
     partyLedger: createTestPartyLedger(),
@@ -63,7 +66,7 @@ async function harness(
   const options: { current: UseCantonPrivyOptions } = {
     current: {
       url: "https://app.example/api/canton",
-      fetch: fetch as never,
+      ...(appFetch ? { fetch: fetch as never } : {}),
       storage: null,
       confirm,
     },
@@ -73,7 +76,35 @@ async function harness(
     () => inputs.current,
   );
   controller.session.update(inputs.current.state);
-  return { controller, headers, confirm, inputs, options };
+  return { controller, headers, confirm, inputs, options, fetch };
+}
+
+/**
+ * Installs a global fetch that behaves like a browser's: a Window method that throws "Illegal invocation" unless it
+ * is called with `globalThis` as its receiver.
+ */
+function installReceiverCheckingFetch(
+  handle: (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => Promise<Response>,
+) {
+  const calls: unknown[] = [];
+  vi.stubGlobal(
+    "fetch",
+    function (
+      this: unknown,
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) {
+      calls.push(this);
+      if (this !== globalThis) {
+        throw new TypeError("Illegal invocation");
+      }
+      return handle(input, init);
+    },
+  );
+  return calls;
 }
 
 describe("useCantonPrivy's controller", () => {
@@ -305,5 +336,64 @@ describe("useCantonPrivy's connect and onboard", () => {
     expect(first.confirm).not.toHaveBeenCalled();
     detachSecond();
     second.controller.dispose();
+  });
+});
+
+describe("useCantonPrivy without an app fetch", () => {
+  it("calls the global fetch with globalThis as its receiver (hook controller)", async () => {
+    const key = await createEd25519Key();
+    const { controller, fetch: backend } = await harness(
+      key,
+      {},
+      { appFetch: false },
+    );
+    const receivers = installReceiverCheckingFetch((input, init) =>
+      backend(input, init),
+    );
+    try {
+      await controller.connect();
+      const state = controller.getState();
+      expect(state.error).toBeNull();
+      expect(state.snapshot.phase).toBe("ready");
+      expect(receivers.length).toBeGreaterThan(1);
+      for (const receiver of receivers) expect(receiver).toBe(globalThis);
+    } finally {
+      controller.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("calls the global fetch with globalThis as its receiver (connectCantonPrivy)", async () => {
+    const key = await createEd25519Key();
+    const { controller, fetch: backend } = await harness(
+      key,
+      {},
+      { appFetch: false },
+    );
+    controller.dispose();
+    const receivers = installReceiverCheckingFetch((input, init) =>
+      backend(input, init),
+    );
+    try {
+      const connection = connectCantonPrivy({
+        url: "https://app.example/api/canton",
+        getHeaders: () => ({ authorization: "Bearer access-1" }),
+      });
+      const config = await connection.config();
+      expect(typeof config.networkId).toBe("string");
+      const wallet = userWallet({
+        user: {
+          id: "did:privy:alice",
+          linkedAccounts: [privyCantonWallet(key)],
+        },
+        signRawHash: signRawHashWith(key),
+        confirm: async () => true,
+      });
+      await connection.listParties(wallet);
+      expect(receivers.length).toBeGreaterThanOrEqual(2);
+      for (const receiver of receivers) expect(receiver).toBe(globalThis);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

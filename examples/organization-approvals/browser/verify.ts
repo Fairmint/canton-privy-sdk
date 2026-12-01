@@ -47,7 +47,7 @@ export async function loadProposal(
   api: string,
   proposalId: string,
   accessToken: string,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = (input, init) => globalThis.fetch(input, init),
 ): Promise<ProposalView> {
   const response = await fetchImpl(
     `${api}/proposals/${encodeURIComponent(proposalId)}`,

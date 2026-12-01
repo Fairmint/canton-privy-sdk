@@ -186,7 +186,8 @@ export async function readPrivyIntent(options: {
   readonly api?: string;
 }): Promise<PrivyIntentAsRead> {
   const { appId, intentId, accessToken } = options;
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl: typeof fetch =
+    options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
   if (!appId || !intentId || !accessToken) {
     throw new Error(
       "Reading the intent from Privy needs the app ID, the intent ID and the member's token.",
