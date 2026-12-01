@@ -194,7 +194,7 @@ export {
   type CantonPrivyOrganizationTokenActionRule,
   type CantonPrivyOrganizationTokenActions,
   type CantonPrivyOrganizationTokenAction,
-  type CantonTokenActionRequest,
 } from "./server/organization/token-actions.js";
+export type { CantonTokenActionRequest } from "./core/token-actions.js";
 
 // ---- H4: dx ----

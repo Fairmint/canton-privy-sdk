@@ -288,52 +288,6 @@ export function cantonPrivyOrganizationTokenActions<
   return Object.freeze(built);
 }
 
-/**
- * What an organization's token action means, as the app proposes it with its client-built submission (frozen
- * "Organization action proposal"): no template IDs, only what the SDK checks the one command against. `contractId`
- * names the offer, burn request or preapproval acted on. A transfer's or burn's `executeBefore`, when given, must be
- * the one the submission was built with (`server.organization(spec).deadline()` gives it); left out, the command's own
- * is used, and it must still leave {@link CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS} after the approval window.
- */
-export type CantonTokenActionRequest =
-  | {
-      readonly type: "transfer";
-      readonly receiver: string;
-      readonly amount: string;
-      readonly instrumentId: CantonInstrumentId;
-      readonly executeBefore?: Date;
-      /** The transfer's reason, shown to the receiver: the command must carry exactly it (or none, when left out). */
-      readonly memo?: string;
-    }
-  | {
-      readonly type:
-        "transfer.accept" | "transfer.reject" | "transfer.withdraw";
-      readonly contractId: string;
-    }
-  | { readonly type: "mintOffer.accept"; readonly contractId: string }
-  | {
-      readonly type: "mintOffer.reject";
-      readonly contractId: string;
-      /** The rejection's reason: when given, the command must carry exactly it. */
-      readonly reason?: string;
-    }
-  | {
-      readonly type: "burn.request";
-      readonly amount: string;
-      readonly instrumentId: CantonInstrumentId;
-      readonly executeBefore?: Date;
-      /** When given, the command's burn reference must be exactly it. */
-      readonly reference?: string;
-    }
-  | { readonly type: "burn.cancel"; readonly contractId: string }
-  | {
-      readonly type: "preapproval.create";
-      readonly instrumentAdmin: string;
-      /** Empty: every instrument of the admin. */
-      readonly instrumentIds: readonly string[];
-    }
-  | { readonly type: "preapproval.remove"; readonly contractId: string };
-
 // ---- Deadlines and binding of an organization token action (moved unchanged from node-sdk's organization wallet) ----
 
 /** The shortest approval window a proposal gets (the organization functions' own minimum). */

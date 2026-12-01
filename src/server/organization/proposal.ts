@@ -12,6 +12,7 @@ import type {
 import { CantonPrivyError } from "../../core/errors.js";
 import type {
   CantonInstrumentId,
+  CantonTokenActionRequest,
   CantonTokenCommand,
 } from "../../core/token-actions.js";
 import {
@@ -38,7 +39,6 @@ import {
   settlementWindow,
   transferTtl,
   type CantonPrivyOrganizationTokenAction,
-  type CantonTokenActionRequest,
   type OrganizationTokenActionRequest,
 } from "./token-actions.js";
 

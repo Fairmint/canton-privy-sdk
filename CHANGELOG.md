@@ -308,6 +308,19 @@ timestamp }` is `INVALID_SIGNING_REQUEST`). The actor hook receives `approver: {
   (`test/vectors/tickets/`) and the internal derivations (`test/vectors/derivations/`). The adapter gains the intent,
   key-quorum and policy methods these need (`PrivyChangeIntentRecord`, `PrivyListedIntentType`).
 
+**Root entry (browser-safe)**
+
+- `buildCntnRegistryCommand(options: BuildCntnRegistryCommandOptions)` builds the one command of every CNTN action
+  (`transfer`, `transfer.accept`/`reject`/`withdraw`, `mintOffer.accept`/`reject`, `burn.request`/`cancel`,
+  `preapproval.create`/`remove`) byte-identical to `@fairmint/canton-node-sdk` 0.0.301's builders (golden vector
+  `test/vectors/submissions/node-sdk.json`), so an app on DA's wallet SDK never writes a template ID (D9). No I/O: the
+  app passes the registry's choice-context answer (`CantonRegistryChoiceContext`, its `debug*` fields dropped). Each
+  command is read back with `parseCantonTokenCommand` before it is returned; anything the reader refuses, or a
+  command not acting as `partyId`, is `INVALID_SIGNING_REQUEST` and the message never echoes the input. Returns a
+  `CntnRegistrySubmission` to pass as an organization proposal's `submission`.
+- `CantonTokenActionRequest` moved to the root entry (`src/core/token-actions.ts`), so a browser can build
+  an action proposal; `/server` still exports it.
+
 **`/browser`**
 
 - `signCantonPrivyOrganizationApproval({ request, verified, generateAuthorizationSignature })` signs a member's approval

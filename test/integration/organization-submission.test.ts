@@ -1,12 +1,19 @@
 /**
  * Organization token actions over client-built submissions (frozen "Organization action proposal"): every CNTN action
- * proposed from node-sdk 0.0.301's own builders (test/vectors/submissions/node-sdk.json, generated) and from DA-shaped
- * hand-built commands (da.json) passes; a submission that is not exactly the declared action for the organization's
- * party is refused before any Privy call; the approval window follows the action's deadline.
+ * proposed from node-sdk 0.0.301's own builders (test/vectors/submissions/node-sdk.json, generated, the golden vector),
+ * from buildCntnRegistryCommand with DA-shaped registry answers, and wallet-sdk's transfers (da.json, hand-built)
+ * passes; a submission that is not exactly the declared action for the organization's party is refused before any
+ * Privy call; the approval window follows the action's deadline.
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import type { Cip103Command } from "../../src/index.js";
+import {
+  CNTN_TOKEN_ACTIONS,
+  buildCntnRegistryCommand,
+  type BuildCntnRegistryCommandOptions,
+  type CantonRegistryChoiceContext,
+  type Cip103Command,
+} from "../../src/index.js";
 import type {
   CantonLedgerRead,
   CantonPrivyOrganizationTokenAction,
@@ -55,6 +62,190 @@ function load(name: string, partyId: string): FixtureFile {
   const placeholder = (JSON.parse(text) as FixtureFile).organization;
   return JSON.parse(text.split(placeholder).join(partyId)) as FixtureFile;
 }
+
+const cid = (byte: string) => `00${byte.repeat(33)}`;
+const DA_ADMIN = `cntn-admin::1220${"cc".repeat(32)}`;
+/** A DA registry's choice-context answer: two context values, two disclosed contracts, `debug*` fields included. */
+const DA_CHOICE_CONTEXT = {
+  choiceContextData: {
+    values: {
+      "utility.digitalasset.com/instrument-configuration": {
+        tag: "AV_ContractId",
+        value: cid("12"),
+      },
+      "utility.digitalasset.com/sender-credentials": {
+        tag: "AV_List",
+        value: [{ tag: "AV_ContractId", value: cid("13") }],
+      },
+    },
+  },
+  disclosedContracts: [
+    {
+      contractId: cid("12"),
+      templateId:
+        "#utility-registry-v0:Utility.Registry.V0.Configuration.Instrument:InstrumentConfiguration",
+      createdEventBlob: "CgMyLjESBnJlZ2lzdHJ5GgRkYXRh",
+      synchronizerId: `global-domain::1220${"ee".repeat(32)}`,
+      debugPackageName: "utility-registry-v0",
+    },
+    {
+      contractId: cid("13"),
+      templateId:
+        "#utility-credential-v0:Utility.Credential.V0.Credential:Credential",
+      createdEventBlob: "CgMyLjESCmNyZWRlbnRpYWw=",
+      synchronizerId: `global-domain::1220${"ee".repeat(32)}`,
+    },
+  ],
+} as CantonRegistryChoiceContext;
+
+/**
+ * Every CNTN action as an app on DA's wallet SDK builds it with buildCntnRegistryCommand: the declared action and the
+ * builder's options, which carry the same contract, amount, instrument and deadline.
+ */
+function builtFixtures(partyId: string): FixtureFile {
+  const instrumentId = { admin: DA_ADMIN, id: "CNTN" };
+  const transferDeadline = new Date(NOW + 30 * HOUR);
+  const burnDeadline = new Date(NOW + 6 * 24 * HOUR);
+  const requestedAt = new Date(NOW - 90_000);
+  const entries: readonly [
+    Record<string, unknown>,
+    BuildCntnRegistryCommandOptions,
+  ][] = [
+    [
+      {
+        type: "transfer",
+        receiver: `receiver::1220${"bb".repeat(32)}`,
+        amount: "125.0000000000",
+        instrumentId,
+        executeBefore: transferDeadline.toISOString(),
+        memo: "Invoice 2026-114",
+      },
+      {
+        action: "transfer",
+        partyId,
+        factoryId: cid("22"),
+        expectedAdmin: DA_ADMIN,
+        receiver: `receiver::1220${"bb".repeat(32)}`,
+        amount: "125.0",
+        instrumentId,
+        inputHoldingCids: [cid("33"), cid("34")],
+        requestedAt,
+        executeBefore: transferDeadline,
+        memo: "Invoice 2026-114",
+        choiceContext: DA_CHOICE_CONTEXT,
+      },
+    ],
+    ...(["accept", "reject", "withdraw"] as const).map(
+      (verb) =>
+        [
+          { type: `transfer.${verb}`, contractId: cid("42") },
+          {
+            action: `transfer.${verb}`,
+            contractId: cid("42"),
+            choiceContext: DA_CHOICE_CONTEXT,
+          },
+        ] as [Record<string, unknown>, BuildCntnRegistryCommandOptions],
+    ),
+    [
+      { type: "mintOffer.accept", contractId: cid("52") },
+      {
+        action: "mintOffer.accept",
+        contractId: cid("52"),
+        choiceContext: DA_CHOICE_CONTEXT,
+      },
+    ],
+    [
+      {
+        type: "mintOffer.reject",
+        contractId: cid("52"),
+        reason: "Declined by the board",
+      },
+      {
+        action: "mintOffer.reject",
+        contractId: cid("52"),
+        reason: "Declined by the board",
+      },
+    ],
+    [
+      {
+        type: "burn.request",
+        amount: "7",
+        instrumentId,
+        executeBefore: burnDeadline.toISOString(),
+        reference: "redemption-0042",
+      },
+      {
+        action: "burn.request",
+        partyId,
+        factoryId: cid("62"),
+        expectedAdmin: DA_ADMIN,
+        amount: "7.0",
+        instrumentId,
+        holdingCids: [cid("35")],
+        reference: "redemption-0042",
+        requestedAt,
+        executeBefore: burnDeadline,
+        choiceContext: DA_CHOICE_CONTEXT,
+      },
+    ],
+    [
+      { type: "burn.cancel", contractId: cid("72") },
+      { action: "burn.cancel", contractId: cid("72") },
+    ],
+    [
+      {
+        type: "preapproval.create",
+        instrumentAdmin: DA_ADMIN,
+        instrumentIds: [],
+      },
+      {
+        action: "preapproval.create",
+        partyId,
+        operator: `da-operator::1220${"dd".repeat(32)}`,
+        instrumentAdmin: DA_ADMIN,
+        instrumentIds: [],
+      },
+    ],
+    [
+      { type: "preapproval.remove", contractId: cid("82") },
+      { action: "preapproval.remove", partyId, contractId: cid("82") },
+    ],
+  ];
+  return {
+    organization: partyId,
+    fixtures: entries.map(([action, options]) => ({
+      name: options.action,
+      action,
+      submission: buildCntnRegistryCommand(options),
+    })),
+  };
+}
+
+/** Where each source's fixtures come from, and which actions it builds. */
+const SOURCES: Readonly<
+  Record<
+    string,
+    {
+      readonly fixtures: (partyId: string) => FixtureFile;
+      readonly actions: readonly string[];
+    }
+  >
+> = {
+  "node-sdk 0.0.301 (node-sdk.json)": {
+    fixtures: (partyId) => load("node-sdk.json", partyId),
+    actions: CNTN_TOKEN_ACTIONS,
+  },
+  buildCntnRegistryCommand: {
+    fixtures: builtFixtures,
+    actions: CNTN_TOKEN_ACTIONS,
+  },
+  "wallet-sdk transfers (da.json)": {
+    fixtures: (partyId) => load("da.json", partyId),
+    actions: CNTN_TOKEN_ACTIONS.filter((action) =>
+      action.startsWith("transfer"),
+    ),
+  },
+};
 
 /** The app's action: its `executeBefore` as a Date, as the app passes it. */
 function actionOf(fixture: Fixture): CantonTokenActionRequest {
@@ -125,62 +316,58 @@ const orgFor = (
     ...(actions !== undefined ? { actions } : {}),
   });
 
-describe.each(["node-sdk.json", "da.json"])(
-  "every CNTN action from %s",
-  (file) => {
-    const names = load(file, "x::1220").fixtures.map((fixture) => fixture.name);
+describe.each(Object.keys(SOURCES))("every CNTN action from %s", (source) => {
+  const { fixtures, actions } = SOURCES[source] as (typeof SOURCES)[string];
+  const names = fixtures(`x::1220${"ff".repeat(32)}`).fixtures.map(
+    (fixture) => fixture.name,
+  );
 
-    it("covers every CNTN action", async () => {
-      const { CNTN_TOKEN_ACTIONS } = await import("../../src/index.js");
-      expect([...names].sort()).toEqual([...CNTN_TOKEN_ACTIONS].sort());
+  it("covers the source's actions", () => {
+    expect([...names].sort()).toEqual([...actions].sort());
+  });
+
+  it.each(names)("proposes %s, and it executes once approved", async (name) => {
+    const env = await setup({ appKeyMember: false });
+    offersAt(env);
+    const fixture = fixtures(env.partyId).fixtures.find(
+      (candidate) => candidate.name === name,
+    ) as Fixture;
+    const org = orgFor(env, ALICE);
+    const ticket = (await org.propose({
+      kind: "transaction",
+      action: actionOf(fixture),
+      submission: fixture.submission,
+    })) as CantonPrivyOrganizationTransactionTicket;
+    expect(ticket).toMatchObject({
+      version: 1,
+      kind: "transaction",
+      action: name,
     });
-
-    it.each(names)(
-      "proposes %s, and it executes once approved",
-      async (name) => {
-        const env = await setup({ appKeyMember: false });
-        offersAt(env);
-        const fixture = load(file, env.partyId).fixtures.find(
-          (candidate) => candidate.name === name,
-        ) as Fixture;
-        const org = orgFor(env, ALICE);
-        const ticket = (await org.propose({
-          kind: "transaction",
-          action: actionOf(fixture),
-          submission: fixture.submission,
-        })) as CantonPrivyOrganizationTransactionTicket;
-        expect(ticket).toMatchObject({
-          version: 1,
-          kind: "transaction",
-          action: name,
-        });
-        // The window never outlives the action's deadline (accepts and rejects: a minute before the offer's).
-        const expiresAt = Date.parse(ticket.prepared.expiresAt);
-        if (name.endsWith(".accept") || name.endsWith(".reject")) {
-          expect(expiresAt).toBeLessThanOrEqual(
-            Date.parse(OFFER_DEADLINE) - OFFER_DEADLINE_MARGIN_MS,
-          );
-        }
-        const deadline = fixture.action["executeBefore"];
-        if (typeof deadline === "string") {
-          expect(expiresAt).toBeLessThanOrEqual(
-            Date.parse(deadline) - CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS,
-          );
-        }
-        await expect(
-          org.approve(ticket, { userId: ALICE, jwt: JWTS[ALICE] as string }),
-        ).resolves.toMatchObject({ state: "pending", approvals: 1 });
-        await expect(
-          orgFor(env, CAROL).approve(ticket, {
-            userId: CAROL,
-            jwt: JWTS[CAROL] as string,
-          }),
-        ).resolves.toMatchObject({ state: "executed", kind: "transaction" });
-        expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
-      },
-    );
-  },
-);
+    // The window never outlives the action's deadline (accepts and rejects: a minute before the offer's).
+    const expiresAt = Date.parse(ticket.prepared.expiresAt);
+    if (name.endsWith(".accept") || name.endsWith(".reject")) {
+      expect(expiresAt).toBeLessThanOrEqual(
+        Date.parse(OFFER_DEADLINE) - OFFER_DEADLINE_MARGIN_MS,
+      );
+    }
+    const deadline = fixture.action["executeBefore"];
+    if (typeof deadline === "string") {
+      expect(expiresAt).toBeLessThanOrEqual(
+        Date.parse(deadline) - CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS,
+      );
+    }
+    await expect(
+      org.approve(ticket, { userId: ALICE, jwt: JWTS[ALICE] as string }),
+    ).resolves.toMatchObject({ state: "pending", approvals: 1 });
+    await expect(
+      orgFor(env, CAROL).approve(ticket, {
+        userId: CAROL,
+        jwt: JWTS[CAROL] as string,
+      }),
+    ).resolves.toMatchObject({ state: "executed", kind: "transaction" });
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("an action proposal that is not exactly the declared action", () => {
   async function fixtureEnv(name: CantonPrivyOrganizationTokenAction) {
@@ -344,6 +531,111 @@ describe("an action proposal that is not exactly the declared action", () => {
       ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     }
     expectNothingAsked(env);
+  });
+});
+
+describe("a buildCntnRegistryCommand submission that is not the declared action", () => {
+  it("is refused with SUBMISSION_MISMATCH before any Privy call or ledger read", async () => {
+    const env = await setup();
+    offersAt(env);
+    const built = builtFixtures(env.partyId).fixtures;
+    const declared = (name: string) =>
+      actionOf(built.find((fixture) => fixture.name === name) as Fixture);
+    const mallory = `mallory::${env.partyId.split("::")[1] as string}`;
+    const cases: readonly [string, BuildCntnRegistryCommandOptions][] = [
+      [
+        "mintOffer.accept",
+        {
+          action: "mintOffer.accept",
+          contractId: cid("51"),
+          choiceContext: DA_CHOICE_CONTEXT,
+        },
+      ],
+      [
+        "mintOffer.reject",
+        {
+          action: "mintOffer.reject",
+          contractId: cid("52"),
+          reason: "Another reason",
+        },
+      ],
+      ["burn.cancel", { action: "burn.cancel", contractId: cid("73") }],
+      [
+        "preapproval.remove",
+        {
+          action: "preapproval.remove",
+          partyId: mallory,
+          contractId: cid("82"),
+        },
+      ],
+      [
+        "preapproval.create",
+        {
+          action: "preapproval.create",
+          partyId: env.partyId,
+          operator: `da-operator::1220${"dd".repeat(32)}`,
+          instrumentAdmin: DA_ADMIN,
+          instrumentIds: ["CNTN"],
+        },
+      ],
+      [
+        "transfer",
+        {
+          action: "transfer",
+          partyId: env.partyId,
+          factoryId: cid("22"),
+          expectedAdmin: DA_ADMIN,
+          receiver: `receiver::1220${"bb".repeat(32)}`,
+          amount: "126",
+          instrumentId: { admin: DA_ADMIN, id: "CNTN" },
+          inputHoldingCids: [cid("33")],
+          requestedAt: new Date(NOW - 90_000),
+          executeBefore: new Date(NOW + 30 * HOUR),
+          memo: "Invoice 2026-114",
+          choiceContext: DA_CHOICE_CONTEXT,
+        },
+      ],
+      [
+        "burn.request",
+        {
+          action: "burn.request",
+          partyId: mallory,
+          factoryId: cid("62"),
+          expectedAdmin: DA_ADMIN,
+          amount: "7",
+          instrumentId: { admin: DA_ADMIN, id: "CNTN" },
+          holdingCids: [cid("35")],
+          reference: "redemption-0042",
+          requestedAt: new Date(NOW - 90_000),
+          executeBefore: new Date(NOW + 6 * 24 * HOUR),
+          choiceContext: DA_CHOICE_CONTEXT,
+        },
+      ],
+      // The right contract, built as another action.
+      [
+        "transfer.accept",
+        {
+          action: "transfer.reject",
+          contractId: cid("42"),
+          choiceContext: DA_CHOICE_CONTEXT,
+        },
+      ],
+    ];
+    for (const [name, options] of cases) {
+      await expect(
+        orgFor(env, ALICE).propose({
+          kind: "transaction",
+          action: declared(name),
+          submission: buildCntnRegistryCommand(options),
+        }),
+        name,
+      ).rejects.toMatchObject({
+        code: "SUBMISSION_MISMATCH",
+        outcome: "not-submitted",
+      });
+    }
+    expectNothingAsked(env);
+    expect(env.ledger.read).not.toHaveBeenCalled();
   });
 });
 
@@ -533,15 +825,17 @@ describe("the declared list at execute", () => {
 });
 
 describe("a raw submission that is a token action", () => {
-  it.each(["node-sdk.json", "da.json"])(
+  it.each(Object.keys(SOURCES))(
     "is refused from %s before any Privy call: POLICY_DENIED when undeclared, else proposed only as its action",
-    async (file) => {
+    async (source) => {
       const env = await setup({ appKeyMember: false });
       offersAt(env);
-      for (const fixture of load(file, env.partyId).fixtures) {
-        const others = (
-          await import("../../src/index.js")
-        ).CNTN_TOKEN_ACTIONS.filter((action) => action !== fixture.name);
+      for (const fixture of (
+        SOURCES[source] as (typeof SOURCES)[string]
+      ).fixtures(env.partyId).fixtures) {
+        const others = CNTN_TOKEN_ACTIONS.filter(
+          (action) => action !== fixture.name,
+        );
         await expect(
           orgFor(env, ALICE, others).propose({
             kind: "transaction",

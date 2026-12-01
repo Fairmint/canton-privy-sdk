@@ -75,8 +75,15 @@ export {
   type CantonTokenAction,
   type CantonTokenCommand,
   type CantonTokenCommandOf,
+  type CantonTokenActionRequest,
 } from "./core/token-actions.js";
 export { parseCantonTokenCommand } from "./internal/token-wallet.js";
+export {
+  buildCntnRegistryCommand,
+  type BuildCntnRegistryCommandOptions,
+  type CantonRegistryChoiceContext,
+  type CntnRegistrySubmission,
+} from "./internal/cntn-builders.js";
 export {
   type CantonPrivyApprovalPrompt,
   type CantonPrivySigningIntent,

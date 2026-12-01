@@ -25,6 +25,7 @@ import {
 import {
   CNTN_TOKEN_ACTIONS,
   type CantonTokenAction,
+  type CantonTokenActionRequest,
 } from "../../core/token-actions.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { bindingTokenState } from "../../internal/organization-ticket.js";
@@ -95,10 +96,7 @@ import {
   type CantonPrivyOrganizationTicket,
   type CantonPrivyOrganizationTransactionTicket,
 } from "./ticket.js";
-import type {
-  CantonPrivyOrganizationTokenAction,
-  CantonTokenActionRequest,
-} from "./token-actions.js";
+import type { CantonPrivyOrganizationTokenAction } from "./token-actions.js";
 import {
   approveCantonPrivyOrganizationTransaction,
   openCantonPrivyOrganizationIntent,

@@ -63,26 +63,28 @@ const ticket = await org.propose({
 });
 ```
 
-With DA's wallet SDK, which has no Utility Registry builder, use `buildCntnRegistryCommand` (from
-`@fairmint/canton-privy-sdk`) with the registry's choice context, fetched by the app:
+With DA's wallet SDK, which has no Utility Registry builder, use `buildCntnRegistryCommand` (root entry,
+browser-safe; every CNTN action, the same JSON as node-sdk 0.0.301). It does no I/O: the app passes the registry's
+choice-context answer, which carries the disclosed contracts:
 
 ```ts
-const choiceContext = await fetchRegistryChoiceContext(
-  registryUrl,
-  mintOfferCid,
-); // the app's ~10-line fetch
-const submission = buildCntnRegistryCommand({
-  action: "mintOffer.accept",
-  partyId,
-  contractId: mintOfferCid,
-  choiceContext,
-});
+const url = `${registryUrl}/api/utilities/v0/registry/mint/v0/offer/${mintOfferCid}/choice-contexts/accept`;
+const choiceContext = await (
+  await fetch(url, { method: "POST", body: "{}" })
+).json();
 const ticket = await org.propose({
   kind: "transaction",
   action: { type: "mintOffer.accept", contractId: mintOfferCid },
-  submission,
+  submission: buildCntnRegistryCommand({
+    action: "mintOffer.accept",
+    contractId: mintOfferCid,
+    choiceContext, // { choiceContextData: { values }, disclosedContracts }
+  }),
 });
 ```
+
+Burns, preapprovals and rejects take their own options (`partyId`, the organization's party, where the command names
+it); a command the SDK's reader would refuse is `INVALID_SIGNING_REQUEST` at build time.
 
 Transfers from DA's wallet SDK pass `sdk.token.transfer.create(...)`'s `[command, disclosedContracts]` as
 `{ commands: [command], disclosedContracts }`.
