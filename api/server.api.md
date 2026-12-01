@@ -24,7 +24,7 @@
 - `tokenStandardPack` (object)
 - `tokenStandardPolicy` (function)
 
-## Type exports (126)
+## Type exports (124)
 
 - `AllowChoicesOptions`
 - `AssertPrivyIdentityLinkedCantonKeyOptions`
@@ -41,7 +41,6 @@
 - `CantonLedgerRead`
 - `CantonLedgerReader`
 - `CantonPartyPort`
-- `CantonPreparedTransactionExpectation`
 - `CantonPrivyAccount`
 - `CantonPrivyAccountClaim`
 - `CantonPrivyCommandCheckInput`
@@ -118,11 +117,8 @@
 - `CantonRuleInput`
 - `CantonRulePack`
 - `CantonSignOptions`
-- `CantonSignPreparedTransactionInput`
-- `CantonSignTopologyInput`
 - `CantonTemplateReference`
 - `CantonTokenActionRequest`
-- `CantonTopologyExpectation`
 - `CantonWalletSdkPrepareOptions`
 - `CantonWalletSdkPrepareResponse`
 - `Cip103Provider`
@@ -150,5 +146,7 @@
 - `PrivyServerWalletPolicyDecision`
 - `PrivyServerWalletRecord`
 - `PrivyUserWalletRecord`
+- `SignPreparedTransactionRequest`
+- `SignTopologyRequest`
 - `TokenStandardPolicyOptions`
 - `WalletSdkLike`

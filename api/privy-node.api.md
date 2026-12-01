@@ -20,13 +20,12 @@
 - `verifyPrivyRequest` (function)
 - `verifyPrivyWebhook` (function)
 
-## Type exports (68)
+## Type exports (66)
 
 - `ArchivePrivyCantonWalletOptions`
 - `ArchivePrivyCantonWalletOwner`
 - `CantonEd25519PayloadRequest`
 - `CantonExternalSigner`
-- `CantonPreparedTransactionExpectation`
 - `CantonPrivyAuthorizationKey`
 - `CantonPrivyIntentWebhookType`
 - `CantonPrivyPendingSignature`
@@ -40,9 +39,6 @@
 - `CantonPrivyWebhookEvent`
 - `CantonPublicKey`
 - `CantonSignOptions`
-- `CantonSignPreparedTransactionInput`
-- `CantonSignTopologyInput`
-- `CantonTopologyExpectation`
 - `CantonWalletSdkPrepareOptions`
 - `CantonWalletSdkPrepareResponse`
 - `CreatePrivyCantonPolicyOptions`
@@ -87,6 +83,8 @@
 - `PrivyVerifiedCantonWallet`
 - `PrivyVerifiedIdentity`
 - `ResolvePrivyUserIdsOptions`
+- `SignPreparedTransactionRequest`
+- `SignTopologyRequest`
 - `VerifyPrivyRequestOptions`
 - `VerifyPrivyWebhookOptions`
 - `WalletSdkLike`

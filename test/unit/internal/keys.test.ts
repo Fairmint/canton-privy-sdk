@@ -217,7 +217,7 @@ describe("keys: error mapping", () => {
     // Any other code, any other error, and an object that only looks like one, pass through as they are.
     for (const other of [
       new CantonProtocolError("UNSUPPORTED", "no Ed25519"),
-      new CantonProtocolError("LIST_FAILED", "down"),
+      new CantonProtocolError("HASH_MISMATCH", "down"),
       new Error("plain"),
       { name: "CantonProtocolError", code: "INVALID_INPUT", message: "x" },
       // canton-protocol's brand set to anything but true is not its error.

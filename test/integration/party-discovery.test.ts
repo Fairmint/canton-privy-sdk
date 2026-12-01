@@ -2,7 +2,7 @@
  * Party discovery before onboarding (`listParties`, `listCantonPrivyParties`, the short default hint) and the
  * onboarding `allocate` hook with its typed refusal.
  */
-import { CantonProtocolError } from "@fairmint/canton-protocol/party";
+import { ExternalPartyDiscoveryError } from "@fairmint/canton-protocol/party";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -494,7 +494,7 @@ describe("backend listParties", () => {
     // Thrown by the list port: passed through discovery as it is.
     const listing = createTestPartyLedger();
     listing.listPartiesMock.mockRejectedValueOnce(
-      new CantonProtocolError("INVALID_RESPONSE", "unreadable page"),
+      new ExternalPartyDiscoveryError("INVALID_RESPONSE", "unreadable page"),
     );
     expect(
       (
@@ -512,7 +512,7 @@ describe("backend listParties", () => {
     // Thrown by a lookup, even with a complete list (an unreadable answer is never skipped).
     const lookup = createTestPartyLedger();
     lookup.findPartyMock.mockRejectedValueOnce(
-      new CantonProtocolError("INVALID_RESPONSE", "unreadable", {
+      new ExternalPartyDiscoveryError("INVALID_RESPONSE", "unreadable", {
         partyId: `wallet::${key.fingerprint}`,
       }),
     );
@@ -557,7 +557,10 @@ describe("backend listParties", () => {
     const key = await createEd25519Key();
     const aborted = createTestPartyLedger();
     aborted.listPartiesMock.mockRejectedValueOnce(
-      new CantonProtocolError("ABORTED", "The party listing was aborted."),
+      new ExternalPartyDiscoveryError(
+        "ABORTED",
+        "The party listing was aborted.",
+      ),
     );
     expect(
       (
@@ -569,7 +572,7 @@ describe("backend listParties", () => {
       error: { code: -32603, data: { submitted: false } },
     });
     // Discovery passes only ABORTED and INVALID_RESPONSE through. Any other canton-protocol code a port throws (node-sdk's
-    // directory throws CantonProtocolError) is wrapped as the port's failure (LIST_FAILED), and the backend classifies
+    // directory throws ExternalPartyDiscoveryError) is wrapped as the port's failure (LIST_FAILED), and the backend classifies
     // it like any other port error, still not submitted: a port's INVALID_INPUT is never the caller's bad params.
     for (const code of [
       "INVALID_INPUT",
@@ -578,7 +581,7 @@ describe("backend listParties", () => {
     ] as const) {
       const port = createTestPartyLedger();
       port.listPartiesMock.mockRejectedValueOnce(
-        new CantonProtocolError(code, `port ${code}`),
+        new ExternalPartyDiscoveryError(code, `port ${code}`),
       );
       expect(
         (

@@ -29,10 +29,19 @@ import {
   type SigningKeyUsage,
 } from "@fairmint/canton-protocol/topology";
 import {
+  verifyEd25519Signature,
+  type CantonExternalSigner,
+  type CantonPublicKey,
+  type SignPreparedTransactionRequest,
+  type SignTopologyRequest,
+} from "@fairmint/canton-protocol/signature";
+import {
+  decodePreparedTransactionMetadata,
+  HASHING_SCHEMES,
   verifyPreparedTransaction,
   type HashingScheme,
+  type PreparedTransactionSubject,
 } from "@fairmint/canton-protocol/transaction";
-import { PreparedTransaction } from "@canton-network/core-ledger-proto";
 
 import { base64ToBytes, bytesToBase64 } from "../core/encoding.js";
 import {
@@ -60,85 +69,18 @@ import {
 import { MAX_TOPOLOGY_TRANSACTION_BASE64_LENGTH } from "./party-topology.js";
 import { readPreparedCommands } from "./prepared-command.js";
 import { MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
-import { verifyHashSignature, verifyMessageSignature } from "./signature.js";
+import { verifyHashSignature } from "./signature.js";
 
-// TODO(H2): switch CantonPublicKey, CantonExternalSigner and its input types to `@fairmint/canton-protocol/signature`
-// once canton-protocol 0.2.0 is on npm; these are the frozen contract's shape, structurally.
+export type {
+  CantonExternalSigner,
+  CantonPublicKey,
+  SignPreparedTransactionRequest,
+  SignTopologyRequest,
+};
 
-/** An Ed25519 public key in the three forms Canton tools take. */
-export interface CantonPublicKey {
-  /** Canton's DER X.509 SubjectPublicKeyInfo, standard base64 (this package's `publicKeyDer`). */
-  readonly der: string;
-  /** The raw 32-byte key, standard base64: what DA's wallet SDK takes (`sdk.party.external.create(publicKey.raw)`). */
-  readonly raw: string;
-  /** The key's Canton fingerprint, `1220` and 64 lowercase hex characters: every party of the key has it as namespace. */
-  readonly fingerprint: string;
-}
-
-/** What a transaction must be, when the caller knows it; each absent field falls back (see the module notes). */
-export interface CantonPreparedTransactionExpectation {
-  /** The exact set of parties the transaction acts as. Default: exactly one party, whose namespace is the signer's key. */
-  readonly actAs?: readonly string[];
-  /** Default: read from the metadata and given to the approver. */
-  readonly commandId?: string;
-  /** The logical or physical synchronizer ID. Default: read from the metadata and given to the approver. */
-  readonly synchronizerId?: string;
-}
-
-/** {@link CantonExternalSigner.signPreparedTransaction}'s input: the participant's prepare answer, as it returned it. */
-export interface CantonSignPreparedTransactionInput {
-  /** The prepared transaction, canonical standard base64 (the JSON API's `preparedTransaction`). */
-  readonly preparedTransaction: string;
-  /** The participant's hash of it, base64 or hex (the JSON API's `preparedTransactionHash`). Recomputed and compared. */
-  readonly preparedTransactionHash: string;
-  /** The scheme the participant hashed under: `HASHING_SCHEME_VERSION_V2` or `_V3`; anything else is refused. */
-  readonly hashingSchemeVersion: string;
-  readonly expected?: CantonPreparedTransactionExpectation;
-}
-
-/** What a party's onboarding topology must state, when the caller knows it; each absent field falls back. */
-export interface CantonTopologyExpectation {
-  /** Every hosting participant and its permission. Default: the signer's configured participant, `CONFIRMATION`. */
-  readonly participants?: readonly HostingParticipantExpectation[];
-  /** How many hosting participants must confirm. Default 1. */
-  readonly threshold?: number;
-  /** The key's usages. Default: `NAMESPACE`, `PROTOCOL`, `PROOF_OF_OWNERSHIP`. */
-  readonly keyUsages?: readonly SigningKeyUsage[];
-}
-
-/**
- * {@link CantonExternalSigner.signTopology}'s input: the participant's generate-topology answer (DA's wallet SDK's
- * `draft.topology()` and node-sdk's alike; other fields, such as `publicKeyFingerprint`, are ignored).
- */
-export interface CantonSignTopologyInput {
-  /** The party being onboarded, `hint::fingerprint`: its namespace must be the signer's key fingerprint. */
-  readonly partyId: string;
-  /** The generated topology transactions, base64 (exactly one: Canton 3.4 and later generate one). */
-  readonly topologyTransactions: readonly string[];
-  /** The participant's multi-hash, base64 or hex. Recomputed and compared. */
-  readonly multiHash: string;
-  readonly expected?: CantonTopologyExpectation;
-}
-
+/** The options every sign method takes. */
 export interface CantonSignOptions {
   readonly signal?: AbortSignal;
-}
-
-/**
- * An external party's signer, structurally canton-protocol's `CantonExternalSigner`: it signs a prepared transaction's
- * hash or a party topology's multi-hash only after recomputing it from the bytes and checking them (see the module
- * notes), and returns the Ed25519 signature as standard base64, verified against {@link publicKey}.
- */
-export interface CantonExternalSigner {
-  readonly publicKey: CantonPublicKey;
-  signPreparedTransaction(
-    input: CantonSignPreparedTransactionInput,
-    options?: CantonSignOptions,
-  ): Promise<string>;
-  signTopology(
-    input: CantonSignTopologyInput,
-    options?: CantonSignOptions,
-  ): Promise<string>;
 }
 
 /**
@@ -266,11 +208,11 @@ export interface CantonPrivyQuorumSigner {
   readonly kind: "quorum";
   readonly publicKey: CantonPublicKey;
   signPreparedTransaction(
-    input: CantonSignPreparedTransactionInput,
+    input: SignPreparedTransactionRequest,
     options?: CantonSignOptions,
   ): Promise<CantonPrivyPendingSignature>;
   signTopology(
-    input: CantonSignTopologyInput,
+    input: SignTopologyRequest,
     options?: CantonSignOptions,
   ): Promise<CantonPrivyPendingSignature>;
   /** The intent's state; an executed intent's signature is verified against the key before it is returned. */
@@ -294,7 +236,7 @@ export interface ExternalSigningRequest {
 /** The audience a standalone signer's intents name in `prepared.audience` (no backend prepared them). */
 export const EXTERNAL_SIGNER_AUDIENCE = "canton-privy-external-signer";
 
-/** The key usages Canton gives an external party's key, the fallback of {@link CantonTopologyExpectation.keyUsages}. */
+/** The key usages Canton gives an external party's key, the fallback of `SignTopologyRequest.expected.keyUsages`. */
 const DEFAULT_KEY_USAGES: readonly SigningKeyUsage[] = Object.freeze([
   "NAMESPACE",
   "PROTOCOL",
@@ -343,10 +285,7 @@ export function cantonPublicKeyOf(publicKey: string): CantonPublicKey {
 }
 
 export function isHashingScheme(value: unknown): value is HashingScheme {
-  return (
-    value === "HASHING_SCHEME_VERSION_V2" ||
-    value === "HASHING_SCHEME_VERSION_V3"
-  );
+  return (HASHING_SCHEMES as readonly unknown[]).includes(value);
 }
 
 function boundedString(value: unknown, max: number): value is string {
@@ -367,7 +306,7 @@ function readStringList(value: unknown, label: string): readonly string[] {
 
 function readTransactionExpectation(
   value: unknown,
-): CantonPreparedTransactionExpectation {
+): Partial<PreparedTransactionSubject> {
   if (value === undefined) return {};
   if (
     !isRecord(value) ||
@@ -396,27 +335,16 @@ function readTransactionExpectation(
 }
 
 /** The metadata the transaction declares, read before its hash is recomputed (only to fill the fallback). */
-function declaredSubject(preparedTransaction: string): {
-  readonly actAs: readonly string[];
-  readonly commandId: string;
-  readonly synchronizerId: string;
-} {
+function declaredSubject(
+  preparedTransaction: string,
+): PreparedTransactionSubject {
   try {
-    const metadata = PreparedTransaction.fromBinary(
-      base64ToBytes(preparedTransaction),
-    ).metadata;
-    const submitter = metadata?.submitterInfo;
-    if (metadata && submitter) {
-      return {
-        actAs: submitter.actAs,
-        commandId: submitter.commandId,
-        synchronizerId: metadata.synchronizerId,
-      };
-    }
-  } catch {
-    // Refused below.
+    const { actAs, commandId, synchronizerId } =
+      decodePreparedTransactionMetadata(preparedTransaction);
+    return { actAs, commandId, synchronizerId };
+  } catch (error) {
+    throw unsupported("The prepared transaction cannot be read.", error);
   }
-  throw unsupported("The prepared transaction cannot be read.");
 }
 
 /** canton-protocol's refusal of a prepared transaction as this package's error; never a value. */
@@ -930,11 +858,11 @@ export function createExternalSigner(
     const signature = await parts.sign(request, signal);
     const signatureBase64 = bytesToBase64(signature);
     const valid = message
-      ? await verifyMessageSignature({
-          publicKeyDer: publicKey.der,
+      ? await verifyEd25519Signature({
+          publicKey: publicKey.der,
           message: hexBytes(request.payloadHex),
-          signatureBase64,
-        })
+          signature,
+        }).catch(() => false)
       : await verifyHashSignature({
           publicKeyDer: publicKey.der,
           payloadHex: request.payloadHex,
@@ -1034,11 +962,17 @@ export function createExternalSigner(
           { outcome: "not-submitted" },
         );
       }
+      const scheme = response.hashingSchemeVersion;
+      if (!isHashingScheme(scheme)) {
+        throw invalid(
+          "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2 or HASHING_SCHEME_VERSION_V3.",
+        );
+      }
       const signature = await signer.signPreparedTransaction(
         {
           preparedTransaction: response.preparedTransaction,
           preparedTransactionHash: response.preparedTransactionHash,
-          hashingSchemeVersion: response.hashingSchemeVersion,
+          hashingSchemeVersion: scheme,
           expected: {
             actAs: [options.partyId],
             ...(options.commandId !== undefined

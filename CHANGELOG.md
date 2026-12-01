@@ -212,7 +212,10 @@ gone (use `privyServerWallets`). Stored tickets gain `kind` and `version: 1`.
   in; `archivePrivyCantonWallet({ client, owner, walletId })` archives a `canton` wallet (`owner` required:
   `{ authorizationKey }` or `{ anyOwner: true }`; idempotent).
 - `createPrivyCantonSigner({ client, authorizationKey, wallet, policy, participantId? })`: a standalone signer for any
-  Canton client, structurally canton-protocol's `CantonExternalSigner`. Every signature recomputes the hash from the
+  Canton client, a `@fairmint/canton-protocol/signature` `CantonExternalSigner` (canton-protocol 0.2.0; its
+  `CantonExternalSigner`, `CantonPublicKey`, `SignPreparedTransactionRequest` and `SignTopologyRequest` are re-exported,
+  replacing `CantonSignPreparedTransactionInput`, `CantonSignTopologyInput`, `CantonPreparedTransactionExpectation` and
+  `CantonTopologyExpectation`; `hashingSchemeVersion` is typed `HashingScheme`). Every signature recomputes the hash from the
   bytes, binds the transaction to the expected party (and a topology to `participantId`), reads the commands back
   (never signs blind), asks `policy`, signs through Privy and verifies the signature. A single-key wallet returns a
   `CantonPrivySigner` (with `submit(sdk, options)` over DA's wallet SDK); a key-quorum wallet a `CantonPrivyQuorumSigner`

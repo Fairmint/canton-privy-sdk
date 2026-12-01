@@ -3,7 +3,7 @@
 import {
   discoverExternalParties,
   type ExternalPartyDiscovery,
-  isCantonProtocolError,
+  isExternalPartyDiscoveryError,
   isPartyHint,
 } from "@fairmint/canton-protocol/party";
 import type { Cip103Account } from "../../core/cip103-types.js";
@@ -389,7 +389,7 @@ export async function listParties<TAuth>(
         }),
     });
   } catch (error) {
-    if (!isCantonProtocolError(error)) throw error;
+    if (!isExternalPartyDiscoveryError(error)) throw error;
     switch (error.code) {
       case "INVALID_INPUT":
         // A requested hint discovery refuses: the caller's params.

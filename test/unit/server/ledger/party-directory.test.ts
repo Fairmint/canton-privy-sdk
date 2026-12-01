@@ -1,7 +1,7 @@
 /** The built-in party port over a fake `CantonLedgerApi`: request semantics, existing-party confirmation, the bounded directory. */
 import { describe, expect, it } from "vitest";
 
-import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-protocol/party";
+import { encodeCantonPublicKey } from "@fairmint/canton-protocol/party";
 import type { CantonLedgerApi } from "../../../../src/server.js";
 import { createBuiltInPartyPort } from "../../../../src/server/ledger/party-directory.js";
 import { createEd25519Key } from "../../../support/index.js";
@@ -39,7 +39,7 @@ async function onboardingInput() {
     input: {
       partyId: key.partyId,
       partyHint: "alice",
-      publicKeyDer: normalizeEd25519PublicKeyForCanton(key.publicKeyDer),
+      publicKeyDer: encodeCantonPublicKey(key.publicKeyDer),
       publicKeyFingerprint: key.fingerprint,
       synchronizerId: "sync::1220",
     },

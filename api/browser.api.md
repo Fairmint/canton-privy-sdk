@@ -28,11 +28,10 @@
 - `validateCantonPrivyPartyHint` (function)
 - `verifyCantonPrivyOrganizationTicket` (function)
 
-## Type exports (73)
+## Type exports (71)
 
 - `CantonEd25519PayloadRequest`
 - `CantonExternalSigner`
-- `CantonPreparedTransactionExpectation`
 - `CantonPrivyAppConfirm`
 - `CantonPrivyConfirmQueue`
 - `CantonPrivyConfirmQueueOptions`
@@ -75,9 +74,6 @@
 - `CantonPrivyWriteLatch`
 - `CantonPublicKey`
 - `CantonSignOptions`
-- `CantonSignPreparedTransactionInput`
-- `CantonSignTopologyInput`
-- `CantonTopologyExpectation`
 - `CantonWalletSdkPrepareOptions`
 - `CantonWalletSdkPrepareResponse`
 - `Cip103AdapterProvider`
@@ -101,5 +97,7 @@
 - `PrivyUserLike`
 - `RevokeCantonPrivyServerSignerOptions`
 - `SignCantonPrivyOrganizationApprovalOptions`
+- `SignPreparedTransactionRequest`
+- `SignTopologyRequest`
 - `VerifyCantonPrivyOrganizationTicketOptions`
 - `WalletSdkLike`

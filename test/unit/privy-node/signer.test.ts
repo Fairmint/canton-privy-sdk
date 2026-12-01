@@ -224,7 +224,7 @@ describe("createPrivyCantonSigner: a single-key wallet", () => {
       signer.signPreparedTransaction({
         preparedTransaction: tx.preparedTransaction,
         preparedTransactionHash: tx.preparedTransactionHashHex,
-        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4",
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4" as never,
       }),
       "INVALID_SIGNING_REQUEST",
     );

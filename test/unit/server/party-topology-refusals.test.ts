@@ -97,7 +97,6 @@ describe("checkPartyTopology over canton-protocol", () => {
         }),
         "unexpected",
       ],
-      [new CantonProtocolError("ABORTED", "aborted"), "undecodable"],
     ];
     for (const [error, reason] of cases) {
       verify.mockImplementation(() => {
