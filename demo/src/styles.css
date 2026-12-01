@@ -1091,10 +1091,10 @@ svg {
   }
 }
 
-/* Browser approval: three steps and the active approval mode. */
+/* Browser approval: four steps and the active approval mode. */
 .flow-strip.with-mode {
   gap: 6px;
-  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
 }
 
 .flow-strip.with-mode .flow-step strong {
@@ -1444,4 +1444,67 @@ svg {
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+/* The token wallet's SDK path: two buttons in the header. */
+.sdk-switch {
+  align-items: center;
+  background: #fff;
+  border: 1px solid #ccd5cf;
+  border-radius: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: auto;
+  padding: 4px;
+}
+
+.sdk-switch > span {
+  color: #6b756f;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0 8px;
+}
+
+.sdk-switch button {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: #334039;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 12px;
+}
+
+.sdk-switch button:hover:not(:disabled) {
+  background: #f7f9f7;
+}
+
+.sdk-switch button.active {
+  background: #2a7553;
+  color: #fff;
+}
+
+.sdk-switch button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.code-panel .code-caption {
+  color: #6b756f;
+  font-size: 13px;
+  margin: 4px 0 8px;
+}
+
+@media (max-width: 780px) {
+  .topbar {
+    flex-wrap: wrap;
+  }
+
+  .sdk-switch {
+    margin-left: 0;
+    order: 3;
+    width: 100%;
+  }
 }

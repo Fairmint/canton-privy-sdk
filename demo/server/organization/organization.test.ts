@@ -1,5 +1,5 @@
 /**
- * The organization examples, end to end over the real SDK (backend, organization functions, node-sdk's token wallet,
+ * The organization examples, end to end over the real SDK (backend, organization functions, the token-wallet rules,
  * the browser ticket check), with only Privy, the participant and the DA registry simulated.
  */
 import { describe, expect, it, vi } from "vitest";

@@ -1,21 +1,36 @@
 /**
- * The app server's side of node-sdk's wallet ownership proof, minus the verification itself: it issues a challenge
- * (a random, single-use nonce that expires in 5 minutes) and takes it back exactly once. The local server verifies a
- * proof with node-sdk's `verifyWalletOwnership` (Node only, `runtime.ts`); the static build checks it in the page
- * (`src/ownership.ts`), which proves nothing to anyone but the simulation. Browser-safe.
+ * The app server's side of a wallet ownership proof, minus the verification itself, shared by both SDK paths: it
+ * issues a challenge (a random, single-use nonce that expires in 5 minutes) and takes it back exactly once. Each path
+ * verifies the proof its own way (`integrations/<sdk>/server.ts`). Browser-safe, and imports neither SDK.
  */
-import type { WalletOwnershipChallenge } from "@fairmint/canton-node-sdk/wallets";
+
+/**
+ * What the app server issues. Structurally node-sdk's `WalletOwnershipChallenge` (its path checks that with
+ * `satisfies`); the wallet-sdk path signs its own message over the same fields.
+ */
+export interface OwnershipChallenge {
+  readonly domain: string;
+  readonly nonce: string;
+  readonly issuedAt: string;
+  readonly expiresAt: string;
+  readonly network?: string;
+}
 
 /** The host the user proves ownership to. A real server names its own host from its configuration. */
 export const OWNERSHIP_DOMAIN = "canton-privy-demo.localhost";
 export const OWNERSHIP_TTL_MS = 5 * 60_000;
 
 export interface IssuedChallenge {
-  readonly challenge: WalletOwnershipChallenge;
+  readonly challenge: OwnershipChallenge;
   readonly partyId: string;
 }
 
-export class OwnershipChallenges {
+/** What a verifier needs from the issuer: the challenge issued with a nonce, once. */
+export interface ChallengeTaker {
+  take(nonce: string): IssuedChallenge | null;
+}
+
+export class OwnershipChallenges implements ChallengeTaker {
   readonly #now: () => number;
   readonly #issued = new Map<string, IssuedChallenge>();
 
@@ -23,7 +38,7 @@ export class OwnershipChallenges {
     this.#now = options.now ?? Date.now;
   }
 
-  issue(partyId: string, network: string): WalletOwnershipChallenge {
+  issue(partyId: string, network: string): OwnershipChallenge {
     const now = this.#now();
     for (const [nonce, issued] of this.#issued) {
       if (Date.parse(issued.challenge.expiresAt) <= now) {
@@ -34,7 +49,7 @@ export class OwnershipChallenges {
       globalThis.crypto.getRandomValues(new Uint8Array(24)),
       (byte) => byte.toString(16).padStart(2, "0"),
     ).join("");
-    const challenge: WalletOwnershipChallenge = {
+    const challenge: OwnershipChallenge = {
       domain: OWNERSHIP_DOMAIN,
       nonce,
       issuedAt: new Date(now).toISOString(),

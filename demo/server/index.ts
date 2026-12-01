@@ -13,7 +13,27 @@ import {
 } from "@fairmint/canton-privy-sdk";
 import { createServer as createViteServer, type ViteDevServer } from "vite";
 
+import { verifyNodeSdkOwnership } from "../integrations/node-sdk/server.js";
+import {
+  createWalletSdkAppServer,
+  type WalletSdkAction,
+  type WalletSdkOwnershipProof,
+} from "../integrations/wallet-sdk/server.js";
 import { SimulationRuntime } from "./runtime.js";
+import {
+  SIM_REGISTRY_PROXY_PATH,
+  installSimulatedNetwork,
+} from "./simulatedNetwork.js";
+import {
+  SIM_PARTICIPANT_TOKEN,
+  SIM_PARTICIPANT_URL,
+} from "./simulatedParticipantApi.js";
+import {
+  SIM_REGISTRAR_REGISTRY_URL,
+  SIM_REGISTRY_URL,
+  SIM_SYNCHRONIZER_ID,
+  handleSimulatedRegistry,
+} from "./simulatedRegistry.js";
 import {
   SimulationHttpError,
   decodeSimulationPathname,
@@ -23,6 +43,16 @@ const root = process.cwd();
 const production = process.argv.includes("--production");
 const port = Number.parseInt(process.env.PORT ?? "5173", 10);
 const runtime = new SimulationRuntime();
+// The simulated participant and registry answer at their fixed URLs (a real app installs nothing).
+installSimulatedNetwork(() => runtime.ledger);
+// The wallet-sdk path's app server: DA's wallet-sdk reads the participant and builds commands; the page submits them.
+const walletSdk = createWalletSdkAppServer({
+  participantUrl: SIM_PARTICIPANT_URL,
+  participantToken: SIM_PARTICIPANT_TOKEN,
+  registryUrl: SIM_REGISTRAR_REGISTRY_URL,
+  synchronizerId: SIM_SYNCHRONIZER_ID,
+  challenges: runtime.challenges,
+});
 let vite: ViteDevServer | null = null;
 
 if (!production) {
@@ -75,6 +105,20 @@ async function handleApi(
     return;
   }
 
+  // The simulated registry, for the page (node-sdk's wallet calls it from the browser): the network stand-in.
+  if (url.pathname.startsWith(`${SIM_REGISTRY_PROXY_PATH}/`)) {
+    const forwarded = await handleSimulatedRegistry(
+      new Request(
+        `${SIM_REGISTRY_URL}${url.pathname.slice(SIM_REGISTRY_PROXY_PATH.length)}${url.search}`,
+        method === "GET" || method === "HEAD"
+          ? { method }
+          : { method, body: JSON.stringify(await readJson(request)) },
+      ),
+    );
+    sendJson(response, forwarded.status, await forwarded.json());
+    return;
+  }
+
   const body = await readJson(request);
   // The one backend route the browser's fetch client posts to (both CIP-0103 and onboarding ops).
   if (method === "POST" && url.pathname === "/api/canton") {
@@ -105,18 +149,51 @@ async function handleApi(
     );
     return;
   }
-  // node-sdk's wallet ownership proof: the server issues a single-use challenge and verifies the signed proof.
+  // The ownership challenge both SDK paths sign; each path verifies the proof its own way.
   if (method === "POST" && url.pathname === "/api/ownership/challenge") {
     sendJson(response, 200, {
       challenge: runtime.ownershipChallenge(readString(body, "partyId")),
     });
     return;
   }
-  if (method === "POST" && url.pathname === "/api/ownership/verify") {
+  // The node-sdk path: node-sdk's root verifyWalletOwnership (Node only).
+  if (method === "POST" && url.pathname === "/api/node-sdk/ownership/verify") {
     sendJson(
       response,
       200,
-      runtime.verifyOwnership(readString(body, "nonce"), body["proof"]),
+      verifyNodeSdkOwnership(
+        runtime.challenges,
+        readString(body, "nonce"),
+        body["proof"],
+      ),
+    );
+    return;
+  }
+  // The wallet-sdk path: reads and command builds with DA's wallet-sdk, and its ownership check.
+  if (method === "POST" && url.pathname === "/api/wallet-sdk/state") {
+    sendJson(response, 200, await walletSdk.state(readString(body, "partyId")));
+    return;
+  }
+  if (method === "POST" && url.pathname === "/api/wallet-sdk/build") {
+    // The page's own party only, in a real app: check the action's parties against the signed-in user here.
+    sendJson(
+      response,
+      200,
+      await walletSdk.build(body["action"] as WalletSdkAction),
+    );
+    return;
+  }
+  if (
+    method === "POST" &&
+    url.pathname === "/api/wallet-sdk/ownership/verify"
+  ) {
+    sendJson(
+      response,
+      200,
+      await walletSdk.verifyOwnership(
+        readString(body, "nonce"),
+        body["proof"] as WalletSdkOwnershipProof,
+      ),
     );
     return;
   }

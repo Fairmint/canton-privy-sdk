@@ -20,5 +20,11 @@
     "useDefineForClassFields": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "vite.config.ts"]
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "vite.config.ts",
+    "integrations/**/*.ts"
+  ],
+  "exclude": ["integrations/**/*.test.ts", "integrations/testing.ts"]
 }

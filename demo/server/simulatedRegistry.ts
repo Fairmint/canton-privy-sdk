@@ -1,15 +1,12 @@
 /**
- * Stand-in for DA's Utilities API (the HTTP API `createWallet`'s registry client calls): production leaves
- * `registry` out and node-sdk calls DA's own URL for the network. Contracts use DA's real qualified template names only
- * because the token-wallet rules (`TOKEN_WALLET_ACTIONS`) and node-sdk's parsers match on them:
- * nothing here is DA's code or data.
+ * Stand-in for DA's Utility Registry: its Utilities API and the CIP-56 token-standard registry API both SDK paths
+ * call (node-sdk's `createWallet` registry client, DA wallet-sdk's `TokenStandardClient`). Contracts use DA's real
+ * qualified template names only because the token-wallet rules (`TOKEN_WALLET_ACTIONS`) and both SDKs' parsers match
+ * on them: nothing here is DA's code or data.
  *
- * Browser-safe (type imports of node-sdk's browser-safe wallets entry only), so the static build runs it in the page.
+ * Plain Fetch API (`Request` in, `Response` out) at a fixed URL that `simulatedNetwork.ts` answers, so neither SDK's
+ * code names the simulation. Browser-safe, and imports neither SDK.
  */
-import type {
-  DaRegistryOptions,
-  FetchLike,
-} from "@fairmint/canton-node-sdk/wallets";
 
 /**
  * Ids copied from `@fairmint/canton-node-sdk` 0.0.288: `da-registry/templates.ts` (`DA_REGISTRY_TEMPLATES`) and
@@ -95,68 +92,110 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export const SIM_REGISTRY_BASE_URL = "https://simulated-registry.invalid";
+/** The simulated registry's origin: DA's Utilities API host for the network, in a real app. */
+export const SIM_REGISTRY_URL = "https://registry.simulated.invalid";
+/**
+ * The registrar's CIP-56 registry URL (DA wallet-sdk's `registryUrl`): its `/registry/...` paths are the ones node-sdk
+ * reaches from `SIM_REGISTRY_URL`.
+ */
+export const SIM_REGISTRAR_REGISTRY_URL = `${SIM_REGISTRY_URL}/api/token-standard/v0/registrars/${encodeURIComponent(SIM_REGISTRAR)}`;
+
+const SUPPORTED_APIS = {
+  "splice-api-token-metadata-v1": 1,
+  "splice-api-token-holding-v1": 1,
+  "splice-api-token-transfer-instruction-v1": 1,
+} as const;
+
+const DEMO_INSTRUMENT = {
+  id: SIM_INSTRUMENT.id,
+  name: "Demo token",
+  symbol: "DEMO",
+  decimals: 10,
+  paused: false,
+  supportedApis: SUPPORTED_APIS,
+  showAccountInputFields: false,
+} as const;
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
 
 /**
- * The `registry` option of node-sdk's `createWallet` for the simulated registrar: a `fetch` that answers the
- * Utilities API routes node-sdk's client calls (operator, transfer factory, transfer-instruction and mint-offer choice
- * contexts) in DA's wire format. The wallet trusts only `SIM_REGISTRAR`'s own signature, as it trusts a registrar that is
- * its own provider by default. Burn requests and instrument metadata are not simulated (404).
+ * Answers one request to the simulated registrar in DA's wire format: the operator, the registry metadata (info and
+ * the DEMO instrument), the transfer factory, and the transfer-instruction and mint-offer choice contexts. The wallet
+ * trusts only `SIM_REGISTRAR`'s own signature, as it trusts a registrar that is its own provider by default. Burn
+ * requests and preapprovals are not simulated (404).
  */
-export function createSimulatedRegistry(): DaRegistryOptions {
-  const registrarPath = `/api/token-standard/v0/registrars/${encodeURIComponent(SIM_REGISTRAR)}/registry`;
-  const answer = (status: number, body: unknown) => ({
-    ok: status >= 200 && status < 300,
-    status,
-    text: async () => JSON.stringify(body),
-  });
-  const fetch: FetchLike = async (url, init) => {
-    if (!url.startsWith(SIM_REGISTRY_BASE_URL)) {
-      return answer(404, { error: "not the simulated registry" });
+export async function handleSimulatedRegistry(
+  request: Request,
+): Promise<Response> {
+  const url = new URL(request.url);
+  if (url.origin !== SIM_REGISTRY_URL) {
+    return json(404, { error: "not the simulated registry" });
+  }
+  const path = url.pathname;
+  const registryPath = `${new URL(SIM_REGISTRAR_REGISTRY_URL).pathname}/registry`;
+  if (request.method === "GET") {
+    if (path === "/api/utilities/v0/operator") {
+      return json(200, { partyId: SIM_OPERATOR });
     }
-    const path = url.slice(SIM_REGISTRY_BASE_URL.length);
-    if (init.method === "GET" && path === "/api/utilities/v0/operator") {
-      return answer(200, { partyId: SIM_OPERATOR });
-    }
-    if (init.method !== "POST") return answer(404, { error: "not simulated" });
-    if (path === `${registrarPath}/transfer-instruction/v1/transfer-factory`) {
-      const body: unknown = JSON.parse(init.body ?? "null");
-      const choice = isRecord(body) ? body["choiceArguments"] : undefined;
-      const transfer = isRecord(choice) ? choice["transfer"] : undefined;
-      if (
-        !isRecord(choice) ||
-        choice["expectedAdmin"] !== SIM_REGISTRAR ||
-        !isRecord(transfer)
-      ) {
-        return answer(400, {
-          error: `The simulated registry serves only ${SIM_REGISTRAR}.`,
-        });
-      }
-      return answer(200, {
-        factoryId: SIM_TRANSFER_FACTORY_CID,
-        choiceContext: {
-          choiceContextData: { values: {} },
-          disclosedContracts: [SIM_TRANSFER_FACTORY_DISCLOSED],
-        },
-        // No simulated preapprovals: every transfer to another party is an offer the receiver accepts.
-        transferKind:
-          transfer["receiver"] === transfer["sender"] ? "self" : "offer",
+    if (path === `${registryPath}/metadata/v1/info`) {
+      return json(200, {
+        adminId: SIM_REGISTRAR,
+        adminDisplayName: "Simulated registrar",
+        supportedApis: SUPPORTED_APIS,
       });
     }
-    const instructionPrefix = `${registrarPath}/transfer-instruction/v1/`;
-    const instructionContext =
-      path.startsWith(instructionPrefix) &&
-      /^[^/]+\/choice-contexts\/(?:accept|reject|withdraw)$/u.test(
-        path.slice(instructionPrefix.length),
-      );
-    const mintAcceptContext =
-      /^\/api\/utilities\/v0\/registry\/mint\/v0\/offer\/[^/]+\/choice-contexts\/accept$/u.test(
-        path,
-      );
-    if (instructionContext || mintAcceptContext) {
-      return answer(200, EMPTY_CONTEXT);
+    if (path === `${registryPath}/metadata/v1/instruments`) {
+      return json(200, { instruments: [DEMO_INSTRUMENT] });
     }
-    return answer(404, { error: "not simulated" });
-  };
-  return { baseUrl: SIM_REGISTRY_BASE_URL, fetch };
+    if (
+      path === `${registryPath}/metadata/v1/instruments/${SIM_INSTRUMENT.id}`
+    ) {
+      return json(200, DEMO_INSTRUMENT);
+    }
+    return json(404, { error: "not simulated" });
+  }
+  if (request.method !== "POST") return json(404, { error: "not simulated" });
+  if (path === `${registryPath}/transfer-instruction/v1/transfer-factory`) {
+    const body: unknown = await request.json().catch(() => null);
+    const choice = isRecord(body) ? body["choiceArguments"] : undefined;
+    const transfer = isRecord(choice) ? choice["transfer"] : undefined;
+    if (
+      !isRecord(choice) ||
+      choice["expectedAdmin"] !== SIM_REGISTRAR ||
+      !isRecord(transfer)
+    ) {
+      return json(400, {
+        error: `The simulated registry serves only ${SIM_REGISTRAR}.`,
+      });
+    }
+    return json(200, {
+      factoryId: SIM_TRANSFER_FACTORY_CID,
+      choiceContext: {
+        choiceContextData: { values: {} },
+        disclosedContracts: [SIM_TRANSFER_FACTORY_DISCLOSED],
+      },
+      // No simulated preapprovals: every transfer to another party is an offer the receiver accepts.
+      transferKind:
+        transfer["receiver"] === transfer["sender"] ? "self" : "offer",
+    });
+  }
+  const instructionPrefix = `${registryPath}/transfer-instruction/v1/`;
+  const instructionContext =
+    path.startsWith(instructionPrefix) &&
+    /^[^/]+\/choice-contexts\/(?:accept|reject|withdraw)$/u.test(
+      path.slice(instructionPrefix.length),
+    );
+  const mintAcceptContext =
+    /^\/api\/utilities\/v0\/registry\/mint\/v0\/offer\/[^/]+\/choice-contexts\/accept$/u.test(
+      path,
+    );
+  if (instructionContext || mintAcceptContext) {
+    return json(200, EMPTY_CONTEXT);
+  }
+  return json(404, { error: "not simulated" });
 }

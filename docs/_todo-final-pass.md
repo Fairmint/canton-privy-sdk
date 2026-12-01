@@ -16,13 +16,15 @@ H1 merged (PR 111). Its names in the docs were checked against the merged code; 
       matching. Then update `TIMEOUT` in `test/unit/browser/connection.test.ts`, `docs/errors.md` and the
       "Retry and timeout" bullet in `docs/wire-spec.md`. (PR 110 review: Bugbot, config GET timeout.)
 
-- [ ] Demo off canton-node-sdk (H4 deliverable 10, only partly met): H1 did not move `demo/server` off
-      `@fairmint/canton-node-sdk`. The `/node-sdk` entry and its aliases (`demo/vite.config.ts`, both demo tsconfigs)
-      are gone, but `simulationService.ts`, `ownershipChallenges.ts`, `runtime.ts`, `simulatedRegistry.ts` and
-      `tokenWallet.test.ts` still import `@fairmint/canton-node-sdk` and `@fairmint/canton-node-sdk/wallets` (the
-      token wallet the demo drives, and its ownership proof). Replace them (DA's wallet-sdk, as
-      `examples/devnet-reference/commands.ts` does, or the demo's own command builders), then drop
-      `@fairmint/canton-node-sdk` from `demo/package.json` and fix the CHANGELOG "Demo" line.
+- [x] Demo and canton-node-sdk (H4 deliverable 10): by owner decision (Nick, 1 Dec 2026) the playground keeps
+      `@fairmint/canton-node-sdk`, now as one of two token-wallet paths. `demo/integrations/node-sdk/` uses it and
+      `demo/integrations/wallet-sdk/` uses DA's wallet-sdk 1.7.0; the shared simulation and page (`demo/server`,
+      `demo/src`) import neither, which `demo/scripts/check-integrations.mjs` enforces. The package itself has no
+      canton-node-sdk dependency. See "Two SDK paths" in `demo/README.md`.
+- [ ] `tokenStandardPolicy` and `src/internal/token-wallet.ts` describe the accepted commands as "exactly node-sdk's
+      shape". DA wallet-sdk 1.7.0's transfer, accept, reject and withdraw commands pass that policy unchanged
+      (`demo/integrations/wallet-sdk/walletSdk.test.ts`, `demo/integrations/tokenWallet.test.ts`), so reword it as
+      "the CIP-56 shape both SDKs build".
 
 ## H2: protocol and semantics
 

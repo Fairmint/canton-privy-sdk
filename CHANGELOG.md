@@ -135,8 +135,8 @@ Summary of H4 (developer experience, docs and release):
   differences from the grant and DevNet evidence.
 - **Tooling**: a conformance runner with a Python reference server, the examples typecheck, the docs typecheck,
   attw, publint, typedoc, a generated version constant, a gated publish workflow and a weekly Privy compatibility job.
-- **Demo**: relabelled "Playground (simulation)", and `demo/src` no longer uses `@fairmint/canton-node-sdk`;
-  `demo/server` still does.
+- **Demo**: relabelled "Playground (simulation)", with two token-wallet paths to compare: canton-node-sdk and DA's
+  wallet-sdk. The shared simulation and page use neither SDK.
 
 Details:
 
@@ -174,10 +174,12 @@ Details:
 - **Conformance runner**: `npm run conformance -- <url>` checks a server against the spec (31 checks).
   `npm run conformance:ts` runs it against this package's server; `examples/conformance-python/` is a standard-library
   Python server that passes it.
-- **Demo** is now "Playground (simulation)". `demo/src` no longer uses `@fairmint/canton-node-sdk`; `demo/server`
-  still drives node-sdk's token wallet against the simulated registry, so `demo/package.json` keeps it as the demo's
-  own dependency (never this package's). The demo's `/node-sdk` aliases are gone with the entry. Its code panel
-  shows the 1.0 API. The token-wallet panel is gone.
+- **Demo** is now "Playground (simulation)", with two token-wallet paths (owner decision, 1 December 2026): one
+  built with `@fairmint/canton-node-sdk` (`demo/integrations/node-sdk/`), one with DA's `@canton-network/wallet-sdk`
+  1.7.0 (`demo/integrations/wallet-sdk/`). A header switch and `?sdk=node-sdk|wallet-sdk` pick the path; both read
+  the same simulated ledger and have the same features. The code panel shows the active path's source. The shared
+  simulation (`demo/server`) and page (`demo/src`) import neither SDK, and the demo's tests run once per path. Both
+  SDKs are the demo's own dependencies, never this package's. The demo's `/node-sdk` aliases are gone with the entry.
 - **Package metadata for the public release**: a new description and keywords, `homepage` pointing at the README,
   `publishConfig` `access: public` with `provenance: true`. `tsconfig` writes `declarationMap` and `sourceMap`, and the
   package ships `src` so the maps resolve.

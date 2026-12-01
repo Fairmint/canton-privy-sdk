@@ -60,8 +60,9 @@ export async function createSimulationServer(
         auth.type === "session" || auth.publicKeyDer === claimed.publicKeyDer
           ? claimed
           : null,
-      // Deny by default: the demo's own note, plus the token-wallet actions node-sdk's createWallet sends, each with
-      // its argument check (the SDK's default policy). Nothing else is prepared.
+      // Deny by default: the demo's own note, plus the token-wallet actions both SDK paths send (node-sdk's createWallet
+      // and DA wallet-sdk's builders), each with its argument check (the SDK's default policy, unchanged). Nothing else
+      // is prepared.
       commands: tokenStandardPolicy({
         rules: [{ templateId: NOTE_TEMPLATE_ID, create: true }],
         ...(options.now ? { now: options.now } : {}),

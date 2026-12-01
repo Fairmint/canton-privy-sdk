@@ -14,6 +14,10 @@ import { createDemoBackend } from "./backend";
 import { CodePanel } from "./CodePanel";
 import { describeError } from "./errors";
 import { ProviderPanel, type RunAction } from "./ProviderPanel";
+import { SdkSwitch } from "./SdkSwitch";
+import { useSdkChoice } from "./sdkChoice";
+import { TokenWalletPanel } from "./TokenWalletPanel";
+import { SDK_LABELS } from "../integrations/tokenWallet.js";
 import type {
   ActivityItem,
   ControlMode,
@@ -99,6 +103,7 @@ export function App() {
   >(null);
   const [generation, setGeneration] = useState(backend.generation);
   const [connection, setConnection] = useState<Connection | null>(null);
+  const [sdk, setSdk] = useSdkChoice();
 
   const refreshState = useCallback(async () => {
     setState(await backend.getSimulationState());
@@ -316,6 +321,10 @@ export function App() {
     { label: "Sign in (simulated)", done: wallet.wallet !== null },
     { label: "Create party (onboardCantonPrivyParty)", done: !!browserParty },
     { label: "Connect the CIP-0103 provider", done: connection !== null },
+    {
+      label: `Use a token wallet (${SDK_LABELS[sdk]})`,
+      done: connection !== null,
+    },
   ];
 
   return (
@@ -352,6 +361,7 @@ export function App() {
             </p>
           </div>
         </div>
+        <SdkSwitch disabled={busy} onChange={setSdk} sdk={sdk} />
         <button
           className="button button-ghost"
           disabled={busy}
@@ -519,7 +529,16 @@ export function App() {
                     provider={connection?.provider ?? null}
                     run={run}
                   />
-                  <CodePanel />
+                  <TokenWalletPanel
+                    backend={backend}
+                    busy={busy}
+                    connecting={browserPartyId !== null && connection === null}
+                    partyId={connection?.partyId ?? null}
+                    provider={connection?.provider ?? null}
+                    run={run}
+                    sdk={sdk}
+                  />
+                  <CodePanel sdk={sdk} />
                 </>
               ) : (
                 <section
