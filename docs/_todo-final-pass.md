@@ -55,9 +55,11 @@ H1 merged (PR 111). Its names in the docs were checked against the merged code; 
 - [ ] `signCantonPrivyOrganizationApproval({ request, verified, generateAuthorizationSignature })` from `/browser`
       (`integration-guide.md`): not exported today.
 - [ ] The member's browser reads the Privy `intent` from Privy with its own access token (`GET /v1/intents/<id>`;
-      `examples/organization-approvals/browser/privy-intent.ts`), never from the app's API. Confirm Privy allows that
-      call from a browser origin (CORS) on the DevNet app; if it does not, decide on an SDK helper or a documented
-      alternative, and update `integration-guide.md` and the example together.
+      `examples/organization-approvals/browser/privy-intent.ts`), never from the app's API. Confirm live on the DevNet
+      app that Privy allows that call from a browser origin (CORS), and that it scopes a user token as `@privy-io/node`
+      0.42's `intents.get` documents (only intents the user created, must approve, or has signed; others 404). The
+      README of the example and `integration-guide.md` state the scope as documented, not observed. If either fails,
+      decide on an SDK helper or a documented alternative, and update `integration-guide.md` and the example together.
 - [ ] H3's minimum `@privy-io/node` for the peer range in `supported-versions.md` (still `>=0.42.0 <0.43.0`).
 - [ ] Docs linked that do not exist yet: `privy-setup.md`, `organizations.md`, `recovery.md`; `wallet-gateway.md`
       stays "coming" (appendix A).

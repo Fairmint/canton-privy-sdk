@@ -3,7 +3,8 @@
  *
  * The app's server built the proposal, so it is the party being checked. Nothing the page shows or signs may rest on
  * its word alone: the page reads the intent from Privy with the member's own access token, checks the ticket against
- * that intent, then accepts the server's approval request only if it is exactly that intent's request.
+ * that intent, then accepts the server's approval request only if it is exactly that intent's request, its signed
+ * payload is that request's canonical bytes, and it can still be signed.
  *
  * No imports: plain `fetch` and structural types, so it runs (and is tested) without the SDK or Privy's SDK.
  */
@@ -33,6 +34,11 @@ export interface PrivyIntentAsRead {
     readonly url: string;
     readonly body: Json;
   };
+  /**
+   * The `privy-request-expiry` header the authorization signs: `String(expires_at)` when the intent has a custom
+   * expiry, absent otherwise (as `@privy-io/node`'s `intents.authorize` builds it).
+   */
+  readonly requestExpiry?: string;
 }
 
 /**
@@ -73,8 +79,14 @@ export type VerifiedTicket =
 
 const HASH_HEX = /^(?:0x)?[0-9a-fA-F]{64}(?:[0-9a-fA-F]{4})?$/u;
 
-/** Privy's REST API. Requests made with a user's access token see only the intents that user must approve. */
+/**
+ * Privy's REST API. Per `@privy-io/node`'s `intents.get` (0.42), a user's access token retrieves only the intents that
+ * user created, must approve, or has signed (others answer 404). Not yet confirmed live from a browser origin.
+ */
 export const PRIVY_API = "https://api.privy.io";
+
+/** Privy refuses an intent authorization whose `timestamp` is more than 5 minutes from its server time. */
+export const PRIVY_TIMESTAMP_WINDOW_MS = 5 * 60 * 1000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -114,6 +126,43 @@ function sameJson(left: unknown, right: unknown): boolean {
     );
   }
   return Object.is(left, right);
+}
+
+/**
+ * RFC 8785 (JCS) serialization, as the `canonicalize` package that `@privy-io/node`'s
+ * `formatRequestForAuthorizationSignature` uses: object keys sorted by UTF-16 code units, no whitespace, primitives as
+ * `JSON.stringify` writes them.
+ */
+export function canonicalJson(value: Json): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return `[${(value as readonly Json[]).map((item) => canonicalJson(item)).join(",")}]`;
+  }
+  const record = value as { readonly [key: string]: Json };
+  return `{${Object.keys(record)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key]!)}`)
+    .join(",")}}`;
+}
+
+/**
+ * The bytes a member's authorization signature covers for this input, base64: `formatRequestForAuthorizationSignature`
+ * (an intent's input keeps an empty body as is), UTF-8, base64.
+ */
+export function authorizationPayloadBase64(input: Json): string {
+  const bytes = new TextEncoder().encode(canonicalJson(input));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+/** Standard base64 normalized (padding, no whitespace), or undefined when it does not decode. */
+function normalizedBase64(value: string): string | undefined {
+  try {
+    return btoa(atob(value));
+  } catch {
+    return undefined;
+  }
 }
 
 function bodyHash(body: unknown): string | undefined {
@@ -179,6 +228,14 @@ export async function readPrivyIntent(options: {
   }
   const hashHex = bodyHash(details["body"]);
   if (hashHex === undefined) throw new Error("Privy's intent names no hash.");
+  let requestExpiry: string | undefined;
+  if (raw["custom_expiry"] === true) {
+    const expiresAt = raw["expires_at"];
+    if (typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt)) {
+      throw new Error("Privy's intent has a custom expiry but no expires_at.");
+    }
+    requestExpiry = String(expiresAt);
+  }
   return {
     intent: { intentId, walletId: raw["resource_id"], hashHex },
     request: {
@@ -186,21 +243,27 @@ export async function readPrivyIntent(options: {
       url: details["url"],
       body: details["body"],
     },
+    ...(requestExpiry === undefined ? {} : { requestExpiry }),
   };
 }
 
 /**
  * Accepts the server's approval request only when it approves exactly the intent the member read from Privy, and the
  * ticket the page verified against that intent: same intent ID, Privy's own method, URL and body (so its hash is the
- * verified hash), this app's ID. Throws otherwise; then nothing may be signed.
+ * verified hash), this app's ID and the intent's own expiry header, no other field; `payloadBase64` is exactly the
+ * canonical bytes of that input; `timestamp` is within Privy's 5-minute window of `now` and `signBeforeMs` is still
+ * ahead, and no later than Privy accepts the timestamp. Throws otherwise; then nothing may be signed.
  */
 export function checkApprovalRequest(options: {
   readonly request: unknown;
   readonly privy: PrivyIntentAsRead;
   readonly verified: VerifiedTicket;
   readonly appId: string;
+  /** The clock, Unix ms (default `Date.now`). */
+  readonly now?: () => number;
 }): ApprovalRequest {
   const { request, privy, verified, appId } = options;
+  const now = (options.now ?? Date.now)();
   const refuse = (why: string) =>
     new Error(`The approval request is refused: ${why}`);
   const verifiedHash =
@@ -248,6 +311,42 @@ export function checkApprovalRequest(options: {
     )
   ) {
     throw refuse("it is for another Privy app, or carries other headers.");
+  }
+  // Both are numbers: checked above.
+  const timestamp = input["timestamp"] as number;
+  const signBeforeMs = request["signBeforeMs"] as number;
+  // Exactly the input `@privy-io/node`'s `intents.authorize` builds for this intent: nothing else is signed.
+  const expected: Json = {
+    version: 1,
+    method: "POST",
+    url: privy.request.url,
+    body: privy.request.body,
+    timestamp,
+    intent_id: privy.intent.intentId,
+    headers: {
+      "privy-app-id": appId,
+      ...(privy.requestExpiry === undefined
+        ? {}
+        : { "privy-request-expiry": privy.requestExpiry }),
+    },
+  };
+  if (!sameJson(input, expected)) {
+    throw refuse("its input is not exactly the intent's authorization input.");
+  }
+  if (
+    normalizedBase64(request["payloadBase64"]) !==
+    authorizationPayloadBase64(expected)
+  ) {
+    throw refuse("its payload is not the canonical bytes of its input.");
+  }
+  if (
+    !Number.isSafeInteger(timestamp) ||
+    Math.abs(now - timestamp) > PRIVY_TIMESTAMP_WINDOW_MS ||
+    !Number.isSafeInteger(signBeforeMs) ||
+    signBeforeMs <= now ||
+    signBeforeMs > timestamp + PRIVY_TIMESTAMP_WINDOW_MS
+  ) {
+    throw refuse("it is expired, or its timestamp is not current.");
   }
   return request as unknown as ApprovalRequest;
 }

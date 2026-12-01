@@ -2,7 +2,11 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "noEmit": true,
-    "rootDir": "."
+    "rootDir": ".",
+    // The organization-approvals example imports the published entry point; its tests run it against src.
+    "paths": {
+      "@fairmint/canton-privy-sdk/browser": ["./src/browser.ts"]
+    }
   },
   "include": ["src/**/*.ts", "test/**/*.ts", "vitest.config.ts"]
 }

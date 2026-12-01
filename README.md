@@ -247,15 +247,18 @@ import {
   verifyCantonPrivyOrganizationTicket,
 } from "@fairmint/canton-privy-sdk/browser";
 
+// The intent from Privy itself (GET /v1/intents/<id> with the member's token), never from your server.
+const intent = await readIntentFromPrivy(ticket.intentId, accessToken);
 const checked = await verifyCantonPrivyOrganizationTicket({
   ticket, // from your server: untrusted
-  intent, // { intentId, walletId, hashHex }, read from Privy
+  intent, // { intentId, walletId, hashHex }
   walletId,
   partyId,
 });
 showPrompt(checked.description); // what the hash means, recomputed locally
 const { signature, timestamp } = await signCantonPrivyOrganizationApproval({
-  request, // org.approvalRequest(ticket), from your server
+  request, // org.approvalRequest(ticket), from your server: refused unless it is that intent's
+  verified: checked,
   generateAuthorizationSignature, // Privy's useAuthorizationSignature
 });
 ```
