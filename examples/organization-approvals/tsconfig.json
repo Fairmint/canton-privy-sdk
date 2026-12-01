@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "exactOptionalPropertyTypes": true,
+    "lib": ["ES2023", "DOM"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "noEmit": true,
+    "paths": {
+      "@fairmint/canton-privy-sdk": ["../../src/index.ts"],
+      "@fairmint/canton-privy-sdk/browser": ["../../src/browser.ts"],
+      "@fairmint/canton-privy-sdk/server": ["../../src/server.ts"],
+      "@fairmint/canton-privy-sdk/privy-node": ["../../src/privy-node.ts"]
+    },
+    "skipLibCheck": true,
+    "strict": true,
+    "target": "ES2022",
+    "types": ["node"]
+  },
+  "include": ["server.ts"]
+}

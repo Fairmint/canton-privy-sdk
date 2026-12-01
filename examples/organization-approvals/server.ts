@@ -17,19 +17,17 @@
  *
  * Environment: PRIVY_APP_ID, PRIVY_APP_SECRET, PRIVY_AUTHORIZATION_KEY (the app's P-256 key, PKCS#8 base64),
  * PRIVY_WEBHOOK_SECRET, PRIVY_POLICY_ID (the wallet's Privy policy: createPrivyCantonPolicy), CANTON_BINDING_SECRET
- * (32 bytes or more), LEDGER_USER_ID, ORGANIZATION (JSON: { partyHint, partyId, keyQuorum }), PORT.
+ * (32 bytes or more), LEDGER_API_URL and LEDGER_API_TOKEN (the participant's Ledger JSON API), LEDGER_USER_ID, ORGANIZATION (JSON: { partyHint, partyId, keyQuorum }), PORT.
  *
  * Every store here is in memory for brevity. A real app keeps tickets and the replay store in its database, shared by
  * every instance.
  */
 import { createServer } from "node:http";
 
-import { Canton } from "@fairmint/canton-node-sdk";
 import {
   isCantonPrivyError,
   toSafeCantonPrivyError,
 } from "@fairmint/canton-privy-sdk";
-import { createNodeSdkCantonPrivyServer } from "@fairmint/canton-privy-sdk/node-sdk";
 import {
   privyServerWallets,
   verifyPrivyRequest,
@@ -37,7 +35,9 @@ import {
 } from "@fairmint/canton-privy-sdk/privy-node";
 import {
   cantonPrivyOrganizationTokenActions,
+  createCantonPrivyServer,
   createInMemoryCantonPrivyReplayStore,
+  createLedgerApiFetch,
   type CantonPrivyOrganizationProposeOptions,
   type CantonPrivyOrganizationTicket,
   type CantonTokenActionRequest,
@@ -80,10 +80,12 @@ const privy = new PrivyClient({
   appId: env("PRIVY_APP_ID"),
   appSecret: env("PRIVY_APP_SECRET"),
 });
-const canton = new Canton({ network: "devnet" });
-
-const server = await createNodeSdkCantonPrivyServer<Caller>({
-  ledgerClient: canton.ledger,
+const server = await createCantonPrivyServer<Caller>({
+  // The participant's Ledger JSON API; DA's LedgerProvider or canton-node-sdk's client work here as well.
+  ledgerApi: createLedgerApiFetch({
+    url: env("LEDGER_API_URL"),
+    token: async () => env("LEDGER_API_TOKEN"), // a real app refreshes its OAuth token here
+  }),
   userId: env("LEDGER_USER_ID"),
   audience: "organization-approvals-example",
   networkId: "canton:devnet",

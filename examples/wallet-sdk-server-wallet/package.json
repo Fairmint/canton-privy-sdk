@@ -10,7 +10,6 @@
   },
   "dependencies": {
     "@canton-network/wallet-sdk": "1.7.0",
-    "@fairmint/canton-privy-sdk": "file:../..",
     "@privy-io/node": "0.42.0"
   },
   "devDependencies": {
