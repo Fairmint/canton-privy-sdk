@@ -31,6 +31,9 @@ jobs:
       - name: Check public API snapshot
         run: npm run api:check
 
+      - name: Check generated approval prompts doc
+        run: npm run docs:prompts -- --check
+
       - name: Check browser/server boundaries
         run: npm run check:boundaries
 
