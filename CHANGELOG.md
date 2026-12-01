@@ -128,12 +128,12 @@ reason? }`), whenever a policy step refused the request. The trace holds no call
   hosted the party (`scripts/topology-update.ts`: `POST /v2/updates` with the party's participant-authorization
   topology events only, paged and bounded, through either wiring); the recorder confirms a party only with it.
 - `examples/devnet-reference`: `npm run smoke:localnet` runs the backend against a real participant on both wirings with
-  a local Ed25519 key: external party allocation (and the repeated allocation, expected `already-existed`; pending the
-  first LocalNet run), its topology update,
-  the party's synchronizers, a DevNet tap through `prepare` and `execute`, the same execute on a second instance
-  (refused by the ledger's deduplication) and a lost execute answer resolved from `/v2/commands/completions`. The
-  opt-in `devnet-reference-localnet` job runs it, keeps its output as an artifact, and now reaches Scan and the
-  registry at `scan.localhost:4000`.
+  a local Ed25519 key: external party allocation (and the repeated allocation, `already-existed`), its topology
+  update, the party's synchronizers, a DevNet tap through `prepare` and `execute`, the same execute on a second
+  instance (refused by the ledger's deduplication) and a lost execute answer resolved from `/v2/commands/completions`.
+  The opt-in `devnet-reference-localnet` job runs it, keeps its output as an artifact, and reaches Scan and the
+  registry at `scan.localhost:4000`. Every step passed on both wirings on LocalNet (CI run 46712740124, 1 December
+  2026).
 - Disclosed contracts may carry a token-standard registry's optional `debugPackageName`, `debugPayload` and `debugCreatedAt` (what DA's wallet-sdk passes through from a choice context, the DevNet tap's included). They are accepted and dropped, never sent to the ledger or shown in an approval; any other unknown key is still refused. Found by the first LocalNet run, where every wallet-sdk tap was refused as `disclosedContracts is invalid`.
 
 ### Protocol and semantics

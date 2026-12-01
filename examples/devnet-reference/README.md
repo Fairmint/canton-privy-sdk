@@ -117,7 +117,7 @@ wiring standing in for the user's Privy wallet: the server is built as `server.t
 1. onboards an external party of a fresh hint (`prepareParty`, the topology multi-hash signed RAW, `allocateParty`:
    `created`), then sends the same signed allocation again and expects `already-existed`: Canton's source answers a
    repeated external allocation with a 400 `INVALID_ARGUMENT` (its `EXTERNAL_PARTY_ALREADY_EXISTS` rewritten), which the
-   party port confirms by the party lookup. Read from the source, not yet seen on a LocalNet run;
+   party port confirms by the party lookup. Seen on LocalNet (CI run 46712740124);
 2. finds the topology update that hosted the party (`scripts/topology-update.ts`, from the ledger end read before the
    allocation) and reads it back by ID;
 3. reads the party's connected synchronizers;
