@@ -348,7 +348,7 @@ export async function approveCantonPrivyOrganizationParty<TAuth>(
     const record = await authorizeIntentFor(
       org,
       ticket,
-      approver.adapter,
+      approver,
       options.signal,
     );
     return organizationPartyStatus(org, ticket, record, options.signal);

@@ -977,6 +977,23 @@ describe("approval over time (Privy intents)", () => {
     ) as CantonPrivyOrganizationTransactionTicket;
   }
 
+  it("refuses a member relaying another member's token under their own userId, and never reports it as theirs", async () => {
+    const env = await setup({ appKeyMember: false });
+    const ticket = await propose(env);
+    await expect(
+      approveCantonPrivyOrganizationTransaction({
+        ...env.base(ALICE),
+        ticket,
+        // Alice names herself, with Carol's token: Privy counts Carol.
+        approval: { userId: ALICE, jwt: JWTS[CAROL] as string },
+      }),
+    ).rejects.toMatchObject({
+      code: "SIGNER_PARTY_MISMATCH",
+      outcome: "unknown",
+    });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
   it("proposes, waits, and executes once two of three members approved, resumed on another instance", async () => {
     const env = await setup({ appKeyMember: false });
     const ticket = await propose(env);

@@ -10,6 +10,7 @@ import type { CantonPrivyOrganizationOperationKind } from "../../core/policy-typ
 import type { PrivyAuthorizationRequest } from "../../core/wire-organization.js";
 import type { CantonPrivyPreparedOperation } from "../../core/wire.js";
 import { isRecord } from "../../internal/cip103.js";
+import { throwIfAborted } from "../../provider/seam.js";
 import {
   authorizationRequestHash,
   bindingTokenState,
@@ -209,7 +210,9 @@ export async function closeStaleProposal(
       "Privy could not reject an intent opened under the old signers.",
     );
   } catch {
-    // Cleanup only: the operation is closed, so the intent can never execute through this SDK.
+    // Cleanup only: the operation is closed, so the intent can never execute through this SDK. A cancellation still
+    // surfaces, as `supersedeOldIntents` does; the close already landed, so a retry reads the operation closed.
+    throwIfAborted(signal, "raw-sign");
   }
   return true;
 }

@@ -109,7 +109,14 @@ const { signature, timestamp } = await signCantonPrivyOrganizationApproval({
 
 Privy refuses a signature more than 5 minutes from its clock: sign and relay before `request.signBeforeMs`.
 `policy.organization.actor` receives `approver` (`{ kind: "user", userId }` or `{ kind: "authorization-key" }`) on
-`approve`: check the member is the caller, and decide who may use the app's key.
+`approve`: check the member is the caller, and decide who may use the app's key. `userId` is the caller's claim: Privy
+only checks the token or signature is some member's and is never told `userId`, so after Privy counts the approval the
+SDK requires Privy's answer to show that member signed, and fails with `SIGNER_PARTY_MISMATCH` (outcome `unknown`:
+Privy counted another member's approval; resume to read the intent) otherwise.
+
+A signers change has no browser helper yet: `signCantonPrivyOrganizationApproval` takes a transaction or party
+proposal's `verifyCantonPrivyOrganizationTicket` result and refuses a signers change's `PATCH` request. Approve a
+signers change with `{ userId, jwt, mfaToken? }` or `{ authorizationKey: true }` on the server.
 
 Over HTTP (an organization backend mounted behind the app's server): the signature approval is the one that crosses a
 trust boundary safely, since it binds one intent and cannot be replayed for another; a relayed access token can sign

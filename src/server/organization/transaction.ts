@@ -28,7 +28,7 @@ import {
 import type { CantonPrivyOrganizationOperationKind } from "../../core/policy-types.js";
 import { authorizeManagedIntent } from "../managed/seam.js";
 import {
-  type AdapterApproval,
+  assertApproverSigned,
   type CantonPrivyOrganizationApproval,
   type CheckedApproval,
   readOrganizationApproval,
@@ -372,7 +372,8 @@ export type ApproveCantonPrivyOrganizationTransactionOptions<TAuth> =
  *
  * `approval` is the app's own key (`{ authorizationKey: true }`, only when it is a quorum member), a member's Privy
  * access token (`{ userId, jwt, mfaToken? }`) or a member's signature of `approvalRequest(ticket)`
- * (`{ userId, signature, timestamp }`); Privy checks the token or signature is that member's. The actor hook is told
+ * (`{ userId, signature, timestamp }`); Privy checks the token or signature is a member's, and the SDK then requires
+ * that Privy's answer shows the named member signed (`SIGNER_PARTY_MISMATCH`, outcome `unknown`, otherwise). The actor hook is told
  * whose approval it is (`approver`). Tokens and signatures go to the adapter only.
  */
 export async function approveCantonPrivyOrganizationTransaction<TAuth>(
@@ -397,7 +398,7 @@ export async function approveCantonPrivyOrganizationTransaction<TAuth>(
   const record = await authorizeIntentFor(
     org,
     ticket,
-    approver.adapter,
+    approver,
     options.signal,
   );
   return organizationStatus(org, ticket, record, options.signal);
@@ -417,14 +418,14 @@ export function readApprover(
   );
 }
 
-/** Asks Privy to count one approval of the ticket's intent, and checks the intent it answers with. */
+/** Asks Privy to count one approval of the ticket's intent, and checks the intent it answers with (and that the named member signed). */
 export async function authorizeIntentFor(
   org: OrganizationContext,
   ticket: {
     readonly intentId: string;
     readonly prepared: CantonPrivyPreparedOperation;
   },
-  approver: AdapterApproval,
+  approval: CheckedApproval,
   signal: AbortSignal | undefined,
 ): Promise<PrivyRawSignIntentRecord> {
   return authorizeAtPrivy(signal, "raw-sign", async () => {
@@ -432,13 +433,14 @@ export async function authorizeIntentFor(
       () =>
         org.adapter.authorizeIntent!.call(org.spec.privy, {
           intentId: ticket.intentId,
-          ...approver,
+          ...approval.adapter,
           ...(signal ? { signal } : {}),
         }),
       signal,
       "Privy could not record the approval.",
     );
     assertIntentMatches(record, org, ticket);
+    assertApproverSigned(record, approval.approver, "raw-sign");
     return record;
   });
 }

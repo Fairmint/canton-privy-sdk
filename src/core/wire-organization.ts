@@ -27,8 +27,9 @@ export interface OrganizationActionWire {
     /**
      * For `approve` only: whose approval it is, which `policy.organization.actor` receives as `approver`. The app's own
      * key (`authorization-key`), or a member's (`user`, the Privy user ID as the organization's signers declare it;
-     * Privy checks the member's token or signature, the app checks the member is the caller). Absent: the hook is not
-     * told.
+     * caller-asserted here: Privy checks only that the token or signature is some member's, and the SDK fails the
+     * approval with `SIGNER_PARTY_MISMATCH` unless Privy's answer then shows this member signed; the app checks the
+     * member is the caller). Absent: the hook is not told.
      */
     readonly approver?:
       | { readonly kind: "authorization-key" }

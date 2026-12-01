@@ -151,7 +151,9 @@ generateAuthorizationSignature })` signs it after `verifyCantonPrivyOrganization
   `{ kind: "user", userId }`) on `approve`, through the wire op's new `approver` field. The adapter gains
   `intentAuthorizationRequest` and `listIntentPage`, `authorizeIntent` takes `mfaToken` or `signature`, and intent
   approvals report every member (`memberUserIds`, `memberAuthorizationPublicKeysDer`). `privyServerWallets` takes
-  `appId` (needed for `approvalRequest`).
+  `appId` (needed for `approvalRequest`). A user approval's `userId` is the caller's claim, so once Privy counted the
+  approval its answer must show that member signed: a member relaying another member's token or signature under their
+  own `userId` is `SIGNER_PARTY_MISMATCH` (outcome `unknown`). Signers changes have no browser signing helper yet.
 
 ### Developer experience
 

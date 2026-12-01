@@ -5,6 +5,7 @@ import { canonicalPrivyUserId } from "../../core/privy-keys.js";
 import { PRIVY_AUTHORIZATION_SIGNATURE_WINDOW_MS } from "../../core/privy-limits.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import type { CantonPrivyOrganizationApprover } from "../backend/organization-op.js";
+import type { PrivyIntentRecord } from "../managed/types.js";
 import { validateQuorumApprovalUsers } from "../managed/seam.js";
 import type { ManagedSpec, PrivyKeyQuorumOwner } from "../managed/types.js";
 
@@ -18,8 +19,10 @@ import type { ManagedSpec, PrivyKeyQuorumOwner } from "../managed/types.js";
  *   (`signCantonPrivyOrganizationApproval`); recommended, since no token leaves the member's device. `timestamp` is the
  *   request's `input.timestamp`, and Privy refuses it more than 5 minutes from its clock.
  *
- * `userId` is a member of the quorum (with or without `did:privy:`), and Privy checks the token or signature is that
- * member's. Tokens and signatures go to Privy only, never into an error or the actor hook.
+ * `userId` is a member of the quorum (with or without `did:privy:`). Privy checks only that the token or signature is
+ * some member's, and is never told `userId`; so once Privy counted the approval, the SDK requires that member's own
+ * `signed_at` in Privy's answer, and fails with `SIGNER_PARTY_MISMATCH` (outcome `unknown`: Privy counted someone's
+ * approval) when it is not. Tokens and signatures go to Privy only, never into an error or the actor hook.
  */
 export type CantonPrivyOrganizationApproval =
   | { readonly authorizationKey: true }
@@ -163,4 +166,35 @@ function memberOf(
     { userId: value, jwt: "signature" },
   ]);
   return declaredMember(quorum, users.userIds[0] as string);
+}
+
+/**
+ * After Privy counted an approval: a user's approval must show that member's own `signed_at` in Privy's answer, since
+ * Privy is never told who the app says approves and checks only that the token or signature is some member's. Without
+ * this, a member could relay another member's token or signature under their own `userId`, and the actor hook would
+ * have authorized the wrong person. `SIGNER_PARTY_MISMATCH` otherwise (never quoting an ID). The app's own key needs no
+ * check: the app chose it.
+ */
+export function assertApproverSigned(
+  record: PrivyIntentRecord,
+  approver: CantonPrivyOrganizationApprover,
+  phase: "raw-sign" | "wallet",
+): void {
+  if (approver.kind !== "user") {
+    return;
+  }
+  const claimed = canonicalPrivyUserId(approver.userId);
+  // An intent of another type shows no approvals: nothing proves the member signed.
+  const approvals = "approvals" in record ? record.approvals : [];
+  const signed = approvals.some((entry) =>
+    entry.signedUserIds.some((id) => canonicalPrivyUserId(id) === claimed),
+  );
+  if (!signed) {
+    throw new CantonPrivyError(
+      "SIGNER_PARTY_MISMATCH",
+      phase,
+      "Privy counted an approval that is not the named member's: the token or signature belongs to another member.",
+      { safeContext: { intentId: record.intentId } },
+    );
+  }
 }

@@ -33,7 +33,7 @@ import {
   signersStatus,
   updateTarget,
 } from "./signers-intent.js";
-import type { AdapterApproval } from "./approval.js";
+import { type AdapterApproval, assertApproverSigned } from "./approval.js";
 import {
   type CantonPrivyOrganizationApproval,
   MIN_ORGANIZATION_TTL_MS,
@@ -341,8 +341,8 @@ export async function approveCantonPrivyOrganizationSigners(
     }
     approver = { authorizationKeyRef: resolved.authorizationKeyRef };
   }
-  const record = await authorizeAtPrivy(signal, "wallet", () =>
-    callIntentAdapter(
+  const record = await authorizeAtPrivy(signal, "wallet", async () => {
+    const answer = await callIntentAdapter(
       () =>
         ctx.adapter.authorizeIntent!.call(ctx.spec.privy, {
           intentId: ticket.intentId,
@@ -352,8 +352,16 @@ export async function approveCantonPrivyOrganizationSigners(
       signal,
       "Privy could not record the approval.",
       "wallet",
-    ),
-  );
+    );
+    if ("userId" in approval) {
+      assertApproverSigned(
+        answer,
+        { kind: "user", userId: approval.userId },
+        "wallet",
+      );
+    }
+    return answer;
+  });
   return signersStatus(ctx, ticket, record, signal);
 }
 

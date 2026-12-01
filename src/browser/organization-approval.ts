@@ -51,6 +51,9 @@ export interface CantonPrivyOrganizationApprovalSignature {
  * request timestamped more than 5 minutes from this device's clock (`SIGNING_REQUEST_EXPIRED`: ask the server for a
  * fresh request). A member who cancels Privy's prompt or MFA, or a Privy refusal, is the error Privy's failure maps to
  * (`USER_REJECTED`, `PRIVY_MFA_REQUIRED`, `PRIVY_MFA_FAILED`, ...), outcome `not-submitted`.
+ *
+ * Transactions and party proposals only: a signers change's request (`PATCH`) is refused, since no browser check of a
+ * signers ticket exists yet; approve a signers change on the server with the member's token or the app's key.
  */
 export async function signCantonPrivyOrganizationApproval(
   options: SignCantonPrivyOrganizationApprovalOptions,

@@ -724,6 +724,23 @@ describe("approving and adopting a signers change", () => {
   });
 });
 
+describe("whose approval Privy counted", () => {
+  it("refuses a member relaying another member's token under their own userId", async () => {
+    const env = await signersSetup();
+    const ticket = await propose(env);
+    await expect(
+      approveCantonPrivyOrganizationSigners({
+        ...env.signers(),
+        ticket,
+        approval: { userId: ALICE, jwt: JWTS[BOB] as string },
+      }),
+    ).rejects.toMatchObject({
+      code: "SIGNER_PARTY_MISMATCH",
+      outcome: "unknown",
+    });
+  });
+});
+
 describe("resumeCantonPrivyOrganizationSigners", () => {
   /** Approves the change at Privy directly (as members could in Privy's dashboard). */
   async function executeAtPrivy(

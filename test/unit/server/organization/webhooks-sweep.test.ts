@@ -477,6 +477,34 @@ describe("intents opened under old signers", () => {
     ).resolves.toMatchObject({ status: { state: "claimed" } });
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
+
+  it("surface a cancellation during the cleanup reject, and a retry reads them closed", async () => {
+    const env = await setup();
+    const store = ticketStore();
+    const old = await proposeRaw(organization(env));
+    store.save(old);
+    const { current } = await replaceBob(env);
+    const org = organization(env, current);
+    const controller = new AbortController();
+    env.privy.adapter.rejectIntent.mockImplementationOnce(async () => {
+      controller.abort();
+      throw new Error("aborted");
+    });
+    await expect(
+      org.resumeByIntent({
+        intentId: old.intentId,
+        loadTicket: store.loadTicket,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
+    await expect(
+      org.resumeByIntent({
+        intentId: old.intentId,
+        loadTicket: store.loadTicket,
+      }),
+    ).resolves.toMatchObject({ status: { state: "claimed" } });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
 });
 
 describe("approvals by signature and with MFA", () => {
@@ -689,6 +717,27 @@ describe("signCantonPrivyOrganizationApproval (/browser)", () => {
     await expect(
       org.approve(ticket, { userId: ALICE, ...approval }),
     ).resolves.toMatchObject({ state: "pending", approvals: 1 });
+  });
+
+  it("a member cannot relay another member's signature under their own userId", async () => {
+    const { env, org, ticket, request } = await prepared();
+    // Bob's own signature of the request, relayed by a caller who names Carol (both are members).
+    const bobs = fakeApprovalSignature(
+      BOB,
+      request.intentId,
+      request.input.timestamp,
+    );
+    await expect(
+      org.approve(ticket, {
+        userId: CAROL,
+        signature: bobs,
+        timestamp: request.input.timestamp,
+      }),
+    ).rejects.toMatchObject({
+      code: "SIGNER_PARTY_MISMATCH",
+      outcome: "unknown",
+    });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 
   it("signs nothing for another intent, another hash, or an expired request", async () => {
