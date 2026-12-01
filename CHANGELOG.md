@@ -48,6 +48,9 @@ README's organization section lists what was verified ("Verified on DevNet").
 
 ### Developer experience
 
+- **Examples**: `examples/react-user-wallet/` (real `@privy-io/react-auth`, `useCantonPrivy` and `useConfirmQueue`, one
+  page) and the member's browser page of `examples/organization-approvals/`. `npm run examples:typecheck` and a CI job
+  check them against the built package.
 - **Browser facade** (`/browser`): `connectCantonPrivy({ url, getHeaders?, fetch? })` reads the route's `GET` config
   (protocol, version, audience, network; cached) and gives `listParties`, `onboard` and `connect` from one URL.
   `userWallet({ user, signRawHash, confirm })` finds the user's Privy `canton` wallet (react-auth or Expo user), keeps
