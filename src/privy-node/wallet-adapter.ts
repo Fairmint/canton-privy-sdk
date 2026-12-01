@@ -161,7 +161,8 @@ export interface PrivyNodeServerWalletAdapterOptions {
  *   `intentAuthorizationRequest` (the intent's request as a member signs it, built with
  *   `formatRequestForAuthorizationSignature`; needs `appId`), `rejectIntent`, `listIntents` (`intents.list` by
  *   `resource_id`, `status` and `intent_type`, every page, at most 1,000 intents) and `listIntentPage` (one page of it,
- *   newest first, with Privy's cursor). Every
+ *   newest first, with Privy's cursor), `getKeyQuorum` (`keyQuorums.get`, null on 404) and `getPolicy`
+ *   (`policies.get`: its ID and `owner_id`, null on 404). Every
  *   answer needs an ID, a resource, a known status and a numeric `expires_at` (milliseconds). A `RAW_SIGN` intent maps
  *   to a raw-sign record (an executed one carries its signature at `action_result.response_body.data.signature`); a
  *   `KEY_QUORUM` `PATCH` whose body this reads to a key-quorum update record (an executed one needs a 2xx
@@ -557,6 +558,54 @@ export function createPrivyNodeServerWalletAdapter(
       return toRecord(wallet, signal);
     },
 
+    async getKeyQuorum({ keyQuorumId, signal }) {
+      let quorum: KeyQuorum;
+      try {
+        quorum = await client
+          .keyQuorums()
+          .get(keyQuorumId, signal ? { signal } : undefined);
+      } catch (error) {
+        if (privyErrorStatus(error) === 404) return null;
+        throw privyFailure(error, "wallet", "key quorum lookup");
+      }
+      return readKeyQuorum(quorum, keyQuorumId);
+    },
+
+    async getPolicy({ policyId, signal }) {
+      if (typeof client.policies !== "function") {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "client must be a PrivyClient from @privy-io/node (policies()).",
+        );
+      }
+      let policy: unknown;
+      try {
+        policy = await client
+          .policies()
+          .get(policyId, signal ? { signal } : undefined);
+      } catch (error) {
+        if (privyErrorStatus(error) === 404) return null;
+        throw privyFailure(error, "policy", "policy lookup");
+      }
+      const ownerId: unknown = isRecord(policy) ? policy.owner_id : undefined;
+      if (
+        !isRecord(policy) ||
+        policy.id !== policyId ||
+        (ownerId != null && (typeof ownerId !== "string" || !ownerId))
+      ) {
+        throw new CantonPrivyError(
+          "PRIVY_INVALID_RESPONSE",
+          "policy",
+          "Privy returned an invalid policy.",
+        );
+      }
+      return {
+        policyId,
+        ...(typeof ownerId === "string" ? { ownerId } : {}),
+      };
+    },
+
     async createWallet(input) {
       let created: Wallet;
       try {
@@ -880,6 +929,11 @@ export function createPrivyNodeServerWalletAdapter(
           case "policy.update":
             return intents.updatePolicy(change.policyId, {
               ...(body as unknown as PrivyIntentsService.UpdatePolicyInput),
+              request_expiry: requestExpiry,
+            });
+          case "policy.owner":
+            return intents.updatePolicy(change.policyId, {
+              owner_id: change.keyQuorumId,
               request_expiry: requestExpiry,
             });
           case "rule.create":

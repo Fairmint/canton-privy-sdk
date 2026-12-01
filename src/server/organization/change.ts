@@ -25,6 +25,7 @@ import type {
   PrivyIntentRecord,
   PrivyIntentStatus,
   PrivyKeyQuorumOwner,
+  PrivyKeyQuorumRecord,
   PrivyPolicyRule,
   PrivyResourceChange,
   PrivyServerWalletRecord,
@@ -47,7 +48,10 @@ import {
   approvalCounts,
   authorizeAtPrivy,
   callIntentAdapter,
+  callIntentAdapterRaw,
   type IntentAdapterMethod,
+  listIntents,
+  openedUnder,
   requestIntentAuthorization,
 } from "./intent.js";
 import {
@@ -61,25 +65,39 @@ import { signedMembers, terminal } from "./status.js";
 import { MIN_ORGANIZATION_TTL_MS } from "./transaction.js";
 
 /**
- * A change of an organization wallet's Privy resources, approved by its current signers (the owning key quorum):
+ * A change of an organization wallet's Privy resources, approved by its current signers (the owning key quorum, which
+ * must own any policy the change acts on):
  *
  * - `owner`: the wallet's owner becomes another key quorum, `to` (declare it exactly as Privy holds it: its ID,
- *   threshold and every member). The organization's current signers lose the wallet, its party and everything it holds
- *   to `to`, so `confirmOwnerChange: true` is required. To change the members of the same quorum, use
- *   `kind: "signers"`.
+ *   threshold and every member; it is read from Privy and compared before the change is judged, opened or approved).
+ *   The organization's current signers lose the wallet, its party and everything it holds to `to`, so
+ *   `confirmOwnerChange: true` is required. Privy asks a policy's owner for every change of that policy, and an owner
+ *   change moves only the wallet: every one of the wallet's policies must already be owned by `to` (move each first
+ *   with `policyOwner`), or the change is refused, since the old signers would otherwise keep the policies that govern
+ *   the new owner's wallet. To change the members of the same quorum, use `kind: "signers"`.
+ * - `policyOwner`: one of the wallet's policies is owned by another key quorum from now on, `to` (checked against
+ *   Privy as for `owner`; `confirmOwnerChange: true` required). The step before an `owner` change: once it applies,
+ *   the organization's signers can no longer change that policy, `to` can.
  * - `additionalSigners`: the wallet's additional signers (key quorums that may sign without the owner) become exactly
  *   `signerIds` (`[]` removes them all), with no override policies.
  * - `policy`: one of the wallet's policies gets a new `name` and/or a whole new rule set (`rules`, at least one rule).
  * - `rule.create`, `rule.update`, `rule.delete`: one rule of one of the wallet's policies.
  *
- * Policies and rules are changed through Privy intents the policy's owner approves: an organization's policies must be
- * owned by its key quorum (as `createPrivyNodeOrganizationQuorum` makes them), or Privy asks someone else. Privy cannot
+ * Policies and rules are changed through Privy intents the policy's owner approves: a change of a policy (or its rules
+ * or owner) is refused unless Privy reports the policy owned by the organization's key quorum (as
+ * `createPrivyNodeOrganizationQuorum` makes them), since Privy would ask someone else. Privy cannot
  * read a Canton transaction, so its policy is never the semantic check; a policy that denies every request stops the
  * organization signing until the signers approve another policy change.
  */
 export type CantonPrivyOrganizationChange =
   | {
       readonly type: "owner";
+      readonly to: PrivyKeyQuorumOwner;
+      readonly confirmOwnerChange: true;
+    }
+  | {
+      readonly type: "policyOwner";
+      readonly policyId: string;
       readonly to: PrivyKeyQuorumOwner;
       readonly confirmOwnerChange: true;
     }
@@ -237,6 +255,7 @@ export async function proposeCantonPrivyOrganizationChange(
     "getIntent",
     "rejectIntent",
     "listIntents",
+    ...preconditionMethods(options.change),
   ]);
   const { ttlMs, signal } = options;
   if (
@@ -256,6 +275,14 @@ export async function proposeCantonPrivyOrganizationChange(
     allowCreate: false,
     ...(signal ? { signal } : {}),
   });
+  // The change can apply and leaves the organization able to sign: the target quorum as declared, the policies' owners.
+  await assertChangePreconditions(
+    ctx,
+    from,
+    change,
+    "INVALID_SIGNING_REQUEST",
+    signal,
+  );
   if (
     change.type === "additionalSigners" &&
     sameStrings(change.signerIds, wallet.additionalSignerIds)
@@ -323,6 +350,9 @@ export async function approveCantonPrivyOrganizationChange(
     "authorizeIntent",
     "rejectIntent",
     "listIntents",
+    ...preconditionMethods(
+      isRecord(options.ticket) ? options.ticket["change"] : undefined,
+    ),
   ]);
   const ticket = parseChangeTicket(options.ticket, ctx);
   const approval = readSignersApproval(ctx, ticket.from, options.approval);
@@ -355,6 +385,14 @@ export async function approveCantonPrivyOrganizationChange(
     ...(signal ? { signal } : {}),
   });
   assertTicketWallet(resolved.wallet, ticket);
+  // Checked again: the target quorum or a policy's owner may have changed since the proposal.
+  await assertChangePreconditions(
+    ctx,
+    ticket.from,
+    ticket.change,
+    "STATE_CONFLICT",
+    signal,
+  );
   let approver: AdapterApproval;
   if ("userId" in approval) {
     approver = approval.adapter;
@@ -407,7 +445,14 @@ export type ResumeCantonPrivyOrganizationChangeOptions =
 export async function resumeCantonPrivyOrganizationChange(
   options: ResumeCantonPrivyOrganizationChangeOptions,
 ): Promise<CantonPrivyOrganizationChangeStatus> {
-  const ctx = openChange(options, ["getIntent", "rejectIntent", "listIntents"]);
+  const ctx = openChange(options, [
+    "getIntent",
+    "rejectIntent",
+    "listIntents",
+    ...readBackMethods(
+      isRecord(options.ticket) ? options.ticket["change"] : undefined,
+    ),
+  ]);
   const ticket = parseChangeTicket(options.ticket, ctx);
   const { signal } = options;
   await authorizeChangeActor(
@@ -509,6 +554,145 @@ export async function changeApprovalRequest(
   return request;
 }
 
+/** The options of `server.organization(spec).recoverChanges()`. */
+export interface RecoverCantonPrivyOrganizationChangesOptions {
+  readonly wallet: ManagedWalletConfig;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Finds the pending changes the app may hold no ticket for (an intent Privy created when the propose call failed after
+ * it, or the ticket was never stored), as tickets to resume, approve or reject: every pending wallet intent on the
+ * wallet and every pending intent on each of its policies that reads as a change of this wallet, opened under the
+ * declared signers (`from`), with a change the SDK would propose (an owner target read from Privy; one Privy does not
+ * hold is left out). Reads only: no `authorizeActor`, since every call that acts on a ticket asks it. The wallet is found
+ * and checked as on opening. Server only.
+ */
+export async function recoverCantonPrivyOrganizationChanges(
+  options: RecoverCantonPrivyOrganizationChangesOptions,
+): Promise<readonly CantonPrivyOrganizationChangeTicket[]> {
+  requireWalletKind(options.wallet, "server");
+  const spec = organizationSpec(options.wallet, [
+    "listIntents",
+    "getKeyQuorum",
+  ]);
+  const ctx: ChangeContext = {
+    spec,
+    adapter: spec.privy,
+    authorizeActor: () => false,
+    now: Date.now,
+  };
+  const { signal } = options;
+  const { wallet } = await resolveManagedWallet(spec, {
+    allowCreate: false,
+    ...(signal ? { signal } : {}),
+  });
+  const from = spec.keyQuorum;
+  const records = [
+    ...(await listIntents(
+      spec,
+      { resourceId: wallet.walletId, intentType: "WALLET", status: "pending" },
+      signal,
+    )),
+  ];
+  for (const policyId of spec.policyIds) {
+    records.push(
+      ...(await listIntents(
+        spec,
+        { resourceId: policyId, status: "pending" },
+        signal,
+      )),
+    );
+  }
+  const tickets: CantonPrivyOrganizationChangeTicket[] = [];
+  for (const record of records) {
+    if (
+      record.intentType !== "CHANGE" ||
+      !record.approvals.some((entry) => openedUnder(entry, from))
+    ) {
+      continue;
+    }
+    const change = await organizationChangeOf(
+      ctx,
+      record.change,
+      wallet.walletId,
+      signal,
+    );
+    if (change === undefined) continue;
+    let checked: CantonPrivyOrganizationChange;
+    try {
+      checked = readChange(change, spec, from);
+    } catch {
+      continue;
+    }
+    const ticket: CantonPrivyOrganizationChangeTicket = Object.freeze({
+      version: 1,
+      kind: "change",
+      walletId: wallet.walletId,
+      intentId: record.intentId,
+      from,
+      change: checked,
+    });
+    try {
+      assertChangeIntentMatches(record, ticket);
+    } catch {
+      continue;
+    }
+    tickets.push(ticket);
+  }
+  return Object.freeze(tickets);
+}
+
+/** A Privy request read back as the organization change the SDK proposes for it, or undefined (not this wallet's). */
+async function organizationChangeOf(
+  ctx: ChangeContext,
+  change: PrivyResourceChange,
+  walletId: string,
+  signal: AbortSignal | undefined,
+): Promise<unknown> {
+  switch (change.type) {
+    case "wallet.owner":
+    case "policy.owner": {
+      if (change.type === "wallet.owner" && change.walletId !== walletId) {
+        return undefined;
+      }
+      const held = await readKeyQuorumAtPrivy(ctx, change.keyQuorumId, signal);
+      if (held === null || (held.nestedKeyQuorumIds ?? []).length > 0) {
+        return undefined;
+      }
+      const to: PrivyKeyQuorumOwner = {
+        keyQuorumId: held.keyQuorumId,
+        threshold: held.threshold,
+        userIds: held.userIds,
+        authorizationPublicKeysDer: held.authorizationPublicKeysDer,
+      };
+      return change.type === "wallet.owner"
+        ? { type: "owner", to, confirmOwnerChange: true }
+        : {
+            type: "policyOwner",
+            policyId: change.policyId,
+            to,
+            confirmOwnerChange: true,
+          };
+    }
+    case "wallet.additionalSigners":
+      return change.walletId === walletId
+        ? { type: "additionalSigners", signerIds: change.signerIds }
+        : undefined;
+    case "policy.update":
+      return {
+        type: "policy",
+        policyId: change.policyId,
+        ...(change.name !== undefined ? { name: change.name } : {}),
+        ...(change.rules !== undefined ? { rules: change.rules } : {}),
+      };
+    case "rule.create":
+    case "rule.update":
+    case "rule.delete":
+      return change;
+  }
+}
+
 /** A stored change ticket, checked again: its shape, `from`, and the change against the wallet's policies. */
 export function parseChangeTicket(
   value: unknown,
@@ -588,6 +772,29 @@ function readChange(
       }
       return Object.freeze({ type, to, confirmOwnerChange: true });
     }
+    case "policyOwner": {
+      if (
+        !hasOnlyKeys(value, ["type", "policyId", "to", "confirmOwnerChange"])
+      ) {
+        break;
+      }
+      if (value["confirmOwnerChange"] !== true) {
+        throw invalid(
+          "A policy owner change hands the policy to another key quorum, and the organization's signers can no longer change it: pass confirmOwnerChange: true.",
+        );
+      }
+      const id = policyId();
+      const to = validateKeyQuorumOwner(value["to"], "change.to");
+      if (to.keyQuorumId === from.keyQuorumId) {
+        throw invalid("change.to is the wallet's owning key quorum already.");
+      }
+      return Object.freeze({
+        type,
+        policyId: id,
+        to,
+        confirmOwnerChange: true,
+      });
+    }
     case "additionalSigners": {
       const signerIds = value["signerIds"];
       if (
@@ -648,7 +855,7 @@ function readChange(
       );
     default:
       throw invalid(
-        "change.type is owner, additionalSigners, policy, rule.create, rule.update or rule.delete.",
+        "change.type is owner, policyOwner, additionalSigners, policy, rule.create, rule.update or rule.delete.",
       );
   }
   throw invalid("change has a field its type does not take.");
@@ -664,6 +871,12 @@ function resourceChange(
       return {
         type: "wallet.owner",
         walletId,
+        keyQuorumId: change.to.keyQuorumId,
+      };
+    case "policyOwner":
+      return {
+        type: "policy.owner",
+        policyId: change.policyId,
         keyQuorumId: change.to.keyQuorumId,
       };
     case "additionalSigners":
@@ -881,6 +1094,9 @@ async function changeStatus(
   ) {
     await readBackSigners(ctx, ticket, change.signerIds, signal);
   }
+  if (change.type === "policyOwner") {
+    await readBackPolicyOwner(ctx, ticket, change, signal);
+  }
   return executed(ticket, undefined, []);
 }
 
@@ -981,6 +1197,205 @@ async function readBackSigners(
     "The organization wallet's additional signers are neither the declared ones nor the change's.",
     { safeContext: { intentId: ticket.intentId } },
   );
+}
+
+/** The adapter reads a change's preconditions need, by its type (none for unreadable input: readChange refuses it). */
+function preconditionMethods(change: unknown): IntentAdapterMethod[] {
+  const type = isRecord(change) ? change["type"] : undefined;
+  if (type === "owner") return ["getKeyQuorum", "getPolicy"];
+  if (type === "policyOwner") return ["getKeyQuorum", "getPolicy"];
+  if (
+    type === "policy" ||
+    type === "rule.create" ||
+    type === "rule.update" ||
+    type === "rule.delete"
+  ) {
+    return ["getPolicy"];
+  }
+  return [];
+}
+
+/** The adapter reads adopting an executed change needs. */
+function readBackMethods(change: unknown): IntentAdapterMethod[] {
+  const type = isRecord(change) ? change["type"] : undefined;
+  return type === "policyOwner" ? ["getPolicy"] : [];
+}
+
+/**
+ * Refuses (with `code`: `INVALID_SIGNING_REQUEST` on propose, `STATE_CONFLICT` on approve) a change Privy could not
+ * apply as approved, or that would leave the organization unable to sign or govern its wallet:
+ *
+ * - `owner`, `policyOwner`: `to` must be exactly the key quorum Privy holds (same threshold and members, canonical user
+ *   IDs, no nested quorum), so the hook and the approvers never judge a declared membership that is not Privy's.
+ * - `owner`: every one of the wallet's policies must be owned by `to` already; otherwise the old signers keep them.
+ * - `policyOwner`, `policy`, `rule.*`: the policy must be owned by `from` (Privy asks the policy's owner to approve).
+ */
+async function assertChangePreconditions(
+  ctx: ChangeContext,
+  from: PrivyKeyQuorumOwner,
+  change: CantonPrivyOrganizationChange,
+  code: "INVALID_SIGNING_REQUEST" | "STATE_CONFLICT",
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const refuse = (message: string, context: Record<string, string> = {}) =>
+    new CantonPrivyError(
+      code,
+      code === "STATE_CONFLICT" ? "state" : "input",
+      message,
+      { safeContext: context },
+    );
+  if (change.type === "owner" || change.type === "policyOwner") {
+    const held = await readKeyQuorumAtPrivy(ctx, change.to.keyQuorumId, signal);
+    if (held === null || !sameQuorum(held, change.to)) {
+      throw refuse(
+        held === null
+          ? "change.to names a key quorum Privy does not hold."
+          : "change.to is not the key quorum Privy holds: its threshold or members differ (or it nests another quorum).",
+        { keyQuorumId: change.to.keyQuorumId },
+      );
+    }
+  }
+  if (change.type === "additionalSigners") return;
+  if (change.type === "owner") {
+    for (const policyId of ctx.spec.policyIds) {
+      const owner = await readPolicyOwner(ctx, policyId, signal);
+      if (owner !== change.to.keyQuorumId) {
+        throw refuse(
+          "Every one of the wallet's policies must be owned by change.to before the wallet is: move each first with a policyOwner change, or the old signers keep the policies that govern the wallet.",
+          { policyId },
+        );
+      }
+    }
+    return;
+  }
+  const owner = await readPolicyOwner(ctx, change.policyId, signal);
+  if (owner !== from.keyQuorumId) {
+    throw refuse(
+      "The policy is not owned by the organization's key quorum: Privy would ask its owner, not these signers, to approve the change.",
+      { policyId: change.policyId },
+    );
+  }
+}
+
+/** Privy's key quorum, through the adapter, or null when Privy has none. */
+async function readKeyQuorumAtPrivy(
+  ctx: ChangeContext,
+  keyQuorumId: string,
+  signal: AbortSignal | undefined,
+): Promise<PrivyKeyQuorumRecord | null> {
+  if (typeof ctx.adapter.getKeyQuorum !== "function") {
+    throw invalid("wallet.privy must implement getKeyQuorum.");
+  }
+  const raw: unknown = await callIntentAdapterRaw(
+    () =>
+      ctx.adapter.getKeyQuorum!.call(ctx.spec.privy, {
+        keyQuorumId,
+        ...(signal ? { signal } : {}),
+      }),
+    signal,
+    "Privy's key quorum could not be read.",
+    "wallet",
+  );
+  if (raw === null) return null;
+  if (!isRecord(raw))
+    throw invalidResponse("Privy returned an invalid key quorum.");
+  const nested = raw["nestedKeyQuorumIds"];
+  let owner: PrivyKeyQuorumOwner;
+  try {
+    owner = validateKeyQuorumOwner(
+      {
+        keyQuorumId: raw["keyQuorumId"],
+        threshold: raw["threshold"],
+        userIds: raw["userIds"],
+        authorizationPublicKeysDer: raw["authorizationPublicKeysDer"],
+      },
+      "keyQuorum",
+    );
+  } catch {
+    throw invalidResponse("Privy returned an invalid key quorum.");
+  }
+  if (
+    owner.keyQuorumId !== keyQuorumId ||
+    (nested !== undefined &&
+      (!Array.isArray(nested) ||
+        !nested.every((id: unknown) => typeof id === "string")))
+  ) {
+    throw invalidResponse("Privy returned another key quorum than asked.");
+  }
+  return {
+    ...owner,
+    nestedKeyQuorumIds: [...((nested ?? []) as string[])],
+  };
+}
+
+/** A policy's owner at Privy (a key quorum ID), undefined when it has none; a policy Privy lacks is refused. */
+async function readPolicyOwner(
+  ctx: ChangeContext,
+  policyId: string,
+  signal: AbortSignal | undefined,
+): Promise<string | undefined> {
+  if (typeof ctx.adapter.getPolicy !== "function") {
+    throw invalid("wallet.privy must implement getPolicy.");
+  }
+  const raw: unknown = await callIntentAdapterRaw(
+    () =>
+      ctx.adapter.getPolicy!.call(ctx.spec.privy, {
+        policyId,
+        ...(signal ? { signal } : {}),
+      }),
+    signal,
+    "Privy's policy could not be read.",
+    "wallet",
+  );
+  if (raw === null) {
+    throw new CantonPrivyError(
+      "WALLET_OWNERSHIP_MISMATCH",
+      "policy",
+      "Privy holds none of the wallet's policy.",
+      { safeContext: { policyId } },
+    );
+  }
+  const ownerId = isRecord(raw) ? raw["ownerId"] : undefined;
+  if (
+    !isRecord(raw) ||
+    raw["policyId"] !== policyId ||
+    (ownerId !== undefined && (typeof ownerId !== "string" || !ownerId))
+  ) {
+    throw invalidResponse("Privy returned an invalid policy.");
+  }
+  return ownerId as string | undefined;
+}
+
+/**
+ * A policy read back after its owner change executed: owned by exactly `to`. Still owned by `from` is Privy lagging
+ * (`PRIVY_INVALID_RESPONSE`, retryable); anything else is `WALLET_OWNERSHIP_MISMATCH`.
+ */
+async function readBackPolicyOwner(
+  ctx: ChangeContext,
+  ticket: CantonPrivyOrganizationChangeTicket,
+  change: { readonly policyId: string; readonly to: PrivyKeyQuorumOwner },
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const owner = await readPolicyOwner(ctx, change.policyId, signal);
+  if (owner === change.to.keyQuorumId) return;
+  if (owner === ticket.from.keyQuorumId) {
+    throw new CantonPrivyError(
+      "PRIVY_INVALID_RESPONSE",
+      "policy",
+      "Privy reports the policy owner change executed but the policy still has its old owner; try again.",
+      { retryable: true, safeContext: { intentId: ticket.intentId } },
+    );
+  }
+  throw new CantonPrivyError(
+    "WALLET_OWNERSHIP_MISMATCH",
+    "policy",
+    "The policy is owned by neither the change's from nor its to.",
+    { safeContext: { intentId: ticket.intentId, policyId: change.policyId } },
+  );
+}
+
+function invalidResponse(message: string): CantonPrivyError {
+  return new CantonPrivyError("PRIVY_INVALID_RESPONSE", "wallet", message);
 }
 
 function invalid(message: string): CantonPrivyError {

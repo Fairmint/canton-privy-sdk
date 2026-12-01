@@ -14,6 +14,7 @@ import type {
   PrivyKeyQuorumOwner,
   PrivyIntentRecord,
   PrivyIntentStatus,
+  PrivyListedIntentType,
   PrivyRawSignIntentRecord,
 } from "../managed/types.js";
 import {
@@ -31,7 +32,7 @@ export async function listIntents(
   query: {
     readonly resourceId: string;
     readonly status?: PrivyIntentStatus;
-    readonly intentType?: "RAW_SIGN" | "KEY_QUORUM";
+    readonly intentType?: PrivyListedIntentType;
   },
   signal: AbortSignal | undefined,
 ): Promise<readonly PrivyIntentRecord[]> {
@@ -80,7 +81,7 @@ export async function listIntentPage(
   query: {
     readonly resourceId: string;
     readonly status?: PrivyIntentStatus;
-    readonly intentType?: "RAW_SIGN" | "KEY_QUORUM";
+    readonly intentType?: PrivyListedIntentType;
     readonly cursor?: string;
   },
   signal: AbortSignal | undefined,
@@ -129,7 +130,7 @@ export async function listIntentPage(
         intentResourceId(record) !== query.resourceId ||
         (query.status !== undefined && record.status !== query.status) ||
         (query.intentType !== undefined &&
-          record.intentType !== query.intentType),
+          listedIntentType(record, query.intentType) !== query.intentType),
     )
   ) {
     throw new CantonPrivyError(
@@ -309,6 +310,8 @@ export type IntentAdapterMethod =
   | "createRawSignIntent"
   | "createKeyQuorumUpdateIntent"
   | "createChangeIntent"
+  | "getKeyQuorum"
+  | "getPolicy"
   | "getIntent"
   | "authorizeIntent"
   | "rejectIntent"
@@ -395,7 +398,7 @@ function approvalOutcomeUnknown(error: unknown): unknown {
 }
 
 /** Calls one intent method of the adapter: its raw answer, or `PRIVY_UNAVAILABLE` with the cause. */
-async function callIntentAdapterRaw(
+export async function callIntentAdapterRaw(
   call: () => Promise<unknown>,
   signal: AbortSignal | undefined,
   message: string,
@@ -640,6 +643,22 @@ export function parseIntentRecord(
 }
 
 /** The resource an intent acts on: the wallet, the key quorum, or whatever Privy names. */
+/**
+ * A listed record's type, as the query names types: a raw sign or key quorum listing holds only records of that type;
+ * a wallet, policy or rule listing holds changes and other intents of that Privy type (`privyIntentType`).
+ */
+function listedIntentType(
+  record: PrivyIntentRecord,
+  queried: PrivyListedIntentType,
+): string {
+  if (queried === "RAW_SIGN" || queried === "KEY_QUORUM") {
+    return record.intentType;
+  }
+  return record.intentType === "CHANGE" || record.intentType === "OTHER"
+    ? record.privyIntentType
+    : record.intentType;
+}
+
 function intentResourceId(record: PrivyIntentRecord): string {
   switch (record.intentType) {
     case "RAW_SIGN":

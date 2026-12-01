@@ -19,7 +19,7 @@
 - `isCantonLedgerPortError` (function)
 - `tokenStandardPolicy` (function)
 
-## Type exports (121)
+## Type exports (123)
 
 - `AllowChoicesOptions`
 - `AssertPrivyIdentityLinkedCantonKeyOptions`
@@ -132,7 +132,9 @@
 - `PrivyKeyQuorumRecord`
 - `PrivyKeyQuorumUpdateIntentRecord`
 - `PrivyLinkedCantonWallet`
+- `PrivyListedIntentType`
 - `PrivyOtherIntentRecord`
+- `PrivyPolicyRecord`
 - `PrivyPolicyRule`
 - `PrivyRawSignIntentRecord`
 - `PrivyResourceChange`

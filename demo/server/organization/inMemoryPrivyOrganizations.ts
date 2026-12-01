@@ -20,6 +20,7 @@ import type {
   PrivyIntentRecord,
   PrivyIntentStatus,
   PrivyKeyQuorumOwner,
+  PrivyListedIntentType,
   CantonPrivyServerWalletAdapter,
   PrivyServerWalletRecord,
 } from "@fairmint/canton-privy-sdk/server";
@@ -259,7 +260,7 @@ export class InMemoryPrivyOrganizations implements CantonPrivyServerWalletAdapte
   async listIntents(input: {
     readonly resourceId: string;
     readonly status?: PrivyIntentStatus;
-    readonly intentType?: "RAW_SIGN" | "KEY_QUORUM";
+    readonly intentType?: PrivyListedIntentType;
   }): Promise<readonly PrivyIntentRecord[]> {
     return [...this.#intents.values()]
       .map((intent) => this.#view(intent))

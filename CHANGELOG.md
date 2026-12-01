@@ -336,6 +336,14 @@ kind: "change", change })` changes the wallet's owner (`confirmOwnerChange: true
   (`STATE_CONFLICT`); adopting an owner change supersedes the intents opened under the old owner. The adapter adds
   `createChangeIntent`, maps `WALLET`/`POLICY`/`RULE` intents it can read to `PrivyChangeIntentRecord` (`intentType:
 "CHANGE"`; others stay `OTHER`), and `PrivyNodeIntents` adds the five intent methods. `kind: "signers"` is unchanged.
+- Organization changes are checked against Privy before they are judged: an `owner` or new `policyOwner` change's `to`
+  must be exactly the key quorum Privy holds (adapter `getKeyQuorum`; at propose `INVALID_SIGNING_REQUEST`, at approve
+  `STATE_CONFLICT`); a policy or rule change needs the policy owned by the organization's quorum, and an owner change
+  needs every wallet policy already owned by `to` (adapter `getPolicy`; move them first with `policyOwner`), so the old
+  signers never keep the new owner's policies. `listIntents` lists pending changes (`kind: "change"`, cursors `c:` and
+  `p<n>:`), the sweep resumes them, and `recoverChanges()` returns tickets for changes the app holds none for. The
+  adapter adds `getKeyQuorum` and `getPolicy`, and its listings take `WALLET`, `POLICY` and `RULE` intent types
+  (`PrivyListedIntentType`). `scripts/live-privy-checks.ts change-intents` reads each change intent back live.
 
 ### Developer experience
 

@@ -67,6 +67,17 @@ export interface PrivyKeyQuorumRecord extends PrivyKeyQuorumOwner {
   readonly nestedKeyQuorumIds?: readonly string[];
 }
 
+/** The Privy intent types the core lists: raw signs, key quorum updates, and wallet, policy and rule changes. */
+export type PrivyListedIntentType =
+  "RAW_SIGN" | "KEY_QUORUM" | "WALLET" | "POLICY" | "RULE";
+
+/** A Privy policy as `policies.get` reports it, for who approves its changes. */
+export interface PrivyPolicyRecord {
+  readonly policyId: string;
+  /** The key quorum that owns it (Privy's `owner_id`; a key owner is a quorum of that key), absent when none. */
+  readonly ownerId?: string;
+}
+
 /** The approvals a synchronous key-quorum signature carries, beyond the app's own key. */
 export interface PrivyKeyQuorumApprovals {
   /**
@@ -232,6 +243,7 @@ export interface PrivyPolicyRule {
  * - `wallet.additionalSigners`: the wallet's additional signers become exactly `signerIds`, with no override policies
  *   (`intents.updateWallet(walletId, { additional_signers })`).
  * - `policy.update`: a policy's name and/or its whole rule set (`intents.updatePolicy(policyId, { name?, rules? })`).
+ * - `policy.owner`: a policy's owner becomes another key quorum (`intents.updatePolicy(policyId, { owner_id })`).
  * - `rule.create`, `rule.update`, `rule.delete`: one rule of a policy (`intents.createPolicyRule`,
  *   `intents.updatePolicyRule`, `intents.deletePolicyRule`).
  */
@@ -251,6 +263,11 @@ export type PrivyResourceChange =
       readonly policyId: string;
       readonly name?: string;
       readonly rules?: readonly PrivyPolicyRule[];
+    }
+  | {
+      readonly type: "policy.owner";
+      readonly policyId: string;
+      readonly keyQuorumId: string;
     }
   | {
       readonly type: "rule.create";
@@ -319,6 +336,23 @@ export interface CantonPrivyServerWalletAdapter {
     readonly walletId: string;
     readonly signal?: AbortSignal;
   }) => Promise<PrivyServerWalletRecord | null>;
+  /**
+   * The key quorum `keyQuorumId` (`keyQuorums.get`), or null when Privy has none. For an organization change that names
+   * another key quorum as an owner (`propose({ kind: "change" })`): its members are checked against Privy's before the
+   * change is judged, opened or approved. Optional.
+   */
+  readonly getKeyQuorum?: (input: {
+    readonly keyQuorumId: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyKeyQuorumRecord | null>;
+  /**
+   * The policy `policyId` (`policies.get`), or null when Privy has none. For an organization change of a policy or its
+   * rules (who approves it) and of the wallet's owner (whom the wallet's policies belong to). Optional.
+   */
+  readonly getPolicy?: (input: {
+    readonly policyId: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyPolicyRecord | null>;
   /** Creates a Privy `canton` wallet. */
   readonly createWallet: (input: {
     readonly externalId: string;
@@ -453,7 +487,7 @@ export interface CantonPrivyServerWalletAdapter {
   readonly listIntents?: (input: {
     readonly resourceId: string;
     readonly status?: PrivyIntentStatus;
-    readonly intentType?: "RAW_SIGN" | "KEY_QUORUM";
+    readonly intentType?: PrivyListedIntentType;
     readonly signal?: AbortSignal;
   }) => Promise<readonly PrivyIntentRecord[]>;
   /**
@@ -464,7 +498,7 @@ export interface CantonPrivyServerWalletAdapter {
   readonly listIntentPage?: (input: {
     readonly resourceId: string;
     readonly status?: PrivyIntentStatus;
-    readonly intentType?: "RAW_SIGN" | "KEY_QUORUM";
+    readonly intentType?: PrivyListedIntentType;
     readonly cursor?: string;
     readonly signal?: AbortSignal;
   }) => Promise<{

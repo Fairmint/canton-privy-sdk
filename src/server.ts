@@ -96,6 +96,8 @@ export type {
   PrivyKeyQuorumUpdateIntentRecord,
   PrivyChangeIntentRecord,
   PrivyResourceChange,
+  PrivyPolicyRecord,
+  PrivyListedIntentType,
   PrivyPolicyRule,
   PrivyJsonValue,
   PrivyOtherIntentRecord,

@@ -998,6 +998,9 @@ export function createFakePrivyApi(key: TestKey) {
     const policy = policies.get(intent.walletId);
     if (!policy) return;
     if (intent.kind === "POLICY") {
+      if (typeof update["owner_id"] === "string") {
+        policy["owner_id"] = update["owner_id"];
+      }
       if (typeof update["name"] === "string") policy["name"] = update["name"];
       if (Array.isArray(update["rules"])) {
         policy["rules"] = (update["rules"] as Record<string, unknown>[]).map(

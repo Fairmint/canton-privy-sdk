@@ -197,14 +197,15 @@ window of at most 72 hours (default 72). Every call asks the spec's `authorizeCh
 separate from `authorizeSigners`, so a signers policy never allows these by accident) with `{ action, walletId, from,
 change, intentId?, approval? }`.
 
-| `change`                                          | Privy intent                                       | Once `executed`, store                     |
-| ------------------------------------------------- | -------------------------------------------------- | ------------------------------------------ |
-| `{ type: "owner", to, confirmOwnerChange: true }` | `updateWallet(walletId, { owner_id })`             | `keyQuorum` (the new owner) as `keyQuorum` |
-| `{ type: "additionalSigners", signerIds }`        | `updateWallet(walletId, { additional_signers })`   | `signerIds` as `additionalSignerIds`       |
-| `{ type: "policy", policyId, name?, rules? }`     | `updatePolicy(policyId, { name?, rules? })`        | nothing                                    |
-| `{ type: "rule.create", policyId, rule }`         | `createPolicyRule(policyId, rule)`                 | nothing (read the policy for the rule ID)  |
-| `{ type: "rule.update", policyId, ruleId, rule }` | `updatePolicyRule(ruleId, { policy_id, ...rule })` | nothing                                    |
-| `{ type: "rule.delete", policyId, ruleId }`       | `deletePolicyRule(ruleId, { policy_id })`          | nothing                                    |
+| `change`                                                    | Privy intent                                       | Once `executed`, store                     |
+| ----------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------ |
+| `{ type: "owner", to, confirmOwnerChange: true }`           | `updateWallet(walletId, { owner_id })`             | `keyQuorum` (the new owner) as `keyQuorum` |
+| `{ type: "policyOwner", policyId, to, confirmOwnerChange }` | `updatePolicy(policyId, { owner_id })`             | nothing (`to` owns the policy now)         |
+| `{ type: "additionalSigners", signerIds }`                  | `updateWallet(walletId, { additional_signers })`   | `signerIds` as `additionalSignerIds`       |
+| `{ type: "policy", policyId, name?, rules? }`               | `updatePolicy(policyId, { name?, rules? })`        | nothing                                    |
+| `{ type: "rule.create", policyId, rule }`                   | `createPolicyRule(policyId, rule)`                 | nothing (read the policy for the rule ID)  |
+| `{ type: "rule.update", policyId, ruleId, rule }`           | `updatePolicyRule(ruleId, { policy_id, ...rule })` | nothing                                    |
+| `{ type: "rule.delete", policyId, ruleId }`                 | `deletePolicyRule(ruleId, { policy_id })`          | nothing                                    |
 
 ```ts
 const org = server.organization({
@@ -212,7 +213,9 @@ const org = server.organization({
   partyId,
   auth: { userId },
   authorizeChange: ({ action, change }) =>
-    isAdmin(userId) && (action !== "propose" || change.type !== "owner"),
+    isAdmin(userId) &&
+    (action !== "propose" ||
+      (change.type !== "owner" && change.type !== "policyOwner")),
 });
 const ticket = await org.propose({
   kind: "change",
@@ -225,8 +228,22 @@ What the SDK checks:
 - **Refused before Privy is asked, when the organization could no longer sign** (`INVALID_SIGNING_REQUEST`): an owner
   change without `confirmOwnerChange: true` (the current signers lose the wallet, its party and everything it holds),
   an owner change to the owning quorum itself (use `kind: "signers"`) or to a quorum of one key at threshold 1, a
+  `policyOwner` change without `confirmOwnerChange: true` or to the owning quorum, a
   policy update with an empty rule set (Privy denies every request), and a key quorum delete in any form (deleting the
   owning quorum leaves nobody who can sign; any other quorum is not the organization's to approve).
+- **The target is Privy's, not only your declaration.** For `owner` and `policyOwner`, `to` is read from Privy
+  (adapter `getKeyQuorum`) and must be exactly that key quorum (same threshold and members, user IDs compared
+  canonically, no nested quorum) before `authorizeChange` is asked or the intent opened, and again before each
+  approval is counted (`STATE_CONFLICT` then). Members approving at Privy see only `{ owner_id }`, so neither your hook
+  nor your approvers ever judge a membership Privy does not hold.
+- **Policies follow their owner, not the wallet.** Privy asks a policy's owner to approve every change of that policy.
+  Every `policy`, `policyOwner` and `rule.*` change is refused unless Privy reports the policy owned by the
+  organization's key quorum (adapter `getPolicy`); otherwise its intent could never execute with these signers. An
+  `owner` change moves only the wallet, so it is refused while any of the wallet's policies is not already owned by
+  `to`: move each first with `policyOwner` (approved by the current signers), then the wallet. Otherwise the old
+  signers would keep every policy that governs the new owner's wallet (they could deny everything or loosen the rules)
+  and the new owner could never change them. Between the two steps `to` governs the policies of a wallet the current
+  signers still own.
 - `policyId` must be one of the wallet's policies (`policy.privyPolicyIds`). Each rule is `{ name, method, action,
 conditions }`: a name of at most 50 characters, `ALLOW` or `DENY`, and 1 to 32 conditions sent to Privy as plain
   JSON (16 KiB at most). Privy decides what a condition means.
@@ -242,9 +259,15 @@ conditions }`: a name of at most 50 characters, `ALLOW` or `DENY`, and 1 to 32 c
 - **No replay claim.** Privy itself runs the request once its threshold is met, exactly once; `status` and
   `resumeByIntent` only read (and adopt) it, so a change is never `claimed` and needs no replay store entry.
 
-Limits: the organization's policies must be owned by its key quorum (as `createPrivyNodeOrganizationQuorum` makes
-them), or Privy asks the policy's owner instead. A rule's new ID is not returned; read the policy. Changes are not in
-`listIntents` (store the ticket; `resumeByIntent` serves webhook deliveries). Like signers changes, there is no browser
+- **Listing, sweep and recovery.** `listIntents` lists pending changes as `kind: "change"` (the wallet's wallet intents,
+  then each policy's intents), counted against the current signers like every other proposal, so `pendingMemberId`
+  finds them and the sweep resumes them (closing the superseded and expired ones through `resumeByIntent`).
+  `recoverChanges()` returns tickets for the pending changes opened under the current signers that the app may hold
+  no ticket for (a propose call that failed after Privy created the intent): store, resume, approve or reject them.
+
+Limits: a rule's new ID is not returned; read the policy. Whether Privy lists a rule update or delete intent under the
+policy (its `resource_id`) is not yet confirmed live (`scripts/live-privy-checks.ts change-intents`); one it does not is
+found by neither `listIntents` nor `recoverChanges`. Like signers changes, there is no browser
 helper: `signCantonPrivyOrganizationApproval` refuses a change's request; approve with `{ userId, jwt }`,
 `{ authorizationKey: true }`, or a signature over `approvalRequest(ticket)` made with Privy's own
 `generateAuthorizationSignature`.

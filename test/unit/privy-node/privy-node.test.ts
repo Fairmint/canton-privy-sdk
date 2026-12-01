@@ -3832,10 +3832,47 @@ describe("organization changes over a fake Privy API", () => {
       userIds: [bob.userId, carol.userId],
       authorizationPublicKeysDer: [],
     };
+    const ownerChange = {
+      type: "owner" as const,
+      to,
+      confirmOwnerChange: true as const,
+    };
+    // The policy is still the organization quorum's: refused until it moves first.
+    await expect(
+      proposeCantonPrivyOrganizationChange({
+        wallet,
+        authorizeActor: () => true,
+        change: ownerChange,
+        ttlMs: HOUR,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    const { policyId } = s.organization;
+    const policyOwner = await proposeCantonPrivyOrganizationChange({
+      wallet,
+      authorizeActor: () => true,
+      change: {
+        type: "policyOwner",
+        policyId,
+        to,
+        confirmOwnerChange: true,
+      },
+      ttlMs: HOUR,
+    });
+    const [policyPatch] = s.api.calls("PATCH", /^\/v1\/intents\/policies\//u);
+    expect(policyPatch?.body).toEqual({ owner_id: "kq-next" });
+    for (const member of s.members) {
+      await approveCantonPrivyOrganizationChange({
+        wallet,
+        authorizeActor: () => true,
+        ticket: policyOwner.ticket,
+        approval: s.approvalOf(member),
+      });
+    }
+    expect(s.api.policies.get(policyId)?.["owner_id"]).toBe("kq-next");
     const owner = await proposeCantonPrivyOrganizationChange({
       wallet,
       authorizeActor: () => true,
-      change: { type: "owner", to, confirmOwnerChange: true },
+      change: ownerChange,
       ttlMs: HOUR,
     });
     for (const member of s.members) {
@@ -3904,6 +3941,26 @@ describe("organization changes over a fake Privy API", () => {
       change: {
         type: "wallet.owner",
         walletId: "wallet-1",
+        keyQuorumId: "kq-1",
+      },
+    });
+    expect(
+      toIntentRecord({
+        ...base,
+        intent_type: "POLICY",
+        resource_id: "policy-1",
+        request_details: {
+          method: "PATCH",
+          url: "https://api.privy.io/v1/policies/policy-1",
+          body: { owner_id: "kq-1" },
+        },
+      }),
+    ).toMatchObject({
+      intentType: "CHANGE",
+      privyIntentType: "POLICY",
+      change: {
+        type: "policy.owner",
+        policyId: "policy-1",
         keyQuorumId: "kq-1",
       },
     });

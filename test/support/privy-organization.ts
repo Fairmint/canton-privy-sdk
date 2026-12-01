@@ -103,6 +103,13 @@ function resourceOf(record: PrivyIntentRecord): string {
   }
 }
 
+/** Privy's own intent type of a record, as its listing filters by `intent_type`. */
+function typeOf(record: PrivyIntentRecord): string {
+  return record.intentType === "CHANGE" || record.intentType === "OTHER"
+    ? record.privyIntentType
+    : record.intentType;
+}
+
 /** One intent as the fake Privy keeps it. */
 export interface StoredIntent {
   intentId: string;
@@ -170,6 +177,10 @@ export function createFakePrivyOrganization(input: {
   const otherQuorums = new Map<string, PrivyKeyQuorumOwner>();
   /** The policy and rule changes Privy applied, in order. */
   const appliedChanges: PrivyResourceChange[] = [];
+  /** Each policy's owner (a key quorum ID): the wallet's policy is the organization quorum's. */
+  const policyOwners = new Map<string, string | undefined>([
+    ["policy-1", input.quorum.keyQuorumId],
+  ]);
   /** Signs with this key instead of the wallet's (a compromised or confused Privy). */
   let signingKey: TestKey = key;
   const memberCount = (approvers: {
@@ -360,6 +371,22 @@ export function createFakePrivyOrganization(input: {
       intents.set(intentId, intent);
       return view(intent);
     }),
+    getKeyQuorum: vi.fn<
+      NonNullable<CantonPrivyServerWalletAdapter["getKeyQuorum"]>
+    >(async ({ keyQuorumId }) => {
+      const held =
+        keyQuorumId === quorum.keyQuorumId
+          ? quorum
+          : otherQuorums.get(keyQuorumId);
+      return held === undefined ? null : { ...held };
+    }),
+    getPolicy: vi.fn<NonNullable<CantonPrivyServerWalletAdapter["getPolicy"]>>(
+      async ({ policyId }) => {
+        if (!policyOwners.has(policyId)) return null;
+        const ownerId = policyOwners.get(policyId);
+        return { policyId, ...(ownerId !== undefined ? { ownerId } : {}) };
+      },
+    ),
     getIntent: vi.fn<NonNullable<CantonPrivyServerWalletAdapter["getIntent"]>>(
       async ({ intentId }) => view(find(intentId)),
     ),
@@ -418,6 +445,9 @@ export function createFakePrivyOrganization(input: {
             quorum = next;
           } else if (change.type === "wallet.additionalSigners") {
             additionalSignerIds = [...change.signerIds];
+          } else if (change.type === "policy.owner") {
+            policyOwners.set(change.policyId, change.keyQuorumId);
+            appliedChanges.push(change);
           } else {
             appliedChanges.push(change);
           }
@@ -486,7 +516,7 @@ export function createFakePrivyOrganization(input: {
           (record) =>
             resourceOf(record) === resourceId &&
             (status === undefined || record.status === status) &&
-            (intentType === undefined || record.intentType === intentType),
+            (intentType === undefined || typeOf(record) === intentType),
         ),
     ),
     /** Pages of `pageSize`, newest first, the cursor an offset. */
@@ -499,7 +529,7 @@ export function createFakePrivyOrganization(input: {
           (record) =>
             resourceOf(record) === resourceId &&
             (status === undefined || record.status === status) &&
-            (intentType === undefined || record.intentType === intentType),
+            (intentType === undefined || typeOf(record) === intentType),
         )
         .reverse();
       const start = Number(cursor ?? "0");
@@ -607,6 +637,8 @@ export function createFakePrivyOrganization(input: {
     },
     /** The policy and rule changes Privy applied. */
     appliedChanges,
+    /** Each policy's owner at Privy (a key quorum ID; undefined: none). */
+    policyOwners,
     setSigningKey: (next: TestKey) => {
       signingKey = next;
     },

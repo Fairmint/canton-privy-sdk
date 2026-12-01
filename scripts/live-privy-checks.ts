@@ -36,6 +36,11 @@
  *   removed-member   A key removed from the quorum that first approves an intent opened before the change is refused
  *                    (400), and the intent then reads `pending`.
  *
+ *   change-intents   Does each organization change's Privy intent (WALLET additional signers, POLICY update and owner,
+ *                    RULE create, update and delete) read back as exactly the change the SDK asked for (`CHANGE`, not
+ *                    `OTHER`: the adapter matches `request_details` exactly), on which `resource_id`, and does a listing
+ *                    of the policy's intents include its rule intents? Each intent is rejected after it is read.
+ *
  * Also reported, not yet a live fact:
  *   removed-earlier-approval  Does an approval a key gave before its removal still count when another member approves?
  *   expiry-cap       An intent expiring in 72 hours is accepted; in 7 days, refused with 400.
@@ -239,6 +244,96 @@ async function appKeyRef(adapter: CantonPrivyServerWalletAdapter) {
 }
 
 const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
+  async "change-intents"(run) {
+    const a = await freshKey(run);
+    const b = await freshKey(run);
+    const policyId = await policy(run, a.publicKeyDer, "change");
+    const { walletId, keyQuorumId } = await quorumWallet(
+      run,
+      a.adapter,
+      [a.publicKeyDer, b.publicKeyDer],
+      2,
+      policyId,
+      "change",
+    );
+    const held = await run.client.policies().get(policyId);
+    const ruleId = held.rules[0]?.id;
+    if (ruleId === undefined) throw new Error("the policy has no rule");
+    const rule = {
+      name: "Live check rule",
+      method: "*",
+      action: "DENY" as const,
+      conditions: [
+        {
+          field_source: "system",
+          field: "current_unix_timestamp",
+          operator: "gte",
+          value: "0",
+        },
+      ],
+    };
+    const changes = [
+      {
+        type: "wallet.additionalSigners" as const,
+        walletId,
+        signerIds: [keyQuorumId],
+      },
+      { type: "policy.update" as const, policyId, name: `${run.name} renamed` },
+      { type: "policy.owner" as const, policyId, keyQuorumId },
+      { type: "rule.create" as const, policyId, rule },
+      { type: "rule.update" as const, policyId, ruleId, rule },
+      { type: "rule.delete" as const, policyId, ruleId },
+    ];
+    const opened: string[] = [];
+    for (const change of changes) {
+      try {
+        const record = await method(
+          a.adapter,
+          "createChangeIntent",
+        )({ change, expiresAtMs: Date.now() + HOUR });
+        opened.push(record.intentId);
+        const resource =
+          record.intentType === "CHANGE" || record.intentType === "OTHER"
+            ? record.resourceId
+            : "";
+        const expected =
+          "walletId" in change ? change.walletId : change.policyId;
+        finding(
+          `change-intents ${change.type}`,
+          `${record.intentType}${
+            record.intentType === "CHANGE" || record.intentType === "OTHER"
+              ? ` (${record.privyIntentType})`
+              : ""
+          }; resource_id is ${
+            resource === expected
+              ? "the wallet or policy"
+              : "ruleId" in change && resource === change.ruleId
+                ? "the rule"
+                : "something else"
+          }`,
+        );
+      } catch (error) {
+        finding(`change-intents ${change.type}`, `refused (${failure(error)})`);
+      }
+    }
+    const listed = await method(
+      a.adapter,
+      "listIntents",
+    )({ resourceId: policyId, status: "pending" }).catch(() => undefined);
+    finding(
+      "change-intents policy listing",
+      listed === undefined
+        ? "could not be read"
+        : `${String(listed.length)} pending intent(s) on the policy, of ${String(opened.length)} opened`,
+    );
+    for (const intentId of opened) {
+      await method(
+        a.adapter,
+        "rejectIntent",
+      )({ intentId }).catch(() => undefined);
+    }
+  },
+
   async "delegated-owner"(run) {
     const app = await freshKey(run);
     const signer = await sdk.createPrivyKeyQuorum({

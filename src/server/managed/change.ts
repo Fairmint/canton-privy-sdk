@@ -71,6 +71,13 @@ export function privyChangeRequest(
             : {}),
         },
       };
+    case "policy.owner":
+      return {
+        privyIntentType: "POLICY",
+        method: "PATCH",
+        path: `/v1/policies/${segment(change.policyId)}`,
+        body: { owner_id: change.keyQuorumId },
+      };
     case "rule.create":
       return {
         privyIntentType: "RULE",
@@ -174,6 +181,14 @@ function readRequest(input: {
   if (resource !== "policies") return undefined;
   const policyId = id as string;
   if (privyIntentType === "POLICY") {
+    if (
+      method === "PATCH" &&
+      path.length === 2 &&
+      hasOnlyKeys(body, ["owner_id"]) &&
+      isId(body["owner_id"])
+    ) {
+      return { type: "policy.owner", policyId, keyQuorumId: body["owner_id"] };
+    }
     if (
       method !== "PATCH" ||
       path.length !== 2 ||
@@ -474,6 +489,13 @@ function readResourceChange(value: unknown): PrivyResourceChange | undefined {
           "change",
         ),
       );
+    case "policy.owner":
+      if (!hasOnlyKeys(value, ["type", "policyId", "keyQuorumId"])) break;
+      return Object.freeze({
+        type: "policy.owner",
+        policyId: id("policyId"),
+        keyQuorumId: id("keyQuorumId"),
+      });
     case "rule.create":
       if (!hasOnlyKeys(value, ["type", "policyId", "rule"])) break;
       return Object.freeze({

@@ -46,6 +46,7 @@ import {
   changeApprovalRequest,
   ORGANIZATION_CHANGE_MAX_TTL_MS,
   proposeCantonPrivyOrganizationChange,
+  recoverCantonPrivyOrganizationChanges,
   rejectCantonPrivyOrganizationChange,
   resumeCantonPrivyOrganizationChange,
 } from "./change.js";
@@ -396,8 +397,9 @@ export interface CantonPrivyOrganization<TCaller = unknown> {
     options: CantonPrivyOrganizationResumeOptions,
   ): Promise<CantonPrivyOrganizationResumeResult>;
   /**
-   * The organization's Privy intents, newest first, a page at a time (`next`): its transactions and party (`signature`)
-   * then its signers changes (`signers`), each counted against the current signers. Intents opened under other signers
+   * The organization's Privy intents, newest first, a page at a time (`next`): its transactions and party (`signature`),
+   * its wallet and policy changes (`change`), then its signers changes (`signers`), each counted against the current
+   * signers. Intents opened under other signers
    * are omitted unless `includeSuperseded`; intents that expired more than 72 hours ago are left out. A sweep (a cron:
    * Privy sends no webhook when an intent expires) walks every page with `includeSuperseded: true` and calls
    * {@link resumeByIntent} for each, which closes the expired and superseded ones. Needs the adapter's
@@ -415,6 +417,14 @@ export interface CantonPrivyOrganization<TCaller = unknown> {
   recoverSigners(
     options?: CantonPrivyOrganizationCallOptions,
   ): Promise<readonly CantonPrivyOrganizationSignersTicket[]>;
+  /**
+   * The pending changes (`propose({ kind: "change" })`) the app may hold no ticket for (a propose call that failed after
+   * Privy created the intent, or a ticket never stored), opened under the current signers: resume, approve or reject
+   * each. Needs the adapter's `listIntents` and `getKeyQuorum`.
+   */
+  recoverChanges(
+    options?: CantonPrivyOrganizationCallOptions,
+  ): Promise<readonly CantonPrivyOrganizationChangeTicket[]>;
 }
 
 const SPEC_KEYS = [
@@ -857,6 +867,11 @@ export function createOrganizationFacade<TCaller>(
     recoverSigners: (options) =>
       withCantonPrivyErrors(() =>
         recoverCantonPrivyOrganizationSigners({ ...call(options), wallet }),
+      ),
+
+    recoverChanges: (options) =>
+      withCantonPrivyErrors(() =>
+        recoverCantonPrivyOrganizationChanges({ ...call(options), wallet }),
       ),
 
     approvalRequest: (ticket, options) =>

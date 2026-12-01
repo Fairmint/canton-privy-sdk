@@ -241,8 +241,11 @@ export interface CantonPrivyOrganizationListIntentsOptions {
 /** One of an organization's Privy intents, as `server.organization(spec).listIntents()` reads it. */
 export interface CantonPrivyOrganizationIntentSummary {
   readonly intentId: string;
-  /** `signature`: a transaction or the party (a raw-sign intent on the wallet); `signers`: a signers change. */
-  readonly kind: "signature" | "signers";
+  /**
+   * `signature`: a transaction or the party (a raw-sign intent on the wallet); `signers`: a signers change; `change`: a
+   * change of the wallet's owner or additional signers, or of one of its policies (`propose({ kind: "change" })`).
+   */
+  readonly kind: "signature" | "signers" | "change";
   /** Privy's status. */
   readonly status: PrivyIntentStatus;
   readonly createdAtMs: number;
@@ -270,13 +273,22 @@ export interface CantonPrivyOrganizationIntentPage {
 /** How long after its expiry a sweep still lists an intent: Privy's longest intent, 72 hours. */
 const SWEEP_HORIZON_MS = PRIVY_INTENT_MAX_TTL_MS;
 
-/** The two listings a page walks, in order: the wallet's raw-sign intents, then its key quorum's updates. */
-type Phase = "wallet" | "quorum";
+/**
+ * The listings a page walks, in order: the wallet's raw-sign intents, its wallet changes, each of its policies'
+ * changes (by the policy's index in the wallet's `policyIds`), then its key quorum's updates.
+ */
+type Phase =
+  | { readonly phase: "wallet" }
+  | { readonly phase: "change" }
+  | { readonly phase: "policy"; readonly index: number }
+  | { readonly phase: "quorum" };
 
 /**
  * Lists an organization's Privy intents, newest first, a page at a time: its wallet's raw-sign intents (transactions
- * and the party), then its key quorum's updates (signers changes). Intents that expired more than 72 hours ago are left
- * out (a sweep closed them already). The wallet is found and checked at Privy first, as for any call.
+ * and the party), its wallet's changes (owner, additional signers), each of its policies' changes (the policy, its
+ * owner and its rules: the intents Privy lists on the policy), then its key quorum's updates (signers changes). Only
+ * wallet and policy intents the SDK reads as a change are listed (`kind: "change"`). Intents that expired more than 72
+ * hours ago are left out (a sweep closed them already). The wallet is found and checked at Privy first, as for any call.
  */
 export async function listOrganizationIntents(
   wallet: ManagedWalletConfig,
@@ -308,21 +320,33 @@ export async function listOrganizationIntents(
   ) {
     throw invalid("includeSuperseded must be a boolean.");
   }
-  const position = readCursor(cursor);
   const spec = organizationSpec(wallet, ["listIntentPage"]);
+  const position = readCursor(cursor, spec.policyIds.length);
   const resolved = await resolveManagedWallet(spec, {
     allowCreate: false,
     ...(signal ? { signal } : {}),
   });
   const quorum = spec.keyQuorum;
+  const { phase } = position.at;
   const page = await listIntentPage(
     spec,
     {
       resourceId:
-        position.phase === "wallet"
+        phase === "wallet" || phase === "change"
           ? resolved.wallet.walletId
-          : quorum.keyQuorumId,
-      intentType: position.phase === "wallet" ? "RAW_SIGN" : "KEY_QUORUM",
+          : position.at.phase === "policy"
+            ? (spec.policyIds[position.at.index] as string)
+            : quorum.keyQuorumId,
+      ...(phase === "policy"
+        ? {}
+        : {
+            intentType:
+              phase === "wallet"
+                ? ("RAW_SIGN" as const)
+                : phase === "change"
+                  ? ("WALLET" as const)
+                  : ("KEY_QUORUM" as const),
+          }),
       ...(pendingMemberId !== undefined
         ? { status: "pending" as const }
         : status !== undefined
@@ -339,8 +363,11 @@ export async function listOrganizationIntents(
       ? undefined
       : canonicalPrivyUserId(pendingMemberId);
   const horizon = now() - SWEEP_HORIZON_MS;
+  const changes = phase === "change" || phase === "policy";
   const intents = page.intents
     .filter((record) => record.expiresAtMs >= horizon)
+    // A wallet or policy intent the SDK cannot read as a change was not made by it, and nothing here can act on it.
+    .filter((record) => !changes || record.intentType === "CHANGE")
     .map((record) => summarize(record, quorum))
     .filter(
       (summary) =>
@@ -348,11 +375,12 @@ export async function listOrganizationIntents(
         (member === undefined ||
           (!summary.superseded && summary.pendingMemberIds.includes(member))),
     );
+  const following = nextPhase(position.at, spec.policyIds.length);
   const next =
     page.next !== undefined
-      ? `${position.phase === "wallet" ? "w" : "q"}:${page.next}`
-      : position.phase === "wallet"
-        ? "q:"
+      ? `${phaseTag(position.at)}:${page.next}`
+      : following !== undefined
+        ? `${phaseTag(following)}:`
         : undefined;
   return Object.freeze({
     intents: Object.freeze(intents),
@@ -360,26 +388,69 @@ export async function listOrganizationIntents(
   });
 }
 
-/** A page cursor: `w:` or `q:` and Privy's own cursor for that listing (empty: its first page). */
-function readCursor(cursor: unknown): {
-  readonly phase: Phase;
+function phaseTag(at: Phase): string {
+  switch (at.phase) {
+    case "wallet":
+      return "w";
+    case "change":
+      return "c";
+    case "policy":
+      return `p${String(at.index)}`;
+    case "quorum":
+      return "q";
+  }
+}
+
+function nextPhase(at: Phase, policies: number): Phase | undefined {
+  switch (at.phase) {
+    case "wallet":
+      return { phase: "change" };
+    case "change":
+      return policies > 0 ? { phase: "policy", index: 0 } : { phase: "quorum" };
+    case "policy":
+      return at.index + 1 < policies
+        ? { phase: "policy", index: at.index + 1 }
+        : { phase: "quorum" };
+    case "quorum":
+      return undefined;
+  }
+}
+
+/**
+ * A page cursor: the listing's tag (`w`, `c`, `p<index>` or `q`), a colon and Privy's own cursor for that listing
+ * (empty: its first page).
+ */
+function readCursor(
+  cursor: unknown,
+  policies: number,
+): {
+  readonly at: Phase;
   readonly privyCursor?: string;
 } {
-  if (cursor === undefined) return { phase: "wallet" };
-  if (
-    typeof cursor !== "string" ||
-    cursor.length > 1_026 ||
-    !/^[wq]:[^\r\n]*$/u.test(cursor)
-  ) {
+  if (cursor === undefined) return { at: { phase: "wallet" } };
+  const match =
+    typeof cursor === "string" && cursor.length <= 1_030
+      ? /^(w|c|q|p(0|[1-9][0-9]{0,2})):([^\r\n]*)$/u.exec(cursor)
+      : null;
+  const index = match?.[2] !== undefined ? Number(match[2]) : undefined;
+  if (match === null || (index !== undefined && index >= policies)) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
       "cursor must be the previous page's next.",
     );
   }
-  const privyCursor = cursor.slice(2);
+  const tag = match[1];
+  const privyCursor = match[3] ?? "";
   return {
-    phase: cursor.startsWith("w:") ? "wallet" : "quorum",
+    at:
+      index !== undefined
+        ? { phase: "policy", index }
+        : tag === "w"
+          ? { phase: "wallet" }
+          : tag === "c"
+            ? { phase: "change" }
+            : { phase: "quorum" },
     ...(privyCursor.length > 0 ? { privyCursor } : {}),
   };
 }
@@ -395,7 +466,12 @@ function summarize(
   const members = [...new Set(quorum.userIds.map(canonicalPrivyUserId))];
   return Object.freeze({
     intentId: record.intentId,
-    kind: record.intentType === "KEY_QUORUM" ? "signers" : "signature",
+    kind:
+      record.intentType === "KEY_QUORUM"
+        ? "signers"
+        : record.intentType === "CHANGE"
+          ? "change"
+          : "signature",
     status: record.status,
     createdAtMs: record.createdAtMs,
     expiresAtMs: record.expiresAtMs,
