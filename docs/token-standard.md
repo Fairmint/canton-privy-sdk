@@ -109,6 +109,26 @@ tokenStandardPolicy({
 To accept another registry, check its templates yourself next to `defaults.accepts`, or return a list fetched from
 the registry on the server.
 
+### Checked on DevNet (1 Dec 2026)
+
+The ledger does not record a submission's disclosed-contract list, but each token-standard choice records the choice
+context it was given, and the registry discloses the contracts that context names. The templates behind every choice
+context on DevNet, read through Canton Ops:
+
+- **DA Utility Registry** (mint-offer accept, burn request, transfers through the allocation factory or the receiver's
+  preapproval, transfer-offer accept): only `InstrumentConfiguration`, `Credential` and `TransferRule`, all in
+  `DA_UTILITY_REGISTRY_DISCLOSURES`. No blocklist-shard template (CNTN does not set `checkBlockList`) and no Splice
+  template such as `FeaturedAppRight`.
+- **Canton Coin** (external-party transfers and transfer-instruction accepts): `AmuletRules` and `TransferPreapproval`,
+  plus context entries named `open-round`, `external-party-config-state` and `featured-app-right`, whose templates
+  Canton Ops cannot resolve, as it does not ingest those contracts. Their names match `OpenMiningRound`,
+  `ExternalPartyConfigState` and `FeaturedAppRight`, all in `AMULET_REGISTRY_DISCLOSURES`.
+- The factory or offer contract a choice runs on (`AllocationFactory`, `TransferPreapproval`, `ExternalPartyAmuletRules`)
+  and holdings the party cannot see are disclosed outside the choice context, so this check cannot confirm them; the
+  lists keep them.
+- Other CIP-56 registries active on DevNet, which the default refuses unless the app sets this hook:
+  `WrappedAssets-v01` (V1 transfers) and Fairmint's `EquityTokens` (V2 transfers).
+
 ## App rules
 
 `allowChoices(rules)` is a deny-by-default policy over the app's rules; `tokenStandardPolicy({ rules })` adds them to
