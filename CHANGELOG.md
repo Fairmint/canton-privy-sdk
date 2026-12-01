@@ -48,6 +48,26 @@ README's organization section lists what was verified ("Verified on DevNet").
 
 ### Developer experience
 
+- **Browser facade** (`/browser`): `connectCantonPrivy({ url, getHeaders?, fetch? })` reads the route's `GET` config
+  (protocol, version, audience, network; cached) and gives `listParties`, `onboard` and `connect` from one URL.
+  `userWallet({ user, signRawHash, confirm })` finds the user's Privy `canton` wallet (react-auth or Expo user), keeps
+  its `walletId`, and throws `NO_CANTON_WALLET` when there is none.
+- **Breaking**: removed `isPrivyCantonEmbeddedWallet`, `privyCantonEmbeddedWallets`,
+  `hasLinkedPrivyCantonEmbeddedWallet`, `pickPrivyCantonWallet` and `createCantonPrivyUserWallet`: use `userWallet`.
+- **Breaking**: the session's `asWalletOption()` and `CantonPrivyWalletOption` are gone. A session is a
+  `CantonPrivySessionLike`: `connect()` (login, wallet, party, provider in one call), `restore()` (silent recovery,
+  resolves the provider or null), `dispose()` and `live` (`subscribe`, `getProvider`, `getRetainKey`). The hook state
+  takes an optional `login`.
+- **Breaking**: `CantonPrivyStorageLike` methods may answer with a promise, so React Native's `AsyncStorage` plugs in. A
+  read that throws, rejects or takes over 2 seconds is empty.
+- **`/react`**: `useCantonPrivy({ url, confirm?, storageKey? })` returns `{ snapshot, connect, onboard, provider, error }`
+  over `@privy-io/react-auth` 3.52; `useConfirmQueue()` returns `{ current, approve, reject }`. New optional peers
+  `react` (>=18 <20); `@privy-io/react-auth` is now >=3.52.1 <4.
+- **`/expo`**: the same hooks over `@privy-io/expo` 0.80, and `installCantonPrivyExpoCrypto()`, which fills a missing
+  `crypto.subtle.digest` (SHA-256 only) and Ed25519 `importKey`/`verify`, never replacing an existing implementation.
+  New optional peers `@privy-io/expo` (>=0.80.0 <0.81.0) and `@noble/curves` (>=1.9.7 <2).
+- `package.json` exports `./package.json`.
+
 ## 0.2.0-rc.0
 
 The 1.0 contract (Phase 0): every public name is final, the surface is cut to what 1.0 keeps, errors follow one model,
