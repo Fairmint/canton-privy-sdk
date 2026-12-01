@@ -1,15 +1,16 @@
 /**
- * Reads a prepared transaction back as the Ledger API command that produced it, and the registry contracts it consumes,
- * for the browser's organization-ticket check. Not a package entry point. Only the browser entry reaches it (it loads
- * `@canton-network/core-ledger-proto`, the protobuf messages `@fairmint/canton-protocol/transaction` already hashes
- * with, at the version canton-protocol pins); the root never does (`scripts/check-entry-boundaries.mjs`).
+ * Reads a prepared transaction back as the Ledger API commands that produced it, the registry contracts it consumes and
+ * its metadata, for the browser's organization-ticket check (and, later, the signer and Wallet Gateway driver). Not a
+ * package entry point. Only the browser entry reaches it (it loads `@canton-network/core-ledger-proto`, the protobuf
+ * messages `@fairmint/canton-protocol/transaction` already hashes with, at the version canton-protocol pins); the root
+ * never does (`scripts/check-entry-boundaries.mjs`).
  *
  * Call it only on a transaction whose hash was recomputed and matched (`checkPreparedTransaction`): the hashing library
  * refuses any field its scheme does not cover, so everything read here is what the party signs.
  *
- * - The commands are the transaction's root nodes, in order (today exactly one root): an exercise as an `ExerciseCommand`, a create as a
- *   `CreateCommand`, with the node's own arguments in the Ledger JSON API's encoding. A template is named
- *   `#<package name>:<module>:<entity>` (the node carries its package name). An interface exercise is named by the
+ * - The commands are the transaction's root nodes, in order (1 to 8; a fetch or rollback root is refused): an exercise
+ *   (consuming or not) as an `ExerciseCommand`, a create as a `CreateCommand`, with the node's own arguments in the
+ *   Ledger JSON API's encoding. A template is named `#<package name>:<module>:<entity>` (the node carries its package name). An interface exercise is named by the
  *   interface, as node-sdk's commands name it: a token-standard interface the token-wallet reader knows by its
  *   `#<package name>` reference, any other by its package ID. The transaction names an interface's package by ID only,
  *   so a known interface is recognised by its module and entity name (as node-sdk recognises registry templates); its
@@ -23,9 +24,12 @@
 import {
   PreparedTransaction,
   type Identifier,
+  type Metadata as PreparedTransactionProtoMetadata,
   type Metadata_InputContract,
+  type DamlTransaction_Node,
   type Value,
 } from "@canton-network/core-ledger-proto";
+import type { PreparedTransactionMetadata } from "@fairmint/canton-protocol/transaction";
 
 import type { Cip103Command } from "../core/cip103-types.js";
 import { base64ToBytes } from "../core/encoding.js";
@@ -63,19 +67,32 @@ const MAX_DATE_DAYS = 2_932_896;
 type Json =
   string | boolean | null | readonly Json[] | { readonly [key: string]: Json };
 
-/** What a transaction says: its commands (one per root node, in order), and the registry contracts it consumes. */
+/** The most root nodes a transaction may have: as many commands as one submission carries. */
+export const MAX_PREPARED_ROOTS = 8;
+
+/**
+ * What a transaction says: its commands (one per root node, in order, 1 to {@link MAX_PREPARED_ROOTS}), the registry
+ * contracts it consumes, and its metadata.
+ */
 export interface PreparedCommands {
   readonly commands: readonly [Cip103Command, ...Cip103Command[]];
   readonly knownContracts: CantonKnownContracts;
+  readonly metadata: PreparedTransactionMetadata;
 }
 
 class Unreadable extends Error {}
 
 /**
- * The prepared transaction (the JSON API's base64) read back as its commands and the known contracts it consumes, or
- * null when it is not exactly one root create or exercise whose values read (a record field without its label, a time
- * out of Daml's range, deeper than {@link MAX_VALUE_DEPTH}, larger than a command the backend accepts). Today a
- * transaction with more than one root is refused (null). Never throws.
+ * The prepared transaction (the JSON API's base64) read back as its commands (one per root node, in order), the known
+ * contracts it consumes and its metadata, or null when it is not 1 to {@link MAX_PREPARED_ROOTS} root creates and
+ * exercises whose values read: no root, more than {@link MAX_PREPARED_ROOTS}, a fetch or rollback root (no command
+ * produces one), a root ID that names no node or more than one, a value it cannot write (a record field without its
+ * label, a time out of Daml's range, deeper than {@link MAX_VALUE_DEPTH}, larger than a command the backend accepts).
+ * Never throws. A signer refuses null as `UNSUPPORTED_TRANSACTION`; a caller whose product allows fewer commands (the
+ * organization ticket check: exactly one) checks `commands.length` itself.
+ *
+ * TODO(canton-protocol 0.2.0): decode with canton-protocol's `decodePreparedTransaction` instead of
+ * `@canton-network/core-ledger-proto` directly, once it is published.
  */
 export function readPreparedCommands(
   preparedTransaction: string,
@@ -85,49 +102,87 @@ export function readPreparedCommands(
       base64ToBytes(preparedTransaction),
     );
     const transaction = decoded.transaction;
-    if (!transaction || transaction.roots.length !== 1) return null;
-    const [rootId] = transaction.roots;
-    const roots = transaction.nodes.filter((node) => node.nodeId === rootId);
-    if (roots.length !== 1) return null;
-    const versioned = roots[0]?.versionedNode;
-    if (versioned?.oneofKind !== "v1") return null;
-    const node = versioned.v1.nodeType;
-    let command: unknown;
-    if (node.oneofKind === "exercise") {
-      const exercise = node.exercise;
-      const templateId =
-        exercise.interfaceId !== undefined
-          ? interfaceReference(exercise.interfaceId)
-          : templateReference(exercise.packageName, exercise.templateId);
-      command = {
-        ExerciseCommand: {
-          templateId,
-          contractId: exercise.contractId,
-          choice: exercise.choiceId,
-          choiceArgument: toJson(exercise.chosenValue, MAX_VALUE_DEPTH),
-        },
-      };
-    } else if (node.oneofKind === "create") {
-      const create = node.create;
-      command = {
-        CreateCommand: {
-          templateId: templateReference(create.packageName, create.templateId),
-          createArguments: toJson(create.argument, MAX_VALUE_DEPTH),
-        },
-      };
-    } else {
+    if (
+      !transaction ||
+      transaction.roots.length === 0 ||
+      transaction.roots.length > MAX_PREPARED_ROOTS ||
+      new Set(transaction.roots).size !== transaction.roots.length
+    ) {
       return null;
     }
-    const parsed = parseCip103Command(command);
-    if (!parsed) return null;
+    const commands: Cip103Command[] = [];
+    for (const rootId of transaction.roots) {
+      const roots = transaction.nodes.filter((node) => node.nodeId === rootId);
+      if (roots.length !== 1) return null;
+      const command = commandOf(roots[0]?.versionedNode);
+      if (!command) return null;
+      commands.push(command);
+    }
+    const [first, ...rest] = commands;
+    if (!first) return null;
     return Object.freeze({
-      commands: Object.freeze([parsed] as const),
+      commands: Object.freeze([first, ...rest] as const),
       knownContracts: knownContractsOf(decoded.metadata?.inputContracts ?? []),
+      metadata: metadataOf(decoded.metadata),
     });
   } catch {
     // An unreadable value (Unreadable), or bytes the hashing library accepted but this decoder does not.
     return null;
   }
+}
+
+/** A root node as the command that produced it: a create or an exercise; null for a fetch, a rollback or anything else. */
+function commandOf(
+  versioned: DamlTransaction_Node["versionedNode"] | undefined,
+): Cip103Command | null {
+  if (versioned?.oneofKind !== "v1") return null;
+  const node = versioned.v1.nodeType;
+  let command: unknown;
+  if (node.oneofKind === "exercise") {
+    const exercise = node.exercise;
+    const templateId =
+      exercise.interfaceId !== undefined
+        ? interfaceReference(exercise.interfaceId)
+        : templateReference(exercise.packageName, exercise.templateId);
+    command = {
+      ExerciseCommand: {
+        templateId,
+        contractId: exercise.contractId,
+        choice: exercise.choiceId,
+        choiceArgument: toJson(exercise.chosenValue, MAX_VALUE_DEPTH),
+      },
+    };
+  } else if (node.oneofKind === "create") {
+    const create = node.create;
+    command = {
+      CreateCommand: {
+        templateId: templateReference(create.packageName, create.templateId),
+        createArguments: toJson(create.argument, MAX_VALUE_DEPTH),
+      },
+    };
+  } else {
+    return null;
+  }
+  return parseCip103Command(command);
+}
+
+/**
+ * The transaction's metadata, read as canton-protocol's `verifyPreparedTransaction` reads it (times as int64), so it is
+ * the metadata the hash commits to.
+ */
+function metadataOf(
+  metadata: PreparedTransactionProtoMetadata | undefined,
+): PreparedTransactionMetadata {
+  const maxRecordTime = metadata?.maxRecordTime;
+  return Object.freeze({
+    actAs: Object.freeze([...(metadata?.submitterInfo?.actAs ?? [])]),
+    commandId: metadata?.submitterInfo?.commandId ?? "",
+    synchronizerId: metadata?.synchronizerId ?? "",
+    preparationTimeMicros: BigInt.asIntN(64, metadata?.preparationTime ?? 0n),
+    ...(maxRecordTime !== undefined
+      ? { maxRecordTimeMicros: BigInt.asIntN(64, maxRecordTime) }
+      : {}),
+  });
 }
 
 function templateReference(
