@@ -585,13 +585,28 @@ describe("onboarding with recovery", () => {
     expect(setup.ops).toEqual([]);
   });
 
-  it("trims the hint exactly as deriveCantonPrivyPartyId does, and refuses the hints it refuses", async () => {
+  it("checks the hint exactly as deriveCantonPrivyPartyId does, and refuses the hints it refuses", async () => {
     const setup = await userSetup();
-    const derived = deriveCantonPrivyPartyId(setup.key.publicKeyDer, " alice ");
+    const derived = deriveCantonPrivyPartyId(setup.key.publicKeyDer, "alice");
     expect(derived).toBe(setup.key.partyId);
-    await expect(
-      setup.onboard({ partyHint: " alice " }),
-    ).resolves.toMatchObject({ partyId: derived, outcome: "created" });
+    // A hint with surrounding whitespace is refused, never trimmed: the app trims what the user typed.
+    for (const spaced of [" alice ", "alice ", "\talice"]) {
+      expect(() =>
+        deriveCantonPrivyPartyId(setup.key.publicKeyDer, spaced),
+      ).toThrow(/must not start or end with whitespace/u);
+      await expect(setup.onboard({ partyHint: spaced })).rejects.toMatchObject({
+        code: "INVALID_SIGNING_REQUEST",
+        phase: "input",
+        message: expect.stringMatching(
+          /must not start or end with whitespace/u,
+        ),
+      });
+    }
+    expect(setup.ops).toEqual([]);
+    await expect(setup.onboard({ partyHint: "alice" })).resolves.toMatchObject({
+      partyId: derived,
+      outcome: "created",
+    });
     for (const hint of ["a\nb", "a\rb", "x".repeat(257), "   "]) {
       let thrown: unknown;
       try {
@@ -662,6 +677,7 @@ describe("onboarding with recovery", () => {
         [undefined, /partyHint is required/u],
         ["", /partyHint is invalid/u],
         ["   ", /partyHint is invalid/u],
+        [" alice ", /must not start or end with whitespace/u],
         ["a::b", /separator/u],
         // The party ID's other rules, checked without the key, so before any wallet is looked up or created.
         ["trésor", /may hold only ASCII letters/u],
@@ -709,7 +725,6 @@ describe("onboarding with recovery", () => {
       "acme:",
       "trésor",
       "x".repeat(186),
-      ` ${"x".repeat(186)} `,
       "x".repeat(256),
       "a:",
       "tab\there",
@@ -717,8 +732,7 @@ describe("onboarding with recovery", () => {
     ]) {
       let expected: unknown;
       try {
-        // The backend trims the hint (readManagedPartyHint's identifier rule), then holds it to canton-protocol's.
-        buildExternalPartyId(partyHint.trim(), key.fingerprint);
+        buildExternalPartyId(partyHint, key.fingerprint);
       } catch (error) {
         expected = error;
       }
@@ -747,18 +761,13 @@ describe("onboarding with recovery", () => {
       expect((cause as Error).message).toBe((expected as Error).message);
       refused += 1;
     }
-    expect(refused).toBe(8);
+    expect(refused).toBe(7);
     expect(adapter.findWalletByExternalId).not.toHaveBeenCalled();
     expect(adapter.createWallet).not.toHaveBeenCalled();
     // The hints it accepts reach the wallet lookup: the hint check refuses nothing the party ID would accept.
-    for (const partyHint of [
-      "x".repeat(185),
-      ` ${"x".repeat(185)} `,
-      "a:b",
-      "with space",
-    ]) {
+    for (const partyHint of ["x".repeat(185), "a:b", "with space"]) {
       expect(() =>
-        buildExternalPartyId(partyHint.trim(), key.fingerprint),
+        buildExternalPartyId(partyHint, key.fingerprint),
       ).not.toThrow();
       await expect(
         onboardManagedParty({
@@ -771,7 +780,7 @@ describe("onboarding with recovery", () => {
         }),
         partyHint,
       ).resolves.toMatchObject({
-        partyId: `${partyHint.trim()}::${key.fingerprint}`,
+        partyId: `${partyHint}::${key.fingerprint}`,
       });
     }
     expect(adapter.findWalletByExternalId).toHaveBeenCalled();
@@ -805,9 +814,10 @@ describe("party hint helpers", () => {
     expect(() => deriveCantonPrivyPartyId(key.publicKeyDer, "a::b")).toThrow(
       /separator/u,
     );
-    expect(deriveCantonPrivyPartyId(key.publicKeyDer, " alice\t")).toBe(
-      key.partyId,
-    );
+    // Surrounding whitespace is refused, never trimmed.
+    expect(() =>
+      deriveCantonPrivyPartyId(key.publicKeyDer, " alice\t"),
+    ).toThrow(/must not start or end with whitespace/u);
     // Canton's hint limit: 185 characters, so the party ID fits in 255.
     expect(
       deriveCantonPrivyPartyId(key.publicKeyDer, "a".repeat(185)),

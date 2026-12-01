@@ -1621,7 +1621,12 @@ describe("the party step", () => {
       status: "refused",
       reason: "unknown-party",
     });
+    // A hint is never trimmed: the listed hint exactly.
     await expect(t.session.choose(` ${oldHint} `)).resolves.toEqual({
+      status: "refused",
+      reason: "unknown-party",
+    });
+    await expect(t.session.choose(oldHint)).resolves.toEqual({
       status: "done",
     });
     expect(t.session.getSnapshot()).toMatchObject({

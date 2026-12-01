@@ -35,6 +35,10 @@ import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,
 } from "../internal/keys.js";
+import {
+  hasSurroundingWhitespace,
+  PARTY_HINT_WHITESPACE_MESSAGE,
+} from "../internal/identifier.js";
 import { DEFAULT_PREPARED_TTL_MS } from "../internal/lifetime.js";
 import { parseCantonPrivyOperationReceipt } from "../internal/operation.js";
 import type { Cip103SigningSeam } from "./core.js";
@@ -56,10 +60,17 @@ const SUGGESTED_HINT_LOOKUPS = 4;
 const MAX_SUGGESTION_BATCHES = 4;
 
 /**
- * `partyHint` as onboarding accepts it: trimmed, bounded, without `::`, and a hint canton-protocol's
+ * `partyHint` as onboarding accepts it: no leading or trailing whitespace (refused, never trimmed), bounded, without `::`, and a hint canton-protocol's
  * `buildExternalPartyId` accepts (Daml-LF Party characters, no trailing `:`, at most 185 characters).
  */
 function validatePartyHint(value: unknown, publicKeyDer: string): string {
+  if (hasSurroundingWhitespace(value)) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      PARTY_HINT_WHITESPACE_MESSAGE,
+    );
+  }
   const partyHint = validateIdentifier(value, "partyHint");
   if (partyHint.includes("::")) {
     throw new CantonPrivyError(

@@ -461,8 +461,8 @@ export function choose<TWallet extends PrivyCantonBrowserWallet>(
   if (session.context === null || rows === null) {
     return Promise.resolve(refused("not-loaded"));
   }
-  const trimmed = typeof hint === "string" ? hint.trim() : "";
-  const row = rows.find((candidate) => candidate.partyHint === trimmed);
+  // The listed hint exactly: a hint is never trimmed.
+  const row = rows.find((candidate) => candidate.partyHint === hint);
   if (!row) return Promise.resolve(refused("unknown-party"));
   // A `missing` row is looked up again, not refused up front: the party may have appeared since.
   return runStep(session, "choose-party", async (scope) => {
@@ -473,14 +473,14 @@ export function choose<TWallet extends PrivyCantonBrowserWallet>(
       session,
       row,
       scope.resumed(
-        await lookUpHint(session, wallet, trimmed, "choose-party", scope),
+        await lookUpHint(session, wallet, hint, "choose-party", scope),
       ),
     );
     if (resolved === "missing-party") return resolved;
     await settleChoice(
       session,
       wallet,
-      trimmed,
+      hint,
       { partyId: resolved, recovered: true },
       false,
       scope,
@@ -515,14 +515,15 @@ export function create<TWallet extends PrivyCantonBrowserWallet>(
   }
   const blocker = createBlocker(session, hint);
   if (blocker !== null) return Promise.resolve(refused(blocker));
-  const trimmed = hint.trim();
+  // createBlocker refused a hint with surrounding whitespace: the hint is used exactly as given.
+  const partyHint = hint;
   return runStep(session, "create-party", async (scope) => {
     const wallet = selectedWallet(session);
     const ctx = session.context;
     if (!wallet || !ctx) throw new Superseded();
     const onboarded = scope.resumed(
-      await onboardHint(session, wallet, ctx, trimmed, scope),
+      await onboardHint(session, wallet, ctx, partyHint, scope),
     );
-    await settleChoice(session, wallet, trimmed, onboarded, true, scope);
+    await settleChoice(session, wallet, partyHint, onboarded, true, scope);
   });
 }
