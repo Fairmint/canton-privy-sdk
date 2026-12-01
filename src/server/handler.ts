@@ -7,7 +7,10 @@ import {
   CantonPrivyError,
   isCantonPrivyErrorCategory,
 } from "../core/errors.js";
-import type { CantonPrivyOperation } from "../core/policy-types.js";
+import type {
+  CantonPrivyOperation,
+  CantonPrivyPolicyDecision,
+} from "../core/policy-types.js";
 import { CIP103_ERROR_CODES as CODES } from "../core/rpc-errors.js";
 import {
   PROTOCOL_VERSION,
@@ -16,6 +19,7 @@ import {
 } from "../core/wire.js";
 import { isBoundedIdentifier, isRecord } from "../internal/cip103.js";
 import type { BackendContext } from "./backend/context.js";
+import { decision } from "./backend/decisions.js";
 import { createHandle } from "./backend/dispatch.js";
 import type {
   CantonPrivyRpcResponse,
@@ -123,6 +127,7 @@ export function createServerRpc<TCaller>(
       readonly data?: Readonly<Record<string, unknown>>;
       readonly cause?: unknown;
       readonly headers?: Readonly<Record<string, string>>;
+      readonly decisions?: readonly CantonPrivyPolicyDecision[];
     } = {},
   ): Refusal => {
     const category = extra.data?.["category"];
@@ -135,6 +140,9 @@ export function createServerRpc<TCaller>(
       status,
       ...(isCantonPrivyErrorCategory(category) ? { category } : {}),
       ...(extra.cause !== undefined ? { cause: extra.cause } : {}),
+      ...(extra.decisions !== undefined
+        ? { decisions: Object.freeze([...extra.decisions]) }
+        : {}),
     });
     const refusal: Refusal = {
       status,
@@ -161,12 +169,15 @@ export function createServerRpc<TCaller>(
     return undefined;
   };
 
-  /** `policy.writes`, deny by default: a refusal unless it answered exactly true. */
+  /**
+   * `policy.writes`, deny by default: a refusal unless it answered exactly true. An allow is the first decision of the
+   * request's trace, which the backend continues.
+   */
   const gateWrites = async (
     caller: TCaller,
     op: CantonPrivyOperation,
     context: Context,
-  ): Promise<Refusal | undefined> => {
+  ): Promise<Refusal | readonly CantonPrivyPolicyDecision[]> => {
     let allowed: unknown;
     try {
       allowed = await options.policy.writes(caller, op);
@@ -176,16 +187,19 @@ export function createServerRpc<TCaller>(
         500,
         CODES.internalError,
         "The write policy failed.",
-        { cause },
+        { cause, decisions: [decision("writes", { code: "THREW" })] },
       );
     }
-    if (allowed === true) return undefined;
+    if (allowed === true) return [decision("writes")];
     return refuse(
       context,
       400,
       CODES.invalidInput,
       "Writes are not allowed for this caller.",
-      { data: { category: "not-allowed" } },
+      {
+        data: { category: "not-allowed" },
+        decisions: [decision("writes", { code: "DENIED" })],
+      },
     );
   };
 
@@ -334,13 +348,17 @@ export function createServerRpc<TCaller>(
           ),
         );
       }
+      let decisions: readonly CantonPrivyPolicyDecision[] = [];
       if (write) {
-        const refused = await gateWrites(caller, op, context);
-        if (refused !== undefined) return json(refused);
+        const gate = await gateWrites(caller, op, context);
+        if (isRefusal(gate)) return json(gate);
+        decisions = gate;
       }
 
       dispatched = true;
-      return json(await backend(body, caller, { signal: request.signal }));
+      return json(
+        await backend(body, caller, { signal: request.signal, decisions }),
+      );
     } catch (cause) {
       // The backend answers its own errors, so this is the server's own failure. After hand-off the outcome is not
       // the server's to call, so `submitted` is left out there.
@@ -372,15 +390,18 @@ export function createServerRpc<TCaller>(
     const op = context.op as CantonPrivyOperation;
     const subject = ctx.subjectOf(caller);
     if (subject !== undefined) context.subject = subject;
+    let decisions: readonly CantonPrivyPolicyDecision[] = [];
     if (isWrite(op)) {
-      const refused = await gateWrites(caller, op, context);
-      if (refused !== undefined) return withoutHeaders(refused);
+      const gate = await gateWrites(caller, op, context);
+      if (isRefusal(gate)) return withoutHeaders(gate);
+      decisions = gate;
     }
-    return backend(
-      body,
-      caller,
-      callOptions?.signal !== undefined ? { signal: callOptions.signal } : {},
-    );
+    return backend(body, caller, {
+      decisions,
+      ...(callOptions?.signal !== undefined
+        ? { signal: callOptions.signal }
+        : {}),
+    });
   }
 
   return { handle, call };

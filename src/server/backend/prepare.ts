@@ -39,6 +39,7 @@ import type { BackendContext, Cip103SubmissionState } from "./context.js";
 import { ledgerFailure } from "./errors.js";
 import { CLOCK_SKEW_MS } from "./options.js";
 import { assertActor, currentSignersDigest } from "./organization-op.js";
+import { recordDecision, tracedStep } from "./decisions.js";
 import type { CantonLedgerPort } from "./ports.js";
 
 /** A Canton prepared-transaction hash: SHA-256, 32 bytes, as hex. */
@@ -135,12 +136,14 @@ export async function prepare<TAuth>(
     }
     requestedTtlMs = organizationParam["ttlMs"] as number | undefined;
     // Deny by default, before the command policy and its reads.
-    await assertActor(ctx, organization, {
-      caller: auth,
-      account,
-      action: "propose",
-      kind: "transaction",
-    });
+    await tracedStep(ctx, "organization.actor", () =>
+      assertActor(ctx, organization, {
+        caller: auth,
+        account,
+        action: "propose",
+        kind: "transaction",
+      }),
+    );
     // The signers it is prepared under: its execute is refused once they change.
     signers = await currentSignersDigest(
       ctx,
@@ -486,6 +489,7 @@ export async function assertCommandAllowed<TAuth>(
   try {
     decision = await commandPolicy.check(input);
   } catch (error) {
+    recordDecision(ctx, "commands", { code: "THREW" });
     throw fail(
       CODES.internalError,
       "The command policy failed.",
@@ -495,10 +499,17 @@ export async function assertCommandAllowed<TAuth>(
   }
   // Deny wins: anything but exactly `{ allow: true }` refuses.
   if (!isRecord(decision) || decision["allow"] !== true) {
-    if (refusal) throw refusal();
     const denial = isRecord(decision) ? decision : {};
     const code = denial["code"];
     const reason = readCip103Reason(denial["reason"]);
+    recordDecision(ctx, "commands", {
+      code:
+        code === "DISCLOSED_CONTRACT_REFUSED" || code === "POLICY_DENIED"
+          ? code
+          : "DENIED",
+      reason,
+    });
+    if (refusal) throw refusal();
     throw fail(
       CODES.invalidInput,
       "Command not allowed.",
@@ -515,15 +526,19 @@ export async function assertCommandAllowed<TAuth>(
     );
   }
   const replaced = decision["replaceDisclosedContracts"];
-  if (replaced === undefined) return undefined;
-  const parsed = parseCip103DisclosedContracts(replaced);
-  if (!parsed) {
+  const parsed =
+    replaced === undefined
+      ? undefined
+      : parseCip103DisclosedContracts(replaced);
+  if (parsed === null) {
+    recordDecision(ctx, "commands", { code: "INVALID" });
     throw fail(
       CODES.internalError,
       "The command policy's disclosed contracts are invalid.",
       { submitted: false },
     );
   }
+  recordDecision(ctx, "commands");
   return parsed;
 }
 

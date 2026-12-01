@@ -7,6 +7,7 @@ import type {
   CantonPrivyOperation,
   CantonPrivyOrganizationOperationKind,
   CantonPrivyPolicy,
+  CantonPrivyPolicyDecision,
 } from "../../core/policy-types.js";
 import type { CantonPrivyRpcRequest } from "../../core/wire.js";
 import { MAX_PREPARED_TTL_MS } from "../../internal/lifetime.js";
@@ -91,6 +92,12 @@ export interface CantonPrivyServerErrorEvent {
   readonly subject?: string;
   /** What threw, when something did (the ledger port, a policy hook, `authenticate`). Server logs only. */
   readonly cause?: unknown;
+  /**
+   * Set when a policy step refused the request: every step asked, in evaluation order (`writes`, `account`,
+   * `organization.actor`, `party.allow` or `party.allocate`, `commands`), the last one the refusal. Holds no caller,
+   * account, command, token or hook error; a refusal's `reason` is the one the caller is sent.
+   */
+  readonly decisions?: readonly CantonPrivyPolicyDecision[];
 }
 
 /**

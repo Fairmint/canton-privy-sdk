@@ -35,6 +35,7 @@ import {
   supersededOperation,
 } from "./organization-op.js";
 import { assertCommandAllowed, type CommandCheck } from "./prepare.js";
+import { tracedStep } from "./decisions.js";
 
 /**
  * Execute's check of the transaction's times against the operation (a forged or buggy token), the first field that
@@ -289,13 +290,15 @@ export async function execute<TAuth>(
             throw superseded;
           }
           try {
-            await assertActor(ctx, organization, {
-              caller: auth,
-              account,
-              action: "execute",
-              kind: "transaction",
-              operationId: operation.operationId,
-            });
+            await tracedStep(ctx, "organization.actor", () =>
+              assertActor(ctx, organization, {
+                caller: auth,
+                account,
+                action: "execute",
+                kind: "transaction",
+                operationId: operation.operationId,
+              }),
+            );
             // The command policy in force now decides too, not only the one at prepare: removing an action (or a
             // rule that now denies) fails proposals still pending, before the claim.
             await assertCommandAllowed(

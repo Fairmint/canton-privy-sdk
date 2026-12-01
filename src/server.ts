@@ -10,6 +10,10 @@ export {
   type CantonPrivyReplayStore,
   createInMemoryCantonPrivyReplayStore,
 } from "./server/backend/replay-store.js";
+export {
+  cantonPrivyReplayStoreContract,
+  type CantonPrivyReplayStoreContractTest,
+} from "./server/backend/replay-store-contract.js";
 export type {
   CantonHashingScheme,
   CantonLedgerPort,
@@ -44,6 +48,9 @@ export type {
   CantonPrivyPartyAllowInput,
   CantonPrivyPartyAllocateInput,
   CantonPrivyPartyAllocatedEvent,
+  CantonPrivyPolicyDecision,
+  CantonPrivyPolicyRefusalCode,
+  CantonPrivyPolicyStep,
 } from "./core/policy-types.js";
 export {
   createInMemoryCantonPrivyRateLimiter,
