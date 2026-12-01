@@ -71,6 +71,7 @@
     "conformance:ts-server": "npm run build && node scripts/conformance-ts-server.mjs",
     "docs:vectors": "npm run build && node --experimental-strip-types scripts/docs-vectors.mjs write",
     "docs:vectors:check": "npm run build && node --experimental-strip-types scripts/docs-vectors.mjs check",
+    "docs:sizes": "npm run build && node scripts/docs-sizes.mjs",
     "format": "prettier --check .",
     "format:fix": "prettier --write .",
     "pack:check": "npm pack --dry-run --json",
