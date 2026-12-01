@@ -10,7 +10,10 @@ import {
   MAX_MESSAGE_DISPLAY_LENGTH,
   type Show,
 } from "./intent-text.js";
-import { describeTokenWalletCommand } from "./intent-token-wallet.js";
+import {
+  type DescribedCommand,
+  describeTokenWalletCommand,
+} from "./intent-token-wallet.js";
 import type { CantonPrivyPreparedOperation } from "./wire.js";
 
 export interface CantonPrivyApprovalPrompt {
@@ -124,9 +127,39 @@ export interface CantonKnownTransferOffer {
   readonly memo?: string | null;
 }
 
+/**
+ * An app's own words for one of its own choices: when an exercise command names this template and choice, the approval
+ * shows what `describe` returns for its choice argument instead of the raw command. An `allowChoices` rule with a
+ * `templateId`, a `choice` and a `describe` is also a describer (extra fields are ignored); a rule's `choice` is
+ * optional, so a whole rules array is not one at the type level: pass the exercise rules that carry `describe`.
+ *
+ * `templateId` is matched exactly against the command's: the package-name reference (`#name:Module:Entity`) matches
+ * only a command written with that reference, and `{ packageId, module, entity }` only a command written with that
+ * package id. `describe` must be lossless for amounts and parties: the app's dialog is the only consent.
+ */
+export interface CantonChoiceDescriber {
+  readonly templateId:
+    | `#${string}:${string}:${string}`
+    | {
+        readonly packageId: string;
+        readonly module: string;
+        readonly entity: string;
+      };
+  readonly choice: string;
+  describe(argument: unknown): CantonPrivyApprovalPrompt;
+}
+
 /** The options of {@link describeCantonPrivySigningIntent}. */
 export interface DescribeCantonPrivySigningIntentOptions {
   readonly knownContracts?: CantonKnownContracts;
+  /**
+   * The app's describers for its own choices (see {@link CantonChoiceDescriber}). They apply only to exercise commands
+   * the SDK itself would show as raw JSON, and never to a Splice (token standard, Amulet) or DA Utility Registry
+   * template or a token-standard choice, so an app cannot relabel a token transfer. The first describer with a
+   * `describe` that matches is used. One that throws or returns anything but a valid prompt is not used: the command
+   * is shown as raw JSON.
+   */
+  readonly describers?: readonly CantonChoiceDescriber[];
 }
 
 /**
@@ -135,7 +168,9 @@ export interface DescribeCantonPrivySigningIntentOptions {
  * described with what it moves and to whom: amounts, instruments (with their admin), the sender or receiver in full,
  * the memo or burn reference, a preapproval's admin and instruments. Pass `knownContracts` (node-sdk's
  * `wallet.loadState()`) to describe an accept, reject, withdraw, cancel or lock release by the contract it acts on.
- * Any other command shows its raw JSON, so an unrecognized command is never shown as something harmless.
+ * Pass `describers` to describe the app's own choices in its own words. Any other command shows its raw JSON, so an
+ * unrecognized command is never shown as something harmless. A transaction of several commands (at most 8) shows one
+ * section per command, in order, each opening with a `Command i of n` line.
  *
  * `details` has the same content as labelled lines, for an app's own dialog, and `lines` the same again as
  * `[label, value]` pairs.
@@ -198,62 +233,355 @@ export function describeCantonPrivySigningIntent(
       marks,
     );
   }
-  // One command is described by what it does. A list is shown raw for now, in order.
-  const [only, ...rest] = intent.commands;
-  const described =
-    rest.length === 0
-      ? describeTokenWalletCommand(
-          parseCantonTokenCommand(only),
-          intent.partyId,
-          options.knownContracts,
-          show,
-        )
-      : null;
-  if (described) {
+  if (intent.commands.length > MAX_INTENT_COMMANDS) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      `A transaction has at most ${String(MAX_INTENT_COMMANDS)} commands, so this one cannot be approved.`,
+    );
+  }
+  // Each command is described by what it does: the SDK's own description of a token-wallet action, else the app's
+  // describer for its own choice, else its raw JSON.
+  const sections = intent.commands.map((command) =>
+    describeCommand(command, intent.partyId, options, show, marks),
+  );
+  const [first] = sections;
+  if (sections.length === 1 && first?.kind === "described") {
     return prompt(
-      described.title,
-      described.summary,
+      first.title,
+      first.summary,
       [
-        ...described.details,
+        ...first.details,
         ...submissionLines(intent, show),
         { label: "Party", value: show(intent.partyId) },
         { label: "Expires", value: show(intent.prepared.expiresAt) },
       ],
-      described.buttonText,
+      first.buttonText,
       marks,
     );
   }
-  let raw: string;
-  try {
-    raw = JSON.stringify(rest.length === 0 ? only : intent.commands) ?? "null";
-  } catch {
-    raw = "(unreadable command)";
+  if (sections.length === 1 && first?.kind === "raw") {
+    return prompt(
+      "Approve Canton transaction",
+      marks.hidden
+        ? "The wallet cannot describe this command, and it contains hidden characters (shown as \\u{...}). Review it before you approve."
+        : "The wallet cannot describe this command. Review it before you approve.",
+      [
+        { label: "Party", value: show(intent.partyId) },
+        { label: "Command", value: first.command },
+        {
+          label: "Disclosed contracts",
+          value: String(intent.disclosedContracts.length),
+        },
+        ...submissionLines(intent, show),
+        { label: "Expires", value: show(intent.prepared.expiresAt) },
+      ],
+      "Approve",
+      marks,
+    );
   }
-  // The whole command is shown (in the description and in `details`), with hidden characters and unusual whitespace
-  // marked. A command too large to show in full is refused (`lossless` throws).
-  const command = lossless(raw, marks, {
-    max: MAX_GENERIC_COMMAND_LENGTH,
-    tooLarge:
-      "The command is too large to show in full, so it cannot be approved.",
-  });
+  // Several commands: one section per command, in order. Each opens with a `Command i of n` line, so a section's lines
+  // never read as another's.
+  const count = String(sections.length);
+  const raw = sections.flatMap((section, index) =>
+    section.kind === "raw" ? [String(index + 1)] : [],
+  );
+  const lines = sections.flatMap(
+    (section, index): CantonPrivyApprovalDetail[] => {
+      const label = `Command ${String(index + 1)} of ${count}`;
+      return section.kind === "described"
+        ? [
+            { label, value: section.title },
+            { label: "Summary", value: section.summary },
+            ...section.details,
+          ]
+        : [
+            { label, value: "Not described (raw command)" },
+            { label: "JSON", value: section.command },
+          ];
+    },
+  );
   return prompt(
-    "Approve Canton transaction",
-    marks.hidden
-      ? "The wallet cannot describe this command, and it contains hidden characters (shown as \\u{...}). Review it before you approve."
-      : "The wallet cannot describe this command. Review it before you approve.",
+    `Approve ${count} commands`,
     [
-      { label: "Party", value: show(intent.partyId) },
-      { label: rest.length === 0 ? "Command" : "Commands", value: command },
-      {
-        label: "Disclosed contracts",
-        value: String(intent.disclosedContracts.length),
-      },
+      `This transaction runs ${count} commands, in order, all or none.`,
+      ...(raw.length > 0
+        ? [
+            `The wallet cannot describe command ${raw.join(", ")}${
+              marks.hidden
+                ? ", and the transaction contains hidden characters (shown as \\u{...})"
+                : ""
+            }. Review it before you approve.`,
+          ]
+        : marks.hidden
+          ? [
+              "It contains hidden characters (shown as \\u{...}). Review it before you approve.",
+            ]
+          : []),
+    ].join(" "),
+    [
+      ...lines,
       ...submissionLines(intent, show),
+      { label: "Party", value: show(intent.partyId) },
       { label: "Expires", value: show(intent.prepared.expiresAt) },
     ],
     "Approve",
     marks,
   );
+}
+
+/** One command of a transaction, described (by the SDK or the app) or shown raw. */
+type CommandSection =
+  | ({ readonly kind: "described" } & DescribedCommand)
+  | { readonly kind: "raw"; readonly command: string };
+
+function describeCommand(
+  command: Cip103Command,
+  partyId: string,
+  options: DescribeCantonPrivySigningIntentOptions,
+  show: Show,
+  marks: Marks,
+): CommandSection {
+  const token = parseCantonTokenCommand(command);
+  const builtIn = describeTokenWalletCommand(
+    token,
+    partyId,
+    options.knownContracts,
+    show,
+  );
+  if (builtIn) return { kind: "described", ...builtIn };
+  // A command the SDK reads as a token-wallet action is never the app's to describe, even when the SDK shows it raw.
+  const app =
+    token === null
+      ? describeAppChoice(command, options.describers, marks)
+      : null;
+  if (app) return { kind: "described", ...app };
+  let raw: string;
+  try {
+    raw = JSON.stringify(command) ?? "null";
+  } catch {
+    raw = "(unreadable command)";
+  }
+  // The whole command is shown, with hidden characters and unusual whitespace marked. A command too large to show in
+  // full is refused (`lossless` throws).
+  return {
+    kind: "raw",
+    command: lossless(raw, marks, {
+      max: MAX_GENERIC_COMMAND_LENGTH,
+      tooLarge:
+        "The command is too large to show in full, so it cannot be approved.",
+    }),
+  };
+}
+
+/**
+ * Modules an app describer never applies to: the Splice token standard, Amulet and every other Splice package, and the
+ * DA Utility Registry (the CNTN registry). Their choices move or lock tokens, so only the SDK describes them (or shows
+ * them raw).
+ */
+const RESERVED_MODULE = /^(?:Splice|Utility\.Registry)(?:\.|$)/u;
+/** Token-standard (CIP-56) interface choices, reserved on any template: a registry's own factory is still a factory. */
+const RESERVED_CHOICE =
+  /^(?:TransferFactory|TransferInstruction|AllocationFactory|AllocationRequest|AllocationInstruction|Allocation|BurnMintFactory|Holding)_/u;
+
+/** The app's description of its own exercise command, or null (no describer, a reserved choice, a bad prompt). */
+function describeAppChoice(
+  command: Cip103Command,
+  describers: readonly CantonChoiceDescriber[] | undefined,
+  marks: Marks,
+): DescribedCommand | null {
+  if (!Array.isArray(describers) || describers.length === 0) return null;
+  // Everything here is the app's or the caller's: a throwing getter or proxy is a command (or describer) shown raw.
+  try {
+    const kinds = Object.keys(command);
+    if (kinds.length !== 1 || kinds[0] !== "ExerciseCommand") return null;
+    const body: unknown = command.ExerciseCommand;
+    if (typeof body !== "object" || body === null) return null;
+    const { templateId, choice, contractId, choiceArgument } = body as Record<
+      string,
+      unknown
+    >;
+    if (
+      typeof templateId !== "string" ||
+      typeof choice !== "string" ||
+      typeof contractId !== "string"
+    ) {
+      return null;
+    }
+    const parts = templateId.split(":");
+    if (parts.length !== 3) return null;
+    const [, module = "", entity = ""] = parts;
+    if (
+      module === "" ||
+      entity === "" ||
+      RESERVED_MODULE.test(module) ||
+      RESERVED_CHOICE.test(choice)
+    ) {
+      return null;
+    }
+    const describer = (describers as readonly unknown[]).find(
+      (candidate): candidate is CantonChoiceDescriber =>
+        typeof candidate === "object" &&
+        candidate !== null &&
+        typeof (candidate as { describe?: unknown }).describe === "function" &&
+        (candidate as { choice?: unknown }).choice === choice &&
+        describerTemplateId(
+          (candidate as { templateId?: unknown }).templateId,
+        ) === templateId,
+    );
+    if (!describer) return null;
+    // The prompt is checked on a scratch set of marks and used only whole: a prompt with one bad part is not used.
+    const scratch: Marks = { hidden: false, escaped: false, marked: false };
+    const checked = appPrompt(describer.describe(choiceArgument), scratch);
+    if (!checked) return null;
+    const show: Show = (value, options) => lossless(value, scratch, options);
+    const described: DescribedCommand = {
+      ...checked,
+      // What is exercised, written by the SDK: the app's words never replace the template, choice or contract.
+      details: [
+        ...checked.details,
+        { label: "Template", value: show(templateId) },
+        { label: "Choice", value: show(choice) },
+        { label: "Contract", value: show(contractId) },
+      ],
+    };
+    marks.hidden ||= scratch.hidden;
+    marks.escaped ||= scratch.escaped;
+    marks.marked ||= scratch.marked;
+    return described;
+  } catch {
+    return null;
+  }
+}
+
+/** A describer's template id as a command writes it, or null when it is not one. */
+function describerTemplateId(templateId: unknown): string | null {
+  if (typeof templateId === "string") {
+    return /^#[^:]+:[^:]+:[^:]+$/u.test(templateId) ? templateId : null;
+  }
+  if (typeof templateId !== "object" || templateId === null) return null;
+  const { packageId, module, entity } = templateId as Record<string, unknown>;
+  return typeof packageId === "string" &&
+    /^[0-9a-f]{64}$/u.test(packageId) &&
+    typeof module === "string" &&
+    /^[^:]+$/u.test(module) &&
+    typeof entity === "string" &&
+    /^[^:]+$/u.test(entity)
+    ? `${packageId}:${module}:${entity}`
+    : null;
+}
+
+/** The longest title an app's prompt may have. */
+const MAX_APP_TITLE_LENGTH = 80;
+/** The longest button text an app's prompt may have. */
+const MAX_APP_BUTTON_LENGTH = 40;
+/** The longest description (summary) an app's prompt may have. */
+const MAX_APP_DESCRIPTION_LENGTH = 1_024;
+/** The most detail lines an app's prompt may have. */
+const MAX_APP_DETAILS = 32;
+/**
+ * A detail label: plain ASCII words separated by single spaces, no colon, starting and ending with a letter or digit,
+ * so `Label: value` lines cannot be imitated and the label shows exactly as written (no run of spaces a dialog would
+ * collapse, no trailing punctuation).
+ */
+const APP_LABEL =
+  /^[A-Za-z0-9](?:[A-Za-z0-9()'.,/&+#-]| (?! )){0,63}(?<=[A-Za-z0-9])$/u;
+/**
+ * Labels the SDK writes itself (and the start of its raw-command value), compared on the label's leading words without
+ * case or punctuation, so an app's line never poses as one: `Party.`, `Party (x)` and `Command 2 of 2` are all refused.
+ */
+const RESERVED_LABELS: readonly string[] = [
+  "action",
+  "warning",
+  "party",
+  "message",
+  "expires",
+  "synchronizer",
+  "package preference",
+  "disclosed contract",
+  "disclosed contracts",
+  "command",
+  "commands",
+  "summary",
+  "json",
+  "template",
+  "choice",
+  "contract",
+  "not described",
+];
+
+/** Whether `label` begins with a word or phrase the SDK writes itself. */
+function reservedLabel(label: string): boolean {
+  const words = label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, " ")
+    .trim();
+  return RESERVED_LABELS.some(
+    (reserved) => words === reserved || words.startsWith(`${reserved} `),
+  );
+}
+
+/**
+ * An app's prompt, checked and shown losslessly, or null. The title and button text must be plain single-line text
+ * (shown exactly as written, nothing to escape); the description and every value go through `lossless` like every
+ * other value, and a label is plain ASCII that is not one of the SDK's own.
+ */
+function appPrompt(value: unknown, marks: Marks): DescribedCommand | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { title, description, buttonText, details } = value as Record<
+    string,
+    unknown
+  >;
+  const plain = (text: unknown, max: number): text is string => {
+    if (typeof text !== "string" || text.length === 0 || text.length > max) {
+      return false;
+    }
+    const probe: Marks = { hidden: false, escaped: false, marked: false };
+    return (
+      lossless(text, probe, { max }) === text &&
+      !probe.hidden &&
+      !probe.escaped &&
+      !probe.marked
+    );
+  };
+  if (
+    !plain(title, MAX_APP_TITLE_LENGTH) ||
+    !plain(buttonText, MAX_APP_BUTTON_LENGTH) ||
+    typeof description !== "string" ||
+    description.length === 0
+  ) {
+    return null;
+  }
+  const lines: unknown[] =
+    details === undefined ? [] : Array.isArray(details) ? [...details] : [];
+  if (
+    (details !== undefined && !Array.isArray(details)) ||
+    lines.length > MAX_APP_DETAILS
+  ) {
+    return null;
+  }
+  const shown: CantonPrivyApprovalDetail[] = [];
+  for (const line of lines) {
+    if (typeof line !== "object" || line === null) return null;
+    const { label, value: text } = line as Record<string, unknown>;
+    if (
+      typeof label !== "string" ||
+      !APP_LABEL.test(label) ||
+      reservedLabel(label) ||
+      typeof text !== "string"
+    ) {
+      return null;
+    }
+    shown.push({ label, value: lossless(text, marks) });
+  }
+  return {
+    title,
+    summary: lossless(description, marks, {
+      max: MAX_APP_DESCRIPTION_LENGTH,
+    }),
+    buttonText,
+    details: shown,
+  };
 }
 
 /**
@@ -353,6 +681,9 @@ function prompt(
     ),
   };
 }
+
+/** The most commands one transaction intent may carry (the frozen `SigningIntent` contract). */
+const MAX_INTENT_COMMANDS = 8;
 
 /** The longest unrecognised command shown in full; a larger one is refused rather than cut. */
 const MAX_GENERIC_COMMAND_LENGTH = 16_384;

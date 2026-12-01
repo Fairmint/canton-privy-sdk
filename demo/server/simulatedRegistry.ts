@@ -57,9 +57,17 @@ export function packageNameOf(id: string): string {
   return id.slice(1, id.indexOf(":"));
 }
 
-/** The package-id form the ledger reports for a `#pkg:Module:Entity` id (the simulation's package id is the name). */
+/**
+ * The package-id form the ledger reports for a `#pkg:Module:Entity` id. A participant reports a lowercase-hex package
+ * id; the simulation's is the hex of the package name's bytes, so it stays deterministic and is still a package id the
+ * SDK's checks (the disclosed-contracts check among them) accept.
+ */
 export function reportedId(id: string): string {
-  return `sim-${packageNameOf(id)}:${qualifiedName(id) ?? ""}`;
+  const packageId = Array.from(
+    new TextEncoder().encode(packageNameOf(id)),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("");
+  return `${packageId}:${qualifiedName(id) ?? ""}`;
 }
 
 /** A contract the registry discloses, as DA's Utilities API answers it. */

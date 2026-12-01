@@ -461,16 +461,22 @@ export interface CommandCheck<TAuth> {
   readonly signal?: AbortSignal;
 }
 
+/** The policy denial codes the backend forwards as `data.backendCode`. */
+type CommandDenialCode = "DISCLOSED_CONTRACT_REFUSED" | "POLICY_DENIED";
+
 /**
  * The command policy (`policy.commands`, else the default): only `{ allow: true }` allows. A denial is -32000
  * (`category: "not-allowed"`, with the policy's `code` as `backendCode` and its `reason`), a throw -32603, each with
- * `submitted: false`. `refusal` replaces the denial's error (an organization's execute answers 4100). Returns the
- * disclosed contracts the policy put in place of the caller's, checked, when it replaced them.
+ * `submitted: false`. `refusal` replaces the denial's error (an organization's execute answers 4100), and gets the
+ * `backendCode` the denial carries, if any. Returns the disclosed contracts the policy put in place of the caller's,
+ * checked, when it replaced them.
  */
 export async function assertCommandAllowed<TAuth>(
   ctx: BackendContext<TAuth>,
   check: CommandCheck<TAuth>,
-  refusal?: () => CantonProviderError,
+  refusal?: (backend: {
+    readonly backendCode?: CommandDenialCode;
+  }) => CantonProviderError,
 ): Promise<readonly Cip103DisclosedContract[] | undefined> {
   const { commandPolicy, ledger, fail } = ctx;
   const input: CantonPrivyCommandCheckInput<TAuth> = Object.freeze({
@@ -512,24 +518,23 @@ export async function assertCommandAllowed<TAuth>(
   if (!isRecord(decision) || decision["allow"] !== true) {
     const denial = isRecord(decision) ? decision : {};
     const code = denial["code"];
+    const backend: { readonly backendCode?: CommandDenialCode } =
+      code === "DISCLOSED_CONTRACT_REFUSED" || code === "POLICY_DENIED"
+        ? { backendCode: code }
+        : {};
     const reason = readCip103Reason(denial["reason"]);
     recordDecision(ctx, "commands", {
-      code:
-        code === "DISCLOSED_CONTRACT_REFUSED" || code === "POLICY_DENIED"
-          ? code
-          : "DENIED",
+      code: backend.backendCode ?? "DENIED",
       reason,
     });
-    if (refusal) throw refusal();
+    if (refusal) throw refusal(backend);
     throw fail(
       CODES.invalidInput,
       "Command not allowed.",
       {
         category: "not-allowed",
         submitted: false,
-        ...(code === "DISCLOSED_CONTRACT_REFUSED" || code === "POLICY_DENIED"
-          ? { backendCode: code }
-          : {}),
+        ...backend,
         ...(reason !== undefined ? { reason } : {}),
       },
       // The default policy's reason when it refused for lack of an answer (a failed coverage read).

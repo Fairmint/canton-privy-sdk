@@ -1,0 +1,1380 @@
+{
+  "header": {
+    "generatedBy": "scripts/generate-token-standard-fixtures.mjs",
+    "regenerate": "npm run fixtures:token-standard",
+    "notice": "Generated: do not edit by hand. Outputs of the packages' own command builders, run with canned registry answers and no ledger. Every party id, contract id, blob and amount is fake.",
+    "clock": "2026-11-20T12:00:00.000Z",
+    "builtWith": "wallet-sdk's token namespace calls TokenStandardService (core-token-standard-service) for every command below; each fixture runs that service method, with its registry client stubbed.",
+    "sources": [
+      {
+        "package": "@canton-network/wallet-sdk",
+        "version": "1.7.0",
+        "license": "Apache-2.0"
+      },
+      {
+        "package": "@canton-network/core-token-standard-service",
+        "version": "2.4.0",
+        "license": "Apache-2.0"
+      }
+    ]
+  },
+  "fixtures": [
+    {
+      "id": "v1.transfer",
+      "standard": "cip56-v1",
+      "action": "transfer",
+      "actAs": [
+        "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+      ],
+      "builder": "TokenStandardService.transfer.createTransfer",
+      "registry": {
+        "method": "POST",
+        "path": "/registry/transfer-instruction/v1/transfer-factory",
+        "answer": {
+          "factoryId": "00fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa",
+          "transferKind": "offer",
+          "choiceContext": {
+            "choiceContextData": {
+              "values": {
+                "fixture/transfer-factory-v1": {
+                  "tag": "AV_ContractId",
+                  "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                }
+              }
+            },
+            "disclosedContracts": [
+              {
+                "templateId": "#fixture-registry:Fixture.Registry:TransferFactory",
+                "contractId": "00fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa",
+                "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IHRyYW5zZmVyLWZhY3RvcnktdjE=",
+                "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+              }
+            ]
+          }
+        }
+      },
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory",
+            "contractId": "00fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa",
+            "choice": "TransferFactory_Transfer",
+            "choiceArgument": {
+              "expectedAdmin": "registrar::12201111111111111111111111111111111111111111111111111111111111111111",
+              "transfer": {
+                "sender": "alice::12204444444444444444444444444444444444444444444444444444444444444444",
+                "receiver": "bob::12203333333333333333333333333333333333333333333333333333333333333333",
+                "amount": "12.5",
+                "instrumentId": {
+                  "admin": "registrar::12201111111111111111111111111111111111111111111111111111111111111111",
+                  "id": "TOKEN"
+                },
+                "requestedAt": "2026-11-20T11:59:00.000Z",
+                "executeBefore": "2026-11-21T12:00:00.000Z",
+                "inputHoldingCids": [
+                  "00c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+                  "00c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
+                ],
+                "meta": {
+                  "values": { "splice.lfdecentralizedtrust.org/reason": "rent" }
+                }
+              },
+              "extraArgs": {
+                "context": {
+                  "values": {
+                    "fixture/transfer-factory-v1": {
+                      "tag": "AV_ContractId",
+                      "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                    }
+                  }
+                },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [
+        {
+          "templateId": "#fixture-registry:Fixture.Registry:TransferFactory",
+          "contractId": "00fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IHRyYW5zZmVyLWZhY3RvcnktdjE=",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        }
+      ],
+      "choiceContext": {
+        "fixture/transfer-factory-v1": {
+          "tag": "AV_ContractId",
+          "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        }
+      }
+    },
+    {
+      "id": "v1.transfer-instruction.accept",
+      "standard": "cip56-v1",
+      "action": "transfer.accept",
+      "actAs": [
+        "bob::12203333333333333333333333333333333333333333333333333333333333333333"
+      ],
+      "builder": "TokenStandardService.transfer.createAcceptTransferInstruction",
+      "registry": {
+        "method": "POST",
+        "path": "/registry/transfer-instruction/v1/{transferInstructionId}/choice-contexts/accept",
+        "pathParams": {
+          "transferInstructionId": "00f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        },
+        "answer": {
+          "choiceContextData": {
+            "values": {
+              "fixture/transfer-instruction-v1-accept": {
+                "tag": "AV_ContractId",
+                "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+              }
+            }
+          },
+          "disclosedContracts": [
+            {
+              "templateId": "#fixture-registry:Fixture.Registry:Rules",
+              "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+              "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IHRyYW5zZmVyLWluc3RydWN0aW9uLXYxLWFjY2VwdA==",
+              "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+            }
+          ]
+        }
+      },
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferInstruction",
+            "contractId": "00f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+            "choice": "TransferInstruction_Accept",
+            "choiceArgument": {
+              "extraArgs": {
+                "context": {
+                  "values": {
+                    "fixture/transfer-instruction-v1-accept": {
+                      "tag": "AV_ContractId",
+                      "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                    }
+                  }
+                },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [
+        {
+          "templateId": "#fixture-registry:Fixture.Registry:Rules",
+          "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IHRyYW5zZmVyLWluc3RydWN0aW9uLXYxLWFjY2VwdA==",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        }
+      ],
+      "choiceContext": {
+        "fixture/transfer-instruction-v1-accept": {
+          "tag": "AV_ContractId",
+          "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        }
+      }
+    },
+    {
+      "id": "v1.transfer-instruction.reject",
+      "standard": "cip56-v1",
+      "action": "transfer.reject",
+      "actAs": [
+        "bob::12203333333333333333333333333333333333333333333333333333333333333333"
+      ],
+      "builder": "TokenStandardService.transfer.createRejectTransferInstruction",
+      "registry": {
+        "method": "POST",
+        "path": "/registry/transfer-instruction/v1/{transferInstructionId}/choice-contexts/reject",
+        "pathParams": {
+          "transferInstructionId": "00f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        },
+        "answer": {
+          "choiceContextData": {
+            "values": {
+              "fixture/transfer-instruction-v1-reject": {
+                "tag": "AV_ContractId",
+                "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+              }
+            }
+          },
+          "disclosedContracts": [
+            {
+              "templateId": "#fixture-registry:Fixture.Registry:Rules",
+              "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+              "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IHRyYW5zZmVyLWluc3RydWN0aW9uLXYxLXJlamVjdA==",
+              "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+            }
+          ]
+        }
+      },
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferInstruction",
+            "contractId": "00f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+            "choice": "TransferInstruction_Reject",
+            "choiceArgument": {
+              "extraArgs": {
+                "context": {
+                  "values": {
+                    "fixture/transfer-instruction-v1-reject": {
+                      "tag": "AV_ContractId",
+                      "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                    }
+                  }
+                },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [
+        {
+          "templateId": "#fixture-registry:Fixture.Registry:Rules",
+          "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IHRyYW5zZmVyLWluc3RydWN0aW9uLXYxLXJlamVjdA==",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        }
+      ],
+      "choiceContext": {
+        "fixture/transfer-instruction-v1-reject": {
+          "tag": "AV_ContractId",
+          "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        }
+      }
+    },
+    {
+      "id": "v1.transfer-instruction.withdraw",
+      "standard": "cip56-v1",
+      "action": "transfer.withdraw",
+      "actAs": [
+        "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+      ],
+      "builder": "TokenStandardService.transfer.createWithdrawTransferInstruction",
+      "registry": {
+        "method": "POST",
+        "path": "/registry/transfer-instruction/v1/{transferInstructionId}/choice-contexts/withdraw",
+        "pathParams": {
+          "transferInstructionId": "00f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        },
+        "answer": {
+          "choiceContextData": {
+            "values": {
+              "fixture/transfer-instruction-v1-withdraw": {
+                "tag": "AV_ContractId",
+                "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+              }
+            }
+          },
+          "disclosedContracts": [
+            {
+              "templateId": "#fixture-registry:Fixture.Registry:Rules",
+              "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+              "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IHRyYW5zZmVyLWluc3RydWN0aW9uLXYxLXdpdGhkcmF3",
+              "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+            }
+          ]
+        }
+      },
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferInstruction",
+            "contractId": "00f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+            "choice": "TransferInstruction_Withdraw",
+            "choiceArgument": {
+              "extraArgs": {
+                "context": {
+                  "values": {
+                    "fixture/transfer-instruction-v1-withdraw": {
+                      "tag": "AV_ContractId",
+                      "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                    }
+                  }
+                },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [
+        {
+          "templateId": "#fixture-registry:Fixture.Registry:Rules",
+          "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IHRyYW5zZmVyLWluc3RydWN0aW9uLXYxLXdpdGhkcmF3",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        }
+      ],
+      "choiceContext": {
+        "fixture/transfer-instruction-v1-withdraw": {
+          "tag": "AV_ContractId",
+          "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        }
+      }
+    },
+    {
+      "id": "v2.transfer",
+      "standard": "cip56-v2",
+      "action": "transfer",
+      "actAs": [
+        "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+      ],
+      "builder": "TokenStandardService.v2.transfer.createTransfer",
+      "registry": {
+        "method": "POST",
+        "path": "/registry/transfer-instruction/v2/transfer-factory",
+        "answer": {
+          "factoryId": "00fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa",
+          "transferKind": "offer",
+          "choiceContext": {
+            "choiceContextData": {
+              "values": {
+                "fixture/transfer-factory-v2": {
+                  "tag": "AV_ContractId",
+                  "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                }
+              }
+            },
+            "disclosedContracts": [
+              {
+                "templateId": "#fixture-registry:Fixture.Registry:TransferFactory",
+                "contractId": "00fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa",
+                "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IHRyYW5zZmVyLWZhY3RvcnktdjI=",
+                "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+              }
+            ]
+          }
+        }
+      },
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-transfer-instruction-v2:Splice.Api.Token.TransferInstructionV2:TransferFactory",
+            "contractId": "00fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa",
+            "choice": "TransferFactory_Transfer",
+            "choiceArgument": {
+              "actors": [
+                "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+              ],
+              "transfer": {
+                "sender": {
+                  "owner": "alice::12204444444444444444444444444444444444444444444444444444444444444444",
+                  "provider": null,
+                  "id": ""
+                },
+                "receiver": {
+                  "owner": "bob::12203333333333333333333333333333333333333333333333333333333333333333",
+                  "provider": null,
+                  "id": ""
+                },
+                "amount": "12.5",
+                "instrumentId": {
+                  "admin": "registrar::12201111111111111111111111111111111111111111111111111111111111111111",
+                  "id": "TOKEN"
+                },
+                "requestedAt": "2026-11-20T11:59:00.000Z",
+                "executeBefore": "2026-11-21T12:00:00.000Z",
+                "inputHoldingCids": [
+                  "00c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+                  "00c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
+                ],
+                "meta": {
+                  "values": { "splice.lfdecentralizedtrust.org/reason": "rent" }
+                }
+              },
+              "extraArgs": {
+                "context": {
+                  "values": {
+                    "fixture/transfer-factory-v2": {
+                      "tag": "AV_ContractId",
+                      "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                    }
+                  }
+                },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [
+        {
+          "templateId": "#fixture-registry:Fixture.Registry:TransferFactory",
+          "contractId": "00fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IHRyYW5zZmVyLWZhY3RvcnktdjI=",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        }
+      ],
+      "choiceContext": {
+        "fixture/transfer-factory-v2": {
+          "tag": "AV_ContractId",
+          "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        }
+      }
+    },
+    {
+      "id": "v2.transfer-instruction.accept",
+      "standard": "cip56-v2",
+      "action": "transfer.accept",
+      "actAs": [
+        "bob::12203333333333333333333333333333333333333333333333333333333333333333"
+      ],
+      "builder": "TokenStandardService.v2.transfer.acceptTransferInstruction",
+      "registry": {
+        "method": "POST",
+        "path": "/registry/transfer-instruction/v2/{transferInstructionId}/choice-contexts/accept",
+        "pathParams": {
+          "transferInstructionId": "00f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        },
+        "answer": {
+          "choiceContextData": {
+            "values": {
+              "fixture/transfer-instruction-v2-accept": {
+                "tag": "AV_ContractId",
+                "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+              }
+            }
+          },
+          "disclosedContracts": [
+            {
+              "templateId": "#fixture-registry:Fixture.Registry:Rules",
+              "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+              "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IHRyYW5zZmVyLWluc3RydWN0aW9uLXYyLWFjY2VwdA==",
+              "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+            }
+          ]
+        }
+      },
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-transfer-instruction-v2:Splice.Api.Token.TransferInstructionV2:TransferInstruction",
+            "contractId": "00f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+            "choice": "TransferInstruction_Accept",
+            "choiceArgument": {
+              "actors": [
+                "bob::12203333333333333333333333333333333333333333333333333333333333333333"
+              ],
+              "extraArgs": {
+                "context": {
+                  "values": {
+                    "fixture/transfer-instruction-v2-accept": {
+                      "tag": "AV_ContractId",
+                      "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                    }
+                  }
+                },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [
+        {
+          "templateId": "#fixture-registry:Fixture.Registry:Rules",
+          "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IHRyYW5zZmVyLWluc3RydWN0aW9uLXYyLWFjY2VwdA==",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        }
+      ],
+      "choiceContext": {
+        "fixture/transfer-instruction-v2-accept": {
+          "tag": "AV_ContractId",
+          "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        }
+      }
+    },
+    {
+      "id": "v2.transfer-instruction.reject",
+      "standard": "cip56-v2",
+      "action": "transfer.reject",
+      "actAs": [
+        "bob::12203333333333333333333333333333333333333333333333333333333333333333"
+      ],
+      "builder": "TokenStandardService.v2.transfer.rejectTransferInstruction",
+      "registry": {
+        "method": "POST",
+        "path": "/registry/transfer-instruction/v2/{transferInstructionId}/choice-contexts/reject",
+        "pathParams": {
+          "transferInstructionId": "00f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        },
+        "answer": {
+          "choiceContextData": {
+            "values": {
+              "fixture/transfer-instruction-v2-reject": {
+                "tag": "AV_ContractId",
+                "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+              }
+            }
+          },
+          "disclosedContracts": [
+            {
+              "templateId": "#fixture-registry:Fixture.Registry:Rules",
+              "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+              "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IHRyYW5zZmVyLWluc3RydWN0aW9uLXYyLXJlamVjdA==",
+              "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+            }
+          ]
+        }
+      },
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-transfer-instruction-v2:Splice.Api.Token.TransferInstructionV2:TransferInstruction",
+            "contractId": "00f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+            "choice": "TransferInstruction_Reject",
+            "choiceArgument": {
+              "actors": [
+                "bob::12203333333333333333333333333333333333333333333333333333333333333333"
+              ],
+              "extraArgs": {
+                "context": {
+                  "values": {
+                    "fixture/transfer-instruction-v2-reject": {
+                      "tag": "AV_ContractId",
+                      "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                    }
+                  }
+                },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [
+        {
+          "templateId": "#fixture-registry:Fixture.Registry:Rules",
+          "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IHRyYW5zZmVyLWluc3RydWN0aW9uLXYyLXJlamVjdA==",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        }
+      ],
+      "choiceContext": {
+        "fixture/transfer-instruction-v2-reject": {
+          "tag": "AV_ContractId",
+          "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        }
+      }
+    },
+    {
+      "id": "v2.transfer-instruction.withdraw",
+      "standard": "cip56-v2",
+      "action": "transfer.withdraw",
+      "actAs": [
+        "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+      ],
+      "builder": "TokenStandardService.v2.transfer.withdrawTransferInstruction",
+      "registry": {
+        "method": "POST",
+        "path": "/registry/transfer-instruction/v2/{transferInstructionId}/choice-contexts/withdraw",
+        "pathParams": {
+          "transferInstructionId": "00f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        },
+        "answer": {
+          "choiceContextData": {
+            "values": {
+              "fixture/transfer-instruction-v2-withdraw": {
+                "tag": "AV_ContractId",
+                "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+              }
+            }
+          },
+          "disclosedContracts": [
+            {
+              "templateId": "#fixture-registry:Fixture.Registry:Rules",
+              "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+              "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IHRyYW5zZmVyLWluc3RydWN0aW9uLXYyLXdpdGhkcmF3",
+              "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+            }
+          ]
+        }
+      },
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-transfer-instruction-v2:Splice.Api.Token.TransferInstructionV2:TransferInstruction",
+            "contractId": "00f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+            "choice": "TransferInstruction_Withdraw",
+            "choiceArgument": {
+              "actors": [
+                "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+              ],
+              "extraArgs": {
+                "context": {
+                  "values": {
+                    "fixture/transfer-instruction-v2-withdraw": {
+                      "tag": "AV_ContractId",
+                      "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                    }
+                  }
+                },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [
+        {
+          "templateId": "#fixture-registry:Fixture.Registry:Rules",
+          "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IHRyYW5zZmVyLWluc3RydWN0aW9uLXYyLXdpdGhkcmF3",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        }
+      ],
+      "choiceContext": {
+        "fixture/transfer-instruction-v2-withdraw": {
+          "tag": "AV_ContractId",
+          "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        }
+      }
+    },
+    {
+      "id": "v1.allocation.allocate",
+      "standard": "cip56-v1",
+      "action": "allocation.allocate",
+      "actAs": [
+        "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+      ],
+      "builder": "TokenStandardService.allocation.createAllocationInstruction",
+      "registry": {
+        "method": "POST",
+        "path": "/registry/allocation-instruction/v1/allocation-factory",
+        "answer": {
+          "factoryId": "00a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "choiceContext": {
+            "choiceContextData": {
+              "values": {
+                "fixture/allocation-factory-v1": {
+                  "tag": "AV_ContractId",
+                  "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                }
+              }
+            },
+            "disclosedContracts": [
+              {
+                "templateId": "#fixture-registry:Fixture.Registry:AllocationFactory",
+                "contractId": "00a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFsbG9jYXRpb24tZmFjdG9yeS12MQ==",
+                "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+              }
+            ]
+          }
+        }
+      },
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-allocation-instruction-v1:Splice.Api.Token.AllocationInstructionV1:AllocationFactory",
+            "contractId": "00a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "choice": "AllocationFactory_Allocate",
+            "choiceArgument": {
+              "expectedAdmin": "registrar::12201111111111111111111111111111111111111111111111111111111111111111",
+              "allocation": {
+                "settlement": {
+                  "executor": "executor::12206666666666666666666666666666666666666666666666666666666666666666",
+                  "settlementRef": {
+                    "id": "fixture-settlement-1",
+                    "cid": null
+                  },
+                  "requestedAt": "2026-11-20T11:59:00.000Z",
+                  "allocateBefore": "2026-11-21T12:00:00.000Z",
+                  "settleBefore": "2026-11-22T12:00:00.000Z",
+                  "meta": { "values": {} }
+                },
+                "transferLegId": "leg-0",
+                "transferLeg": {
+                  "sender": "alice::12204444444444444444444444444444444444444444444444444444444444444444",
+                  "receiver": "bob::12203333333333333333333333333333333333333333333333333333333333333333",
+                  "amount": "12.5",
+                  "instrumentId": {
+                    "admin": "registrar::12201111111111111111111111111111111111111111111111111111111111111111",
+                    "id": "TOKEN"
+                  },
+                  "meta": { "values": {} }
+                }
+              },
+              "requestedAt": "2026-11-20T11:59:00.000Z",
+              "inputHoldingCids": [
+                "00c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+              ],
+              "extraArgs": {
+                "context": {
+                  "values": {
+                    "fixture/allocation-factory-v1": {
+                      "tag": "AV_ContractId",
+                      "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                    }
+                  }
+                },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [
+        {
+          "templateId": "#fixture-registry:Fixture.Registry:AllocationFactory",
+          "contractId": "00a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFsbG9jYXRpb24tZmFjdG9yeS12MQ==",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        }
+      ],
+      "choiceContext": {
+        "fixture/allocation-factory-v1": {
+          "tag": "AV_ContractId",
+          "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        }
+      }
+    },
+    {
+      "id": "v1.allocation.execute",
+      "standard": "cip56-v1",
+      "action": "allocation.execute",
+      "actAs": [
+        "executor::12206666666666666666666666666666666666666666666666666666666666666666"
+      ],
+      "builder": "TokenStandardService.allocation.createExecuteTransferAllocation",
+      "registry": {
+        "method": "POST",
+        "path": "/registry/allocations/v1/{allocationId}/choice-contexts/execute-transfer",
+        "pathParams": {
+          "allocationId": "00a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+        },
+        "answer": {
+          "choiceContextData": {
+            "values": {
+              "fixture/allocation-v1-execute-transfer": {
+                "tag": "AV_ContractId",
+                "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+              }
+            }
+          },
+          "disclosedContracts": [
+            {
+              "templateId": "#fixture-registry:Fixture.Registry:Rules",
+              "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+              "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFsbG9jYXRpb24tdjEtZXhlY3V0ZS10cmFuc2Zlcg==",
+              "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+            }
+          ]
+        }
+      },
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-allocation-v1:Splice.Api.Token.AllocationV1:Allocation",
+            "contractId": "00a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+            "choice": "Allocation_ExecuteTransfer",
+            "choiceArgument": {
+              "extraArgs": {
+                "context": {
+                  "values": {
+                    "fixture/allocation-v1-execute-transfer": {
+                      "tag": "AV_ContractId",
+                      "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                    }
+                  }
+                },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [
+        {
+          "templateId": "#fixture-registry:Fixture.Registry:Rules",
+          "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFsbG9jYXRpb24tdjEtZXhlY3V0ZS10cmFuc2Zlcg==",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        }
+      ],
+      "choiceContext": {
+        "fixture/allocation-v1-execute-transfer": {
+          "tag": "AV_ContractId",
+          "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        }
+      }
+    },
+    {
+      "id": "v1.allocation.withdraw",
+      "standard": "cip56-v1",
+      "action": "allocation.withdraw",
+      "actAs": [
+        "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+      ],
+      "builder": "TokenStandardService.allocation.createWithdrawAllocation",
+      "registry": {
+        "method": "POST",
+        "path": "/registry/allocations/v1/{allocationId}/choice-contexts/withdraw",
+        "pathParams": {
+          "allocationId": "00a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+        },
+        "answer": {
+          "choiceContextData": {
+            "values": {
+              "fixture/allocation-v1-withdraw": {
+                "tag": "AV_ContractId",
+                "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+              }
+            }
+          },
+          "disclosedContracts": [
+            {
+              "templateId": "#fixture-registry:Fixture.Registry:Rules",
+              "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+              "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFsbG9jYXRpb24tdjEtd2l0aGRyYXc=",
+              "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+            }
+          ]
+        }
+      },
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-allocation-v1:Splice.Api.Token.AllocationV1:Allocation",
+            "contractId": "00a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+            "choice": "Allocation_Withdraw",
+            "choiceArgument": {
+              "extraArgs": {
+                "context": {
+                  "values": {
+                    "fixture/allocation-v1-withdraw": {
+                      "tag": "AV_ContractId",
+                      "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                    }
+                  }
+                },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [
+        {
+          "templateId": "#fixture-registry:Fixture.Registry:Rules",
+          "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFsbG9jYXRpb24tdjEtd2l0aGRyYXc=",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        }
+      ],
+      "choiceContext": {
+        "fixture/allocation-v1-withdraw": {
+          "tag": "AV_ContractId",
+          "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        }
+      }
+    },
+    {
+      "id": "v1.allocation.cancel",
+      "standard": "cip56-v1",
+      "action": null,
+      "actAs": [
+        "executor::12206666666666666666666666666666666666666666666666666666666666666666"
+      ],
+      "builder": "TokenStandardService.allocation.createCancelAllocation",
+      "registry": {
+        "method": "POST",
+        "path": "/registry/allocations/v1/{allocationId}/choice-contexts/cancel",
+        "pathParams": {
+          "allocationId": "00a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+        },
+        "answer": {
+          "choiceContextData": {
+            "values": {
+              "fixture/allocation-v1-cancel": {
+                "tag": "AV_ContractId",
+                "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+              }
+            }
+          },
+          "disclosedContracts": [
+            {
+              "templateId": "#fixture-registry:Fixture.Registry:Rules",
+              "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+              "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFsbG9jYXRpb24tdjEtY2FuY2Vs",
+              "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+            }
+          ]
+        }
+      },
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-allocation-v1:Splice.Api.Token.AllocationV1:Allocation",
+            "contractId": "00a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+            "choice": "Allocation_Cancel",
+            "choiceArgument": {
+              "extraArgs": {
+                "context": {
+                  "values": {
+                    "fixture/allocation-v1-cancel": {
+                      "tag": "AV_ContractId",
+                      "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                    }
+                  }
+                },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [
+        {
+          "templateId": "#fixture-registry:Fixture.Registry:Rules",
+          "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFsbG9jYXRpb24tdjEtY2FuY2Vs",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        }
+      ],
+      "choiceContext": {
+        "fixture/allocation-v1-cancel": {
+          "tag": "AV_ContractId",
+          "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        }
+      }
+    },
+    {
+      "id": "v1.allocation-instruction.withdraw",
+      "standard": "cip56-v1",
+      "action": null,
+      "actAs": [
+        "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+      ],
+      "builder": "TokenStandardService.allocation.createWithdrawAllocationInstruction",
+      "registry": null,
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-allocation-instruction-v1:Splice.Api.Token.AllocationInstructionV1:AllocationInstruction",
+            "contractId": "00a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+            "choice": "AllocationInstruction_Withdraw",
+            "choiceArgument": {
+              "extraArgs": {
+                "context": { "values": {} },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [],
+      "choiceContext": {}
+    },
+    {
+      "id": "v1.allocation-request.reject",
+      "standard": "cip56-v1",
+      "action": null,
+      "actAs": [
+        "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+      ],
+      "builder": "TokenStandardService.allocation.createRejectAllocationRequest",
+      "registry": null,
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-allocation-request-v1:Splice.Api.Token.AllocationRequestV1:AllocationRequest",
+            "contractId": "00a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
+            "choice": "AllocationRequest_Reject",
+            "choiceArgument": {
+              "actor": "alice::12204444444444444444444444444444444444444444444444444444444444444444",
+              "extraArgs": {
+                "context": { "values": {} },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [],
+      "choiceContext": {}
+    },
+    {
+      "id": "v1.allocation-request.withdraw",
+      "standard": "cip56-v1",
+      "action": null,
+      "actAs": [
+        "executor::12206666666666666666666666666666666666666666666666666666666666666666"
+      ],
+      "builder": "TokenStandardService.allocation.createWithdrawAllocationRequest",
+      "registry": null,
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-allocation-request-v1:Splice.Api.Token.AllocationRequestV1:AllocationRequest",
+            "contractId": "00a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
+            "choice": "AllocationRequest_Withdraw",
+            "choiceArgument": {
+              "extraArgs": {
+                "context": { "values": {} },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [],
+      "choiceContext": {}
+    },
+    {
+      "id": "v2.allocation.allocate",
+      "standard": "cip56-v2",
+      "action": "allocation.allocate",
+      "actAs": [
+        "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+      ],
+      "builder": "TokenStandardService.v2.allocation.createAllocation",
+      "registry": {
+        "method": "POST",
+        "path": "/registry/allocation-instruction/v2/allocation-factory",
+        "answer": {
+          "factoryId": "00a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "choiceContext": {
+            "choiceContextData": {
+              "values": {
+                "fixture/allocation-factory-v2": {
+                  "tag": "AV_ContractId",
+                  "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                }
+              }
+            },
+            "disclosedContracts": [
+              {
+                "templateId": "#fixture-registry:Fixture.Registry:AllocationFactory",
+                "contractId": "00a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFsbG9jYXRpb24tZmFjdG9yeS12Mg==",
+                "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+              }
+            ]
+          }
+        }
+      },
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-allocation-instruction-v2:Splice.Api.Token.AllocationInstructionV2:AllocationFactory",
+            "contractId": "00a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "choice": "AllocationFactory_Allocate",
+            "choiceArgument": {
+              "settlement": {
+                "executors": [
+                  "executor::12206666666666666666666666666666666666666666666666666666666666666666"
+                ],
+                "id": "fixture-settlement-2",
+                "cid": null,
+                "meta": { "values": {} }
+              },
+              "allocation": {
+                "admin": "registrar::12201111111111111111111111111111111111111111111111111111111111111111",
+                "authorizer": {
+                  "owner": "alice::12204444444444444444444444444444444444444444444444444444444444444444",
+                  "provider": null,
+                  "id": ""
+                },
+                "transferLegSides": [
+                  {
+                    "transferLegId": "leg-0",
+                    "side": "SenderSide",
+                    "otherside": {
+                      "owner": "bob::12203333333333333333333333333333333333333333333333333333333333333333",
+                      "provider": null,
+                      "id": ""
+                    },
+                    "amount": "12.5",
+                    "instrumentId": "TOKEN",
+                    "meta": { "values": {} }
+                  }
+                ],
+                "settlementDeadline": "2026-11-22T12:00:00.000Z",
+                "nextIterationFunding": null,
+                "committed": false,
+                "meta": { "values": {} }
+              },
+              "requestedAt": "2026-11-20T11:59:00.000Z",
+              "inputHoldingCids": [
+                "00c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+              ],
+              "actors": [
+                "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+              ],
+              "extraArgs": {
+                "context": {
+                  "values": {
+                    "fixture/allocation-factory-v2": {
+                      "tag": "AV_ContractId",
+                      "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                    }
+                  }
+                },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [
+        {
+          "templateId": "#fixture-registry:Fixture.Registry:AllocationFactory",
+          "contractId": "00a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFsbG9jYXRpb24tZmFjdG9yeS12Mg==",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        }
+      ],
+      "choiceContext": {
+        "fixture/allocation-factory-v2": {
+          "tag": "AV_ContractId",
+          "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        }
+      }
+    },
+    {
+      "id": "v2.allocation.withdraw",
+      "standard": "cip56-v2",
+      "action": "allocation.withdraw",
+      "actAs": [
+        "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+      ],
+      "builder": "TokenStandardService.v2.allocation.createAllocationChoice",
+      "registry": {
+        "method": "POST",
+        "path": "/registry/allocations/v2/{allocationId}/choice-contexts/withdraw",
+        "pathParams": {
+          "allocationId": "00a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+        },
+        "answer": {
+          "choiceContextData": {
+            "values": {
+              "fixture/allocation-v2-withdraw": {
+                "tag": "AV_ContractId",
+                "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+              }
+            }
+          },
+          "disclosedContracts": [
+            {
+              "templateId": "#fixture-registry:Fixture.Registry:Rules",
+              "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+              "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFsbG9jYXRpb24tdjItd2l0aGRyYXc=",
+              "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+            }
+          ]
+        }
+      },
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-allocation-v2:Splice.Api.Token.AllocationV2:Allocation",
+            "contractId": "00a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+            "choice": "Allocation_Withdraw",
+            "choiceArgument": {
+              "actors": [
+                "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+              ],
+              "extraArgs": {
+                "context": {
+                  "values": {
+                    "fixture/allocation-v2-withdraw": {
+                      "tag": "AV_ContractId",
+                      "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                    }
+                  }
+                },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [
+        {
+          "templateId": "#fixture-registry:Fixture.Registry:Rules",
+          "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFsbG9jYXRpb24tdjItd2l0aGRyYXc=",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        }
+      ],
+      "choiceContext": {
+        "fixture/allocation-v2-withdraw": {
+          "tag": "AV_ContractId",
+          "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        }
+      }
+    },
+    {
+      "id": "v2.allocation.cancel",
+      "standard": "cip56-v2",
+      "action": null,
+      "actAs": [
+        "executor::12206666666666666666666666666666666666666666666666666666666666666666"
+      ],
+      "builder": "TokenStandardService.v2.allocation.createAllocationChoice",
+      "registry": {
+        "method": "POST",
+        "path": "/registry/allocations/v2/{allocationId}/choice-contexts/cancel",
+        "pathParams": {
+          "allocationId": "00a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+        },
+        "answer": {
+          "choiceContextData": {
+            "values": {
+              "fixture/allocation-v2-cancel": {
+                "tag": "AV_ContractId",
+                "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+              }
+            }
+          },
+          "disclosedContracts": [
+            {
+              "templateId": "#fixture-registry:Fixture.Registry:Rules",
+              "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+              "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFsbG9jYXRpb24tdjItY2FuY2Vs",
+              "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+            }
+          ]
+        }
+      },
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-allocation-v2:Splice.Api.Token.AllocationV2:Allocation",
+            "contractId": "00a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+            "choice": "Allocation_Cancel",
+            "choiceArgument": {
+              "actors": [
+                "executor::12206666666666666666666666666666666666666666666666666666666666666666"
+              ],
+              "extraArgs": {
+                "context": {
+                  "values": {
+                    "fixture/allocation-v2-cancel": {
+                      "tag": "AV_ContractId",
+                      "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                    }
+                  }
+                },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [
+        {
+          "templateId": "#fixture-registry:Fixture.Registry:Rules",
+          "contractId": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "createdEventBlob": "Zml4dHVyZSBjcmVhdGVkIGV2ZW50IGJsb2I6IGFsbG9jYXRpb24tdjItY2FuY2Vs",
+          "synchronizerId": "fixture-synchronizer::12207777777777777777777777777777777777777777777777777777777777777777"
+        }
+      ],
+      "choiceContext": {
+        "fixture/allocation-v2-cancel": {
+          "tag": "AV_ContractId",
+          "value": "000c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        }
+      }
+    },
+    {
+      "id": "v2.allocation-request.accept",
+      "standard": "cip56-v2",
+      "action": null,
+      "actAs": [
+        "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+      ],
+      "builder": "TokenStandardService.v2.allocation.createAllocationRequestChoice",
+      "registry": null,
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-allocation-request-v2:Splice.Api.Token.AllocationRequestV2:AllocationRequest",
+            "contractId": "00a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
+            "choice": "AllocationRequest_Accept",
+            "choiceArgument": {
+              "actors": [
+                "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+              ],
+              "extraArgs": {
+                "context": { "values": {} },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [],
+      "choiceContext": {}
+    },
+    {
+      "id": "v2.allocation-request.reject",
+      "standard": "cip56-v2",
+      "action": null,
+      "actAs": [
+        "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+      ],
+      "builder": "TokenStandardService.v2.allocation.createAllocationRequestChoice",
+      "registry": null,
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-allocation-request-v2:Splice.Api.Token.AllocationRequestV2:AllocationRequest",
+            "contractId": "00a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
+            "choice": "AllocationRequest_Reject",
+            "choiceArgument": {
+              "actors": [
+                "alice::12204444444444444444444444444444444444444444444444444444444444444444"
+              ],
+              "extraArgs": {
+                "context": { "values": {} },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [],
+      "choiceContext": {}
+    },
+    {
+      "id": "v2.allocation-request.withdraw",
+      "standard": "cip56-v2",
+      "action": null,
+      "actAs": [
+        "executor::12206666666666666666666666666666666666666666666666666666666666666666"
+      ],
+      "builder": "TokenStandardService.v2.allocation.createAllocationRequestChoice",
+      "registry": null,
+      "commands": [
+        {
+          "ExerciseCommand": {
+            "templateId": "#splice-api-token-allocation-request-v2:Splice.Api.Token.AllocationRequestV2:AllocationRequest",
+            "contractId": "00a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
+            "choice": "AllocationRequest_Withdraw",
+            "choiceArgument": {
+              "actors": [
+                "executor::12206666666666666666666666666666666666666666666666666666666666666666"
+              ],
+              "extraArgs": {
+                "context": { "values": {} },
+                "meta": { "values": {} }
+              }
+            }
+          }
+        }
+      ],
+      "disclosedContracts": [],
+      "choiceContext": {}
+    }
+  ]
+}

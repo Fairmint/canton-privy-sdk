@@ -153,18 +153,17 @@ describe("the signing intent's command list", () => {
     expect(described.title).toBe("Accept mint offer");
   });
 
-  it("shows a list of commands raw, every one in order", () => {
+  it("describes a list of commands one section per command, in order", () => {
     const described = describeCantonPrivySigningIntent(
       intent([acceptMintOffer, transfer]),
     );
-    expect(described.title).toBe("Approve Canton transaction");
-    const shown = described.details.find(
-      (detail) => detail.label === "Commands",
+    expect(described.title).toBe("Approve 2 commands");
+    const sections = described.details.filter((detail) =>
+      detail.label.startsWith("Command "),
     );
-    expect(shown?.value).toContain("MintOffer_Accept");
-    expect(shown?.value).toContain("TransferFactory_Transfer");
-    expect(shown?.value.indexOf("MintOffer_Accept")).toBeLessThan(
-      shown?.value.indexOf("TransferFactory_Transfer") ?? 0,
-    );
+    expect(sections).toEqual([
+      { label: "Command 1 of 2", value: "Accept mint offer" },
+      { label: "Command 2 of 2", value: "Send tokens" },
+    ]);
   });
 });
