@@ -22,6 +22,7 @@ import {
   raceAbortSignal,
   wrapManagedError,
 } from "../managed/wallet.js";
+import { parseResourceChange, privyChangeRequest } from "../managed/change.js";
 import type { OrganizationContext } from "./wallet.js";
 
 /** The adapter's listing of one resource's intents, checked: each on that resource, at most 1,000. */
@@ -307,6 +308,7 @@ export async function requestIntentAuthorization(
 export type IntentAdapterMethod =
   | "createRawSignIntent"
   | "createKeyQuorumUpdateIntent"
+  | "createChangeIntent"
   | "getIntent"
   | "authorizeIntent"
   | "rejectIntent"
@@ -425,8 +427,8 @@ const INTENT_STATUSES: ReadonlySet<string> = new Set<PrivyIntentStatus>([
 const MAX_LISTED_INTENTS = 1_000;
 
 /**
- * An adapter's intent answer, checked: the fields every intent has, then the type's own (`RAW_SIGN`, `KEY_QUORUM` or
- * `OTHER`). `PRIVY_INVALID_RESPONSE` for anything else.
+ * An adapter's intent answer, checked: the fields every intent has, then the type's own (`RAW_SIGN`, `KEY_QUORUM`,
+ * `CHANGE` or `OTHER`). `PRIVY_INVALID_RESPONSE` for anything else.
  */
 export function parseIntentRecord(
   value: unknown,
@@ -595,6 +597,36 @@ export function parseIntentRecord(
         approvals: readApprovals(),
       });
     }
+    case "CHANGE": {
+      const privyIntentType = value["privyIntentType"];
+      const change = parseResourceChange(value["change"]);
+      const actionStatusCode = value["actionStatusCode"];
+      const executedAtMs = value["executedAtMs"];
+      if (
+        (privyIntentType !== "WALLET" &&
+          privyIntentType !== "POLICY" &&
+          privyIntentType !== "RULE") ||
+        change === undefined ||
+        privyChangeRequest(change).privyIntentType !== privyIntentType ||
+        (actionStatusCode !== undefined &&
+          (typeof actionStatusCode !== "number" ||
+            !Number.isSafeInteger(actionStatusCode)))
+      ) {
+        throw invalid();
+      }
+      return Object.freeze({
+        ...common,
+        intentType: "CHANGE",
+        privyIntentType,
+        resourceId: text(value["resourceId"]),
+        change,
+        ...(actionStatusCode !== undefined ? { actionStatusCode } : {}),
+        ...(executedAtMs !== undefined
+          ? { executedAtMs: time(executedAtMs) }
+          : {}),
+        approvals: readApprovals(),
+      });
+    }
     case "OTHER":
       return Object.freeze({
         ...common,
@@ -614,6 +646,7 @@ function intentResourceId(record: PrivyIntentRecord): string {
       return record.walletId;
     case "KEY_QUORUM":
       return record.keyQuorumId;
+    case "CHANGE":
     case "OTHER":
       return record.resourceId;
   }

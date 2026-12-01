@@ -199,7 +199,7 @@ export function parseSignersTicket(
  * signature made within Privy's window (never quoted).
  */
 export function readSignersApproval(
-  ctx: SignersContext,
+  ctx: Pick<SignersContext, "spec" | "now">,
   from: PrivyKeyQuorumOwner,
   value: unknown,
 ):
@@ -453,10 +453,10 @@ export async function signersStatus(
   let supersededIntentIds: readonly string[] = Object.freeze([]);
   // Adopting from the old declaration: the app has not stored `to` yet, so this is the adoption.
   if (sameQuorum(ctx.spec.keyQuorum, ticket.from)) {
-    supersededIntentIds = await supersedeOldIntents(
-      ctx,
-      ticket,
-      wallet,
+    supersededIntentIds = await supersedeIntents(
+      ctx.spec,
+      [wallet.walletId, ticket.to.keyQuorumId, ...ctx.spec.policyIds],
+      ticket.intentId,
       record.executedAtMs,
       signal,
     );
@@ -512,35 +512,30 @@ async function readBackSigners(
 }
 
 /**
- * Rejects at Privy every pending intent opened under the old signers: on the wallet, its key quorum and each of its
- * policies, but the change's own. An intent Privy created after the change executed (`executedAtMs`, Privy's own
- * clock) was opened under the new signers and is left alone, so a resume with a stale declaration never rejects a
- * proposal made since; without `executedAtMs`, every pending intent is superseded (the safe side: proposing again). A
- * rejection Privy refuses or loses is tolerated (cleanup, not the guarantee): the intent is left out of the answer and
- * stays pending at Privy until it expires, and the sweep closes its operation.
+ * Rejects at Privy every pending intent opened under the old signers on `resources` (the wallet, its key quorum and its
+ * policies), but the change's own (`keepIntentId`). An intent Privy created after the change executed (`executedAtMs`,
+ * Privy's own clock) was opened under the new signers and is left alone, so a resume with a stale declaration never
+ * rejects a proposal made since; without `executedAtMs`, every pending intent is superseded (the safe side: proposing
+ * again). A rejection Privy refuses or loses is tolerated (cleanup, not the guarantee): the intent is left out of the
+ * answer and stays pending at Privy until it expires, and the sweep closes its operation.
  */
-async function supersedeOldIntents(
-  ctx: SignersContext,
-  ticket: CantonPrivyOrganizationSignersTicket,
-  wallet: PrivyServerWalletRecord,
+export async function supersedeIntents(
+  spec: ManagedSpec,
+  resources: readonly string[],
+  keepIntentId: string,
   executedAtMs: number | undefined,
   signal: AbortSignal | undefined,
 ): Promise<readonly string[]> {
   const superseded: string[] = [];
-  const resources = [
-    wallet.walletId,
-    ticket.to.keyQuorumId,
-    ...ctx.spec.policyIds,
-  ];
-  for (const resourceId of resources) {
+  for (const resourceId of new Set(resources)) {
     const records = await listIntents(
-      ctx.spec,
+      spec,
       { resourceId, status: "pending" },
       signal,
     );
     for (const record of records) {
       if (
-        record.intentId === ticket.intentId ||
+        record.intentId === keepIntentId ||
         record.status !== "pending" ||
         (executedAtMs !== undefined && record.createdAtMs > executedAtMs)
       ) {
@@ -554,7 +549,7 @@ async function supersedeOldIntents(
       try {
         answer = await callIntentAdapter(
           () =>
-            ctx.adapter.rejectIntent!.call(ctx.spec.privy, {
+            spec.privy.rejectIntent!.call(spec.privy, {
               intentId: record.intentId,
               ...(signal ? { signal } : {}),
             }),

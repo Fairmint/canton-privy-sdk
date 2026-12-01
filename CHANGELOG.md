@@ -325,6 +325,17 @@ options)` over DA's wallet SDK); a key-quorum wallet a `CantonPrivyQuorumSigner`
   (`PRIVY_KEY_EXPORT_HPKE_SUITE`), never decrypting it. `PrivyNodeWallets` adds `_export`, `PrivyNodeUtils` an optional
   `requestSigner`. Both need a Privy policy that allows `exportPrivateKey` (`createPrivyCantonPolicy` denies it); a
   managed wallet's seam refuses an `export` intent.
+- Organization changes (docs/organizations.md, "Wallet and policy changes"): `server.organization(spec).propose({
+kind: "change", change })` changes the wallet's owner (`confirmOwnerChange: true` required), its additional signers,
+  a policy's name and rules, or one rule (create, update, delete) through Privy's `intents().updateWallet`,
+  `updatePolicy`, `createPolicyRule`, `updatePolicyRule` and `deletePolicyRule`, approved by the current signers, with a
+  `version: 1` ticket of kind `change` (golden vector `test/vectors/tickets/change.json`), the status union's
+  `{ state: "executed", kind: "change", change, keyQuorum? }`, a 72-hour cap, and the spec's new `authorizeChange`
+  (deny by default, separate from `authorizeSigners`). Refused before Privy: an unconfirmed owner change, a policy
+  without rules, any key quorum delete. A pending change proposed under signers since replaced is closed
+  (`STATE_CONFLICT`); adopting an owner change supersedes the intents opened under the old owner. The adapter adds
+  `createChangeIntent`, maps `WALLET`/`POLICY`/`RULE` intents it can read to `PrivyChangeIntentRecord` (`intentType:
+"CHANGE"`; others stay `OTHER`), and `PrivyNodeIntents` adds the five intent methods. `kind: "signers"` is unchanged.
 
 ### Developer experience
 

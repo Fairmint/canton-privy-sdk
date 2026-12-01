@@ -12,6 +12,7 @@ import type {
 import { managedWalletExternalId } from "../../../../src/server/managed/wallet.js";
 import { parseOrganizationPartyTicket } from "../../../../src/server/organization/party.js";
 import { parseSignersTicket } from "../../../../src/server/organization/signers-intent.js";
+import { parseChangeTicket } from "../../../../src/server/organization/change.js";
 import {
   ORGANIZATION_TICKET_FIELDS,
   organizationTicketKind,
@@ -52,6 +53,8 @@ interface TicketVector {
     readonly partyId: string;
     readonly publicKeyDer: string;
     readonly keyQuorum: PrivyKeyQuorumOwner;
+    /** The wallet's Privy policies (a change ticket's policy must be one). */
+    readonly policyIds?: readonly string[];
   };
   readonly ticket: CantonPrivyOrganizationTicket;
 }
@@ -76,7 +79,7 @@ function decode(vector: TicketVector): CantonPrivyOrganizationTicket {
     wallet: { walletId: context.walletId },
     audience: context.audience,
     account: { partyId: context.partyId, publicKeyDer: context.publicKeyDer },
-    spec: { keyQuorum: context.keyQuorum },
+    spec: { keyQuorum: context.keyQuorum, policyIds: context.policyIds ?? [] },
   } as unknown as OrganizationContext;
   switch (organizationTicketKind(vector.ticket)) {
     case "transaction":
@@ -88,6 +91,11 @@ function decode(vector: TicketVector): CantonPrivyOrganizationTicket {
         vector.ticket,
         org as unknown as Parameters<typeof parseSignersTicket>[1],
         false,
+      );
+    case "change":
+      return parseChangeTicket(
+        vector.ticket,
+        org as unknown as Parameters<typeof parseChangeTicket>[1],
       );
   }
 }
@@ -111,6 +119,7 @@ function shape(value: unknown, path = ""): string[] {
 describe("organization tickets (golden vectors)", () => {
   it("has a vector of every kind, and each kind's field order is frozen", () => {
     expect(ticketVectors().map(([name]) => name)).toEqual([
+      "change.json",
       "party.json",
       "signers.json",
       "transaction-action.json",
@@ -128,6 +137,7 @@ describe("organization tickets (golden vectors)", () => {
       ],
       party: ["version", "kind", "walletId", "intentId", "prepared"],
       signers: ["version", "kind", "walletId", "intentId", "from", "to"],
+      change: ["version", "kind", "walletId", "intentId", "from", "change"],
     });
   });
 
@@ -187,6 +197,7 @@ describe("organization tickets (golden vectors)", () => {
       partyId: env.partyId,
       auth: { userId: ALICE },
       authorizeSigners: () => true,
+      authorizeChange: () => true,
     });
     const fresh: Record<string, CantonPrivyOrganizationTicket> = {
       "transaction-action.json": await org.propose({
@@ -202,6 +213,27 @@ describe("organization tickets (golden vectors)", () => {
       "signers.json": await org.propose({
         kind: "signers",
         to: { userIds: [ALICE, BOB], threshold: 2 },
+        ttlMs: HOUR,
+      }),
+      "change.json": await org.propose({
+        kind: "change",
+        change: {
+          type: "rule.create",
+          policyId: "policy-1",
+          rule: {
+            name: "Business hours only",
+            method: "*",
+            action: "ALLOW",
+            conditions: [
+              {
+                field_source: "system",
+                field: "current_unix_timestamp",
+                operator: "gte",
+                value: "1764547200",
+              },
+            ],
+          },
+        },
         ttlMs: HOUR,
       }),
       "party.json": await env.server

@@ -124,7 +124,12 @@ export function createFakePrivyApi(key: TestKey) {
   const approverOf = (intent: FakeIntent): KeyQuorum | undefined =>
     intent.kind === "KEY_QUORUM"
       ? quorums.get(intent.walletId)
-      : ownerOf(intent.walletId)?.quorum;
+      : intent.kind === "POLICY" || intent.kind === "RULE"
+        ? quorums.get(String(policies.get(intent.walletId)?.["owner_id"] ?? ""))
+        : ownerOf(intent.walletId)?.quorum;
+  /** The HTTP method of the request an intent runs. */
+  const methodOf = (intent: FakeIntent): "PATCH" | "POST" | "DELETE" =>
+    intent.method ?? (intent.kind === "KEY_QUORUM" ? "PATCH" : "POST");
   const intentView = (intent: FakeIntent): unknown => {
     if (intent.status === "pending" && Date.now() >= intent.expiresAt) {
       intent.status = "expired";
@@ -157,7 +162,7 @@ export function createFakePrivyApi(key: TestKey) {
       custom_expiry: intent.customExpiry,
       expires_at: intent.expiresAt,
       request_details: {
-        method: intent.kind === "KEY_QUORUM" ? "PATCH" : "POST",
+        method: methodOf(intent),
         url: intent.url,
         body: intent.body,
       },
@@ -211,7 +216,9 @@ export function createFakePrivyApi(key: TestKey) {
             },
           }
         : {}),
-      ...(intent.kind === "KEY_QUORUM" && intent.status === "executed"
+      ...(intent.kind !== undefined &&
+      intent.kind !== "RAW_SIGN" &&
+      intent.status === "executed"
         ? {
             action_result: {
               status_code: 200,
@@ -815,6 +822,48 @@ export function createFakePrivyApi(key: TestKey) {
       intents.set(intent.id, intent);
       return json(200, intentView(intent));
     }
+    // Wallet, policy and rule intents: `PATCH /v1/intents/wallets/:id`, `PATCH /v1/intents/policies/:id`,
+    // `POST /v1/intents/policies/:id/rules`, `PATCH|DELETE /v1/intents/policies/:id/rules/:ruleId`.
+    const changeMatch =
+      /^\/v1\/intents\/(wallets|policies)\/([^/]+)(\/rules(?:\/([^/]+))?)?$/u.exec(
+        request.path,
+      );
+    if (changeMatch && request.method !== "GET") {
+      const [, resource, rawId, rules, rawRuleId] = changeMatch;
+      const resourceId = decodeURIComponent(rawId ?? "");
+      const kind: FakeIntent["kind"] =
+        resource === "wallets" ? "WALLET" : rules ? "RULE" : "POLICY";
+      const exists =
+        resource === "wallets"
+          ? ownerOf(resourceId) !== undefined
+          : policies.has(resourceId);
+      if (!exists) return json(404, { error: "Not found" });
+      const expiry = headers.get("privy-request-expiry");
+      if (expiryBeyondCap(expiry)) {
+        return json(400, { error: "Invalid request expiry" });
+      }
+      const {
+        "privy-request-expiry": _expiry,
+        policy_id: _policy,
+        ...rest
+      } = body ?? {};
+      ids += 1;
+      const intent: FakeIntent = {
+        id: `intent-${ids}`,
+        kind,
+        method: request.method as "PATCH" | "POST" | "DELETE",
+        walletId: resourceId,
+        url: `${API_URL}/v1/${resource ?? ""}/${resourceId}${rules ? `/rules${rawRuleId ? `/${decodeURIComponent(rawRuleId)}` : ""}` : ""}`,
+        body: rest,
+        status: "pending",
+        customExpiry: expiry !== null,
+        expiresAt: expiry !== null ? Number(expiry) : Date.now() + 60 * 60_000,
+        signers: new Set(),
+      };
+      intent.members = membersOf(approverOf(intent));
+      intents.set(intent.id, intent);
+      return json(200, intentView(intent));
+    }
     if (request.method === "GET" && request.path === "/v1/intents") {
       const resourceId = request.search.get("resource_id");
       const status = request.search.get("status");
@@ -876,7 +925,7 @@ export function createFakePrivyApi(key: TestKey) {
         }
         const payload = formatRequestForAuthorizationSignature({
           version: 1,
-          method: intent.kind === "KEY_QUORUM" ? "PATCH" : "POST",
+          method: methodOf(intent),
           url: intent.url,
           body: intent.body,
           timestamp: body.timestamp,
@@ -915,6 +964,8 @@ export function createFakePrivyApi(key: TestKey) {
             if (typeof update.authorization_threshold === "number") {
               approver.authorization_threshold = update.authorization_threshold;
             }
+          } else if (intent.kind !== undefined && intent.kind !== "RAW_SIGN") {
+            applyChange(intent);
           } else {
             const hash = (intent.body.params as { hash: string }).hash;
             intent.signatureHex = `0x${await state.signWith.signHex(hash.slice(2))}`;
@@ -925,6 +976,51 @@ export function createFakePrivyApi(key: TestKey) {
     }
     return json(404, { error: "Not found" });
   };
+
+  /** Privy runs an approved wallet, policy or rule request. */
+  function applyChange(intent: FakeIntent): void {
+    const update = intent.body;
+    if (intent.kind === "WALLET") {
+      const wallet = wallets.find(
+        (candidate) => candidate.id === intent.walletId,
+      );
+      if (!wallet) return;
+      if (typeof update["owner_id"] === "string") {
+        wallet.owner_id = update["owner_id"];
+      }
+      if (Array.isArray(update["additional_signers"])) {
+        wallet.additional_signers = (
+          update["additional_signers"] as { signer_id: string }[]
+        ).map(({ signer_id }) => ({ signer_id, override_policy_ids: [] }));
+      }
+      return;
+    }
+    const policy = policies.get(intent.walletId);
+    if (!policy) return;
+    if (intent.kind === "POLICY") {
+      if (typeof update["name"] === "string") policy["name"] = update["name"];
+      if (Array.isArray(update["rules"])) {
+        policy["rules"] = (update["rules"] as Record<string, unknown>[]).map(
+          (rule, index) => ({
+            ...rule,
+            id: `rule-${intent.id}-${String(index)}`,
+          }),
+        );
+      }
+      return;
+    }
+    const rules = (policy["rules"] ?? []) as Record<string, unknown>[];
+    const ruleId = intent.url.split("/rules/")[1];
+    if (intent.method === "POST") {
+      policy["rules"] = [...rules, { ...update, id: `rule-${intent.id}` }];
+    } else if (intent.method === "PATCH") {
+      policy["rules"] = rules.map((rule) =>
+        rule["id"] === ruleId ? { ...update, id: ruleId } : rule,
+      );
+    } else {
+      policy["rules"] = rules.filter((rule) => rule["id"] !== ruleId);
+    }
+  }
 
   return {
     fetch,
@@ -975,9 +1071,11 @@ export interface FakeUser {
 
 export interface FakeIntent {
   readonly id: string;
-  /** A raw sign (the default) or a key-quorum update. */
-  readonly kind?: "RAW_SIGN" | "KEY_QUORUM";
-  /** The resource: the wallet for a raw sign, the key quorum for an update. */
+  /** A raw sign (the default), a key-quorum update, or a wallet, policy or rule change. */
+  readonly kind?: "RAW_SIGN" | "KEY_QUORUM" | "WALLET" | "POLICY" | "RULE";
+  /** The request's method, when not the kind's default (`POST` for a raw sign, `PATCH` for a key quorum). */
+  readonly method?: "PATCH" | "POST" | "DELETE";
+  /** The resource: the wallet for a raw sign or wallet change, the key quorum for an update, the policy for a rule. */
   readonly walletId: string;
   readonly url: string;
   readonly body: Record<string, unknown>;

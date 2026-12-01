@@ -17,11 +17,13 @@ import {
   type CantonPrivyReplayStore,
   type PrivyIntentRecord,
   type PrivyKeyQuorumOwner,
+  type PrivyResourceChange,
   type PrivyServerWalletPolicy,
   type CantonPrivyServerWalletAdapter,
   type PrivyServerWalletRecord,
 } from "../../src/server.js";
 import type { Cip103Account, Cip103Command } from "../../src/index.js";
+import { privyChangeRequest } from "../../src/server/managed/change.js";
 import type {
   CantonPrivyOrganizationWalletSpec,
   ServerWalletConfig,
@@ -88,11 +90,26 @@ function defaultCommands(now: () => number): CantonPrivyCommandPolicy<Auth> {
   };
 }
 
+/** The resource an intent record acts on. */
+function resourceOf(record: PrivyIntentRecord): string {
+  switch (record.intentType) {
+    case "RAW_SIGN":
+      return record.walletId;
+    case "KEY_QUORUM":
+      return record.keyQuorumId;
+    case "CHANGE":
+    case "OTHER":
+      return record.resourceId;
+  }
+}
+
 /** One intent as the fake Privy keeps it. */
 export interface StoredIntent {
   intentId: string;
   /** `RAW_SIGN` (the default), a key-quorum update, or any other intent (`privyIntentType`). */
-  type?: "RAW_SIGN" | "KEY_QUORUM" | "OTHER";
+  type?: "RAW_SIGN" | "KEY_QUORUM" | "CHANGE" | "OTHER";
+  /** A wallet, policy or rule change's request. */
+  change?: PrivyResourceChange;
   /** The resource: the wallet for a raw sign, the key quorum for an update, anything for another intent. */
   walletId: string;
   hashHex: string;
@@ -149,6 +166,10 @@ export function createFakePrivyOrganization(input: {
   let quorum: PrivyKeyQuorumOwner & { nestedKeyQuorumIds?: readonly string[] } =
     input.quorum;
   let additionalSignerIds: readonly string[] = [];
+  /** Other key quorums Privy holds (an owner change's target), by ID. */
+  const otherQuorums = new Map<string, PrivyKeyQuorumOwner>();
+  /** The policy and rule changes Privy applied, in order. */
+  const appliedChanges: PrivyResourceChange[] = [];
   /** Signs with this key instead of the wallet's (a compromised or confused Privy). */
   let signingKey: TestKey = key;
   const memberCount = (approvers: {
@@ -214,6 +235,26 @@ export function createFakePrivyOrganization(input: {
         status: intent.status,
         expiresAtMs: intent.expiresAtMs,
         createdAtMs: intent.createdAtMs,
+      };
+    }
+    if (intent.type === "CHANGE" && intent.change) {
+      const request = privyChangeRequest(intent.change);
+      return {
+        intentId: intent.intentId,
+        intentType: "CHANGE",
+        privyIntentType: request.privyIntentType,
+        resourceId: intent.walletId,
+        change: intent.change,
+        status: intent.status,
+        expiresAtMs: intent.expiresAtMs,
+        createdAtMs: intent.createdAtMs,
+        ...(intent.actionStatusCode !== undefined
+          ? { actionStatusCode: intent.actionStatusCode }
+          : {}),
+        ...(intent.executedAtMs !== undefined
+          ? { executedAtMs: intent.executedAtMs }
+          : {}),
+        approvals,
       };
     }
     if (intent.type === "KEY_QUORUM") {
@@ -365,6 +406,21 @@ export function createFakePrivyOrganization(input: {
               ...intent.update.authorizationPublicKeysDer,
             ],
           };
+        } else if (intent.type === "CHANGE" && intent.change) {
+          // Privy runs the request: the wallet's owner or additional signers change; a policy change is recorded.
+          const change = intent.change;
+          intent.actionStatusCode = 200;
+          intent.executedAtMs = clock();
+          if (change.type === "wallet.owner") {
+            const next = otherQuorums.get(change.keyQuorumId);
+            if (next === undefined) throw new Error("404 key quorum not found");
+            otherQuorums.set(quorum.keyQuorumId, quorum);
+            quorum = next;
+          } else if (change.type === "wallet.additionalSigners") {
+            additionalSignerIds = [...change.signerIds];
+          } else {
+            appliedChanges.push(change);
+          }
         } else {
           intent.signatureHex = `0x${await signingKey.signHex(intent.hashHex.slice(2))}`;
         }
@@ -401,6 +457,26 @@ export function createFakePrivyOrganization(input: {
       intents.set(intentId, intent);
       return view(intent);
     }),
+    createChangeIntent: vi.fn<
+      NonNullable<CantonPrivyServerWalletAdapter["createChangeIntent"]>
+    >(async (request) => {
+      const intentId = `intent-${String(intents.size + 1)}`;
+      const { change } = request;
+      const intent: StoredIntent = {
+        intentId,
+        type: "CHANGE",
+        change,
+        walletId: "walletId" in change ? change.walletId : change.policyId,
+        hashHex: "",
+        status: "pending",
+        expiresAtMs: request.expiresAtMs,
+        createdAtMs: clock(),
+        signers: new Set(),
+        members: snapshot(),
+      };
+      intents.set(intentId, intent);
+      return view(intent);
+    }),
     listIntents: vi.fn<
       NonNullable<CantonPrivyServerWalletAdapter["listIntents"]>
     >(async ({ resourceId, status, intentType }) =>
@@ -408,11 +484,7 @@ export function createFakePrivyOrganization(input: {
         .map(view)
         .filter(
           (record) =>
-            (record.intentType === "RAW_SIGN"
-              ? record.walletId
-              : record.intentType === "KEY_QUORUM"
-                ? record.keyQuorumId
-                : record.resourceId) === resourceId &&
+            resourceOf(record) === resourceId &&
             (status === undefined || record.status === status) &&
             (intentType === undefined || record.intentType === intentType),
         ),
@@ -425,11 +497,7 @@ export function createFakePrivyOrganization(input: {
         .map(view)
         .filter(
           (record) =>
-            (record.intentType === "RAW_SIGN"
-              ? record.walletId
-              : record.intentType === "KEY_QUORUM"
-                ? record.keyQuorumId
-                : record.resourceId) === resourceId &&
+            resourceOf(record) === resourceId &&
             (status === undefined || record.status === status) &&
             (intentType === undefined || record.intentType === intentType),
         )
@@ -447,6 +515,30 @@ export function createFakePrivyOrganization(input: {
     >(async ({ intentId, timestamp }) => {
       const intent = find(intentId);
       const record = view(intent);
+      if (intent.type === "CHANGE" && intent.change) {
+        const change = privyChangeRequest(intent.change);
+        const input = {
+          version: 1 as const,
+          method: change.method,
+          url: `https://privy.test${change.path}`,
+          body: change.body,
+          timestamp,
+          intent_id: intentId,
+          headers: {
+            "privy-app-id": "test-app",
+            "privy-request-expiry": String(intent.expiresAtMs),
+          },
+        };
+        return {
+          intent: record,
+          request: {
+            intentId,
+            input,
+            payloadBase64: btoa(JSON.stringify(input)),
+            signBeforeMs: timestamp + 5 * 60_000,
+          },
+        };
+      }
       const body =
         intent.type === "KEY_QUORUM" && intent.update
           ? {
@@ -509,6 +601,12 @@ export function createFakePrivyOrganization(input: {
     setAdditionalSigners: (next: readonly string[]) => {
       additionalSignerIds = next;
     },
+    /** Adds a key quorum Privy holds besides the wallet's owner (an owner change's target). */
+    addQuorum: (next: PrivyKeyQuorumOwner) => {
+      otherQuorums.set(next.keyQuorumId, next);
+    },
+    /** The policy and rule changes Privy applied. */
+    appliedChanges,
     setSigningKey: (next: TestKey) => {
       signingKey = next;
     },

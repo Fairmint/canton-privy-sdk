@@ -16,6 +16,7 @@ import type {
   PrivyKeyQuorumUpdateIntentRecord,
 } from "../server/managed/types.js";
 import { boundedRetryAfterMs } from "../core/privy-limits.js";
+import { readPrivyChangeRequest } from "../server/managed/change.js";
 
 /**
  * Privy's key quorum (`key-quorums.get` or `create`) as the core reads it, strictly: an ID equal to the one asked for,
@@ -119,7 +120,9 @@ const INTENT_STATUSES: ReadonlySet<string> = new Set<IntentStatus>([
  * milliseconds since the epoch (Privy answers the requested `request_expiry` exactly). A `RAW_SIGN` intent's hash is at
  * `request_details.body.params.hash`, and an executed one's signature at `action_result.response_body.data.signature`,
  * the only place it was ever found. A `KEY_QUORUM` `PATCH` whose body holds only the fields an update sets, each well
- * formed, is a key-quorum update (an executed one needs a 2xx `action_result.status_code`); any other intent is `OTHER`.
+ * formed, is a key-quorum update (an executed one needs a 2xx `action_result.status_code`); a `WALLET`, `POLICY` or
+ * `RULE` intent whose request reads as exactly one resource change (`readPrivyChangeRequest`) is a `CHANGE` (the same
+ * status-code rule); any other intent is `OTHER`.
  * The core checks the resource, the hash or update, and every status's meaning.
  */
 export function toIntentRecord(raw: unknown): PrivyIntentRecord {
@@ -195,7 +198,16 @@ export function toIntentRecord(raw: unknown): PrivyIntentRecord {
   }
   const update =
     intentType === "KEY_QUORUM" ? keyQuorumUpdate(raw.request_details) : null;
-  if (update === null) {
+  const change =
+    intentType === "WALLET" || intentType === "POLICY" || intentType === "RULE"
+      ? readPrivyChangeRequest({
+          privyIntentType: intentType,
+          method: field(raw, "request_details", "method"),
+          url: field(raw, "request_details", "url"),
+          body: field(raw, "request_details", "body"),
+        })
+      : undefined;
+  if (update === null && change === undefined) {
     return {
       ...common,
       intentType: "OTHER",
@@ -223,6 +235,19 @@ export function toIntentRecord(raw: unknown): PrivyIntentRecord {
   ) {
     throw invalidIntent();
   }
+  if (change !== undefined) {
+    return {
+      ...common,
+      intentType: "CHANGE",
+      privyIntentType: intentType as "WALLET" | "POLICY" | "RULE",
+      resourceId,
+      change,
+      ...(statusCode !== undefined ? { actionStatusCode: statusCode } : {}),
+      ...(executedAtMs !== undefined ? { executedAtMs } : {}),
+      ...approvals(),
+    };
+  }
+  if (update === null) throw invalidIntent();
   return {
     ...common,
     intentType: "KEY_QUORUM",

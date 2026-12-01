@@ -53,6 +53,12 @@ import type { OrganizationTransactionStatus as CantonPrivyOrganizationStatus } f
 import { onboardCantonPrivyParty } from "../../../src/server/managed/onboarding.js";
 import { createCantonPrivyOrganizationWallet } from "../../../src/server/organization/wallet.js";
 import {
+  approveCantonPrivyOrganizationChange,
+  proposeCantonPrivyOrganizationChange,
+  resumeCantonPrivyOrganizationChange,
+} from "../../../src/server/organization/change.js";
+import { toIntentRecord } from "../../../src/privy-node/records.js";
+import {
   approveCantonPrivyOrganizationSigners,
   proposeCantonPrivyOrganizationSigners,
   resumeCantonPrivyOrganizationSigners,
@@ -2923,6 +2929,21 @@ describe("organization signers over a fake Privy API", () => {
           updateKeyQuorum: s.client
             .intents()
             .updateKeyQuorum.bind(s.client.intents()),
+          updateWallet: s.client
+            .intents()
+            .updateWallet.bind(s.client.intents()),
+          updatePolicy: s.client
+            .intents()
+            .updatePolicy.bind(s.client.intents()),
+          createPolicyRule: s.client
+            .intents()
+            .createPolicyRule.bind(s.client.intents()),
+          updatePolicyRule: s.client
+            .intents()
+            .updatePolicyRule.bind(s.client.intents()),
+          deletePolicyRule: s.client
+            .intents()
+            .deletePolicyRule.bind(s.client.intents()),
           // Iterated only (every page): the flood is never awaited as one page here.
           list: async function* () {
             for (let index = 0; index <= 1_000; index += 1) {
@@ -3706,5 +3727,185 @@ describe("a retried intent: the pending one for the same signature is reused", (
     const second = await s.open();
     expect(second).not.toBe(first);
     expect(s.opened()).toHaveLength(2);
+  });
+});
+
+describe("organization changes over a fake Privy API", () => {
+  const RULE = {
+    name: "Deny exports, again",
+    method: "exportPrivateKey",
+    action: "DENY" as const,
+    conditions: [
+      {
+        field_source: "system",
+        field: "current_unix_timestamp",
+        operator: "gte",
+        value: "0",
+      },
+    ],
+  };
+
+  async function changeSetup() {
+    const s = await orgSetup({ users: 2 });
+    await s.onboard();
+    const options = {
+      wallet: s.wallet,
+      authorizeActor: () => true,
+    };
+    const approveAll = async (
+      ticket: Parameters<
+        typeof approveCantonPrivyOrganizationChange
+      >[0]["ticket"],
+    ) => {
+      let status;
+      for (const member of s.members) {
+        status = await approveCantonPrivyOrganizationChange({
+          ...options,
+          ticket,
+          approval: s.approvalOf(member),
+        });
+      }
+      return status;
+    };
+    return { ...s, options, approveAll };
+  }
+
+  it("adds a rule to the organization's policy through a rule intent its quorum approves", async () => {
+    const s = await changeSetup();
+    const { policyId } = s.organization;
+    const proposed = await proposeCantonPrivyOrganizationChange({
+      ...s.options,
+      change: { type: "rule.create", policyId, rule: RULE },
+      ttlMs: HOUR,
+    });
+    const [post] = s.api.calls("POST", /^\/v1\/intents\/policies\//u);
+    expect(post?.path).toBe(`/v1/intents/policies/${policyId}/rules`);
+    expect(post?.body).toEqual(RULE);
+    expect(post?.headers.get("privy-request-expiry")).toEqual(
+      expect.stringMatching(/^\d+$/u),
+    );
+    expect(proposed).toMatchObject({
+      status: "pending",
+      signed: 0,
+      required: 2,
+    });
+    const executed = await s.approveAll(proposed.ticket);
+    expect(executed).toMatchObject({ status: "executed" });
+    const rules = s.api.policies.get(policyId)?.["rules"] as {
+      name: string;
+    }[];
+    expect(rules.map((rule) => rule.name)).toContain(RULE.name);
+  });
+
+  it("changes the wallet's additional signers and owner, and reads each back from Privy", async () => {
+    const s = await changeSetup();
+    const signers = await proposeCantonPrivyOrganizationChange({
+      ...s.options,
+      change: { type: "additionalSigners", signerIds: ["kq-backup"] },
+      ttlMs: HOUR,
+    });
+    const [patch] = s.api.calls("PATCH", /^\/v1\/intents\/wallets\//u);
+    expect(patch?.body).toEqual({
+      additional_signers: [{ signer_id: "kq-backup", override_policy_ids: [] }],
+    });
+    await expect(s.approveAll(signers.ticket)).resolves.toMatchObject({
+      status: "executed",
+    });
+    expect(s.api.wallets[0]?.additional_signers).toEqual([
+      { signer_id: "kq-backup", override_policy_ids: [] },
+    ]);
+
+    // The declaration now names the additional signer; the owner moves to another quorum, of Bob and Carol.
+    const carol = await s.api.addUser("carol");
+    const bob = s.members[1]!;
+    s.api.quorums.set("kq-next", {
+      id: "kq-next",
+      authorization_keys: [],
+      authorization_threshold: 2,
+      display_name: null,
+      user_ids: [bob.userId, carol.userId],
+    });
+    const wallet = { ...s.wallet, additionalSignerIds: ["kq-backup"] };
+    const to = {
+      keyQuorumId: "kq-next",
+      threshold: 2,
+      userIds: [bob.userId, carol.userId],
+      authorizationPublicKeysDer: [],
+    };
+    const owner = await proposeCantonPrivyOrganizationChange({
+      wallet,
+      authorizeActor: () => true,
+      change: { type: "owner", to, confirmOwnerChange: true },
+      ttlMs: HOUR,
+    });
+    for (const member of s.members) {
+      await approveCantonPrivyOrganizationChange({
+        wallet,
+        authorizeActor: () => true,
+        ticket: owner.ticket,
+        approval: s.approvalOf(member),
+      });
+    }
+    expect(s.api.wallets[0]?.owner_id).toBe("kq-next");
+    await expect(
+      resumeCantonPrivyOrganizationChange({
+        wallet: { ...wallet, keyQuorum: to },
+        authorizeActor: () => true,
+        ticket: owner.ticket,
+      }),
+    ).resolves.toMatchObject({ status: "executed", keyQuorum: to });
+  });
+
+  it("maps a wallet intent with a body it cannot read to OTHER, which never matches a ticket", () => {
+    const base = {
+      intent_id: "intent-x",
+      intent_type: "WALLET",
+      resource_id: "wallet-1",
+      status: "pending",
+      created_at: 1,
+      expires_at: 2,
+      authorization_details: [],
+    };
+    expect(
+      toIntentRecord({
+        ...base,
+        request_details: {
+          method: "PATCH",
+          url: "https://api.privy.io/v1/wallets/wallet-1",
+          body: { owner_id: "kq-1", display_name: "x" },
+        },
+      }),
+    ).toMatchObject({ intentType: "OTHER", privyIntentType: "WALLET" });
+    expect(
+      toIntentRecord({
+        ...base,
+        request_details: {
+          method: "PATCH",
+          url: "https://api.privy.io/v1/wallets/wallet-1",
+          body: {
+            additional_signers: [
+              { signer_id: "kq-1", override_policy_ids: ["policy-x"] },
+            ],
+          },
+        },
+      }),
+    ).toMatchObject({ intentType: "OTHER" });
+    expect(
+      toIntentRecord({
+        ...base,
+        request_details: {
+          method: "PATCH",
+          url: "https://api.privy.io/v1/wallets/wallet-1",
+          body: { owner_id: "kq-1" },
+        },
+      }),
+    ).toMatchObject({
+      intentType: "CHANGE",
+      change: {
+        type: "wallet.owner",
+        walletId: "wallet-1",
+        keyQuorumId: "kq-1",
+      },
+    });
   });
 });

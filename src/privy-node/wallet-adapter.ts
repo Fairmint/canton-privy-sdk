@@ -4,6 +4,7 @@ import type {
   AuthorizationContext,
   IntentResponse,
   KeyQuorum,
+  PrivyIntentsService,
   Wallet,
 } from "@privy-io/node";
 import { bytesToBase64 } from "../core/encoding.js";
@@ -34,6 +35,8 @@ import {
   authorizationContextOf,
   type CantonPrivyAuthorizationKey,
 } from "./authorization-key.js";
+
+import { privyChangeRequest } from "../server/managed/change.js";
 import type { PrivyNodeClient, PrivyNodeRequestFormatter } from "./client.js";
 import {
   isRecord,
@@ -150,7 +153,9 @@ export interface PrivyNodeServerWalletAdapterOptions {
  *   otherwise), refused before any request when there are none.
  * - The intent methods: `createRawSignIntent` (`intents.rawSign` with the expiry as `request_expiry`; Privy offers no
  *   idempotency key for intents), `createKeyQuorumUpdateIntent` (`intents.updateKeyQuorum` with the quorum's whole end
- *   state, `key_quorum_ids: []`, never `display_name`, and the expiry as `request_expiry`), `getIntent`,
+ *   state, `key_quorum_ids: []`, never `display_name`, and the expiry as `request_expiry`), `createChangeIntent`
+ *   (`intents.updateWallet`, `updatePolicy`, `createPolicyRule`, `updatePolicyRule` or `deletePolicyRule` with the
+ *   change's own request, the body the core compares the intent against, and the expiry), `getIntent`,
  *   `authorizeIntent` (one member: a user's access token, with its MFA token as `user_auth`, a key reference's context,
  *   or a member's precomputed `{ signature, timestamp }` through `intents._authorize`; exactly one),
  *   `intentAuthorizationRequest` (the intent's request as a member signs it, built with
@@ -160,10 +165,11 @@ export interface PrivyNodeServerWalletAdapterOptions {
  *   answer needs an ID, a resource, a known status and a numeric `expires_at` (milliseconds). A `RAW_SIGN` intent maps
  *   to a raw-sign record (an executed one carries its signature at `action_result.response_body.data.signature`); a
  *   `KEY_QUORUM` `PATCH` whose body this reads to a key-quorum update record (an executed one needs a 2xx
- *   `action_result.status_code`); any other intent (a wallet or policy intent, a key-quorum delete, an update body with
- *   other fields) to an `OTHER` record, which never matches a ticket. Approvals name who signed: user IDs and key
+ *   `action_result.status_code`); a `WALLET`, `POLICY` or `RULE` intent whose request reads as one resource change to a
+ *   change record (the same status-code rule); any other intent (a key-quorum delete, a body with other fields) to an
+ *   `OTHER` record, which never matches a ticket. Approvals name who signed: user IDs and key
  *   members' public keys. Anything else is `PRIVY_INVALID_RESPONSE`, never a closed intent.
- * - Intent expiries: `createRawSignIntent` and `createKeyQuorumUpdateIntent` refuse an `expiresAtMs` more than 72 hours
+ * - Intent expiries: `createRawSignIntent`, `createKeyQuorumUpdateIntent` and `createChangeIntent` refuse an `expiresAtMs` more than 72 hours
  *   away, beyond 30 seconds of clock skew (`INVALID_SIGNING_REQUEST`, before any request): Privy honoured 72 hours
  *   and refused 7 days on DevNet. A 400 on an intent's creation is `INVALID_SIGNING_REQUEST` too (nothing was
  *   created), never transient.
@@ -855,6 +861,49 @@ export function createPrivyNodeServerWalletAdapter(
         undefined,
         true,
       );
+    },
+
+    async createChangeIntent({ change, expiresAtMs }) {
+      const requestExpiry = intentExpiry(expiresAtMs);
+      // The body is exactly the one the core compares Privy's intent against (`privyChangeRequest`). Privy's typings
+      // narrow a rule's conditions further than the SDK's plain JSON; Privy itself checks them.
+      const { body } = privyChangeRequest(change);
+      const intents = client.intents();
+      const send = (): PromiseLike<IntentResponse> => {
+        switch (change.type) {
+          case "wallet.owner":
+          case "wallet.additionalSigners":
+            return intents.updateWallet(change.walletId, {
+              ...(body as PrivyIntentsService.UpdateWalletInput),
+              request_expiry: requestExpiry,
+            });
+          case "policy.update":
+            return intents.updatePolicy(change.policyId, {
+              ...(body as unknown as PrivyIntentsService.UpdatePolicyInput),
+              request_expiry: requestExpiry,
+            });
+          case "rule.create":
+            return intents.createPolicyRule(change.policyId, {
+              ...(body as unknown as PrivyIntentsService.CreatePolicyRuleInput),
+              request_expiry: requestExpiry,
+            });
+          case "rule.update":
+            return intents.updatePolicyRule(change.ruleId, {
+              ...(body as unknown as Omit<
+                PrivyIntentsService.UpdatePolicyRuleInput,
+                "policy_id"
+              >),
+              policy_id: change.policyId,
+              request_expiry: requestExpiry,
+            });
+          case "rule.delete":
+            return intents.deletePolicyRule(change.ruleId, {
+              policy_id: change.policyId,
+              request_expiry: requestExpiry,
+            });
+        }
+      };
+      return intentCall(send, "change intent creation", undefined, true);
     },
 
     async listIntents({ resourceId, status, intentType, signal }) {

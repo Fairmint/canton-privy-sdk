@@ -94,6 +94,10 @@ export type {
   PrivyIntentApproval,
   PrivyRawSignIntentRecord,
   PrivyKeyQuorumUpdateIntentRecord,
+  PrivyChangeIntentRecord,
+  PrivyResourceChange,
+  PrivyPolicyRule,
+  PrivyJsonValue,
   PrivyOtherIntentRecord,
   PrivyIntentRecord,
   CantonPrivyServerWalletAdapter,
@@ -168,6 +172,12 @@ export type {
   CantonPrivyOrganizationSignersAction,
   CantonPrivyOrganizationSignersActorInput,
 } from "./server/organization/signers.js";
+export type {
+  CantonPrivyOrganizationChange,
+  CantonPrivyOrganizationChangeTicket,
+  CantonPrivyOrganizationChangeAction,
+  CantonPrivyOrganizationChangeActorInput,
+} from "./server/organization/change.js";
 export {
   cantonPrivyOrganizationTokenActions,
   type CantonPrivyOrganizationTokenActionsOptions,

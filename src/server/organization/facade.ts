@@ -1,7 +1,8 @@
 /**
  * `server.organization(spec)`: an organization (a server wallet owned by a Privy key quorum) bound to the server that
  * created it. One `propose` for every kind of proposal (a transaction, the organization's party, a change of its
- * signers), one `status`, `approve` and `reject` for every ticket, and the terminal states returned, not thrown. Every
+ * signers, a change of its wallet's owner, additional signers or policies), one `status`, `approve` and `reject` for
+ * every ticket, and the terminal states returned, not thrown. Every
  * method throws only `CantonPrivyError`.
  */
 
@@ -36,6 +37,18 @@ import type {
   PrivyKeyQuorumOwner,
 } from "../managed/types.js";
 import type { CantonPrivyOrganizationApproval } from "./approval.js";
+import {
+  approveCantonPrivyOrganizationChange,
+  type CantonPrivyOrganizationChange,
+  type CantonPrivyOrganizationChangeActorInput,
+  type CantonPrivyOrganizationChangeStatus,
+  type CantonPrivyOrganizationChangeTicket,
+  changeApprovalRequest,
+  ORGANIZATION_CHANGE_MAX_TTL_MS,
+  proposeCantonPrivyOrganizationChange,
+  rejectCantonPrivyOrganizationChange,
+  resumeCantonPrivyOrganizationChange,
+} from "./change.js";
 import {
   approveCantonPrivyOrganizationParty,
   type CantonPrivyOrganizationPartyStatus,
@@ -131,6 +144,17 @@ export interface CantonPrivyOrganizationSpec<TCaller = unknown> {
     input: CantonPrivyOrganizationSignersActorInput,
     options: { readonly signal?: AbortSignal },
   ) => boolean | Promise<boolean>;
+  /**
+   * Deny by default: may the caller acting now take `action` on a change of the organization's wallet owner,
+   * additional signers or policies (`propose({ kind: "change" })`)? The app's own policy goes here: who may move the
+   * wallet to another owner, add a signer that can sign without the owner, or loosen a policy. Separate from
+   * `authorizeSigners`, so a signers policy never allows these by accident. Only exactly true allows; false or a throw
+   * is `MANAGED_POLICY_DENIED`. Required by every change call.
+   */
+  readonly authorizeChange?: (
+    input: CantonPrivyOrganizationChangeActorInput,
+    options: { readonly signal?: AbortSignal },
+  ) => boolean | Promise<boolean>;
 }
 
 /** What every organization call may take besides its own input. */
@@ -159,10 +183,13 @@ export interface CantonPrivyOrganizationSignersTarget {
  *   command is refused there (`POLICY_DENIED` when undeclared, else `SUBMISSION_MISMATCH`): propose it as its action.
  * - `party`: the organization's party (`partyHint` defaults to the spec's `partyId`'s).
  * - `signers`: a change of the signers to `to` (users, keys and threshold), approved by the current signers.
+ * - `change`: a change of the wallet's owner, its additional signers, or one of its policies or their rules (see
+ *   {@link CantonPrivyOrganizationChange}), approved by the current signers and judged by the spec's
+ *   `authorizeChange`. A change that would leave the organization unable to sign is refused before Privy is asked.
  *
  * `ttlMs` is how long the members have to approve (and the Privy intent's expiry): by default and at most the server's
  * `organization.maxTtlMs` (24 hours) for a transaction, `organization.maxPartyTtlMs` (72 hours) for a party, and 72
- * hours for signers; at least a minute.
+ * hours for signers and changes; at least a minute.
  */
 export type CantonPrivyOrganizationProposeOptions =
   CantonPrivyOrganizationCallOptions &
@@ -198,6 +225,11 @@ export type CantonPrivyOrganizationProposeOptions =
       | {
           readonly kind: "signers";
           readonly to: CantonPrivyOrganizationSignersTarget;
+          readonly ttlMs?: number;
+        }
+      | {
+          readonly kind: "change";
+          readonly change: CantonPrivyOrganizationChange;
           readonly ttlMs?: number;
         }
     );
@@ -254,6 +286,19 @@ export type CantonPrivyOrganizationStatus =
       readonly supersededIntentIds: readonly string[];
     }
   | {
+      readonly state: "executed";
+      readonly kind: "change";
+      /**
+       * The change that applied: store what it changed (for `owner`, `keyQuorum` below as the wallet's `keyQuorum`;
+       * for `additionalSigners`, its `signerIds` as the wallet's `additionalSignerIds`), only after this answer.
+       */
+      readonly change: CantonPrivyOrganizationChange;
+      /** For an `owner` change: the wallet's owner from now on, read back from Privy. */
+      readonly keyQuorum?: PrivyKeyQuorumOwner;
+      /** The pending intents an owner change rejected at Privy because they were opened under the old owner. */
+      readonly supersededIntentIds: readonly string[];
+    }
+  | {
       readonly state: "rejected" | "expired" | "failed";
       readonly code: CantonPrivyErrorCode;
     };
@@ -302,7 +347,10 @@ export interface CantonPrivyOrganization<TCaller = unknown> {
   createWallet(
     options?: CantonPrivyOrganizationCallOptions,
   ): Promise<CantonPrivyOrganizationWallet>;
-  /** Proposes a transaction, the party or a signers change, and returns the ticket to store. Nothing is signed yet. */
+  /**
+   * Proposes a transaction, the party, a signers change or a change of the wallet's owner, additional signers or
+   * policies, and returns the ticket to store. Nothing is signed or changed yet.
+   */
   propose(
     options: CantonPrivyOrganizationProposeOptions,
   ): Promise<CantonPrivyOrganizationTicket>;
@@ -339,7 +387,8 @@ export interface CantonPrivyOrganization<TCaller = unknown> {
    * delivery's payload is never trusted): an executed intent still needs the current signers' approvals, counted
    * canonically, before it executes, and a failed one with Privy's 400 is `PRIVY_POLICY_DENIED`. Idempotent with
    * concurrent `status`, `approve` and other deliveries through the backend's replay claim: the proposal executes or
-   * closes once, and the other callers get `{ state: "claimed" }`. A pending transaction or party proposal prepared
+   * closes once, and the other callers get `{ state: "claimed" }`. A signers change or a change is executed by Privy
+   * itself, exactly once; resuming it only reads (and adopts) it, so it needs no claim and is never `claimed`. A pending transaction or party proposal prepared
    * under other signers than the organization's current ones is closed in the replay store (it can never execute) and
    * its intent rejected at Privy (cleanup that may fail), answering `failed` with `STATE_CONFLICT`.
    */
@@ -374,6 +423,7 @@ const SPEC_KEYS = [
   "actions",
   "auth",
   "authorizeSigners",
+  "authorizeChange",
 ] as const;
 
 /** `server.organization(spec)`. */
@@ -397,10 +447,16 @@ export function createOrganizationFacade<TCaller>(
   ) {
     throw invalid("authorizeSigners must be a function.");
   }
+  if (
+    spec.authorizeChange !== undefined &&
+    typeof spec.authorizeChange !== "function"
+  ) {
+    throw invalid("authorizeChange must be a function.");
+  }
   const wallet = bindServerWallet(context, spec.wallet, "organization");
   const backend = inProcessBackend(context);
   const { audience } = context.options;
-  const { partyId, authorizeSigners } = spec;
+  const { partyId, authorizeSigners, authorizeChange } = spec;
   const now = context.now;
   const caller = (): CantonPrivyServerWalletAuth<TCaller> => {
     if (spec.auth === undefined) {
@@ -438,6 +494,14 @@ export function createOrganizationFacade<TCaller>(
       );
     }
     return { wallet, authorizeActor: authorizeSigners, now };
+  };
+  const changeOptions = () => {
+    if (authorizeChange === undefined) {
+      throw invalid(
+        "Change calls need the spec's authorizeChange: the app's own decision who may change the organization's wallet and policies.",
+      );
+    }
+    return { wallet, authorizeActor: authorizeChange, now };
   };
   const call = (options: CantonPrivyOrganizationCallOptions | undefined) =>
     options?.signal !== undefined ? { signal: options.signal } : {};
@@ -642,8 +706,31 @@ export function createOrganizationFacade<TCaller>(
             });
             return status.ticket;
           }
+          case "change": {
+            if (
+              !hasOnlyKeys(options as never, [
+                "kind",
+                "change",
+                "ttlMs",
+                "signal",
+              ])
+            ) {
+              throw invalid(
+                "A change proposal takes { kind, change, ttlMs?, signal? }.",
+              );
+            }
+            const status = await proposeCantonPrivyOrganizationChange({
+              ...changeOptions(),
+              ...signal,
+              change: options.change,
+              ttlMs: options.ttlMs ?? ORGANIZATION_CHANGE_MAX_TTL_MS,
+            });
+            return status.ticket;
+          }
           default:
-            throw invalid("propose's kind is transaction, party or signers.");
+            throw invalid(
+              "propose's kind is transaction, party, signers or change.",
+            );
         }
       }),
 
@@ -673,6 +760,14 @@ export function createOrganizationFacade<TCaller>(
                 ...signersOptions(),
                 ...call(options),
                 ticket: ticket as CantonPrivyOrganizationSignersTicket,
+              }),
+            );
+          case "change":
+            return changeStatus(
+              await resumeCantonPrivyOrganizationChange({
+                ...changeOptions(),
+                ...call(options),
+                ticket: ticket as CantonPrivyOrganizationChangeTicket,
               }),
             );
         }
@@ -709,6 +804,15 @@ export function createOrganizationFacade<TCaller>(
                 approval,
               }),
             );
+          case "change":
+            return changeStatus(
+              await approveCantonPrivyOrganizationChange({
+                ...changeOptions(),
+                ...call(options),
+                ticket: ticket as CantonPrivyOrganizationChangeTicket,
+                approval,
+              }),
+            );
         }
       }),
 
@@ -734,6 +838,13 @@ export function createOrganizationFacade<TCaller>(
               ...signersOptions(),
               ...call(options),
               ticket: ticket as CantonPrivyOrganizationSignersTicket,
+            });
+            break;
+          case "change":
+            await rejectCantonPrivyOrganizationChange({
+              ...changeOptions(),
+              ...call(options),
+              ticket: ticket as CantonPrivyOrganizationChangeTicket,
             });
             break;
         }
@@ -787,6 +898,12 @@ export function createOrganizationFacade<TCaller>(
               signal,
             );
           }
+          case "change":
+            return changeApprovalRequest({
+              ...changeOptions(),
+              ...call(options),
+              ticket: ticket as CantonPrivyOrganizationChangeTicket,
+            });
         }
       }),
 
@@ -838,6 +955,7 @@ export function createOrganizationFacade<TCaller>(
         } catch (error) {
           if (
             kind !== "signers" &&
+            kind !== "change" &&
             (await claimedElsewhere(error, () =>
               facade.status(ticket, options),
             ))
@@ -846,7 +964,10 @@ export function createOrganizationFacade<TCaller>(
           }
           throw error;
         }
-        if (status.state === "pending" && kind !== "signers") {
+        if (
+          status.state === "pending" &&
+          (kind === "transaction" || kind === "party")
+        ) {
           const prepared = (ticket as CantonPrivyOrganizationTransactionTicket)
             .prepared;
           if (
@@ -1033,6 +1154,26 @@ function signersStatus(
     state: "executed",
     kind: "signers",
     keyQuorum: status.keyQuorum,
+    supersededIntentIds: status.supersededIntentIds,
+  });
+}
+
+function changeStatus(
+  status: CantonPrivyOrganizationChangeStatus,
+): CantonPrivyOrganizationStatus {
+  if (status.status === "pending") {
+    return Object.freeze({
+      state: "pending",
+      approvals: status.signed,
+      required: status.required,
+      expiresAtMs: status.expiresAtMs,
+    });
+  }
+  return Object.freeze({
+    state: "executed",
+    kind: "change",
+    change: status.ticket.change,
+    ...(status.keyQuorum !== undefined ? { keyQuorum: status.keyQuorum } : {}),
     supersededIntentIds: status.supersededIntentIds,
   });
 }

@@ -19,7 +19,7 @@
 - `isCantonLedgerPortError` (function)
 - `tokenStandardPolicy` (function)
 
-## Type exports (113)
+## Type exports (121)
 
 - `AllowChoicesOptions`
 - `AssertPrivyIdentityLinkedCantonKeyOptions`
@@ -50,6 +50,10 @@
 - `CantonPrivyOrganizationApproval`
 - `CantonPrivyOrganizationApprover`
 - `CantonPrivyOrganizationCallOptions`
+- `CantonPrivyOrganizationChange`
+- `CantonPrivyOrganizationChangeAction`
+- `CantonPrivyOrganizationChangeActorInput`
+- `CantonPrivyOrganizationChangeTicket`
 - `CantonPrivyOrganizationDeadline`
 - `CantonPrivyOrganizationDeadlineOptions`
 - `CantonPrivyOrganizationIntentPage`
@@ -118,16 +122,20 @@
 - `PrivyAuthorizationJson`
 - `PrivyAuthorizationKeyRef`
 - `PrivyAuthorizationRequest`
+- `PrivyChangeIntentRecord`
 - `PrivyIntentApproval`
 - `PrivyIntentRecord`
 - `PrivyIntentStatus`
+- `PrivyJsonValue`
 - `PrivyKeyQuorumApprovals`
 - `PrivyKeyQuorumOwner`
 - `PrivyKeyQuorumRecord`
 - `PrivyKeyQuorumUpdateIntentRecord`
 - `PrivyLinkedCantonWallet`
 - `PrivyOtherIntentRecord`
+- `PrivyPolicyRule`
 - `PrivyRawSignIntentRecord`
+- `PrivyResourceChange`
 - `PrivyServerWalletPolicy`
 - `PrivyServerWalletPolicyDecision`
 - `PrivyServerWalletRecord`

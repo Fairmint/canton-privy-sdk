@@ -14,6 +14,7 @@ import type { CantonPrivyOrganizationOperationKind } from "../../core/policy-typ
 import type { CantonPrivyOrganizationApprover } from "../backend/organization-op.js";
 import { validateRequiredString } from "../ledger-shared.js";
 import { CNTN_TOKEN_ACTIONS } from "../../core/token-actions.js";
+import type { CantonPrivyOrganizationChangeTicket } from "./change.js";
 import type { CantonPrivyOrganizationPartyTicket } from "./party.js";
 import type { CantonPrivyOrganizationSignersTicket } from "./signers.js";
 import type { CantonPrivyOrganizationTokenAction } from "./token-actions.js";
@@ -42,13 +43,15 @@ export interface CantonPrivyOrganizationTransactionTicket {
 
 /**
  * What `server.organization(spec).propose()` returns, to store next to the proposal: one `kind` per proposal (a
- * transaction, the organization's party, or a change of its signers), `version: 1`. Plain JSON: store it as
+ * transaction, the organization's party, a change of its signers, or a change of its wallet's owner, additional
+ * signers or policies), `version: 1`. Plain JSON: store it as
  * `JSON.stringify(ticket)` and pass `JSON.parse` of it back. It holds no secret.
  */
 export type CantonPrivyOrganizationTicket =
   | CantonPrivyOrganizationTransactionTicket
   | CantonPrivyOrganizationPartyTicket
-  | CantonPrivyOrganizationSignersTicket;
+  | CantonPrivyOrganizationSignersTicket
+  | CantonPrivyOrganizationChangeTicket;
 
 /** The fields of each ticket kind, in the order the SDK writes them. */
 export const ORGANIZATION_TICKET_FIELDS = Object.freeze({
@@ -69,6 +72,14 @@ export const ORGANIZATION_TICKET_FIELDS = Object.freeze({
     "from",
     "to",
   ]),
+  change: Object.freeze([
+    "version",
+    "kind",
+    "walletId",
+    "intentId",
+    "from",
+    "change",
+  ]),
 } as const);
 
 /**
@@ -82,10 +93,13 @@ export function organizationTicketKind(
   if (
     !isRecord(value) ||
     value["version"] !== 1 ||
-    (kind !== "transaction" && kind !== "party" && kind !== "signers")
+    (kind !== "transaction" &&
+      kind !== "party" &&
+      kind !== "signers" &&
+      kind !== "change")
   ) {
     throw invalidOrganizationRecord(
-      "The organization ticket is invalid: it must be a version 1 ticket of kind transaction, party or signers.",
+      "The organization ticket is invalid: it must be a version 1 ticket of kind transaction, party, signers or change.",
     );
   }
   return kind;

@@ -186,7 +186,7 @@ export interface PrivyKeyQuorumUpdateIntentRecord {
 }
 
 /**
- * Any other Privy intent (a wallet or policy intent, a key-quorum delete, a type this SDK does not read): only what
+ * Any other Privy intent (a key-quorum delete, a wallet or policy request this SDK does not read, another type): only what
  * superseding it needs. It never matches a ticket.
  */
 export interface PrivyOtherIntentRecord {
@@ -202,10 +202,103 @@ export interface PrivyOtherIntentRecord {
   readonly createdAtMs: number;
 }
 
+/** A JSON value as Privy's policy conditions take it. */
+export type PrivyJsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly PrivyJsonValue[]
+  | { readonly [key: string]: PrivyJsonValue };
+
+/**
+ * One rule of a Privy policy, as Privy's API takes it (`PolicyRuleRequestBody`): its name (1 to 50 characters), the
+ * wallet method it covers (`"*"`, `"exportPrivateKey"`, ...), `ALLOW` or `DENY`, and its conditions (at least one), sent
+ * to Privy as given. Privy decides what a condition means; the SDK only checks it is plain JSON of bounded size.
+ */
+export interface PrivyPolicyRule {
+  readonly name: string;
+  readonly method: string;
+  readonly action: "ALLOW" | "DENY";
+  readonly conditions: readonly {
+    readonly [key: string]: PrivyJsonValue;
+  }[];
+}
+
+/**
+ * A change of an organization wallet's Privy resources other than its signers, as one Privy intent requests it:
+ *
+ * - `wallet.owner`: the wallet's owner becomes another key quorum (`intents.updateWallet(walletId, { owner_id })`).
+ * - `wallet.additionalSigners`: the wallet's additional signers become exactly `signerIds`, with no override policies
+ *   (`intents.updateWallet(walletId, { additional_signers })`).
+ * - `policy.update`: a policy's name and/or its whole rule set (`intents.updatePolicy(policyId, { name?, rules? })`).
+ * - `rule.create`, `rule.update`, `rule.delete`: one rule of a policy (`intents.createPolicyRule`,
+ *   `intents.updatePolicyRule`, `intents.deletePolicyRule`).
+ */
+export type PrivyResourceChange =
+  | {
+      readonly type: "wallet.owner";
+      readonly walletId: string;
+      readonly keyQuorumId: string;
+    }
+  | {
+      readonly type: "wallet.additionalSigners";
+      readonly walletId: string;
+      readonly signerIds: readonly string[];
+    }
+  | {
+      readonly type: "policy.update";
+      readonly policyId: string;
+      readonly name?: string;
+      readonly rules?: readonly PrivyPolicyRule[];
+    }
+  | {
+      readonly type: "rule.create";
+      readonly policyId: string;
+      readonly rule: PrivyPolicyRule;
+    }
+  | {
+      readonly type: "rule.update";
+      readonly policyId: string;
+      readonly ruleId: string;
+      readonly rule: PrivyPolicyRule;
+    }
+  | {
+      readonly type: "rule.delete";
+      readonly policyId: string;
+      readonly ruleId: string;
+    };
+
+/**
+ * A Privy wallet, policy or rule intent (`intent_type` `WALLET`, `POLICY` or `RULE`) whose request reads as exactly one
+ * {@link PrivyResourceChange}, as a {@link CantonPrivyServerWalletAdapter} maps it. Any other such intent (another field,
+ * another method) is a {@link PrivyOtherIntentRecord}, which never matches a ticket.
+ */
+export interface PrivyChangeIntentRecord {
+  readonly intentId: string;
+  readonly intentType: "CHANGE";
+  /** Privy's `intent_type`. */
+  readonly privyIntentType: "WALLET" | "POLICY" | "RULE";
+  /** `resource_id`. */
+  readonly resourceId: string;
+  /** What `request_details` (method, URL path and body) asks for. */
+  readonly change: PrivyResourceChange;
+  readonly status: PrivyIntentStatus;
+  readonly expiresAtMs: number;
+  readonly createdAtMs: number;
+  /** `action_result.status_code` once Privy ran the request (`executed` or `failed`). */
+  readonly actionStatusCode?: number;
+  /** `action_result.executed_at`, milliseconds since the epoch. */
+  readonly executedAtMs?: number;
+  /** `authorization_details`, per quorum, with who signed. Required, as for a raw-sign intent. */
+  readonly approvals: readonly PrivyIntentApproval[];
+}
+
 /** A Privy intent, as a {@link CantonPrivyServerWalletAdapter} maps Privy's `IntentResponse`. */
 export type PrivyIntentRecord =
   | PrivyRawSignIntentRecord
   | PrivyKeyQuorumUpdateIntentRecord
+  | PrivyChangeIntentRecord
   | PrivyOtherIntentRecord;
 
 /**
@@ -336,6 +429,18 @@ export interface CantonPrivyServerWalletAdapter {
     readonly userIds: readonly string[];
     /** P-256 SPKI DER base64. */
     readonly authorizationPublicKeysDer: readonly string[];
+    /** The intent's custom expiry, in Unix milliseconds. */
+    readonly expiresAtMs: number;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyIntentRecord>;
+  /**
+   * A change of an organization wallet's owner, additional signers, policy or policy rule
+   * (`server.organization(spec).propose({ kind: "change" })`), as the one Privy intent `change.type` names:
+   * `intents.updateWallet`, `updatePolicy`, `createPolicyRule`, `updatePolicyRule` or `deletePolicyRule`, with
+   * `request_expiry`. Additional signers are sent with `override_policy_ids: []`.
+   */
+  readonly createChangeIntent?: (input: {
+    readonly change: PrivyResourceChange;
     /** The intent's custom expiry, in Unix milliseconds. */
     readonly expiresAtMs: number;
     readonly signal?: AbortSignal;

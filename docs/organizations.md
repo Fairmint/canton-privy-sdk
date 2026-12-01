@@ -16,6 +16,8 @@ and returns terminal states (`rejected`, `expired`, `failed`) instead of throwin
 4. **Transactions.** `propose({ kind: "transaction", action, submission })` (below); the members approve.
 5. **Signers changes.** `propose({ kind: "signers", to: { userIds, publicKeysDer?, threshold } })`; the current
    members approve. Store `status(...).keyQuorum` as the wallet's `keyQuorum` only once it is `executed`.
+6. **Other changes.** `propose({ kind: "change", change })` for the wallet's owner, its additional signers, or its
+   policies and their rules ([below](#wallet-and-policy-changes)); the current members approve.
 
 The server needs the `organization` option (`keyQuorum`: your current record of the signers), `policy.organization.actor`
 (deny by default: who may propose, approve, reject, close, execute) and a durable `replayStore` shared by every
@@ -185,9 +187,72 @@ whole end state: users, keys and threshold. Once it executes:
 
 `recoverSigners()` finds signers changes the app holds no ticket for (an intent created but never stored).
 
+## Wallet and policy changes
+
+`propose({ kind: "change", change })` changes the rest of what Privy holds for the organization, through the one Privy
+intent each change is, approved by the **current** signers (the wallet's owning key quorum), with the same lifecycle as
+every other proposal: a `version: 1` ticket of kind `change`, `status`, `approve` (a member's token or signature, or
+the app's key), `reject` (sent through the adapter with a JSON body), `approvalRequest`, `resumeByIntent`, and a
+window of at most 72 hours (default 72). Every call asks the spec's `authorizeChange` first (deny by default; it is
+separate from `authorizeSigners`, so a signers policy never allows these by accident) with `{ action, walletId, from,
+change, intentId?, approval? }`.
+
+| `change`                                          | Privy intent                                       | Once `executed`, store                     |
+| ------------------------------------------------- | -------------------------------------------------- | ------------------------------------------ |
+| `{ type: "owner", to, confirmOwnerChange: true }` | `updateWallet(walletId, { owner_id })`             | `keyQuorum` (the new owner) as `keyQuorum` |
+| `{ type: "additionalSigners", signerIds }`        | `updateWallet(walletId, { additional_signers })`   | `signerIds` as `additionalSignerIds`       |
+| `{ type: "policy", policyId, name?, rules? }`     | `updatePolicy(policyId, { name?, rules? })`        | nothing                                    |
+| `{ type: "rule.create", policyId, rule }`         | `createPolicyRule(policyId, rule)`                 | nothing (read the policy for the rule ID)  |
+| `{ type: "rule.update", policyId, ruleId, rule }` | `updatePolicyRule(ruleId, { policy_id, ...rule })` | nothing                                    |
+| `{ type: "rule.delete", policyId, ruleId }`       | `deletePolicyRule(ruleId, { policy_id })`          | nothing                                    |
+
+```ts
+const org = server.organization({
+  wallet: spec,
+  partyId,
+  auth: { userId },
+  authorizeChange: ({ action, change }) =>
+    isAdmin(userId) && (action !== "propose" || change.type !== "owner"),
+});
+const ticket = await org.propose({
+  kind: "change",
+  change: { type: "additionalSigners", signerIds: [backupQuorumId] },
+});
+```
+
+What the SDK checks:
+
+- **Refused before Privy is asked, when the organization could no longer sign** (`INVALID_SIGNING_REQUEST`): an owner
+  change without `confirmOwnerChange: true` (the current signers lose the wallet, its party and everything it holds),
+  an owner change to the owning quorum itself (use `kind: "signers"`) or to a quorum of one key at threshold 1, a
+  policy update with an empty rule set (Privy denies every request), and a key quorum delete in any form (deleting the
+  owning quorum leaves nobody who can sign; any other quorum is not the organization's to approve).
+- `policyId` must be one of the wallet's policies (`policy.privyPolicyIds`). Each rule is `{ name, method, action,
+conditions }`: a name of at most 50 characters, `ALLOW` or `DENY`, and 1 to 32 conditions sent to Privy as plain
+  JSON (16 KiB at most). Privy decides what a condition means.
+- The intent Privy opened is read back and must ask for exactly the ticket's change (method, path and body;
+  `SIGNER_PARTY_MISMATCH` otherwise, and one opened wrong is rejected at once). Approvals are counted against `from`,
+  the signers the change was proposed under, canonically.
+- **Supersede rules.** A pending change whose `from` is no longer your declared `keyQuorum` (a signers change was
+  adopted since) is closed: its intent is rejected at Privy and `status` answers `failed` with `STATE_CONFLICT`;
+  propose it again. Adopting an owner change rejects every pending intent on the wallet, the old quorum and the
+  policies opened before it (`supersededIntentIds`), as a signers change does. Once executed, an owner change is read
+  back (the wallet must be owned by exactly `to`; still the old owner is a retryable `PRIVY_INVALID_RESPONSE`, anything
+  else `WALLET_OWNERSHIP_MISMATCH`), and so are additional signers.
+- **No replay claim.** Privy itself runs the request once its threshold is met, exactly once; `status` and
+  `resumeByIntent` only read (and adopt) it, so a change is never `claimed` and needs no replay store entry.
+
+Limits: the organization's policies must be owned by its key quorum (as `createPrivyNodeOrganizationQuorum` makes
+them), or Privy asks the policy's owner instead. A rule's new ID is not returned; read the policy. Changes are not in
+`listIntents` (store the ticket; `resumeByIntent` serves webhook deliveries). Like signers changes, there is no browser
+helper: `signCantonPrivyOrganizationApproval` refuses a change's request; approve with `{ userId, jwt }`,
+`{ authorizationKey: true }`, or a signature over `approvalRequest(ticket)` made with Privy's own
+`generateAuthorizationSignature`.
+
 ## Policies the app decides
 
-The SDK enforces none of these; put them in `authorizeSigners` and `policy.organization.actor`, both deny by default:
+The SDK enforces none of these; put them in `authorizeSigners`, `authorizeChange` and `policy.organization.actor`, all
+deny by default:
 
 - who may propose, approve, reject or change the signers, and whether a member may veto their own removal;
 - a minimum threshold, a required backup signer, a cap on pending proposals;

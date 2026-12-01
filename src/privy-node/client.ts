@@ -135,6 +135,26 @@ export interface PrivyNodeIntents {
     keyQuorumId: string,
     input: PrivyIntentsService.UpdateKeyQuorumInput,
   ): PromiseLike<KeyQuorumUpdateIntentResponse>;
+  updateWallet(
+    walletId: string,
+    input: PrivyIntentsService.UpdateWalletInput,
+  ): PromiseLike<IntentResponse>;
+  updatePolicy(
+    policyId: string,
+    input: PrivyIntentsService.UpdatePolicyInput,
+  ): PromiseLike<IntentResponse>;
+  createPolicyRule(
+    policyId: string,
+    input: PrivyIntentsService.CreatePolicyRuleInput,
+  ): PromiseLike<IntentResponse>;
+  updatePolicyRule(
+    ruleId: string,
+    input: PrivyIntentsService.UpdatePolicyRuleInput,
+  ): PromiseLike<IntentResponse>;
+  deletePolicyRule(
+    ruleId: string,
+    input: PrivyIntentsService.DeletePolicyRuleInput,
+  ): PromiseLike<IntentResponse>;
   /** Iterated: every page, as `PrivyClient`'s listing iterates them. Awaited: the one page `query.cursor` names. */
   list(
     query: IntentListParams,
