@@ -39,11 +39,12 @@ const table = await readJson("docs/vectors/prepared-transactions.json");
 const { CantonProviderError } = await import(
   new URL("dist/index.js", ROOT).href
 );
-// TODO(H4 facade): switch to connectCantonPrivy + userWallet once the browser facade lands.
+// userWallet builds the wallet the way an app does. The provider is built with the lower-level constructor so the
+// runner can record every transport call and follow the server's clock.
 const {
   createCantonPrivyFetchTransport,
   createCantonPrivyProvider,
-  createCantonPrivyUserWallet,
+  userWallet,
 } = await import(new URL("dist/browser.js", ROOT).href);
 
 const alice = ed25519Key("alice", config.keys.alice.seedHex);
@@ -478,12 +479,17 @@ const recording = {
 };
 let signatures = 0;
 const provider = await createCantonPrivyProvider({
-  wallet: createCantonPrivyUserWallet({
-    privyWallet: {
-      address: alice.fingerprint,
-      publicKey: `00${alice.rawPublicKeyHex}`,
-      chainType: "canton",
-      walletClientType: "privy",
+  wallet: userWallet({
+    user: {
+      linkedAccounts: [
+        {
+          type: "wallet",
+          address: alice.fingerprint,
+          publicKey: `00${alice.rawPublicKeyHex}`,
+          chainType: "canton",
+          walletClientType: "privy",
+        },
+      ],
     },
     signRawHash: async ({ hash }) => {
       signatures += 1;
@@ -491,7 +497,7 @@ const provider = await createCantonPrivyProvider({
         signature: `0x${Buffer.from(alice.sign(Buffer.from(hash.slice(2), "hex"))).toString("hex")}`,
       };
     },
-    appConfirm: async () => true,
+    confirm: async () => true,
   }),
   audience: config.audience,
   partyId: alice.partyId,

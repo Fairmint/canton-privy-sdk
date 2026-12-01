@@ -347,8 +347,8 @@ export function App() {
           <div>
             <h1>Canton + Privy Playground (simulation)</h1>
             <p>
-              Playground (simulation): a Privy wallet as a CIP-0103
-              provider. Nothing here touches a real network.
+              Playground (simulation): a Privy wallet as a CIP-0103 provider.
+              Nothing here touches a real network.
             </p>
           </div>
         </div>

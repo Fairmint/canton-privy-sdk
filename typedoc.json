@@ -10,7 +10,9 @@
     "src/browser.ts",
     "src/server.ts",
     "src/node-sdk.ts",
-    "src/privy-node.ts"
+    "src/privy-node.ts",
+    "src/react.ts",
+    "src/expo.ts"
   ],
   "tsconfig": "tsconfig.json",
   "readme": "none",

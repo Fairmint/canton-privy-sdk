@@ -2,22 +2,6 @@
 
 ## Unreleased
 
-### Release and packaging
-
-- **Package metadata for the public release**: a new description and keywords, `homepage` pointing at the README,
-  `publishConfig` `access: public` with `provenance: true`. `tsconfig` writes `declarationMap` and `sourceMap`, and the
-  package ships `src` so the maps resolve.
-- **`CANTON_PRIVY_SDK_VERSION` is generated** from `package.json` by `npm run build` (`scripts/write-version.mjs`).
-  `npm run check:version` and `prepare-release` fail when `src/core/version.ts` is out of date.
-- **Publishing**: `latest` for a stable version, `next` for a prerelease, always with provenance. Nothing publishes
-  until the repository variable `PUBLIC_RELEASE_APPROVED` is `true` and the `npm-public` environment approves.
-- **Freeze checks in CI**: `check:attw` (Are the types wrong, ESM-only profile), `check:publint`, `check:docs-dts`
-  (typedoc), each its own job. `smoke:package` now compares each entry's exact runtime exports with `api/`.
-- **Privy compatibility workflow** (weekly and on pull requests): the suite against the latest `@privy-io/node`,
-  `@privy-io/react-auth`, `@privy-io/expo` and `@canton-network/core-tx-hashing`, with the reject-intent JSON body
-  test run on its own.
-- `SECURITY.md` and `CONTRIBUTING.md`.
-
 ### Fixed: live checks on DevNet (30 November 2026)
 
 Organization wallets ran end to end on Privy's dev app and Canton DevNet through apiv2's organizations (preview 1871):
@@ -78,11 +62,32 @@ README's organization section lists what was verified ("Verified on DevNet").
   read that throws, rejects or takes over 2 seconds is empty.
 - **`/react`**: `useCantonPrivy({ url, confirm?, storageKey? })` returns `{ snapshot, connect, onboard, provider, error }`
   over `@privy-io/react-auth` 3.52; `useConfirmQueue()` returns `{ current, approve, reject }`. New optional peers
-  `react` (>=18 <20); `@privy-io/react-auth` is now >=3.52.1 <4.
+  `react` (>=18 <20). `@privy-io/react-auth` stays >=3.51.4 <4: the suite and the hook type tests pass on 3.51.4.
 - **`/expo`**: the same hooks over `@privy-io/expo` 0.80, and `installCantonPrivyExpoCrypto()`, which fills a missing
   `crypto.subtle.digest` (SHA-256 only) and Ed25519 `importKey`/`verify`, never replacing an existing implementation.
   New optional peers `@privy-io/expo` (>=0.80.0 <0.81.0) and `@noble/curves` (>=1.9.7 <2).
 - `package.json` exports `./package.json`.
+- **Wire spec** (`docs/wire-spec.md`): the `canton-privy-rpc` v1 protocol, so a backend in another language can
+  implement the server side. `docs/errors.md` lists every error code and wire code. `docs/vectors/` holds vectors
+  generated from the built package (`npm run docs:vectors`; `docs:vectors:check` fails on drift).
+- **Conformance runner**: `npm run conformance -- <url>` checks a server against the spec (31 checks).
+  `npm run conformance:ts` runs it against this package's server; `examples/conformance-python/` is a standard-library
+  Python server that passes it.
+- **Demo** is now "Playground (simulation)". `demo/src` no longer uses `@fairmint/canton-node-sdk`; its code panel
+  shows the 1.0 API. The token-wallet panel is gone.
+- **Package metadata for the public release**: a new description and keywords, `homepage` pointing at the README,
+  `publishConfig` `access: public` with `provenance: true`. `tsconfig` writes `declarationMap` and `sourceMap`, and the
+  package ships `src` so the maps resolve.
+- **`CANTON_PRIVY_SDK_VERSION` is generated** from `package.json` by `npm run build` (`scripts/write-version.mjs`).
+  `npm run check:version` and `prepare-release` fail when `src/core/version.ts` is out of date.
+- **Publishing**: `latest` for a stable version, `next` for a prerelease, always with provenance. Nothing publishes
+  until the repository variable `PUBLIC_RELEASE_APPROVED` is `true` and the `npm-public` environment approves.
+- **Freeze checks in CI**: `check:attw` (Are the types wrong, ESM-only profile), `check:publint`, `check:docs-dts`
+  (typedoc), each its own job. `smoke:package` now compares each entry's exact runtime exports with `api/`.
+- **Privy compatibility workflow** (weekly and on pull requests): the suite against the latest `@privy-io/node`,
+  `@privy-io/react-auth`, `@privy-io/expo` and `@canton-network/core-tx-hashing`, with the reject-intent JSON body
+  test run on its own.
+- `SECURITY.md` and `CONTRIBUTING.md`.
 
 ## 0.2.0-rc.0
 

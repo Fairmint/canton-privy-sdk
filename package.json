@@ -97,7 +97,7 @@
     "@noble/curves": ">=1.9.7 <2",
     "@privy-io/expo": ">=0.80.0 <0.81.0",
     "@privy-io/node": ">=0.42.0 <0.43.0",
-    "@privy-io/react-auth": ">=3.52.1 <4",
+    "@privy-io/react-auth": ">=3.51.4 <4",
     "react": ">=18.0.0 <20"
   },
   "peerDependenciesMeta": {
@@ -134,10 +134,10 @@
     "@privy-io/node": "0.42.0",
     "@privy-io/react-auth": "3.52.1",
     "@types/node": "26.6.6",
-    "@types/react": "19.2.7",
+    "@types/react": "19.3.0",
     "prettier": "3.10.0",
     "publint": "0.3.25",
-    "react": "19.2.3",
+    "react": "19.3.1",
     "typescript": "7.0.2",
     "vitest": "5.1.0"
   },
