@@ -77,6 +77,33 @@ jobs:
       - name: Check wire-spec vectors and error tables
         run: npm run docs:vectors:check
 
+  docs-typecheck:
+    name: README and docs TypeScript blocks
+    runs-on: ubuntu-latest
+    # Non-blocking until the final pass: some blocks show H1-H3 APIs that are not merged yet. They carry a
+    # `docs-typecheck: skip` marker (listed in docs/_todo-final-pass-readme.md). Remove continue-on-error after the
+    # final pass removes those markers.
+    continue-on-error: true
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      # Every ```ts and ```tsx block of README.md and docs/**/*.md, typechecked against the built package.
+      - name: Typecheck documentation blocks
+        run: npm run docs:typecheck
+
   conformance:
     runs-on: ubuntu-latest
 

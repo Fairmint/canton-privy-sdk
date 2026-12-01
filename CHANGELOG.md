@@ -88,6 +88,13 @@ README's organization section lists what was verified ("Verified on DevNet").
   `@privy-io/react-auth`, `@privy-io/expo` and `@canton-network/core-tx-hashing`, with the reject-intent JSON body
   test run on its own.
 - `SECURITY.md` and `CONTRIBUTING.md`.
+- **README rewritten** (about 300 lines, was 2,009): the browser quick start, three flows (a user wallet with `/react`,
+  a server wallet, organization approvals), the server setup over DA's `LedgerProvider`, a ledger-clients table, the
+  security model and links to `docs/` and `examples/`. It no longer mentions `@privy-io/server-auth`, the `/node-sdk`
+  entry or the private wiki.
+- **`npm run docs:typecheck`** typechecks every `ts` and `tsx` block of `README.md` and `docs/**/*.md` against the
+  built package. A `<!-- docs-typecheck: skip ... -->` marker leaves a block out; a `prelude` marker declares the
+  names a block takes as given. Its CI job does not block yet.
 
 ## 0.2.0-rc.0
 
