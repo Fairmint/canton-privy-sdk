@@ -301,11 +301,11 @@ export async function execute<TAuth>(
             await assertCommandAllowed(
               ctx,
               organizationCommandInput(ctx, auth, account, state),
-              () =>
+              (backend) =>
                 fail(
                   CODES.unauthorized,
                   "The command is no longer allowed for this organization.",
-                  { category: "not-allowed", submitted: false },
+                  { category: "not-allowed", submitted: false, ...backend },
                 ),
             );
           } catch (error) {

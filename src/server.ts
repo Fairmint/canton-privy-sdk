@@ -64,6 +64,8 @@ export {
 export {
   AMULET_REGISTRY_DISCLOSURES,
   DA_UTILITY_REGISTRY_DISCLOSURES,
+  type CantonDisclosedContractsDefaults,
+  type CantonDisclosedContractsHook,
   type CantonTemplateReference,
 } from "./internal/disclosed-contracts.js";
 

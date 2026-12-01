@@ -14,6 +14,7 @@ import {
   tokenStandardPolicy,
   type CantonBurnPolicy,
 } from "../../internal/rules.js";
+import type { CantonDisclosedContractsHook } from "../../internal/disclosed-contracts.js";
 import {
   SPLICE_REQUESTED_AT_MAX_AGE_MS,
   SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS,
@@ -83,6 +84,12 @@ export interface CantonPrivyOrganizationTokenActions<
     /** Narrows burn requests, as `tokenStandardPolicy({ burn })`. */
     readonly burn?: CantonBurnPolicy;
     readonly now?: () => number;
+    /**
+     * The organization's disclosure decision, as `tokenStandardPolicy({ disclosedContracts })`: for a registry other
+     * than Canton Coin's or the DA Utility Registry's. It turns the default template check off unless it calls
+     * `defaults.accepts`.
+     */
+    readonly disclosedContracts?: CantonDisclosedContractsHook;
     /**
      * The policy for every command that is not an organization operation's, for a server that also serves personal
      * accounts (for example `tokenStandardPolicy()`, the server's default). Without it, they are denied.
@@ -241,11 +248,14 @@ export function cantonPrivyOrganizationTokenActions<
       input: {
         readonly burn?: CantonBurnPolicy;
         readonly now?: () => number;
+        readonly disclosedContracts?: CantonDisclosedContractsHook;
         readonly personal?: CantonPrivyCommandPolicy<TCaller>;
       } = {},
     ): CantonPrivyCommandPolicy<TCaller> {
       if (!isRecord(input as unknown)) {
-        throw invalid("commandPolicy takes { burn?, now?, personal? }.");
+        throw invalid(
+          "commandPolicy takes { burn?, now?, disclosedContracts?, personal? }.",
+        );
       }
       const { personal } = input;
       if (
@@ -258,6 +268,9 @@ export function cantonPrivyOrganizationTokenActions<
         actions,
         ...(input.burn !== undefined ? { burn: input.burn } : {}),
         ...(input.now !== undefined ? { now: input.now } : {}),
+        ...(input.disclosedContracts !== undefined
+          ? { disclosedContracts: input.disclosedContracts }
+          : {}),
         authorize: ({ account, action }) => allows(account.partyId, action),
       });
       return Object.freeze({

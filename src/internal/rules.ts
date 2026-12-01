@@ -34,6 +34,7 @@ import {
   DA_UTILITY_REGISTRY_DISCLOSURES,
   checkDisclosedContracts,
   replacedDisclosedContracts,
+  type CantonDisclosedContractsHook,
   type CantonTemplateReference,
 } from "./disclosed-contracts.js";
 import {
@@ -558,19 +559,16 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
     },
   ) => boolean | Promise<boolean>;
   /**
-   * The app's disclosure decision, in place of the rules' expected templates: asked once the submission's commands
-   * are allowed, with the caller's disclosed contracts and the commands. Return the list to submit (the caller's,
-   * checked, or a replacement, for example fetched from the registry yourself): it becomes the decision's
-   * `replaceDisclosedContracts`. A throw, or anything but an array, refuses with `DISCLOSED_CONTRACT_REFUSED`.
-   * Without it, each disclosed contract must be of a template a rule that allowed one of the commands names in its
-   * `disclosed` (see {@link CantonRule.disclosed}).
+   * The app's disclosure decision. It turns the rule-level template check off: asked once the submission's commands
+   * are allowed, with the caller's disclosed contracts, the commands and the default check (`defaults.expected`, the
+   * rules' templates, and `defaults.accepts(list)`), it returns the list to submit, which becomes the decision's
+   * `replaceDisclosedContracts`. Returning `contracts` unchanged forwards the caller's list unchecked; to keep the
+   * default check, throw unless `defaults.accepts(contracts)` (and, for example, also accept one more registry's
+   * templates yourself), or return a replacement fetched from the registry yourself. A throw, anything but an array, or
+   * an invalid list refuses with `DISCLOSED_CONTRACT_REFUSED`. Without it, each disclosed contract must be of a
+   * template a rule that allowed one of the commands names in its `disclosed` (see {@link CantonRule.disclosed}).
    */
-  readonly disclosedContracts?: (
-    contracts: readonly Cip103DisclosedContract[],
-    commands: readonly Cip103Command[],
-  ) =>
-    | readonly Cip103DisclosedContract[]
-    | Promise<readonly Cip103DisclosedContract[]>;
+  readonly disclosedContracts?: CantonDisclosedContractsHook;
   readonly now?: () => number;
 }
 
@@ -590,7 +588,8 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
  *   flag); a command is allowed only when it resolves true.
  * - Disclosed contracts: each must be of a template the rules of the submission's commands expect (a registry's choice
  *   context: Canton Coin's or the DA Utility Registry's), else the submission is refused with
- *   `DISCLOSED_CONTRACT_REFUSED`; `disclosedContracts` puts the app's own decision in its place.
+ *   `DISCLOSED_CONTRACT_REFUSED`; `disclosedContracts` puts the app's own decision in its place (it gets the default
+ *   check to build on, and turns it off unless it calls it).
  */
 export function tokenStandardPolicy<TCaller = unknown>(
   options: TokenStandardPolicyOptions<TCaller> = {},
@@ -678,6 +677,7 @@ export function tokenStandardPolicy<TCaller = unknown>(
           disclosedContractsHook,
           input.disclosedContracts,
           input.commands,
+          expected,
         );
         return "refused" in decided
           ? decided.refused

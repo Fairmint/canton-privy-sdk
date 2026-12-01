@@ -6,10 +6,14 @@ import type {
   Cip103Command,
   Cip103DisclosedContract,
 } from "../../../src/index.js";
+import { CantonProviderError } from "../../../src/core/rpc-errors.js";
+import { assertCommandAllowed } from "../../../src/server/backend/prepare.js";
 import {
   TOKEN_WALLET_ACTIONS,
   allowChoices,
+  cantonPrivyOrganizationTokenActions,
   tokenStandardPolicy,
+  type CantonDisclosedContractsHook,
   type CantonPrivyCommandDecision,
   type CantonPrivyCommandPolicy,
   type CantonRule,
@@ -138,7 +142,8 @@ describe("disclosed contracts, default token policy", () => {
       [disclosed(NOTE)],
       [disclosed(`${PACKAGE_ID}:Notes.Note:Note`)],
       [disclosed(undefined)],
-      // The same Module:Entity under another package name is not the expected template.
+      // Only the package-name form pins the package: the same Module:Entity under another package name is refused.
+      // The package-id form is matched on Module:Entity alone, under any package id (see expectedDisclosure).
       [disclosed("#not-da:Utility.Registry.App.V0.Model.Mint:MintOffer")],
       [disclosed("Utility.Registry.App.V0.Model.Mint:MintOffer")],
       [disclosed(`${PACKAGE_ID}:MintOffer`)],
@@ -263,7 +268,17 @@ describe("disclosed contracts, tokenStandardPolicy hook", () => {
       allow: true,
       replaceDisclosedContracts: replacement,
     });
-    expect(hook).toHaveBeenCalledWith(caller, [mintAccept()]);
+    expect(hook).toHaveBeenCalledWith(
+      caller,
+      [mintAccept()],
+      expect.objectContaining({
+        expected: expect.arrayContaining([
+          MINT_OFFER,
+          ...AMULET_REGISTRY_DISCLOSURES,
+        ]) as unknown,
+        accepts: expect.any(Function) as unknown,
+      }),
+    );
     // Asked only once the commands are allowed.
     hook.mockClear();
     await expect(check(policy, [noteArchive()], caller)).resolves.toEqual({
@@ -272,9 +287,63 @@ describe("disclosed contracts, tokenStandardPolicy hook", () => {
     expect(hook).not.toHaveBeenCalled();
   });
 
-  it("validates: the hook may return the caller's list, or an empty one", async () => {
+  it("turns the default check off: returning the caller's list forwards it unchecked", async () => {
     const policy = tokenStandardPolicy({
       disclosedContracts: (contracts) => contracts,
+    });
+    const caller = [disclosed(NOTE)];
+    await expect(check(policy, [mintAccept()], caller)).resolves.toEqual({
+      allow: true,
+      replaceDisclosedContracts: caller,
+    });
+    const none = tokenStandardPolicy({ disclosedContracts: () => [] });
+    await expect(check(none, [mintAccept()], caller)).resolves.toEqual({
+      allow: true,
+      replaceDisclosedContracts: [],
+    });
+  });
+
+  it("composes with the default check: the default templates plus one more registry's", async () => {
+    const OTHER_RULES = "#other-registry:Other.Registry:Rules";
+    const policy = tokenStandardPolicy({
+      disclosedContracts: (contracts, _commands, defaults) => {
+        const extra = contracts.filter(
+          (contract) => contract.templateId === OTHER_RULES,
+        );
+        const rest = contracts.filter(
+          (contract) => contract.templateId !== OTHER_RULES,
+        );
+        if (!defaults.accepts(rest)) throw new Error("unexpected template");
+        return [...rest, ...extra];
+      },
+    });
+    const caller = [
+      disclosed(MINT_OFFER, "00c1"),
+      disclosed(OTHER_RULES, "00c2"),
+    ];
+    await expect(check(policy, [mintAccept()], caller)).resolves.toEqual({
+      allow: true,
+      replaceDisclosedContracts: caller,
+    });
+    await expect(
+      check(policy, [mintAccept()], [disclosed(NOTE)]),
+    ).resolves.toEqual(expect.objectContaining(REFUSED));
+    // The defaults are the rules of this submission's commands: a reject expects nothing.
+    await expect(
+      check(policy, [mintReject()], [disclosed(MINT_OFFER)]),
+    ).resolves.toEqual(expect.objectContaining(REFUSED));
+    await expect(check(policy, [mintReject()], [])).resolves.toEqual({
+      allow: true,
+      replaceDisclosedContracts: [],
+    });
+  });
+
+  it("allows the caller's list when the hook keeps the default check", async () => {
+    const policy = tokenStandardPolicy({
+      disclosedContracts: (contracts, _commands, defaults) => {
+        if (!defaults.accepts(contracts)) throw new Error("unexpected");
+        return contracts;
+      },
     });
     const caller = [disclosed(MINT_OFFER)];
     await expect(check(policy, [mintAccept()], caller)).resolves.toEqual({
@@ -296,6 +365,10 @@ describe("disclosed contracts, tokenStandardPolicy hook", () => {
       async () => Promise.reject(new Error("no")),
       () => null,
       () => ({ contracts: [] }),
+      // A list, but not of disclosed contracts.
+      () => [{}],
+      () => [{ ...disclosed(MINT_OFFER), extra: true }],
+      () => [disclosed(MINT_OFFER), 1],
     ]) {
       const policy = tokenStandardPolicy({
         disclosedContracts: hook as never,
@@ -311,12 +384,20 @@ describe("disclosed contracts, tokenStandardPolicy hook", () => {
 });
 
 describe("expectedDisclosure", () => {
-  it("matches package-name form exactly and package-id form by Module:Entity", () => {
+  it("matches package-name form exactly and package-id form by Module:Entity only", () => {
     const expected = new Set([MINT_OFFER]);
     expect(expectedDisclosure(MINT_OFFER, expected)).toBe(true);
     expect(
       expectedDisclosure(
         `${PACKAGE_ID}:Utility.Registry.App.V0.Model.Mint:MintOffer`,
+        expected,
+      ),
+    ).toBe(true);
+    // The package-id form pins no package: any lowercase hex id with the same Module:Entity matches (node-sdk's
+    // registry fixtures use short ids). Owner question: require 64 characters, or refuse the package-id form.
+    expect(
+      expectedDisclosure(
+        "0123abcd:Utility.Registry.App.V0.Model.Mint:MintOffer",
         expected,
       ),
     ).toBe(true);
@@ -380,5 +461,118 @@ describe("disclosed contracts through the server", () => {
     expect(ledger.prepareSubmission).not.toHaveBeenCalled();
     await expect(prepare([])).resolves.toMatchObject({ status: 200 });
     expect(ledger.prepareSubmission).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("disclosed contracts, organization token actions", () => {
+  const orgCheck = (
+    policy: CantonPrivyCommandPolicy,
+    disclosedContracts: readonly Cip103DisclosedContract[],
+  ) =>
+    policy.check({
+      operation: "prepare",
+      caller: undefined,
+      account: { ...ACCOUNT, organization: true },
+      commands: [mintAccept()],
+      disclosedContracts,
+      ledger: NO_LEDGER,
+    });
+
+  it("enforces the default templates, and forwards commandPolicy's disclosedContracts hook", async () => {
+    const actions = cantonPrivyOrganizationTokenActions({
+      "mintOffer.accept": true,
+    });
+    const OTHER_RULES = "#other-registry:Other.Registry:Rules";
+    await expect(
+      orgCheck(actions.commandPolicy(), [disclosed(OTHER_RULES)]),
+    ).resolves.toEqual(expect.objectContaining(REFUSED));
+    await expect(
+      orgCheck(actions.commandPolicy(), [disclosed(MINT_OFFER)]),
+    ).resolves.toEqual({ allow: true });
+    const hook = vi.fn<CantonDisclosedContractsHook>(
+      (contracts, _commands, defaults) => {
+        const rest = contracts.filter(
+          (contract) => contract.templateId !== OTHER_RULES,
+        );
+        if (!defaults.accepts(rest)) throw new Error("unexpected");
+        return contracts;
+      },
+    );
+    const withHook = actions.commandPolicy({ disclosedContracts: hook });
+    const caller = [
+      disclosed(MINT_OFFER, "00c1"),
+      disclosed(OTHER_RULES, "00c2"),
+    ];
+    await expect(orgCheck(withHook, caller)).resolves.toEqual({
+      allow: true,
+      replaceDisclosedContracts: caller,
+    });
+    expect(hook).toHaveBeenCalledTimes(1);
+    await expect(orgCheck(withHook, [disclosed(NOTE)])).resolves.toEqual(
+      expect.objectContaining(REFUSED),
+    );
+    expect(() =>
+      actions.commandPolicy({ disclosedContracts: "all" as never }),
+    ).toThrow(expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }));
+  });
+});
+
+describe("assertCommandAllowed's refusal (an organization's execute)", () => {
+  const ctx = (decision: CantonPrivyCommandDecision) =>
+    ({
+      commandPolicy: { check: async () => decision },
+      ledger: NO_LEDGER,
+      fail: (
+        code: number,
+        message: string,
+        data?: Readonly<Record<string, unknown>>,
+      ) => new CantonProviderError(code, message, data),
+    }) as unknown as Parameters<typeof assertCommandAllowed<string>>[0];
+  const input = {
+    operation: "organization.execute" as const,
+    caller: "session",
+    account: ACCOUNT,
+    organization: true,
+    command: mintAccept(),
+    disclosedContracts: [disclosed(NOTE)],
+  };
+
+  it("hands the denial's code to the refusal, so DISCLOSED_CONTRACT_REFUSED survives as backendCode", async () => {
+    const refusal = vi.fn(
+      (backend: { readonly backendCode?: string }) =>
+        new CantonProviderError(4100, "no longer allowed", {
+          category: "not-allowed",
+          submitted: false,
+          ...backend,
+        }),
+    );
+    await expect(
+      assertCommandAllowed(
+        ctx({
+          allow: false,
+          code: "DISCLOSED_CONTRACT_REFUSED",
+          reason: "unexpected",
+        }),
+        input,
+        refusal,
+      ),
+    ).rejects.toMatchObject({
+      code: 4100,
+      data: {
+        category: "not-allowed",
+        submitted: false,
+        backendCode: "DISCLOSED_CONTRACT_REFUSED",
+      },
+    });
+    // A denial without a known code adds none.
+    await expect(
+      assertCommandAllowed(ctx({ allow: false }), input, refusal),
+    ).rejects.toMatchObject({
+      data: { category: "not-allowed", submitted: false },
+    });
+    expect(refusal.mock.calls.map(([backend]) => backend)).toEqual([
+      { backendCode: "DISCLOSED_CONTRACT_REFUSED" },
+      {},
+    ]);
   });
 });

@@ -11,7 +11,7 @@ import type {
   Cip103DisclosedContract,
 } from "../core/cip103-types.js";
 import type { CantonPrivyCommandDecision } from "../core/policy-types.js";
-import { isRecord } from "./cip103.js";
+import { isRecord, parseCip103DisclosedContracts } from "./cip103.js";
 
 /** A template (or interface) in package-name form: `#package-name:Module:Entity`. */
 export type CantonTemplateReference = `#${string}:${string}:${string}`;
@@ -52,7 +52,11 @@ export const DA_UTILITY_REGISTRY_DISCLOSURES: readonly CantonTemplateReference[]
     "#utility-credential-v0:Utility.Credential.V0.Credential:Credential",
   ]);
 
-/** A package id: lowercase hex (64 characters on a participant; matched on `Module:Entity` either way). */
+/**
+ * A package id: lowercase hex (64 characters on a participant). Only the package-name form pins the package; the
+ * package-id form is matched on `Module:Entity` alone, so any package that reuses an expected module and entity name
+ * passes (the participant still authenticates the blob against that id).
+ */
 const PACKAGE_ID_PATTERN = /^[0-9a-f]+$/u;
 const QUALIFIED_NAME_PATTERN = /^[^:\s]+:[^:\s]+$/u;
 
@@ -63,7 +67,8 @@ function qualifiedNameOf(reference: string): string {
 
 /**
  * Whether a disclosed contract's `templateId` is one of `expected`: the same reference in package-name form, or the
- * same `Module:Entity` in package-id form. Anything else (no `templateId`, another shape) is not.
+ * same `Module:Entity` under any package id (which pins neither the package name nor the package). Anything else (no
+ * `templateId`, another shape) is not.
  */
 export function expectedDisclosure(
   templateId: unknown,
@@ -121,25 +126,63 @@ export function checkDisclosedContracts(
 }
 
 /**
- * The app's own disclosure decision (`tokenStandardPolicy({ disclosedContracts })`): the list it returns, frozen, is
- * what the ledger gets; a throw, or anything but an array, refuses.
+ * The default check, handed to the app's disclosure hook as its third argument so the hook can build on the rules'
+ * templates (for example: accept what the default accepts, plus one more registry's) instead of rebuilding them.
  */
-export async function replacedDisclosedContracts(
-  hook: (
-    contracts: readonly Cip103DisclosedContract[],
-    commands: readonly Cip103Command[],
-  ) =>
-    | readonly Cip103DisclosedContract[]
-    | Promise<readonly Cip103DisclosedContract[]>,
+export interface CantonDisclosedContractsDefaults {
+  /** The templates the rules that allowed the submission's commands expect disclosed. */
+  readonly expected: readonly string[];
+  /** Whether the default check accepts `contracts`: each carries a `templateId` of a template in `expected`. */
+  readonly accepts: (contracts: readonly Cip103DisclosedContract[]) => boolean;
+}
+
+/**
+ * The app's disclosure hook (`tokenStandardPolicy({ disclosedContracts })`). It replaces the rule-level template check:
+ * the list it returns is what the ledger gets, so returning `contracts` unchanged forwards the caller's list unchecked.
+ * Call `defaults.accepts` to keep the default check.
+ */
+export type CantonDisclosedContractsHook = (
   contracts: readonly Cip103DisclosedContract[],
   commands: readonly Cip103Command[],
+  defaults: CantonDisclosedContractsDefaults,
+) =>
+  | readonly Cip103DisclosedContract[]
+  | Promise<readonly Cip103DisclosedContract[]>;
+
+/** The default check over `expected`, as the hook gets it. */
+export function disclosedContractsDefaults(
+  expected: ReadonlySet<string>,
+): CantonDisclosedContractsDefaults {
+  const templates = new Set(expected);
+  return Object.freeze({
+    expected: Object.freeze([...templates]),
+    accepts: (contracts: readonly Cip103DisclosedContract[]) =>
+      Array.isArray(contracts) &&
+      checkDisclosedContracts(contracts, templates) === null,
+  });
+}
+
+/**
+ * The app's own disclosure decision (`tokenStandardPolicy({ disclosedContracts })`): the list it returns, checked as a
+ * submission's disclosed contracts (`parseCip103DisclosedContracts`) and frozen, is what the ledger gets; a throw,
+ * anything but an array, or an invalid list refuses with `DISCLOSED_CONTRACT_REFUSED`.
+ */
+export async function replacedDisclosedContracts(
+  hook: CantonDisclosedContractsHook,
+  contracts: readonly Cip103DisclosedContract[],
+  commands: readonly Cip103Command[],
+  expected: ReadonlySet<string>,
 ): Promise<
   | { readonly replaced: readonly Cip103DisclosedContract[] }
   | { readonly refused: CantonPrivyCommandDecision }
 > {
   let result: unknown;
   try {
-    result = await hook(contracts, commands);
+    result = await hook(
+      contracts,
+      commands,
+      disclosedContractsDefaults(expected),
+    );
   } catch {
     return {
       refused: disclosedContractsRefusal(
@@ -154,7 +197,13 @@ export async function replacedDisclosedContracts(
       ),
     };
   }
-  return {
-    replaced: Object.freeze([...(result as Cip103DisclosedContract[])]),
-  };
+  const parsed = parseCip103DisclosedContracts(result);
+  if (parsed === null) {
+    return {
+      refused: disclosedContractsRefusal(
+        "The disclosed-contracts policy returned an invalid list.",
+      ),
+    };
+  }
+  return { replaced: Object.freeze([...parsed]) };
 }
