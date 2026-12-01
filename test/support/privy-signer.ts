@@ -2,7 +2,10 @@
  * Fixtures for the standalone signers (H3): prepared transactions the signer must refuse, and a structural stand-in
  * for DA's wallet SDK.
  */
-import { PreparedTransaction } from "@canton-network/core-ledger-proto";
+import {
+  DamlTransaction_Node,
+  PreparedTransaction,
+} from "@canton-network/core-ledger-proto";
 import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
 
 import { bytesToBase64 } from "../../src/core/encoding.js";
@@ -13,11 +16,18 @@ import type {
 } from "../../src/privy-node.js";
 import { SYNCHRONIZER, toHex } from "./index.js";
 
+/** A root of {@link buildRootsTransaction}: a create of a `Test:Note` owned by the party, or a rollback node around one. */
+export type TestRoot = "create" | "rollback";
+
 /**
- * A prepared transaction whose one root is a rollback node (a create inside it), acting as `partyId`, with its V2 hash:
- * a transaction the signer cannot read as commands.
+ * A prepared transaction with the given roots, in order, acting as `partyId`, with its V2 hash. Each `create` root is a
+ * create of a distinct `Test:Note`; each `rollback` root wraps one: a transaction the signer cannot read as commands.
  */
-export async function buildRollbackTransaction(partyId: string): Promise<{
+export async function buildRootsTransaction(
+  partyId: string,
+  roots: readonly TestRoot[],
+  commandId = "roots-1",
+): Promise<{
   readonly preparedTransaction: string;
   readonly preparedTransactionHashHex: string;
 }> {
@@ -26,64 +36,93 @@ export async function buildRollbackTransaction(partyId: string): Promise<{
     moduleName: "Test",
     entityName: "Note",
   };
+  const create = (id: number) =>
+    DamlTransaction_Node.create({
+      nodeId: String(id),
+      versionedNode: {
+        oneofKind: "v1",
+        v1: {
+          nodeType: {
+            oneofKind: "create",
+            create: {
+              lfVersion: "2.1",
+              contractId: `00${id.toString(16).padStart(2, "0").repeat(33)}`,
+              packageName: "test",
+              templateId,
+              argument: {
+                sum: {
+                  oneofKind: "record",
+                  record: {
+                    recordId: templateId,
+                    fields: [
+                      {
+                        label: "owner",
+                        value: {
+                          sum: { oneofKind: "party", party: partyId },
+                        },
+                      },
+                      {
+                        label: "note",
+                        value: {
+                          sum: {
+                            oneofKind: "text",
+                            text: `note ${String(id)}`,
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+              signatories: [partyId],
+              stakeholders: [partyId],
+            },
+          },
+        },
+      },
+    });
+  const nodes: DamlTransaction_Node[] = [];
+  const rootIds: string[] = [];
+  const seeds: { nodeId: number; seed: Uint8Array }[] = [];
+  let next = 0;
+  for (const root of roots) {
+    if (root === "create") {
+      const id = next++;
+      rootIds.push(String(id));
+      nodes.push(create(id));
+      seeds.push({ nodeId: id, seed: new Uint8Array(32).fill(id + 1) });
+    } else {
+      const id = next++;
+      const child = next++;
+      rootIds.push(String(id));
+      nodes.push(
+        DamlTransaction_Node.create({
+          nodeId: String(id),
+          versionedNode: {
+            oneofKind: "v1",
+            v1: {
+              nodeType: {
+                oneofKind: "rollback",
+                rollback: { children: [String(child)] },
+              },
+            },
+          },
+        }),
+      );
+      nodes.push(create(child));
+      seeds.push({ nodeId: child, seed: new Uint8Array(32).fill(child + 1) });
+    }
+  }
   const bytes = PreparedTransaction.toBinary(
     PreparedTransaction.create({
       transaction: {
         version: "2.1",
-        roots: ["0"],
-        nodes: [
-          {
-            nodeId: "0",
-            versionedNode: {
-              oneofKind: "v1",
-              v1: {
-                nodeType: {
-                  oneofKind: "rollback",
-                  rollback: { children: ["1"] },
-                },
-              },
-            },
-          },
-          {
-            nodeId: "1",
-            versionedNode: {
-              oneofKind: "v1",
-              v1: {
-                nodeType: {
-                  oneofKind: "create",
-                  create: {
-                    lfVersion: "2.1",
-                    contractId: `00${"cd".repeat(33)}`,
-                    packageName: "test",
-                    templateId,
-                    argument: {
-                      sum: {
-                        oneofKind: "record",
-                        record: {
-                          recordId: templateId,
-                          fields: [
-                            {
-                              label: "owner",
-                              value: {
-                                sum: { oneofKind: "party", party: partyId },
-                              },
-                            },
-                          ],
-                        },
-                      },
-                    },
-                    signatories: [partyId],
-                    stakeholders: [partyId],
-                  },
-                },
-              },
-            },
-          },
-        ],
-        nodeSeeds: [{ nodeId: 1, seed: new Uint8Array(32).fill(1) }],
+        roots: rootIds,
+        nodes,
+        nodeSeeds: seeds,
       },
       metadata: {
-        submitterInfo: { actAs: [partyId], commandId: "rollback-1" },
+        submitterInfo: { actAs: [partyId], commandId },
         synchronizerId: SYNCHRONIZER,
         transactionUuid: "53a00b41-b390-4313-80eb-f3ae2f7112e1",
         preparationTime: BigInt(Date.now()) * 1_000n,
@@ -97,6 +136,14 @@ export async function buildRollbackTransaction(partyId: string): Promise<{
       await computePreparedTransactionHash(bytes, "HASHING_SCHEME_VERSION_V2"),
     ),
   };
+}
+
+/**
+ * A prepared transaction whose one root is a rollback node (a create inside it), acting as `partyId`, with its V2 hash:
+ * a transaction the signer cannot read as commands.
+ */
+export function buildRollbackTransaction(partyId: string) {
+  return buildRootsTransaction(partyId, ["rollback"], "rollback-1");
 }
 
 /** DA's wallet SDK's `ledger`, structurally: prepares `prepared`, records the signature it executes with. */

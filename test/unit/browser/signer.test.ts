@@ -17,7 +17,10 @@ import {
   signRawHashWith,
   TEST_PARTICIPANT_UID,
 } from "../../support/index.js";
-import { buildRollbackTransaction } from "../../support/privy-signer.js";
+import {
+  buildRollbackTransaction,
+  buildRootsTransaction,
+} from "../../support/privy-signer.js";
 import { generatedTopology } from "../../support/topology.js";
 
 async function codeOf(promise: Promise<unknown>): Promise<string | undefined> {
@@ -72,6 +75,42 @@ describe("createCantonPrivyBrowserSigner", () => {
       chainType: "canton",
       hash: `0x${tx.preparedTransactionHashHex}`,
     });
+  });
+
+  it("signs a two-root transaction, confirming both commands, and refuses one with a rollback root among them", async () => {
+    const s = await setup();
+    const tx = await buildRootsTransaction(s.key.partyId, ["create", "create"]);
+    const signature = await s.signer.signPreparedTransaction({
+      preparedTransaction: tx.preparedTransaction,
+      preparedTransactionHash: tx.preparedTransactionHashHex,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    });
+    await expect(
+      verifyCantonHashSignature({
+        hash: tx.preparedTransactionHashHex,
+        signature,
+        publicKey: s.signer.publicKey.raw,
+      }),
+    ).resolves.toBe(true);
+    const intent = s.confirm.mock.calls[0]?.[0];
+    expect(intent?.kind === "transaction" ? intent.commands : []).toHaveLength(
+      2,
+    );
+    const mixed = await buildRootsTransaction(s.key.partyId, [
+      "create",
+      "rollback",
+    ]);
+    expect(
+      await codeOf(
+        s.signer.signPreparedTransaction({
+          preparedTransaction: mixed.preparedTransaction,
+          preparedTransactionHash: mixed.preparedTransactionHashHex,
+          hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+        }),
+      ),
+    ).toBe("UNSUPPORTED_TRANSACTION");
+    expect(s.confirm).toHaveBeenCalledTimes(1);
+    expect(s.signRawHash).toHaveBeenCalledTimes(1);
   });
 
   it("refuses another party's transaction and a rollback root before confirm or Privy", async () => {

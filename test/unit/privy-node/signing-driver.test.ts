@@ -29,6 +29,7 @@ import {
   APP_SECRET,
   createFakePrivyApi,
 } from "../../support/privy-api.js";
+import { buildRootsTransaction } from "../../support/privy-signer.js";
 import { generatedTopology } from "../../support/topology.js";
 import {
   GENERATED_TOPOLOGY,
@@ -219,6 +220,43 @@ describe("privySigningDriverMethods", () => {
         keyIdentifier: { id: key.id },
       }),
     );
+  });
+
+  it("signs a two-root transaction, asking the policy with both commands, and refuses a rollback root as UNSUPPORTED_TRANSACTION", async () => {
+    const s = await setup();
+    const key = await s.alice.createKey({ name: "main" });
+    if ("error" in key) throw new Error(key.error);
+    const tx = await buildRootsTransaction(s.key.partyId, ["create", "create"]);
+    const result = signed(
+      await s.alice.signTransaction({
+        tx: tx.preparedTransaction,
+        txHash: tx.preparedTransactionHashHex,
+        keyIdentifier: { id: key.id },
+      }),
+    );
+    await expect(
+      verifyCantonHashSignature({
+        hash: tx.preparedTransactionHashHex,
+        signature: result.signature ?? "",
+        publicKey: key.publicKey,
+      }),
+    ).resolves.toBe(true);
+    const intent = vi.mocked(s.policy.authorize).mock.calls[0]?.[0];
+    expect(intent?.kind === "transaction" ? intent.commands : []).toHaveLength(
+      2,
+    );
+    for (const roots of [["rollback"], ["create", "rollback"]] as const) {
+      const refused = await buildRootsTransaction(s.key.partyId, roots);
+      await expect(
+        s.alice.signTransaction({
+          tx: refused.preparedTransaction,
+          txHash: refused.preparedTransactionHashHex,
+          keyIdentifier: { id: key.id },
+        }),
+      ).resolves.toMatchObject({ error: "UNSUPPORTED_TRANSACTION" });
+    }
+    expect(s.policy.authorize).toHaveBeenCalledTimes(1);
+    expect(s.api.calls("POST", /\/raw_sign$/u)).toHaveLength(1);
   });
 
   it("refuses a hash it cannot recompute and another party's transaction, signing nothing", async () => {

@@ -44,6 +44,7 @@ import {
 } from "../../support/privy-api.js";
 import {
   buildRollbackTransaction,
+  buildRootsTransaction,
   fakeWalletSdk,
 } from "../../support/privy-signer.js";
 import { generatedTopology } from "../../support/topology.js";
@@ -230,6 +231,44 @@ describe("createPrivyCantonSigner: a single-key wallet", () => {
       "INVALID_SIGNING_REQUEST",
     );
     expect(s.rawSigns()).toHaveLength(0);
+  });
+
+  it("signs a two-root transaction, asking the policy with both commands, and refuses one with a rollback root among them", async () => {
+    const s = await setup();
+    const policy = allowPolicy();
+    const signer = await keySigner(s, policy);
+    const tx = await buildRootsTransaction(s.key.partyId, ["create", "create"]);
+    const signature = await signer.signPreparedTransaction({
+      preparedTransaction: tx.preparedTransaction,
+      preparedTransactionHash: tx.preparedTransactionHashHex,
+      hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+    });
+    await expect(
+      verifyCantonHashSignature({
+        hash: tx.preparedTransactionHashHex,
+        signature,
+        publicKey: signer.publicKey.raw,
+      }),
+    ).resolves.toBe(true);
+    const intent = vi.mocked(policy.authorize).mock.calls[0]?.[0];
+    expect(intent?.kind).toBe("transaction");
+    expect(intent?.kind === "transaction" ? intent.commands : []).toHaveLength(
+      2,
+    );
+    const mixed = await buildRootsTransaction(s.key.partyId, [
+      "create",
+      "rollback",
+    ]);
+    await expectCode(
+      signer.signPreparedTransaction({
+        preparedTransaction: mixed.preparedTransaction,
+        preparedTransactionHash: mixed.preparedTransactionHashHex,
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+      }),
+      "UNSUPPORTED_TRANSACTION",
+    );
+    expect(policy.authorize).toHaveBeenCalledTimes(1);
+    expect(s.rawSigns()).toHaveLength(1);
   });
 
   it("refuses a transaction with a rollback root as UNSUPPORTED_TRANSACTION: never signed blind", async () => {

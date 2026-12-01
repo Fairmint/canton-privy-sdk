@@ -129,7 +129,10 @@ export async function checkOrganizationSubmission(
   const { commands, disclosedContracts } = readSubmission(input.submission);
   if (request === undefined) {
     if (commands.length !== 1) {
-      // TODO(H1): the backend's prepare takes one command; lift this once its multi-command port (1..8) lands.
+      // TODO(H1): the ledger port and a plain prepare take 1..8 commands, but an organization prepare still refuses
+      // more than one and keeps a single `command` in its binding state, which its execute checks again
+      // (`organizationCommandInput`) and the browser ticket check reads. Lift this, and read `commands` in the ticket
+      // check, once the backend keeps every command for an organization operation.
       throw new CantonPrivyError(
         "UNSUPPORTED_TRANSACTION",
         "input",
