@@ -10,6 +10,10 @@ export {
   type CantonPrivyReplayStore,
   createInMemoryCantonPrivyReplayStore,
 } from "./server/backend/replay-store.js";
+export {
+  cantonPrivyReplayStoreContract,
+  type CantonPrivyReplayStoreContractTest,
+} from "./server/backend/replay-store-contract.js";
 export type {
   CantonHashingScheme,
   CantonLedgerPort,
