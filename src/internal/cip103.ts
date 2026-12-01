@@ -148,16 +148,17 @@ function snapshotJson(value: unknown, depth: number): unknown {
   return Object.freeze(copy);
 }
 
-/** The command's kind and body (it holds exactly one key once parsed). */
+/** The command's kind and body (it holds exactly one key once parsed), and the parsed, frozen command itself. */
 export function cip103CommandParts(command: Cip103Command): {
   readonly kind: Cip103CommandKind;
   readonly body: Readonly<Record<string, unknown>>;
+  readonly command: Cip103Command;
 } | null {
   const parsed = parseCip103Command(command);
   if (!parsed) return null;
   const kind = Object.keys(parsed)[0] as Cip103CommandKind;
   const body = parsed[kind];
-  return body ? { kind, body } : null;
+  return body ? { kind, body, command: parsed } : null;
 }
 
 /**

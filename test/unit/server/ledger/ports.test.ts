@@ -7,6 +7,7 @@ import {
   type CantonLedgerApi,
 } from "../../../../src/server.js";
 import { createBuiltInLedgerPort } from "../../../../src/server/ledger/ports.js";
+import { classifyLedgerFailure } from "../../../../src/internal/ledger-errors.js";
 import { RPC_PROTOCOL } from "../../../../src/core/wire.js";
 import { bytesToBase64 } from "../../../../src/core/encoding.js";
 import {
@@ -296,6 +297,92 @@ describe("built-in ledger port", () => {
     fail = false;
     await expect(port.read(paged)).resolves.toEqual([]);
     expect(calls).toHaveLength(2);
+  });
+
+  it("answers the paged read 404 when the transport rejects with a bare body (DA's client: no status), without remembering it", async () => {
+    const paged = {
+      requestMethod: "post",
+      resource: "/v2/state/active-contracts-page",
+      body: {},
+    } as const;
+    for (const rejection of [
+      "HTTP method not allowed, supported methods: GET",
+      undefined,
+      { message: "not a Canton error" },
+    ]) {
+      const { ledgerApi, calls } = fakeTransport(() => {
+        throw rejection;
+      });
+      const port = createBuiltInLedgerPort({ ledgerApi, userId: "u" });
+      await expect(port.read(paged)).rejects.toMatchObject({ status: 404 });
+      await expect(port.read(paged)).rejects.toMatchObject({ status: 404 });
+      expect(calls).toHaveLength(2);
+    }
+    // A thrown Error, a Canton error or an error code is a failure, never "unserved".
+    for (const rejection of [
+      Object.assign(new Error("timed out"), { name: "TimeoutError" }),
+      { code: "PERMISSION_DENIED", grpcCodeValue: 7 },
+      { code: 14, message: "unavailable", details: [] },
+    ]) {
+      const { ledgerApi } = fakeTransport(() => {
+        throw rejection;
+      });
+      const error: unknown = await createBuiltInLedgerPort({
+        ledgerApi,
+        userId: "u",
+      })
+        .read(paged)
+        .catch((thrown: unknown) => thrown);
+      expect(isCantonLedgerPortError(error)).toBe(true);
+      expect((error as { status?: number }).status).toBeUndefined();
+    }
+    // Another read is never answered 404 for a bare body.
+    const { ledgerApi } = fakeTransport(() => {
+      throw "Not Found";
+    });
+    const error: unknown = await createBuiltInLedgerPort({
+      ledgerApi,
+      userId: "u",
+    })
+      .read({
+        requestMethod: "post",
+        resource: "/v2/state/active-contracts",
+        body: {},
+      })
+      .catch((thrown: unknown) => thrown);
+    expect((error as { status?: number }).status).toBeUndefined();
+  });
+
+  it("keeps a timeout or network failure's category through the port error that wraps it", async () => {
+    const named = (name: string) =>
+      Object.assign(new Error(`failed: ${name}`), { name });
+    for (const [name, category] of [
+      ["TimeoutError", "timeout"],
+      ["AbortError", "timeout"],
+      ["NetworkError", "unavailable"],
+    ] as const) {
+      const { ledgerApi } = fakeTransport(() => {
+        throw named(name);
+      });
+      const port = createBuiltInLedgerPort({ ledgerApi, userId: "u" });
+      const readError: unknown = await port
+        .read({ requestMethod: "get", resource: "/v2/state/ledger-end" })
+        .catch((thrown: unknown) => thrown);
+      const prepareError: unknown = await port
+        .prepareSubmission({
+          partyId: ALICE,
+          commandId: "cmd-1",
+          commands: [mintAccept()],
+          disclosedContracts: [],
+          synchronizerId: "sync::1220",
+          hashingSchemeVersion: "HASHING_SCHEME_VERSION_V2",
+        })
+        .catch((thrown: unknown) => thrown);
+      for (const error of [readError, prepareError]) {
+        expect(error).toMatchObject({ name: "CantonLedgerPortError" });
+        expect(classifyLedgerFailure(error).category).toBe(category);
+      }
+    }
   });
 
   it("asks for the party's connected synchronizers (none: the participant's own) and returns the unique ids", async () => {

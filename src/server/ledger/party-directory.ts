@@ -61,7 +61,7 @@ interface PartyScan {
  *   mutation, with `userId` when set (so the participant grants it `CanActAs`). A 409 `ALREADY_EXISTS` is never trusted
  *   alone (an overloaded participant answers 409 too): `findParty` must find the party hosted here, else the error is
  *   rethrown.
- * - `findParty` reads `GET /v2/parties/{party}`: 404 is not found; else the party exists when the participant lists it,
+ * - `findParty` reads `GET /v2/parties/{party}`: 404 (or Canton's `PARTY_NOT_FOUND`) is not found; else the party exists when the participant lists it,
  *   and `hostedHere` is its `isLocal`.
  * - `listParties` pages through `GET /v2/parties` and keeps the parties whose namespace is the key's fingerprint. The
  *   participant API has no namespace filter, so this reads the whole party store: one complete scan serves every key
@@ -385,8 +385,15 @@ export function createBuiltInPartyPort(
           "read",
         );
       } catch (error) {
-        if (isRecord(error) && error["status"] === 404)
+        // 404, or Canton's PARTY_NOT_FOUND from a transport that gives no status (DA's `LedgerProvider`).
+        if (
+          isRecord(error) &&
+          (error["status"] === 404 ||
+            (isRecord(error["cantonError"]) &&
+              error["cantonError"]["code"] === "PARTY_NOT_FOUND"))
+        ) {
           return { exists: false };
+        }
         throw error;
       }
       const record = isRecord(response) ? response : undefined;

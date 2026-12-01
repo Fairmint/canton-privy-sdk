@@ -63,7 +63,8 @@ const DUPLICATE_IDS: ReadonlySet<string> = new Set([
 /**
  * The category of a ledger port failure: a `CantonLedgerPortError` (`status`, `cantonError`, `outcomeUnknown`), an error
  * carrying `status` and a Canton error body (as `context` or `response`), a bare Canton error body, a validation error
- * (`schema`), a timeout or network error, or anything else (`unknown`).
+ * (`schema`), a timeout or network error (by its `name`, on the error or a `cause` a wrapper kept), or anything else
+ * (`unknown`).
  */
 export function classifyLedgerFailure(error: unknown): LedgerFailureCause {
   // The error and what wrappers kept on `cause` (at most three levels down, each seen once).
@@ -75,7 +76,9 @@ export function classifyLedgerFailure(error: unknown): LedgerFailureCause {
   ) {
     chain.push(next);
   }
-  const name = nameOf(error);
+  // A wrapper (a built-in port's `CantonLedgerPortError`) keeps the client's TimeoutError or NetworkError as `cause`.
+  const name =
+    chain.map(nameOf).find((linkName) => RECOGNISED_NAMES.has(linkName)) ?? "";
   const unknownOutcome = chain.some(
     (link) =>
       (link as Record<string, unknown>)["outcomeUnknown"] === true ||
@@ -182,6 +185,15 @@ export function classifyLedgerFailure(error: unknown): LedgerFailureCause {
 }
 
 const MAX_CAUSE_DEPTH = 3;
+
+/** Error names the classifier reads, on the error or anywhere in its `cause` chain. */
+const RECOGNISED_NAMES: ReadonlySet<string> = new Set([
+  "TimeoutError",
+  "AbortError",
+  "NetworkError",
+  "ValidationError",
+  "ZodError",
+]);
 
 function nameOf(value: unknown): string {
   if (value instanceof Error) return value.name;

@@ -57,7 +57,8 @@ export async function ledgerRequest(
  *   replay on any instance. A mutation.
  * - `read` forwards the backend's constant reads. Once the participant answered the paged read with 404, 405 or 501
  *   (Canton 3.5 serves it as GET only), later paged reads answer 404 without a round trip, so the caller falls back to
- *   the unpaged read at once.
+ *   the unpaged read at once. A transport that rejects with the answer's body alone (DA's `LedgerProvider`: no status,
+ *   no Canton error) is answered 404 for that read too, without remembering it.
  * - `connectedSynchronizers` reads `/v2/state/connected-synchronizers` for the party asked about (no configured party:
  *   without one, the participant's own).
  */
@@ -199,27 +200,35 @@ export function createBuiltInLedgerPort(
       if (paged && pagedUnserved) {
         throw toCantonLedgerPortError({ status: 404 }, "read");
       }
+      const params = {
+        requestMethod: "post",
+        resource: input.resource,
+        body: input.body,
+      } as const;
+      if (!paged) return ledgerRequest(ledgerApi, params, "read");
+      let raw: unknown;
       try {
-        return await ledgerRequest(
-          ledgerApi,
-          {
-            requestMethod: "post",
-            resource: input.resource,
-            body: input.body,
-          },
-          "read",
+        return await ledgerApi.request(
+          { method: "ledgerApi", params },
+          { semantics: "read" },
         );
-      } catch (error) {
-        if (
-          paged &&
-          isRecord(error) &&
-          typeof error["status"] === "number" &&
-          UNSERVED_HTTP_STATUSES.has(error["status"])
-        ) {
-          pagedUnserved = true;
-        }
-        throw error;
+      } catch (thrown) {
+        raw = thrown;
       }
+      const error = toCantonLedgerPortError(raw, "read");
+      if (
+        isRecord(error) &&
+        typeof error["status"] === "number" &&
+        UNSERVED_HTTP_STATUSES.has(error["status"])
+      ) {
+        pagedUnserved = true;
+      } else if (isBareRejection(raw, error)) {
+        // DA's client rejects a non-2xx with the parsed body alone, never its status: the 405 text Canton 3.5 answers,
+        // or nothing. Without a status or a Canton error the endpoint may be unserved, so the caller falls back to the
+        // unpaged read (always correct). Not remembered: the same answer may come from a passing failure.
+        throw toCantonLedgerPortError({ status: 404, cause: raw }, "read");
+      }
+      throw error;
     },
 
     async connectedSynchronizers(input) {
@@ -254,6 +263,22 @@ export function createBuiltInLedgerPort(
       return [...ids];
     },
   };
+}
+
+/**
+ * Whether a transport rejected with a bare answer body and nothing else: not an `Error` (a network failure, a timeout
+ * or this SDK's own transport always throws one), not a record carrying an error `code`, and no status or Canton error
+ * read from it. What DA's `LedgerProvider` rejects with for a non-2xx whose body is text, empty or not a Canton error.
+ */
+function isBareRejection(raw: unknown, portError: unknown): boolean {
+  if (raw instanceof Error) return false;
+  if (isRecord(raw) && "code" in raw) return false;
+  return (
+    isRecord(portError) &&
+    portError["status"] === undefined &&
+    portError["cantonError"] === undefined &&
+    portError["outcomeUnknown"] === undefined
+  );
 }
 
 /** A participant's base64 field as bytes; unreadable is empty (the caller refuses it as an invalid answer). */
