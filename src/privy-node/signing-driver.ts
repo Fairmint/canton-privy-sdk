@@ -503,6 +503,8 @@ export function privySigningDriverMethods(
     } else {
       // The gateway names no scheme: the hash must be the transaction's under one of them. V3 first: a V2 transaction
       // hashes under V3 to another hash, while a V3 one (with a max record time) does not hash under V2 at all.
+      // Accepted exposure: with no scheme named, the gateway (which prepared the transaction) chooses it, so a V2
+      // transaction, with no ledger-enforced expiry, is signed. Pass `extraParams.hashingSchemeVersion` to pin one.
       const given = extra["hashingSchemeVersion"];
       const schemes = isHashingScheme(given)
         ? [given]

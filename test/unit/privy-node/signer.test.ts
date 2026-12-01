@@ -12,6 +12,7 @@ import {
   type CantonPrivySigner,
   type CantonPrivySignerPolicy,
   type CantonPrivyQuorumSigner,
+  type CantonWalletSdkPrepareResponse,
 } from "../../../src/privy-node.js";
 import {
   allowChoices,
@@ -389,6 +390,73 @@ describe("createPrivyCantonSigner: a single-key wallet", () => {
       "SIGNER_PARTY_MISMATCH",
     );
     expect(wallet.prepares).toHaveLength(1);
+  });
+
+  it("signs a submission only under the hashing scheme it expects, never the answer's", async () => {
+    const s = await setup();
+    const signer = await keySigner(s);
+    const answer = async (
+      scheme: "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3",
+    ) => {
+      const tx = await buildPreparedTransaction({
+        partyId: s.key.partyId,
+        commandId: "cmd-1",
+        scheme,
+      });
+      return {
+        preparedTransaction: tx.preparedTransaction,
+        preparedTransactionHash: Buffer.from(
+          fromHex(tx.preparedTransactionHashHex),
+        ).toString("base64"),
+        hashingSchemeVersion: tx.hashingSchemeVersion as string,
+      };
+    };
+    const v2 = await answer("HASHING_SCHEME_VERSION_V2");
+    const v3 = await answer("HASHING_SCHEME_VERSION_V3");
+    const refused = async (
+      prepared: CantonWalletSdkPrepareResponse,
+      hashingSchemeVersion?:
+        "HASHING_SCHEME_VERSION_V2" | "HASHING_SCHEME_VERSION_V3",
+    ) => {
+      const wallet = fakeWalletSdk(prepared);
+      const error = await signer
+        .submit(wallet.sdk, {
+          partyId: s.key.partyId,
+          commands: [{ ExerciseCommand: {} }],
+          ...(hashingSchemeVersion === undefined
+            ? {}
+            : { hashingSchemeVersion }),
+        })
+        .then(
+          () => undefined,
+          (cause: unknown) => cause,
+        );
+      expect(error).toBeInstanceOf(CantonPrivyError);
+      expect((error as CantonPrivyError).code).toBe("INVALID_SIGNING_REQUEST");
+      expect((error as CantonPrivyError).outcome).toBe("not-submitted");
+      expect(wallet.executed).toHaveLength(0);
+      return wallet;
+    };
+    // A downgrade: V3 asked for, the answer is V2.
+    const downgraded = await refused(v2, "HASHING_SCHEME_VERSION_V3");
+    // The scheme is checked, not sent: DA's wallet SDK names none in its prepare.
+    expect(downgraded.prepares[0]).not.toHaveProperty("hashingSchemeVersion");
+    // The default is V2: a V3 answer is refused too.
+    await refused(v3);
+    // A scheme this package does not hash, and none at all.
+    await refused({ ...v3, hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4" });
+    await refused({ ...v3, hashingSchemeVersion: undefined as never });
+    expect(s.rawSigns()).toHaveLength(0);
+    // The expected scheme signs.
+    const wallet = fakeWalletSdk(v3);
+    await expect(
+      signer.submit(wallet.sdk, {
+        partyId: s.key.partyId,
+        commands: [{ ExerciseCommand: {} }],
+        hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3",
+      }),
+    ).resolves.toEqual({ updateId: "update-1" });
+    expect(s.rawSigns()).toHaveLength(1);
   });
 
   it("signs node-sdk's payload only from the bytes its context carries", async () => {

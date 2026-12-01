@@ -111,6 +111,13 @@ export interface CantonWalletSdkPrepareOptions {
   readonly commandId?: string;
   readonly synchronizerId?: string;
   readonly disclosedContracts?: readonly unknown[];
+  /**
+   * The hashing scheme the participant must answer under (default `HASHING_SCHEME_VERSION_V2`, the backend's default).
+   * It is not sent: DA's wallet SDK names no scheme in its prepare, so the participant's own choice must match it. An
+   * answer under another scheme is refused before anything is signed, so a participant or wallet SDK in between cannot
+   * downgrade V3 (with a ledger-enforced `maxRecordTime`) to V2.
+   */
+  readonly hashingSchemeVersion?: HashingScheme;
 }
 
 /** The participant's prepare answer, as DA's wallet SDK returns it. */
@@ -935,6 +942,13 @@ export function createExternalSigner(
       if (!isRecord(options) || !boundedString(options.partyId, 255)) {
         throw invalid("submit's options need the submitting partyId.");
       }
+      const expectedScheme =
+        options.hashingSchemeVersion ?? "HASHING_SCHEME_VERSION_V2";
+      if (!isHashingScheme(expectedScheme)) {
+        throw invalid(
+          "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2 or HASHING_SCHEME_VERSION_V3.",
+        );
+      }
       if (readPartyNamespace(options.partyId) !== publicKey.fingerprint) {
         throw new CantonPrivyError(
           "SIGNER_PARTY_MISMATCH",
@@ -945,7 +959,8 @@ export function createExternalSigner(
       aborted(signal);
       let response: CantonWalletSdkPrepareResponse;
       try {
-        response = await sdk.ledger.prepare(options).preparedPromise;
+        const { hashingSchemeVersion: _expected, ...prepareOptions } = options;
+        response = await sdk.ledger.prepare(prepareOptions).preparedPromise;
       } catch (cause) {
         throw new CantonPrivyError(
           "LEDGER_REJECTED",
@@ -962,17 +977,20 @@ export function createExternalSigner(
           { outcome: "not-submitted" },
         );
       }
-      const scheme = response.hashingSchemeVersion;
-      if (!isHashingScheme(scheme)) {
-        throw invalid(
-          "hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2 or HASHING_SCHEME_VERSION_V3.",
+      // Sign under the scheme the caller expects, never the one the answer names (no downgrade).
+      if (response.hashingSchemeVersion !== expectedScheme) {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "The prepared transaction is not under the expected hashingSchemeVersion.",
+          { outcome: "not-submitted" },
         );
       }
       const signature = await signer.signPreparedTransaction(
         {
           preparedTransaction: response.preparedTransaction,
           preparedTransactionHash: response.preparedTransactionHash,
-          hashingSchemeVersion: scheme,
+          hashingSchemeVersion: expectedScheme,
           expected: {
             actAs: [options.partyId],
             ...(options.commandId !== undefined

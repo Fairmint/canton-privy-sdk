@@ -218,7 +218,8 @@ gone (use `privyServerWallets`). Stored tickets gain `kind` and `version: 1`.
   `CantonTopologyExpectation`; `hashingSchemeVersion` is typed `HashingScheme`). Every signature recomputes the hash from the
   bytes, binds the transaction to the expected party (and a topology to `participantId`), reads the commands back
   (never signs blind), asks `policy`, signs through Privy and verifies the signature. A single-key wallet returns a
-  `CantonPrivySigner` (with `submit(sdk, options)` over DA's wallet SDK); a key-quorum wallet a `CantonPrivyQuorumSigner`
+  `CantonPrivySigner` (with `submit(sdk, options)` over DA's wallet SDK, signing only under `options.hashingSchemeVersion`,
+  V2 by default: an answer under another scheme is refused, not submitted); a key-quorum wallet a `CantonPrivyQuorumSigner`
   whose signatures are pending intents, returned only when their approvals meet the wallet's current owner quorum.
 - `privySigningDriverMethods(...)`: a Wallet Gateway signing driver's nine methods, structurally
   `@canton-network/core-signing-lib` 1.18's `Methods` (type-tested). `getKeys` refuses rather than answer a partial list.
