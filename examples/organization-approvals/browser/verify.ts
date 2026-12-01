@@ -1,23 +1,30 @@
 /**
  * The member's side of an organization approval, step 1: fetch the proposal and check it in the browser.
  *
- * The app's server proposes (`server.organization(spec).proposeTransaction()`) and returns a ticket. The member does
- * not trust it. `verifyCantonPrivyOrganizationTicket` recomputes the hash from the ticket's own bytes, compares it with
- * the hash of the Privy intent the member is about to approve, and reads the transaction back as the command it runs.
- * Whatever it returns is what the approval signs.
+ * The app's server proposes (`server.organization(spec).propose()`) and returns a ticket and the approval request to
+ * sign. The member trusts neither. The page reads the Privy intent from Privy itself, with the member's own access
+ * token (`privy-intent.ts`), then `verifyCantonPrivyOrganizationTicket` recomputes the hash from the ticket's own bytes,
+ * compares it with that intent's hash and reads the transaction back as the command it runs. Last, the approval request
+ * is accepted only if it is exactly that intent's request over that hash. Whatever this returns is what the approval
+ * signs.
  */
 import {
   verifyCantonPrivyOrganizationTicket,
-  type CantonPrivyOrganizationIntent,
   type CantonPrivyOrganizationTicketCheck,
 } from "@fairmint/canton-privy-sdk/browser";
 
+import {
+  checkApprovalRequest,
+  readPrivyIntent,
+  type ApprovalRequest,
+} from "./privy-intent";
+
 /**
- * What the example's server (`server.ts`, owned by H3) answers for `GET <api>/proposals/<id>`.
+ * What the example's server (`server.ts`, owned by H3) answers for `GET <api>/proposals/<id>`. All of it is untrusted.
  * TODO(H3): confirm the route and these field names against `server.ts`.
  */
 export interface ProposalView {
-  /** The ticket `proposeTransaction()` returned, as JSON. Untrusted. */
+  /** The ticket `propose()` returned, as JSON. Its `intentId` names the Privy intent to read. */
   readonly ticket: unknown;
   /** The organization wallet's Privy id and its party, as the app knows them. */
   readonly walletId: string;
@@ -27,11 +34,12 @@ export interface ProposalView {
    * TODO(H3): confirm the method name and that the server returns it with the proposal.
    */
   readonly approvalRequest: unknown;
-  /**
-   * The Privy intent, as the server read it from Privy. A production page reads the intent from Privy itself (the
-   * server that built the proposal is the party being checked). The example relays it to stay small.
-   */
-  readonly intent: CantonPrivyOrganizationIntent;
+}
+
+/** A proposal the page checked: what to show, and the only request it may sign. */
+export interface VerifiedProposal {
+  readonly check: CantonPrivyOrganizationTicketCheck;
+  readonly approvalRequest: ApprovalRequest;
 }
 
 /** Fetches a proposal with the member's Privy access token. */
@@ -52,17 +60,45 @@ export async function loadProposal(
 }
 
 /**
- * Checks the proposal. Throws `CantonPrivyError` (`SIGNER_PARTY_MISMATCH`, `INVALID_SIGNING_REQUEST` or
- * `SIGNING_REQUEST_EXPIRED`) when the ticket is not what the intent signs. Show `description.lines` to the member in
- * full, then let them approve.
+ * Checks the proposal against Privy. Throws when Privy does not show this member the ticket's intent as pending, when
+ * the ticket is not what that intent signs (`CantonPrivyError`: `SIGNER_PARTY_MISMATCH`, `INVALID_SIGNING_REQUEST` or
+ * `SIGNING_REQUEST_EXPIRED`), or when the approval request is not that intent's. Show `check.description.lines` to the
+ * member in full, then let them approve `approvalRequest`, and nothing else.
  */
-export function verifyProposal(
+export async function verifyProposal(
   proposal: ProposalView,
-): Promise<CantonPrivyOrganizationTicketCheck> {
-  return verifyCantonPrivyOrganizationTicket({
-    ticket: proposal.ticket,
-    intent: proposal.intent,
+  privy: {
+    readonly appId: string;
+    readonly accessToken: string;
+    readonly fetchImpl?: typeof fetch;
+  },
+): Promise<VerifiedProposal> {
+  const ticket: unknown = proposal.ticket;
+  const intentId =
+    typeof ticket === "object" && ticket !== null && "intentId" in ticket
+      ? ticket.intentId
+      : undefined;
+  if (typeof intentId !== "string") {
+    throw new Error("The ticket names no Privy intent.");
+  }
+  // Privy answers a user's token only for intents that user must approve, created or signed.
+  const fromPrivy = await readPrivyIntent({
+    appId: privy.appId,
+    intentId,
+    accessToken: privy.accessToken,
+    ...(privy.fetchImpl ? { fetchImpl: privy.fetchImpl } : {}),
+  });
+  const check = await verifyCantonPrivyOrganizationTicket({
+    ticket,
+    intent: fromPrivy.intent,
     walletId: proposal.walletId,
     partyId: proposal.partyId,
   });
+  const approvalRequest = checkApprovalRequest({
+    request: proposal.approvalRequest,
+    privy: fromPrivy,
+    verified: check,
+    appId: privy.appId,
+  });
+  return { check, approvalRequest };
 }
