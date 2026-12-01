@@ -100,13 +100,17 @@ browser names no synchronizer, the backend uses the disclosed contracts' one.
   does not compare it.
 - Disclosure grants no authority. It lets the participant read a contract; who may act is still decided by the Daml
   model's signatories and controllers, and the transaction acts as the party alone.
-- **Pending (D6): expected templates per rule.** Each command-policy rule will declare the template IDs it expects
-  among the disclosed contracts, and a disclosed contract of any other template, or with no `templateId`, will be
-  refused before the ledger. Until that lands, `allowChoices` and `tokenStandardPolicy` do not inspect disclosed
-  contracts and allow any. What exists today: a command policy may answer
-  `{ allow: false, code: "DISCLOSED_CONTRACT_REFUSED" }`, which `prepare` answers as `-32000`,
-  `category: "not-allowed"`, `data.backendCode: "DISCLOSED_CONTRACT_REFUSED"`, `data.submitted: false`. At an
-  organization's `execute`, any policy denial answers `4100` ("no longer allowed"), `submitted: false`.
+- **Expected templates per rule (D6).** Each command rule declares the template IDs it expects among the disclosed
+  contracts (`disclosed`). `allowChoices` and `tokenStandardPolicy` refuse a disclosed contract of any other template,
+  or one with no `templateId`, before the ledger: `prepare` answers `-32000`, `category: "not-allowed"`,
+  `data.backendCode: "DISCLOSED_CONTRACT_REFUSED"`, `data.submitted: false`. At an organization's `execute` the
+  refusal answers `4100` ("no longer allowed") with the same `backendCode`, `submitted: false`. The default token
+  rules expect the choice-context templates of Canton Coin's registry and the DA Utility Registry
+  (`AMULET_REGISTRY_DISCLOSURES`, `DA_UTILITY_REGISTRY_DISCLOSURES`); actions that disclose nothing expect none.
+  `tokenStandardPolicy({ disclosedContracts })` replaces this check with the app's own (it receives the default check
+  to reuse). The check narrows what a submission carries; it is not a security boundary: a package-id template
+  matches on `Module:Entity`, so it does not pin the package, and the `templateId` is the browser's claim. The
+  participant's authentication of the blob, and disclosure granting no authority, are what make disclosure safe.
 - A command policy may instead answer `{ allow: true, replaceDisclosedContracts }`. The ledger then receives that list,
   parsed with the same bounds; an invalid one refuses the prepare (`-32603`, `submitted: false`). An organization's
   binding token keeps the caller's list, which the policy judges again at `execute`.

@@ -27,8 +27,9 @@
 - `suggestCantonPrivyPartyHint` (function)
 - `toSafeCantonPrivyError` (function)
 
-## Type exports (37)
+## Type exports (38)
 
+- `CantonChoiceDescriber`
 - `CantonInstrumentId`
 - `CantonKnownContracts`
 - `CantonKnownTransferOffer`

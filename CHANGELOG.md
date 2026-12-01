@@ -44,6 +44,36 @@ README's organization section lists what was verified ("Verified on DevNet").
 
 ### Protocol and semantics
 
+- Disclosed contracts are checked by default (D6). A command rule names the templates its command may disclose
+  (`disclosed`); `allowChoices` and `tokenStandardPolicy` refuse any other disclosed contract, or one without a
+  `templateId`, before the ledger with `DISCLOSED_CONTRACT_REFUSED` (`submitted: false`). Package-id references match
+  on `Module:Entity`. The default registry actions (transfer, transfer accept/reject/withdraw, mint offer accept, burn
+  request) expect the choice-context templates of Canton Coin's registry and the DA Utility Registry
+  (`AMULET_REGISTRY_DISCLOSURES`, `DA_UTILITY_REGISTRY_DISCLOSURES`); the other default actions expect none.
+- `tokenStandardPolicy({ disclosedContracts })` (and `cantonPrivyOrganizationTokenActions(...).commandPolicy`) take the
+  app's own disclosure decision. It replaces the rule-level check and receives it as a third argument
+  (`CantonDisclosedContractsHook`, `CantonDisclosedContractsDefaults`); the list it returns becomes
+  `replaceDisclosedContracts`, and a throw or an invalid list refuses with `DISCLOSED_CONTRACT_REFUSED`.
+- An organization's `execute` refused by the command policy (4100) now carries the policy's `backendCode`.
+- Command rules take `describe(argument)`, returning a `CantonPrivyApprovalPrompt`, so a rule list doubles as describers.
+- `describeCantonPrivySigningIntent` takes `describers` (`CantonChoiceDescriber`: `templateId` as `#name:Module:Entity`
+  or `{ packageId, module, entity }`, `choice`, `describe(argument)`). They describe only exercise choices the SDK would
+  show raw; token actions, Splice and DA Utility Registry modules and token-standard interface choices are reserved, so
+  an app cannot relabel a token transfer. A describer that throws or returns an invalid prompt is ignored (raw JSON).
+  App detail labels are ASCII words and must not start with a label the SDK writes itself.
+- A transaction of 2 to 8 commands is described one section per command, in order (`Command i of n`), replacing the
+  single raw `Commands` line. More than 8 commands is refused with `INVALID_SIGNING_REQUEST` (not submitted).
+- The prepared-transaction reader (`readPreparedCommands`, internal) reads one command per root node, in order, 1 to 8,
+  with known contracts and metadata; no root, more than 8, or a fetch or rollback root is refused. The organization
+  ticket check still requires exactly one command (a multi-root transaction is refused, never cut to its first).
+- Token-standard fixtures generated from DA wallet-sdk 1.7.0 (core-token-standard-service 2.4.0: CIP-56 V1 and V2
+  transfers, instruction accept/reject/withdraw, allocations) and node-sdk 0.0.301 (its 11 token-wallet actions), with
+  disclosed contracts and choice context, all ids fake (`npm run fixtures:token-standard`, `-- --check` fails on
+  drift). Neither package becomes a dependency. V2 and allocation reads are `it.todo` until the reader moves to
+  canton-protocol `./token-standard` (D8).
+- `docs/signing-boundary.md`: hostile-browser model, what the backend recomputes and checks, what a signature does and
+  does not authorize, disclosed contracts, known limits, and the grant's M1 negative tests by file and test name.
+
 ### Privy capabilities
 
 ### Developer experience
