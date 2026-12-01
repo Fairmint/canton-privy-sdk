@@ -1,0 +1,836 @@
+/**
+ * `server.organization(spec)` beyond one ticket (ENG-2969): an intent executed outside the app completes from a verified
+ * webhook delivery or from a sweep (`listIntents` + `resumeByIntent`), once, whatever runs concurrently; intents opened
+ * under old signers are flagged and closed; and members approve by signature (`approvalRequest`) or with an MFA token.
+ * Privy is the in-memory fake of the organization tests (members kept as they were when an intent was opened, as live).
+ */
+import { PrivyClient } from "@privy-io/node";
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  signCantonPrivyOrganizationApproval,
+  type CantonPrivyOrganizationTicketCheck,
+} from "../../../../src/browser.js";
+import { CantonPrivyError } from "../../../../src/index.js";
+import { verifyPrivyWebhook } from "../../../../src/privy-node.js";
+import type {
+  CantonPrivyOrganization,
+  CantonPrivyOrganizationTicket,
+  CantonPrivyOrganizationTransactionTicket,
+  PrivyKeyQuorumOwner,
+} from "../../../../src/server.js";
+import { API_URL, APP_ID, APP_SECRET } from "../../../support/privy-api.js";
+import {
+  ALICE,
+  BOB,
+  CAROL,
+  HOUR,
+  JWTS,
+  MALLORY,
+  appCommand,
+  fakeApprovalSignature,
+  setup,
+  type Auth,
+  type OrganizationEnv,
+} from "../../../support/privy-organization.js";
+import { WEBHOOK_SECRET, signWebhook } from "../../../support/privy-tokens.js";
+
+const DAVE = "did:privy:dave";
+
+/** The app's ticket store: one row per intent, as the app keeps it (JSON). */
+function ticketStore() {
+  const rows = new Map<string, string>();
+  return {
+    save: (ticket: CantonPrivyOrganizationTicket) =>
+      rows.set(ticket.intentId, JSON.stringify(ticket)),
+    loadTicket: vi.fn(async (intentId: string) => {
+      const row = rows.get(intentId);
+      return row === undefined
+        ? null
+        : (JSON.parse(row) as CantonPrivyOrganizationTicket);
+    }),
+  };
+}
+
+function organization(
+  env: OrganizationEnv,
+  keyQuorum: PrivyKeyQuorumOwner = env.quorum,
+  caller = "job",
+): CantonPrivyOrganization<Auth> {
+  return env.server.organization({
+    wallet: { ...env.spec, keyQuorum },
+    partyId: env.partyId,
+    auth: { userId: caller },
+    authorizeSigners: () => true,
+  }) as CantonPrivyOrganization<Auth>;
+}
+
+async function proposeRaw(
+  org: CantonPrivyOrganization<Auth>,
+  contractId = "00a1",
+): Promise<CantonPrivyOrganizationTransactionTicket> {
+  const ticket = await org.propose({
+    kind: "transaction",
+    submission: { commands: [appCommand(contractId)] },
+    ttlMs: HOUR,
+  });
+  expect(ticket.kind).toBe("transaction");
+  return ticket as CantonPrivyOrganizationTransactionTicket;
+}
+
+/** Members approve at Privy directly (its dashboard, another app): the SDK is not called. */
+async function approveOutside(
+  env: OrganizationEnv,
+  intentId: string,
+  members: readonly string[],
+) {
+  for (const userId of members) {
+    await env.privy.adapter.authorizeIntent({
+      intentId,
+      userJwt: JWTS[userId] as string,
+    });
+  }
+}
+
+function webhookClient() {
+  return new PrivyClient({
+    appId: APP_ID,
+    appSecret: APP_SECRET,
+    apiUrl: API_URL,
+    fetch: () => Promise.reject(new Error("no HTTP in webhook deliveries")),
+    maxRetries: 0,
+    logLevel: "off",
+  });
+}
+
+/** A signed `intent.*` delivery, verified as the app's webhook route verifies it. */
+function deliver(type: string, intentId: string, status: string) {
+  const payload = JSON.stringify({
+    type,
+    event_id: `evt-${intentId}-${type}`,
+    intent_id: intentId,
+    intent_type: "RAW_SIGN",
+    status,
+    created_at: 1_700_000_000_000,
+    expires_at: 1_700_086_400_000,
+  });
+  return verifyPrivyWebhook({
+    client: webhookClient(),
+    signingSecret: WEBHOOK_SECRET,
+    payload,
+    headers: signWebhook(payload),
+  });
+}
+
+/** Every page of the organization's intents, as a cron's sweep walks them. */
+async function sweep(
+  org: CantonPrivyOrganization<Auth>,
+  loadTicket: (
+    intentId: string,
+  ) => Promise<CantonPrivyOrganizationTicket | null>,
+) {
+  const results = [];
+  let cursor: string | undefined;
+  do {
+    const page = await org.listIntents({
+      includeSuperseded: true,
+      ...(cursor !== undefined ? { cursor } : {}),
+    });
+    for (const intent of page.intents) {
+      results.push(
+        await org.resumeByIntent({ intentId: intent.intentId, loadTicket }),
+      );
+    }
+    cursor = page.next;
+  } while (cursor !== undefined);
+  return results;
+}
+
+function errorText(error: unknown): string {
+  const parts: string[] = [];
+  let current: unknown = error;
+  while (current instanceof Error) {
+    parts.push(
+      current.message,
+      current.stack ?? "",
+      JSON.stringify(current, Object.getOwnPropertyNames(current)),
+    );
+    current = current.cause;
+  }
+  return parts.join("\n");
+}
+
+describe("an intent executed outside the app", () => {
+  it("completes from a verified webhook delivery, once: a repeated delivery answers claimed", async () => {
+    const env = await setup();
+    const org = organization(env);
+    const store = ticketStore();
+    const ticket = await proposeRaw(org);
+    store.save(ticket);
+    await approveOutside(env, ticket.intentId, [ALICE, BOB]);
+
+    const event = deliver("intent.executed", ticket.intentId, "executed");
+    expect(event).toMatchObject({ type: "intent.executed" });
+    const intentId = "intentId" in event ? event.intentId : "";
+    await expect(
+      org.resumeByIntent({ intentId, loadTicket: store.loadTicket }),
+    ).resolves.toMatchObject({
+      found: true,
+      status: { state: "executed", kind: "transaction" },
+    });
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+
+    // Privy retries a delivery it thinks was lost.
+    await expect(
+      org.resumeByIntent({ intentId, loadTicket: store.loadTicket }),
+    ).resolves.toEqual({
+      found: true,
+      ticket: expect.objectContaining({ intentId }),
+      status: { state: "claimed" },
+    });
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("completes from a sweep over listIntents, which also closes an expired proposal (no intent.expired webhook)", async () => {
+    const env = await setup();
+    const org = organization(env);
+    const store = ticketStore();
+    const executed = await proposeRaw(org, "00a1");
+    const expiring = await proposeRaw(org, "00a2");
+    store.save(executed);
+    store.save(expiring);
+    await approveOutside(env, executed.intentId, [ALICE, CAROL]);
+    // The second one expires unapproved at Privy, which sends no webhook for it.
+    env.privy.intents.get(expiring.intentId)!.status = "expired";
+
+    const results = await sweep(org, store.loadTicket);
+    expect(results).toHaveLength(2);
+    expect(results).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          status: expect.objectContaining({
+            state: "executed",
+            kind: "transaction",
+          }),
+        }),
+        expect.objectContaining({
+          status: { state: "expired", code: "SIGNING_REQUEST_EXPIRED" },
+        }),
+      ]),
+    );
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+
+    // The next run finds both claimed: nothing executes or closes twice.
+    const again = await sweep(org, store.loadTicket);
+    expect(again.map((result) => "status" in result && result.status)).toEqual([
+      { state: "claimed" },
+      { state: "claimed" },
+    ]);
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("concurrent status and resumeByIntent execute it once", async () => {
+    const env = await setup();
+    const org = organization(env);
+    const store = ticketStore();
+    const ticket = await proposeRaw(org);
+    store.save(ticket);
+    await approveOutside(env, ticket.intentId, [ALICE, BOB]);
+
+    const [byStatus, byDelivery, bySweep] = await Promise.allSettled([
+      org.status(ticket),
+      org.resumeByIntent({
+        intentId: ticket.intentId,
+        loadTicket: store.loadTicket,
+      }),
+      org.resumeByIntent({
+        intentId: ticket.intentId,
+        loadTicket: store.loadTicket,
+      }),
+    ]);
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    const states = [
+      byStatus.status === "fulfilled" ? byStatus.value.state : "thrown",
+      ...[byDelivery, bySweep].map((result) =>
+        result.status === "fulfilled" && result.value.found
+          ? result.value.status.state
+          : "thrown",
+      ),
+    ];
+    expect(states.filter((state) => state === "executed")).toHaveLength(1);
+    // The resumes that lost the race answer claimed; status, which has no such answer, throws -32002.
+    expect(
+      [byDelivery, bySweep].every(
+        (result) =>
+          result.status === "fulfilled" &&
+          result.value.found &&
+          ["executed", "claimed"].includes(result.value.status.state),
+      ),
+    ).toBe(true);
+    if (byStatus.status === "rejected") {
+      expect(byStatus.reason).toMatchObject({ rpcCode: -32002 });
+    }
+  });
+
+  it("still counts the current signers' approvals before it acts on an executed intent", async () => {
+    const env = await setup();
+    const org = organization(env);
+    const store = ticketStore();
+    const ticket = await proposeRaw(org);
+    store.save(ticket);
+    // Privy reports it executed with one member and a stranger: not the threshold of current members.
+    const stored = env.privy.intents.get(ticket.intentId)!;
+    stored.signers = new Set([ALICE, MALLORY]);
+    stored.status = "executed";
+    stored.signatureHex = `0x${await env.key.signHex(ticket.prepared.payloadHex)}`;
+
+    const event = deliver("intent.executed", ticket.intentId, "executed");
+    await expect(
+      org.resumeByIntent({
+        intentId: "intentId" in event ? event.intentId : "",
+        loadTicket: store.loadTicket,
+      }),
+    ).resolves.toMatchObject({
+      found: true,
+      status: { state: "failed", code: "STATE_CONFLICT" },
+    });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("reports an intent.failed with Privy's 400 as PRIVY_POLICY_DENIED", async () => {
+    const env = await setup();
+    const org = organization(env);
+    const store = ticketStore();
+    const ticket = await proposeRaw(org);
+    store.save(ticket);
+    const stored = env.privy.intents.get(ticket.intentId)!;
+    stored.status = "failed";
+    stored.actionStatusCode = 400;
+    const event = deliver("intent.failed", ticket.intentId, "failed");
+    expect(event).toMatchObject({ type: "intent.failed" });
+    await expect(
+      org.resumeByIntent({
+        intentId: ticket.intentId,
+        loadTicket: store.loadTicket,
+      }),
+    ).resolves.toMatchObject({
+      status: { state: "failed", code: "PRIVY_POLICY_DENIED" },
+    });
+  });
+
+  it("answers found: false for an intent the app holds no ticket for, asking Privy nothing", async () => {
+    const env = await setup();
+    const org = organization(env);
+    env.privy.adapter.getIntent.mockClear();
+    await expect(
+      org.resumeByIntent({
+        intentId: "intent-404",
+        loadTicket: async () => null,
+      }),
+    ).resolves.toEqual({ found: false });
+    expect(env.privy.adapter.getIntent).not.toHaveBeenCalled();
+  });
+
+  it("never echoes a delivery's values into its errors", async () => {
+    const env = await setup();
+    const org = organization(env);
+    const secret = "whsec-and-payload-0123456789";
+    const malformed = await org
+      .resumeByIntent({
+        intentId: `intent-1 ${secret}`,
+        loadTicket: async () => null,
+      })
+      .catch((error: unknown) => error);
+    expect(malformed).toBeInstanceOf(CantonPrivyError);
+    expect(malformed).toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    expect(errorText(malformed)).not.toContain(secret);
+
+    const ticket = await proposeRaw(org);
+    const another = await org
+      .resumeByIntent({
+        intentId: `intent-${secret}`,
+        loadTicket: async () => ticket,
+      })
+      .catch((error: unknown) => error);
+    expect(another).toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    expect(errorText(another)).not.toContain(secret);
+  });
+});
+
+describe("intents opened under old signers", () => {
+  /** Replaces Bob by Dave through the facade, with the reject of the old intents failing at Privy (cleanup only). */
+  async function replaceBob(env: OrganizationEnv) {
+    const org = organization(env, env.quorum, ALICE);
+    const signers = await org.propose({
+      kind: "signers",
+      to: { userIds: [ALICE, CAROL, DAVE], threshold: 2 },
+      ttlMs: HOUR,
+    });
+    await org.approve(signers, { userId: ALICE, jwt: JWTS[ALICE] as string });
+    env.privy.adapter.rejectIntent.mockRejectedValue(new Error("415"));
+    const adopted = await org.approve(signers, {
+      userId: CAROL,
+      jwt: JWTS[CAROL] as string,
+    });
+    expect(adopted).toMatchObject({
+      state: "executed",
+      kind: "signers",
+      supersededIntentIds: [],
+    });
+    env.privy.adapter.rejectIntent.mockReset();
+    const current =
+      adopted.state === "executed" && adopted.kind === "signers"
+        ? adopted.keyQuorum
+        : env.quorum;
+    return { signers, current };
+  }
+
+  it("are flagged (omitted by default), never listed for a member, and closed by the sweep", async () => {
+    const env = await setup();
+    const store = ticketStore();
+    const old = await proposeRaw(organization(env));
+    store.save(old);
+    const { current } = await replaceBob(env);
+    const org = organization(env, current);
+    const fresh = await proposeRaw(org, "00b1");
+    store.save(fresh);
+
+    // Privy still holds the old proposal pending (it does not close intents on a quorum change).
+    expect(env.privy.intents.get(old.intentId)?.status).toBe("pending");
+    const visible = await org.listIntents();
+    expect(visible.intents.map((intent) => intent.intentId)).toEqual([
+      fresh.intentId,
+    ]);
+    expect(visible.intents[0]).toMatchObject({
+      kind: "signature",
+      status: "pending",
+      approvals: 0,
+      required: 2,
+      pendingMemberIds: ["alice", "carol", "dave"],
+      superseded: false,
+    });
+    const all = await org.listIntents({ includeSuperseded: true });
+    expect(
+      all.intents.map(({ intentId, superseded }) => [intentId, superseded]),
+    ).toEqual([
+      [fresh.intentId, false],
+      [old.intentId, true],
+    ]);
+    // Counted against the current signers, canonically: Bob (removed) has nothing to approve, Dave has the fresh one.
+    await expect(
+      org.listIntents({ pendingMemberId: BOB }),
+    ).resolves.toMatchObject({ intents: [] });
+    await expect(
+      org.listIntents({ pendingMemberId: "dave" }),
+    ).resolves.toMatchObject({ intents: [{ intentId: fresh.intentId }] });
+
+    // The sweep closes the old proposal in the replay store, then rejects it at Privy.
+    await expect(
+      org.resumeByIntent({
+        intentId: old.intentId,
+        loadTicket: store.loadTicket,
+      }),
+    ).resolves.toMatchObject({
+      status: { state: "failed", code: "STATE_CONFLICT" },
+    });
+    expect(env.privy.intents.get(old.intentId)?.status).toBe("rejected");
+    await expect(
+      org.resumeByIntent({
+        intentId: old.intentId,
+        loadTicket: store.loadTicket,
+      }),
+    ).resolves.toMatchObject({ status: { state: "claimed" } });
+    // The fresh proposal is untouched.
+    await expect(
+      org.resumeByIntent({
+        intentId: fresh.intentId,
+        loadTicket: store.loadTicket,
+      }),
+    ).resolves.toMatchObject({ status: { state: "pending" } });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("stay closed when the reject at Privy fails too: the replay claim is the guarantee", async () => {
+    const env = await setup();
+    const store = ticketStore();
+    const old = await proposeRaw(organization(env));
+    store.save(old);
+    const { current } = await replaceBob(env);
+    const org = organization(env, current);
+    env.privy.adapter.rejectIntent.mockRejectedValue(new Error("415"));
+    await expect(
+      org.resumeByIntent({
+        intentId: old.intentId,
+        loadTicket: store.loadTicket,
+      }),
+    ).resolves.toMatchObject({
+      status: { state: "failed", code: "STATE_CONFLICT" },
+    });
+    expect(env.privy.intents.get(old.intentId)?.status).toBe("pending");
+    // The remaining old members still approve it at Privy, which signs: it never executes.
+    await approveOutside(env, old.intentId, [ALICE, CAROL]);
+    await expect(
+      org.resumeByIntent({
+        intentId: old.intentId,
+        loadTicket: store.loadTicket,
+      }),
+    ).resolves.toMatchObject({ status: { state: "claimed" } });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+});
+
+describe("approvals by signature and with MFA", () => {
+  it("approves with a member's signature of approvalRequest, telling the actor hook whose approval it is", async () => {
+    const env = await setup();
+    const org = organization(env, env.quorum, ALICE);
+    const ticket = await proposeRaw(org);
+    const request = await org.approvalRequest(ticket);
+    expect(request).toMatchObject({
+      intentId: ticket.intentId,
+      input: {
+        version: 1,
+        method: "POST",
+        intent_id: ticket.intentId,
+        timestamp: env.now(),
+        body: { params: { hash: `0x${ticket.prepared.payloadHex}` } },
+      },
+      signBeforeMs: env.now() + 5 * 60_000,
+    });
+    const signature = fakeApprovalSignature(
+      ALICE,
+      ticket.intentId,
+      request.input.timestamp,
+    );
+    await expect(
+      org.approve(ticket, {
+        userId: ALICE,
+        signature,
+        timestamp: request.input.timestamp,
+      }),
+    ).resolves.toMatchObject({ state: "pending", approvals: 1, required: 2 });
+    expect(env.privy.adapter.authorizeIntent).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        intentId: ticket.intentId,
+        signature: { signature, timestamp: request.input.timestamp },
+      }),
+    );
+    expect(env.authorizeActor).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "approve",
+        approver: { kind: "user", userId: ALICE },
+      }),
+    );
+    expect(JSON.stringify(env.authorizeActor.mock.calls)).not.toContain(
+      signature,
+    );
+    // Bob approves with his token and MFA token: the threshold is met and the proposal executes.
+    await expect(
+      org.approve(ticket, {
+        userId: BOB,
+        jwt: JWTS[BOB] as string,
+        mfaToken: "mfa-token-bob",
+      }),
+    ).resolves.toMatchObject({ state: "executed", kind: "transaction" });
+    expect(env.privy.adapter.authorizeIntent).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        userJwt: JWTS[BOB],
+        mfaToken: "mfa-token-bob",
+      }),
+    );
+  });
+
+  it("refuses a stale or malformed signature, a non-member, and an MFA token without a JWT, before Privy is asked", async () => {
+    const env = await setup();
+    const org = organization(env, env.quorum, ALICE);
+    const ticket = await proposeRaw(org);
+    const request = await org.approvalRequest(ticket);
+    env.privy.adapter.authorizeIntent.mockClear();
+    const timestamp = request.input.timestamp;
+    const signature = fakeApprovalSignature(ALICE, ticket.intentId, timestamp);
+    const refusals = [
+      { userId: ALICE, signature, timestamp: timestamp - 6 * 60_000 },
+      { userId: ALICE, signature: "not base64!", timestamp },
+      { userId: MALLORY, signature, timestamp },
+      { userId: ALICE, signature, timestamp, jwt: JWTS[ALICE] },
+      { userId: ALICE, mfaToken: "mfa" },
+      { authorizationKey: true, userId: ALICE },
+    ];
+    for (const approval of refusals) {
+      const error = await org
+        .approve(ticket, approval as never)
+        .catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+      expect(errorText(error)).not.toContain(signature);
+    }
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+  });
+
+  it("tells the actor hook the app's key approves", async () => {
+    const env = await setup();
+    const org = organization(env, env.quorum, ALICE);
+    const ticket = await proposeRaw(org);
+    await org.approve(ticket, { authorizationKey: true });
+    expect(env.authorizeActor).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "approve",
+        approver: { kind: "authorization-key" },
+      }),
+    );
+  });
+
+  it("builds the request for a party and a signers proposal, and refuses one for an intent no longer pending", async () => {
+    const env = await setup();
+    const org = organization(env, env.quorum, ALICE);
+    const party = await env.server
+      .organization({ wallet: env.spec, auth: { userId: ALICE } })
+      .propose({ kind: "party", partyHint: "acme", ttlMs: HOUR });
+    const partyRequest = await env.server
+      .organization({ wallet: env.spec, auth: { userId: ALICE } })
+      .approvalRequest(party);
+    expect(partyRequest.input).toMatchObject({
+      method: "POST",
+      body: {
+        params: {
+          hash: `0x${(party as CantonPrivyOrganizationTransactionTicket).prepared.payloadHex}`,
+        },
+      },
+    });
+    const signers = await org.propose({
+      kind: "signers",
+      to: { userIds: [ALICE, CAROL, DAVE], threshold: 2 },
+      ttlMs: HOUR,
+    });
+    await expect(org.approvalRequest(signers)).resolves.toMatchObject({
+      input: {
+        method: "PATCH",
+        body: { authorization_threshold: 2, user_ids: [ALICE, CAROL, DAVE] },
+      },
+    });
+    // A rejected signers change: Privy's intent is no longer pending.
+    await org.reject(signers);
+    await expect(org.approvalRequest(signers)).rejects.toMatchObject({
+      code: "STATE_CONFLICT",
+    });
+    // A rejected transaction is closed at the backend too: -32002 before Privy is asked.
+    const ticket = await proposeRaw(org);
+    await org.reject(ticket);
+    env.privy.adapter.intentAuthorizationRequest.mockClear();
+    await expect(org.approvalRequest(ticket)).rejects.toMatchObject({
+      rpcCode: -32002,
+    });
+    expect(env.privy.adapter.intentAuthorizationRequest).not.toHaveBeenCalled();
+  });
+
+  it("refuses an approval request whose body signs another hash", async () => {
+    const env = await setup();
+    const org = organization(env, env.quorum, ALICE);
+    const ticket = await proposeRaw(org);
+    const original =
+      env.privy.adapter.intentAuthorizationRequest.getMockImplementation()!;
+    env.privy.adapter.intentAuthorizationRequest.mockImplementationOnce(
+      async (input) => {
+        const answer = await original(input);
+        return {
+          ...answer,
+          request: {
+            ...answer.request,
+            input: {
+              ...answer.request.input,
+              body: { params: { hash: `0x${"ab".repeat(34)}` } },
+            },
+          },
+        };
+      },
+    );
+    await expect(org.approvalRequest(ticket)).rejects.toMatchObject({
+      code: "SIGNER_PARTY_MISMATCH",
+    });
+  });
+});
+
+describe("signCantonPrivyOrganizationApproval (/browser)", () => {
+  async function prepared() {
+    const env = await setup();
+    const org = organization(env, env.quorum, ALICE);
+    const ticket = await proposeRaw(org);
+    const request = await org.approvalRequest(ticket);
+    // What verifyCantonPrivyOrganizationTicket returns, reduced to what the signer reads.
+    const verified = {
+      kind: "transaction",
+      intentId: ticket.intentId,
+      hashHex: ticket.prepared.payloadHex,
+      expiresAtMs: Date.parse(ticket.prepared.expiresAt),
+    } as unknown as CantonPrivyOrganizationTicketCheck;
+    return { env, org, ticket, request, verified };
+  }
+
+  it("verify, sign, relay only the signature: the server approves with it", async () => {
+    const { env, org, ticket, request, verified } = await prepared();
+    const generateAuthorizationSignature = vi.fn(
+      async (input: {
+        readonly intent_id: string;
+        readonly timestamp: number;
+      }) => ({
+        signature: fakeApprovalSignature(
+          ALICE,
+          input.intent_id,
+          input.timestamp,
+        ),
+      }),
+    );
+    const approval = await signCantonPrivyOrganizationApproval({
+      request: JSON.parse(JSON.stringify(request)),
+      verified,
+      generateAuthorizationSignature,
+      now: env.now,
+    });
+    expect(Object.keys(approval).sort()).toEqual(["signature", "timestamp"]);
+    expect(generateAuthorizationSignature).toHaveBeenCalledWith(request.input);
+    await expect(
+      org.approve(ticket, { userId: ALICE, ...approval }),
+    ).resolves.toMatchObject({ state: "pending", approvals: 1 });
+  });
+
+  it("signs nothing for another intent, another hash, or an expired request", async () => {
+    const { env, request, verified } = await prepared();
+    const generateAuthorizationSignature = vi.fn(async () => ({
+      signature: "c2ln",
+    }));
+    const attempt = (
+      requestValue: unknown,
+      verifiedValue: unknown = verified,
+      now = env.now,
+    ) =>
+      signCantonPrivyOrganizationApproval({
+        request: requestValue,
+        verified: verifiedValue as CantonPrivyOrganizationTicketCheck,
+        generateAuthorizationSignature,
+        now,
+      });
+    await expect(
+      attempt({ ...request, intentId: "intent-other" }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    await expect(
+      attempt(request, { ...verified, intentId: "intent-other" }),
+    ).rejects.toMatchObject({
+      code: "SIGNER_PARTY_MISMATCH",
+      safeContext: { reason: "intent" },
+    });
+    await expect(
+      attempt({
+        ...request,
+        input: {
+          ...request.input,
+          body: { params: { hash: `0x${"ab".repeat(34)}` } },
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "SIGNER_PARTY_MISMATCH",
+      safeContext: { reason: "hash" },
+    });
+    await expect(
+      attempt(request, verified, () => request.signBeforeMs),
+    ).rejects.toMatchObject({ code: "SIGNING_REQUEST_EXPIRED" });
+    await expect(attempt({ nonsense: true })).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+    });
+    expect(generateAuthorizationSignature).not.toHaveBeenCalled();
+  });
+
+  it("maps a member cancelling Privy's prompt to a not-submitted refusal", async () => {
+    const { env, request, verified } = await prepared();
+    const error = await signCantonPrivyOrganizationApproval({
+      request,
+      verified,
+      generateAuthorizationSignature: async () => {
+        throw new Error("User exited the modal");
+      },
+      now: env.now,
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(CantonPrivyError);
+    expect(error).toMatchObject({ outcome: "not-submitted" });
+  });
+});
+
+describe("organizationAction wire (backend)", () => {
+  async function wire(env: OrganizationEnv, params: Record<string, unknown>) {
+    return env.backend.handle(
+      {
+        protocol: "canton-privy-rpc",
+        version: 1,
+        op: "organizationAction",
+        account: { partyId: env.partyId, publicKeyDer: env.key.publicKeyDer },
+        params,
+      },
+      { userId: "job" },
+    );
+  }
+  const operation = (ticket: CantonPrivyOrganizationTransactionTicket) => ({
+    operationId: ticket.prepared.operationId,
+    requestId: ticket.prepared.requestId,
+    bindingToken: ticket.prepared.bindingToken,
+  });
+
+  it("passes approve's approver to the actor hook, and refuses a malformed one or one on another action", async () => {
+    const env = await setup();
+    const ticket = await proposeRaw(organization(env));
+    const approved = await wire(env, {
+      action: "approve",
+      approver: { kind: "user", userId: ALICE },
+      ...operation(ticket),
+    });
+    expect(approved.body).toMatchObject({ result: { action: "approve" } });
+    expect(env.authorizeActor).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: "approve",
+        approver: { kind: "user", userId: ALICE },
+      }),
+    );
+    for (const params of [
+      { action: "approve", approver: { kind: "user" }, ...operation(ticket) },
+      {
+        action: "approve",
+        approver: { kind: "user", userId: "two words" },
+        ...operation(ticket),
+      },
+      {
+        action: "approve",
+        approver: { kind: "authorization-key", userId: ALICE },
+        ...operation(ticket),
+      },
+      {
+        action: "reject",
+        approver: { kind: "authorization-key" },
+        ...operation(ticket),
+      },
+    ]) {
+      expect((await wire(env, params)).body).toMatchObject({
+        error: { code: -32602 },
+      });
+    }
+  });
+
+  it("closes a live pending operation only once the organization's signers changed, without asking the actor", async () => {
+    const env = await setup({
+      authorizeActor: (input) => input.action !== "close",
+    });
+    const ticket = await proposeRaw(organization(env));
+    const close = () =>
+      wire(env, {
+        action: "close",
+        ...operation(ticket),
+        payloadHex: ticket.prepared.payloadHex,
+        intentStatus: "pending",
+      });
+    expect((await close()).body).toMatchObject({ error: { code: -32602 } });
+    env.declare({ ...env.quorum, userIds: [ALICE, CAROL, DAVE] });
+    expect((await close()).body).toMatchObject({
+      result: { action: "close" },
+    });
+    expect(env.authorizeActor).not.toHaveBeenCalledWith(
+      expect.objectContaining({ action: "close" }),
+    );
+    // Closed for good: a second close finds the claim.
+    expect((await close()).body).toMatchObject({ error: { code: -32002 } });
+  });
+});

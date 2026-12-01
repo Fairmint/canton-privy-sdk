@@ -1,5 +1,6 @@
 /** The signers change's ticket, key-quorum update intent, status and read-back. */
 
+import { type AdapterApproval, readOrganizationApproval } from "./approval.js";
 import { CantonPrivyError } from "../../core/errors.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import {
@@ -193,14 +194,17 @@ export function parseSignersTicket(
   });
 }
 
-/** One approval of a signers change: the app's key, or a distinct member of `from` with a JWT (never quoted). */
+/**
+ * One approval of a signers change: the app's key, or a distinct member of `from` with a JWT (and MFA token) or a
+ * signature made within Privy's window (never quoted).
+ */
 export function readSignersApproval(
   ctx: SignersContext,
   from: PrivyKeyQuorumOwner,
   value: unknown,
 ):
   | { readonly authorizationKey: true }
-  | { readonly userId: string; readonly jwt: string } {
+  | { readonly userId: string; readonly adapter: AdapterApproval } {
   if (
     isRecord(value) &&
     hasOnlyKeys(value, ["authorizationKey"]) &&
@@ -208,13 +212,22 @@ export function readSignersApproval(
   ) {
     return { authorizationKey: true };
   }
-  const users = validateQuorumApprovalUsers({ ...ctx.spec, keyQuorum: from }, [
+  // The app's key is checked against the wallet Privy holds, once it is read; here only users are.
+  const checked = readOrganizationApproval(
+    ctx.spec,
+    from,
     value,
-  ]);
-  return {
-    userId: users.userIds[0] as string,
-    jwt: users.userJwts[0] as string,
-  };
+    { isMember: false, keyRef: "" },
+    ctx.now(),
+  );
+  if (checked.approver.kind !== "user") {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "approval.authorizationKey must be true.",
+    );
+  }
+  return { userId: checked.approver.userId, adapter: checked.adapter };
 }
 
 export async function readSignersIntent(
@@ -503,8 +516,8 @@ async function readBackSigners(
  * policies, but the change's own. An intent Privy created after the change executed (`executedAtMs`, Privy's own
  * clock) was opened under the new signers and is left alone, so a resume with a stale declaration never rejects a
  * proposal made since; without `executedAtMs`, every pending intent is superseded (the safe side: proposing again). A
- * rejection Privy refuses is read again: an intent that is no longer pending is left as it is, one still pending fails
- * the adoption (retry it).
+ * rejection Privy refuses or loses is tolerated (cleanup, not the guarantee): the intent is left out of the answer and
+ * stays pending at Privy until it expires, and the sweep closes its operation.
  */
 async function supersedeOldIntents(
   ctx: SignersContext,
@@ -533,7 +546,11 @@ async function supersedeOldIntents(
       ) {
         continue;
       }
-      let answer: PrivyIntentRecord;
+      // Cleanup only: an intent opened under the old signers can never execute through this SDK (the backend closes
+      // an operation prepared under other signers at execute, and the sweep closes it in the replay store; the signer
+      // count at execution and Privy's own refusal of a removed member's approval stand too). A reject Privy refuses
+      // or loses leaves the intent pending at Privy and the adoption goes ahead.
+      let answer: PrivyIntentRecord | undefined;
       try {
         answer = await callIntentAdapter(
           () =>
@@ -545,32 +562,12 @@ async function supersedeOldIntents(
           "Privy could not reject an intent opened under the old signers.",
           "wallet",
         );
-      } catch (error) {
-        const reread = await callIntentAdapter(
-          () =>
-            ctx.adapter.getIntent!.call(ctx.spec.privy, {
-              intentId: record.intentId,
-              ...(signal ? { signal } : {}),
-            }),
-          signal,
-          "The Privy intent could not be read.",
-          "wallet",
-        );
-        if (
-          reread.intentId !== record.intentId ||
-          reread.status === "pending"
-        ) {
-          throw error;
-        }
-        answer = reread;
+      } catch {
+        throwIfAborted(signal, "wallet");
+        answer = undefined;
       }
-      if (answer.intentId !== record.intentId || answer.status === "pending") {
-        throw new CantonPrivyError(
-          "PRIVY_INVALID_RESPONSE",
-          "wallet",
-          "Privy did not reject an intent opened under the old signers; try again.",
-          { retryable: true, safeContext: { intentId: record.intentId } },
-        );
+      if (answer === undefined || answer.intentId !== record.intentId) {
+        continue;
       }
       if (answer.status === "rejected") superseded.push(record.intentId);
     }

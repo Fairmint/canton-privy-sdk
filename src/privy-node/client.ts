@@ -13,6 +13,7 @@ import type {
   User,
   VerifyAccessTokenResponse,
   Wallet,
+  WalletApiRequestSignatureInput,
 } from "@privy-io/node";
 import type {
   IntentAuthorizeParams,
@@ -122,11 +123,11 @@ export interface PrivyNodeIntents {
     keyQuorumId: string,
     input: PrivyIntentsService.UpdateKeyQuorumInput,
   ): PromiseLike<KeyQuorumUpdateIntentResponse>;
-  /** Every page, as `PrivyClient`'s listing iterates them. */
+  /** Iterated: every page, as `PrivyClient`'s listing iterates them. Awaited: the one page `query.cursor` names. */
   list(
     query: IntentListParams,
     options?: PrivyNodeRequestOptions,
-  ): AsyncIterable<IntentResponse>;
+  ): AsyncIterable<IntentResponse> & PromiseLike<PrivyNodePage<IntentResponse>>;
 }
 
 /** `client.users()`. */
@@ -158,9 +159,18 @@ export interface PrivyNodeAuth {
   verifyIdentityToken(identityToken: string): PromiseLike<User>;
 }
 
+/** `client.utils().requestFormatter()`: Privy's canonical serialization of a request an authorization key signs. */
+export interface PrivyNodeRequestFormatter {
+  formatRequestForAuthorizationSignature(
+    input: WalletApiRequestSignatureInput,
+  ): Uint8Array;
+}
+
 /** `client.utils()`. */
 export interface PrivyNodeUtils {
   auth(): PrivyNodeAuth;
+  /** Used only to build approvals by signature (`intentAuthorizationRequest`). */
+  requestFormatter?(): PrivyNodeRequestFormatter;
 }
 
 /** `client.webhooks()`: synchronous svix verification (Privy's `InvalidWebhookError` on a bad signature or stale time). */

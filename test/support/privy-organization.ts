@@ -109,6 +109,24 @@ export interface StoredIntent {
   signers: Set<string>;
   signatureHex?: string;
   actionStatusCode?: number;
+  /**
+   * The quorum Privy asked when the intent was opened: Privy keeps an intent's members as they were then (a member
+   * removed since is still listed, seen live on DevNet). Defaults to the quorum at creation.
+   */
+  members?: {
+    readonly threshold: number;
+    readonly userIds: readonly string[];
+    readonly authorizationPublicKeysDer: readonly string[];
+  };
+}
+
+/** What a member signs to approve an intent by signature in this fake: the intent ID and the timestamp. */
+export function fakeApprovalSignature(
+  userId: string,
+  intentId: string,
+  timestamp: number,
+): string {
+  return btoa(`${userId}|${intentId}|${String(timestamp)}`);
 }
 
 /**
@@ -158,13 +176,15 @@ export function createFakePrivyOrganization(input: {
     policyIds: ["policy-1"],
   });
   const intents = new Map<string, StoredIntent>();
+  const pageSize = { value: 100 };
   const view = (intent: StoredIntent): PrivyIntentRecord => {
     if (intent.status === "pending" && clock() >= intent.expiresAtMs) {
       intent.status = "expired";
     }
+    const members = intent.members ?? quorum;
     const approvals = [
       {
-        threshold: quorum.threshold,
+        threshold: members.threshold,
         approved: intent.signers.size,
         keyQuorumId: quorum.keyQuorumId,
         signedUserIds: [...intent.signers].filter(
@@ -173,6 +193,13 @@ export function createFakePrivyOrganization(input: {
         signedAuthorizationPublicKeysDer: intent.signers.has("app-key")
           ? [appKey.publicKeyDer]
           : [],
+        // As Privy lists them: user IDs without did:privy: (seen live on DevNet).
+        memberUserIds: members.userIds.map((id) =>
+          id.replace(/^did:privy:/u, ""),
+        ),
+        memberAuthorizationPublicKeysDer: [
+          ...members.authorizationPublicKeysDer,
+        ],
       },
     ];
     if (intent.type === "OTHER") {
@@ -221,6 +248,11 @@ export function createFakePrivyOrganization(input: {
       approvals,
     };
   };
+  const snapshot = () => ({
+    threshold: quorum.threshold,
+    userIds: [...quorum.userIds],
+    authorizationPublicKeysDer: [...quorum.authorizationPublicKeysDer],
+  });
   const find = (intentId: string): StoredIntent => {
     const intent = intents.get(intentId);
     if (!intent) throw new Error("404 intent not found");
@@ -275,6 +307,7 @@ export function createFakePrivyOrganization(input: {
         expiresAtMs: request.expiresAtMs,
         createdAtMs: clock(),
         signers: new Set(),
+        members: snapshot(),
       };
       intents.set(intentId, intent);
       return view(intent);
@@ -289,12 +322,21 @@ export function createFakePrivyOrganization(input: {
       view(intent);
       if (intent.status !== "pending") throw new Error("409 not pending");
       const signer =
-        request.userJwt !== undefined
-          ? Object.keys(JWTS).find((id) => JWTS[id] === request.userJwt)
-          : request.authorizationKeyRef === appKey.keyRef &&
-              quorum.authorizationPublicKeysDer.includes(appKey.publicKeyDer)
-            ? "app-key"
-            : undefined;
+        request.signature !== undefined
+          ? Object.keys(JWTS).find(
+              (id) =>
+                fakeApprovalSignature(
+                  id,
+                  request.intentId,
+                  request.signature!.timestamp,
+                ) === request.signature!.signature,
+            )
+          : request.userJwt !== undefined
+            ? Object.keys(JWTS).find((id) => JWTS[id] === request.userJwt)
+            : request.authorizationKeyRef === appKey.keyRef &&
+                quorum.authorizationPublicKeysDer.includes(appKey.publicKeyDer)
+              ? "app-key"
+              : undefined;
       if (
         signer === undefined ||
         (signer !== "app-key" && !quorum.userIds.includes(signer))
@@ -347,6 +389,7 @@ export function createFakePrivyOrganization(input: {
         expiresAtMs: request.expiresAtMs,
         createdAtMs: clock(),
         signers: new Set(),
+        members: snapshot(),
       };
       intents.set(intentId, intent);
       return view(intent);
@@ -367,10 +410,77 @@ export function createFakePrivyOrganization(input: {
             (intentType === undefined || record.intentType === intentType),
         ),
     ),
+    /** Pages of `pageSize`, newest first, the cursor an offset. */
+    listIntentPage: vi.fn<
+      NonNullable<CantonPrivyServerWalletAdapter["listIntentPage"]>
+    >(async ({ resourceId, status, intentType, cursor }) => {
+      const matching = [...intents.values()]
+        .map(view)
+        .filter(
+          (record) =>
+            (record.intentType === "RAW_SIGN"
+              ? record.walletId
+              : record.intentType === "KEY_QUORUM"
+                ? record.keyQuorumId
+                : record.resourceId) === resourceId &&
+            (status === undefined || record.status === status) &&
+            (intentType === undefined || record.intentType === intentType),
+        )
+        .reverse();
+      const start = Number(cursor ?? "0");
+      const next = start + pageSize.value;
+      return {
+        intents: matching.slice(start, next),
+        ...(next < matching.length ? { next: String(next) } : {}),
+      };
+    }),
+    /** The request as Privy's would read (a fake URL and body), with an opaque payload. */
+    intentAuthorizationRequest: vi.fn<
+      NonNullable<CantonPrivyServerWalletAdapter["intentAuthorizationRequest"]>
+    >(async ({ intentId, timestamp }) => {
+      const intent = find(intentId);
+      const record = view(intent);
+      const body =
+        intent.type === "KEY_QUORUM" && intent.update
+          ? {
+              authorization_threshold: intent.update.threshold,
+              user_ids: [...intent.update.userIds],
+              public_keys: [...intent.update.authorizationPublicKeysDer],
+              key_quorum_ids: [],
+            }
+          : { params: { hash: intent.hashHex } };
+      const input = {
+        version: 1 as const,
+        method:
+          intent.type === "KEY_QUORUM" ? ("PATCH" as const) : ("POST" as const),
+        url:
+          intent.type === "KEY_QUORUM"
+            ? `https://privy.test/v1/key_quorums/${intent.walletId}`
+            : `https://privy.test/v1/wallets/${intent.walletId}/raw_sign`,
+        body,
+        timestamp,
+        intent_id: intentId,
+        headers: {
+          "privy-app-id": "test-app",
+          "privy-request-expiry": String(intent.expiresAtMs),
+        },
+      };
+      return {
+        intent: record,
+        request: {
+          intentId,
+          input,
+          payloadBase64: btoa(JSON.stringify(input)),
+          signBeforeMs: timestamp + 5 * 60_000,
+        },
+      };
+    }),
   };
   return {
     adapter,
     intents,
+    /** How many intents one `listIntentPage` page holds. */
+    pageSize,
     /** Privy's key quorum now. */
     quorum: () => quorum,
     /** Adds an intent the SDK did not create (another proposal, or one opened at Privy directly). */
@@ -383,6 +493,7 @@ export function createFakePrivyOrganization(input: {
         ...intent,
         createdAtMs: intent.createdAtMs ?? clock(),
         signers: new Set(),
+        members: intent.members ?? snapshot(),
       });
     },
     setQuorum: (next: typeof quorum) => {

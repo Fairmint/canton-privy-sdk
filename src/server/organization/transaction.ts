@@ -26,10 +26,15 @@ import {
   type CantonPrivyBackend,
 } from "../backend/options.js";
 import type { CantonPrivyOrganizationOperationKind } from "../../core/policy-types.js";
+import { authorizeManagedIntent } from "../managed/seam.js";
 import {
-  authorizeManagedIntent,
-  validateQuorumApprovalUsers,
-} from "../managed/seam.js";
+  type AdapterApproval,
+  type CantonPrivyOrganizationApproval,
+  type CheckedApproval,
+  readOrganizationApproval,
+} from "./approval.js";
+
+export type { CantonPrivyOrganizationApproval } from "./approval.js";
 import type {
   CantonPrivyServerWalletAuth,
   ServerWalletConfig,
@@ -365,8 +370,10 @@ export type ApproveCantonPrivyOrganizationTransactionOptions<TAuth> =
  * exact hash) before Privy is asked to count the approval. An intent that ended unsigned closes the operation, which
  * asks the hook for `close` while the operation has not expired. Server only.
  *
- * `approval` is the app's own key (`{ authorizationKey: true }`, only when it is a quorum member) or a member's Privy
- * access token (`{ userId, jwt }`; Privy checks the token is that member's). The token goes to the adapter only.
+ * `approval` is the app's own key (`{ authorizationKey: true }`, only when it is a quorum member), a member's Privy
+ * access token (`{ userId, jwt, mfaToken? }`) or a member's signature of `approvalRequest(ticket)`
+ * (`{ userId, signature, timestamp }`); Privy checks the token or signature is that member's. The actor hook is told
+ * whose approval it is (`approver`). Tokens and signatures go to the adapter only.
  */
 export async function approveCantonPrivyOrganizationTransaction<TAuth>(
   options: ApproveCantonPrivyOrganizationTransactionOptions<TAuth>,
@@ -379,6 +386,8 @@ export async function approveCantonPrivyOrganizationTransaction<TAuth>(
     stored,
     "approve",
     options.signal,
+    "transaction",
+    approver.approver,
   );
   // Read first: the member approves exactly this wallet's intent for exactly the authenticated hash, never another.
   const current = await readIntent(org, ticket, options.signal);
@@ -388,39 +397,24 @@ export async function approveCantonPrivyOrganizationTransaction<TAuth>(
   const record = await authorizeIntentFor(
     org,
     ticket,
-    approver,
+    approver.adapter,
     options.signal,
   );
   return organizationStatus(org, ticket, record, options.signal);
 }
 
-/** One member's approval: the app's key (only when it is a quorum member) or a member's Privy access token. */
-export type CantonPrivyOrganizationApproval =
-  | { readonly authorizationKey: true }
-  | { readonly userId: string; readonly jwt: string };
-
-/** Checks an approval before anything is asked: the app's key must be a member, a user a distinct member. */
+/** Checks an approval of the organization's proposal before anything is asked (see {@link readOrganizationApproval}). */
 export function readApprover(
   org: OrganizationContext,
   value: unknown,
-): { readonly authorizationKeyRef: string } | { readonly userJwt: string } {
-  if (
-    isRecord(value) &&
-    hasOnlyKeys(value, ["authorizationKey"]) &&
-    value["authorizationKey"] === true
-  ) {
-    if (!org.appKeyIsQuorumMember) {
-      throw new CantonPrivyError(
-        "INVALID_SIGNING_REQUEST",
-        "input",
-        "The app's authorization key is not a member of the wallet's key quorum.",
-      );
-    }
-    // The validated (trimmed) reference, as raw signing uses it.
-    return { authorizationKeyRef: org.authorizationKeyRef };
-  }
-  const users = validateQuorumApprovalUsers(org.spec, [value]);
-  return { userJwt: users.userJwts[0] as string };
+): CheckedApproval {
+  return readOrganizationApproval(
+    org.spec,
+    org.spec.keyQuorum,
+    value,
+    { isMember: org.appKeyIsQuorumMember, keyRef: org.authorizationKeyRef },
+    org.now(),
+  );
 }
 
 /** Asks Privy to count one approval of the ticket's intent, and checks the intent it answers with. */
@@ -430,7 +424,7 @@ export async function authorizeIntentFor(
     readonly intentId: string;
     readonly prepared: CantonPrivyPreparedOperation;
   },
-  approver: ReturnType<typeof readApprover>,
+  approver: AdapterApproval,
   signal: AbortSignal | undefined,
 ): Promise<PrivyRawSignIntentRecord> {
   return authorizeAtPrivy(signal, "raw-sign", async () => {

@@ -6,7 +6,12 @@ import type {
   KeyQuorum,
   Wallet,
 } from "@privy-io/node";
+import { bytesToBase64 } from "../core/encoding.js";
 import { CantonPrivyError } from "../core/errors.js";
+import type {
+  PrivyAuthorizationJson,
+  PrivyAuthorizationRequest,
+} from "../core/wire-organization.js";
 import { privyCantonPublicKeyToDer } from "../core/privy-keys.js";
 import type {
   NonEmptyStrings,
@@ -15,6 +20,7 @@ import type {
   PrivyServerWalletRecord,
 } from "../server/managed/types.js";
 import {
+  PRIVY_AUTHORIZATION_SIGNATURE_WINDOW_MS,
   PRIVY_INTENT_EXPIRY_SKEW_MS,
   PRIVY_INTENT_MAX_TTL_MS,
 } from "../core/privy-limits.js";
@@ -22,7 +28,7 @@ import {
   authorizationContextOf,
   type CantonPrivyAuthorizationKey,
 } from "./authorization-key.js";
-import type { PrivyNodeClient } from "./client.js";
+import type { PrivyNodeClient, PrivyNodeRequestFormatter } from "./client.js";
 import {
   isRecord,
   MAX_LISTED_INTENTS,
@@ -40,6 +46,12 @@ export interface PrivyServerWalletsOptions {
    * never logged, never in an error.
    */
   readonly authorizationKey: CantonPrivyAuthorizationKey;
+  /**
+   * The Privy app ID `client` was built with. Needed only for approvals by signature
+   * (`server.organization(spec).approvalRequest()`): the request a member signs names it, and `PrivyClient` does not
+   * expose it. Without it, `approvalRequest` is `INVALID_SIGNING_REQUEST`.
+   */
+  readonly appId?: string;
 }
 
 /**
@@ -67,6 +79,7 @@ export function privyServerWallets(
   return createPrivyNodeServerWalletAdapter({
     client,
     authorizationContext: () => context,
+    ...(options.appId !== undefined ? { appId: options.appId } : {}),
   });
 }
 
@@ -87,6 +100,8 @@ export interface PrivyNodeServerWalletAdapterOptions {
     | AuthorizationContext
     | undefined
     | Promise<AuthorizationContext | undefined>;
+  /** The Privy app ID, for `intentAuthorizationRequest` (see {@link PrivyServerWalletsOptions.appId}). */
+  readonly appId?: string;
 }
 
 /**
@@ -117,8 +132,12 @@ export interface PrivyNodeServerWalletAdapterOptions {
  * - The intent methods: `createRawSignIntent` (`intents.rawSign` with the expiry as `request_expiry`; Privy offers no
  *   idempotency key for intents), `createKeyQuorumUpdateIntent` (`intents.updateKeyQuorum` with the quorum's whole end
  *   state, `key_quorum_ids: []`, never `display_name`, and the expiry as `request_expiry`), `getIntent`,
- *   `authorizeIntent` (one member: a user's access token or a key reference's context, exactly one), `rejectIntent` and
- *   `listIntents` (`intents.list` by `resource_id`, `status` and `intent_type`, every page, at most 1,000 intents). Every
+ *   `authorizeIntent` (one member: a user's access token, with its MFA token as `user_auth`, a key reference's context,
+ *   or a member's precomputed `{ signature, timestamp }` through `intents._authorize`; exactly one),
+ *   `intentAuthorizationRequest` (the intent's request as a member signs it, built with
+ *   `formatRequestForAuthorizationSignature`; needs `appId`), `rejectIntent`, `listIntents` (`intents.list` by
+ *   `resource_id`, `status` and `intent_type`, every page, at most 1,000 intents) and `listIntentPage` (one page of it,
+ *   newest first, with Privy's cursor). Every
  *   answer needs an ID, a resource, a known status and a numeric `expires_at` (milliseconds). A `RAW_SIGN` intent maps
  *   to a raw-sign record (an executed one carries its signature at `action_result.response_body.data.signature`); a
  *   `KEY_QUORUM` `PATCH` whose body this reads to a key-quorum update record (an executed one needs a 2xx
@@ -167,6 +186,17 @@ export function createPrivyNodeServerWalletAdapter(
     );
   }
   const { client, authorizationContext } = options;
+  const appId = options.appId;
+  if (
+    appId !== undefined &&
+    (typeof appId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/u.test(appId))
+  ) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "appId must be the Privy app ID.",
+    );
+  }
 
   /** The context for one key reference, or `AUTHORIZATION_KEY_UNAVAILABLE` (never the app's failure or the ref). */
   async function keyContext(keyRef: unknown): Promise<AuthorizationContext> {
@@ -497,25 +527,68 @@ export function createPrivyNodeServerWalletAdapter(
       );
     },
 
-    async authorizeIntent({ intentId, authorizationKeyRef, userJwt }) {
-      if ((authorizationKeyRef === undefined) === (userJwt === undefined)) {
+    async authorizeIntent({
+      intentId,
+      authorizationKeyRef,
+      userJwt,
+      mfaToken,
+      signature,
+    }) {
+      const ways = [authorizationKeyRef, userJwt, signature].filter(
+        (way) => way !== undefined,
+      ).length;
+      if (ways !== 1 || (mfaToken !== undefined && userJwt === undefined)) {
         throw new CantonPrivyError(
           "INVALID_SIGNING_REQUEST",
           "input",
-          "An intent approval is one member's: an authorizationKeyRef or a userJwt, exactly one.",
+          "An intent approval is one member's: an authorizationKeyRef, a userJwt (with an optional mfaToken) or a signature, exactly one.",
+        );
+      }
+      if (signature !== undefined) {
+        if (
+          !isRecord(signature) ||
+          typeof signature.signature !== "string" ||
+          !signature.signature ||
+          typeof signature.timestamp !== "number" ||
+          !Number.isSafeInteger(signature.timestamp)
+        ) {
+          // Never quote the value.
+          throw new CantonPrivyError(
+            "INVALID_SIGNING_REQUEST",
+            "input",
+            "signature must be { signature, timestamp }.",
+          );
+        }
+        const { signature: value, timestamp } = signature;
+        // Privy's authorize takes no abort signal; the core races the abort itself.
+        return intentCall(
+          () =>
+            client
+              .intents()
+              ._authorize(intentId, { signature: value, timestamp }),
+          "intent approval",
         );
       }
       let context: AuthorizationContext;
       if (userJwt !== undefined) {
-        if (typeof userJwt !== "string" || !userJwt) {
+        if (
+          typeof userJwt !== "string" ||
+          !userJwt ||
+          (mfaToken !== undefined &&
+            (typeof mfaToken !== "string" || !mfaToken))
+        ) {
           // Never quote the value: it is an access token.
           throw new CantonPrivyError(
             "INVALID_SIGNING_REQUEST",
             "input",
-            "userJwt must be a member's access token.",
+            "userJwt must be a member's access token, and mfaToken their MFA token.",
           );
         }
-        context = { user_jwts: [userJwt] };
+        // With the member's MFA token, Privy's `user_auth` sends it on the JWT exchange (`privy-mfa-token`).
+        context =
+          mfaToken !== undefined
+            ? { user_auth: [{ user_jwt: userJwt, mfa_token: mfaToken }] }
+            : { user_jwts: [userJwt] };
       } else {
         context = await keyContext(authorizationKeyRef);
       }
@@ -529,6 +602,76 @@ export function createPrivyNodeServerWalletAdapter(
         "intent approval",
         tracked.failed,
       );
+    },
+
+    async intentAuthorizationRequest({ intentId, timestamp, signal }) {
+      if (appId === undefined) {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "Approvals by signature need privyServerWallets(client, { authorizationKey, appId }).",
+        );
+      }
+      if (typeof timestamp !== "number" || !Number.isSafeInteger(timestamp)) {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "timestamp must be whole Unix milliseconds.",
+        );
+      }
+      let raw: unknown;
+      try {
+        raw = await client
+          .intents()
+          .get(intentId, signal ? { signal } : undefined);
+      } catch (error) {
+        throw privyFailure(error, "raw-sign", "intent lookup");
+      }
+      const intent = toIntentRecord(raw);
+      const formatter =
+        typeof client.utils === "function"
+          ? client.utils().requestFormatter?.()
+          : undefined;
+      if (formatter === undefined) {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "client must be a PrivyClient from @privy-io/node (utils().requestFormatter()).",
+        );
+      }
+      const request = authorizationRequestOf(raw, appId, timestamp, formatter);
+      return { intent, request };
+    },
+
+    async listIntentPage({ resourceId, status, intentType, cursor, signal }) {
+      let page: unknown;
+      try {
+        page = await client.intents().list(
+          {
+            resource_id: resourceId,
+            ...(status !== undefined ? { status } : {}),
+            ...(intentType !== undefined ? { intent_type: intentType } : {}),
+            ...(cursor !== undefined ? { cursor } : {}),
+            sort_by: "created_at_desc",
+          },
+          signal ? { signal } : undefined,
+        );
+      } catch (error) {
+        throw privyFailure(error, "raw-sign", "intent listing");
+      }
+      const data = isRecord(page) ? page.data : undefined;
+      if (!Array.isArray(data) || data.length > MAX_LISTED_INTENTS) {
+        throw new CantonPrivyError(
+          "PRIVY_INVALID_RESPONSE",
+          "raw-sign",
+          "Privy returned an invalid intent listing.",
+        );
+      }
+      const next: unknown = isRecord(page) ? page.next_cursor : undefined;
+      return {
+        intents: data.map(toIntentRecord),
+        ...(typeof next === "string" && next ? { next } : {}),
+      };
     },
 
     async rejectIntent({ intentId, signal }) {
@@ -593,6 +736,79 @@ export function createPrivyNodeServerWalletAdapter(
       return records;
     },
   };
+}
+
+/**
+ * The request a member signs to approve `raw` (Privy's intent), as `@privy-io/node`'s `intents.authorize` builds it: its
+ * `request_details` (method, URL, body), the timestamp, the intent ID, the app ID and, for an intent with a custom
+ * expiry, its `expires_at` as `privy-request-expiry`. `PRIVY_INVALID_RESPONSE` when the intent has no readable request.
+ */
+function authorizationRequestOf(
+  raw: unknown,
+  appId: string,
+  timestamp: number,
+  formatter: PrivyNodeRequestFormatter,
+): PrivyAuthorizationRequest {
+  const invalid = () =>
+    new CantonPrivyError(
+      "PRIVY_INVALID_RESPONSE",
+      "raw-sign",
+      "Privy returned an intent without a request to sign.",
+    );
+  if (!isRecord(raw) || !isRecord(raw.request_details)) throw invalid();
+  const { method, url, body } = raw.request_details;
+  const intentId: unknown = raw.intent_id;
+  const expiresAt: unknown = raw.expires_at;
+  if (
+    (method !== "POST" &&
+      method !== "PUT" &&
+      method !== "PATCH" &&
+      method !== "DELETE") ||
+    typeof url !== "string" ||
+    !url.startsWith("https://") ||
+    typeof intentId !== "string" ||
+    !isRecord(body) ||
+    (raw.custom_expiry === true &&
+      (typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt)))
+  ) {
+    throw invalid();
+  }
+  // A plain JSON copy: the body is signed exactly as Privy holds it.
+  const plainBody = JSON.parse(JSON.stringify(body)) as PrivyAuthorizationJson;
+  const input: PrivyAuthorizationRequest["input"] = {
+    version: 1,
+    method,
+    url,
+    body: plainBody,
+    timestamp,
+    intent_id: intentId,
+    headers: {
+      "privy-app-id": appId,
+      ...(raw.custom_expiry === true
+        ? { "privy-request-expiry": String(expiresAt) }
+        : {}),
+    },
+  };
+  // Formatted from a copy: the formatter may rewrite an empty body in place.
+  const payload = formatter.formatRequestForAuthorizationSignature(
+    JSON.parse(JSON.stringify(input)) as Parameters<
+      PrivyNodeRequestFormatter["formatRequestForAuthorizationSignature"]
+    >[0],
+  );
+  return deepFreeze({
+    intentId,
+    input,
+    payloadBase64: bytesToBase64(payload),
+    signBeforeMs: timestamp + PRIVY_AUTHORIZATION_SIGNATURE_WINDOW_MS,
+  });
+}
+
+function deepFreeze<T>(value: T): T {
+  if (typeof value === "object" && value !== null) {
+    for (const item of Object.values(value)) deepFreeze(item);
+    Object.freeze(value);
+  }
+  return value;
 }
 
 /** One authorization context of several: every signer of each. */

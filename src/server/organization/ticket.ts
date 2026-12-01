@@ -11,6 +11,7 @@ import { sameKey } from "../../internal/issuer.js";
 import { parseCantonPrivyPreparedOperation } from "../../internal/operation.js";
 import { ORGANIZATION_MAX_TTL_MS } from "../backend/options.js";
 import type { CantonPrivyOrganizationOperationKind } from "../../core/policy-types.js";
+import type { CantonPrivyOrganizationApprover } from "../backend/organization-op.js";
 import { validateRequiredString } from "../ledger-shared.js";
 import { CNTN_TOKEN_ACTIONS } from "../../core/token-actions.js";
 import type { CantonPrivyOrganizationPartyTicket } from "./party.js";
@@ -219,6 +220,8 @@ export async function authenticateOrganizationTicket<
   action: "approve" | "reject" | "inspect",
   signal: AbortSignal | undefined,
   kind: CantonPrivyOrganizationOperationKind = "transaction",
+  /** For `approve`: whose approval it is, for `policy.organization.actor`. */
+  approver?: CantonPrivyOrganizationApprover,
 ): Promise<{
   readonly ticket: TTicket;
   /** The store's read-only check reported the operation already claimed (only a rejection gets this far with it). */
@@ -230,6 +233,7 @@ export async function authenticateOrganizationTicket<
     {
       action,
       kind,
+      ...(approver !== undefined && action === "approve" ? { approver } : {}),
       operationId: ticket.prepared.operationId,
       requestId: ticket.prepared.requestId,
       bindingToken: ticket.prepared.bindingToken,
@@ -271,13 +275,23 @@ export async function authenticateOrganizationTicket<
   };
 }
 
+/** The -32002 errors {@link closedOrSubmitted} made: the replay store reported the operation claimed. */
+const CLAIMED = new WeakSet<object>();
+
 /** -32002 for an operation already closed or submitted: the replay store cannot tell which. */
 export function closedOrSubmitted(operationId: string): CantonProviderError {
-  return new CantonProviderError(
+  const error = new CantonProviderError(
     CODES.resourceUnavailable,
     "This operation was already closed or submitted; its outcome is unknown.",
     { operationId },
   );
+  CLAIMED.add(error);
+  return error;
+}
+
+/** Whether the error says the replay store holds the operation's claim (closed or submitted by an earlier call). */
+export function isClaimedError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && CLAIMED.has(error);
 }
 
 /** Deep equality of two JSON values, whatever their object key order (a stored ticket may come back reordered). */

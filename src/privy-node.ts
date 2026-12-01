@@ -30,6 +30,7 @@ export type {
   PrivyNodeKeyQuorums,
   PrivyNodePage,
   PrivyNodePolicies,
+  PrivyNodeRequestFormatter,
   PrivyNodeRequestOptions,
   PrivyNodeUsers,
   PrivyNodeUtils,

@@ -17,6 +17,15 @@ export {
   type CantonPrivyOrganizationTicketCheck,
   type CantonPrivyOrganizationTicketRefusal,
 } from "./internal/organization-ticket.js";
+export {
+  signCantonPrivyOrganizationApproval,
+  type SignCantonPrivyOrganizationApprovalOptions,
+  type CantonPrivyOrganizationApprovalSignature,
+} from "./browser/organization-approval.js";
+export type {
+  PrivyAuthorizationRequest,
+  PrivyAuthorizationJson,
+} from "./core/wire-organization.js";
 
 // ---- H4: dx ----
 export {

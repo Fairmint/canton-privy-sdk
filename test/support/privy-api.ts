@@ -108,6 +108,15 @@ export function createFakePrivyApi(key: TestKey) {
     const quorum = wallet ? quorums.get(wallet.owner_id ?? "") : undefined;
     return wallet && quorum ? { wallet, quorum } : undefined;
   };
+  /** A quorum's members now, as an intent opened now keeps them. */
+  const membersOf = (quorum: KeyQuorum | undefined): FakeIntent["members"] =>
+    quorum === undefined
+      ? undefined
+      : {
+          threshold: quorum.authorization_threshold ?? 1,
+          userIds: [...(quorum.user_ids ?? [])],
+          keys: quorum.authorization_keys.map(({ public_key }) => public_key),
+        };
   /** The quorum that must approve an intent: the wallet's owner, or the key quorum an update changes. */
   const approverOf = (intent: FakeIntent): KeyQuorum | undefined =>
     intent.kind === "KEY_QUORUM"
@@ -118,10 +127,19 @@ export function createFakePrivyApi(key: TestKey) {
       intent.status = "expired";
     }
     const quorum = approverOf(intent);
-    const threshold = quorum?.authorization_threshold ?? 1;
+    // Privy keeps an intent's members as they were when it was opened: a member removed since is still listed, unsigned
+    // (seen live on DevNet, 30 November 2026).
+    const members = intent.members ?? {
+      threshold: quorum?.authorization_threshold ?? 1,
+      userIds: quorum?.user_ids ?? [],
+      keys: (quorum?.authorization_keys ?? []).map(
+        ({ public_key }) => public_key,
+      ),
+    };
+    const threshold = members.threshold;
     const signedAt = (member: string) =>
       intent.signers.has(member) ? 1_700_000_000_500 : null;
-    const quorumUsers = quorum?.user_ids ?? [];
+    const quorumUsers = members.userIds;
     // A signer the current quorum no longer names (removed after signing, or forced by a test) is still listed, verbatim.
     const formerSigners = [...intent.signers].filter(
       (member) => !member.startsWith("key:") && !quorumUsers.includes(member),
@@ -158,7 +176,7 @@ export function createFakePrivyApi(key: TestKey) {
               user_id: userId,
               signed_at: 1_700_000_000_400,
             })),
-            ...(quorum?.authorization_keys ?? []).map(({ public_key }) => ({
+            ...members.keys.map((public_key) => ({
               type: "key",
               public_key,
               signed_at: signedAt(`key:${public_key}`),
@@ -697,6 +715,7 @@ export function createFakePrivyApi(key: TestKey) {
         customExpiry: expiry !== null,
         expiresAt: expiry !== null ? Number(expiry) : Date.now() + 60 * 60_000,
         signers: new Set(),
+        members: membersOf(ownerOf(walletId)?.quorum),
       };
       intents.set(intent.id, intent);
       return json(200, intentView(intent));
@@ -722,6 +741,7 @@ export function createFakePrivyApi(key: TestKey) {
         customExpiry: expiry !== null,
         expiresAt: expiry !== null ? Number(expiry) : Date.now() + 60 * 60_000,
         signers: new Set(),
+        members: membersOf(quorums.get(quorumId)),
       };
       intents.set(intent.id, intent);
       return json(200, intentView(intent));
@@ -899,6 +919,14 @@ export interface FakeIntent {
   signatureHex?: string;
   /** The action's HTTP status of a failed intent (400: Privy's policy refused the signature). */
   failedStatusCode?: number;
+  /** The approving quorum's members when the intent was opened, which Privy keeps listing (live fact). */
+  members?:
+    | {
+        readonly threshold: number;
+        readonly userIds: readonly string[];
+        readonly keys: readonly string[];
+      }
+    | undefined;
 }
 
 export function verifies(

@@ -16,7 +16,7 @@
 - `findPrivyIdentityLinkedCantonKey` (function)
 - `tokenStandardPolicy` (function)
 
-## Type exports (75)
+## Type exports (84)
 
 - `AllowChoicesOptions`
 - `AssertPrivyIdentityLinkedCantonKeyOptions`
@@ -36,12 +36,19 @@
 - `CantonPrivyOrganizationAction`
 - `CantonPrivyOrganizationActorInput`
 - `CantonPrivyOrganizationApproval`
+- `CantonPrivyOrganizationApprover`
 - `CantonPrivyOrganizationCallOptions`
 - `CantonPrivyOrganizationDeadline`
 - `CantonPrivyOrganizationDeadlineOptions`
+- `CantonPrivyOrganizationIntentPage`
+- `CantonPrivyOrganizationIntentSummary`
+- `CantonPrivyOrganizationListIntentsOptions`
 - `CantonPrivyOrganizationOperationKind`
 - `CantonPrivyOrganizationPartyTicket`
 - `CantonPrivyOrganizationProposeOptions`
+- `CantonPrivyOrganizationResumeOptions`
+- `CantonPrivyOrganizationResumeResult`
+- `CantonPrivyOrganizationResumedStatus`
 - `CantonPrivyOrganizationSignersAction`
 - `CantonPrivyOrganizationSignersActorInput`
 - `CantonPrivyOrganizationSignersTarget`
@@ -78,7 +85,9 @@
 - `Cip103Provider`
 - `FindPrivyIdentityLinkedCantonKeyOptions`
 - `InMemoryCantonPrivyRateLimiterOptions`
+- `PrivyAuthorizationJson`
 - `PrivyAuthorizationKeyRef`
+- `PrivyAuthorizationRequest`
 - `PrivyIntentApproval`
 - `PrivyIntentRecord`
 - `PrivyIntentStatus`

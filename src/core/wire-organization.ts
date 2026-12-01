@@ -24,14 +24,25 @@ export interface OrganizationActionWire {
      * topology). A signers change never reaches the backend: Privy alone holds it.
      */
     readonly kind?: "transaction" | "party";
+    /**
+     * For `approve` only: whose approval it is, which `policy.organization.actor` receives as `approver`. The app's own
+     * key (`authorization-key`), or a member's (`user`, the Privy user ID as the organization's signers declare it;
+     * Privy checks the member's token or signature, the app checks the member is the caller). Absent: the hook is not
+     * told.
+     */
+    readonly approver?:
+      | { readonly kind: "authorization-key" }
+      | { readonly kind: "user"; readonly userId: string };
     readonly operationId: string;
     readonly requestId: string;
     readonly bindingToken: string;
     /** For `close` only: the hash Privy's intent was over, which must be the operation's payload. */
     readonly payloadHex?: string;
     /**
-     * For `close` only: the intent's status. A `pending` or `processing` one closes the operation only once the
-     * authenticated operation expired by the backend's clock. An `executed` one is a signed intent the SDK refused to
+     * For `close` only: the intent's status. A `pending` or `processing` one closes the operation once the
+     * authenticated operation expired by the backend's clock, or once the organization's signers
+     * (`organization.keyQuorum`) changed since it was prepared (opened under the old signers, it can never execute:
+     * the sweep closes it), without asking `policy.organization.actor` either way. An `executed` one is a signed intent the SDK refused to
      * submit (the wallet's current signers did not approve it): it closes without asking `policy.organization.actor` once the
      * organization's signers (`organization.keyQuorum`) changed since the operation was prepared, and otherwise as
      * any live close.
@@ -56,4 +67,46 @@ export interface OrganizationActionWire {
      */
     readonly claimed?: true;
   };
+}
+
+/** A JSON value, as Privy's request bodies are. */
+export type PrivyAuthorizationJson =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly PrivyAuthorizationJson[]
+  | { readonly [key: string]: PrivyAuthorizationJson };
+
+/**
+ * What a member signs to approve an organization proposal's Privy intent away from the server (in their browser, with
+ * Privy's `useAuthorizationSignature().generateAuthorizationSignature`): `server.organization(spec).approvalRequest()`
+ * builds it from the intent Privy holds, and `signCantonPrivyOrganizationApproval` (`/browser`) signs it after checking
+ * it is the intent of the ticket `verifyCantonPrivyOrganizationTicket` verified. The signature and `input.timestamp` go
+ * back to `approve(ticket, { userId, signature, timestamp })`. It holds no secret.
+ */
+export interface PrivyAuthorizationRequest {
+  /** The Privy intent it approves. */
+  readonly intentId: string;
+  /**
+   * Privy's authorization signature input (`WalletApiRequestSignatureInput`): the intent's `request_details`, its ID,
+   * the app ID and, when the intent has a custom expiry, its `privy-request-expiry`, at `timestamp`.
+   */
+  readonly input: {
+    readonly version: 1;
+    readonly method: "POST" | "PUT" | "PATCH" | "DELETE";
+    readonly url: string;
+    readonly body: PrivyAuthorizationJson;
+    /** When the signature is made, in Unix milliseconds. */
+    readonly timestamp: number;
+    readonly intent_id: string;
+    readonly headers: {
+      readonly "privy-app-id": string;
+      readonly "privy-request-expiry"?: string;
+    };
+  };
+  /** `formatRequestForAuthorizationSignature(input)`, base64: the exact bytes the member's P-256 key signs. */
+  readonly payloadBase64: string;
+  /** Privy refuses a signature whose timestamp is more than 5 minutes from its clock: sign and relay before this. */
+  readonly signBeforeMs: number;
 }

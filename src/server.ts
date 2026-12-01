@@ -102,13 +102,26 @@ export type {
   CantonPrivyOrganizationDeadlineOptions,
   CantonPrivyOrganizationDeadline,
   CantonPrivyOrganizationStatus,
+  CantonPrivyOrganizationResumeOptions,
+  CantonPrivyOrganizationResumeResult,
+  CantonPrivyOrganizationResumedStatus,
 } from "./server/organization/facade.js";
+export type {
+  CantonPrivyOrganizationListIntentsOptions,
+  CantonPrivyOrganizationIntentSummary,
+  CantonPrivyOrganizationIntentPage,
+} from "./server/organization/sweep.js";
+export type {
+  PrivyAuthorizationRequest,
+  PrivyAuthorizationJson,
+} from "./core/wire-organization.js";
+export type { CantonPrivyOrganizationApprover } from "./server/backend/organization-op.js";
 export type { CantonPrivyOrganizationWallet } from "./server/organization/wallet.js";
 export type {
   CantonPrivyOrganizationTicket,
   CantonPrivyOrganizationTransactionTicket,
 } from "./server/organization/ticket.js";
-export type { CantonPrivyOrganizationApproval } from "./server/organization/transaction.js";
+export type { CantonPrivyOrganizationApproval } from "./server/organization/approval.js";
 export type { CantonPrivyOrganizationPartyTicket } from "./server/organization/party.js";
 export type {
   CantonPrivyOrganizationSignersTicket,

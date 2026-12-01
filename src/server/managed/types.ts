@@ -5,6 +5,7 @@
 
 import type { Cip103Account } from "../../core/cip103-types.js";
 import type { CantonPrivySigningIntent } from "../../core/intent.js";
+import type { PrivyAuthorizationRequest } from "../../core/wire-organization.js";
 import { listIntents } from "../organization/intent.js";
 
 export type NonEmptyStrings = readonly [string, ...string[]];
@@ -103,6 +104,16 @@ export interface PrivyIntentApproval {
   readonly signedUserIds: readonly string[];
   /** The key members that approved (a `signed_at`), P-256 SPKI DER base64. */
   readonly signedAuthorizationPublicKeysDer: readonly string[];
+  /**
+   * Every user member Privy lists for this entry, signed or not (as Privy names them). Privy keeps an intent's members
+   * as they were when it was opened (a member removed since is still listed), so these and
+   * {@link memberAuthorizationPublicKeysDer} tell an intent opened under an organization's old signers apart. Absent
+   * when the adapter cannot tell (a nested quorum, an adapter that does not report them): such an intent is treated
+   * as opened under other signers.
+   */
+  readonly memberUserIds?: readonly string[];
+  /** Every key member Privy lists for this entry, signed or not, P-256 SPKI DER base64. */
+  readonly memberAuthorizationPublicKeysDer?: readonly string[];
 }
 
 /** A Privy raw-sign intent, as a {@link CantonPrivyServerWalletAdapter} maps Privy's `RawSignIntentResponse`. */
@@ -265,15 +276,39 @@ export interface CantonPrivyServerWalletAdapter {
     readonly signal?: AbortSignal;
   }) => Promise<PrivyIntentRecord>;
   /**
-   * `intents.authorize(intentId, { authorization_context })` for one member: the app's key (`authorizationKeyRef`) or
-   * a member's access token (`userJwt`), exactly one.
+   * One member's approval of an intent, exactly one of: the app's key (`authorizationKeyRef`), a member's access token
+   * (`userJwt`, with `mfaToken` when the member completed MFA: Privy's `user_auth`), both through
+   * `intents.authorize(intentId, { authorization_context })`; or a member's signature computed elsewhere (`signature`,
+   * over {@link intentAuthorizationRequest}'s payload) through `intents._authorize(intentId, { signature, timestamp })`.
+   * Tokens and signatures go to Privy only, never into an error.
    */
   readonly authorizeIntent?: (input: {
     readonly intentId: string;
     readonly authorizationKeyRef?: string;
     readonly userJwt?: string;
+    readonly mfaToken?: string;
+    readonly signature?: {
+      readonly signature: string;
+      /** When the member signed, in Unix milliseconds (Privy refuses one more than 5 minutes from its clock). */
+      readonly timestamp: number;
+    };
     readonly signal?: AbortSignal;
   }) => Promise<PrivyIntentRecord>;
+  /**
+   * The exact request a member signs to approve an intent elsewhere (a browser, with Privy's
+   * `generateAuthorizationSignature`): the intent's `request_details`, its ID, the app ID and its custom expiry, at
+   * `timestamp`, serialized with `@privy-io/node`'s `formatRequestForAuthorizationSignature`. Returns the intent it
+   * read, which the core checks against the proposal before it hands the request out.
+   */
+  readonly intentAuthorizationRequest?: (input: {
+    readonly intentId: string;
+    /** The signature's time, in Unix milliseconds. */
+    readonly timestamp: number;
+    readonly signal?: AbortSignal;
+  }) => Promise<{
+    readonly intent: PrivyIntentRecord;
+    readonly request: PrivyAuthorizationRequest;
+  }>;
   /** `intents.reject(intentId)` with the app secret: any intent type. */
   readonly rejectIntent?: (input: {
     readonly intentId: string;
@@ -305,6 +340,21 @@ export interface CantonPrivyServerWalletAdapter {
     readonly intentType?: "RAW_SIGN" | "KEY_QUORUM";
     readonly signal?: AbortSignal;
   }) => Promise<readonly PrivyIntentRecord[]>;
+  /**
+   * One page of `intents.list({ resource_id, status, intent_type, sort_by: "created_at_desc", cursor })`, newest
+   * first, for `server.organization(spec).listIntents()`. `next` is Privy's cursor of the following page, absent on the
+   * last.
+   */
+  readonly listIntentPage?: (input: {
+    readonly resourceId: string;
+    readonly status?: PrivyIntentStatus;
+    readonly intentType?: "RAW_SIGN" | "KEY_QUORUM";
+    readonly cursor?: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<{
+    readonly intents: readonly PrivyIntentRecord[];
+    readonly next?: string;
+  }>;
 }
 
 export type PrivyServerWalletPolicyDecision =

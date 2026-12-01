@@ -123,6 +123,35 @@ expiresAtMs }`, `{ state: "executed", kind, ... }` (`updateId` for a transaction
   (`test/vectors/derivations/`).
 - The `organizationAction` wire op takes `kind: "transaction" | "party"` (absent is a transaction); the SDK always
   sends it.
+- Webhooks and the sweep (ENG-2969: organization proposals no longer complete only on a page refresh).
+  `server.organization(spec).resumeByIntent({ intentId, loadTicket })` resumes the proposal behind a Privy intent from
+  a verified webhook delivery (`verifyPrivyWebhook`) or a sweep: it re-reads the intent (never the delivery's payload),
+  counts the current signers' approvals canonically before it executes, reports Privy's 400 as `PRIVY_POLICY_DENIED`,
+  and is idempotent with concurrent `status`, `approve` and other deliveries through the backend's replay claim (one
+  ledger execution; the others answer `{ state: "claimed" }`; no ticket is `{ found: false }`).
+  `listIntents({ status?, pendingMemberId?, cursor?, includeSuperseded? })` pages the organization's intents (newest
+  first: transactions and the party, then signers changes) counted against the current signers; intents opened under
+  other signers (Privy keeps an intent's members as they were) are omitted unless `includeSuperseded`, and never listed
+  for `pendingMemberId`; intents that expired more than 72 hours ago are left out. A sweep (a cron: Privy sends no
+  `intent.expired`) resumes every listed intent, which closes expired ones and closes a pending proposal prepared under
+  old signers in the replay store, then rejects it at Privy.
+- Adopting a signers change no longer fails when Privy refuses or loses the reject of an intent opened under the old
+  signers: that reject is cleanup (the intent is left out of `supersededIntentIds`); the guarantee is the backend's
+  signers digest at execute, the sweep's replay claim, the signer count at execution and Privy's 400 for a removed
+  member. The `organizationAction` `close` of a `pending` intent is accepted before expiry once the backend's
+  `organization.keyQuorum` changed since prepare (without asking `policy.organization.actor`).
+- Approvals by signature and with MFA: `approve(ticket, approval)` takes `{ authorizationKey: true }`,
+  `{ userId, jwt, mfaToken? }` (Privy's `user_auth`) or `{ userId, signature, timestamp }`.
+  `approvalRequest(ticket)` returns the `PrivyAuthorizationRequest` a member signs (the intent's request, its ID, the
+  app ID and expiry, at a timestamp, with the bytes from `@privy-io/node`'s `formatRequestForAuthorizationSignature`),
+  for exactly the ticket's pending intent. `/browser`: `signCantonPrivyOrganizationApproval({ request, verified,
+generateAuthorizationSignature })` signs it after `verifyCantonPrivyOrganizationTicket` (`verified`): another intent
+  or hash is `SIGNER_PARTY_MISMATCH`, a request older than Privy's 5-minute window `SIGNING_REQUEST_EXPIRED`; only the
+  signature and timestamp go back. `policy.organization.actor` receives `approver` (`{ kind: "authorization-key" }` or
+  `{ kind: "user", userId }`) on `approve`, through the wire op's new `approver` field. The adapter gains
+  `intentAuthorizationRequest` and `listIntentPage`, `authorizeIntent` takes `mfaToken` or `signature`, and intent
+  approvals report every member (`memberUserIds`, `memberAuthorizationPublicKeysDer`). `privyServerWallets` takes
+  `appId` (needed for `approvalRequest`).
 
 ### Developer experience
 

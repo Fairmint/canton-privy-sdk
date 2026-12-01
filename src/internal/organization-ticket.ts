@@ -19,6 +19,10 @@ import {
   describeCantonPrivySigningIntent,
 } from "../core/intent.js";
 import type { CantonPrivyPreparedOperation } from "../core/wire.js";
+import type {
+  PrivyAuthorizationJson,
+  PrivyAuthorizationRequest,
+} from "../core/wire-organization.js";
 import { parseCantonTokenCommand } from "./token-wallet.js";
 import type { CantonTokenCommand } from "../core/token-actions.js";
 import { hasOnlyKeys, isRecord } from "./cip103.js";
@@ -629,4 +633,113 @@ function sameJson(left: unknown, right: unknown): boolean {
     );
   }
   return Object.is(left, right);
+}
+
+/**
+ * A {@link PrivyAuthorizationRequest} read from untrusted JSON (an adapter's answer, or the app server's in a browser):
+ * its exact shape, an intent ID that is one bounded line and the input's own, a JSON body, an `https:` URL and a
+ * base64 payload. Never quotes a value. `INVALID_SIGNING_REQUEST` (`safeContext.reason: "input"`) otherwise.
+ */
+export function readPrivyAuthorizationRequest(
+  value: unknown,
+): PrivyAuthorizationRequest {
+  const bad = () =>
+    invalid(
+      "input",
+      "The approval request is not a Privy authorization request.",
+    );
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ["intentId", "input", "payloadBase64", "signBeforeMs"])
+  ) {
+    throw bad();
+  }
+  const { intentId, input, payloadBase64, signBeforeMs } = value;
+  if (
+    typeof intentId !== "string" ||
+    intentId.length === 0 ||
+    intentId.length > MAX_IDENTIFIER_LENGTH ||
+    /\s/u.test(intentId) ||
+    typeof payloadBase64 !== "string" ||
+    !/^[A-Za-z0-9+/]{4,174764}={0,2}$/u.test(payloadBase64) ||
+    typeof signBeforeMs !== "number" ||
+    !Number.isSafeInteger(signBeforeMs) ||
+    !isRecord(input) ||
+    !hasOnlyKeys(input, [
+      "version",
+      "method",
+      "url",
+      "body",
+      "timestamp",
+      "intent_id",
+      "headers",
+    ])
+  ) {
+    throw bad();
+  }
+  const { method, url, body, timestamp, headers } = input;
+  if (
+    input["version"] !== 1 ||
+    (method !== "POST" &&
+      method !== "PUT" &&
+      method !== "PATCH" &&
+      method !== "DELETE") ||
+    typeof url !== "string" ||
+    url.length > 2_048 ||
+    !url.startsWith("https://") ||
+    !isRecord(body) ||
+    typeof timestamp !== "number" ||
+    !Number.isSafeInteger(timestamp) ||
+    input["intent_id"] !== intentId ||
+    !isRecord(headers) ||
+    !hasOnlyKeys(headers, ["privy-app-id", "privy-request-expiry"]) ||
+    typeof headers["privy-app-id"] !== "string" ||
+    headers["privy-app-id"].length === 0 ||
+    headers["privy-app-id"].length > 128 ||
+    (headers["privy-request-expiry"] !== undefined &&
+      (typeof headers["privy-request-expiry"] !== "string" ||
+        !/^\d{1,16}$/u.test(headers["privy-request-expiry"])))
+  ) {
+    throw bad();
+  }
+  let plainBody: PrivyAuthorizationJson;
+  try {
+    plainBody = JSON.parse(JSON.stringify(body)) as PrivyAuthorizationJson;
+  } catch {
+    throw bad();
+  }
+  const appId = headers["privy-app-id"];
+  const expiry = headers["privy-request-expiry"];
+  return Object.freeze({
+    intentId,
+    input: Object.freeze({
+      version: 1 as const,
+      method,
+      url,
+      body: plainBody,
+      timestamp,
+      intent_id: intentId,
+      headers: Object.freeze({
+        "privy-app-id": appId,
+        ...(typeof expiry === "string"
+          ? { "privy-request-expiry": expiry }
+          : {}),
+      }),
+    }),
+    payloadBase64,
+    signBeforeMs,
+  });
+}
+
+/** The hash a raw-sign request signs (`body.params.hash`), lowercase hex without `0x`, or undefined. */
+export function authorizationRequestHash(
+  request: PrivyAuthorizationRequest,
+): string | undefined {
+  const { body } = request.input;
+  const params =
+    isRecord(body) && isRecord(body["params"]) ? body["params"] : undefined;
+  const hash = params?.["hash"];
+  return typeof hash === "string" && INTENT_HASH_HEX.test(hash)
+    ? hash.toLowerCase().replace(/^0x/u, "")
+    : undefined;
 }

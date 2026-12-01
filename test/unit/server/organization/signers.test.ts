@@ -864,7 +864,7 @@ describe("resumeCantonPrivyOrganizationSigners", () => {
     ).resolves.toMatchObject({ status: "executed" });
   });
 
-  it("supersedes past a rejection Privy refuses for an intent that is no longer pending, and fails on one still pending", async () => {
+  it("supersedes past a rejection Privy refuses, whether the intent ended meanwhile or stays pending (cleanup, not the guarantee)", async () => {
     const env = await signersSetup();
     const transaction = await proposeTransaction(env);
     const ticket = await propose(env);
@@ -885,12 +885,14 @@ describe("resumeCantonPrivyOrganizationSigners", () => {
     again.privy.adapter.rejectIntent.mockRejectedValueOnce(
       new Error("500 privy failed"),
     );
+    // A reject Privy fails is tolerated: the adoption goes ahead, the intent stays pending at Privy and is not reported
+    // superseded; its operation can still never execute (the backend's signers digest), and the sweep closes it.
     await expect(
       resumeCantonPrivyOrganizationSigners({
         ...again.signers(),
         ticket: second,
       }),
-    ).rejects.toMatchObject({ code: "PRIVY_UNAVAILABLE" });
+    ).resolves.toMatchObject({ status: "executed", supersededIntentIds: [] });
     expect(again.privy.intents.get(pendingTransaction.intentId)?.status).toBe(
       "pending",
     );

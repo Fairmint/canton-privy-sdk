@@ -364,10 +364,28 @@ function intentApprovals(details: unknown): PrivyIntentApproval[] {
     keyQuorumId?: string,
   ): PrivyIntentApproval => {
     const approvedMembers = members.filter(signed);
+    // Every member, signed or not, when all are users and keys (a nested quorum's members are not this entry's).
+    const flat = members.every(
+      (member) => member.type === "user" || member.type === "key",
+    );
     return Object.freeze({
       threshold: entryThreshold,
       approved: approvedMembers.length,
       ...(keyQuorumId !== undefined ? { keyQuorumId } : {}),
+      ...(flat
+        ? {
+            memberUserIds: Object.freeze(
+              members
+                .filter((member) => member.type === "user")
+                .map((member) => member.user_id as string),
+            ),
+            memberAuthorizationPublicKeysDer: Object.freeze(
+              members
+                .filter((member) => member.type === "key")
+                .map((member) => member.public_key as string),
+            ),
+          }
+        : {}),
       signedUserIds: Object.freeze(
         approvedMembers
           .filter((member) => member.type === "user")

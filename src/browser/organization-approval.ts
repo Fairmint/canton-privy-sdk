@@ -1,0 +1,152 @@
+/**
+ * A member's approval of an organization proposal, signed in their own browser: no access token leaves the device.
+ * Pure and structural over Privy's `useAuthorizationSignature()` (react-auth and Expo); no server code, no Privy SDK.
+ */
+
+import { CantonPrivyError } from "../core/errors.js";
+import { PRIVY_AUTHORIZATION_SIGNATURE_WINDOW_MS } from "../core/privy-limits.js";
+import type { PrivyAuthorizationRequest } from "../core/wire-organization.js";
+import { isRecord } from "../internal/cip103.js";
+import {
+  authorizationRequestHash,
+  type CantonPrivyOrganizationTicketCheck,
+  readPrivyAuthorizationRequest,
+} from "../internal/organization-ticket.js";
+import { privySignFailureError } from "../internal/privy-decline.js";
+
+/** What {@link signCantonPrivyOrganizationApproval} takes. */
+export interface SignCantonPrivyOrganizationApprovalOptions {
+  /** `server.organization(spec).approvalRequest(ticket)`, as the app's server relayed it: untrusted, checked here. */
+  readonly request: unknown;
+  /**
+   * What `verifyCantonPrivyOrganizationTicket` returned for this proposal, against the intent as read from Privy: the
+   * request must be that intent's, over that hash. Show its `description` to the member before they approve.
+   */
+  readonly verified: CantonPrivyOrganizationTicketCheck;
+  /**
+   * Privy's `useAuthorizationSignature().generateAuthorizationSignature` (`@privy-io/react-auth` or `@privy-io/expo`):
+   * signs the request with the member's own authorization key, after Privy's own prompt (and MFA, when enrolled).
+   */
+  readonly generateAuthorizationSignature: (
+    input: PrivyAuthorizationRequest["input"],
+  ) => Promise<{ readonly signature: string }>;
+  readonly now?: () => number;
+}
+
+/** A member's approval to relay to the app's server: `approve(ticket, { userId, signature, timestamp })`. */
+export interface CantonPrivyOrganizationApprovalSignature {
+  readonly signature: string;
+  /** The signed request's timestamp, in Unix milliseconds: relay it unchanged. */
+  readonly timestamp: number;
+}
+
+/**
+ * Signs a member's approval of an organization proposal in their browser: verify, then sign, then relay only the
+ * signature. Call it after `verifyCantonPrivyOrganizationTicket` checked the ticket against the intent read from Privy
+ * (pass its result as `verified`), and once the member chose to approve what its `description` says.
+ *
+ * Refuses before anything is signed: a request that is not a Privy authorization request (`INVALID_SIGNING_REQUEST`);
+ * one for another intent, another method or another hash than `verified` (`SIGNER_PARTY_MISMATCH`, so an approval
+ * never signs anything the member did not see); a request past its `signBeforeMs` or a proposal past its expiry, or a
+ * request timestamped more than 5 minutes from this device's clock (`SIGNING_REQUEST_EXPIRED`: ask the server for a
+ * fresh request). A member who cancels Privy's prompt or MFA, or a Privy refusal, is the error Privy's failure maps to
+ * (`USER_REJECTED`, `PRIVY_MFA_REQUIRED`, `PRIVY_MFA_FAILED`, ...), outcome `not-submitted`.
+ */
+export async function signCantonPrivyOrganizationApproval(
+  options: SignCantonPrivyOrganizationApprovalOptions,
+): Promise<CantonPrivyOrganizationApprovalSignature> {
+  if (
+    !isRecord(options as unknown) ||
+    typeof options.generateAuthorizationSignature !== "function"
+  ) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "signCantonPrivyOrganizationApproval takes { request, verified, generateAuthorizationSignature }.",
+    );
+  }
+  const request = readPrivyAuthorizationRequest(options.request);
+  const verified = readVerified(options.verified);
+  const mismatch = (reason: "intent" | "hash", message: string) =>
+    new CantonPrivyError("SIGNER_PARTY_MISMATCH", "verify", message, {
+      safeContext: { reason },
+    });
+  if (request.intentId !== verified.intentId) {
+    throw mismatch(
+      "intent",
+      "The approval request is for another intent than the verified ticket's.",
+    );
+  }
+  if (
+    request.input.method !== "POST" ||
+    authorizationRequestHash(request) !== verified.hashHex
+  ) {
+    throw mismatch(
+      "hash",
+      "The approval request does not sign the verified ticket's hash.",
+    );
+  }
+  const now = (options.now ?? Date.now)();
+  if (
+    now >= request.signBeforeMs ||
+    now >= verified.expiresAtMs ||
+    Math.abs(now - request.input.timestamp) >
+      PRIVY_AUTHORIZATION_SIGNATURE_WINDOW_MS
+  ) {
+    throw new CantonPrivyError(
+      "SIGNING_REQUEST_EXPIRED",
+      "verify",
+      "The approval request or its proposal expired, or this device's clock is far from the server's; ask for a fresh request.",
+      { safeContext: { reason: "expired" } },
+    );
+  }
+  let signed: unknown;
+  try {
+    signed = await options.generateAuthorizationSignature(request.input);
+  } catch (error) {
+    throw privySignFailureError(error);
+  }
+  const signature = isRecord(signed) ? signed["signature"] : undefined;
+  if (
+    typeof signature !== "string" ||
+    !/^[A-Za-z0-9+/]{1,1024}={0,2}$/u.test(signature)
+  ) {
+    throw new CantonPrivyError(
+      "PRIVY_INVALID_RESPONSE",
+      "raw-sign",
+      "Privy returned an invalid authorization signature.",
+    );
+  }
+  return Object.freeze({ signature, timestamp: request.input.timestamp });
+}
+
+/** The verified ticket's intent, hash (lowercase hex) and expiry, from either kind of check. */
+function readVerified(value: unknown): {
+  readonly intentId: string;
+  readonly hashHex: string;
+  readonly expiresAtMs: number;
+} {
+  const kind = isRecord(value) ? value["kind"] : undefined;
+  const intentId = isRecord(value) ? value["intentId"] : undefined;
+  const hash = isRecord(value)
+    ? kind === "transaction"
+      ? value["hashHex"]
+      : value["multiHashHex"]
+    : undefined;
+  const expiresAtMs = isRecord(value) ? value["expiresAtMs"] : undefined;
+  if (
+    (kind !== "transaction" && kind !== "party") ||
+    typeof intentId !== "string" ||
+    typeof hash !== "string" ||
+    !/^[0-9a-f]{64}(?:[0-9a-f]{4})?$/u.test(hash) ||
+    typeof expiresAtMs !== "number"
+  ) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "verified must be what verifyCantonPrivyOrganizationTicket returned.",
+      { safeContext: { reason: "input" } },
+    );
+  }
+  return { intentId, hashHex: hash, expiresAtMs };
+}

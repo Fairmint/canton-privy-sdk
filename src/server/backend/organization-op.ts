@@ -22,11 +22,19 @@ import type {
   CantonPrivyOrganizationOperationKind,
 } from "../../core/policy-types.js";
 
+/** Whose approval an `approve` is, as `policy.organization.actor` receives it (`approver`). */
+export type CantonPrivyOrganizationApprover =
+  | { readonly kind: "authorization-key" }
+  | { readonly kind: "user"; readonly userId: string };
+
 /** The `policy.organization.actor` hook: exactly true, or 4100 with `submitted: false`. */
 export async function assertActor<TAuth>(
   ctx: BackendContext<TAuth>,
   org: NonNullable<BackendContext<TAuth>["organization"]>,
-  input: CantonPrivyOrganizationActorInput<TAuth>,
+  input: CantonPrivyOrganizationActorInput<TAuth> & {
+    // TODO(H2): `approver?` belongs in CantonPrivyOrganizationActorInput (src/core/policy-types.ts); passed here until then.
+    readonly approver?: CantonPrivyOrganizationApprover;
+  },
 ): Promise<void> {
   const { fail } = ctx;
   let allowed: unknown;
@@ -179,9 +187,16 @@ export async function organizationAction<TAuth>(
     ...(action === "close" ? ["payloadHex", "intentStatus"] : []),
   ];
   const kindParam = isRecord(params) ? params["kind"] : undefined;
+  const approverParam = isRecord(params) ? params["approver"] : undefined;
+  const approver = readApprover(approverParam);
   if (
     !isRecord(params) ||
-    !hasOnlyKeys(params, [...fields, "kind"]) ||
+    !hasOnlyKeys(params, [
+      ...fields,
+      "kind",
+      ...(action === "approve" ? ["approver"] : []),
+    ]) ||
+    (approverParam !== undefined && approver === undefined) ||
     (kindParam !== undefined &&
       kindParam !== "party" &&
       kindParam !== "transaction") ||
@@ -197,7 +212,7 @@ export async function organizationAction<TAuth>(
     )
   ) {
     throw badParams(
-      "organizationAction takes { action: approve | reject | inspect, operationId, requestId, bindingToken, kind?: transaction | party }, or { action: close, operationId, requestId, bindingToken, payloadHex, intentStatus, kind? }.",
+      "organizationAction takes { action: approve | reject | inspect, operationId, requestId, bindingToken, kind?: transaction | party, approver? (approve only) }, or { action: close, operationId, requestId, bindingToken, payloadHex, intentStatus, kind? }.",
     );
   }
   const kind: CantonPrivyOrganizationOperationKind =
@@ -249,6 +264,7 @@ export async function organizationAction<TAuth>(
       action,
       kind,
       operationId: inspected.operation.operationId,
+      ...(approver !== undefined ? { approver } : {}),
     });
   }
   return {
@@ -262,6 +278,28 @@ export async function organizationAction<TAuth>(
       ? { claimed: true as const }
       : {}),
   };
+}
+
+/** The `approve` action's `approver`: the app's key, or a member's Privy user ID (bounded, one line); else undefined. */
+function readApprover(
+  value: unknown,
+): CantonPrivyOrganizationApprover | undefined {
+  if (!isRecord(value)) return undefined;
+  if (hasOnlyKeys(value, ["kind"]) && value["kind"] === "authorization-key") {
+    return Object.freeze({ kind: "authorization-key" });
+  }
+  const userId = value["userId"];
+  if (
+    hasOnlyKeys(value, ["kind", "userId"]) &&
+    value["kind"] === "user" &&
+    typeof userId === "string" &&
+    userId.length > 0 &&
+    userId.length <= 256 &&
+    !/[\s]/u.test(userId)
+  ) {
+    return Object.freeze({ kind: "user", userId });
+  }
+  return undefined;
 }
 
 /**
@@ -308,7 +346,8 @@ export async function alreadyClaimed<TAuth>(
  * Closes an organization operation whose Privy intent ended unsigned (`organizationAction` `close`): the binding
  * token must be this backend's, this account's and an organization operation's (expired or not), and `payloadHex`,
  * the hash the intent was over, must be its payload. For an intent still `pending` or `processing` (it may yet be
- * signed), the authenticated operation must have expired by this backend's clock. Then the operation is claimed in the replay store, as an execute
+ * signed), the authenticated operation must have expired by this backend's clock, or the organization's signers must
+ * have changed since it was prepared (it can never execute then). Then the operation is claimed in the replay store, as an execute
  * would claim it. Only a first claim proves no execute was ever accepted for it (and none can be any more): that is
  * the only answer that says nothing was submitted. Already claimed (an execute through another signature, or an
  * earlier close: the store cannot tell which), or a claim the store failed to answer, is -32002. The backend cannot
@@ -367,22 +406,17 @@ export async function closeOrganizationOperation<TAuth>(
           refusal = badParams(
             "The intent is not over the prepared operation's payload.",
           );
-        } else if (
-          (intentStatus === "pending" || intentStatus === "processing") &&
-          now() < Date.parse(operation.expiresAt)
-        ) {
-          // A pending intent may still be signed: only the authenticated operation's own expiry, by this backend's
-          // clock, ends it. Never the caller's word, so a live operation is never closed.
-          refusal = badParams(
-            "The prepared operation has not expired, so a pending intent cannot close it.",
-          );
         }
         if (refusal !== undefined) throw refusal;
-        // An executed intent the SDK refused to submit (the current signers did not approve it): once the
-        // organization's signers changed since prepare, it can never execute (`execute` would close it too), so it
-        // closes without asking, as an expired one does. Otherwise it is the caller's word, as below.
+        const live =
+          (intentStatus === "pending" || intentStatus === "processing") &&
+          now() < Date.parse(operation.expiresAt);
+        // An executed intent the SDK refused to submit (the current signers did not approve it), or a pending one
+        // opened under the old signers (the sweep): once the organization's signers changed since prepare, it can
+        // never execute (`execute` would close it too), so it closes without asking, as an expired one does. Otherwise
+        // an executed one is the caller's word, as below.
         let changed = false;
-        if (intentStatus === "executed") {
+        if (intentStatus === "executed" || live) {
           try {
             changed = await signersChanged(
               ctx,
@@ -396,6 +430,15 @@ export async function closeOrganizationOperation<TAuth>(
             refusal = error;
             throw error;
           }
+        }
+        if (live && !changed) {
+          // A pending intent may still be signed: only the authenticated operation's own expiry, by this backend's
+          // clock, or a change of the organization's signers ends it. Never the caller's word, so a live operation is
+          // never closed.
+          refusal = badParams(
+            "The prepared operation has not expired and its signers are current, so a pending intent cannot close it.",
+          );
+          throw refusal;
         }
         if (!changed && now() < Date.parse(operation.expiresAt)) {
           // A live operation ended unsigned on the caller's word alone (the backend cannot ask Privy): the

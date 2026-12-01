@@ -1809,7 +1809,7 @@ describe("approval over time (Privy intents)", () => {
       error: {
         code: -32602,
         message:
-          "The prepared operation has not expired, so a pending intent cannot close it.",
+          "The prepared operation has not expired and its signers are current, so a pending intent cannot close it.",
         data: { submitted: false },
       },
     });

@@ -53,3 +53,10 @@ export function boundedRetryAfterMs(
     ? undefined
     : Math.min(Math.ceil(ms), PRIVY_RETRY_AFTER_MAX_MS);
 }
+
+/**
+ * How far an intent authorization signature's `timestamp` may be from Privy's clock: Privy refuses one more than 5
+ * minutes off. The SDK refuses a relayed signature outside this window before asking Privy, and gives a member this
+ * long to sign an approval request (`signBeforeMs`).
+ */
+export const PRIVY_AUTHORIZATION_SIGNATURE_WINDOW_MS = 5 * 60_000;

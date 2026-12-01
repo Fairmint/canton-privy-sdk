@@ -338,6 +338,7 @@ export async function approveCantonPrivyOrganizationParty<TAuth>(
       "approve",
       options.signal,
       "party",
+      approver.approver,
     );
     // Read first: the member approves exactly this wallet's intent for exactly the authenticated hash, never another.
     const current = await readIntent(org, ticket, options.signal);
@@ -347,7 +348,7 @@ export async function approveCantonPrivyOrganizationParty<TAuth>(
     const record = await authorizeIntentFor(
       org,
       ticket,
-      approver,
+      approver.adapter,
       options.signal,
     );
     return organizationPartyStatus(org, ticket, record, options.signal);
@@ -384,7 +385,7 @@ export async function rejectCantonPrivyOrganizationParty<TAuth>(
 }
 
 /** Opens the wallet and the party a stored party ticket names, and checks the ticket against them. */
-async function openOrganizationParty<TAuth>(
+export async function openOrganizationParty<TAuth>(
   options: CantonPrivyOrganizationPartyOptions<TAuth> & {
     readonly ticket: CantonPrivyOrganizationPartyTicket;
   },

@@ -7,6 +7,7 @@ import type { ServerWalletConfig } from "../../../src/server/managed/types.js";
 import {
   PrivyClient,
   formatRequestForAuthorizationSignature,
+  generateAuthorizationSignature,
   generateP256KeyPair,
   type IntentResponse,
   type KeyQuorum,
@@ -24,6 +25,7 @@ import {
   createPrivyNodeOrganizationQuorum,
   privyNodeAuthorizationKey,
   type PrivyNodeClient,
+  type PrivyNodeIntents,
 } from "../../../src/privy-node.js";
 import { createPrivyNodeServerWalletAdapter } from "../../../src/privy-node/wallet-adapter.js";
 import {
@@ -1721,8 +1723,12 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
         approved: 1,
         signedUserIds: ["did:privy:a"],
         signedAuthorizationPublicKeysDer: [],
+        // Every member of a flat entry, signed or not: what the sweep compares with the current signers.
+        memberUserIds: ["did:privy:a", "did:privy:b"],
+        memberAuthorizationPublicKeysDer: ["pk-1"],
       },
       {
+        // An entry naming nested quorums reports no member list: such an intent reads as opened under other signers.
         threshold: 2,
         approved: 2,
         signedUserIds: [],
@@ -2698,6 +2704,8 @@ describe("organization signers over a fake Privy API", () => {
           approved: 0,
           signedUserIds: [],
           signedAuthorizationPublicKeysDer: [],
+          memberUserIds: ["alice", "bob"],
+          memberAuthorizationPublicKeysDer: [],
         },
       ],
     });
@@ -2909,11 +2917,12 @@ describe("organization signers over a fake Privy API", () => {
           updateKeyQuorum: s.client
             .intents()
             .updateKeyQuorum.bind(s.client.intents()),
-          async *list() {
+          // Iterated only (every page): the flood is never awaited as one page here.
+          list: async function* () {
             for (let index = 0; index <= 1_000; index += 1) {
               yield intent(index) as unknown as IntentResponse;
             }
-          },
+          } as unknown as PrivyNodeIntents["list"],
         }),
       },
       authorizationContext: s.authorizationContext,
@@ -3347,5 +3356,199 @@ describe("createPrivyNodeServerWalletAdapter options", () => {
       typeof createPrivyNodeOrganizationQuorum
     >[0]["client"] = client;
     expect(typeof organizationClient.policies).toBe("function");
+  });
+});
+
+describe("approvals by signature and with MFA over a fake Privy API", () => {
+  /** The adapter with the app ID, as `privyServerWallets(client, { authorizationKey, appId })` builds it. */
+  function withAppId(s: OrgEnv): ServerWalletConfig {
+    return {
+      ...s.wallet,
+      privy: createPrivyNodeServerWalletAdapter({
+        client: s.client,
+        authorizationContext: s.authorizationContext,
+        appId: APP_ID,
+      }),
+    };
+  }
+
+  it("builds the exact request Privy verifies: a member's own key signs it, and the signature alone approves", async () => {
+    const s = await orgSetup({ users: 2 });
+    const [alice, bob] = s.members as [FakeUser, FakeUser];
+    await s.onboard();
+    const wallet = withAppId(s);
+    const ticket = await pendingTicket(s.propose("by-signature-1", wallet));
+    const timestamp = Date.now();
+    const { intent, request } = await wallet.privy.intentAuthorizationRequest!({
+      intentId: ticket.intentId,
+      timestamp,
+    });
+    expect(intent).toMatchObject({
+      intentId: ticket.intentId,
+      status: "pending",
+    });
+    expect(request).toMatchObject({
+      intentId: ticket.intentId,
+      input: {
+        version: 1,
+        method: "POST",
+        url: `${API_URL}/v1/wallets/${s.api.wallets[0]!.id}/raw_sign`,
+        body: { params: { hash: `0x${ticket.prepared.payloadHex}` } },
+        timestamp,
+        intent_id: ticket.intentId,
+        headers: {
+          "privy-app-id": APP_ID,
+          "privy-request-expiry": expect.any(String),
+        },
+      },
+      signBeforeMs: timestamp + 5 * 60_000,
+    });
+    // The payload is @privy-io/node's own serialization of the input.
+    expect(Buffer.from(request.payloadBase64, "base64")).toEqual(
+      Buffer.from(
+        formatRequestForAuthorizationSignature(
+          JSON.parse(JSON.stringify(request.input)),
+        ),
+      ),
+    );
+    // Alice signs in her browser with her own authorization key; only the signature and timestamp come back.
+    const signature = generateAuthorizationSignature({
+      authorizationPrivateKey: alice.privateKey,
+      input: Uint8Array.from(Buffer.from(request.payloadBase64, "base64")),
+    });
+    const exchanged = s.api.calls(
+      "POST",
+      /^\/v1\/wallets\/authenticate$/u,
+    ).length;
+    await expect(
+      approveCantonPrivyOrganizationTransaction({
+        ...s.base(alice.userId, wallet),
+        ticket,
+        approval: { userId: alice.userId, signature, timestamp },
+      }),
+    ).resolves.toMatchObject({ status: "pending", signed: 1, required: 2 });
+    const authorizations = s.api.calls("POST", /\/authorize$/u);
+    expect(authorizations.at(-1)?.body).toEqual({ signature, timestamp });
+    // No JWT exchange happened for her approval.
+    expect(s.api.calls("POST", /^\/v1\/wallets\/authenticate$/u)).toHaveLength(
+      exchanged,
+    );
+
+    // Bob approves with his token and MFA token (Privy's user_auth): the MFA token rides on the JWT exchange.
+    await expect(
+      approveCantonPrivyOrganizationTransaction({
+        ...s.base(bob.userId, wallet),
+        ticket,
+        approval: { userId: bob.userId, jwt: bob.jwt, mfaToken: "mfa-123" },
+      }),
+    ).resolves.toMatchObject({ status: "executed" });
+    const exchanges = s.api.calls("POST", /^\/v1\/wallets\/authenticate$/u);
+    expect(exchanges.at(-1)?.headers.get("privy-mfa-token")).toBe("mfa-123");
+    expect(s.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
+  it("a signature over another intent's request is refused by Privy and counts nothing", async () => {
+    const s = await orgSetup({ users: 2 });
+    const [alice] = s.members as [FakeUser, FakeUser];
+    await s.onboard();
+    const wallet = withAppId(s);
+    const first = await pendingTicket(s.propose("by-signature-a", wallet));
+    const second = await pendingTicket(s.propose("by-signature-b", wallet));
+    const timestamp = Date.now();
+    const { request } = await wallet.privy.intentAuthorizationRequest!({
+      intentId: first.intentId,
+      timestamp,
+    });
+    const signature = generateAuthorizationSignature({
+      authorizationPrivateKey: alice.privateKey,
+      input: Uint8Array.from(Buffer.from(request.payloadBase64, "base64")),
+    });
+    await expect(
+      approveCantonPrivyOrganizationTransaction({
+        ...s.base(alice.userId, wallet),
+        ticket: second,
+        approval: { userId: alice.userId, signature, timestamp },
+      }),
+    ).rejects.toBeInstanceOf(CantonPrivyError);
+    expect(s.api.intents.get(second.intentId)?.signers.size).toBe(0);
+  });
+
+  it("needs the app ID for an approval request, and refuses a malformed approval before any request", async () => {
+    const s = await orgSetup({ users: 1 });
+    await s.onboard();
+    const ticket = await pendingTicket(s.propose("no-app-id"));
+    await expect(
+      s.privy.intentAuthorizationRequest!({
+        intentId: ticket.intentId,
+        timestamp: Date.now(),
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    const before = s.api.requests.length;
+    for (const input of [
+      {
+        intentId: ticket.intentId,
+        userJwt: "jwt",
+        signature: { signature: "c2ln", timestamp: 1 },
+      },
+      { intentId: ticket.intentId, mfaToken: "mfa" },
+      { intentId: ticket.intentId, signature: { signature: "", timestamp: 1 } },
+    ]) {
+      await expect(
+        s.privy.authorizeIntent!(input as never),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    }
+    expect(s.api.requests.length).toBe(before);
+    expect(() =>
+      createPrivyNodeServerWalletAdapter({
+        client: s.client,
+        authorizationContext: s.authorizationContext,
+        appId: "not an app id",
+      }),
+    ).toThrow(CantonPrivyError);
+  });
+});
+
+describe("intent pages and members over a fake Privy API", () => {
+  it("lists one page newest first with Privy's cursor, and keeps an intent's members as they were when it was opened", async () => {
+    const s = await orgSetup({ users: 2, threshold: 1 });
+    await s.onboard();
+    s.api.state.pageSize = 1;
+    const first = await pendingTicket(s.propose("page-1"));
+    const second = await pendingTicket(s.propose("page-2"));
+    const walletId = s.api.wallets[0]!.id;
+    const page = await s.privy.listIntentPage!({
+      resourceId: walletId,
+      intentType: "RAW_SIGN",
+      status: "pending",
+    });
+    expect(page.intents).toHaveLength(1);
+    expect(page.next).toBe("1");
+    const listing = s.api.calls("GET", /^\/v1\/intents$/u).at(-1)!;
+    expect(Object.fromEntries(listing.search)).toEqual({
+      resource_id: walletId,
+      intent_type: "RAW_SIGN",
+      status: "pending",
+      sort_by: "created_at_desc",
+    });
+    const next = await s.privy.listIntentPage!({
+      resourceId: walletId,
+      intentType: "RAW_SIGN",
+      status: "pending",
+      cursor: page.next!,
+    });
+    expect(next.next).toBeUndefined();
+    expect(
+      [...page.intents, ...next.intents]
+        .map((intent) => intent.intentId)
+        .sort(),
+    ).toEqual([first.intentId, second.intentId].sort());
+    // Bob leaves the quorum at Privy: the open intent still names him (unsigned), as Privy does live.
+    const quorum = s.api.quorums.get(s.organization.keyQuorum.keyQuorumId)!;
+    quorum.user_ids = [s.members[0]!.userId];
+    const read = await s.privy.getIntent!({ intentId: first.intentId });
+    expect(read.intentType === "RAW_SIGN" && read.approvals[0]).toMatchObject({
+      memberUserIds: ["alice", "bob"],
+      signedUserIds: [],
+    });
   });
 });

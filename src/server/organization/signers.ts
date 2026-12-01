@@ -33,6 +33,7 @@ import {
   signersStatus,
   updateTarget,
 } from "./signers-intent.js";
+import type { AdapterApproval } from "./approval.js";
 import {
   type CantonPrivyOrganizationApproval,
   MIN_ORGANIZATION_TTL_MS,
@@ -327,10 +328,9 @@ export async function approveCantonPrivyOrganizationSigners(
     ...(signal ? { signal } : {}),
   });
   assertSignersWallet(resolved.wallet, ticket);
-  let approver:
-    { readonly authorizationKeyRef: string } | { readonly userJwt: string };
+  let approver: AdapterApproval;
   if ("userId" in approval) {
-    approver = { userJwt: approval.jwt };
+    approver = approval.adapter;
   } else {
     if (!resolved.appKeyIsQuorumMember) {
       throw new CantonPrivyError(

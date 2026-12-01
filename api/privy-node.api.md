@@ -15,7 +15,7 @@
 - `verifyPrivyRequest` (function)
 - `verifyPrivyWebhook` (function)
 
-## Type exports (34)
+## Type exports (35)
 
 - `CantonPrivyAuthorizationKey`
 - `CantonPrivyIntentWebhookType`
@@ -37,6 +37,7 @@
 - `PrivyNodeOrganizationQuorumOptions`
 - `PrivyNodePage`
 - `PrivyNodePolicies`
+- `PrivyNodeRequestFormatter`
 - `PrivyNodeRequestOptions`
 - `PrivyNodeUsers`
 - `PrivyNodeUtils`

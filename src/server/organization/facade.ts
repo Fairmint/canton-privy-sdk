@@ -14,7 +14,10 @@ import {
   CantonPrivyError,
   type CantonPrivyErrorCode,
 } from "../../core/errors.js";
+import type { PrivyAuthorizationRequest } from "../../core/wire-organization.js";
 import {
+  CantonProviderError,
+  CIP103_ERROR_CODES,
   toCantonPrivyError,
   withCantonPrivyErrors,
 } from "../../core/rpc-errors.js";
@@ -29,10 +32,12 @@ import type {
   CantonPrivyServerWalletSpec,
   PrivyKeyQuorumOwner,
 } from "../managed/types.js";
+import type { CantonPrivyOrganizationApproval } from "./approval.js";
 import {
   approveCantonPrivyOrganizationParty,
   type CantonPrivyOrganizationPartyStatus,
   type CantonPrivyOrganizationPartyTicket,
+  openOrganizationParty,
   proposeCantonPrivyOrganizationParty,
   rejectCantonPrivyOrganizationParty,
   resumeCantonPrivyOrganizationParty,
@@ -41,6 +46,16 @@ import {
   checkOrganizationSubmission,
   organizationDeadline,
 } from "./proposal.js";
+import { openSigners, parseSignersTicket } from "./signers-intent.js";
+import {
+  type CantonPrivyOrganizationIntentPage,
+  type CantonPrivyOrganizationListIntentsOptions,
+  closeStaleProposal,
+  listOrganizationIntents,
+  operationApprovalRequest,
+  preparedUnderOtherSigners,
+  signersApprovalRequest,
+} from "./sweep.js";
 import {
   approveCantonPrivyOrganizationSigners,
   type CantonPrivyOrganizationSignersActorInput,
@@ -57,7 +72,9 @@ import {
   type OrganizationTransactionStatus,
 } from "./status.js";
 import {
+  isClaimedError,
   organizationTicketKind,
+  parseOrganizationTicket,
   type CantonPrivyOrganizationTicket,
   type CantonPrivyOrganizationTransactionTicket,
 } from "./ticket.js";
@@ -67,7 +84,6 @@ import type {
 } from "./token-actions.js";
 import {
   approveCantonPrivyOrganizationTransaction,
-  type CantonPrivyOrganizationApproval,
   openCantonPrivyOrganizationIntent,
   prepareCantonPrivyOrganizationTransaction,
   rejectCantonPrivyOrganizationTransaction,
@@ -76,6 +92,7 @@ import {
 import {
   type CantonPrivyOrganizationWallet,
   createCantonPrivyOrganizationWallet,
+  openOrganization,
 } from "./wallet.js";
 
 /**
@@ -237,6 +254,41 @@ export type CantonPrivyOrganizationStatus =
       readonly code: CantonPrivyErrorCode;
     };
 
+/** What {@link CantonPrivyOrganization.resumeByIntent} takes. */
+export interface CantonPrivyOrganizationResumeOptions extends CantonPrivyOrganizationCallOptions {
+  /** Privy's intent ID, from a verified webhook delivery (`verifyPrivyWebhook`) or a sweep (`listIntents`). */
+  readonly intentId: string;
+  /**
+   * The app's stored ticket for this intent (every ticket names its `intentId`), or null when it has none: not one of
+   * this organization's proposals, or one this app never stored.
+   */
+  readonly loadTicket: (
+    intentId: string,
+  ) =>
+    | CantonPrivyOrganizationTicket
+    | null
+    | undefined
+    | Promise<CantonPrivyOrganizationTicket | null | undefined>;
+}
+
+/**
+ * What {@link CantonPrivyOrganization.resumeByIntent} found: no ticket for the intent (`found: false`, nothing done), or
+ * the proposal's status. `{ state: "claimed" }`: another call (a concurrent `status`, `approve`, webhook delivery or
+ * sweep) already executed or closed the proposal, and its answer is the one to keep; look an executed transaction up by
+ * `ticket.prepared.requestId` if that answer was lost.
+ */
+export type CantonPrivyOrganizationResumeResult =
+  | { readonly found: false }
+  | {
+      readonly found: true;
+      readonly ticket: CantonPrivyOrganizationTicket;
+      readonly status: CantonPrivyOrganizationResumedStatus;
+    };
+
+/** A resumed proposal's status: {@link CantonPrivyOrganizationStatus}, or claimed by another call. */
+export type CantonPrivyOrganizationResumedStatus =
+  CantonPrivyOrganizationStatus | { readonly state: "claimed" };
+
 /**
  * An organization bound to its server, acting in process (the server's `writes` is not asked; its account,
  * organization actor and command policy are).
@@ -265,6 +317,42 @@ export interface CantonPrivyOrganization<TCaller = unknown> {
     approval: CantonPrivyOrganizationApproval,
     options?: CantonPrivyOrganizationCallOptions,
   ): Promise<CantonPrivyOrganizationStatus>;
+  /**
+   * The exact request a member signs to approve the proposal in their own browser (`signCantonPrivyOrganizationApproval`
+   * in `/browser`, after `verifyCantonPrivyOrganizationTicket`), read from Privy's intent, which must be the ticket's
+   * and pending (`STATE_CONFLICT` otherwise). Relay back only the signature and its timestamp, to
+   * `approve(ticket, { userId, signature, timestamp })`, within 5 minutes (`signBeforeMs`). Recommended over relaying
+   * a member's access token. Needs the adapter's `intentAuthorizationRequest` (`privyServerWallets(client, {
+   * authorizationKey, appId })`). Asks no hook: approving is asked at `approve`.
+   */
+  approvalRequest(
+    ticket: CantonPrivyOrganizationTicket,
+    options?: CantonPrivyOrganizationCallOptions,
+  ): Promise<PrivyAuthorizationRequest>;
+  /**
+   * Resumes the proposal behind a Privy intent, for a webhook route (`intent.*` deliveries from `verifyPrivyWebhook`)
+   * or a sweep: loads the app's ticket, then answers as {@link status} does, re-reading the intent from Privy (a
+   * delivery's payload is never trusted): an executed intent still needs the current signers' approvals, counted
+   * canonically, before it executes, and a failed one with Privy's 400 is `PRIVY_POLICY_DENIED`. Idempotent with
+   * concurrent `status`, `approve` and other deliveries through the backend's replay claim: the proposal executes or
+   * closes once, and the other callers get `{ state: "claimed" }`. A pending transaction or party proposal prepared
+   * under other signers than the organization's current ones is closed in the replay store (it can never execute) and
+   * its intent rejected at Privy (cleanup that may fail), answering `failed` with `STATE_CONFLICT`.
+   */
+  resumeByIntent(
+    options: CantonPrivyOrganizationResumeOptions,
+  ): Promise<CantonPrivyOrganizationResumeResult>;
+  /**
+   * The organization's Privy intents, newest first, a page at a time (`next`): its transactions and party (`signature`)
+   * then its signers changes (`signers`), each counted against the current signers. Intents opened under other signers
+   * are omitted unless `includeSuperseded`; intents that expired more than 72 hours ago are left out. A sweep (a cron:
+   * Privy sends no webhook when an intent expires) walks every page with `includeSuperseded: true` and calls
+   * {@link resumeByIntent} for each, which closes the expired and superseded ones. Needs the adapter's
+   * `listIntentPage`.
+   */
+  listIntents(
+    options?: CantonPrivyOrganizationListIntentsOptions,
+  ): Promise<CantonPrivyOrganizationIntentPage>;
   /** Rejects the proposal at Privy (and closes it at the server), so it can never execute. */
   reject(
     ticket: CantonPrivyOrganizationTicket,
@@ -655,8 +743,193 @@ export function createOrganizationFacade<TCaller>(
       withCantonPrivyErrors(() =>
         recoverCantonPrivyOrganizationSigners({ ...call(options), wallet }),
       ),
+
+    approvalRequest: (ticket, options) =>
+      withCantonPrivyErrors(async () => {
+        const { signal } = call(options);
+        switch (organizationTicketKind(ticket)) {
+          case "transaction": {
+            const org = await openOrganization(
+              { ...transactionOptions(), ...call(options) },
+              ["getIntent", "intentAuthorizationRequest"],
+            );
+            return operationApprovalRequest(
+              org,
+              parseOrganizationTicket(ticket, org),
+              "transaction",
+              signal,
+            );
+          }
+          case "party": {
+            const { org, ticket: parsed } = await openOrganizationParty(
+              {
+                ...partyOptions(),
+                ...call(options),
+                ticket: ticket as CantonPrivyOrganizationPartyTicket,
+              },
+              ["getIntent", "intentAuthorizationRequest"],
+            );
+            return operationApprovalRequest(org, parsed, "party", signal);
+          }
+          case "signers": {
+            const ctx = openSigners(signersOptions(), [
+              "getIntent",
+              "intentAuthorizationRequest",
+            ]);
+            return signersApprovalRequest(
+              ctx.spec,
+              parseSignersTicket(ticket, ctx, true),
+              ctx.now,
+              signal,
+            );
+          }
+        }
+      }),
+
+    listIntents: (options) =>
+      withCantonPrivyErrors(() =>
+        listOrganizationIntents(wallet, options ?? {}, now),
+      ),
+
+    resumeByIntent: (options) =>
+      withCantonPrivyErrors(async () => {
+        if (
+          !isRecord(options as unknown) ||
+          !hasOnlyKeys(options as never, [
+            "intentId",
+            "loadTicket",
+            "signal",
+          ]) ||
+          typeof options.loadTicket !== "function"
+        ) {
+          throw invalid(
+            "resumeByIntent takes { intentId, loadTicket, signal? }.",
+          );
+        }
+        const { intentId } = options;
+        // A delivery's intent ID is never quoted back.
+        if (
+          typeof intentId !== "string" ||
+          intentId.length === 0 ||
+          intentId.length > 512 ||
+          /\s/u.test(intentId)
+        ) {
+          throw invalid("intentId must be a Privy intent ID.");
+        }
+        const ticket = await options.loadTicket(intentId);
+        if (ticket === null || ticket === undefined) {
+          return Object.freeze({ found: false as const });
+        }
+        const kind = organizationTicketKind(ticket);
+        if (ticket.intentId !== intentId) {
+          throw invalid("loadTicket returned another intent's ticket.");
+        }
+        const found = (
+          status: CantonPrivyOrganizationResumedStatus,
+        ): CantonPrivyOrganizationResumeResult =>
+          Object.freeze({ found: true as const, ticket, status });
+        let status: CantonPrivyOrganizationStatus;
+        try {
+          status = await facade.status(ticket, options);
+        } catch (error) {
+          if (
+            kind !== "signers" &&
+            (await claimedElsewhere(error, () =>
+              facade.status(ticket, options),
+            ))
+          ) {
+            return found(Object.freeze({ state: "claimed" as const }));
+          }
+          throw error;
+        }
+        if (status.state === "pending" && kind !== "signers") {
+          const prepared = (ticket as CantonPrivyOrganizationTransactionTicket)
+            .prepared;
+          if (
+            wallet.keyQuorum !== undefined &&
+            (await preparedUnderOtherSigners(prepared, wallet.keyQuorum))
+          ) {
+            const closed =
+              kind === "transaction"
+                ? await closeStaleTransaction(
+                    ticket as CantonPrivyOrganizationTransactionTicket,
+                    options.signal,
+                  )
+                : await closeStaleParty(
+                    ticket as CantonPrivyOrganizationPartyTicket,
+                    options.signal,
+                  );
+            if (closed) {
+              return found(
+                Object.freeze({
+                  state: "failed" as const,
+                  code: "STATE_CONFLICT" as const,
+                }),
+              );
+            }
+          }
+        }
+        return found(status);
+      }),
+  };
+
+  const closeStaleTransaction = async (
+    ticket: CantonPrivyOrganizationTransactionTicket,
+    signal: AbortSignal | undefined,
+  ): Promise<boolean> => {
+    const org = await openOrganization(
+      { ...transactionOptions(), ...(signal ? { signal } : {}) },
+      ["getIntent", "rejectIntent"],
+    );
+    return closeStaleProposal(
+      org,
+      parseOrganizationTicket(ticket, org),
+      "transaction",
+      signal,
+    );
+  };
+  const closeStaleParty = async (
+    ticket: CantonPrivyOrganizationPartyTicket,
+    signal: AbortSignal | undefined,
+  ): Promise<boolean> => {
+    const { org, ticket: parsed } = await openOrganizationParty(
+      { ...partyOptions(), ...(signal ? { signal } : {}), ticket },
+      ["getIntent", "rejectIntent"],
+    );
+    return closeStaleProposal(org, parsed, "party", signal);
   };
   return Object.freeze(facade);
+}
+
+/**
+ * Did another call claim the proposal's operation (execute or close it) before this one? The replay store's claim,
+ * as the backend reports it: `error` (or its cause) is the store's claimed refusal, or a -32002 after which `recheck`
+ * (a fresh status) finds the claim. Without the store's read-only `isClaimed`, a -32002 stays as it is.
+ */
+async function claimedElsewhere(
+  error: unknown,
+  recheck: () => Promise<unknown>,
+): Promise<boolean> {
+  const claimed = (value: unknown) =>
+    isClaimedError(value) ||
+    (value instanceof CantonPrivyError && isClaimedError(value.cause));
+  if (claimed(error)) return true;
+  const original =
+    error instanceof CantonPrivyError && error.cause !== undefined
+      ? error.cause
+      : error;
+  if (
+    !(original instanceof CantonProviderError) ||
+    original.code !== CIP103_ERROR_CODES.resourceUnavailable
+  ) {
+    return false;
+  }
+  try {
+    await recheck();
+    return false;
+  } catch (again) {
+    return claimed(again);
+  }
 }
 
 /** The declared actions: CNTN actions, at least one, each once; default every CNTN action. */
