@@ -273,8 +273,21 @@ describe("token-wallet rules", () => {
         await allow({ command, account: { partyId, publicKeyDer: "unused" } }),
       ]).toEqual([entry.id, true]);
     }
-    // Variants of the same builders: preapproval of every instrument, a self-transfer, a transfer with no memo.
+    // The hand bases the refusal tests below mutate: each is allowed unmutated, so a refusal there is the mutation's
+    // doing, not the base's. Then variants of the same builders: preapproval of every instrument, a self-transfer, a
+    // transfer with no memo.
     const commands = {
+      transfer: nodeSdk.transfer(),
+      accept: nodeSdk.instruction("TransferInstruction_Accept"),
+      reject: nodeSdk.instruction("TransferInstruction_Reject"),
+      withdraw: nodeSdk.instruction("TransferInstruction_Withdraw"),
+      acceptMint: nodeSdk.acceptMintOffer(),
+      rejectMint: nodeSdk.rejectMintOffer(),
+      burn: nodeSdk.requestBurn(),
+      cancelBurn: nodeSdk.cancelBurn(),
+      preapprove: nodeSdk.createPreapproval(),
+      unpreapprove: nodeSdk.withdrawPreapproval(),
+      "lock.release": nodeSdk.ownerExpireLock(),
       preapproveAll: nodeSdk.createPreapproval({ instrumentAllowances: [] }),
       selfTransfer: nodeSdk.transfer({ transfer: { receiver: ALICE } }),
       noMemo: nodeSdk.transfer({ transfer: { meta: { values: {} } } }),

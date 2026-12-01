@@ -39,6 +39,37 @@ function onlyCommand(entry: TokenStandardFixture): Cip103Command {
   return command;
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * The choice context and disclosed contracts of a fixture's canned registry answer: at its top level for a
+ * choice-context endpoint, under `choiceContext` for a factory endpoint. Disclosed contracts lose `createdAt` and
+ * `domainId`, which node-sdk strips before submitting. Null when there is no registry call or it answers with no
+ * choice context.
+ */
+function registryChoiceContext(entry: TokenStandardFixture): {
+  values: unknown;
+  disclosedContracts: unknown[];
+} | null {
+  const answer = entry.registry?.answer;
+  if (!isRecord(answer)) return null;
+  const holder = isRecord(answer["choiceContext"])
+    ? answer["choiceContext"]
+    : answer;
+  const data = holder["choiceContextData"];
+  const disclosed = holder["disclosedContracts"];
+  if (!isRecord(data) || !Array.isArray(disclosed)) return null;
+  return {
+    values: data["values"],
+    disclosedContracts: disclosed.map((contract: unknown) => {
+      if (!isRecord(contract)) return contract;
+      const { createdAt: _createdAt, domainId: _domainId, ...rest } = contract;
+      return rest;
+    }),
+  };
+}
+
 /** What the current reader reads, and the default policy allows acting as the fixture's party: V1 and node-sdk's 11. */
 const CURRENT_READER_ACCEPTS = Object.freeze([
   "da-wallet-sdk:v1.transfer",
@@ -134,15 +165,25 @@ describe("generated token-standard fixtures", () => {
     }
   });
 
-  it("use only fake parties: a repeated-digit fingerprint", () => {
-    const parties = JSON.stringify(FIXTURES).match(/[\w-]+::1220[0-9a-f]+/gu);
-    expect(parties).not.toBeNull();
-    for (const party of parties ?? []) {
-      expect(party).toMatch(/::1220([0-9])\1{63}$/u);
-    }
+  it("use only the generator's fake parties, plain or URL-encoded", () => {
+    // Every `hint::fingerprint` in the files, with registry paths' `%3A%3A` decoded, whatever its fingerprint.
+    const text = JSON.stringify(FIXTURES).replace(/%3A/giu, ":");
+    const parties = new Set(text.match(/[\w.-]+::\w*/gu) ?? []);
+    const fake = (hint: string, digit: string) =>
+      `${hint}::1220${digit.repeat(64)}`;
+    expect([...parties].sort()).toEqual(
+      [
+        fake("registrar", "1"),
+        fake("operator", "2"),
+        fake("bob", "3"),
+        fake("alice", "4"),
+        fake("executor", "6"),
+        fake("fixture-synchronizer", "7"),
+      ].sort(),
+    );
   });
 
-  it("carry the registry's choice context as the command signs it", () => {
+  it("carry the registry's choice context and disclosed contracts as the command signs them", () => {
     for (const entry of FIXTURES) {
       const body = Object.values(onlyCommand(entry))[0];
       const choiceArgument = body?.["choiceArgument"];
@@ -161,10 +202,32 @@ describe("generated token-standard fixtures", () => {
         key(entry),
         entry.choiceContext,
       ]);
-      if (entry.registry !== null && entry.choiceContext !== null) {
-        expect(Object.keys(entry.choiceContext)).toHaveLength(1);
+      // Against the canned registry answer itself, not the generator's copy of it. With no registry call the builder
+      // signs an empty context (DA) or none (node-sdk) and discloses nothing.
+      const answer = registryChoiceContext(entry);
+      if (entry.registry === null) {
+        expect([key(entry), entry.choiceContext ?? {}]).toEqual([
+          key(entry),
+          {},
+        ]);
+      } else {
+        expect([key(entry), entry.choiceContext]).toEqual([
+          key(entry),
+          answer?.values ?? null,
+        ]);
       }
+      expect([key(entry), entry.disclosedContracts]).toEqual([
+        key(entry),
+        answer?.disclosedContracts ?? [],
+      ]);
     }
+    // Only node-sdk's operator lookup answers with no choice context; every other registry call carries one.
+    expect(
+      FIXTURES.filter(
+        (entry) =>
+          entry.registry !== null && registryChoiceContext(entry) === null,
+      ).map(key),
+    ).toEqual(["node-sdk:preapproval.create"]);
   });
 
   it("cover node-sdk's 11 token-wallet actions: the default policy", () => {
