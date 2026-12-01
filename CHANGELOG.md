@@ -70,6 +70,9 @@ README's organization section lists what was verified ("Verified on DevNet").
 - **Wire spec** (`docs/wire-spec.md`): the `canton-privy-rpc` v1 protocol, so a backend in another language can
   implement the server side. `docs/errors.md` lists every error code and wire code. `docs/vectors/` holds vectors
   generated from the built package (`npm run docs:vectors`; `docs:vectors:check` fails on drift).
+- **Public docs** in `docs/` replace the project wiki: an index (`docs/README.md`), the integration guide, supported
+  versions, the MainNet checklist, versioning and support, the differences from the grant, and DevNet evidence.
+  `npm run docs:sizes` prints each entry's gzip size.
 - **Conformance runner**: `npm run conformance -- <url>` checks a server against the spec (31 checks).
   `npm run conformance:ts` runs it against this package's server; `examples/conformance-python/` is a standard-library
   Python server that passes it.

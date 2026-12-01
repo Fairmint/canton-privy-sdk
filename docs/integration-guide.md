@@ -1,0 +1,357 @@
+# Integration guide
+
+This guide adds Canton signing to an app that already logs users in with Privy. It covers three wallets and the
+backend they share:
+
+1. [The app backend](#the-app-backend): one route that prepares and executes on your participant.
+2. [Browser-approved user wallet](#browser-approved-user-wallet): the user approves each transaction in your page.
+3. [Policy-managed server wallet](#policy-managed-server-wallet): your server's policy approves; no user in the loop.
+4. [Organization approvals](#organization-approvals): several people approve through a Privy key quorum.
+
+Then [prepare and execute](#prepare-and-execute-step-by-step) explains what happens on each call, and
+[handling outcomes](#handling-outcomes) what to do when one fails.
+
+The code below uses `@privy-io/node` on the server and `@privy-io/react-auth` in the browser. You bring your own
+Ledger API client, or use the built-in fetch transport.
+
+## Before you start
+
+- **A Privy app** with `canton` embedded wallets turned on and your origin allowed. Server wallets and organizations
+  also need a P-256 authorization key registered with Privy. [privy-setup.md](privy-setup.md) lists every setting.
+- **A participant** on DevNet (or LocalNet) with a participant user that may act for the parties it hosts, and its
+  Ledger JSON API URL and a token for it.
+- **Canton Coin** for the flows that move CC. [devnet-funding.md](devnet-funding.md) shows how to get it on DevNet.
+- **Node 22.12 or newer** for the server. The package is ESM only.
+
+```bash
+npm install @fairmint/canton-privy-sdk @privy-io/node @privy-io/react-auth react
+```
+
+## How the pieces fit
+
+```text
+Browser (Privy login)                App server (/api/canton)                 Participant
+---------------------                ------------------------                 -----------
+provider.request(prepareExecute) ->  prepare: policy, then Ledger API    ->   /v2/interactive-submission/prepare
+                                 <-  prepared operation + binding token
+app's dialog shows it; user approves
+Privy signRawHash(hash)
+signature verified in the browser
+                                 ->  execute: token, signature, replay   ->   /v2/interactive-submission/execute
+                                 <-  update ID
+```
+
+The browser never holds a Canton client or a server secret. The backend never holds a user's key. A signature
+authorizes one prepared operation and nothing else.
+
+## The app backend
+
+Every wallet kind goes through one server, created once and mounted on one route. It serves `GET` (its config) and
+`POST` (the `canton-privy-rpc` operations in [wire-spec.md](wire-spec.md)).
+
+```ts
+// server/canton.ts
+import { PrivyClient } from "@privy-io/node";
+import { LedgerProvider } from "@canton-network/wallet-sdk";
+import {
+  createCantonPrivyServer,
+  tokenStandardPolicy,
+  assertPrivyIdentityLinkedCantonKey,
+} from "@fairmint/canton-privy-sdk/server";
+import {
+  verifyPrivyRequest,
+  privyServerWallets,
+} from "@fairmint/canton-privy-sdk/privy-node";
+
+const privy = new PrivyClient({
+  appId: process.env.PRIVY_APP_ID!,
+  appSecret: process.env.PRIVY_APP_SECRET!,
+});
+
+export const server = createCantonPrivyServer({
+  ledgerApi: new LedgerProvider({
+    baseUrl: process.env.LEDGER_API_URL!,
+    accessTokenProvider,
+  }),
+  userId: process.env.PARTICIPANT_USER_ID!,
+  secret: process.env.CANTON_PRIVY_SECRET!, // 32+ random bytes, the same on every instance
+  audience: "https://app.example.com",
+  networkId: "canton:devnet",
+  authenticate: verifyPrivyRequest({ client: privy }),
+  privy: privyServerWallets(privy, {
+    authorizationKey: process.env.PRIVY_AUTHORIZATION_KEY!,
+  }),
+  policy: {
+    writes: (caller) => isAllowedToTrade(caller.subject),
+    account: async (caller, claimed) => {
+      assertPrivyIdentityLinkedCantonKey({
+        verifiedIdentity: caller.identity,
+        publicKeyDer: claimed.publicKeyDer,
+      });
+      return { partyId: claimed.partyId, publicKeyDer: claimed.publicKeyDer };
+    },
+    commands: tokenStandardPolicy(),
+  },
+});
+
+// Any framework that gives you a Fetch API Request:
+export const POST = (request: Request) => server.handle(request);
+export const GET = (request: Request) => server.handle(request);
+```
+
+What each option does:
+
+- `ledgerApi` is how the server reaches the participant. Here it is DA's `LedgerProvider` from
+  `@canton-network/wallet-sdk`. `createLedgerApiFetch({ url, token })` from `/server` is the zero-dependency
+  alternative, and node-sdk's client fits too. Switching clients changes only this line. See
+  [ledger-clients.md](ledger-clients.md).
+- `authenticate` turns the request into a caller. `verifyPrivyRequest` checks Privy's access token
+  (`Authorization: Bearer`) and identity token (`privy-id-token` header) and requires both to name the same user.
+- `policy.writes` decides who may write at all. It is deny by default: anything but `true` refuses.
+- `policy.account` proves the caller owns the key they claim: the key must be a `canton` wallet linked to their
+  verified Privy identity. Add your own check that the party is theirs.
+- `policy.commands` decides what may be prepared. `tokenStandardPolicy()` allows the token-standard and CNTN registry
+  actions with their argument checks. Add your own Daml choices with `allowChoices` ([token-standard.md](token-standard.md)).
+- `privy` is needed only for server wallets and organizations.
+
+For more than one server instance, also pass a shared `replayStore` ([replay-stores.md](replay-stores.md)).
+
+## Browser-approved user wallet
+
+The user's key is their Privy `canton` embedded wallet. Your page shows each prepared transaction in your own approval
+dialog. Privy signs only after the user approves there.
+
+### With React
+
+```tsx
+import {
+  useCantonPrivy,
+  useConfirmQueue,
+} from "@fairmint/canton-privy-sdk/react";
+
+function CantonWallet() {
+  const { snapshot, connect, provider, error } = useCantonPrivy({
+    url: "/api/canton",
+  });
+  const approval = useConfirmQueue();
+
+  return (
+    <>
+      <button onClick={connect}>Connect Canton wallet</button>
+      {snapshot.phase === "ready" && <p>Party: {snapshot.partyId}</p>}
+      {error && <p role="alert">{error.message}</p>}
+      {approval.current && (
+        <dialog open>
+          <h2>{approval.current.title}</h2>
+          <dl>
+            {approval.current.lines.map(([label, value], i) => (
+              <div key={i}>
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+          <button onClick={approval.reject}>Reject</button>
+          <button onClick={approval.approve}>Approve</button>
+        </dialog>
+      )}
+    </>
+  );
+}
+```
+
+Render it under Privy's `PrivyProvider`. `connect()` logs the user in if needed, creates their `canton` wallet if they
+have none, finds or creates their party, and resolves `provider`. A returning user's party is recovered without a
+signature. `connect` never rejects: a failure lands in `error`.
+
+The dialog is the only consent. Show every line in full; never shorten an amount or a party ID. The text comes from the
+SDK's describer ([prompts.md](prompts.md)).
+
+### Without React
+
+```ts
+import {
+  connectCantonPrivy,
+  userWallet,
+} from "@fairmint/canton-privy-sdk/browser";
+
+const canton = connectCantonPrivy({ url: "/api/canton", getHeaders });
+const wallet = userWallet({ user, signRawHash, confirm });
+const { partyId } = await canton.onboard(wallet);
+const provider = await canton.connect(wallet, { partyId });
+```
+
+- `getHeaders` returns Privy's access token and identity token as the headers `verifyPrivyRequest` reads.
+- `user` is `usePrivy().user`; `signRawHash` is `useSignRawHash().signRawHash` from Privy's `extended-chains` entry.
+- `confirm(intent, { signal })` is your dialog. It resolves `true` to approve. `createCantonPrivyConfirmQueue()` gives a
+  framework-free queue to drive it.
+- `userWallet` throws `NO_CANTON_WALLET` when the user has no `canton` wallet. Create one with Privy's
+  `useCreateWallet()` and `{ chainType: "canton" }` first.
+- `onboard` recovers the user's existing party, or creates one (one approval, one topology signature).
+
+For React Native, use `/expo`: the same hooks over `@privy-io/expo`. Call `installCantonPrivyExpoCrypto()` once at
+startup, and pass `storage: AsyncStorage` to remember the party.
+
+### Using the provider
+
+The provider is a CIP-0103 provider. Send it what a dApp sends any CIP-0103 wallet:
+
+```ts
+const result = await provider.request({
+  method: "prepareExecuteAndWait",
+  params: { commands: [transferCommand] },
+});
+```
+
+Build `transferCommand` with any builder: `@canton-network/wallet-sdk`'s token-standard helpers, or
+`buildCntnRegistryCommand` for the CNTN registry actions. The SDK sets `actAs` to the user's party and `readAs` to
+`[]`; the browser cannot change either.
+
+## Policy-managed server wallet
+
+A server wallet is a Privy `canton` wallet held for your server. Your policy approves each signature; no user sees a
+prompt. Use it for unattended flows: an issuer's treasury, scheduled payouts, a bot.
+
+```ts
+const treasury = server.serverWallet({
+  resourceKey: "treasury",
+  policy: {
+    id: "treasury-v1",
+    privyPolicyIds: [process.env.PRIVY_TREASURY_POLICY_ID!],
+    authorize: async (intent) =>
+      isTreasuryPayout(intent)
+        ? { allow: true, decisionId: crypto.randomUUID() }
+        : { allow: false, reason: "Not a treasury payout." },
+  },
+});
+
+const caller = { subject: "treasury-job" }; // what your server policy sees for this wallet
+const { partyId } = await treasury.onboard({ caller });
+const provider = await treasury.provider({ partyId, caller });
+await provider.request({
+  method: "prepareExecuteAndWait",
+  params: { commands: [payout] },
+});
+```
+
+- `resourceKey` is your stable name for the wallet. The SDK derives the Privy wallet's external ID from it, so the
+  same key always finds the same wallet. You never derive it yourself.
+- The wallet's `policy` is asked with the same signing intent a user's dialog would show, before every signature. It
+  runs after the server's own `policy.commands`. Deny by default.
+- The provider calls the server in process, so it passes the same prepare, verify and execute checks as a browser.
+- The Privy wallet is owned by your authorization key. Attach a Privy policy to it as a second guard
+  ([privy-setup.md](privy-setup.md)); Privy enforces `policy_ids` on canton raw signing.
+
+## Organization approvals
+
+An organization wallet is a server wallet owned by a Privy key quorum: m of n people (and optionally your app's key)
+must approve each signature. The backend proposes; each member's browser checks the proposal, then approves it.
+
+### Backend
+
+```ts
+const org = server.organization({ wallet: { walletId, keyQuorum }, partyId });
+
+// Propose: the app builds the command; the SDK checks it is the declared action for this party.
+const ticket = await org.propose({
+  kind: "transaction",
+  action: { type: "mintOffer.accept", contractId },
+  submission: { commands: [acceptCommand] },
+});
+await saveTicket(ticket); // your database
+
+// Later, after members approved at Privy:
+const status = await org.status(ticket);
+// { state: "pending", approvals, required } | { state: "executed", updateId } | { state: "rejected" | "expired" | "failed", code }
+```
+
+- An organization accepts only the token actions you declare (default: every CNTN action).
+- A transaction proposal lives at most 24 hours. A party or signers proposal lives at most 72 hours, Privy's intent cap.
+- The approval that meets the threshold executes the transaction. Privy counts approvals; the SDK checks them again
+  against the current signers before it executes.
+- Use one durable `replayStore` shared by every instance.
+
+### Member's browser
+
+The member must see what they approve. The browser checks the ticket against the Privy intent before the member signs:
+
+```ts
+import {
+  verifyCantonPrivyOrganizationTicket,
+  signCantonPrivyOrganizationApproval,
+} from "@fairmint/canton-privy-sdk/browser";
+
+const check = await verifyCantonPrivyOrganizationTicket({
+  ticket,
+  intent,
+  walletId,
+  partyId,
+});
+// show check.description to the member; on approve:
+const approval = await signCantonPrivyOrganizationApproval({
+  request: approvalRequest, // from org.approvalRequest(ticket), via your API
+  generateAuthorizationSignature,
+});
+await fetch("/api/org/approve", {
+  method: "POST",
+  body: JSON.stringify({ ticketId, approval }),
+});
+```
+
+`verifyCantonPrivyOrganizationTicket` recomputes the transaction's hash from its bytes and refuses a ticket whose hash,
+party, wallet or intent differ from what the member is about to sign. It makes no network call.
+
+One signer works but is discouraged: if that person loses their Privy login, the organization loses its party. Prefer
+a backup signer. Lifecycle, signer changes and recovery are in [organizations.md](organizations.md).
+
+## Prepare and execute, step by step
+
+Every wallet kind runs the same two calls against the backend.
+
+**Prepare** (`prepare` on the wire):
+
+1. The server authenticates the caller and asks `policy.writes`, then `policy.account`.
+2. `policy.commands` checks the commands and disclosed contracts. A refusal never reaches the ledger.
+3. The server asks the participant to prepare, with `actAs` the caller's party and `readAs` `[]`.
+4. It recomputes the prepared transaction's hash from its bytes and refuses a mismatch. It checks the party, command ID,
+   synchronizer and times.
+5. It returns the prepared operation and a binding token: an HMAC over the operation, valid 5 minutes by default.
+
+**Approve and sign** (in the browser, or the server wallet's policy):
+
+1. The approver sees the operation, described from the prepared transaction.
+2. Privy signs the hash. The provider verifies the signature against the party's key before sending it.
+
+**Execute** (`execute` on the wire):
+
+1. The server checks the binding token's MAC, its audience, network, party, key and expiry.
+2. It verifies the signature over the hash the token carries.
+3. It claims the operation once. A second execute of the same operation is refused as a replay.
+4. It asks the participant to execute those exact bytes, deduplicated for the operation's lifetime plus 5 minutes.
+5. It returns the update ID.
+
+Every rule, field and error code is in [wire-spec.md](wire-spec.md). What a signature does and does not authorize is
+in [signing-boundary.md](signing-boundary.md).
+
+## Handling outcomes
+
+Every error carries an `outcome` ([errors.md](errors.md)):
+
+- `not-submitted`: nothing reached the ledger. Preparing again is safe.
+- `rejected`: the ledger refused it. Nothing executed.
+- `unknown`: the ledger may have executed it. Do not resubmit automatically. Look up the outcome first.
+
+The user declining is `isCantonPrivyUserRejection(error)`: a provider rejects with CIP-0103 code `4001`, onboarding
+with `USER_REJECTED`. Treat it as a normal answer, not a failure.
+
+## Choosing this SDK or a CIP-0103 wallet
+
+Use this SDK when your users already log in with Privy and their key should be a Privy key. Use a CIP-0103 wallet
+when users bring their own wallet. Because this SDK's provider speaks CIP-0103, the same dApp code works with both.
+Do not mix two signing surfaces on one action. See [cip-0103.md](cip-0103.md).
+
+## Next
+
+- [MainNet checklist](mainnet-checklist.md): what changes when you leave DevNet.
+- [Examples](../examples/): runnable versions of each flow.
+- [Supported versions](supported-versions.md).
