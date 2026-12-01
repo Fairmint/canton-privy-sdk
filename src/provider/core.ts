@@ -64,8 +64,8 @@ export interface Cip103Provider {
     args: Cip103RequestArgs<M>,
   ): Promise<Cip103RpcMethods[M]["result"]>;
   /**
-   * Any other request, for clients that type params as `unknown` (node-sdk's `Cip103Provider`): checked at run time, an
-   * unknown method is refused (4200).
+   * Any other request, for CIP-0103 clients that type `method` as a string and params as `unknown`: checked at run
+   * time, an unknown method is refused (4200).
    */
   request(args: {
     readonly method: string;

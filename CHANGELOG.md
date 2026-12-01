@@ -59,6 +59,61 @@ README's organization section lists what was verified ("Verified on DevNet").
   answers.
 - The boundary check walks each entry's import graph and refuses any Canton client and any `@canton-network` package
   but `core-ledger-proto` (server and browser only).
+- **Breaking: the ledger error classifier reads only `CantonLedgerPortError`.** It prefers Canton's numeric
+  `errorCategory` and `definiteAnswer` over error IDs and HTTP status, so DA `LedgerProvider` errors with no status are
+  classified correctly. Error class names (`TimeoutError`, `NetworkError`, `ValidationError`,
+  `UnknownMutationOutcomeError`) are no longer read: a custom port signals an unknown mutation outcome with
+  `outcomeUnknown: true`.
+- **A retried execute that the participant deduplicates (`DUPLICATE_COMMAND`) answers `executed`** with the earlier
+  attempt's `updateId` when the built-in port finds that attempt's successful completion in `/v2/commands/completions`
+  (by `submissionId`, from the ledger end read before the execute). Otherwise it answers `LEDGER_OUTCOME_UNKNOWN`
+  (-32002). The execute is never resubmitted.
+- **The CIP-0103 provider follows DA's dApp API**: typed `request<M>()` and events (`Cip103RpcMethods`,
+  `Cip103ProviderEvents`, the same names and shapes as DA's `RpcTypes`). It is assignable to DA's `Provider<RpcTypes>`
+  with no glue, so dapp-sdk, wallet-sdk, node-sdk or any CIP-0103 client can use it.
+- **`prepareExecute`** answers `null` and reports through `txChanged` (`pending`, `signed`, `executed`, or `failed` with
+  its CIP-0103 `error`). It uses the same prepare, binding token and execute path, so a transaction still executes at
+  most once.
+- **Breaking: `prepareExecute` and `prepareExecuteAndWait` take 1 to `MAX_COMMANDS_PER_SUBMISSION` (8) commands** as one
+  transaction, and the wire `prepare` op takes `commands` instead of `command`. An organization operation still carries
+  exactly one command.
+- **A second approval request waits in line instead of being refused.** Up to `CIP103_MAX_QUEUED_REQUESTS` (8) wait;
+  one more is -32005 with `submitted: false`; a disconnect refuses what waits (4900).
+- **`ledgerApi` accepts `query`** (`{}`, `limit`, `stream_idle_timeout_ms`) and refuses `path` with a clear 4200. The
+  backend serves `POST /v2/updates` and rebuilds every read's event filter for the caller's party: `filtersForAnyParty`
+  becomes the caller's filter, and another party's filter is still refused.
+- **Breaking: `txChanged`, `accountsChanged` and `messageSignature` are events only** (4200 as methods). Failed
+  `txChanged` and `messageSignature` events carry `error`.
+- **`CantonPrivyPolicy` documents its evaluation order**: `writes`, `account`, `organization.actor`, then `party.allow` /
+  `party.allocate`, then `commands`. The first refusal ends the request, deny is the default, a throw is a deny, and an
+  account marked `organization: true` writes only as an organization.
+- **`onError` events carry `decisions`**, the policy decision trace (`CantonPrivyPolicyDecision { step, allowed, code?,
+reason? }`), whenever a policy step refused the request. The trace holds no caller, account, command, token, key or
+  hook error.
+- **`cantonPrivyReplayStoreContract(makeStore, { describe, it, expect })`** (`/server`): the replay-store conformance kit
+  for any test framework. It checks claim-once, a single winner among concurrent claims (also across instances),
+  `isClaimed`, and -32002 for a replayed submission or a store that fails to answer.
+- `examples/devnet-reference/replay/`: durable replay-store recipes for Postgres (primary-key insert; a unique violation
+  means already claimed) and Redis (`SET NX`, no expiry). Each passes the kit on pg-mem and ioredis-mock.
+- **`createCantonPrivyProviderAdapter({ session, providerId?, name?, icon? })`** (`/browser`) makes the Privy wallet a
+  DA dapp-sdk wallet: `sdk.init({ additionalAdapters: [createCantonPrivyProviderAdapter({ session, name: "Privy" })] })`,
+  then `sdk.connect()` and `sdk.prepareExecuteAndWait(...)`. It is structurally dapp-sdk 1.10's `ProviderAdapter` and
+  imports nothing from DA. Before connect, anything but `connect`, `isConnected` and `disconnect` is refused 4900 with
+  `data.submitted: false`; `teardown()` never disconnects or disposes the session. New types `CantonPrivySessionLike`,
+  `CantonPrivyProviderAdapterOptions`, `Cip103ProviderAdapter`, `Cip103ProviderAdapterInfo`, `Cip103AdapterProvider`.
+- `examples/dapp-sdk-browser`: a Vite page that uses DA's dapp-sdk 1.10.0 with the user's Privy `canton` wallet, against
+  `examples/devnet-reference`.
+- `examples/devnet-reference`: one DevNet reference backend whose `/api/canton` route is `createCantonPrivyServer`.
+  `LEDGER_CLIENT` wires it to DA's wallet-sdk `LedgerProvider` (passed as `ledgerApi` with no glue) or to
+  canton-node-sdk 0.0.301 through a 20-line example adapter; CI checks that the two wirings differ only in `ledgerApi`.
+  Its page (Vite, `@privy-io/react-auth`) covers Privy login, party allocation, the DevNet tap, token-standard CC send
+  and accept, and a non-CC choice slot, each signed by the user's Privy wallet after the page's approval dialog.
+  `scripts/record-evidence.ts` confirms each step's update on the ledger (and Scan) and writes `evidence.json` without
+  signing anything.
+- CI: an `examples-typecheck` job (every example against its pinned dependencies, plus the replay recipes' tests) and
+  an opt-in `devnet-reference-localnet` job (LocalNet through `@fairmint/canton-dev-tools`, a headless smoke on both
+  wirings).
+- Docs: `docs/ledger-clients.md`, `docs/cip-0103.md`, `docs/replay-stores.md` and `docs/devnet-funding.md`.
 
 ### Protocol and semantics
 
