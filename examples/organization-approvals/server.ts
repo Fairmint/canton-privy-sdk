@@ -103,11 +103,22 @@ const server = await createCantonPrivyServer<Caller>({
         : null,
     commands: actions.commandPolicy(),
     organization: {
-      // Deny by default. Members propose, approve and reject; the job only resumes (execute and close).
-      actor: ({ caller, action }) =>
-        caller.userId === JOB.userId
-          ? action === "execute" || action === "close"
-          : isMember(caller.userId),
+      // Deny by default. Members propose, approve and reject; the job only resumes (execute, close and resume). The
+      // app's signer policy judges a signers change: a single signer (one member, or a threshold every member must
+      // meet) is refused, since losing that login loses the wallet, its party and its holdings. This example changes
+      // no wallet owner or policy (kind "change").
+      actor: (input) => {
+        if (input.kind === "change") return false;
+        if (input.caller.userId === JOB.userId) {
+          return ["execute", "close", "resume"].includes(input.action);
+        }
+        if (!isMember(input.caller.userId)) return false;
+        return (
+          input.kind !== "signers" ||
+          input.to.userIds.length + input.to.publicKeysDer.length >
+            input.to.threshold
+        );
+      },
     },
   },
   organization: { keyQuorum: () => organization.keyQuorum },

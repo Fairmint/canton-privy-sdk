@@ -130,10 +130,6 @@ export async function prepare<TAuth>(
         `organization takes { ttlMs? }, from 1 second to ${String(organizationMaxTtlMs)} ms.`,
       );
     }
-    // An organization's approval reads back exactly one command (its ticket check), so it prepares exactly one.
-    if (commands.length !== 1) {
-      throw badParams("An organization operation carries exactly one command.");
-    }
     requestedTtlMs = organizationParam["ttlMs"] as number | undefined;
     // Deny by default, before the command policy and its reads.
     await tracedStep(ctx, "organization.actor", () =>
@@ -385,8 +381,8 @@ export async function prepare<TAuth>(
           ? {
               organization: true,
               signers,
-              // Exactly one (checked above): the organization ticket reads it as `command`.
-              command: commands[0] as unknown as CantonPrivyJsonValue,
+              // Every command, in order (1 to 8): execute asks the command policy about all of them again.
+              commands: commands as unknown as CantonPrivyJsonValue,
               disclosedContracts:
                 disclosedContracts as unknown as CantonPrivyJsonValue,
               ...(requested !== undefined

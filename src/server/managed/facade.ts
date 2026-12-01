@@ -345,8 +345,7 @@ function splitAuth<TCaller>(spec: unknown): {
  */
 export function createServerWalletFacade<TCaller>(
   context: BackendContext<TCaller>,
-  // TODO(H1): CantonPrivyServer.serverWallet takes CantonPrivyServerWalletSpec<TCaller>; until then `auth` is the caller.
-  spec: CantonPrivyServerWalletSpec,
+  spec: CantonPrivyServerWalletSpec<TCaller>,
 ): CantonPrivyServerWallet<TCaller> {
   const { auth, wallet: walletSpec } = splitAuth<TCaller>(spec);
   if (walletSpec["kind"] === "delegated") {

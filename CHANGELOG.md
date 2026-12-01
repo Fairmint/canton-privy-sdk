@@ -265,13 +265,38 @@ auth })`, the user's own wallet the app's key quorum may sign for, checked exact
 
 **`/server`: organizations**
 
-- The spec is `{ wallet, partyId?, actions?, auth?, authorizeSigners?, authorizeChange? }`. `wallet` is a
-  `CantonPrivyOrganizationWalletSpec` (`{ resourceKey, policy, keyQuorum, networkId?, displayName?,
-additionalSignerIds? }`); `auth` is the caller acting now; `authorizeSigners` and `authorizeChange` are the app's
-  deny-by-default policies; `actions` the declared token actions (default `CNTN_TOKEN_ACTIONS`; only CNTN today).
+- The spec is `{ wallet, partyId?, actions?, auth? }`. `wallet` is a `CantonPrivyOrganizationWalletSpec`
+  (`{ resourceKey, policy, keyQuorum, networkId?, displayName?, additionalSignerIds? }`); `auth` is the caller acting
+  now, typed as the server's caller (`CantonPrivyServer.organization(spec: CantonPrivyOrganizationSpec<TCaller>)`, and
+  likewise `serverWallet(spec: CantonPrivyServerWalletSpec<TCaller>)`); `actions` the declared token actions (default
+  `CNTN_TOKEN_ACTIONS`; only CNTN today).
+- **Breaking: signer policy through the actor hook.** The spec's `authorizeSigners` and `authorizeChange` are removed
+  (no alias). Signers and change proposals are judged by the server's `policy.organization.actor`, deny by default,
+  before any Privy write: `CantonPrivyOrganizationActorInput` is a union by `kind` of `transaction` / `party`
+  (`CantonPrivyOrganizationOperationActorInput`), `signers` (`CantonPrivyOrganizationSignersActorInput`: `walletId`,
+  `account?` when the spec names `partyId`, `from` and `to` as `CantonPrivyOrganizationSignerSet` `{ userIds,
+publicKeysDer, threshold }`) and `change` (`CantonPrivyOrganizationChangeActorInput`: `from`, `change`,
+  `recovered?`), each with `caller` and, on `approve`, `approver` (`{ kind: "authorization-key" } | { kind: "user",
+userId } | { kind: "signature" }`, never the token or signature). Signers and change actions are
+  `CantonPrivyOrganizationChangeAction` (`propose`, `approve`, `reject`, `resume`). They need the server's
+  `organization` option and the spec's `auth` (a function `auth` also needs `partyId`), else
+  `INVALID_SIGNING_REQUEST` before the hook or Privy; a refusal or throw is `MANAGED_POLICY_DENIED`. The SDK enforces
+  no signer policy; the docs and the type's comment discourage a single signer as a disaster-recovery risk.
+  `CantonPrivyOrganizationSignersAction` and the old `/server` signers and change actor input types are gone;
+  `CantonPrivyOrganizationApprover`, `CantonPrivyOrganizationSignerSet` and `CantonPrivyOrganizationChange` are
+  defined once in `src/core/organization-types.ts` (still exported from `/server`).
+- **Raw organization submissions of 1 to 8 commands, end to end.** The backend's organization `prepare` no longer
+  refuses more than one command; its binding state keeps `commands` (1 to 8, in order) and the organization execute
+  asks the command policy about all of them again. `propose({ kind: "transaction" })` without `action` takes
+  `submission.commands: readonly [Cip103Command, ...Cip103Command[]]` (nine or more `INVALID_SIGNING_REQUEST`; a CNTN
+  token command among them `POLICY_DENIED` or `SUBMISSION_MISMATCH`). Action proposals stay exactly one command.
+  `verifyCantonPrivyOrganizationTicket` (`/browser`) returns every command as `commands` (replacing `command`), and
+  `tokenWalletCommand` only for a transaction of exactly one token-wallet command.
+- **Breaking: `QUORUM_APPROVALS_INSUFFICIENT` removed.** Nothing raised it since synchronous quorum approvals were
+  removed; the error code, its provider mappings and its README mention are gone.
 - `propose` takes `kind: "transaction"` (a token action, `CantonTokenActionRequest`, with the one command the app's
-  builder made, read back and matched to the action and party, else `SUBMISSION_MISMATCH`; or a raw submission of one
-  command judged by the command policy, more refused as `UNSUPPORTED_TRANSACTION` for now), `"party"`, `"signers"` (`to: { userIds, publicKeysDer?, threshold }`) or `"change"` (the
+  builder made, read back and matched to the action and party, else `SUBMISSION_MISMATCH`; or a raw submission of 1
+  to 8 commands judged by the command policy), `"party"`, `"signers"` (`to: { userIds, publicKeysDer?, threshold }`) or `"change"` (the
   wallet's owner with `confirmOwnerChange: true`, its additional signers, a policy or one rule, through Privy's change
   intents; checked against the quorum and policies Privy holds first). Approval windows follow the action
   (`deadline({ type, executeBefore? })` for transfers and burns; an offer's own deadline for accepts and rejects) and

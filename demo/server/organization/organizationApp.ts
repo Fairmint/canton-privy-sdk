@@ -15,7 +15,7 @@ import {
   type CantonPrivyServer,
   type CantonPrivyOrganizationActorInput,
   type CantonPrivyOrganizationWalletSpec,
-  type CantonPrivyOrganizationSignersActorInput,
+  type CantonPrivyOrganizationSignerSet,
   type PrivyKeyQuorumOwner,
 } from "@fairmint/canton-privy-sdk/server";
 
@@ -134,16 +134,28 @@ export class OrganizationApp {
             byParty(account.partyId)?.partyHint === partyHint,
         },
         organization: {
-          // Deny by default. The members propose, approve and reject; the job only executes and closes.
-          actor: ({
-            caller,
-            account,
-            action,
-          }: CantonPrivyOrganizationActorInput<OrgAuth>) => {
-            const org = byParty(account.partyId);
+          // Deny by default. The members propose, approve and reject; the job only executes, closes and resumes. A
+          // signers change is held to the app's signer policy too, and this demo changes no wallet or policy.
+          actor: (input: CantonPrivyOrganizationActorInput<OrgAuth>) => {
+            const { caller, action } = input;
+            if (input.kind === "change") return false;
+            const org =
+              input.account === undefined
+                ? undefined
+                : byParty(input.account.partyId);
             if (!org) return false;
             if (caller.userId === RESUME_JOB.userId) {
-              return action === "execute" || action === "close";
+              return (
+                action === "execute" ||
+                action === "close" ||
+                action === "resume"
+              );
+            }
+            if (input.kind === "signers") {
+              return (
+                input.from.userIds.includes(caller.userId) &&
+                keepsBackup(input.to)
+              );
             }
             return isMember(org, caller);
           },
@@ -213,7 +225,6 @@ export class OrganizationApp {
       partyId: org.partyId,
       actions: ORG_ACTIONS.actions,
       auth,
-      authorizeSigners: signerPolicy(auth),
     });
   }
 
@@ -251,12 +262,11 @@ export class OrganizationApp {
 }
 
 /**
- * The app's signer policy for a signers change, for the signed-in person. Here only current members act, and the new
- * signers must keep a backup (more members than the threshold), since a single signer, or a threshold every member
- * must meet, loses the wallet, its party and its holdings with one lost login. The SDK enforces none of this.
+ * The app's signer policy for a signers change (asked through `policy.organization.actor`, `kind: "signers"`): only
+ * current members act, and the new signers must keep a backup (more members than the threshold), since a single
+ * signer, or a threshold every member must meet, loses the wallet, its party and its holdings with one lost login (a
+ * disaster-recovery risk). The SDK enforces none of this.
  */
-function signerPolicy(auth: OrgAuth) {
-  return ({ from, to }: CantonPrivyOrganizationSignersActorInput) =>
-    from.userIds.includes(auth.userId) &&
-    to.userIds.length + to.authorizationPublicKeysDer.length > to.threshold;
+function keepsBackup(to: CantonPrivyOrganizationSignerSet): boolean {
+  return to.userIds.length + to.publicKeysDer.length > to.threshold;
 }

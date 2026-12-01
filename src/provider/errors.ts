@@ -78,11 +78,6 @@ export function beforeSubmitError<TContext>(
         return fail(CODES.disconnected, error.message, unsubmitted);
       case "INVALID_SIGNING_REQUEST":
         return fail(CODES.invalidParams, error.message, unsubmitted);
-      case "QUORUM_APPROVALS_INSUFFICIENT":
-        return fail(CODES.invalidInput, error.message, {
-          ...unsubmitted,
-          backendCode: error.code,
-        });
       default:
         return fail(CODES.invalidInput, error.message, unsubmitted);
     }
@@ -166,10 +161,6 @@ export function signingError<TContext>(
         return fail(CODES.disconnected, error.message);
       case "INVALID_SIGNING_REQUEST":
         return fail(CODES.invalidParams, error.message);
-      case "QUORUM_APPROVALS_INSUFFICIENT":
-        return fail(CODES.invalidInput, error.message, {
-          backendCode: error.code,
-        });
       default:
         return fail(CODES.internalError, error.message);
     }

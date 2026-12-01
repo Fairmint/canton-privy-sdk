@@ -1,7 +1,7 @@
 /**
  * `server.organization(spec).propose({ kind: "change" })`: a change of the organization wallet's owner, additional
  * signers, policies and policy rules, approved by the current signers through one Privy intent, judged by the spec's
- * `authorizeChange` (deny by default), and refused before Privy when it would leave the organization unable to sign.
+ * `policy.organization.actor` (`kind: "change"`, deny by default), and refused before Privy when it would leave the organization unable to sign.
  */
 import { describe, expect, it, vi } from "vitest";
 
@@ -20,6 +20,7 @@ import {
   JWTS,
   NOW,
   setup,
+  type Auth,
   type OrganizationEnv,
 } from "../../../support/privy-organization.js";
 
@@ -63,18 +64,32 @@ async function setupChanges(): Promise<OrganizationEnv> {
   return env;
 }
 
-type Actor = (input: CantonPrivyOrganizationChangeActorInput) => boolean;
+type Actor = (input: CantonPrivyOrganizationChangeActorInput<Auth>) => boolean;
+
+/**
+ * Each organization these tests bind acts as its own caller, and the server's `policy.organization.actor` answers a
+ * change call with that caller's `actor` (deny when it has none) and allows every other kind.
+ */
+const actors = new Map<string, Actor>();
+let callers = 0;
 
 const orgFor = (
   env: OrganizationEnv,
   options: {
-    readonly authorizeChange?: Actor;
-    readonly authorizeSigners?: () => boolean;
+    readonly actor?: Actor;
     readonly keyQuorum?: PrivyKeyQuorumOwner;
     readonly additionalSignerIds?: readonly string[];
   } = {},
-) =>
-  env.server.organization({
+) => {
+  callers += 1;
+  const userId = `change-caller-${String(callers)}`;
+  if (options.actor !== undefined) actors.set(userId, options.actor);
+  env.authorizeActor.mockImplementation((input) =>
+    input.kind === "change"
+      ? (actors.get(input.caller.userId)?.(input) ?? false)
+      : true,
+  );
+  return env.server.organization({
     wallet: {
       ...env.spec,
       ...(options.keyQuorum !== undefined
@@ -85,13 +100,9 @@ const orgFor = (
         : {}),
     },
     partyId: env.partyId,
-    ...(options.authorizeChange !== undefined
-      ? { authorizeChange: options.authorizeChange }
-      : {}),
-    ...(options.authorizeSigners !== undefined
-      ? { authorizeSigners: options.authorizeSigners }
-      : {}),
+    auth: { userId },
   });
+};
 
 const approveAs = (userId: string) => ({
   userId,
@@ -104,7 +115,7 @@ async function propose(
   actor: Actor = () => true,
   ttlMs?: number,
 ): Promise<CantonPrivyOrganizationChangeTicket> {
-  const ticket = await orgFor(env, { authorizeChange: actor }).propose({
+  const ticket = await orgFor(env, { actor }).propose({
     kind: "change",
     change,
     ...(ttlMs !== undefined ? { ttlMs } : {}),
@@ -141,7 +152,7 @@ describe("organization changes: additional signers", () => {
         },
       }),
     );
-    const org = orgFor(env, { authorizeChange: actor });
+    const org = orgFor(env, { actor });
     await expect(org.status(ticket)).resolves.toEqual({
       state: "pending",
       approvals: 0,
@@ -167,15 +178,14 @@ describe("organization changes: additional signers", () => {
     expect(actor).toHaveBeenCalledWith(
       expect.objectContaining({
         action: "approve",
-        approval: { userId: BOB },
+        approver: { kind: "user", userId: BOB },
         intentId: ticket.intentId,
       }),
-      expect.anything(),
     );
     // Once the app stores the new signers, the same ticket answers executed again without asking Privy's wallet.
     await expect(
       orgFor(env, {
-        authorizeChange: actor,
+        actor,
         additionalSignerIds: ["kq-backup"],
       }).status(ticket),
     ).resolves.toMatchObject({ state: "executed", kind: "change" });
@@ -235,11 +245,10 @@ describe("organization changes: additional signers", () => {
         action: "propose",
         change: { type: "additionalSigners", signers: [BACKUP] },
       }),
-      expect.anything(),
     );
     env.privy.addQuorum({ ...BACKUP, userIds: [CAROL] });
     await expect(
-      orgFor(env, { authorizeChange: actor }).approve(ticket, approveAs(ALICE)),
+      orgFor(env, { actor }).approve(ticket, approveAs(ALICE)),
     ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
     expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
   });
@@ -311,7 +320,7 @@ describe("organization changes: owner", () => {
         },
       }),
     );
-    const org = orgFor(env, { authorizeChange: () => true });
+    const org = orgFor(env, { actor: () => true });
     await org.approve(policyOwner, approveAs(ALICE));
     await expect(
       org.approve(policyOwner, approveAs(BOB)),
@@ -358,7 +367,7 @@ describe("organization changes: owner", () => {
       }),
     );
     const org = orgFor(env, {
-      authorizeChange: () => true,
+      actor: () => true,
       keyQuorum: env.quorum,
     });
     await org.approve(ticket, approveAs(ALICE));
@@ -373,7 +382,7 @@ describe("organization changes: owner", () => {
     expect(env.privy.intents.get("intent-old")?.status).toBe("rejected");
     // The app stores the new owner: the ticket answers executed again, and supersedes nothing more.
     const now = orgFor(env, {
-      authorizeChange: () => true,
+      actor: () => true,
       keyQuorum: NEW_OWNER,
     });
     await expect(now.status(ticket)).resolves.toMatchObject({
@@ -449,7 +458,7 @@ describe("organization changes: owner", () => {
       to: NEW_OWNER,
       confirmOwnerChange: true,
     });
-    const org = orgFor(env, { authorizeChange: () => true });
+    const org = orgFor(env, { actor: () => true });
     await org.approve(ticket, approveAs(ALICE));
     // kq-new's members changed at Privy since the proposal.
     env.privy.addQuorum({ ...NEW_OWNER, userIds: [CAROL, DAVE, ALICE] });
@@ -508,7 +517,7 @@ describe("organization changes: policies and rules", () => {
     ];
     for (const change of changes) {
       const ticket = await propose(env, change, () => true, HOUR);
-      const org = orgFor(env, { authorizeChange: () => true });
+      const org = orgFor(env, { actor: () => true });
       await org.approve(ticket, approveAs(ALICE));
       await expect(org.approve(ticket, approveAs(CAROL))).resolves.toEqual({
         state: "executed",
@@ -576,20 +585,23 @@ describe("organization changes: policies and rules", () => {
 });
 
 describe("organization changes: lifecycle", () => {
-  it("is denied without the spec's authorizeChange, when it refuses, and never by authorizeSigners alone", async () => {
+  it("is judged by policy.organization.actor (kind change): denied by default, when it refuses or throws, and without auth", async () => {
     const env = await setupChanges();
     const change: CantonPrivyOrganizationChange = {
       type: "additionalSigners",
       signers: [BACKUP],
     };
+    // The hook allows every other kind: a change is never allowed by a signers or transaction answer.
     await expect(
-      orgFor(env, { authorizeSigners: () => true }).propose({
-        kind: "change",
-        change,
-      }),
+      orgFor(env).propose({ kind: "change", change }),
+    ).rejects.toMatchObject({ code: "MANAGED_POLICY_DENIED" });
+    await expect(
+      env.server
+        .organization({ wallet: env.spec, partyId: env.partyId })
+        .propose({ kind: "change", change }),
     ).rejects.toMatchObject({
       code: "INVALID_SIGNING_REQUEST",
-      message: expect.stringContaining("authorizeChange") as unknown,
+      message: expect.stringContaining("auth") as unknown,
     });
     await expect(propose(env, change, () => false)).rejects.toMatchObject({
       code: "MANAGED_POLICY_DENIED",
@@ -606,7 +618,7 @@ describe("organization changes: lifecycle", () => {
     // A ticket proposed with consent: approving, rejecting and reading it are each asked again.
     const ticket = await propose(env, change);
     const denied = orgFor(env, {
-      authorizeChange: (input) => input.action === "resume",
+      actor: (input) => input.action === "resume",
     });
     await expect(
       denied.approve(ticket, approveAs(ALICE)),
@@ -631,7 +643,7 @@ describe("organization changes: lifecycle", () => {
     await expect(
       propose(env, change, () => true, 59_999),
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
-    const org = orgFor(env, { authorizeChange: () => true });
+    const org = orgFor(env, { actor: () => true });
     const ticket = await propose(env, change, () => true, HOUR);
     await expect(org.reject(ticket)).resolves.toEqual({
       state: "rejected",
@@ -660,7 +672,7 @@ describe("organization changes: lifecycle", () => {
     });
     const newSigners = { ...env.quorum, userIds: [ALICE, BOB], threshold: 2 };
     const org = orgFor(env, {
-      authorizeChange: () => true,
+      actor: () => true,
       keyQuorum: newSigners,
     });
     await expect(org.approve(ticket, approveAs(ALICE))).resolves.toEqual({
@@ -684,7 +696,7 @@ describe("organization changes: lifecycle", () => {
       walletId: "org-wallet",
       signerIds: ["kq-attacker"],
     };
-    const org = orgFor(env, { authorizeChange: () => true });
+    const org = orgFor(env, { actor: () => true });
     await expect(org.approve(ticket, approveAs(ALICE))).rejects.toMatchObject({
       code: "SIGNER_PARTY_MISMATCH",
     });
@@ -722,7 +734,7 @@ describe("organization changes: lifecycle", () => {
       policyId: "policy-1",
       rule: RULE,
     });
-    const org = orgFor(env, { authorizeChange: () => true });
+    const org = orgFor(env, { actor: () => true });
     const request = await org.approvalRequest(ticket);
     expect(request.input).toMatchObject({
       method: "POST",
@@ -779,7 +791,7 @@ describe("organization changes: lifecycle", () => {
       type: "additionalSigners",
       signers: [BACKUP],
     });
-    const org = orgFor(env, { authorizeChange: () => true });
+    const org = orgFor(env, { actor: () => true });
     for (const bad of [
       { ...ticket, to: env.quorum },
       { ...ticket, change: { type: "owner", to: NEW_OWNER } },
@@ -795,7 +807,7 @@ describe("organization changes: lifecycle", () => {
 describe("organization changes: listing, sweep and recovery", () => {
   it("lists pending changes for the members who have not approved them, wallet then policy", async () => {
     const env = await setupChanges();
-    const org = orgFor(env, { authorizeChange: () => true });
+    const org = orgFor(env, { actor: () => true });
     const signers = await propose(env, {
       type: "additionalSigners",
       signers: [BACKUP],
@@ -861,7 +873,7 @@ describe("organization changes: listing, sweep and recovery", () => {
         return failing();
       },
     );
-    const org = orgFor(env, { authorizeChange: () => true });
+    const org = orgFor(env, { actor: () => true });
     await expect(
       org.propose({
         kind: "change",
@@ -892,7 +904,7 @@ describe("organization changes: listing, sweep and recovery", () => {
     ]);
     // Nothing shows the app proposed this owner move: approving it waits for the app's own confirmation.
     const actor = vi.fn<Actor>(() => true);
-    const judged = orgFor(env, { authorizeChange: actor });
+    const judged = orgFor(env, { actor });
     await expect(
       judged.approve(recovered[0]!, approveAs(ALICE)),
     ).rejects.toMatchObject({
@@ -908,7 +920,6 @@ describe("organization changes: listing, sweep and recovery", () => {
     await judged.status(recovered[0]!);
     expect(actor).toHaveBeenCalledWith(
       expect.objectContaining({ action: "resume", recovered: true }),
-      expect.anything(),
     );
     // Once the app confirmed the move itself, the ticket without `recovered` is approved as any other.
     const { recovered: _flag, ...confirmed } = recovered[0]!;

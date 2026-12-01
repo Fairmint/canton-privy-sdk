@@ -6,9 +6,11 @@ import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { deriveCantonPrivyStableId } from "../../../../src/index.js";
 import type {
+  CantonPrivyOrganizationSignersActorInput,
   CantonPrivyOrganizationTicket,
   PrivyKeyQuorumOwner,
 } from "../../../../src/server.js";
+import { canonicalCantonPublicKey } from "../../../../src/internal/keys.js";
 import { managedWalletExternalId } from "../../../../src/server/managed/wallet.js";
 import { parseOrganizationPartyTicket } from "../../../../src/server/organization/party.js";
 import { parseSignersTicket } from "../../../../src/server/organization/signers-intent.js";
@@ -28,6 +30,7 @@ import {
   NOW,
   setup,
   appCommand,
+  type Auth,
   type OrganizationEnv,
 } from "../../../support/privy-organization.js";
 
@@ -211,8 +214,6 @@ describe("organization tickets (golden vectors)", () => {
       wallet: env.spec,
       partyId: env.partyId,
       auth: { userId: ALICE },
-      authorizeSigners: () => true,
-      authorizeChange: () => true,
     });
     const fresh: Record<string, CantonPrivyOrganizationTicket> = {
       "transaction-action.json": await org.propose({
@@ -454,23 +455,41 @@ describe("server.organization(spec): party proposals", () => {
 });
 
 describe("server.organization(spec): signers changes", () => {
+  type SignersActor = (
+    input: CantonPrivyOrganizationSignersActorInput<Auth>,
+  ) => boolean;
+  /**
+   * Each organization bound here acts as its own caller; the server's `policy.organization.actor` answers its signers
+   * calls with that caller's `actor` (deny when it has none) and allows every other kind.
+   */
+  const actors = new Map<string, SignersActor>();
+  let callers = 0;
   const orgFor = (
     env: OrganizationEnv,
-    authorizeSigners?: (input: { readonly action: string }) => boolean,
+    actor?: SignersActor,
     keyQuorum?: PrivyKeyQuorumOwner,
-  ) =>
-    env.server.organization({
+  ) => {
+    callers += 1;
+    const userId = `signers-caller-${String(callers)}`;
+    if (actor !== undefined) actors.set(userId, actor);
+    env.authorizeActor.mockImplementation((input) =>
+      input.kind === "signers"
+        ? (actors.get(input.caller.userId)?.(input) ?? false)
+        : true,
+    );
+    return env.server.organization({
       wallet: {
         ...env.spec,
         ...(keyQuorum !== undefined ? { keyQuorum } : {}),
       },
       partyId: env.partyId,
-      ...(authorizeSigners !== undefined ? { authorizeSigners } : {}),
+      auth: { userId },
     });
+  };
 
   it("proposes users, keys and threshold, and adopts the change on the approval that meets the threshold", async () => {
     const env = await setup({ appKeyMember: false });
-    const actor = vi.fn(() => true);
+    const actor = vi.fn<SignersActor>(() => true);
     const ticket = await orgFor(env, actor).propose({
       kind: "signers",
       to: { userIds: [ALICE, CAROL, DAVE], threshold: 2 },
@@ -505,22 +524,67 @@ describe("server.organization(spec): signers changes", () => {
       keyQuorum: { userIds: [ALICE, CAROL, DAVE], threshold: 2 },
       supersededIntentIds: [],
     });
+    // policy.organization.actor judges it (kind signers): the caller, the party, from and to (canonical user IDs,
+    // keys and threshold), and for an approval whose it is (never the token).
+    const proposed = actor.mock.calls[0]?.[0];
+    expect(proposed).toEqual({
+      kind: "signers",
+      caller: { userId: expect.stringMatching(/^signers-caller-/u) as unknown },
+      account: {
+        partyId: env.partyId,
+        publicKeyDer: canonicalCantonPublicKey(env.key.publicKeyDer),
+      },
+      action: "propose",
+      walletId: "org-wallet",
+      from: {
+        userIds: [ALICE, BOB, CAROL],
+        publicKeysDer: [],
+        threshold: 2,
+      },
+      to: { userIds: [ALICE, CAROL, DAVE], publicKeysDer: [], threshold: 2 },
+    });
+    expect(Object.isFrozen(proposed)).toBe(true);
     expect(actor).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "propose" }),
-      expect.anything(),
+      expect.objectContaining({
+        kind: "signers",
+        action: "approve",
+        intentId: ticket.intentId,
+        approver: { kind: "user", userId: BOB },
+      }),
     );
+    expect(JSON.stringify(actor.mock.calls)).not.toContain(JWTS[BOB]);
   });
 
-  it("is denied without the spec's authorizeSigners or when it refuses, before Privy is asked", async () => {
+  it("is denied by default by policy.organization.actor (no answer for signers, false, a throw), before Privy is asked", async () => {
     const env = await setup({ appKeyMember: false });
     await expect(
       orgFor(env).propose({
         kind: "signers",
         to: { userIds: [ALICE, CAROL], threshold: 1 },
       }),
+    ).rejects.toMatchObject({ code: "MANAGED_POLICY_DENIED" });
+    await expect(
+      orgFor(env, () => {
+        throw new Error("secret detail");
+      }).propose({
+        kind: "signers",
+        to: { userIds: [ALICE, CAROL], threshold: 1 },
+      }),
+    ).rejects.toMatchObject({
+      code: "MANAGED_POLICY_DENIED",
+      message: expect.not.stringContaining("secret") as unknown,
+    });
+    // Without auth, nothing is asked of the hook or Privy.
+    await expect(
+      env.server
+        .organization({ wallet: env.spec, partyId: env.partyId })
+        .propose({
+          kind: "signers",
+          to: { userIds: [ALICE, CAROL], threshold: 1 },
+        }),
     ).rejects.toMatchObject({
       code: "INVALID_SIGNING_REQUEST",
-      message: expect.stringContaining("authorizeSigners") as unknown,
+      message: expect.stringContaining("auth") as unknown,
     });
     await expect(
       orgFor(env, () => false).propose({
@@ -537,6 +601,45 @@ describe("server.organization(spec): signers changes", () => {
         to: { userIds: [ALICE], threshold: 1, extra: 1 } as never,
       }),
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+  });
+
+  it("passes no account without the spec's partyId, and refuses a function auth there before the hook or Privy", async () => {
+    const env = await setup({ appKeyMember: false });
+    const actor = vi.fn<SignersActor>(() => false);
+    actors.set("no-party", actor);
+    env.authorizeActor.mockImplementation((input) =>
+      input.kind === "signers"
+        ? (actors.get(input.caller.userId)?.(input) ?? false)
+        : true,
+    );
+    await expect(
+      env.server
+        .organization({ wallet: env.spec, auth: { userId: "no-party" } })
+        .propose({
+          kind: "signers",
+          to: { userIds: [ALICE, CAROL], threshold: 1 },
+        }),
+    ).rejects.toMatchObject({ code: "MANAGED_POLICY_DENIED" });
+    expect(actor).toHaveBeenCalledTimes(1);
+    expect("account" in (actor.mock.calls[0]?.[0] ?? {})).toBe(false);
+    await expect(
+      env.server
+        .organization({
+          wallet: env.spec,
+          auth: () => ({ userId: "no-party" }),
+        })
+        .propose({
+          kind: "signers",
+          to: { userIds: [ALICE, CAROL], threshold: 1 },
+        }),
+    ).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      message: expect.stringContaining("partyId") as unknown,
+    });
+    expect(actor).toHaveBeenCalledTimes(1);
+    expect(
+      env.privy.adapter.createKeyQuorumUpdateIntent,
+    ).not.toHaveBeenCalled();
   });
 
   it("returns a rejected change as its terminal state", async () => {

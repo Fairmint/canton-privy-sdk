@@ -4,7 +4,7 @@ import { CantonPrivyError } from "../../core/errors.js";
 import { canonicalPrivyUserId } from "../../core/privy-keys.js";
 import { PRIVY_AUTHORIZATION_SIGNATURE_WINDOW_MS } from "../../core/privy-limits.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
-import type { CantonPrivyOrganizationApprover } from "../backend/organization-op.js";
+import type { CantonPrivyOrganizationApprover } from "../../core/organization-types.js";
 import type {
   CantonPrivyServerWalletAdapter,
   PrivyIntentRecord,

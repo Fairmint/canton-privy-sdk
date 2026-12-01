@@ -2,7 +2,8 @@
  * An organization's transaction proposal over a client-built submission (frozen "Organization action proposal"): the
  * app sends what it means (`action`, no template IDs) and the one command its builder made; the SDK reads the command
  * back, binds it to the action and the organization's party, checks the declared actions and sets the approval window
- * from the action's deadline. Every refusal here comes before any Privy call. Server only.
+ * from the action's deadline. A raw submission (no `action`) carries 1 to 8 commands, none of them a CNTN token
+ * command. Every refusal here comes before any Privy call. Server only.
  */
 
 import type {
@@ -42,7 +43,7 @@ import {
   type OrganizationTokenActionRequest,
 } from "./token-actions.js";
 
-/** The most commands read from a submission's input; past one, a proposal is refused as unsupported for now. */
+/** The most commands a raw submission carries (an action proposal carries exactly one). */
 export const MAX_ORGANIZATION_COMMANDS = 8;
 
 /** What a proposal is checked against: the organization's party and declared actions, the clock and the ledger. */
@@ -56,9 +57,12 @@ export interface OrganizationProposalContext {
   readonly ledger: Pick<CantonLedgerPort, "read">;
 }
 
-/** A submission ready to prepare: one command, its disclosed contracts, the approval window, the action it is. */
+/**
+ * A submission ready to prepare: its commands (one for an action proposal, 1 to 8 for a raw one), its disclosed
+ * contracts, the approval window, the action it is.
+ */
 export interface CheckedOrganizationSubmission {
-  readonly command: Cip103Command;
+  readonly commands: readonly [Cip103Command, ...Cip103Command[]];
   readonly disclosedContracts: readonly Cip103DisclosedContract[];
   readonly ttlMs: number;
   readonly action?: CantonPrivyOrganizationTokenAction;
@@ -128,21 +132,11 @@ export async function checkOrganizationSubmission(
       : readTokenActionRequest(input.action, ctx.actions);
   const { commands, disclosedContracts } = readSubmission(input.submission);
   if (request === undefined) {
-    if (commands.length !== 1) {
-      // TODO(H1): the ledger port and a plain prepare take 1..8 commands, but an organization prepare still refuses
-      // more than one and keeps a single `command` in its binding state, which its execute checks again
-      // (`organizationCommandInput`) and the browser ticket check reads. Lift this, and read `commands` in the ticket
-      // check, once the backend keeps every command for an organization operation.
-      throw new CantonPrivyError(
-        "UNSUPPORTED_TRANSACTION",
-        "input",
-        "The server prepares one command per organization submission for now.",
-      );
-    }
     // A CNTN token command is only proposed as its action, so the declared list, the binding and the deadline
-    // limits always apply: a raw submission cannot carry one past them.
-    const token = parseCantonTokenCommand(commands[0]);
-    if (token !== null) {
+    // limits always apply: a raw submission cannot carry one past them, alone or among other commands.
+    for (const command of commands) {
+      const token = parseCantonTokenCommand(command);
+      if (token === null) continue;
       if (!(ctx.actions as readonly string[]).includes(token.action)) {
         throw new CantonPrivyError(
           "POLICY_DENIED",
@@ -152,11 +146,11 @@ export async function checkOrganizationSubmission(
         );
       }
       throw mismatch(
-        `The submission is a ${token.action} command: propose it with its action; nothing was proposed.`,
+        `The submission is a ${token.action} command: propose it with its action, on its own; nothing was proposed.`,
       );
     }
     return Object.freeze({
-      command: commands[0] as Cip103Command,
+      commands,
       disclosedContracts,
       ttlMs: requestedTtl ?? ctx.maxTtlMs,
     });
@@ -230,7 +224,7 @@ export async function checkOrganizationSubmission(
       break;
   }
   return Object.freeze({
-    command,
+    commands: [command] as const,
     disclosedContracts,
     ttlMs: Math.min(ttlMs, requestedTtl ?? ttlMs),
     action: request.type,
@@ -261,7 +255,7 @@ function readTtl(value: unknown, maxTtlMs: number): number | undefined {
 }
 
 function readSubmission(value: unknown): {
-  readonly commands: readonly Cip103Command[];
+  readonly commands: readonly [Cip103Command, ...Cip103Command[]];
   readonly disclosedContracts: readonly Cip103DisclosedContract[];
 } {
   if (
@@ -272,7 +266,7 @@ function readSubmission(value: unknown): {
     value["commands"].length > MAX_ORGANIZATION_COMMANDS
   ) {
     throw invalid(
-      "submission takes { commands (one Ledger API command), disclosedContracts? }.",
+      `submission takes { commands (1 to ${String(MAX_ORGANIZATION_COMMANDS)} Ledger API commands; one for an action), disclosedContracts? }.`,
     );
   }
   const commands: Cip103Command[] = [];
@@ -287,7 +281,10 @@ function readSubmission(value: unknown): {
       : parseCip103DisclosedContracts(value["disclosedContracts"]);
   if (!disclosed) throw invalid("submission.disclosedContracts is invalid.");
   return {
-    commands: Object.freeze(commands),
+    commands: Object.freeze(commands) as unknown as readonly [
+      Cip103Command,
+      ...Cip103Command[],
+    ],
     disclosedContracts: Object.freeze([...disclosed]),
   };
 }

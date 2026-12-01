@@ -1028,7 +1028,7 @@ async function orgSetup(
     proposeOrganizationTransaction({
       ...base(members[0]!.userId, walletOverride),
       ttlMs: HOUR,
-      command: mintOfferCommand(),
+      commands: [mintOfferCommand()],
       commandId,
     });
   const externalId = deriveCantonPrivyStableId("canton_privy", [
@@ -3467,7 +3467,7 @@ describe("a retried intent: the pending one for the same signature is reused", (
     const draft = await prepareCantonPrivyOrganizationTransaction({
       ...base,
       ttlMs: HOUR,
-      command: mintOfferCommand(),
+      commands: [mintOfferCommand()],
       commandId: "org-cmd-reuse",
     });
     const open = async (now?: () => number) =>

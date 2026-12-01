@@ -2021,14 +2021,17 @@ describe("CIP-0103 backend", () => {
     expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
   });
 
-  it("prepares an organization operation with exactly one command, before asking anyone", async () => {
+  it("prepares an organization operation of several commands, asking the command policy about all of them; nine are refused before anyone", async () => {
     const { account: alice } = await account();
     const ledger = createLedger();
     const check = vi.fn(async () => ({ allow: true as const }));
     const actor = vi.fn(() => true);
-    const keyQuorum = vi.fn(() => {
-      throw new Error("not reached");
-    });
+    const keyQuorum = vi.fn(() => ({
+      keyQuorumId: "kq-org",
+      threshold: 1,
+      userIds: ["did:privy:alice", "did:privy:bob"],
+      authorizationPublicKeysDer: [],
+    }));
     const backend = await backendFor<string>({
       networkId: NETWORK_ID,
       audience: AUDIENCE,
@@ -2047,25 +2050,37 @@ describe("CIP-0103 backend", () => {
     await expect(
       backend.handle(
         envelope("prepare", alice, {
-          commandId: "cmd-org-two",
-          commands: [mintOfferCommand("00a"), mintOfferCommand("00b")],
+          commandId: "cmd-org-nine",
+          commands: Array.from({ length: 9 }, () => mintOfferCommand("00a")),
           organization: { ttlMs: 60_000 },
         }),
         SESSION,
       ),
     ).resolves.toMatchObject({
-      body: {
-        error: {
-          code: -32602,
-          message: "An organization operation carries exactly one command.",
-          data: { submitted: false },
-        },
-      },
+      body: { error: { code: -32602, data: { submitted: false } } },
     });
     expect(actor).not.toHaveBeenCalled();
     expect(keyQuorum).not.toHaveBeenCalled();
     expect(check).not.toHaveBeenCalled();
     expect(ledger.mocks.prepareSubmission).not.toHaveBeenCalled();
+
+    const commands = [mintOfferCommand("00a"), mintOfferCommand("00b")];
+    const prepared = await backend.handle(
+      envelope("prepare", alice, {
+        commandId: "cmd-org-two",
+        commands,
+        organization: { ttlMs: 60_000 },
+      }),
+      SESSION,
+    );
+    expect(prepared).toMatchObject({ status: 200 });
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: "prepare", commands }),
+    );
+    expect(ledger.mocks.prepareSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({ commands }),
+    );
   });
 
   it("refuses callers that do not own the claimed account", async () => {

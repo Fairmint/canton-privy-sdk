@@ -32,6 +32,11 @@ import type {
   CantonPrivyServerWalletAdapter,
 } from "../managed/types.js";
 import type { PrivyAuthorizationRequest } from "../../core/wire-organization.js";
+import type {
+  CantonPrivyOrganizationApprover,
+  CantonPrivyOrganizationChange,
+} from "../../core/organization-types.js";
+import type { CantonPrivyOrganizationChangeAction } from "../../core/policy-types.js";
 import {
   findManagedWallet,
   raceAbortSignal,
@@ -57,7 +62,7 @@ import {
 } from "./intent.js";
 import {
   organizationSpec,
-  hookApproval,
+  hookApprover,
   readSignersApproval,
   requireFoundWallet,
   sameQuorum,
@@ -66,71 +71,7 @@ import {
 import { signedMembers, terminal } from "./status.js";
 import { MIN_ORGANIZATION_TTL_MS } from "./transaction.js";
 
-/**
- * A change of an organization wallet's Privy resources, approved by its current signers (the owning key quorum, which
- * must own any policy the change acts on):
- *
- * - `owner`: the wallet's owner becomes another key quorum, `to` (declare it exactly as Privy holds it: its ID,
- *   threshold and every member; it is read from Privy and compared before the change is judged, opened or approved).
- *   The organization's current signers lose the wallet, its party and everything it holds to `to`, so
- *   `confirmOwnerChange: true` is required. Privy asks a policy's owner for every change of that policy, and an owner
- *   change moves only the wallet: every one of the wallet's policies must already be owned by `to` (move each first
- *   with `policyOwner`), or the change is refused, since the old signers would otherwise keep the policies that govern
- *   the new owner's wallet. To change the members of the same quorum, use `kind: "signers"`.
- * - `policyOwner`: one of the wallet's policies is owned by another key quorum from now on, `to` (checked against
- *   Privy as for `owner`; `confirmOwnerChange: true` required). The step before an `owner` change: once it applies,
- *   the organization's signers can no longer change that policy, `to` can.
- * - `additionalSigners`: the wallet's additional signers (key quorums that may sign without the owner) become exactly
- *   `signers` (`[]` removes them all), with no override policies. Each is declared exactly as Privy holds it (its ID,
- *   threshold and every member) and read from Privy and compared before the change is judged, opened or approved,
- *   as for `owner`: an additional signer signs for the wallet without the owner's threshold.
- * - `policy`: one of the wallet's policies gets a new `name` and/or a whole new rule set (`rules`, at least one rule).
- * - `rule.create`, `rule.update`, `rule.delete`: one rule of one of the wallet's policies.
- *
- * Policies and rules are changed through Privy intents the policy's owner approves: a change of a policy (or its rules
- * or owner) is refused unless Privy reports the policy owned by the organization's key quorum (as
- * `createPrivyNodeOrganizationQuorum` makes them), since Privy would ask someone else. Privy cannot
- * read a Canton transaction, so its policy is never the semantic check; a policy that denies every request stops the
- * organization signing until the signers approve another policy change.
- */
-export type CantonPrivyOrganizationChange =
-  | {
-      readonly type: "owner";
-      readonly to: PrivyKeyQuorumOwner;
-      readonly confirmOwnerChange: true;
-    }
-  | {
-      readonly type: "policyOwner";
-      readonly policyId: string;
-      readonly to: PrivyKeyQuorumOwner;
-      readonly confirmOwnerChange: true;
-    }
-  | {
-      readonly type: "additionalSigners";
-      readonly signers: readonly PrivyKeyQuorumOwner[];
-    }
-  | {
-      readonly type: "policy";
-      readonly policyId: string;
-      readonly name?: string;
-      readonly rules?: readonly PrivyPolicyRule[];
-    }
-  | {
-      readonly type: "rule.create";
-      readonly policyId: string;
-      readonly rule: PrivyPolicyRule;
-    }
-  | {
-      readonly type: "rule.update";
-      readonly policyId: string;
-      readonly ruleId: string;
-      readonly rule: PrivyPolicyRule;
-    }
-  | {
-      readonly type: "rule.delete";
-      readonly policyId: string;
-      readonly ruleId: string;
-    };
+export type { CantonPrivyOrganizationChange } from "../../core/organization-types.js";
 
 /**
  * What a change proposal leaves with the app, to store next to the proposal and pass back from any instance. It holds
@@ -181,12 +122,8 @@ export type CantonPrivyOrganizationChangeStatus =
       readonly supersededIntentIds: readonly string[];
     };
 
-/** What a caller does to an organization change, as `authorizeActor` is asked. */
-export type CantonPrivyOrganizationChangeAction =
-  "propose" | "approve" | "reject" | "resume";
-
 /** What a change's `authorizeActor` judges. */
-export interface CantonPrivyOrganizationChangeActorInput {
+export interface OrganizationChangeHookInput {
   readonly action: CantonPrivyOrganizationChangeAction;
   readonly walletId: string;
   /** The signers that approve the change (for `propose`, the app's declaration). */
@@ -194,14 +131,8 @@ export interface CantonPrivyOrganizationChangeActorInput {
   readonly change: CantonPrivyOrganizationChange;
   /** Privy's intent, for every action but `propose`. */
   readonly intentId?: string;
-  /**
-   * For `approve`: whose approval it is (never the token or signature): a member of `from` whose access token the SDK
-   * verified names them, the app's key, or a member's precomputed signature, which names no member.
-   */
-  readonly approval?:
-    | { readonly userId: string }
-    | { readonly authorizationKey: true }
-    | { readonly signature: true };
+  /** For `approve`: whose approval it is (never the token or signature). */
+  readonly approver?: CantonPrivyOrganizationApprover;
   /** The ticket came from `recoverChanges` and the app has not confirmed it as its own (see the ticket's field). */
   readonly recovered?: true;
 }
@@ -216,7 +147,7 @@ export interface CantonPrivyOrganizationChangeOptions {
    * write; only exactly true allows, and false or a throw is `MANAGED_POLICY_DENIED`.
    */
   readonly authorizeActor: (
-    input: CantonPrivyOrganizationChangeActorInput,
+    input: OrganizationChangeHookInput,
     options: { readonly signal?: AbortSignal },
   ) => boolean | Promise<boolean>;
   readonly now?: () => number;
@@ -384,7 +315,7 @@ export async function approveCantonPrivyOrganizationChange(
     {
       ...actorBase(ticket),
       action: "approve",
-      approval: hookApproval(approval),
+      approver: hookApprover(approval),
     },
     signal,
   );
@@ -974,7 +905,7 @@ function actorBase(ticket: CantonPrivyOrganizationChangeTicket) {
 /** The app's `authorizeActor`: exactly true, or `MANAGED_POLICY_DENIED` (its own error is not carried). */
 async function authorizeChangeActor(
   ctx: ChangeContext,
-  input: CantonPrivyOrganizationChangeActorInput,
+  input: OrganizationChangeHookInput,
   signal: AbortSignal | undefined,
 ): Promise<void> {
   const denied = () =>

@@ -6,6 +6,17 @@
 import type { Cip103Account } from "../../core/cip103-types.js";
 import type { CantonPrivySigningIntent } from "../../core/intent.js";
 import type { PrivyAuthorizationRequest } from "../../core/wire-organization.js";
+import type {
+  PrivyJsonValue,
+  PrivyKeyQuorumOwner,
+  PrivyPolicyRule,
+} from "../../core/organization-types.js";
+
+export type {
+  PrivyJsonValue,
+  PrivyKeyQuorumOwner,
+  PrivyPolicyRule,
+} from "../../core/organization-types.js";
 
 export type NonEmptyStrings = readonly [string, ...string[]];
 
@@ -43,21 +54,6 @@ export interface PrivyServerWalletRecord {
   readonly policyIds: NonEmptyStrings;
   /** Privy's `display_name`, when the wallet has one. */
   readonly displayName?: string;
-}
-
-/**
- * The key quorum an organization wallet must be owned by (`wallet.keyQuorum`): Privy's quorum ID, its m-of-n
- * threshold, and every member, exactly. Nested quorums are not supported.
- */
-export interface PrivyKeyQuorumOwner {
-  /** Privy's key quorum ID (the wallet's `owner_id`). */
-  readonly keyQuorumId: string;
-  /** How many members must approve each signature (Privy's `authorization_threshold`). */
-  readonly threshold: number;
-  /** The Privy user IDs (DIDs) that are members. */
-  readonly userIds: readonly string[];
-  /** The P-256 authorization keys that are members, SPKI DER base64 (the app's own key, when it is one). */
-  readonly authorizationPublicKeysDer: readonly string[];
 }
 
 /** A key quorum as Privy reports it (`key-quorums.get`): {@link PrivyKeyQuorumOwner} plus any nested quorums. */
@@ -198,29 +194,6 @@ export interface PrivyOtherIntentRecord {
   readonly expiresAtMs: number;
   /** `created_at`, milliseconds since the epoch. */
   readonly createdAtMs: number;
-}
-
-/** A JSON value as Privy's policy conditions take it. */
-export type PrivyJsonValue =
-  | string
-  | number
-  | boolean
-  | null
-  | readonly PrivyJsonValue[]
-  | { readonly [key: string]: PrivyJsonValue };
-
-/**
- * One rule of a Privy policy, as Privy's API takes it (`PolicyRuleRequestBody`): its name (1 to 50 characters), the
- * wallet method it covers (`"*"`, `"exportPrivateKey"`, ...), `ALLOW` or `DENY`, and its conditions (at least one), sent
- * to Privy as given. Privy decides what a condition means; the SDK only checks it is plain JSON of bounded size.
- */
-export interface PrivyPolicyRule {
-  readonly name: string;
-  readonly method: string;
-  readonly action: "ALLOW" | "DENY";
-  readonly conditions: readonly {
-    readonly [key: string]: PrivyJsonValue;
-  }[];
 }
 
 /**

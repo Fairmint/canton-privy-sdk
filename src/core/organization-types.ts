@@ -1,0 +1,129 @@
+/**
+ * The organization types `policy.organization.actor` sees besides transactions and parties: a key quorum's members,
+ * a Privy policy rule, a change of the organization's wallet or policies, and whose approval an `approve` is. Types
+ * only (no runtime code), shared by the server's policy and the organization facade.
+ */
+
+/**
+ * The key quorum an organization wallet must be owned by (`wallet.keyQuorum`): Privy's quorum ID, its m-of-n
+ * threshold, and every member, exactly. Nested quorums are not supported.
+ */
+export interface PrivyKeyQuorumOwner {
+  /** Privy's key quorum ID (the wallet's `owner_id`). */
+  readonly keyQuorumId: string;
+  /** How many members must approve each signature (Privy's `authorization_threshold`). */
+  readonly threshold: number;
+  /** The Privy user IDs (DIDs) that are members. */
+  readonly userIds: readonly string[];
+  /** The P-256 authorization keys that are members, SPKI DER base64 (the app's own key, when it is one). */
+  readonly authorizationPublicKeysDer: readonly string[];
+}
+
+/** A JSON value as Privy's policy conditions take it. */
+export type PrivyJsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly PrivyJsonValue[]
+  | { readonly [key: string]: PrivyJsonValue };
+
+/**
+ * One rule of a Privy policy, as Privy's API takes it (`PolicyRuleRequestBody`): its name (1 to 50 characters), the
+ * wallet method it covers (`"*"`, `"exportPrivateKey"`, ...), `ALLOW` or `DENY`, and its conditions (at least one), sent
+ * to Privy as given. Privy decides what a condition means; the SDK only checks it is plain JSON of bounded size.
+ */
+export interface PrivyPolicyRule {
+  readonly name: string;
+  readonly method: string;
+  readonly action: "ALLOW" | "DENY";
+  readonly conditions: readonly {
+    readonly [key: string]: PrivyJsonValue;
+  }[];
+}
+
+/**
+ * A change of an organization wallet's Privy resources, approved by its current signers (the owning key quorum, which
+ * must own any policy the change acts on):
+ *
+ * - `owner`: the wallet's owner becomes another key quorum, `to` (declare it exactly as Privy holds it: its ID,
+ *   threshold and every member; it is read from Privy and compared before the change is judged, opened or approved).
+ *   The organization's current signers lose the wallet, its party and everything it holds to `to`, so
+ *   `confirmOwnerChange: true` is required. Privy asks a policy's owner for every change of that policy, and an owner
+ *   change moves only the wallet: every one of the wallet's policies must already be owned by `to` (move each first
+ *   with `policyOwner`), or the change is refused, since the old signers would otherwise keep the policies that govern
+ *   the new owner's wallet. To change the members of the same quorum, use `kind: "signers"`.
+ * - `policyOwner`: one of the wallet's policies is owned by another key quorum from now on, `to` (checked against
+ *   Privy as for `owner`; `confirmOwnerChange: true` required). The step before an `owner` change: once it applies,
+ *   the organization's signers can no longer change that policy, `to` can.
+ * - `additionalSigners`: the wallet's additional signers (key quorums that may sign without the owner) become exactly
+ *   `signers` (`[]` removes them all), with no override policies. Each is declared exactly as Privy holds it (its ID,
+ *   threshold and every member) and read from Privy and compared before the change is judged, opened or approved,
+ *   as for `owner`: an additional signer signs for the wallet without the owner's threshold.
+ * - `policy`: one of the wallet's policies gets a new `name` and/or a whole new rule set (`rules`, at least one rule).
+ * - `rule.create`, `rule.update`, `rule.delete`: one rule of one of the wallet's policies.
+ *
+ * Policies and rules are changed through Privy intents the policy's owner approves: a change of a policy (or its rules
+ * or owner) is refused unless Privy reports the policy owned by the organization's key quorum (as
+ * `createPrivyNodeOrganizationQuorum` makes them), since Privy would ask someone else. Privy cannot
+ * read a Canton transaction, so its policy is never the semantic check; a policy that denies every request stops the
+ * organization signing until the signers approve another policy change.
+ */
+export type CantonPrivyOrganizationChange =
+  | {
+      readonly type: "owner";
+      readonly to: PrivyKeyQuorumOwner;
+      readonly confirmOwnerChange: true;
+    }
+  | {
+      readonly type: "policyOwner";
+      readonly policyId: string;
+      readonly to: PrivyKeyQuorumOwner;
+      readonly confirmOwnerChange: true;
+    }
+  | {
+      readonly type: "additionalSigners";
+      readonly signers: readonly PrivyKeyQuorumOwner[];
+    }
+  | {
+      readonly type: "policy";
+      readonly policyId: string;
+      readonly name?: string;
+      readonly rules?: readonly PrivyPolicyRule[];
+    }
+  | {
+      readonly type: "rule.create";
+      readonly policyId: string;
+      readonly rule: PrivyPolicyRule;
+    }
+  | {
+      readonly type: "rule.update";
+      readonly policyId: string;
+      readonly ruleId: string;
+      readonly rule: PrivyPolicyRule;
+    }
+  | {
+      readonly type: "rule.delete";
+      readonly policyId: string;
+      readonly ruleId: string;
+    };
+
+/** Whose approval an `approve` is, as `policy.organization.actor` receives it (`approver`): never the token or signature. */
+export type CantonPrivyOrganizationApprover =
+  /** The app's own authorization key, a member of the quorum. */
+  | { readonly kind: "authorization-key" }
+  /** A member whose Privy access token the SDK verified: their user ID as the app declares it in `keyQuorum`. */
+  | { readonly kind: "user"; readonly userId: string }
+  /** A member's precomputed signature: it names no member (the SDK cannot tell whose signature it is). */
+  | { readonly kind: "signature" };
+
+/**
+ * An organization's signers as `policy.organization.actor` sees them for a signers or change proposal: the members
+ * (Privy user IDs as the app declares them in `keyQuorum`, the form an approver's `userId` takes too, and P-256
+ * authorization keys, SPKI DER base64) and how many must approve.
+ */
+export interface CantonPrivyOrganizationSignerSet {
+  readonly userIds: readonly string[];
+  readonly publicKeysDer: readonly string[];
+  readonly threshold: number;
+}

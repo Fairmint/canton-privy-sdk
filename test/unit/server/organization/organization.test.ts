@@ -25,6 +25,7 @@ import {
   createInMemoryCantonPrivyReplayStore,
   type CantonPrivyAccount,
   type CantonPrivyCommandCheckInput,
+  type CantonPrivyCommandPolicy,
   type CantonPrivyOrganizationTransactionTicket,
   type PrivyKeyQuorumOwner,
   type CantonPrivyServerWalletAdapter,
@@ -62,6 +63,7 @@ import {
   NOW,
   setup,
   appCommand,
+  APP_TEMPLATE,
   type Auth,
   proposeOrganizationTransaction,
 } from "../../../support/privy-organization.js";
@@ -633,7 +635,7 @@ describe("late rejections after an abort", () => {
       proposeOrganizationTransaction({
         ...env.base(ALICE, backend),
         ttlMs: HOUR,
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
         signal: controller.signal,
       }),
     );
@@ -649,7 +651,7 @@ describe("approval over time (Privy intents)", () => {
     const status = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs,
-      command: mintOfferCommand(),
+      commands: [mintOfferCommand()],
       commandId: "org-accept-1",
     });
     expect(status.status).toBe("pending");
@@ -1240,7 +1242,7 @@ describe("approval over time (Privy intents)", () => {
     const status = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: HOUR,
-      command: mintOfferCommand(),
+      commands: [mintOfferCommand()],
       signal,
     });
     for (let poll = 0; poll < 5; poll += 1) {
@@ -1261,7 +1263,7 @@ describe("approval over time (Privy intents)", () => {
       proposeOrganizationTransaction({
         ...env.base(MALLORY),
         ttlMs: HOUR,
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
       }),
     ).rejects.toMatchObject({ code: 4100, data: { submitted: false } });
     expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
@@ -1320,7 +1322,7 @@ describe("approval over time (Privy intents)", () => {
         proposeOrganizationTransaction({
           ...env.base(ALICE),
           ttlMs: HOUR,
-          command: mintOfferCommand(),
+          commands: [mintOfferCommand()],
         }),
       ).rejects.toMatchObject({ code: 4100 });
     }
@@ -1352,7 +1354,7 @@ describe("approval over time (Privy intents)", () => {
     const second = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: HOUR,
-      command: mintOfferCommand("00d2"),
+      commands: [mintOfferCommand("00d2")],
       commandId: "org-accept-2",
     });
     await expect(
@@ -1393,7 +1395,7 @@ describe("approval over time (Privy intents)", () => {
     const second = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: HOUR,
-      command: mintOfferCommand("00d2"),
+      commands: [mintOfferCommand("00d2")],
       commandId: "org-accept-2",
     });
     // The first ticket's binding token, operation and request IDs, with the second's intent and both payload encodings.
@@ -1445,7 +1447,7 @@ describe("approval over time (Privy intents)", () => {
     const third = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: HOUR,
-      command: mintOfferCommand("00d3"),
+      commands: [mintOfferCommand("00d3")],
       commandId: "org-accept-3",
     });
     await env.privy.adapter.rejectIntent({ intentId: third.ticket.intentId });
@@ -1564,7 +1566,7 @@ describe("approval over time (Privy intents)", () => {
       proposeOrganizationTransaction({
         ...env.base(ALICE),
         ttlMs: HOUR,
-        command: mintOfferCommand("00d9"),
+        commands: [mintOfferCommand("00d9")],
         signal: policyController.signal,
       }).catch((caught: unknown) => caught),
       new Promise((resolve) => setTimeout(() => resolve("hung"), 500)),
@@ -1788,7 +1790,11 @@ describe("approval over time (Privy intents)", () => {
       expect(
         env.authorizeActor.mock.calls
           .slice(before)
-          .map(([call]) => [call.action, call.caller.userId, call.operationId]),
+          .map(([call]) => [
+            call.action,
+            call.caller.userId,
+            "operationId" in call ? call.operationId : undefined,
+          ]),
       ).toEqual([["close", MALLORY, ticket.prepared.operationId]]);
     }
     // Nothing was claimed: the members' approvals execute it.
@@ -1805,7 +1811,7 @@ describe("approval over time (Privy intents)", () => {
     const { ticket: later } = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: HOUR,
-      command: mintOfferCommand("00d2"),
+      commands: [mintOfferCommand("00d2")],
       commandId: "org-accept-2",
     });
     env.advance(HOUR + 1);
@@ -2032,7 +2038,7 @@ describe("approval over time (Privy intents)", () => {
       proposeOrganizationTransaction({
         ...env.base(ALICE),
         ttlMs: 25 * HOUR,
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
       }),
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     const party = (digit: string) => `p::1220${digit.repeat(64)}`;
@@ -2060,7 +2066,7 @@ describe("approval over time (Privy intents)", () => {
     const status = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: 8 * HOUR,
-      command: transfer,
+      commands: [transfer],
     });
     expect(status.status === "pending" && status.expiresAtMs).toBe(NOW + HOUR);
   });
@@ -2093,7 +2099,7 @@ describe("approval over time (Privy intents)", () => {
     const status = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: 24 * HOUR,
-      command: transfer(NOW - 60_000),
+      commands: [transfer(NOW - 60_000)],
     });
     const limit = NOW - 60_000 + 24 * HOUR - 5 * 60_000;
     expect(status.status === "pending" && status.expiresAtMs).toBe(limit);
@@ -2104,7 +2110,7 @@ describe("approval over time (Privy intents)", () => {
         ...env.base(ALICE),
         ttlMs: 24 * HOUR,
         commandId: "stale-transfer",
-        command: transfer(NOW - 24 * HOUR + 5 * 60_000),
+        commands: [transfer(NOW - 24 * HOUR + 5 * 60_000)],
       }),
     ).rejects.toMatchObject({
       code: -32602,
@@ -2131,7 +2137,7 @@ describe("approval over time (Privy intents)", () => {
       proposeOrganizationTransaction({
         ...env.base(ALICE, plain),
         ttlMs: HOUR,
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
       }),
     ).rejects.toMatchObject({ code: -32602, data: { submitted: false } });
     expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
@@ -2145,7 +2151,7 @@ describe("approval over time (Privy intents)", () => {
         ...env.base(ALICE),
         wallet: singleKeyWallet,
         ttlMs: HOUR,
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
       }),
     ).rejects.toBeInstanceOf(CantonPrivyError);
     const { createRawSignIntent: _create, ...adapter } = env.privy.adapter;
@@ -2154,7 +2160,7 @@ describe("approval over time (Privy intents)", () => {
         ...env.base(ALICE),
         wallet: { ...env.wallet, privy: adapter },
         ttlMs: HOUR,
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
       }),
     ).rejects.toThrowError(/createRawSignIntent/u);
   });
@@ -2385,7 +2391,7 @@ describe("organization wallets under the backend's prepared-transaction and topo
         proposeOrganizationTransaction({
           ...env.base(ALICE),
           ttlMs: HOUR,
-          command: mintOfferCommand(),
+          commands: [mintOfferCommand()],
         }),
         tamper,
       ).rejects.toMatchObject({ code: -32603, data: { submitted: false } });
@@ -2406,7 +2412,7 @@ describe("organization wallets under the backend's prepared-transaction and topo
     const status = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: HOUR,
-      command: mintOfferCommand(),
+      commands: [mintOfferCommand()],
     });
     const prepared = await env.ledger.prepareSubmission.mock.results[0]?.value;
     expect(status.ticket.prepared.payloadHex).toBe(
@@ -2426,7 +2432,7 @@ describe("organization wallets under the backend's prepared-transaction and topo
     const status = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: 4 * HOUR,
-      command: mintOfferCommand(),
+      commands: [mintOfferCommand()],
     });
     expect(env.ledger.prepareSubmission).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2449,7 +2455,7 @@ describe("organization wallets under the backend's prepared-transaction and topo
     const clamped = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: 4 * HOUR,
-      command: mintOfferCommand("00d2"),
+      commands: [mintOfferCommand("00d2")],
     });
     expect(clamped.ticket.prepared.expiresAt).toBe(
       new Date(NOW + HOUR).toISOString(),
@@ -2901,7 +2907,7 @@ describe("organization accounts that resolveAccount marks (an organization backe
     const proposed = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: HOUR,
-      command: mintOfferCommand(),
+      commands: [mintOfferCommand()],
       commandId: "org-marked-1",
     });
     if (proposed.status !== "pending") throw new Error("not pending");
@@ -3218,17 +3224,72 @@ describe("server.organization(spec)", () => {
     );
   });
 
-  it("refuses a raw submission of more commands than the server prepares, before anything is asked", async () => {
-    const env = await setup();
-    // The type takes one command; a caller past the types still gets a refusal, never the first command alone.
-    await expect(
-      orgFor(env, ALICE).propose({
+  /** A command policy that allows the app's own template only, and records the commands it was asked about. */
+  function recordingCommands() {
+    const asked: { operation: string; contractIds: string[] }[] = [];
+    const commands: CantonPrivyCommandPolicy<Auth> = {
+      check: async (input) => {
+        asked.push({
+          operation: input.operation,
+          contractIds: input.commands.map((command): string =>
+            "ExerciseCommand" in command
+              ? String(command.ExerciseCommand.contractId)
+              : "",
+          ),
+        });
+        return input.commands.every(
+          (command) =>
+            "ExerciseCommand" in command &&
+            command.ExerciseCommand.templateId === APP_TEMPLATE,
+        )
+          ? { allow: true }
+          : { allow: false };
+      },
+    };
+    return { asked, commands };
+  }
+
+  it("proposes, approves and executes a raw submission of 2 and of 8 commands, asking the command policy about all of them at prepare and execute", async () => {
+    for (const count of [2, 8]) {
+      const { asked, commands } = recordingCommands();
+      const env = await setup({ appKeyMember: false, commands });
+      const contractIds = Array.from(
+        { length: count },
+        (_, index) => `00e${String(index)}`,
+      );
+      const submitted = contractIds.map((id) => appCommand(id));
+      const ticket = await orgFor(env, ALICE).propose({
         kind: "transaction",
         submission: {
-          commands: [appCommand("00d1"), appCommand("00d2")] as never,
+          commands: submitted as [Cip103Command, ...Cip103Command[]],
         },
-      }),
-    ).rejects.toMatchObject({ code: "UNSUPPORTED_TRANSACTION" });
+        ttlMs: HOUR,
+      });
+      expect(env.ledger.prepareSubmission).toHaveBeenCalledWith(
+        expect.objectContaining({ commands: submitted }),
+      );
+      await expect(
+        orgFor(env, ALICE).approve(ticket, {
+          userId: ALICE,
+          jwt: JWTS[ALICE] as string,
+        }),
+      ).resolves.toMatchObject({ state: "pending", approvals: 1 });
+      await expect(
+        orgFor(env, CAROL).approve(ticket, {
+          userId: CAROL,
+          jwt: JWTS[CAROL] as string,
+        }),
+      ).resolves.toMatchObject({ state: "executed", kind: "transaction" });
+      expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+      expect(asked).toEqual([
+        { operation: "prepare", contractIds },
+        { operation: "organization.execute", contractIds },
+      ]);
+    }
+  });
+
+  it("refuses a raw submission of nine commands, or with a CNTN token command among others, before anything is asked", async () => {
+    const env = await setup();
     await expect(
       orgFor(env, ALICE).propose({
         kind: "transaction",
@@ -3237,7 +3298,65 @@ describe("server.organization(spec)", () => {
         },
       }),
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    await expect(
+      orgFor(env, ALICE).propose({
+        kind: "transaction",
+        submission: { commands: [appCommand(), mintOfferCommand("00d2")] },
+      }),
+    ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
+    await expect(
+      env.server
+        .organization({
+          wallet: env.spec,
+          partyId: env.partyId,
+          auth: { userId: ALICE },
+          actions: ["transfer"],
+        })
+        .propose({
+          kind: "transaction",
+          submission: { commands: [mintOfferCommand("00d2"), appCommand()] },
+        }),
+    ).rejects.toMatchObject({ code: "POLICY_DENIED" });
     expect(env.privy.adapter.findWalletByExternalId).not.toHaveBeenCalled();
     expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
+  });
+
+  it("refuses a ticket with one of its commands swapped, before Privy counts the approval or the ledger runs", async () => {
+    const { asked, commands } = recordingCommands();
+    const env = await setup({ appKeyMember: false, commands });
+    const ticket = (await orgFor(env, ALICE).propose({
+      kind: "transaction",
+      submission: { commands: [appCommand("00e0"), appCommand("00e1")] },
+      ttlMs: HOUR,
+    })) as CantonPrivyOrganizationTransactionTicket;
+    // The binding token's state carries the commands execute checks again; the backend's MAC covers them.
+    const [prefix, body = "", mac] = ticket.prepared.bindingToken.split(".");
+    const decoded = JSON.parse(
+      Buffer.from(body, "base64url").toString("utf8"),
+    ) as { state: { commands: Cip103Command[] } };
+    decoded.state.commands[1] = appCommand("00ff");
+    const swapped = {
+      ...ticket,
+      prepared: {
+        ...ticket.prepared,
+        bindingToken: `${String(prefix)}.${Buffer.from(JSON.stringify(decoded), "utf8").toString("base64url")}.${String(mac)}`,
+      },
+    };
+    for (const userId of [ALICE, CAROL]) {
+      await expect(
+        orgFor(env, userId).approve(swapped, {
+          userId,
+          jwt: JWTS[userId] as string,
+        }),
+      ).rejects.toBeInstanceOf(CantonPrivyError);
+    }
+    await expect(orgFor(env, "job").status(swapped)).rejects.toBeInstanceOf(
+      CantonPrivyError,
+    );
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+    expect(asked).toEqual([
+      { operation: "prepare", contractIds: ["00e0", "00e1"] },
+    ]);
   });
 });

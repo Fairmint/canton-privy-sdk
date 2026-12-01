@@ -12,7 +12,7 @@ import { parseCantonPrivyPreparedOperation } from "../../internal/operation.js";
 import { sameJson } from "../../internal/organization-ticket.js";
 import { ORGANIZATION_MAX_TTL_MS } from "../backend/options.js";
 import type { CantonPrivyOrganizationOperationKind } from "../../core/policy-types.js";
-import type { CantonPrivyOrganizationApprover } from "../backend/organization-op.js";
+import type { CantonPrivyOrganizationApprover } from "../../core/organization-types.js";
 import { validateRequiredString } from "../ledger-shared.js";
 import { CNTN_TOKEN_ACTIONS } from "../../core/token-actions.js";
 import type { CantonPrivyOrganizationChangeTicket } from "./change.js";

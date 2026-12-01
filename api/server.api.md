@@ -24,7 +24,7 @@
 - `tokenStandardPack` (object)
 - `tokenStandardPolicy` (function)
 
-## Type exports (124)
+## Type exports (125)
 
 - `AllowChoicesOptions`
 - `AssertPrivyIdentityLinkedCantonKeyOptions`
@@ -65,13 +65,14 @@
 - `CantonPrivyOrganizationIntentPage`
 - `CantonPrivyOrganizationIntentSummary`
 - `CantonPrivyOrganizationListIntentsOptions`
+- `CantonPrivyOrganizationOperationActorInput`
 - `CantonPrivyOrganizationOperationKind`
 - `CantonPrivyOrganizationPartyTicket`
 - `CantonPrivyOrganizationProposeOptions`
 - `CantonPrivyOrganizationResumeOptions`
 - `CantonPrivyOrganizationResumeResult`
 - `CantonPrivyOrganizationResumedStatus`
-- `CantonPrivyOrganizationSignersAction`
+- `CantonPrivyOrganizationSignerSet`
 - `CantonPrivyOrganizationSignersActorInput`
 - `CantonPrivyOrganizationSignersTarget`
 - `CantonPrivyOrganizationSignersTicket`

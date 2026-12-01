@@ -601,17 +601,19 @@ describe("organization party: refusals", () => {
     const transaction = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: HOUR,
-      command: {
-        ExerciseCommand: {
-          templateId:
-            "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer",
-          contractId: "00d1",
-          choice: "MintOffer_Accept",
-          choiceArgument: {
-            extraArgs: { context: { values: {} }, meta: { values: {} } },
+      commands: [
+        {
+          ExerciseCommand: {
+            templateId:
+              "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer",
+            contractId: "00d1",
+            choice: "MintOffer_Accept",
+            choiceArgument: {
+              extraArgs: { context: { values: {} }, meta: { values: {} } },
+            },
           },
         },
-      },
+      ],
     });
     await expect(
       call({ ...transaction.ticket, kind: "party" }),

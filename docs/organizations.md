@@ -20,8 +20,8 @@ and returns terminal states (`rejected`, `expired`, `failed`) instead of throwin
    policies and their rules ([below](#wallet-and-policy-changes)); the current members approve.
 
 The server needs the `organization` option (`keyQuorum`: your current record of the signers), `policy.organization.actor`
-(deny by default: who may propose, approve, reject, close, execute) and a durable `replayStore` shared by every
-instance. `examples/organization-approvals/server.ts` wires all of it.
+(deny by default: who may propose, approve, reject, close, execute or resume, for every kind of proposal, signers and
+changes included) and a durable `replayStore` shared by every instance. `examples/organization-approvals/server.ts` wires all of it.
 
 ```ts
 const org = server.organization({
@@ -47,8 +47,11 @@ made. The SDK reads the command with `parseCantonTokenCommand` and refuses it be
 - `POLICY_DENIED` when the action is not in the organization's `actions`. The list is checked again at execute, so
   removing an action fails the proposals still pending.
 
-A raw `{ kind: "transaction", submission }` (no `action`, one command: more are refused as `UNSUPPORTED_TRANSACTION` for now) is for the app's own templates. It is judged
-by the server's command policy only; a CNTN command there is refused: propose it as its action.
+A raw `{ kind: "transaction", submission }` (no `action`, 1 to 8 commands, one transaction: all of them execute or
+none) is for the app's own templates. It is judged by the server's command policy only, about every command, at prepare
+and again at execute; nine or more are `INVALID_SIGNING_REQUEST`. A CNTN command among them is refused: propose it as
+its action, on its own (an action proposal is always exactly one command). The member's browser check
+(`verifyCantonPrivyOrganizationTicket`) returns every command the transaction performs, in order, as `commands`.
 
 Accepting a CNTN mint offer with node-sdk (`wallet.prepare` comes with node-sdk's next release):
 
@@ -196,9 +199,9 @@ whole end state: users, keys and threshold. Once it executes:
 intent each change is, approved by the **current** signers (the wallet's owning key quorum), with the same lifecycle as
 every other proposal: a `version: 1` ticket of kind `change`, `status`, `approve` (a member's token or signature, or
 the app's key), `reject` (sent through the adapter with a JSON body), `approvalRequest`, `resumeByIntent`, and a
-window of at most 72 hours (default 72). Every call asks the spec's `authorizeChange` first (deny by default; it is
-separate from `authorizeSigners`, so a signers policy never allows these by accident) with `{ action, walletId, from,
-change, intentId?, approval?, recovered? }`.
+window of at most 72 hours (default 72). Every call but `approvalRequest` asks the server's `policy.organization.actor`
+first (deny by default) with `{ kind: "change", caller, account?, action, walletId, from, change, intentId?, approver?,
+recovered? }`: `kind` keeps a signers or transaction answer from allowing a change by accident.
 
 | `change`                                                    | Privy intent                                       | Once `executed`, store                               |
 | ----------------------------------------------------------- | -------------------------------------------------- | ---------------------------------------------------- |
@@ -215,11 +218,11 @@ const org = server.organization({
   wallet: spec,
   partyId,
   auth: { userId },
-  authorizeChange: ({ action, change }) =>
-    isAdmin(userId) &&
-    (action !== "propose" ||
-      (change.type !== "owner" && change.type !== "policyOwner")),
 });
+// The server's policy.organization.actor, for kind "change":
+//   input.kind === "change" && isAdmin(input.caller.userId) &&
+//   (input.action !== "propose" ||
+//     (input.change.type !== "owner" && input.change.type !== "policyOwner"))
 const ticket = await org.propose({
   kind: "change",
   change: { type: "additionalSigners", signers: [backupQuorum] }, // { keyQuorumId, threshold, userIds, authorizationPublicKeysDer }
@@ -237,7 +240,7 @@ What the SDK checks:
 - **The target is Privy's, not only your declaration.** For `owner` and `policyOwner`, `to` is read from Privy
   (adapter `getKeyQuorum`), and for `additionalSigners` so is every one of `signers` (an additional signer signs for the
   wallet without the owner's threshold). Each must be exactly that key quorum (same threshold and members, user IDs compared
-  canonically, no nested quorum) before `authorizeChange` is asked or the intent opened, and again before each
+  canonically, no nested quorum) before the actor hook is asked or the intent opened, and again before each
   approval is counted (`STATE_CONFLICT` then). Members approving at Privy see only `{ owner_id }`, so neither your hook
   nor your approvers ever judge a membership Privy does not hold.
 - **Policies follow their owner, not the wallet.** Privy asks a policy's owner to approve every change of that policy.
@@ -268,7 +271,7 @@ conditions }`: a name of at most 50 characters, `ALLOW` or `DENY`, and 1 to 32 c
   finds them and the sweep resumes them (closing the superseded and expired ones through `resumeByIntent`).
   `recoverChanges()` returns tickets for the pending changes opened under the current signers that the app may hold
   no ticket for (a propose call that failed after Privy created the intent): store, resume, approve or reject them.
-  Each is marked `recovered: true`, and `authorizeChange` sees `recovered: true` for it. Nothing shows the app proposed
+  Each is marked `recovered: true`, and the actor hook sees `recovered: true` for it. Nothing shows the app proposed
   a recovered intent (anyone holding the app secret can open one), so a recovered `owner` or `policyOwner` change
   carries no confirmation of yours: `approve` and `approvalRequest` refuse it (`INVALID_SIGNING_REQUEST`) until you
   confirm the move through your own process and pass the ticket without `recovered`. Rejecting it needs no
@@ -283,17 +286,35 @@ helper: `signCantonPrivyOrganizationApproval` refuses a change's request; approv
 
 ## Policies the app decides
 
-The SDK enforces none of these; put them in `authorizeSigners`, `authorizeChange` and `policy.organization.actor`, all
-deny by default:
+The SDK enforces none of these; put them in the server's `policy.organization.actor`, deny by default. It is asked for
+every kind of proposal: `transaction` and `party` (with the account and operation), `signers` (with `from` and `to`, each
+`{ userIds, publicKeysDer, threshold }`, user IDs as you declare them) and `change` (with `from` and the change), and on
+`approve` with `approver` (whose approval it is):
 
 - who may propose, approve, reject or change the signers, and whether a member may veto their own removal;
 - a minimum threshold, a required backup signer, a cap on pending proposals;
 - reject semantics: one member's `reject` ends a proposal for everyone. Allow `reject` only to those who should have
   that power.
 
-**A single signer is discouraged.** The party's key is the wallet's and can never be rotated. If the only member loses
-their Privy login, the organization loses its wallet, its party and everything the party holds. Keep at least two
-members, or a backup member that is a key in your custody. See [Recovery](recovery.md).
+**A single signer is discouraged: it is a disaster-recovery risk.** The party's key is the wallet's and can never be
+rotated. If the only member loses their Privy login, the organization loses its wallet, its party and everything the
+party holds. Keep at least two members, or a backup member that is a key in your custody, and refuse a `signers` `to`
+that leaves fewer in your actor hook (the SDK allows it). See [Recovery](recovery.md).
+
+```ts
+organization: {
+  actor: (input) => {
+    if (input.kind === "signers") {
+      return (
+        input.from.userIds.includes(input.caller.userId) &&
+        input.to.userIds.length + input.to.publicKeysDer.length > input.to.threshold // keeps a backup
+      );
+    }
+    if (input.kind === "change") return isAdmin(input.caller.userId);
+    return isMember(input.account.partyId, input.caller.userId);
+  },
+},
+```
 
 ## Security alerts
 
@@ -338,7 +359,7 @@ const { signature, timestamp } = await signCantonPrivyOrganizationApproval({
 ```
 
 Privy refuses a signature more than 5 minutes from its clock: sign and relay before `request.signBeforeMs`.
-`policy.organization.actor` receives `approver` on `approve` (signers and change hooks receive `approval`):
+`policy.organization.actor` receives `approver` on `approve`, for every kind of proposal:
 
 - `{ kind: "user", userId }` for an access token. Privy counts whoever the token belongs to and is never told
   `userId`, so before the hook or Privy is asked the SDK verifies the token locally (the adapter's `verifyUserJwt`,

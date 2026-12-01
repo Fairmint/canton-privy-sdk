@@ -1156,7 +1156,7 @@ signed_at }`: `user_id` **without** `did:privy:` while the quorum's `user_ids` c
   which token actions exist and how node-sdk builds each (an app never names a template, not even to accept a mint
   offer), the content checks, and the replay and signer checks before anything executes.
 - **The app owns its organizations and their people:** who the members are and the threshold, who may propose,
-  approve, reject or change the signers (`policy.organization.actor` and the signers calls' `authorizeActor`, deny by
+  approve, reject or change the signers (`policy.organization.actor`, asked for every kind of proposal, deny by
   default), where members approve (in the app, which
   relays the member's Privy access token for one call, or in Privy's dashboard, which a resume job then completes),
   how many proposals may wait at once, and the whole approval UX. The SDK enforces no signer policy; an app may also
@@ -1318,8 +1318,7 @@ const provider = await server.serverWallet(wallet).provider({
 });
 ```
 
-Each user must be a distinct member. Too few approvals for the threshold is refused before the policy or Privy is
-asked (-32000 with `data.backendCode: "QUORUM_APPROVALS_INSUFFICIENT"`, or that `CantonPrivyError` from onboarding).
+Each user must be a distinct member.
 Onboarding (`server.serverWallet(wallet).onboard` with `partyHint` and `allowCreate: false`, once
 `createWallet()` created the wallet) signs the topology multi-hash the backend recomputed, under the
 same checks as a single-key wallet's; its recovery (`findParty`) signs nothing and needs no approvals. It is an
@@ -1661,14 +1660,14 @@ const checked = await verifyCantonPrivyOrganizationTicket({
   exactly `partyId` with the wallet's key on `participantUid` alone), and the ticket, intent and app to name the same
   wallet and intent. It cannot check the token's HMAC (only the backend can) and does not need to: the hash binds the
   bytes it reads.
-- **What it returns.** For a transaction, the command read back from the transaction's root node (`command`, the
-  Ledger JSON API's encoding, templates as `#<package name>:<module>:<entity>`), the token-wallet action it is
-  (`tokenWalletCommand`, or null), and `description`, the prompt `describeCantonPrivySigningIntent` builds, with the
+- **What it returns.** For a transaction, every command read back from the transaction's root nodes, in order
+  (`commands`, 1 to 8, the Ledger JSON API's encoding, templates as `#<package name>:<module>:<entity>`), the
+  token-wallet action it is when it is exactly one such command (`tokenWalletCommand`, or null), and `description`, the prompt `describeCantonPrivySigningIntent` builds, with the
   DA registry contracts the transaction consumes read from the transaction itself, so an accept says "Receive 100 of
   instrument "CNTN"" without the app knowing a template ID. For a party, the party, its hint and key.
 - **Refusals** are `CantonPrivyError`s with `safeContext.reason`: `SIGNER_PARTY_MISMATCH` for another wallet,
   intent, party or hash, or a topology that is not this party's; `INVALID_SIGNING_REQUEST` for a malformed argument or
-  ticket, a transaction it cannot verify, or one that is not one readable command; `SIGNING_REQUEST_EXPIRED` once
+  ticket, a transaction it cannot verify, or one that is not 1 to 8 readable commands; `SIGNING_REQUEST_EXPIRED` once
   the proposal expired.
 - **Limits.** The transaction's consequences are computed by the packages the confirming participants vetted; an
   interface exercise names its interface's package by ID only, and is recognised by the interface's module and entity
@@ -1685,39 +1684,42 @@ applied it.
 
 ```ts
 // The spec's wallet.keyQuorum: the organization's signers as the app declares them now.
-const org = server.organization({ wallet, partyId });
-const signers = {
-  // Required, deny by default: the app's own signer policy. Exactly true allows; anything else is MANAGED_POLICY_DENIED.
-  authorizeActor: async ({ action, from, to, approval }) =>
-    mayChangeSigners(session.userId, action, from, to, approval),
-};
-
-const { ticket } = await org.proposeSigners({
-  ...signers,
+const org = server.organization({
+  wallet,
+  partyId,
+  auth: { userId: session.userId },
+});
+const ticket = await org.propose({
+  kind: "signers",
   to: {
-    threshold: 2,
     userIds: ["did:privy:alice", "did:privy:carol", "did:privy:dave"], // Bob replaced by Dave
-    authorizationPublicKeysDer: [], // the whole end state: keys too (the app's own key may be one)
+    publicKeysDer: [], // the whole end state: keys too (the app's own key may be one)
+    threshold: 2,
   },
-  ttlMs: 3 * 24 * 60 * 60_000, // required: from 1 minute to 72 hours
+  ttlMs: 3 * 24 * 60 * 60_000, // from 1 minute to 72 hours (the default)
 });
 // Store the ticket. Each current signer approves (or in Privy's dashboard):
-const status = await org.approveSigners({
-  ...signers,
-  ticket,
-  approval: { userId: "did:privy:alice", jwt: aliceAccessToken }, // a member of ticket.from
+const status = await org.approve(ticket, {
+  userId: "did:privy:alice",
+  jwt: aliceAccessToken,
 });
-if (status.status === "executed") {
+if (status.state === "executed" && status.kind === "signers") {
   // Only now: store status.keyQuorum (=== ticket.to) as the organization's keyQuorum.
 }
-await org.resumeSigners({ ...signers, ticket }); // polls; adopts once executed
-await org.rejectSigners({ ...signers, ticket }); // the app secret rejects it at Privy
+await org.status(ticket); // polls; adopts once executed
+await org.reject(ticket); // the app secret rejects it at Privy
+
+// The server's policy, deny by default: the app's own signer policy.
+// policy.organization.actor: (input) => input.kind === "signers"
+//   ? mayChangeSigners(input.caller, input.action, input.from, input.to, input.approver)
+//   : ...
 ```
 
 - **The SDK enforces no signer policy.** Who may propose, approve or reject, whether one member may veto alone, a
-  minimum threshold or a backup signer: `authorizeActor` decides, for every action (`propose`, `approve`, `reject`,
-  `resume`), with `from`, `to`, the intent and, for an approval, the member (never the token). It is asked before any
-  Privy write. **A single signer is discouraged**, as is a threshold that every member must meet: the party's key can
+  minimum threshold or a backup signer: the server's `policy.organization.actor` decides (`kind: "signers"`), for every
+  action (`propose`, `approve`, `reject`, `resume`), with the caller, `from`, `to` (each `{ userIds, publicKeysDer,
+threshold }`), the intent and, for an approval, the `approver` (never the token). It is asked before any Privy write;
+  anything but exactly `true` is `MANAGED_POLICY_DENIED`. **A single signer is discouraged**, as is a threshold that every member must meet: the party's key can
   never be rotated, so losing signers below the threshold loses the wallet, its party and everything it holds (see
   the recovery outline below). The SDK refuses only what can never work: an invalid quorum (1 to 64 distinct members,
   threshold 1 to the member count), no change, and exactly one key with no users at threshold 1 (Privy's wallet would

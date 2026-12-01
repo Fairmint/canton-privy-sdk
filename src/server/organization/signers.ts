@@ -4,6 +4,8 @@
  */
 
 import { CantonPrivyError } from "../../core/errors.js";
+import type { CantonPrivyOrganizationApprover } from "../../core/organization-types.js";
+import type { CantonPrivyOrganizationChangeAction } from "../../core/policy-types.js";
 import { PRIVY_INTENT_MAX_TTL_MS } from "../../core/privy-limits.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { requireWalletKind } from "../../provider/seam.js";
@@ -26,7 +28,7 @@ import {
   openSigners,
   organizationSpec,
   parseSignersTicket,
-  hookApproval,
+  hookApprover,
   readSignersApproval,
   readSignersIntent,
   requireFoundWallet,
@@ -110,13 +112,9 @@ export type CantonPrivyOrganizationSignersStatus =
       readonly supersededIntentIds: readonly string[];
     };
 
-/** What a caller does to an organization's signers change, as `authorizeActor` is asked. */
-export type CantonPrivyOrganizationSignersAction =
-  "propose" | "approve" | "reject" | "resume";
-
 /** What a signers change's `authorizeActor` judges. */
-export interface CantonPrivyOrganizationSignersActorInput {
-  readonly action: CantonPrivyOrganizationSignersAction;
+export interface OrganizationSignersHookInput {
+  readonly action: CantonPrivyOrganizationChangeAction;
   readonly walletId: string;
   /** The signers now (for `propose`, the app's declaration). */
   readonly from: PrivyKeyQuorumOwner;
@@ -124,14 +122,8 @@ export interface CantonPrivyOrganizationSignersActorInput {
   readonly to: PrivyKeyQuorumOwner;
   /** Privy's intent, for every action but `propose`. */
   readonly intentId?: string;
-  /**
-   * For `approve`: whose approval it is (never the token or signature): a member of `from` whose access token the SDK
-   * verified names them, the app's key, or a member's precomputed signature, which names no member.
-   */
-  readonly approval?:
-    | { readonly userId: string }
-    | { readonly authorizationKey: true }
-    | { readonly signature: true };
+  /** For `approve`: whose approval it is (never the token or signature). */
+  readonly approver?: CantonPrivyOrganizationApprover;
 }
 
 /** What every signers call takes. */
@@ -149,7 +141,7 @@ export interface CantonPrivyOrganizationSignersOptions {
    * checks only that each approval is a member's.
    */
   readonly authorizeActor: (
-    input: CantonPrivyOrganizationSignersActorInput,
+    input: OrganizationSignersHookInput,
     options: { readonly signal?: AbortSignal },
   ) => boolean | Promise<boolean>;
   readonly now?: () => number;
@@ -317,7 +309,7 @@ export async function approveCantonPrivyOrganizationSigners(
       from: ticket.from,
       to: ticket.to,
       intentId: ticket.intentId,
-      approval: hookApproval(approval),
+      approver: hookApprover(approval),
     },
     signal,
   );

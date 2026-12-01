@@ -6,7 +6,10 @@
  * method throws only `CantonPrivyError`.
  */
 
-import { parsePartyId } from "@fairmint/canton-protocol/party";
+import {
+  parsePartyId,
+  readPartyNamespace,
+} from "@fairmint/canton-protocol/party";
 import type {
   Cip103Command,
   Cip103DisclosedContract,
@@ -15,6 +18,7 @@ import {
   CantonPrivyError,
   type CantonPrivyErrorCode,
 } from "../../core/errors.js";
+import type { CantonPrivyOrganizationSignerSet } from "../../core/organization-types.js";
 import type { PrivyAuthorizationRequest } from "../../core/wire-organization.js";
 import {
   CantonProviderError,
@@ -32,6 +36,11 @@ import { bindingTokenState } from "../../internal/organization-ticket.js";
 import { parseCantonTokenCommand } from "../../internal/token-wallet.js";
 import type { BackendContext } from "../backend/context.js";
 import { bindServerWallet, inProcessBackend } from "../managed/facade.js";
+import { findManagedWallet, resolveManagedAuth } from "../managed/wallet.js";
+import {
+  canonicalCantonPublicKey,
+  cantonPublicKeyFingerprint,
+} from "../../internal/keys.js";
 import type {
   CantonPrivyOrganizationWalletSpec,
   CantonPrivyServerWalletAuth,
@@ -41,7 +50,7 @@ import type { CantonPrivyOrganizationApproval } from "./approval.js";
 import {
   approveCantonPrivyOrganizationChange,
   type CantonPrivyOrganizationChange,
-  type CantonPrivyOrganizationChangeActorInput,
+  type OrganizationChangeHookInput,
   type CantonPrivyOrganizationChangeStatus,
   type CantonPrivyOrganizationChangeTicket,
   changeApprovalRequest,
@@ -64,7 +73,11 @@ import {
   checkOrganizationSubmission,
   organizationDeadline,
 } from "./proposal.js";
-import { openSigners, parseSignersTicket } from "./signers-intent.js";
+import {
+  openSigners,
+  organizationSpec,
+  parseSignersTicket,
+} from "./signers-intent.js";
 import {
   type CantonPrivyOrganizationIntentPage,
   type CantonPrivyOrganizationListIntentsOptions,
@@ -76,7 +89,7 @@ import {
 } from "./sweep.js";
 import {
   approveCantonPrivyOrganizationSigners,
-  type CantonPrivyOrganizationSignersActorInput,
+  type OrganizationSignersHookInput,
   type CantonPrivyOrganizationSignersStatus,
   type CantonPrivyOrganizationSignersTicket,
   ORGANIZATION_SIGNERS_MAX_TTL_MS,
@@ -112,7 +125,8 @@ import {
 
 /**
  * What `server.organization` takes: the organization's wallet and, once it was allocated, its party; the token actions
- * it may take; who is acting now; and the app's signer policy.
+ * it may take; and who is acting now. Every call is judged by the server's `policy.organization.actor` (signers and
+ * change proposals included, with their `from` and `to`): the app's signer policy goes there.
  */
 export interface CantonPrivyOrganizationSpec<TCaller = unknown> {
   /** The organization's wallet, with `keyQuorum`: its signers as the app declares them now. */
@@ -128,32 +142,11 @@ export interface CantonPrivyOrganizationSpec<TCaller = unknown> {
   readonly actions?: readonly CantonTokenAction[];
   /**
    * The caller acting now (the proposer, the approving member or delegate, or the job that resumes), as the server's
-   * `policy.account` and `policy.organization.actor` see it, or a function of the account that returns it. Never derive
-   * it from request input. Required by every transaction and party call.
+   * `policy.account` and `policy.organization.actor` see it, or a function of the account that returns it (which needs
+   * `partyId` for a signers or change call). Never derive it from request input. Required by every call that asks the
+   * actor hook (every one but `createWallet`, `deadline`, `listIntents`, the recover calls and `approvalRequest`).
    */
   readonly auth?: CantonPrivyServerWalletAuth<TCaller>;
-  /**
-   * Deny by default: may the caller acting now take `action` on a change of the organization's signers? The app's own
-   * signer policy goes here (who may propose, approve or reject; a minimum threshold; a backup signer; whether a member
-   * may veto their own removal). The SDK enforces none of it; a single signer is discouraged (losing it loses the
-   * wallet, its party and everything it holds). Only exactly true allows; false or a throw is
-   * `MANAGED_POLICY_DENIED`. Required by every signers call.
-   */
-  readonly authorizeSigners?: (
-    input: CantonPrivyOrganizationSignersActorInput,
-    options: { readonly signal?: AbortSignal },
-  ) => boolean | Promise<boolean>;
-  /**
-   * Deny by default: may the caller acting now take `action` on a change of the organization's wallet owner,
-   * additional signers or policies (`propose({ kind: "change" })`)? The app's own policy goes here: who may move the
-   * wallet to another owner, add a signer that can sign without the owner, or loosen a policy. Separate from
-   * `authorizeSigners`, so a signers policy never allows these by accident. Only exactly true allows; false or a throw
-   * is `MANAGED_POLICY_DENIED`. Required by every change call.
-   */
-  readonly authorizeChange?: (
-    input: CantonPrivyOrganizationChangeActorInput,
-    options: { readonly signal?: AbortSignal },
-  ) => boolean | Promise<boolean>;
 }
 
 /** What every organization call may take besides its own input. */
@@ -178,14 +171,16 @@ export interface CantonPrivyOrganizationSignersTarget {
  *   command the app's builder made for it (node-sdk, wallet-sdk, or any other). The command must be exactly that action
  *   for the organization's party (`SUBMISSION_MISMATCH` otherwise) and the action one of the declared ones
  *   (`POLICY_DENIED`); the approval window follows the action's deadline (see {@link CantonPrivyOrganization.deadline}).
- * - `transaction` without `action`: a raw submission of one command (more are refused as `UNSUPPORTED_TRANSACTION` for
- *   now), judged by the server's command policy only; a CNTN token
- *   command is refused there (`POLICY_DENIED` when undeclared, else `SUBMISSION_MISMATCH`): propose it as its action.
+ * - `transaction` without `action`: a raw submission of 1 to 8 commands (one transaction: all execute or none), judged
+ *   by the server's command policy only, at prepare and again at execute; a CNTN token command among them is refused
+ *   (`POLICY_DENIED` when undeclared, else `SUBMISSION_MISMATCH`): propose it as its action, on its own.
  * - `party`: the organization's party (`partyHint` defaults to the spec's `partyId`'s).
- * - `signers`: a change of the signers to `to` (users, keys and threshold), approved by the current signers.
+ * - `signers`: a change of the signers to `to` (users, keys and threshold), approved by the current signers. The server's
+ *   `policy.organization.actor` judges it (`kind: "signers"`, with `from` and `to`): the app's signer policy. A single
+ *   signer is discouraged (a disaster-recovery risk: losing it loses the wallet, its party and everything it holds).
  * - `change`: a change of the wallet's owner, its additional signers, or one of its policies or their rules (see
- *   {@link CantonPrivyOrganizationChange}), approved by the current signers and judged by the spec's
- *   `authorizeChange`. A change that would leave the organization unable to sign is refused before Privy is asked.
+ *   {@link CantonPrivyOrganizationChange}), approved by the current signers and judged by `policy.organization.actor`
+ *   (`kind: "change"`). A change that would leave the organization unable to sign is refused before Privy is asked.
  *
  * `ttlMs` is how long the members have to approve (and the Privy intent's expiry): by default and at most the server's
  * `organization.maxTtlMs` (24 hours) for a transaction, `organization.maxPartyTtlMs` (72 hours) for a party, and 72
@@ -207,8 +202,8 @@ export type CantonPrivyOrganizationProposeOptions =
           readonly kind: "transaction";
           readonly action?: undefined;
           readonly submission: {
-            /** One command: an organization submission prepares one command for now. */
-            readonly commands: readonly [Cip103Command];
+            /** 1 to 8 commands, in order: one transaction. More are `INVALID_SIGNING_REQUEST`. */
+            readonly commands: readonly [Cip103Command, ...Cip103Command[]];
             readonly disclosedContracts?: readonly Cip103DisclosedContract[];
           };
           readonly ttlMs?: number;
@@ -428,21 +423,12 @@ export interface CantonPrivyOrganization<TCaller = unknown> {
   ): Promise<readonly CantonPrivyOrganizationChangeTicket[]>;
 }
 
-const SPEC_KEYS = [
-  "wallet",
-  "partyId",
-  "actions",
-  "auth",
-  "authorizeSigners",
-  "authorizeChange",
-] as const;
+const SPEC_KEYS = ["wallet", "partyId", "actions", "auth"] as const;
 
 /** `server.organization(spec)`. */
 export function createOrganizationFacade<TCaller>(
   context: BackendContext<TCaller>,
-  // TODO(H1): `CantonPrivyServer.organization(spec: CantonPrivyOrganizationSpec<TCaller>)` in options.ts, so `auth` is
-  // typed as the server's caller; until then the spec's `auth` is the caller the app's policy reads.
-  spec: CantonPrivyOrganizationSpec<TCaller> | CantonPrivyOrganizationSpec,
+  spec: CantonPrivyOrganizationSpec<TCaller>,
 ): CantonPrivyOrganization<TCaller> {
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
@@ -452,22 +438,10 @@ export function createOrganizationFacade<TCaller>(
     );
   }
   const actions = readActions(spec.actions);
-  if (
-    spec.authorizeSigners !== undefined &&
-    typeof spec.authorizeSigners !== "function"
-  ) {
-    throw invalid("authorizeSigners must be a function.");
-  }
-  if (
-    spec.authorizeChange !== undefined &&
-    typeof spec.authorizeChange !== "function"
-  ) {
-    throw invalid("authorizeChange must be a function.");
-  }
   const wallet = bindServerWallet(context, spec.wallet, "organization");
   const backend = inProcessBackend(context);
   const { audience } = context.options;
-  const { partyId, authorizeSigners, authorizeChange } = spec;
+  const { partyId } = spec;
   const now = context.now;
   const caller = (): CantonPrivyServerWalletAuth<TCaller> => {
     if (spec.auth === undefined) {
@@ -475,7 +449,7 @@ export function createOrganizationFacade<TCaller>(
         "This organization call needs the spec's auth: the caller acting now.",
       );
     }
-    return spec.auth as CantonPrivyServerWalletAuth<TCaller>;
+    return spec.auth;
   };
   const party = (): string => {
     if (partyId === undefined) {
@@ -498,30 +472,111 @@ export function createOrganizationFacade<TCaller>(
     auth: caller(),
     now,
   });
-  const signersOptions = () => {
-    if (authorizeSigners === undefined) {
+  /**
+   * The server's `policy.organization.actor`, the caller and (when the spec names `partyId`) the organization's party,
+   * for a signers or change call: read before the call, so a missing hook, `auth` or a Privy read fails as itself, never
+   * as the hook's denial. Deny by default: no `organization` option, no hook.
+   */
+  const changeActor = async (signal: AbortSignal | undefined) => {
+    const actor = context.organization?.actor;
+    if (actor === undefined) {
       throw invalid(
-        "Signers calls need the spec's authorizeSigners: the app's own decision who may change the organization's signers.",
+        "Signers and change calls need the server's organization option and policy.organization.actor.",
       );
     }
-    return { wallet, authorizeActor: authorizeSigners, now };
-  };
-  const changeOptions = () => {
-    if (authorizeChange === undefined) {
-      throw invalid(
-        "Change calls need the spec's authorizeChange: the app's own decision who may change the organization's wallet and policies.",
+    const auth = caller();
+    if (partyId === undefined) {
+      if (typeof auth === "function") {
+        throw invalid(
+          "A signers or change call with a function auth needs the spec's partyId.",
+        );
+      }
+      return { actor, caller: auth, account: undefined };
+    }
+    // The party's key is the wallet's, as Privy reports it (read only: the signers and change calls check the wallet
+    // against the declaration themselves, and a stale declaration must still reach their own refusal).
+    const found = await findManagedWallet(organizationSpec(wallet, []), signal);
+    if (found.wallet === null) {
+      throw new CantonPrivyError(
+        "MANAGED_WALLET_REQUIRES_RECOVERY",
+        "wallet",
+        "The organization's wallet was not found at Privy.",
       );
     }
-    return { wallet, authorizeActor: authorizeChange, now };
+    const publicKeyDer = canonicalCantonPublicKey(found.wallet.publicKeyDer);
+    if (
+      readPartyNamespace(partyId) !== cantonPublicKeyFingerprint(publicKeyDer)
+    ) {
+      throw new CantonPrivyError(
+        "WALLET_PUBLIC_KEY_MISMATCH",
+        "wallet",
+        "partyId's namespace is not the organization wallet key's fingerprint.",
+      );
+    }
+    const account = Object.freeze({ partyId, publicKeyDer });
+    return { actor, caller: resolveManagedAuth(auth, account), account };
   };
+  const signersOptions = async (signal: AbortSignal | undefined) => {
+    const { actor, caller: acting, account } = await changeActor(signal);
+    return {
+      wallet,
+      now,
+      authorizeActor: (input: OrganizationSignersHookInput) =>
+        actor(
+          Object.freeze({
+            kind: "signers" as const,
+            caller: acting,
+            ...(account !== undefined ? { account } : {}),
+            action: input.action,
+            walletId: input.walletId,
+            from: signerSet(input.from),
+            to: signerSet(input.to),
+            ...(input.intentId !== undefined
+              ? { intentId: input.intentId }
+              : {}),
+            ...(input.approver !== undefined
+              ? { approver: input.approver }
+              : {}),
+          }),
+        ),
+    };
+  };
+  const changeOptions = async (signal: AbortSignal | undefined) => {
+    const { actor, caller: acting, account } = await changeActor(signal);
+    return {
+      wallet,
+      now,
+      authorizeActor: (input: OrganizationChangeHookInput) =>
+        actor(
+          Object.freeze({
+            kind: "change" as const,
+            caller: acting,
+            ...(account !== undefined ? { account } : {}),
+            action: input.action,
+            walletId: input.walletId,
+            from: signerSet(input.from),
+            change: input.change,
+            ...(input.intentId !== undefined
+              ? { intentId: input.intentId }
+              : {}),
+            ...(input.approver !== undefined
+              ? { approver: input.approver }
+              : {}),
+            ...(input.recovered === true ? { recovered: true as const } : {}),
+          }),
+        ),
+    };
+  };
+  /** Calls that ask no hook (`approvalRequest`): the signers and change modules' hook slot, never called. */
+  const noActor = { wallet, now, authorizeActor: () => false };
   const call = (options: CantonPrivyOrganizationCallOptions | undefined) =>
     options?.signal !== undefined ? { signal: options.signal } : {};
 
   /**
-   * Before a transaction proposal may execute, its command, read from the binding token (the backend authenticates
-   * the token's MAC before anything runs), decides: a CNTN token command must still be a declared action and the one
-   * the ticket names, and a ticket that names an action must carry that action's command. The ticket's own `action`
-   * field is not trusted on its own: stripping it does not skip the declared list.
+   * Before a transaction proposal may execute, its commands, read from the binding token (the backend authenticates
+   * the token's MAC before anything runs), decide: a CNTN token command must be the proposal's only command, still a
+   * declared action and the one the ticket names, and a ticket that names an action must carry that action's command.
+   * The ticket's own `action` field is not trusted on its own: stripping it does not skip the declared list.
    */
   const recheckAction = (ticket: unknown): void => {
     const named = isRecord(ticket) ? ticket["action"] : undefined;
@@ -531,31 +586,37 @@ export function createOrganizationFacade<TCaller>(
           prepared as unknown as CantonPrivyOrganizationTransactionTicket["prepared"],
         )
       : null;
-    const command =
-      state === null ? null : parseCantonTokenCommand(state["command"]);
-    if (command === null) {
-      if (named === undefined) return;
-      throw new CantonPrivyError(
+    const commands = state === null ? null : state["commands"];
+    const tokens = (Array.isArray(commands) ? commands : [])
+      .map((command: unknown) => parseCantonTokenCommand(command))
+      .filter((command) => command !== null);
+    const notTheAction = () =>
+      new CantonPrivyError(
         "SUBMISSION_MISMATCH",
         "input",
         "The proposal's command is not the action its ticket names.",
       );
+    const [token] = tokens;
+    if (token === undefined) {
+      if (named === undefined) return;
+      throw notTheAction();
     }
-    if (!(actions as readonly string[]).includes(command.action)) {
+    if (
+      tokens.length !== 1 ||
+      !Array.isArray(commands) ||
+      commands.length !== 1
+    ) {
+      throw notTheAction();
+    }
+    if (!(actions as readonly string[]).includes(token.action)) {
       throw new CantonPrivyError(
         "POLICY_DENIED",
         "policy",
         "The proposal's action is no longer one of the organization's declared actions; it can only be rejected.",
-        { safeContext: { action: command.action } },
+        { safeContext: { action: token.action } },
       );
     }
-    if (named !== command.action) {
-      throw new CantonPrivyError(
-        "SUBMISSION_MISMATCH",
-        "input",
-        "The proposal's command is not the action its ticket names.",
-      );
-    }
+    if (named !== token.action) throw notTheAction();
   };
 
   /** Runs a status-returning call; a proposal's final refusal is returned as its terminal state. */
@@ -629,7 +690,7 @@ export function createOrganizationFacade<TCaller>(
               ...base,
               ...signal,
               ttlMs: checked.ttlMs,
-              command: checked.command,
+              commands: checked.commands,
               disclosedContracts: checked.disclosedContracts,
             });
             const opened = await openCantonPrivyOrganizationIntent({
@@ -705,7 +766,7 @@ export function createOrganizationFacade<TCaller>(
               );
             }
             const status = await proposeCantonPrivyOrganizationSigners({
-              ...signersOptions(),
+              ...(await signersOptions(options.signal)),
               ...signal,
               to: {
                 threshold: to["threshold"] as number,
@@ -731,7 +792,7 @@ export function createOrganizationFacade<TCaller>(
               );
             }
             const status = await proposeCantonPrivyOrganizationChange({
-              ...changeOptions(),
+              ...(await changeOptions(options.signal)),
               ...signal,
               change: options.change,
               ttlMs: options.ttlMs ?? ORGANIZATION_CHANGE_MAX_TTL_MS,
@@ -768,7 +829,7 @@ export function createOrganizationFacade<TCaller>(
           case "signers":
             return signersStatus(
               await resumeCantonPrivyOrganizationSigners({
-                ...signersOptions(),
+                ...(await signersOptions(options?.signal)),
                 ...call(options),
                 ticket: ticket as CantonPrivyOrganizationSignersTicket,
               }),
@@ -776,7 +837,7 @@ export function createOrganizationFacade<TCaller>(
           case "change":
             return changeStatus(
               await resumeCantonPrivyOrganizationChange({
-                ...changeOptions(),
+                ...(await changeOptions(options?.signal)),
                 ...call(options),
                 ticket: ticket as CantonPrivyOrganizationChangeTicket,
               }),
@@ -809,7 +870,7 @@ export function createOrganizationFacade<TCaller>(
           case "signers":
             return signersStatus(
               await approveCantonPrivyOrganizationSigners({
-                ...signersOptions(),
+                ...(await signersOptions(options?.signal)),
                 ...call(options),
                 ticket: ticket as CantonPrivyOrganizationSignersTicket,
                 approval,
@@ -818,7 +879,7 @@ export function createOrganizationFacade<TCaller>(
           case "change":
             return changeStatus(
               await approveCantonPrivyOrganizationChange({
-                ...changeOptions(),
+                ...(await changeOptions(options?.signal)),
                 ...call(options),
                 ticket: ticket as CantonPrivyOrganizationChangeTicket,
                 approval,
@@ -846,14 +907,14 @@ export function createOrganizationFacade<TCaller>(
             break;
           case "signers":
             await rejectCantonPrivyOrganizationSigners({
-              ...signersOptions(),
+              ...(await signersOptions(options?.signal)),
               ...call(options),
               ticket: ticket as CantonPrivyOrganizationSignersTicket,
             });
             break;
           case "change":
             await rejectCantonPrivyOrganizationChange({
-              ...changeOptions(),
+              ...(await changeOptions(options?.signal)),
               ...call(options),
               ticket: ticket as CantonPrivyOrganizationChangeTicket,
             });
@@ -903,7 +964,7 @@ export function createOrganizationFacade<TCaller>(
             return operationApprovalRequest(org, parsed, "party", signal);
           }
           case "signers": {
-            const ctx = openSigners(signersOptions(), [
+            const ctx = openSigners(noActor, [
               "getIntent",
               "intentAuthorizationRequest",
             ]);
@@ -916,7 +977,7 @@ export function createOrganizationFacade<TCaller>(
           }
           case "change":
             return changeApprovalRequest({
-              ...changeOptions(),
+              ...(await changeOptions(options?.signal)),
               ...call(options),
               ticket: ticket as CantonPrivyOrganizationChangeTicket,
             });
@@ -1095,6 +1156,20 @@ function readActions(
     );
   }
   return Object.freeze([...(value as CantonPrivyOrganizationTokenAction[])]);
+}
+
+/**
+ * A key quorum as `policy.organization.actor` sees it: user IDs as the app declares them (the form an `approver`'s
+ * `userId` takes too), keys and threshold.
+ */
+function signerSet(
+  quorum: PrivyKeyQuorumOwner,
+): CantonPrivyOrganizationSignerSet {
+  return Object.freeze({
+    userIds: Object.freeze([...quorum.userIds]),
+    publicKeysDer: Object.freeze([...quorum.authorizationPublicKeysDer]),
+    threshold: quorum.threshold,
+  });
 }
 
 /** A proposal's final refusal as its terminal state, or undefined for any other error (which is thrown). */

@@ -203,7 +203,9 @@ describe("server.serverWallet(spec): a server wallet", () => {
       { resourceKey: "r", policy, auth: caller, kind: "user" },
     ]) {
       expect(() =>
-        s.server.serverWallet(spec as unknown as CantonPrivyServerWalletSpec),
+        s.server.serverWallet(
+          spec as unknown as CantonPrivyServerWalletSpec<TestAuth>,
+        ),
       ).toThrow(
         expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }) as Error,
       );
@@ -536,7 +538,9 @@ describe("server.serverWallet(spec): a delegated wallet", () => {
       { ...d.spec, auth: undefined },
     ]) {
       expect(() =>
-        d.server.serverWallet(spec as unknown as CantonPrivyServerWalletSpec),
+        d.server.serverWallet(
+          spec as unknown as CantonPrivyServerWalletSpec<TestAuth>,
+        ),
       ).toThrow(
         expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }) as Error,
       );

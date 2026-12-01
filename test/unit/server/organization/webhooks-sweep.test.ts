@@ -61,7 +61,6 @@ function organization(
     wallet: { ...env.spec, keyQuorum },
     partyId: env.partyId,
     auth: { userId: caller },
-    authorizeSigners: () => true,
   }) as CantonPrivyOrganization<Auth>;
 }
 

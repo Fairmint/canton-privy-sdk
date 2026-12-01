@@ -1,6 +1,7 @@
 /** The `organizationAction` op and the organization checks `prepare`, `execute` and `allocateParty` share. */
 
 import type { Cip103Account } from "../../core/cip103-types.js";
+import type { CantonPrivyOrganizationApprover } from "../../core/organization-types.js";
 import { CIP103_ERROR_CODES as CODES } from "../../core/rpc-errors.js";
 import type {
   CantonPrivyRpcOps,
@@ -18,25 +19,15 @@ import { keyQuorumDigest } from "../organization/signers-intent.js";
 import type { BackendContext } from "./context.js";
 import { outcomeUnknown, verificationFailure } from "./errors.js";
 import type {
-  CantonPrivyOrganizationActorInput,
+  CantonPrivyOrganizationOperationActorInput,
   CantonPrivyOrganizationOperationKind,
 } from "../../core/policy-types.js";
-
-/** Whose approval an `approve` is, as `policy.organization.actor` receives it (`approver`). */
-export type CantonPrivyOrganizationApprover =
-  | { readonly kind: "authorization-key" }
-  | { readonly kind: "user"; readonly userId: string }
-  /** A member's precomputed signature: it names no member (the SDK cannot tell whose signature it is). */
-  | { readonly kind: "signature" };
 
 /** The `policy.organization.actor` hook: exactly true, or 4100 with `submitted: false`. */
 export async function assertActor<TAuth>(
   ctx: BackendContext<TAuth>,
   org: NonNullable<BackendContext<TAuth>["organization"]>,
-  input: CantonPrivyOrganizationActorInput<TAuth> & {
-    // TODO(H2): `approver?` belongs in CantonPrivyOrganizationActorInput (src/core/policy-types.ts); passed here until then.
-    readonly approver?: CantonPrivyOrganizationApprover;
-  },
+  input: CantonPrivyOrganizationOperationActorInput<TAuth>,
 ): Promise<void> {
   const { fail } = ctx;
   let allowed: unknown;

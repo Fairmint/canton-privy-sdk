@@ -32,7 +32,7 @@ export interface Cip103SubmissionState {
   readonly commandId: string;
   /**
    * Set for an organization (key-quorum) wallet's operation: `organization: true` (its execute asks
-   * `policy.organization.actor`), and `command`, `disclosedContracts`, and the caller's `requestedSynchronizerId` and
+   * `policy.organization.actor`), and `commands`, `disclosedContracts`, and the caller's `requestedSynchronizerId` and
    * `packageIdSelectionPreference` when it named them, which its execute asks the command policy about again. Absent
    * otherwise.
    */

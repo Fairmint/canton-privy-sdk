@@ -124,7 +124,7 @@ The organization's party is signed for by its key quorum, so a departed member i
 change. Runbook:
 
 1. **Decide in the app** whether the remaining members still meet the threshold, and who replaces the member. The SDK
-   enforces no signer policy; your `authorizeSigners` hook does.
+   enforces no signer policy; your `policy.organization.actor` hook does (`kind: "signers"`).
 2. **Propose a signers change** without the member: `org.propose({ kind: "signers", to: { userIds, publicKeysDer,
 threshold } })`. The current members approve it, including, if your policy allows, the departing member while they
    still can.

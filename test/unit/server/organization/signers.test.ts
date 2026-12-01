@@ -16,12 +16,12 @@ import {
   type CantonPrivyOrganizationPartyTicket,
   type CantonPrivyReplayStore,
   type PrivyIntentRecord,
-  type CantonPrivyOrganizationSignersActorInput,
   type CantonPrivyOrganizationSignersTicket,
   type CantonPrivyOrganizationTransactionTicket,
   type PrivyKeyQuorumOwner,
 } from "../../../../src/server.js";
 import {
+  type OrganizationSignersHookInput,
   approveCantonPrivyOrganizationSigners,
   proposeCantonPrivyOrganizationSigners,
   recoverCantonPrivyOrganizationSigners,
@@ -92,7 +92,7 @@ async function signersSetup(
   });
   const authorizeActor = vi.fn(
     (
-      _input: CantonPrivyOrganizationSignersActorInput,
+      _input: OrganizationSignersHookInput,
       _options: { readonly signal?: AbortSignal },
     ): boolean | Promise<boolean> => true,
   );
@@ -168,7 +168,7 @@ async function proposeTransaction(
     ...env.base(ALICE),
     wallet,
     ttlMs: HOUR,
-    command: mintOfferCommand(),
+    commands: [mintOfferCommand()],
     commandId,
   });
   expect(status.status).toBe("pending");
@@ -530,7 +530,7 @@ describe("approving and adopting a signers change", () => {
           from: env.quorum,
           to,
           intentId: ticket.intentId,
-          approval: { userId: BOB },
+          approver: { kind: "user", userId: BOB },
         },
       ]),
     );
@@ -694,7 +694,7 @@ describe("approving and adopting a signers change", () => {
       approvals: [{ threshold: 2, approved: 1 }],
     });
     expect(member.signersActor).toHaveBeenLastCalledWith(
-      expect.objectContaining({ approval: { authorizationKey: true } }),
+      expect.objectContaining({ approver: { kind: "authorization-key" } }),
       {},
     );
     expect(member.privy.adapter.authorizeIntent).toHaveBeenCalledWith({
@@ -783,7 +783,7 @@ describe("whose approval Privy counted", () => {
     ).resolves.toMatchObject({ status: "pending" });
     expect(env.signersActor.mock.calls[0]?.[0]).toMatchObject({
       action: "approve",
-      approval: { signature: true },
+      approver: { kind: "signature" },
     });
     expect(JSON.stringify(env.signersActor.mock.calls)).not.toContain(
       signature,

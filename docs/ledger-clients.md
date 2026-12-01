@@ -100,8 +100,10 @@ V2 and an empty deduplication period (`{ Empty: {} }`), which drops the replay g
 ## Building an organization action
 
 An organization wallet's transaction is built by the application with any client, then proposed to the organization's
-members. Today `org.proposeTransaction({ caller, command, disclosedContracts, ttlMs })` takes exactly one command acting
-as the organization's party; the command policy judges it, as it judges any write.
+members with `org.propose({ kind: "transaction", action?, submission: { commands, disclosedContracts } })`, acting as
+the organization's party. A token action (`action`, a `CantonTokenActionRequest`) is exactly one command, bound to that
+action; a raw submission (no `action`) carries 1 to 8 commands of the app's own templates. The command policy judges
+every command, as it judges any write, at prepare and again at execute.
 
 - **wallet-sdk:** the token namespace builds without submitting and returns `[command, disclosedContracts]`:
 
@@ -110,7 +112,11 @@ as the organization's party; the command policy judges it, as it judges any writ
     transferInstructionCid,
     registryUrl,
   });
-  await org.proposeTransaction({ caller, command, disclosedContracts, ttlMs });
+  await org.propose({
+    kind: "transaction",
+    action: { type: "transfer.accept", contractId: transferInstructionCid },
+    submission: { commands: [command], disclosedContracts },
+  });
   ```
 
   `sdk.token.v1.transfer.create(...)` and `.reject(...)` return the same pair (`examples/devnet-reference/commands.ts`

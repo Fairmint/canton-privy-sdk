@@ -45,6 +45,10 @@ export type {
   CantonPrivyOrganizationAction,
   CantonPrivyOrganizationOperationKind,
   CantonPrivyOrganizationActorInput,
+  CantonPrivyOrganizationOperationActorInput,
+  CantonPrivyOrganizationSignersActorInput,
+  CantonPrivyOrganizationChangeActorInput,
+  CantonPrivyOrganizationChangeAction,
   CantonPrivyPartyAllowInput,
   CantonPrivyPartyAllocateInput,
   CantonPrivyPartyAllocatedEvent,
@@ -169,7 +173,10 @@ export type {
   PrivyAuthorizationRequest,
   PrivyAuthorizationJson,
 } from "./core/wire-organization.js";
-export type { CantonPrivyOrganizationApprover } from "./server/backend/organization-op.js";
+export type {
+  CantonPrivyOrganizationApprover,
+  CantonPrivyOrganizationSignerSet,
+} from "./core/organization-types.js";
 export type { CantonPrivyOrganizationWallet } from "./server/organization/wallet.js";
 export type {
   CantonPrivyOrganizationTicket,
@@ -177,16 +184,10 @@ export type {
 } from "./server/organization/ticket.js";
 export type { CantonPrivyOrganizationApproval } from "./server/organization/approval.js";
 export type { CantonPrivyOrganizationPartyTicket } from "./server/organization/party.js";
-export type {
-  CantonPrivyOrganizationSignersTicket,
-  CantonPrivyOrganizationSignersAction,
-  CantonPrivyOrganizationSignersActorInput,
-} from "./server/organization/signers.js";
+export type { CantonPrivyOrganizationSignersTicket } from "./server/organization/signers.js";
 export type {
   CantonPrivyOrganizationChange,
   CantonPrivyOrganizationChangeTicket,
-  CantonPrivyOrganizationChangeAction,
-  CantonPrivyOrganizationChangeActorInput,
 } from "./server/organization/change.js";
 export {
   cantonPrivyOrganizationTokenActions,

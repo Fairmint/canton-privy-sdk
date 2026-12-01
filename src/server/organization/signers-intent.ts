@@ -2,6 +2,7 @@
 
 import { type CheckedApproval, readOrganizationApproval } from "./approval.js";
 import { CantonPrivyError } from "../../core/errors.js";
+import type { CantonPrivyOrganizationApprover } from "../../core/organization-types.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import {
   bytesToHex,
@@ -38,7 +39,7 @@ import {
   listIntents,
 } from "./intent.js";
 import type {
-  CantonPrivyOrganizationSignersActorInput,
+  OrganizationSignersHookInput,
   CantonPrivyOrganizationSignersOptions,
   CantonPrivyOrganizationSignersStatus,
   CantonPrivyOrganizationSignersTicket,
@@ -101,7 +102,7 @@ export function openSigners(
 /** The app's `authorizeActor`: exactly true, or `MANAGED_POLICY_DENIED` (its own error is not carried). */
 export async function authorizeSignersActor(
   ctx: SignersContext,
-  input: CantonPrivyOrganizationSignersActorInput,
+  input: OrganizationSignersHookInput,
   signal: AbortSignal | undefined,
 ): Promise<void> {
   const denied = () =>
@@ -227,16 +228,12 @@ export function readSignersApproval(
 }
 
 /** What a signers or change actor hook is told about an approval (never the token or signature). */
-export function hookApproval(
+export function hookApprover(
   approval: { readonly authorizationKey: true } | CheckedApproval,
-):
-  | { readonly userId: string }
-  | { readonly authorizationKey: true }
-  | { readonly signature: true } {
-  if ("authorizationKey" in approval) return { authorizationKey: true };
-  return approval.approver.kind === "user"
-    ? { userId: approval.approver.userId }
-    : { signature: true };
+): CantonPrivyOrganizationApprover {
+  return "authorizationKey" in approval
+    ? Object.freeze({ kind: "authorization-key" as const })
+    : approval.approver;
 }
 
 export async function readSignersIntent(

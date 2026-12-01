@@ -1,8 +1,9 @@
 /** Organization transactions: proposed, approved by the quorum's members over time through a Privy intent, executed. */
 
-import type {
-  Cip103Command,
-  Cip103DisclosedContract,
+import {
+  type Cip103Command,
+  type Cip103DisclosedContract,
+  MAX_COMMANDS_PER_SUBMISSION,
 } from "../../core/cip103-types.js";
 import { CantonPrivyError } from "../../core/errors.js";
 import { deriveCantonPrivyStableId } from "../../core/privy-keys.js";
@@ -14,7 +15,7 @@ import type { CantonPrivyPreparedOperation } from "../../core/wire.js";
 import {
   isBoundedIdentifier,
   isCip103CommandId,
-  parseCip103Command,
+  parseCip103Commands,
   parseCip103DisclosedContracts,
   validatePreparedOperation,
 } from "../../internal/cip103.js";
@@ -99,8 +100,8 @@ export type CantonPrivyOrganizationTransactionOptions<TAuth> =
   CantonPrivyOrganizationOptions<TAuth> & {
     /** How long the members have to approve: the prepared operation's lifetime and the intent's expiry. */
     readonly ttlMs: number;
-    /** Exactly one Ledger API command, acting as the organization's party. */
-    readonly command: Cip103Command;
+    /** 1 to 8 Ledger API commands, in order, acting as the organization's party. */
+    readonly commands: readonly Cip103Command[];
     /** Defaults to a random ID. */
     readonly commandId?: string;
     readonly disclosedContracts?: readonly Cip103DisclosedContract[];
@@ -131,9 +132,12 @@ export async function prepareCantonPrivyOrganizationTransaction<TAuth>(
   ) {
     throw invalid("ttlMs must be an integer from 1 minute to 24 hours.");
   }
-  const command = parseCip103Command(options.command);
-  if (!command)
-    throw invalid("command must be exactly one Ledger API command.");
+  const commands = parseCip103Commands(options.commands);
+  if (!commands) {
+    throw invalid(
+      `commands must hold 1 to ${String(MAX_COMMANDS_PER_SUBMISSION)} Ledger API commands.`,
+    );
+  }
   const disclosedContracts =
     options.disclosedContracts === undefined
       ? []
@@ -169,7 +173,7 @@ export async function prepareCantonPrivyOrganizationTransaction<TAuth>(
     org.account,
     {
       commandId,
-      commands: [command],
+      commands,
       ...(disclosedContracts.length > 0 ? { disclosedContracts } : {}),
       ...(synchronizerId !== undefined ? { synchronizerId } : {}),
       ...(preference !== undefined
@@ -207,7 +211,7 @@ export async function prepareCantonPrivyOrganizationTransaction<TAuth>(
       kind: "transaction",
       partyId: org.account.partyId,
       commandId,
-      commands: [command],
+      commands,
       disclosedContracts,
       ...(synchronizerId !== undefined ? { synchronizerId } : {}),
       ...(preference !== undefined

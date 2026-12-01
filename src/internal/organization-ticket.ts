@@ -7,7 +7,7 @@
  * unless the member's own browser checks it. This reads the ticket's binding token (it cannot check the token's HMAC,
  * which only the backend can, and does not need to: the hash is recomputed from the bytes the token carries), recomputes
  * the hash from the prepared transaction (or the party topology), compares it with the hash of the intent the member is
- * about to approve, confirms the wallet and the party, and reads the transaction back as the command it performs.
+ * about to approve, confirms the wallet and the party, and reads the transaction back as the commands it performs.
  */
 import { readPartyNamespace } from "@fairmint/canton-protocol/party";
 
@@ -42,7 +42,7 @@ import { BINDING_TOKEN_PREFIX, MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
  * - `wallet`, `intent`, `party`: it names another wallet, Privy intent or party than the app expects.
  * - `hash`: the intent's hash, the ticket's payload and the hash recomputed from the transaction (or topology) differ.
  * - `transaction`: the prepared transaction cannot be verified (undecodable, too large, a platform without WebCrypto).
- * - `command`: the transaction is not one command that reads back (one root create or exercise, labelled values).
+ * - `command`: the transaction is not 1 to 8 commands that read back (root creates or exercises, labelled values).
  * - `topology`: the party topology is not this party's onboarding, hosted on `participantUid` alone with the wallet's
  *   key, or cannot be read.
  * - `expired`: the proposal expired (code `SIGNING_REQUEST_EXPIRED`).
@@ -90,9 +90,12 @@ export type CantonPrivyOrganizationTicketCheck =
       readonly expiresAtMs: number;
       /** The ledger's own deadline for the transaction (hashing scheme V3 only), in Unix milliseconds. */
       readonly maxRecordTimeMs?: number;
-      /** The transaction's command, read back from its root node (Ledger JSON API encoding). */
-      readonly command: Cip103Command;
-      /** The command as a token-wallet action, or null for any other command. */
+      /**
+       * The transaction's commands, in order, read back from its root nodes (Ledger JSON API encoding): one for an
+       * action proposal, 1 to 8 for a raw submission. Approving signs all of them as one transaction.
+       */
+      readonly commands: readonly [Cip103Command, ...Cip103Command[]];
+      /** The transaction as a token-wallet action when it is exactly one such command, else null. */
       readonly tokenWalletCommand: CantonTokenCommand | null;
       /** The approval prompt (`describeCantonPrivySigningIntent`), with the registry contracts the transaction consumes. */
       readonly description: CantonPrivyIntentDescription;
@@ -169,7 +172,7 @@ export interface VerifyCantonPrivyOrganizationTicketOptions {
 /**
  * Checks an organization proposal's ticket against the Privy intent a member is about to approve, before the member
  * approves it, and returns what the approval signs: for a transaction ticket (`server.organization(spec).propose()`, kind
- * `transaction`) the command and its approval prompt, for a party ticket (kind `party`) the party. Never
+ * `transaction`) its commands and approval prompt, for a party ticket (kind `party`) the party. Never
  * calls the network or Privy. Show `description` to the member, then let them approve the intent at Privy.
  *
  * In order, refusing at the first failure (`safeContext.reason`, see {@link CantonPrivyOrganizationTicketRefusal}):
@@ -182,9 +185,9 @@ export interface VerifyCantonPrivyOrganizationTicketOptions {
  *    hashing scheme) acting as `partyId` alone under the ticket's command ID on its synchronizer, or, for a party, the
  *    multi-hash of a topology that onboards exactly `partyId` with the wallet's key on `participantUid` alone.
  * 3. `SIGNING_REQUEST_EXPIRED` once the proposal expired (by `now`, default `Date.now`).
- * 4. `INVALID_SIGNING_REQUEST` (`command`) for a transaction that is not one command reading back: every proposal is.
+ * 4. `INVALID_SIGNING_REQUEST` (`command`) for a transaction that is not 1 to 8 commands reading back: every proposal is.
  *
- * What it proves: approving the intent signs exactly the returned command (or party) for this party, and nothing else.
+ * What it proves: approving the intent signs exactly the returned commands (or party) for this party, and nothing else.
  * What it does not: the transaction's consequences are computed by the packages the confirming participants vetted
  * (an interface's package is named by ID only, and recognised by its module and entity name); the binding token's HMAC
  * is the backend's to check; and disclosed or other input contracts are authenticated by their contract IDs, not
@@ -251,7 +254,7 @@ async function checkTransaction(
 ): Promise<CantonPrivyOrganizationTicketCheck> {
   const { preparedTransaction, hashingSchemeVersion, commandId } = state;
   if (
-    // The backend also keeps the command, disclosed contracts and the caller's synchronizer and package preference,
+    // The backend also keeps the commands, disclosed contracts and the caller's synchronizer and package preference,
     // which its execute checks again. They are not covered by the hash, so nothing shown here is read from them: the
     // prompt comes from the prepared transaction alone. A state without them could never execute. `signers` is the
     // digest of the signers it was prepared under, which the backend compares at execute.
@@ -261,14 +264,14 @@ async function checkTransaction(
       "commandId",
       "organization",
       "signers",
-      "command",
+      "commands",
       "disclosedContracts",
       "requestedSynchronizerId",
       "packageIdSelectionPreference",
     ]) ||
     state["organization"] !== true ||
     typeof state["signers"] !== "string" ||
-    !isRecord(state["command"]) ||
+    !Array.isArray(state["commands"]) ||
     !Array.isArray(state["disclosedContracts"]) ||
     typeof preparedTransaction !== "string" ||
     typeof commandId !== "string" ||
@@ -316,15 +319,16 @@ async function checkTransaction(
   }
   assertUnexpired(input, operation);
   const read = readPreparedCommands(preparedTransaction);
-  // An organization transaction carries exactly one command (an action proposal is one command); the reader reads up
-  // to 8 roots, so a transaction of several is refused here, never shortened to its first.
-  if (!read || read.commands.length !== 1) {
+  // Every root is read back and returned (1 to 8: the reader refuses more, and any root it cannot read), never
+  // shortened to the first.
+  const [first, ...rest] = read?.commands ?? [];
+  if (!read || first === undefined) {
     throw invalid(
       "command",
-      "The prepared transaction is not one command that can be shown.",
+      "The prepared transaction is not commands that can be shown.",
     );
   }
-  const [command] = read.commands;
+  const commands = Object.freeze([first, ...rest] as const);
   const { bindingToken: _bindingToken, ...shown } = operation;
   const description = describeCantonPrivySigningIntent(
     {
@@ -352,8 +356,9 @@ async function checkTransaction(
     ...(maxRecordTime !== undefined
       ? { maxRecordTimeMs: msOfMicros(maxRecordTime) }
       : {}),
-    command,
-    tokenWalletCommand: parseCantonTokenCommand(command),
+    commands,
+    tokenWalletCommand:
+      rest.length === 0 ? parseCantonTokenCommand(first) : null,
     description,
   });
 }
