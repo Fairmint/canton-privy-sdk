@@ -6,7 +6,7 @@
 import { Chacha20Poly1305 } from "@hpke/chacha20poly1305";
 import { CipherSuite, DhkemP256HkdfSha256, HkdfSha256 } from "@hpke/core";
 import { generateP256KeyPair, PrivyClient } from "@privy-io/node";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { CantonPrivyError } from "../../../src/index.js";
 import {
@@ -204,11 +204,40 @@ describe("exportPrivyCantonKey", () => {
     expect(exposed(error)).not.toContain(stranger.privateKey);
     // Signed for Privy's default URL while the client sends to another: Privy refuses the signature.
     const { apiUrl: _apiUrl, ...defaultUrl } = s.options;
-    await refusal(
-      exportPrivyCantonKey(defaultUrl),
-      "WALLET_OWNERSHIP_MISMATCH",
-    );
+    vi.stubEnv("PRIVY_API_BASE_URL", "");
+    try {
+      const wrongUrl = await refusal(
+        exportPrivyCantonKey(defaultUrl),
+        "WALLET_OWNERSHIP_MISMATCH",
+      );
+      // The refusal names the configuration as a possible cause, not only ownership.
+      expect(wrongUrl.message).toMatch(/apiUrl/u);
+      expect(wrongUrl.safeContext).toMatchObject({
+        hint: "signed-url-or-app-id",
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
     expect(s.api.wallets[0]?.exported_at).toBeNull();
+  });
+
+  it("defaults apiUrl to PRIVY_API_BASE_URL, as the PrivyClient does", async () => {
+    const s = await setup();
+    const { apiUrl: _apiUrl, ...defaultUrl } = s.options;
+    vi.stubEnv("PRIVY_API_BASE_URL", API_URL);
+    try {
+      const exported = await exportPrivyCantonKey(defaultUrl);
+      expect(
+        await s.recipient.open(exported.encapsulatedKey, exported.ciphertext),
+      ).toBe(FAKE_EXPORTED_KEY);
+      vi.stubEnv("PRIVY_API_BASE_URL", "http://privy.test");
+      await refusal(
+        exportPrivyCantonKey(defaultUrl),
+        "INVALID_SIGNING_REQUEST",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("refuses a missing, archived or non-canton wallet before exporting", async () => {

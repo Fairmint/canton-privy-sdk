@@ -31,7 +31,11 @@ export interface ExportPrivyCantonKeyOptions {
   readonly client: Pick<PrivyNodeClient, "wallets" | "utils">;
   /** The Privy app ID the `client` was built with: part of the signed request. */
   readonly appId: string;
-  /** The `apiUrl` the `client` was built with, when it is not Privy's (`https://api.privy.io`): part of the signed request. */
+  /**
+   * The `apiUrl` the `client` was built with: part of the signed request. Omitted, it is what the client defaults to:
+   * the `PRIVY_API_BASE_URL` environment variable, else `https://api.privy.io`. A URL other than the client's makes
+   * Privy refuse the signature (`WALLET_OWNERSHIP_MISMATCH`, `safeContext.hint` `"signed-url-or-app-id"`).
+   */
   readonly apiUrl?: string;
   /** The wallet owner's authorization key: Privy exports only on its owner's signature, under the wallet's policies. */
   readonly authorizationKey: CantonPrivyAuthorizationKey;
@@ -58,7 +62,7 @@ export interface PrivyCantonKeyExport {
   readonly ciphertext: string;
 }
 
-/** Privy's API, when the client names none. */
+/** Privy's API, when neither the option nor `PRIVY_API_BASE_URL` names one (as in `@privy-io/node`'s client). */
 const PRIVY_API_URL = "https://api.privy.io";
 
 /** How long the signed export request is valid: long enough for clock skew, short enough not to be replayed later. */
@@ -78,7 +82,8 @@ const EXPORT_REQUEST_TTL_MS = 5 * 60_000;
  * The wallet is read first: one Privy does not have (or archived) is `NO_CANTON_WALLET`, one of another chain
  * `WALLET_KIND_UNSUPPORTED`, both before anything is exported. A malformed option is `INVALID_SIGNING_REQUEST`, a bad
  * key `AUTHORIZATION_KEY_UNAVAILABLE`, Privy refusing the key's signature (the key does not own the wallet alone)
- * `WALLET_OWNERSHIP_MISMATCH`. Errors never carry the key, the signature, the ciphertext or Privy's error.
+ * `WALLET_OWNERSHIP_MISMATCH` (a 401 or 403 that a wrong `appId` or `apiUrl` gives too: the signature then covers
+ * another request). Errors never carry the key, the signature, the ciphertext or Privy's error.
  */
 export async function exportPrivyCantonKey(
   options: ExportPrivyCantonKeyOptions,
@@ -191,8 +196,8 @@ export async function exportPrivyCantonKey(
       throw new CantonPrivyError(
         "WALLET_OWNERSHIP_MISMATCH",
         "wallet",
-        "Privy refused the authorization key's signature: it does not own this wallet alone. Nothing was exported.",
-        { safeContext: { privyStatus: status } },
+        "Privy refused the authorization key's signature: the key does not own this wallet alone, or appId or apiUrl differ from the PrivyClient's (the signature covers both). Nothing was exported.",
+        { safeContext: { privyStatus: status, hint: "signed-url-or-app-id" } },
       );
     }
     if (status === 404) throw noWallet();
@@ -216,8 +221,10 @@ export async function exportPrivyCantonKey(
   });
 }
 
-function readApiUrl(value: unknown): string {
-  if (value === undefined) return PRIVY_API_URL;
+function readApiUrl(option: unknown): string {
+  // `@privy-io/node`'s client: `baseURL ?? process.env.PRIVY_API_BASE_URL ?? "https://api.privy.io"`.
+  const value =
+    option === undefined ? (clientDefaultApiUrl() ?? PRIVY_API_URL) : option;
   if (typeof value !== "string") throw invalidApiUrl();
   let url: URL;
   try {
@@ -235,6 +242,15 @@ function readApiUrl(value: unknown): string {
     throw invalidApiUrl();
   }
   return value.replace(/\/+$/u, "");
+}
+
+/** `PRIVY_API_BASE_URL`, when this runtime has an environment and it is set: what the client defaults to. */
+function clientDefaultApiUrl(): string | undefined {
+  const env = (
+    globalThis as { process?: { env?: Record<string, string | undefined> } }
+  ).process?.env;
+  const value = env?.["PRIVY_API_BASE_URL"];
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
 /** The recipient's P-256 public key as canonical base64 DER SPKI, or `INVALID_SIGNING_REQUEST`. */
@@ -295,7 +311,7 @@ function invalidResponse(): CantonPrivyError {
 
 function invalidApiUrl(): CantonPrivyError {
   return invalid(
-    "apiUrl must be the https URL the PrivyClient was built with.",
+    "apiUrl (or PRIVY_API_BASE_URL when apiUrl is omitted) must be the https URL the PrivyClient was built with.",
   );
 }
 

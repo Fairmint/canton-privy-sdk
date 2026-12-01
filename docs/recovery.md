@@ -78,9 +78,11 @@ const privateKey = new TextDecoder().decode(
 `exportPrivyCantonKey` refuses before anything is exported: a wallet Privy does not have or that is archived
 (`NO_CANTON_WALLET`), a wallet of another chain (`WALLET_KIND_UNSUPPORTED`), a recipient that is not a P-256 SPKI key or
 another malformed option (`INVALID_SIGNING_REQUEST`). Privy refusing the key's signature (the key does not own the wallet
-alone; an organization's quorum wallet needs its members) is `WALLET_OWNERSHIP_MISMATCH`. Pass `apiUrl` when the
-`PrivyClient` was built with one: the URL is part of what the key signs. No error carries the key, the signature, the
-ciphertext or Privy's message.
+alone; an organization's quorum wallet needs its members) is `WALLET_OWNERSHIP_MISMATCH`. The URL and the app ID are
+part of what the key signs, so pass the `appId` and `apiUrl` the `PrivyClient` was built with; omitted, `apiUrl` is what
+the client defaults to (`PRIVY_API_BASE_URL`, else `https://api.privy.io`). A mismatch makes Privy refuse the signature
+too: the same `WALLET_OWNERSHIP_MISMATCH`, whose `safeContext.hint` is `signed-url-or-app-id`, so check both before
+suspecting the wallet's owner. No error carries the key, the signature, the ciphertext or Privy's message.
 
 ## A key was exported
 
