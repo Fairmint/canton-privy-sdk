@@ -58,8 +58,9 @@ interface PartyScan {
  *   and checks the participant answered for the same party and key. The backend then reads the transactions and
  *   recomputes the multi-hash itself.
  * - `allocate` posts `/v2/parties/external/allocate` with the signed multi-hash (`SIGNATURE_FORMAT_RAW`), as a
- *   mutation, with `userId` when set (so the participant grants it `CanActAs`). A 409 `ALREADY_EXISTS` is never trusted
- *   alone (an overloaded participant answers 409 too): `findParty` must find the party hosted here, else the error is
+ *   mutation, with `userId` when set (so the participant grants it `CanActAs`). A party that exists comes back as a 400
+ *   `INVALID_ARGUMENT` (the participant rewrites its `EXTERNAL_PARTY_ALREADY_EXISTS`) or a 409 `…ALREADY_EXISTS`;
+ *   neither is trusted alone (both have other causes): `findParty` must find the party hosted here, else the error is
  *   rethrown.
  * - `findParty` reads `GET /v2/parties/{party}`: 404 (or Canton's `PARTY_NOT_FOUND`) is not found; else the party exists when the participant lists it,
  *   and `hostedHere` is its `isLocal`.
@@ -343,8 +344,8 @@ export function createBuiltInPartyPort(
           "mutation",
         );
       } catch (error) {
-        if (isAlreadyExists(error)) {
-          // A conflict alone proves nothing: the party must be there, hosted here.
+        if (mayAlreadyExist(error)) {
+          // The answer alone proves nothing: the party must be there, hosted here.
           let found: ExternalPartyLookupAnswer;
           try {
             found = await port.findParty(input);
@@ -468,18 +469,23 @@ export function createBuiltInPartyPort(
 }
 
 /**
- * A Canton `…ALREADY_EXISTS` error (HTTP 409, or no status from a transport that keeps none): a party that may already
- * exist, to be confirmed by a lookup.
+ * An allocation failure that may mean the party already exists, to be confirmed by a lookup: a Canton
+ * `…ALREADY_EXISTS` error (HTTP 409), or `INVALID_ARGUMENT` (HTTP 400), which is what the participant answers for an
+ * external party that exists (Canton's `ApiPartyManagementService.allocateExternalParty` turns the topology manager's
+ * `EXTERNAL_PARTY_ALREADY_EXISTS` into `INVALID_ARGUMENT`, and the built-in transport keeps no cause text to tell it
+ * apart). No status is accepted too, from a transport that keeps none.
  */
-function isAlreadyExists(error: unknown): boolean {
+function mayAlreadyExist(error: unknown): boolean {
   if (!isRecord(error)) return false;
   const status = error["status"];
   const cantonError = error["cantonError"];
   const code = isRecord(cantonError) ? cantonError["code"] : undefined;
+  if (typeof code !== "string") return false;
+  if (/(?:^|_)ALREADY_EXISTS$/u.test(code)) {
+    return status === 409 || status === undefined;
+  }
   return (
-    (status === 409 || status === undefined) &&
-    typeof code === "string" &&
-    /(?:^|_)ALREADY_EXISTS$/u.test(code)
+    code === "INVALID_ARGUMENT" && (status === 400 || status === undefined)
   );
 }
 

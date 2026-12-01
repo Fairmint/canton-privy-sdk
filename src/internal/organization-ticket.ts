@@ -316,7 +316,8 @@ async function checkTransaction(
   }
   assertUnexpired(input, operation);
   const read = readPreparedCommands(preparedTransaction);
-  // An organization transaction carries exactly one command.
+  // An organization transaction carries exactly one command (an action proposal is one command); the reader reads up
+  // to 8 roots, so a transaction of several is refused here, never shortened to its first.
   if (!read || read.commands.length !== 1) {
     throw invalid(
       "command",

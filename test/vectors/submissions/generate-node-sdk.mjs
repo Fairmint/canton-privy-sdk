@@ -46,7 +46,7 @@ const context = {
 const disclosed = [
   {
     templateId:
-      "#utility-registry-app-v0:Utility.Registry.App.V0.Configuration.Instrument:InstrumentConfiguration",
+      "#utility-registry-v0:Utility.Registry.V0.Configuration.Instrument:InstrumentConfiguration",
     contractId: `00${"11".repeat(33)}`,
     createdEventBlob: "CgMyLjESBnJlZ2lzdHJ5",
     synchronizerId: "global-domain::1220" + "ee".repeat(32),

@@ -111,7 +111,12 @@ interface Caller {
 type ServerOptions = Parameters<typeof createCantonPrivyServer<Caller>>[0];
 
 async function setup(
-  options: Partial<Omit<ServerOptions, "policy" | "parties" | "ledgerApi">> & {
+  options: Partial<
+    Omit<
+      ServerOptions,
+      "policy" | "parties" | "ledgerApi" | "userId" | "identityProviderId"
+    >
+  > & {
     readonly keys?: TestKey[];
     /** With an in-memory participant, the server runs over the participant's ledger and party ports, as `userId`. */
     readonly ledgerApi?: TestLedgerApi;
@@ -1102,6 +1107,7 @@ describe("createCantonPrivyServer construction", () => {
 
   it("builds both ports over ledgerApi as userId, and refuses a ledgerApi nothing would use", async () => {
     await expect(
+      // @ts-expect-error ledgerApi needs userId.
       createCantonPrivyServer({ ...base, ledgerApi }),
     ).rejects.toThrowError(/userId is invalid/u);
     await expect(
@@ -1116,6 +1122,7 @@ describe("createCantonPrivyServer construction", () => {
       }),
     ).rejects.toThrowError(/identityProviderId is invalid/u);
     await expect(
+      // @ts-expect-error ledgerApi with both ports would serve nothing.
       createCantonPrivyServer({
         ...base,
         ledgerApi,

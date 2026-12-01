@@ -39,7 +39,10 @@ Splice's `AmuletRules` on DevNet and LocalNet has the choice `AmuletRules_DevNet
 4. The tap names the template by package name (`#splice-amulet:...`), not by the package ID Scan answers, because the
    policy matches package-name references only. The participant resolves it to the vetted version.
 
-Status: built and typechecked against wallet-sdk 1.7.0; the DevNet run is pending (no DevNet evidence yet).
+Status: built and typechecked against wallet-sdk 1.7.0; the DevNet run is pending (no DevNet evidence yet). On
+LocalNet, `npm run smoke:localnet` (the opt-in `devnet-reference-localnet` CI job) builds this tap and submits it through
+the server's `prepare` and `execute` on both wirings, signed by a local key instead of a Privy wallet. It passed on
+both wirings on LocalNet (CI run 46712740124, 1 December 2026).
 
 ### 2. The validator's wallet, then a transfer (unverified here)
 

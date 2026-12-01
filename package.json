@@ -50,6 +50,7 @@
     "build": "tsc",
     "check:boundaries": "npm run clean && npm run build && node scripts/check-entry-boundaries.mjs",
     "clean": "rm -rf dist",
+    "fixtures:token-standard": "node scripts/generate-token-standard-fixtures.mjs",
     "format": "prettier --check .",
     "format:fix": "prettier --write .",
     "pack:check": "npm pack --dry-run --json",

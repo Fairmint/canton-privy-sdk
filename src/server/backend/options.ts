@@ -144,30 +144,68 @@ export interface CantonPrivyServerOrganizationOptions<TCaller> {
   readonly maxPartyTtlMs?: number;
 }
 
-/** {@link createCantonPrivyServer}'s options. */
-export interface CantonPrivyServerOptions<TCaller> {
+/**
+ * How {@link createCantonPrivyServer} reaches the participant, the first way: through `ledgerApi` as `userId`. The
+ * server builds its ledger and party ports over the transport; one of them (not both) may be replaced by an app port.
+ */
+export type CantonPrivyServerLedgerApiOptions = {
   /**
-   * The participant's Ledger JSON API transport, the primary input: DA's `LedgerProvider`
-   * (`@canton-network/wallet-sdk`), `createLedgerApiFetch`, or any client with the same `request` method. The
-   * server builds its ledger and party ports over it. Required unless `ledger` is given; refused when both `ledger` and
-   * `parties` are given (it would serve nothing).
+   * The participant's Ledger JSON API transport: DA's `LedgerProvider` (`@canton-network/wallet-sdk`),
+   * `createLedgerApiFetch`, or any client with the same `request` method. The server builds its ledger and party ports
+   * over it.
    */
-  readonly ledgerApi?: CantonLedgerApi;
+  readonly ledgerApi: CantonLedgerApi;
   /**
-   * With `ledgerApi`, required: the participant user that prepares and executes (it needs `actAs` for the parties the
-   * app hosts; one user for both is what makes command deduplication apply), and that each newly allocated party grants
-   * `CanActAs`.
+   * The participant user that prepares and executes (it needs `actAs` for the parties the app hosts; one user for both
+   * is what makes command deduplication apply), and that each newly allocated party grants `CanActAs`.
    */
-  readonly userId?: string;
-  /** With `ledgerApi`: the identity provider parties are allocated and read under. Defaults to "" (the participant's). */
+  readonly userId: string;
+  /** The identity provider parties are allocated and read under. Defaults to "" (the participant's). */
   readonly identityProviderId?: string;
-  /** Advanced: replaces the built-in ledger port (prepare, execute and the reads the server forwards). */
-  readonly ledger?: CantonLedgerPort;
+} & (
+  | {
+      readonly ledger?: never;
+      /**
+       * Replaces the built-in party port. `false` turns party onboarding off (`listParties`, `findParty`,
+       * `prepareParty` and `allocateParty` are then -32601).
+       */
+      readonly parties?: CantonPartyPort | false;
+    }
+  | {
+      /** Replaces the built-in ledger port (prepare, execute and the reads the server forwards). */
+      readonly ledger: CantonLedgerPort;
+      readonly parties?: never;
+    }
+);
+
+/**
+ * How {@link createCantonPrivyServer} reaches the participant, the second way: through the app's own ledger port, with
+ * no transport. Party onboarding is offered only with a party port in `parties`.
+ */
+export interface CantonPrivyServerLedgerPortOptions {
+  /** The ledger port (prepare, execute and the reads the server forwards). */
+  readonly ledger: CantonLedgerPort;
   /**
-   * Advanced: replaces the built-in party port. `false` turns party onboarding off (`listParties`, `findParty`,
-   * `prepareParty` and `allocateParty` are then -32601); without `ledgerApi` onboarding is offered only with a port here.
+   * The party port. Without one (or with `false`) party onboarding is off (`listParties`, `findParty`, `prepareParty`
+   * and `allocateParty` are then -32601).
    */
   readonly parties?: CantonPartyPort | false;
+  readonly ledgerApi?: never;
+  readonly userId?: never;
+  readonly identityProviderId?: never;
+}
+
+/**
+ * {@link createCantonPrivyServer}'s options: the common options and one of the two ways to reach the participant,
+ * {@link CantonPrivyServerLedgerApiOptions} (`ledgerApi` and `userId`) or {@link CantonPrivyServerLedgerPortOptions}
+ * (`ledger`). There is no default transport. The server checks the same rules at runtime for callers without types.
+ */
+export type CantonPrivyServerOptions<TCaller> =
+  CantonPrivyServerCommonOptions<TCaller> &
+    (CantonPrivyServerLedgerApiOptions | CantonPrivyServerLedgerPortOptions);
+
+/** {@link createCantonPrivyServer}'s options other than how it reaches the participant. */
+export interface CantonPrivyServerCommonOptions<TCaller> {
   /** The binding audience; the browser's providers pass the same value. */
   readonly audience: string;
   /** `canton:<name>`, for example `canton:devnet`: the browser provider's `networkId`, which `GET` answers. */

@@ -60,7 +60,7 @@
         ],
         "disclosedContracts": [
           {
-            "templateId": "#utility-registry-app-v0:Utility.Registry.App.V0.Configuration.Instrument:InstrumentConfiguration",
+            "templateId": "#utility-registry-v0:Utility.Registry.V0.Configuration.Instrument:InstrumentConfiguration",
             "contractId": "00111111111111111111111111111111111111111111111111111111111111111111",
             "createdEventBlob": "CgMyLjESBnJlZ2lzdHJ5",
             "synchronizerId": "global-domain::1220eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
@@ -101,7 +101,7 @@
         ],
         "disclosedContracts": [
           {
-            "templateId": "#utility-registry-app-v0:Utility.Registry.App.V0.Configuration.Instrument:InstrumentConfiguration",
+            "templateId": "#utility-registry-v0:Utility.Registry.V0.Configuration.Instrument:InstrumentConfiguration",
             "contractId": "00111111111111111111111111111111111111111111111111111111111111111111",
             "createdEventBlob": "CgMyLjESBnJlZ2lzdHJ5",
             "synchronizerId": "global-domain::1220eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
@@ -142,7 +142,7 @@
         ],
         "disclosedContracts": [
           {
-            "templateId": "#utility-registry-app-v0:Utility.Registry.App.V0.Configuration.Instrument:InstrumentConfiguration",
+            "templateId": "#utility-registry-v0:Utility.Registry.V0.Configuration.Instrument:InstrumentConfiguration",
             "contractId": "00111111111111111111111111111111111111111111111111111111111111111111",
             "createdEventBlob": "CgMyLjESBnJlZ2lzdHJ5",
             "synchronizerId": "global-domain::1220eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
@@ -183,7 +183,7 @@
         ],
         "disclosedContracts": [
           {
-            "templateId": "#utility-registry-app-v0:Utility.Registry.App.V0.Configuration.Instrument:InstrumentConfiguration",
+            "templateId": "#utility-registry-v0:Utility.Registry.V0.Configuration.Instrument:InstrumentConfiguration",
             "contractId": "00111111111111111111111111111111111111111111111111111111111111111111",
             "createdEventBlob": "CgMyLjESBnJlZ2lzdHJ5",
             "synchronizerId": "global-domain::1220eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
@@ -224,7 +224,7 @@
         ],
         "disclosedContracts": [
           {
-            "templateId": "#utility-registry-app-v0:Utility.Registry.App.V0.Configuration.Instrument:InstrumentConfiguration",
+            "templateId": "#utility-registry-v0:Utility.Registry.V0.Configuration.Instrument:InstrumentConfiguration",
             "contractId": "00111111111111111111111111111111111111111111111111111111111111111111",
             "createdEventBlob": "CgMyLjESBnJlZ2lzdHJ5",
             "synchronizerId": "global-domain::1220eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
@@ -312,7 +312,7 @@
         ],
         "disclosedContracts": [
           {
-            "templateId": "#utility-registry-app-v0:Utility.Registry.App.V0.Configuration.Instrument:InstrumentConfiguration",
+            "templateId": "#utility-registry-v0:Utility.Registry.V0.Configuration.Instrument:InstrumentConfiguration",
             "contractId": "00111111111111111111111111111111111111111111111111111111111111111111",
             "createdEventBlob": "CgMyLjESBnJlZ2lzdHJ5",
             "synchronizerId": "global-domain::1220eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
