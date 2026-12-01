@@ -328,8 +328,54 @@ export function sessionUserWallet<TWallet extends PrivyCantonBrowserWallet>(
   });
 }
 
-/** How long a storage read may take before the session goes on without the remembered hint. */
+/** How long a storage read, or the wait for pending writes before one, may take before the session goes on without the remembered hint. */
 const STORAGE_READ_TIMEOUT_MS = 2_000;
+
+/**
+ * Each storage's pending read-merge-write per key, shared by every session on the page: sessions using the same storage
+ * and key update one JSON map, so their writes run one after another, or one would overwrite another's hint. Keyed by
+ * the storage object (weakly, so a dropped storage is not kept alive); an entry is removed once its last write settles.
+ * This is the only module state of the session: it holds promises, never a user's data.
+ */
+const storageWriteChains = new WeakMap<object, Map<string, Promise<void>>>();
+
+/** Runs `write` after every pending write to this storage and key, from any session; returns when it settles. */
+function chainStorageWrite(
+  storage: object,
+  key: string,
+  write: () => Promise<void>,
+): Promise<void> {
+  let chains = storageWriteChains.get(storage);
+  if (!chains) {
+    chains = new Map();
+    storageWriteChains.set(storage, chains);
+  }
+  const tail = (chains.get(key) ?? Promise.resolve()).then(write, write);
+  chains.set(key, tail);
+  const own = chains;
+  void tail.then(() => {
+    if (own.get(key) === tail) own.delete(key);
+  });
+  return tail;
+}
+
+/** Resolves `true` when `pending` settles, `false` when it takes longer than {@link STORAGE_READ_TIMEOUT_MS}. */
+async function settlesInTime(pending: Promise<unknown>): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      pending.then(
+        () => true,
+        () => true,
+      ),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), STORAGE_READ_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 /** The storage's answer, or null when it throws, rejects or takes longer than {@link STORAGE_READ_TIMEOUT_MS}. */
 async function readStorage<TWallet extends PrivyCantonBrowserWallet>(
@@ -358,8 +404,12 @@ export async function rememberedHint<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
   address: string,
 ): Promise<string | null> {
-  // Wait for this session's pending writes, so a hint just remembered is read back.
-  await session.storageWrites;
+  const storage = session.storage;
+  if (!storage) return null;
+  // Wait for pending writes to this storage and key (this session's and others'), so a hint just remembered is read
+  // back. A write that never settles must not hold wallet setup: past the read timeout, go on with no remembered hint.
+  const pending = storageWriteChains.get(storage)?.get(session.storageKey);
+  if (pending && !(await settlesInTime(pending))) return null;
   try {
     const stored: unknown = JSON.parse((await readStorage(session)) ?? "{}");
     if (typeof stored !== "object" || stored === null) return null;
@@ -371,8 +421,9 @@ export async function rememberedHint<TWallet extends PrivyCantonBrowserWallet>(
 }
 
 /**
- * Remembers the hint this wallet used. Best effort and in the background: writes run one after another (each reads,
- * merges and writes the map), and a storage that throws or rejects is ignored.
+ * Remembers the hint this wallet used. Best effort and in the background: writes to the same storage and key run one
+ * after another across every session (each reads, merges and writes the map), and a storage that throws or rejects is
+ * ignored.
  */
 export function rememberHint<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
@@ -381,7 +432,8 @@ export function rememberHint<TWallet extends PrivyCantonBrowserWallet>(
 ): void {
   const storage = session.storage;
   if (!storage) return;
-  session.storageWrites = session.storageWrites.then(async () => {
+  const key = session.storageKey;
+  void chainStorageWrite(storage, key, async () => {
     try {
       const stored: unknown = JSON.parse((await readStorage(session)) ?? "{}");
       const next: Record<string, string> = {};
@@ -390,12 +442,12 @@ export function rememberHint<TWallet extends PrivyCantonBrowserWallet>(
         stored !== null &&
         !Array.isArray(stored)
       ) {
-        for (const [key, value] of Object.entries(stored)) {
-          if (typeof value === "string") next[key] = value;
+        for (const [entry, value] of Object.entries(stored)) {
+          if (typeof value === "string") next[entry] = value;
         }
       }
       next[address] = hint;
-      await storage.setItem(session.storageKey, JSON.stringify(next));
+      await storage.setItem(key, JSON.stringify(next));
     } catch {
       // Storage refused: a later visit recovers the stored party, or waits for the user's pick.
     }

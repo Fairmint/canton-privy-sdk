@@ -103,7 +103,6 @@ export function createCantonPrivySessionCore<
     storageKey,
     storage,
     latch,
-    storageWrites: Promise.resolve(),
     restoreSettled: new Set(),
     disposed: false,
     hook: null,
