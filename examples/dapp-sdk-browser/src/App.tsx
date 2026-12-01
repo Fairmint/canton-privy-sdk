@@ -1,0 +1,235 @@
+import {
+  DappSDK,
+  type PrepareExecuteAndWaitResult,
+  type PrepareExecuteParams,
+} from "@canton-network/dapp-sdk";
+import {
+  createCantonPrivyConfirmQueue,
+  createCantonPrivyFetchTransport,
+  createCantonPrivyProviderAdapter,
+  createCantonPrivySession,
+  type CantonPrivyConfirmRequest,
+} from "@fairmint/canton-privy-sdk/browser";
+import { usePrivy } from "@privy-io/react-auth";
+import {
+  useCreateWallet,
+  useSignRawHash,
+} from "@privy-io/react-auth/extended-chains";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+
+import { config } from "./config";
+import { sessionForAdapter } from "./session-shim";
+
+// TODO(H2): replace with the Note choice from examples/daml once it lands (its package name, template and party).
+const SAMPLE = JSON.stringify(
+  {
+    commands: [
+      {
+        CreateCommand: {
+          templateId: "#canton-privy-examples:Note:Note",
+          createArguments: { owner: "<your party id>", text: "hello" },
+        },
+      },
+    ],
+    disclosedContracts: [],
+  },
+  null,
+  2,
+);
+
+/** The submission the user typed: `commands` and optional `disclosedContracts`, as dapp-sdk takes them. */
+type DisclosedContracts = NonNullable<
+  PrepareExecuteParams["disclosedContracts"]
+>;
+
+function readSubmission(text: string): {
+  readonly commands: PrepareExecuteParams["commands"];
+  readonly disclosedContracts?: DisclosedContracts;
+} {
+  const value: unknown = JSON.parse(text);
+  if (typeof value !== "object" || value === null || !("commands" in value)) {
+    throw new Error("Enter { commands: [...], disclosedContracts?: [...] }.");
+  }
+  const { commands, disclosedContracts } = value as Record<string, unknown>;
+  if (!Array.isArray(commands) || commands.length === 0) {
+    throw new Error("commands must be a non-empty array.");
+  }
+  if (disclosedContracts !== undefined && !Array.isArray(disclosedContracts)) {
+    throw new Error("disclosedContracts must be an array.");
+  }
+  // The provider checks every command and disclosed contract before anything is signed.
+  return {
+    commands: commands as PrepareExecuteParams["commands"],
+    ...(disclosedContracts === undefined
+      ? {}
+      : {
+          disclosedContracts: disclosedContracts as DisclosedContracts,
+        }),
+  };
+}
+
+function ConfirmDialog(props: {
+  readonly request: CantonPrivyConfirmRequest;
+  readonly settle: (id: number, approved: boolean) => void;
+}) {
+  const { request, settle } = props;
+  return (
+    <dialog open aria-labelledby="confirm-title">
+      <h2 id="confirm-title">{request.title}</h2>
+      <dl>
+        {request.lines.map(([label, value], index) => (
+          <div key={index}>
+            <dt>{label}</dt>
+            <dd>
+              <code>{value}</code>
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <button onClick={() => settle(request.id, false)}>Decline</button>
+      <button onClick={() => settle(request.id, true)}>Approve and sign</button>
+    </dialog>
+  );
+}
+
+export function App() {
+  const { ready, authenticated, user, login, logout, getAccessToken } =
+    usePrivy();
+  const { signRawHash } = useSignRawHash();
+  const { createWallet } = useCreateWallet();
+
+  // One confirm queue, session, adapter and dapp-sdk instance for the page.
+  const [page] = useState(() => {
+    const queue = createCantonPrivyConfirmQueue();
+    const tokenRef: { current: () => Promise<string | null> } = {
+      current: async () => null,
+    };
+    const session = createCantonPrivySession({
+      transport: ({ signal }) =>
+        createCantonPrivyFetchTransport({
+          url: `${config.backendUrl}/api/canton`,
+          signal,
+          getHeaders: async (): Promise<Record<string, string>> => {
+            const token = await tokenRef.current();
+            return token ? { authorization: `Bearer ${token}` } : {};
+          },
+        }),
+      // The backend's facts; examples/devnet-reference is configured with the same values.
+      loadContext: async () => ({
+        audience: config.audience,
+        networkId: config.networkId,
+      }),
+      confirm: queue.confirm,
+    });
+    const adapter = createCantonPrivyProviderAdapter({
+      session: sessionForAdapter(session),
+      name: "Privy",
+    });
+    return { queue, session, adapter, sdk: new DappSDK(), tokenRef };
+  });
+  page.tokenRef.current = getAccessToken;
+
+  useEffect(() => {
+    page.session.update({
+      ready,
+      authenticated,
+      user,
+      signRawHash,
+      createWallet,
+    });
+  }, [page, ready, authenticated, user, signRawHash, createWallet]);
+  useEffect(() => () => page.session.dispose(), [page]);
+
+  const confirm = useSyncExternalStore(
+    page.queue.subscribe,
+    page.queue.getSnapshot,
+  );
+  const [log, setLog] = useState<string[]>([]);
+  const [submission, setSubmission] = useState(SAMPLE);
+  const [busy, setBusy] = useState(false);
+  const initialized = useRef(false);
+  const append = (line: string) => setLog((lines) => [...lines, line]);
+
+  const step = async (label: string, run: () => Promise<string>) => {
+    setBusy(true);
+    try {
+      append(`${label}: ${await run()}`);
+    } catch (error) {
+      append(
+        `${label} failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const connect = () =>
+    step("connect", async () => {
+      if (!initialized.current) {
+        // Only the Privy wallet in dapp-sdk's picker (no default gateways).
+        await page.sdk.init({
+          defaultAdapters: [],
+          additionalAdapters: [page.adapter],
+        });
+        initialized.current = true;
+      }
+      const connection = await page.sdk.connect();
+      const accounts = await page.sdk.listAccounts();
+      return `${connection.isConnected ? "connected" : "not connected"} as ${accounts.map((a) => a.partyId).join(", ")}`;
+    });
+
+  const submit = () =>
+    step("prepareExecuteAndWait", async () => {
+      const { commands, disclosedContracts } = readSubmission(submission);
+      const result: PrepareExecuteAndWaitResult =
+        await page.sdk.prepareExecuteAndWait({
+          commands,
+          ...(disclosedContracts === undefined ? {} : { disclosedContracts }),
+        });
+      // The update id is what examples/devnet-reference's evidence script confirms on the ledger.
+      return JSON.stringify(result.tx);
+    });
+
+  return (
+    <main>
+      <h1>dapp-sdk with the Privy wallet</h1>
+      {!ready ? (
+        <p>Loading Privy…</p>
+      ) : !authenticated ? (
+        <button onClick={login}>Log in with Privy</button>
+      ) : (
+        <>
+          <p>
+            Logged in as {user?.email?.address ?? user?.id}.{" "}
+            <button onClick={() => void logout()}>Log out</button>
+          </p>
+          <button disabled={busy} onClick={() => void connect()}>
+            Connect with dapp-sdk
+          </button>
+          <h2>Submission</h2>
+          <textarea
+            aria-label="commands and disclosed contracts (JSON)"
+            rows={14}
+            cols={80}
+            value={submission}
+            onChange={(event) => setSubmission(event.target.value)}
+          />
+          <p>
+            <button disabled={busy} onClick={() => void submit()}>
+              sdk.prepareExecuteAndWait
+            </button>
+          </p>
+        </>
+      )}
+      <h2>Log</h2>
+      <pre>{log.join("\n")}</pre>
+      {confirm ? (
+        <ConfirmDialog
+          key={confirm.id}
+          request={confirm}
+          settle={page.queue.settle}
+        />
+      ) : null}
+    </main>
+  );
+}
