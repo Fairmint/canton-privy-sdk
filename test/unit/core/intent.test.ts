@@ -185,6 +185,25 @@ describe("app describers", () => {
         buttonText: "Give",
         details: [{ label: "To: bob", value: "x" }],
       }),
+      // The reserved check is on the leading words, without case, punctuation or extra spaces.
+      ...[
+        "Party.",
+        "Warning.",
+        "party hint",
+        "Command  2 of 2",
+        "Command 1 of 2 (x)",
+        "Command 2 of 2.",
+        "Choice context",
+        "Not described",
+        "JSON-ish",
+        "Amount ",
+        " Amount",
+      ].map((label) => () => ({
+        title: "Give note",
+        description: "x",
+        buttonText: "Give",
+        details: [{ label, value: "x" }],
+      })),
       () => ({
         title: "Give note",
         description: "x",

@@ -479,12 +479,47 @@ const MAX_APP_BUTTON_LENGTH = 40;
 const MAX_APP_DESCRIPTION_LENGTH = 1_024;
 /** The most detail lines an app's prompt may have. */
 const MAX_APP_DETAILS = 32;
-/** A detail label: plain ASCII words, no colon, so `Label: value` lines cannot be imitated. */
+/**
+ * A detail label: plain ASCII words separated by single spaces, no colon, starting and ending with a letter or digit,
+ * so `Label: value` lines cannot be imitated and the label shows exactly as written (no run of spaces a dialog would
+ * collapse, no trailing punctuation).
+ */
 const APP_LABEL =
-  /^[A-Za-z0-9](?:[A-Za-z0-9 ()'.,/&+#-]{0,62}[A-Za-z0-9)'.])?$/u;
-/** Labels the SDK writes itself, so an app's line never poses as one (compared without case). */
-const RESERVED_LABEL =
-  /^(?:action|warning|party|expires|synchronizer|package preference|disclosed contracts?(?: \d+)?|commands?(?: \d+ of \d+)?|summary|json|template|choice|contract)$/iu;
+  /^[A-Za-z0-9](?:[A-Za-z0-9()'.,/&+#-]| (?! )){0,63}(?<=[A-Za-z0-9])$/u;
+/**
+ * Labels the SDK writes itself (and the start of its raw-command value), compared on the label's leading words without
+ * case or punctuation, so an app's line never poses as one: `Party.`, `Party (x)` and `Command 2 of 2` are all refused.
+ */
+const RESERVED_LABELS: readonly string[] = [
+  "action",
+  "warning",
+  "party",
+  "message",
+  "expires",
+  "synchronizer",
+  "package preference",
+  "disclosed contract",
+  "disclosed contracts",
+  "command",
+  "commands",
+  "summary",
+  "json",
+  "template",
+  "choice",
+  "contract",
+  "not described",
+];
+
+/** Whether `label` begins with a word or phrase the SDK writes itself. */
+function reservedLabel(label: string): boolean {
+  const words = label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, " ")
+    .trim();
+  return RESERVED_LABELS.some(
+    (reserved) => words === reserved || words.startsWith(`${reserved} `),
+  );
+}
 
 /**
  * An app's prompt, checked and shown losslessly, or null. The title and button text must be plain single-line text
@@ -532,7 +567,7 @@ function appPrompt(value: unknown, marks: Marks): DescribedCommand | null {
     if (
       typeof label !== "string" ||
       !APP_LABEL.test(label) ||
-      RESERVED_LABEL.test(label) ||
+      reservedLabel(label) ||
       typeof text !== "string"
     ) {
       return null;
