@@ -13,7 +13,11 @@ import {
   parseCantonTokenCommand,
   type Cip103Command,
 } from "../../../src/index.js";
-import { TOKEN_WALLET_ACTIONS } from "../../../src/server.js";
+import {
+  TOKEN_WALLET_ACTIONS,
+  tokenStandardPolicy,
+  type CantonLedgerReader,
+} from "../../../src/server.js";
 import { ruleCheck } from "../../../src/internal/rules.js";
 import {
   TOKEN_STANDARD_FIXTURE_FILES,
@@ -246,7 +250,7 @@ describe("the current reader on the generated fixtures", () => {
   });
 
   it.each(CURRENT_READER_ACCEPTS)(
-    "reads %s as its action, and the default policy allows it",
+    "reads %s as its action, and the default command rules allow it",
     async (name) => {
       const entry = fixture(name);
       const command = onlyCommand(entry);
@@ -262,6 +266,93 @@ describe("the current reader on the generated fixtures", () => {
       ).toBe(true);
     },
   );
+
+  describe("the whole default policy (command rules and the disclosed-contracts check)", () => {
+    const NOW = Date.parse("2026-11-20T12:00:00.000Z");
+    /** A ledger with no preapproval, for the preapproval coverage read. */
+    const EMPTY_LEDGER: CantonLedgerReader = {
+      read: async (input) =>
+        input.resource === "/v2/state/ledger-end" ? { offset: 1 } : [],
+    };
+    const decide = (
+      entry: TokenStandardFixture,
+      disclosedContracts: TokenStandardFixture["disclosedContracts"],
+    ) => {
+      const party = entry.actAs[0];
+      if (party === undefined) throw new Error(`${key(entry)}: no actAs`);
+      return tokenStandardPolicy({ now: () => NOW }).check({
+        operation: "prepare",
+        caller: undefined,
+        account: { partyId: party, publicKeyDer: "unused-by-the-rules" },
+        commands: entry.commands,
+        disclosedContracts,
+        ledger: EMPTY_LEDGER,
+      });
+    };
+
+    /**
+     * The fixtures' registry answers are canned by the generator: most disclose a placeholder registry
+     * (`#fixture-registry:Fixture.Registry:*`), and node-sdk's transfer discloses
+     * `Utility.Registry.App.V0.Service.TransferRule:TransferRule`, which no DevNet package defines (DA's transfer rule
+     * is `utility-registry-v0:Utility.Registry.V0.Rule.Transfer:TransferRule`). The default policy refuses those
+     * disclosures, and only those: without them it allows the same commands.
+     */
+    const REFUSED_FOR_DISCLOSURE = Object.freeze([
+      "da-wallet-sdk:v1.transfer",
+      "da-wallet-sdk:v1.transfer-instruction.accept",
+      "da-wallet-sdk:v1.transfer-instruction.reject",
+      "da-wallet-sdk:v1.transfer-instruction.withdraw",
+      "node-sdk:transfer",
+      "node-sdk:transfer-instruction.accept",
+      "node-sdk:transfer-instruction.reject",
+      "node-sdk:transfer-instruction.withdraw",
+      "node-sdk:mint-offer.accept",
+    ]);
+
+    it("classifies every fixture the current reader accepts", () => {
+      const allowed = CURRENT_READER_ACCEPTS.filter(
+        (name) => !REFUSED_FOR_DISCLOSURE.includes(name),
+      );
+      expect(allowed).toEqual([
+        "node-sdk:mint-offer.reject",
+        "node-sdk:burn.request",
+        "node-sdk:burn.cancel",
+        "node-sdk:preapproval.create",
+        "node-sdk:preapproval.remove",
+        "node-sdk:lock.release",
+      ]);
+      for (const name of REFUSED_FOR_DISCLOSURE) {
+        expect(CURRENT_READER_ACCEPTS).toContain(name);
+      }
+    });
+
+    it.each(
+      CURRENT_READER_ACCEPTS.filter(
+        (name) => !REFUSED_FOR_DISCLOSURE.includes(name),
+      ),
+    )("allows %s with its disclosed contracts", async (name) => {
+      await expect(
+        decide(fixture(name), fixture(name).disclosedContracts),
+      ).resolves.toEqual({
+        allow: true,
+      });
+    });
+
+    it.each(REFUSED_FOR_DISCLOSURE)(
+      "refuses %s for its canned disclosures only (DISCLOSED_CONTRACT_REFUSED), and allows it without them",
+      async (name) => {
+        const entry = fixture(name);
+        expect(entry.disclosedContracts.length).toBeGreaterThan(0);
+        await expect(
+          decide(entry, entry.disclosedContracts),
+        ).resolves.toMatchObject({
+          allow: false,
+          code: "DISCLOSED_CONTRACT_REFUSED",
+        });
+        await expect(decide(entry, [])).resolves.toEqual({ allow: true });
+      },
+    );
+  });
 
   describe("reader moves to canton-protocol ./token-standard (D8)", () => {
     it.each(READER_MOVES_TO_D8)(
