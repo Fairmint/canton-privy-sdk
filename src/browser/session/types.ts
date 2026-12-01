@@ -63,7 +63,9 @@ export interface CantonPrivyHookState<
    * is logged out, then waits for `update()` to report the login. Leave it out and `connect()` refuses a logged-out
    * user with `PRIVY_IDENTITY_REQUIRED`. The wait is bounded, and past it `connect()` rejects
    * `PRIVY_IDENTITY_REQUIRED`: 5 minutes when `login` returns no promise (Privy's modal; closing it
-   * reports nothing), 10 seconds after a returned promise settles (the flow ended without a session).
+   * reports nothing) or its promise never settles, 10 seconds after a returned promise settles (the flow ended
+   * without a session), at once when it rejects. A login `update()` reports ends the wait even while the promise is
+   * pending, and the connect `signal` or `dispose()` ends it too.
    */
   login?(): unknown;
 }

@@ -79,8 +79,8 @@ interface WaitTimeout {
 
 /**
  * Resolves with `read()`'s first answer other than `undefined`, read now and after every snapshot the session
- * publishes (and every settled restore). Rejects when `read` throws, the session is disposed, `signal` aborts or
- * `timeout` passes.
+ * publishes (and every settled restore, and `wake` settling). Rejects when `read` throws, the session is disposed,
+ * `signal` aborts or `timeout` passes.
  */
 function waitFor<TWallet extends PrivyCantonBrowserWallet, T>(
   session: SessionContext<TWallet>,
@@ -88,6 +88,7 @@ function waitFor<TWallet extends PrivyCantonBrowserWallet, T>(
   read: () => T | undefined,
   signal?: AbortSignal,
   timeout?: WaitTimeout,
+  wake?: PromiseLike<unknown>,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     let done = false;
@@ -117,6 +118,7 @@ function waitFor<TWallet extends PrivyCantonBrowserWallet, T>(
     const unsubscribe = controller.subscribe(check);
     session.restoreSettled.add(check);
     signal?.addEventListener("abort", onAbort, { once: true });
+    wake?.then(check, check);
     check();
     if (!done && timeout !== undefined) {
       timer = setTimeout(() => {
@@ -134,6 +136,31 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
     (typeof value === "object" || typeof value === "function") &&
     value !== null &&
     typeof (value as { then?: unknown }).then === "function"
+  );
+}
+
+function loginFailed(caught: unknown): CantonPrivyError {
+  return new CantonPrivyError(
+    "PRIVY_IDENTITY_REQUIRED",
+    "identity",
+    "Privy's login failed.",
+    { cause: caught },
+  );
+}
+
+/** The login wait passed its bound: `settled` when the login's own promise settled first. */
+function loginTimedOut(settled: boolean): CantonPrivyError {
+  return new CantonPrivyError(
+    "PRIVY_IDENTITY_REQUIRED",
+    "identity",
+    settled
+      ? "Privy's login ended without a session: the user is still logged out."
+      : "The user did not log in to Privy in time (the login was closed or never finished).",
+    {
+      safeContext: {
+        waitedMs: settled ? CONNECT_LOGIN_SETTLE_MS : CONNECT_LOGIN_WAIT_MS,
+      },
+    },
   );
 }
 
@@ -210,46 +237,50 @@ export async function connectSession<TWallet extends PrivyCantonBrowserWallet>(
     }
     // Privy's `usePrivy().login` opens its modal and returns at once; an app's own flow may return a promise that
     // settles when it ends. Either way the login is reported by `update()`, within a bound: a closed modal, or a flow
-    // that ended without a session, reports nothing.
-    let settled = false;
+    // that ended without a session (or never ends), reports nothing. A returned promise is raced against that report,
+    // the bound, `signal` and `dispose()`: it is never awaited on its own.
+    let returned: unknown;
     try {
-      const returned: unknown = login.call(session.hook);
-      if (isThenable(returned)) {
-        await returned;
-        settled = true;
-      }
+      returned = login.call(session.hook);
     } catch (caught) {
-      throw new CantonPrivyError(
-        "PRIVY_IDENTITY_REQUIRED",
-        "identity",
-        "Privy's login failed.",
-        { cause: caught },
+      throw loginFailed(caught);
+    }
+    let loginState: "pending" | "settled" | "none" = "none";
+    let loginError: { readonly caught: unknown } | undefined;
+    let wake: PromiseLike<unknown> | undefined;
+    if (isThenable(returned)) {
+      loginState = "pending";
+      wake = Promise.resolve(returned).then(
+        () => {
+          loginState = "settled";
+        },
+        (caught: unknown) => {
+          loginError = { caught };
+        },
       );
     }
-    await waitFor(
+    const outcome = await waitFor(
       session,
       controller,
-      () => (authenticated(session) ? true : undefined),
-      signal,
-      {
-        ms: settled ? CONNECT_LOGIN_SETTLE_MS : CONNECT_LOGIN_WAIT_MS,
-        error: () =>
-          new CantonPrivyError(
-            "PRIVY_IDENTITY_REQUIRED",
-            "identity",
-            settled
-              ? "Privy's login ended without a session: the user is still logged out."
-              : "The user did not log in to Privy in time (the login was closed or never finished).",
-            {
-              safeContext: {
-                waitedMs: settled
-                  ? CONNECT_LOGIN_SETTLE_MS
-                  : CONNECT_LOGIN_WAIT_MS,
-              },
-            },
-          ),
+      () => {
+        if (authenticated(session)) return "authenticated" as const;
+        if (loginError !== undefined) throw loginFailed(loginError.caught);
+        if (loginState === "settled") return "settled" as const;
+        return undefined;
       },
+      signal,
+      { ms: CONNECT_LOGIN_WAIT_MS, error: () => loginTimedOut(false) },
+      wake,
     );
+    if (outcome === "settled") {
+      await waitFor(
+        session,
+        controller,
+        () => (authenticated(session) ? true : undefined),
+        signal,
+        { ms: CONNECT_LOGIN_SETTLE_MS, error: () => loginTimedOut(true) },
+      );
+    }
   }
 
   // 2. The user's canton wallet: selected, or created when the user has none. After a logout or a user switch,

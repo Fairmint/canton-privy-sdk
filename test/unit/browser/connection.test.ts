@@ -616,6 +616,71 @@ describe("session: connect, restore, live and async storage", () => {
     session.dispose();
   });
 
+  it("connect() rejects PRIVY_IDENTITY_REQUIRED at the bound when a login promise never settles", async () => {
+    const key = await createEd25519Key();
+    const { session, hook } = await sessionOver({ key });
+    // The app's flow resolves only on success; the user closed its dialog.
+    const login = vi.fn(() => new Promise<void>(() => undefined));
+    session.update(hook({ authenticated: false, user: null, login }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let outcome: unknown = "pending";
+      session.connect().catch((caught: unknown) => (outcome = caught));
+      await vi.advanceTimersByTimeAsync(CONNECT_LOGIN_WAIT_MS - 1);
+      expect(login).toHaveBeenCalledTimes(1);
+      expect(outcome).toBe("pending");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(outcome).toBeInstanceOf(CantonPrivyError);
+      expect(outcome).toMatchObject({ code: "PRIVY_IDENTITY_REQUIRED" });
+    } finally {
+      vi.useRealTimers();
+      session.dispose();
+    }
+  });
+
+  it("connect() rejects SIGNING_ABORTED when its signal aborts or the session is disposed during a login promise that never settles", async () => {
+    const key = await createEd25519Key();
+    const { session, hook } = await sessionOver({ key });
+    const login = vi.fn(() => new Promise<void>(() => undefined));
+    session.update(hook({ authenticated: false, user: null, login }));
+    const controller = new AbortController();
+    const aborted = session.connect({ signal: controller.signal });
+    await vi.waitFor(() => expect(login).toHaveBeenCalledTimes(1));
+    controller.abort();
+    await expect(aborted).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
+    const disposed = session.connect();
+    await vi.waitFor(() => expect(login).toHaveBeenCalledTimes(2));
+    session.dispose();
+    await expect(disposed).rejects.toMatchObject({ code: "SIGNING_ABORTED" });
+  });
+
+  it("connect() finishes when update() reports the login while the login promise is still pending", async () => {
+    const key = await createEd25519Key();
+    const { session, confirm, hook } = await sessionOver({ key });
+    const login = vi.fn(() => {
+      setTimeout(() => session.update(hook({ login })), 5);
+      return new Promise<void>(() => undefined);
+    });
+    session.update(hook({ authenticated: false, user: null, login }));
+    const provider = await session.connect();
+    expect(provider).toBe(session.live.getProvider());
+    expect(confirm).toHaveBeenCalledTimes(1);
+    session.dispose();
+  });
+
+  it("connect() rejects PRIVY_IDENTITY_REQUIRED at once when the login promise rejects", async () => {
+    const key = await createEd25519Key();
+    const { session, hook } = await sessionOver({ key });
+    const login = vi.fn(async () => {
+      throw new Error("closed");
+    });
+    session.update(hook({ authenticated: false, user: null, login }));
+    await expect(session.connect()).rejects.toMatchObject({
+      code: "PRIVY_IDENTITY_REQUIRED",
+    });
+    session.dispose();
+  });
+
   it("connect() rejects SIGNING_ABORTED when its signal aborts or the session is disposed", async () => {
     const key = await createEd25519Key();
     const { session, hook } = await sessionOver({ key });

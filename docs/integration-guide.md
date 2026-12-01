@@ -182,8 +182,8 @@ function CantonWallet() {
 Render it under Privy's `PrivyProvider`. `connect()` logs the user in if needed, creates their `canton` wallet if they
 have none, finds or creates their party, and resolves `provider`. A returning user's party is recovered without a
 signature. `connect` never rejects: a failure lands in `error`. Its waits are bounded: a login that reports no session
-(Privy's modal closed) ends in `PRIVY_IDENTITY_REQUIRED` after 5 minutes, or 10 seconds after a `login` that returns a
-promise settles; after a logout or user switch, while Privy still lists only the previous user's wallet, it creates the
+(Privy's modal closed, or a `login` promise that never settles) ends in `PRIVY_IDENTITY_REQUIRED` after 5 minutes, or
+10 seconds after a `login` that returns a promise settles; after a logout or user switch, while Privy still lists only the previous user's wallet, it creates the
 new user's wallet when it can, else waits up to 30 seconds for the list before `NO_CANTON_WALLET`.
 
 The dialog is the only consent. Show every line in full; never shorten an amount or a party ID. Key it by `request.id`
