@@ -18,17 +18,59 @@ import {
   PRIVY_INTENT_EXPIRY_SKEW_MS,
   PRIVY_INTENT_MAX_TTL_MS,
 } from "../core/privy-limits.js";
+import {
+  authorizationContextOf,
+  type CantonPrivyAuthorizationKey,
+} from "./authorization-key.js";
 import type { PrivyNodeClient } from "./client.js";
 import {
   isRecord,
   MAX_LISTED_INTENTS,
-  privyErrorStatus,
   privyFailure,
   readKeyQuorum,
   readQuorumApprovals,
   toIntentRecord,
 } from "./records.js";
 
+/** {@link privyServerWallets}'s options. */
+export interface PrivyServerWalletsOptions {
+  /**
+   * The app's Privy authorization key, passed once: it signs every request the adapter makes for a wallet it owns (a
+   * single-key server wallet) and every approval the core gives it as a quorum member. Never stored beyond the adapter,
+   * never logged, never in an error.
+   */
+  readonly authorizationKey: CantonPrivyAuthorizationKey;
+}
+
+/**
+ * The server's `privy` option over `@privy-io/node`: `createCantonPrivyServer({ ..., privy: privyServerWallets(client,
+ * { authorizationKey }) })`. `client` is the app's `PrivyClient` (`new PrivyClient({ appId, appSecret })`; keep its
+ * `logLevel` below `debug`). The key is the app's one authorization key (see {@link CantonPrivyAuthorizationKey}); a
+ * malformed one is refused here with `AUTHORIZATION_KEY_UNAVAILABLE`.
+ *
+ * The adapter is thin: it maps Privy's wallets and intents onto the core's records and leaves every check to the core
+ * (see the module notes below for what it refuses on its own and how Privy's failures map to error codes).
+ */
+export function privyServerWallets(
+  client: PrivyNodeClient,
+  options: PrivyServerWalletsOptions,
+): CantonPrivyServerWalletAdapter {
+  if (!isRecord(options)) {
+    throw new CantonPrivyError(
+      "AUTHORIZATION_KEY_UNAVAILABLE",
+      "authorization-key",
+      "privyServerWallets needs { authorizationKey }.",
+    );
+  }
+  const context = authorizationContextOf(options.authorizationKey);
+  // One key: every key reference the core names is the app's key.
+  return createPrivyNodeServerWalletAdapter({
+    client,
+    authorizationContext: () => context,
+  });
+}
+
+/** The internal adapter's options: a context per key reference (tests use several). */
 export interface PrivyNodeServerWalletAdapterOptions {
   /** The app's `PrivyClient` (`new PrivyClient({ appId, appSecret })`). Keep its `logLevel` below `debug`. */
   readonly client: PrivyNodeClient;
@@ -261,15 +303,21 @@ export function createPrivyNodeServerWalletAdapter(
     } catch (error) {
       if (signFnFailed()) throw signFnFailure();
       // Privy refused to open the intent (an expiry beyond its cap answers 400): nothing was created, never transient.
-      if (creation && privyErrorStatus(error) === 400) {
-        throw new CantonPrivyError(
-          "INVALID_SIGNING_REQUEST",
-          "input",
-          `Privy refused the ${action} request (HTTP 400); no intent was created.`,
-          { safeContext: { privyStatus: 400 } },
-        );
-      }
-      throw privyFailure(error, "raw-sign", action);
+      throw privyFailure(
+        error,
+        "raw-sign",
+        action,
+        {},
+        creation
+          ? () =>
+              new CantonPrivyError(
+                "INVALID_SIGNING_REQUEST",
+                "input",
+                `Privy refused the ${action} request (HTTP 400); no intent was created.`,
+                { safeContext: { privyStatus: 400 } },
+              )
+          : undefined,
+      );
     }
     return toIntentRecord(raw);
   }
@@ -399,15 +447,19 @@ export function createPrivyNodeServerWalletAdapter(
         if (tracked.failed()) throw signFnFailure();
         // Privy enforces the wallet's `policy_ids` on canton raw signing and answers a refusal with 400 (seen live on
         // DevNet): nothing was signed, and retrying cannot change the answer.
-        if (privyErrorStatus(error) === 400) {
-          throw new CantonPrivyError(
-            "PRIVY_POLICY_DENIED",
-            "raw-sign",
-            "Privy refused to sign (HTTP 400): the wallet's Privy policy denied the signature, or Privy found the request invalid. Not a transient failure.",
-            { safeContext: { privyStatus: 400 } },
-          );
-        }
-        throw privyFailure(error, "raw-sign", "raw signing");
+        throw privyFailure(
+          error,
+          "raw-sign",
+          "raw signing",
+          {},
+          () =>
+            new CantonPrivyError(
+              "PRIVY_POLICY_DENIED",
+              "raw-sign",
+              "Privy refused to sign (HTTP 400): the wallet's Privy policy denied the signature, or Privy found the request invalid. Not a transient failure.",
+              { safeContext: { privyStatus: 400 } },
+            ),
+        );
       }
       if (
         !isRecord(response) ||

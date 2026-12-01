@@ -295,9 +295,13 @@ async function main() {
   // 6d. The adapter reads the executed update (needs `npm run build`).
   const adapterModule = await outcome(() => import("../dist/privy-node.js"));
   if (adapterModule.ok) {
-    const adapter = adapterModule.value.createPrivyNodeServerWalletAdapter({
-      client,
-      authorizationContext: () => undefined,
+    // A throwaway key: reading an intent signs nothing.
+    const { generateKeyPairSync } = await import("node:crypto");
+    const authorizationKey = generateKeyPairSync("ec", { namedCurve: "P-256" })
+      .privateKey.export({ format: "der", type: "pkcs8" })
+      .toString("base64");
+    const adapter = adapterModule.value.privyServerWallets(client, {
+      authorizationKey,
     });
     const record = await outcome(() =>
       adapter.getIntent({ intentId: removeBob.intent_id }),

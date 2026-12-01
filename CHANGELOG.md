@@ -46,6 +46,32 @@ README's organization section lists what was verified ("Verified on DevNet").
 
 ### Privy capabilities
 
+- `/privy-node`: `privyServerWallets(client, { authorizationKey })` is the server's `privy` option, with the app's
+  authorization key passed once as `CantonPrivyAuthorizationKey` (a base64 PKCS#8 P-256 key, or `{ sign(payload) }`
+  for a KMS); a malformed key is `AUTHORIZATION_KEY_UNAVAILABLE` when the adapter is built. Breaking:
+  `createPrivyNodeServerWalletAdapter` and `PrivyNodeServerWalletAdapterOptions` are no longer exported (no alias).
+- `/privy-node`: `verifyPrivyRequest({ client, accessToken?, identityToken? })`, a server's `authenticate` over
+  `@privy-io/node`: verifies the access token (default `Authorization: Bearer`) and the identity token (default
+  `privy-id-token` header), requires one user (compared canonically, without `did:privy:`), and reads the user's Canton
+  wallets from the identity token, else from `wallets().list({ user_id, chain_type: "canton" })`. Returns
+  `{ subject, identity }` or null; `assertPrivyIdentityLinkedCantonKey` reads its `identity.cantonWallets`.
+- `/privy-node`: `verifyPrivyWebhook({ client, signingSecret?, payload, headers })`, synchronous: the svix headers are
+  read case-insensitively (missing, empty or repeated is `WEBHOOK_INVALID` before Privy is called), Privy's refusal is
+  `WEBHOOK_INVALID` without the payload or a header, and the event is narrowed to intent events, wallet events
+  (canonical user IDs) or `{ type: "other" }`.
+- `/privy-node`: `PrivyNodeClient` is split per service and adds `wallets().get/archive` and listing by `user_id`,
+  `authorization_key`, `chain_type` and `cursor`, `intents()._authorize` (a precomputed signature), `users()`,
+  `utils().auth()` and `webhooks()`; a `PrivyClient` 0.42 still satisfies it.
+- Privy failures read only Privy's status, a listed error code and `Retry-After` (never the message):
+  `mfa_required`/`missing_mfa_enrollment` are `PRIVY_MFA_REQUIRED`, `missing_or_invalid_mfa`/
+  `expired_or_invalid_mfa_token` `PRIVY_MFA_FAILED`, `policy_violation` `PRIVY_POLICY_DENIED`, 429 or
+  `too_many_requests` `PRIVY_RATE_LIMITED` (retryable, `retryAfterMs` from seconds or an HTTP date, at most one hour;
+  was `PRIVY_UNAVAILABLE`). A raw sign's bare 400 stays `PRIVY_POLICY_DENIED`, an intent creation's bare 400
+  `INVALID_SIGNING_REQUEST`, a 415 `INVALID_SIGNING_REQUEST`. `safeContext.privyCode` names a listed code.
+- Browser: `classifyPrivySignFailure` and `privySignFailureError` (internal, for the session) map react-auth's MFA errors
+  (`errorIndicatesMfaVerificationFailed`, `errorIndicatesMaxMfaRetries`, `errorIndicatesMfaTimeout`) to
+  `PRIVY_MFA_FAILED` and `PrivyApiError` codes as above, all `outcome: "not-submitted"`.
+
 ### Developer experience
 
 ## 0.2.0-rc.0

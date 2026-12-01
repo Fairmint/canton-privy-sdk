@@ -8,7 +8,15 @@ import {
 } from "@privy-io/react-auth";
 import { describe, expect, it } from "vitest";
 
-import { classifyPrivySignRejection } from "../../../src/internal/privy-decline.js";
+import { PrivyApiError } from "@privy-io/js-sdk-core";
+import { PrivyErrorCode } from "@privy-io/api-base";
+
+import { CantonPrivyError } from "../../../src/core/errors.js";
+import {
+  classifyPrivySignFailure,
+  classifyPrivySignRejection,
+  privySignFailureError,
+} from "../../../src/internal/privy-decline.js";
 import {
   PRIVY_DECLINES,
   PRIVY_FAILURES,
@@ -149,5 +157,127 @@ describe("supported @privy-io/react-auth", () => {
         );
       });
     expect(matches.length).toBeGreaterThan(0);
+  });
+});
+
+describe("classifyPrivySignFailure", () => {
+  const mfaTypes = [
+    ["missing_or_invalid_mfa", errorIndicatesMfaVerificationFailed, true],
+    ["mfa_timeout", errorIndicatesMfaTimeout, true],
+    [
+      "mfa_verification_max_attempts_reached",
+      errorIndicatesMaxMfaRetries,
+      false,
+    ],
+  ] as const;
+  it.each(mfaTypes)(
+    "maps react-auth's %s (as its own helper reads it) to PRIVY_MFA_FAILED",
+    (type, indicates, retryable) => {
+      const error = Object.assign(new Error("any message"), { type });
+      expect(indicates(error)).toBe(true);
+      expect(classifyPrivySignFailure(error)).toEqual({
+        code: "PRIVY_MFA_FAILED",
+        retryable,
+      });
+    },
+  );
+
+  it("maps PrivyApiError codes, never the message", () => {
+    const api = (
+      code: PrivyErrorCode,
+      status = 400,
+      retryAfterSeconds?: number,
+    ) =>
+      new PrivyApiError({
+        error: "User rejected: mfa_required policy_violation",
+        code,
+        status,
+        ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+      });
+    expect(
+      classifyPrivySignFailure(api(PrivyErrorCode.MFA_REQUIRED, 403)),
+    ).toEqual({
+      code: "PRIVY_MFA_REQUIRED",
+      retryable: false,
+    });
+    expect(
+      classifyPrivySignFailure(api(PrivyErrorCode.MISSING_MFA_ENROLLMENT)).code,
+    ).toBe("PRIVY_MFA_REQUIRED");
+    expect(
+      classifyPrivySignFailure(api(PrivyErrorCode.EXPIRED_OR_INVALID_MFA_TOKEN))
+        .code,
+    ).toBe("PRIVY_MFA_FAILED");
+    expect(
+      classifyPrivySignFailure(api(PrivyErrorCode.POLICY_VIOLATION)).code,
+    ).toBe("PRIVY_POLICY_DENIED");
+    expect(
+      classifyPrivySignFailure(api(PrivyErrorCode.TOO_MANY_REQUESTS, 429, 20)),
+    ).toEqual({
+      code: "PRIVY_RATE_LIMITED",
+      retryable: true,
+      retryAfterMs: 20_000,
+    });
+    expect(
+      classifyPrivySignFailure(
+        api(PrivyErrorCode.ALLOWLIST_REJECTED, 429, 10 ** 9),
+      ),
+    ).toEqual({
+      code: "PRIVY_RATE_LIMITED",
+      retryable: true,
+      retryAfterMs: 60 * 60_000,
+    });
+    expect(
+      classifyPrivySignFailure(api(PrivyErrorCode.ALLOWLIST_REJECTED, 403)),
+    ).toEqual({ code: "PRIVY_SIGNING_FAILED", retryable: true });
+  });
+
+  it("is a generic retryable failure for anything else, a hostile value included", () => {
+    const hostile = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error("trap");
+        },
+      },
+    );
+    for (const value of [
+      new Error("MFA required"),
+      { message: "policy_violation" },
+      "mfa_required",
+      null,
+      hostile,
+      { code: "__proto__" },
+      { type: "toString" },
+    ]) {
+      expect(classifyPrivySignFailure(value)).toEqual({
+        code: "PRIVY_SIGNING_FAILED",
+        retryable: true,
+      });
+    }
+  });
+
+  it("builds a not-submitted CantonPrivyError with the cause", () => {
+    const cause = Object.assign(new Error("Invalid MFA code"), {
+      type: "missing_or_invalid_mfa",
+    });
+    const error = privySignFailureError(cause);
+    expect(error).toBeInstanceOf(CantonPrivyError);
+    expect(error).toMatchObject({
+      code: "PRIVY_MFA_FAILED",
+      phase: "browser-sign",
+      outcome: "not-submitted",
+      retryable: true,
+    });
+    expect(error.cause).toBe(cause);
+    expect(error.message).not.toContain("Invalid MFA code");
+  });
+
+  it("keeps declines and failures apart", () => {
+    for (const [, make] of PRIVY_DECLINES) {
+      expect(classifyPrivySignRejection(make())).not.toBe("failure");
+    }
+    for (const [, make] of PRIVY_FAILURES) {
+      expect(classifyPrivySignRejection(make())).toBe("failure");
+    }
   });
 });

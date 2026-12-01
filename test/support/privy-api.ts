@@ -1,0 +1,759 @@
+/**
+ * Privy's HTTP API in memory, for a real `PrivyClient` from `@privy-io/node` whose `fetch` is this fake: the requests,
+ * the authorization signatures and Privy's own error handling are the real ones. Built from the shapes Privy answered
+ * live on DevNet (30 November 2026), never from its typings alone: an intent's `authorization_details` is one entry
+ * `{ threshold, members, display_name }`, each user member `{ type: "user", user_id, signed_at }` with `user_id`
+ * WITHOUT `did:privy:` and `signed_at` a number once signed, `null` before.
+ */
+import { createPublicKey, verify } from "node:crypto";
+
+import { Chacha20Poly1305 } from "@hpke/chacha20poly1305";
+import { CipherSuite, DhkemP256HkdfSha256, HkdfSha256 } from "@hpke/core";
+import {
+  formatRequestForAuthorizationSignature,
+  generateP256KeyPair,
+  type KeyQuorum,
+  type Wallet,
+} from "@privy-io/node";
+
+import { fromHex, toHex, type TestKey } from "./index.js";
+
+export const APP_ID = "test-app";
+export const APP_SECRET = "privy-app-secret-0123456789abcdef-never-logged";
+export const API_URL = "https://privy.test";
+export const BASIC = `Basic ${btoa(`${APP_ID}:${APP_SECRET}`)}`;
+
+export interface RecordedRequest {
+  readonly method: string;
+  readonly url: string;
+  readonly path: string;
+  readonly search: URLSearchParams;
+  readonly headers: Headers;
+  readonly body: Record<string, unknown> | undefined;
+}
+
+export type Override = (request: RecordedRequest) => Response | undefined;
+
+export const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+
+/**
+ * Privy's wallet API in memory. Wallets are created for `key` (the Ed25519 key Privy would generate), owned by a new
+ * key quorum of the requested owner key, or by an existing key quorum (`owner_id`). Raw signing and intent approvals
+ * check the requests' authorization signatures against the owner quorum's members: its keys, and its users' signing
+ * keys, which `/v1/wallets/authenticate` hands out (HPKE-encrypted, as Privy does) for a user's JWT.
+ */
+export function createFakePrivyApi(key: TestKey) {
+  const requests: RecordedRequest[] = [];
+  const wallets: Wallet[] = [];
+  const quorums = new Map<string, KeyQuorum>();
+  const policies = new Map<string, Record<string, unknown>>();
+  const intents = new Map<string, FakeIntent>();
+  const users = new Map<string, FakeUser>();
+  const byIdempotencyKey = new Map<string, Wallet>();
+  /** The Privy user (`did:privy:<id>`) each user-owned wallet belongs to. */
+  const walletUsers = new Map<string, string>();
+  const policyByIdempotencyKey = new Map<string, Record<string, unknown>>();
+  const state: {
+    override?: Override;
+    signWith: TestKey;
+    /** Rewrites every intent Privy answers with (a malformed or unexpected answer). */
+    transformIntent?: (intent: Record<string, unknown>) => unknown;
+    /** Replaces Privy's answer after the request took effect (a write that succeeded, then a failed response). */
+    replaceResponse?: (request: RecordedRequest) => Response | undefined;
+    /** How many intents one page of `GET /v1/intents` holds. */
+    pageSize: number;
+  } = { signWith: key, pageSize: 100 };
+  let ids = 0;
+
+  /**
+   * Privy honoured 72 hours and refused 7 days on DevNet, so its cap lies above 72 hours; the fake refuses anything
+   * more than a minute past 72 hours from now.
+   */
+  const expiryBeyondCap = (expiry: string | null) =>
+    expiry !== null && Number(expiry) > Date.now() + 72 * 60 * 60_000 + 60_000;
+  const memberKeys = (quorum: KeyQuorum) => [
+    ...quorum.authorization_keys.map(({ public_key }) => ({
+      member: `key:${public_key}`,
+      publicKey: public_key,
+    })),
+    ...(quorum.user_ids ?? []).flatMap((userId) => {
+      const user = users.get(userId);
+      return user ? [{ member: userId, publicKey: user.publicKey }] : [];
+    }),
+  ];
+  /** The quorum members whose key made one of the comma-separated signatures over `payload`. */
+  const signersOf = (
+    quorum: KeyQuorum,
+    payload: Uint8Array,
+    header: string,
+  ): Set<string> =>
+    new Set(
+      header
+        .split(",")
+        .filter(Boolean)
+        .flatMap((signature) =>
+          memberKeys(quorum)
+            .filter(({ publicKey }) => verifies(publicKey, payload, signature))
+            .map(({ member }) => member),
+        ),
+    );
+  const ownerOf = (walletId: string) => {
+    const wallet = wallets.find((candidate) => candidate.id === walletId);
+    const quorum = wallet ? quorums.get(wallet.owner_id ?? "") : undefined;
+    return wallet && quorum ? { wallet, quorum } : undefined;
+  };
+  /** The quorum that must approve an intent: the wallet's owner, or the key quorum an update changes. */
+  const approverOf = (intent: FakeIntent): KeyQuorum | undefined =>
+    intent.kind === "KEY_QUORUM"
+      ? quorums.get(intent.walletId)
+      : ownerOf(intent.walletId)?.quorum;
+  const intentView = (intent: FakeIntent): unknown => {
+    if (intent.status === "pending" && Date.now() >= intent.expiresAt) {
+      intent.status = "expired";
+    }
+    const quorum = approverOf(intent);
+    const threshold = quorum?.authorization_threshold ?? 1;
+    const signedAt = (member: string) =>
+      intent.signers.has(member) ? 1_700_000_000_500 : null;
+    const quorumUsers = quorum?.user_ids ?? [];
+    // A signer the current quorum no longer names (removed after signing, or forced by a test) is still listed, verbatim.
+    const formerSigners = [...intent.signers].filter(
+      (member) => !member.startsWith("key:") && !quorumUsers.includes(member),
+    );
+    const view: Record<string, unknown> = {
+      intent_id: intent.id,
+      intent_type: intent.kind ?? "RAW_SIGN",
+      resource_id: intent.walletId,
+      status: intent.status,
+      created_at: 1_700_000_000_000,
+      created_by_display_name: "app",
+      custom_expiry: intent.customExpiry,
+      expires_at: intent.expiresAt,
+      request_details: {
+        method: intent.kind === "KEY_QUORUM" ? "PATCH" : "POST",
+        url: intent.url,
+        body: intent.body,
+      },
+      // As Privy answered on DevNet (30 November 2026, every executed and pending intent read): one entry for the owner
+      // quorum, { threshold, members, display_name }, with no threshold_met and no key_quorum_id; each user member
+      // { type, user_id, signed_at }, its user_id WITHOUT did:privy: (the quorum's user_ids carry it) and signed_at a
+      // number once signed, null before. Key members (never seen live) keep the same signed_at.
+      authorization_details: [
+        {
+          threshold,
+          members: [
+            ...quorumUsers.map((userId) => ({
+              type: "user",
+              user_id: userId.replace(/^did:privy:/u, ""),
+              signed_at: signedAt(userId),
+            })),
+            ...formerSigners.map((userId) => ({
+              type: "user",
+              user_id: userId,
+              signed_at: 1_700_000_000_400,
+            })),
+            ...(quorum?.authorization_keys ?? []).map(({ public_key }) => ({
+              type: "key",
+              public_key,
+              signed_at: signedAt(`key:${public_key}`),
+            })),
+          ],
+          display_name: quorum?.display_name ?? null,
+        },
+      ],
+      // Privy's policy refused the signature: the intent failed, its action answered 400 (seen live on DevNet).
+      ...(intent.status === "failed" && intent.failedStatusCode !== undefined
+        ? {
+            action_result: {
+              status_code: intent.failedStatusCode,
+              executed_at: 1_700_000_000_600,
+            },
+          }
+        : {}),
+      ...(intent.signatureHex !== undefined
+        ? {
+            action_result: {
+              status_code: 200,
+              executed_at: 1_700_000_000_600,
+              authorized_by_display_name: "Acme",
+              authorized_by_id: quorum?.id ?? "",
+              response_body: {
+                method: "raw_sign",
+                data: { encoding: "hex", signature: intent.signatureHex },
+              },
+            },
+          }
+        : {}),
+      ...(intent.kind === "KEY_QUORUM" && intent.status === "executed"
+        ? {
+            action_result: {
+              status_code: 200,
+              executed_at: 1_700_000_000_600,
+              authorized_by_id: quorum?.id ?? "",
+            },
+            current_resource_data: quorum,
+          }
+        : {}),
+    };
+    return state.transformIntent ? state.transformIntent(view) : view;
+  };
+
+  const fetch = async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const response = await respond(input, init);
+    const request = requests.at(-1);
+    return (request && state.replaceResponse?.(request)) ?? response;
+  };
+
+  const respond = async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = String(input instanceof Request ? input.url : input);
+    const parsed = new URL(url);
+    const headers = new Headers(init?.headers as HeadersInit | undefined);
+    const body =
+      typeof init?.body === "string"
+        ? (JSON.parse(init.body) as Record<string, unknown>)
+        : undefined;
+    const request: RecordedRequest = {
+      method: init?.method ?? "GET",
+      url,
+      path: parsed.pathname,
+      search: parsed.searchParams,
+      headers,
+      body,
+    };
+    requests.push(request);
+    if (
+      headers.get("authorization") !== BASIC ||
+      headers.get("privy-app-id") !== APP_ID
+    ) {
+      return json(401, { error: "Invalid app credentials" });
+    }
+    const overridden = state.override?.(request);
+    if (overridden) return overridden;
+
+    if (request.method === "GET" && request.path === "/v1/wallets") {
+      const externalId = request.search.get("external_id");
+      const userId = request.search.get("user_id");
+      const chainType = request.search.get("chain_type");
+      const authorizationKey = request.search.get("authorization_key");
+      if (userId !== null && authorizationKey !== null) {
+        return json(400, { error: "user_id and authorization_key conflict" });
+      }
+      // Privy's default: archived wallets are hidden unless include_archived=true.
+      const includeArchived = request.search.get("include_archived") === "true";
+      const matching = wallets.filter(
+        (wallet) =>
+          (externalId === null || wallet.external_id === externalId) &&
+          // Privy names users `did:privy:<id>` here; the fake matches that form exactly.
+          (userId === null || walletUsers.get(wallet.id) === userId) &&
+          (chainType === null || wallet.chain_type === chainType) &&
+          (authorizationKey === null ||
+            (quorums.get(wallet.owner_id ?? "")?.authorization_keys ?? []).some(
+              ({ public_key }) => public_key === authorizationKey,
+            )) &&
+          (includeArchived || wallet.archived_at == null),
+      );
+      const start = Number(request.search.get("cursor") ?? "0");
+      const next = start + state.pageSize;
+      return json(200, {
+        data: matching.slice(start, next),
+        next_cursor: next < matching.length ? String(next) : null,
+      });
+    }
+    const walletMatch = /^\/v1\/wallets\/([^/]+)(\/archive)?$/u.exec(
+      request.path,
+    );
+    if (
+      walletMatch &&
+      ((request.method === "GET" && walletMatch[2] === undefined) ||
+        (request.method === "POST" && walletMatch[2] === "/archive"))
+    ) {
+      const wallet = wallets.find(
+        (candidate) =>
+          candidate.id === decodeURIComponent(walletMatch[1] ?? ""),
+      );
+      const includeArchived = request.search.get("include_archived") === "true";
+      if (
+        !wallet ||
+        (wallet.archived_at != null &&
+          (request.method === "POST" || !includeArchived))
+      ) {
+        return json(404, { error: "Not found" });
+      }
+      if (request.method === "POST") wallet.archived_at = Date.now();
+      return json(200, wallet);
+    }
+    if (request.method === "POST" && request.path === "/v1/wallets") {
+      const idempotencyKey = headers.get("privy-idempotency-key") ?? "";
+      const existing = byIdempotencyKey.get(idempotencyKey);
+      if (existing) return json(200, existing);
+      const owner = body?.owner as { public_key?: unknown } | undefined;
+      const ownerId = body?.owner_id;
+      const signers = body?.additional_signers ?? [];
+      if (
+        body?.chain_type !== "canton" ||
+        (owner === undefined) === (ownerId === undefined) ||
+        (owner !== undefined && typeof owner.public_key !== "string") ||
+        (ownerId !== undefined &&
+          (typeof ownerId !== "string" || !quorums.has(ownerId))) ||
+        !Array.isArray(signers) ||
+        !Array.isArray(body.policy_ids) ||
+        typeof body.external_id !== "string" ||
+        !idempotencyKey
+      ) {
+        return json(400, { error: "Invalid wallet request" });
+      }
+      ids += 1;
+      let quorumId: string;
+      if (typeof ownerId === "string") {
+        quorumId = ownerId;
+      } else {
+        quorumId = `quorum-${ids}`;
+        quorums.set(quorumId, {
+          id: quorumId,
+          authorization_keys: [
+            { public_key: owner?.public_key as string, display_name: null },
+          ],
+          authorization_threshold: 1,
+          display_name: null,
+          user_ids: null,
+        });
+      }
+      const wallet: Wallet = {
+        id: `wallet-${ids}`,
+        address: key.address,
+        chain_type: "canton",
+        created_at: 1_700_000_000_000,
+        exported_at: null,
+        imported_at: null,
+        owner_id: quorumId,
+        policy_ids: body.policy_ids as string[],
+        additional_signers: (signers as { signer_id: string }[]).map(
+          ({ signer_id }) => ({ signer_id, override_policy_ids: [] }),
+        ),
+        external_id: body.external_id,
+        public_key: key.privyPublicKey,
+        ...(typeof body.display_name === "string"
+          ? { display_name: body.display_name }
+          : {}),
+      };
+      wallets.push(wallet);
+      byIdempotencyKey.set(idempotencyKey, wallet);
+      return json(200, wallet);
+    }
+    if (request.method === "POST" && request.path === "/v1/key_quorums") {
+      const userIds = body?.user_ids;
+      const publicKeys = body?.public_keys ?? [];
+      const threshold = body?.authorization_threshold;
+      const displayName = body?.display_name;
+      if (
+        !Array.isArray(userIds) ||
+        !Array.isArray(publicKeys) ||
+        typeof threshold !== "number" ||
+        threshold < 1 ||
+        threshold > userIds.length + publicKeys.length ||
+        (displayName !== undefined &&
+          (typeof displayName !== "string" || displayName.length > 50))
+      ) {
+        return json(400, { error: "Invalid key quorum request" });
+      }
+      // As Privy does (seen live by apiv2): a create identical to an earlier one answers the earlier quorum.
+      const sameMembers = (a: readonly string[], b: readonly string[]) =>
+        a.length === b.length && a.every((entry) => b.includes(entry));
+      const earlier = [...quorums.values()].find(
+        (candidate) =>
+          candidate.authorization_threshold === threshold &&
+          candidate.display_name ===
+            ((displayName as string | undefined) ?? null) &&
+          sameMembers(candidate.user_ids ?? [], userIds as string[]) &&
+          sameMembers(
+            candidate.authorization_keys.map(({ public_key }) => public_key),
+            publicKeys as string[],
+          ),
+      );
+      if (earlier) return json(200, earlier);
+      ids += 1;
+      const quorum: KeyQuorum = {
+        id: `kq-${ids}`,
+        authorization_keys: (publicKeys as string[]).map((public_key) => ({
+          public_key,
+          display_name: null,
+        })),
+        authorization_threshold: threshold,
+        display_name: (displayName as string | undefined) ?? null,
+        user_ids: userIds as string[],
+      };
+      quorums.set(quorum.id, quorum);
+      return json(200, quorum);
+    }
+    if (request.method === "POST" && request.path === "/v1/policies") {
+      const idempotencyKey = headers.get("privy-idempotency-key") ?? "";
+      const existing = policyByIdempotencyKey.get(idempotencyKey);
+      if (existing) return json(200, existing);
+      const rules = body?.rules;
+      if (
+        body?.chain_type !== "canton" ||
+        typeof body.owner_id !== "string" ||
+        !quorums.has(body.owner_id) ||
+        // Privy's limits: a policy name of at most 100 characters, a rule name of at most 50 (54 was refused live).
+        typeof body.name !== "string" ||
+        body.name.length > 100 ||
+        !Array.isArray(rules) ||
+        !rules.every(
+          (rule: unknown) =>
+            typeof (rule as { name?: unknown }).name === "string" &&
+            (rule as { name: string }).name.length <= 50,
+        )
+      ) {
+        return json(400, { error: "Invalid policy request" });
+      }
+      ids += 1;
+      const policy = {
+        ...body,
+        id: `policy-${ids}`,
+        created_at: 1_700_000_000_000,
+      };
+      policies.set(policy.id, policy);
+      if (idempotencyKey) policyByIdempotencyKey.set(idempotencyKey, policy);
+      return json(200, policy);
+    }
+    const quorumMatch = /^\/v1\/key_quorums\/([^/]+)$/u.exec(request.path);
+    if (request.method === "GET" && quorumMatch) {
+      const quorum = quorums.get(decodeURIComponent(quorumMatch[1] ?? ""));
+      return quorum ? json(200, quorum) : json(404, { error: "Not found" });
+    }
+    if (
+      request.method === "POST" &&
+      request.path === "/v1/wallets/authenticate"
+    ) {
+      const user = [...users.values()].find(
+        (candidate) => candidate.jwt === body?.user_jwt,
+      );
+      if (!user || typeof body?.recipient_public_key !== "string") {
+        return json(401, { error: "Invalid JWT" });
+      }
+      const encrypted = await hpkeSeal(
+        body.recipient_public_key,
+        user.privateKey,
+      );
+      return json(200, {
+        encrypted_authorization_key: {
+          encryption_type: "HPKE",
+          encapsulated_key: encrypted.encapsulatedKey,
+          ciphertext: encrypted.ciphertext,
+        },
+        expires_at: Date.now() + 60 * 60_000,
+        wallets: [],
+      });
+    }
+    const signMatch = /^\/v1\/wallets\/([^/]+)\/raw_sign$/u.exec(request.path);
+    if (request.method === "POST" && signMatch) {
+      const owned = ownerOf(decodeURIComponent(signMatch[1] ?? ""));
+      if (!owned) return json(404, { error: "Not found" });
+      const payload = formatRequestForAuthorizationSignature({
+        version: 1,
+        method: "POST",
+        url,
+        body,
+        headers: {
+          "privy-app-id": APP_ID,
+          ...(headers.get("privy-idempotency-key")
+            ? {
+                "privy-idempotency-key": headers.get("privy-idempotency-key")!,
+              }
+            : {}),
+          ...(headers.get("privy-request-expiry")
+            ? { "privy-request-expiry": headers.get("privy-request-expiry")! }
+            : {}),
+        },
+      });
+      const signers = signersOf(
+        owned.quorum,
+        payload,
+        headers.get("privy-authorization-signature") ?? "",
+      );
+      if (signers.size < (owned.quorum.authorization_threshold ?? 1)) {
+        return json(401, { error: "Invalid signature" });
+      }
+      const hash = (body?.params as { hash?: string } | undefined)?.hash ?? "";
+      const signed = await state.signWith.sign(fromHex(hash.slice(2)));
+      return json(200, {
+        method: "raw_sign",
+        data: { encoding: "hex", signature: `0x${toHex(signed)}` },
+      });
+    }
+    const intentSignMatch = /^\/v1\/intents\/wallets\/([^/]+)\/raw_sign$/u.exec(
+      request.path,
+    );
+    if (request.method === "POST" && intentSignMatch) {
+      const walletId = decodeURIComponent(intentSignMatch[1] ?? "");
+      if (!ownerOf(walletId)) return json(404, { error: "Not found" });
+      const hash = (body?.params as { hash?: unknown } | undefined)?.hash;
+      if (typeof hash !== "string") {
+        return json(400, { error: "Invalid raw sign request" });
+      }
+      const expiry = headers.get("privy-request-expiry");
+      if (expiryBeyondCap(expiry)) {
+        return json(400, { error: "Invalid request expiry" });
+      }
+      ids += 1;
+      const intent: FakeIntent = {
+        id: `intent-${ids}`,
+        walletId,
+        url: `${API_URL}/v1/wallets/${walletId}/raw_sign`,
+        body: { params: { hash } },
+        status: "pending",
+        customExpiry: expiry !== null,
+        expiresAt: expiry !== null ? Number(expiry) : Date.now() + 60 * 60_000,
+        signers: new Set(),
+      };
+      intents.set(intent.id, intent);
+      return json(200, intentView(intent));
+    }
+    const quorumIntentMatch = /^\/v1\/intents\/key_quorums\/([^/]+)$/u.exec(
+      request.path,
+    );
+    if (request.method === "PATCH" && quorumIntentMatch) {
+      const quorumId = decodeURIComponent(quorumIntentMatch[1] ?? "");
+      if (!quorums.has(quorumId)) return json(404, { error: "Not found" });
+      const expiry = headers.get("privy-request-expiry");
+      if (expiryBeyondCap(expiry)) {
+        return json(400, { error: "Invalid request expiry" });
+      }
+      ids += 1;
+      const intent: FakeIntent = {
+        id: `intent-${ids}`,
+        kind: "KEY_QUORUM",
+        walletId: quorumId,
+        url: `${API_URL}/v1/key_quorums/${quorumId}`,
+        body: body ?? {},
+        status: "pending",
+        customExpiry: expiry !== null,
+        expiresAt: expiry !== null ? Number(expiry) : Date.now() + 60 * 60_000,
+        signers: new Set(),
+      };
+      intents.set(intent.id, intent);
+      return json(200, intentView(intent));
+    }
+    if (request.method === "GET" && request.path === "/v1/intents") {
+      const resourceId = request.search.get("resource_id");
+      const status = request.search.get("status");
+      const intentType = request.search.get("intent_type");
+      const matching = [...intents.values()]
+        .map((intent) => {
+          intentView(intent); // expires it if due
+          return intent;
+        })
+        .filter(
+          (intent) =>
+            (resourceId === null || intent.walletId === resourceId) &&
+            (status === null || intent.status === status) &&
+            (intentType === null || (intent.kind ?? "RAW_SIGN") === intentType),
+        );
+      const start = Number(request.search.get("cursor") ?? "0");
+      const page = matching.slice(start, start + state.pageSize);
+      const next = start + state.pageSize;
+      return json(200, {
+        data: page.map(intentView),
+        next_cursor: next < matching.length ? String(next) : null,
+      });
+    }
+    const intentMatch = /^\/v1\/intents\/([^/]+)(\/authorize|\/reject)?$/u.exec(
+      request.path,
+    );
+    if (intentMatch) {
+      const intent = intents.get(decodeURIComponent(intentMatch[1] ?? ""));
+      if (!intent) return json(404, { error: "Not found" });
+      intentView(intent); // expires it if due
+      if (request.method === "GET" && intentMatch[2] === undefined) {
+        return json(200, intentView(intent));
+      }
+      if (request.method === "POST" && intentMatch[2] === "/reject") {
+        // As on DevNet: a reject without a JSON body is 415 (@privy-io/node 0.42 sends none unless given one).
+        if (
+          !headers.get("content-type")?.startsWith("application/json") ||
+          body === undefined
+        ) {
+          return json(415, { error: "Unsupported media type" });
+        }
+        if (intent.status !== "pending") {
+          return json(400, { error: "Intent is not pending" });
+        }
+        intent.status = "rejected";
+        return json(200, intentView(intent));
+      }
+      if (request.method === "POST" && intentMatch[2] === "/authorize") {
+        if (intent.status !== "pending") {
+          return json(400, { error: "Intent is not pending" });
+        }
+        const approver = approverOf(intent);
+        if (
+          !approver ||
+          typeof body?.signature !== "string" ||
+          typeof body.timestamp !== "number"
+        ) {
+          return json(400, { error: "Invalid authorization" });
+        }
+        const payload = formatRequestForAuthorizationSignature({
+          version: 1,
+          method: intent.kind === "KEY_QUORUM" ? "PATCH" : "POST",
+          url: intent.url,
+          body: intent.body,
+          timestamp: body.timestamp,
+          intent_id: intent.id,
+          headers: {
+            "privy-app-id": APP_ID,
+            ...(intent.customExpiry
+              ? { "privy-request-expiry": String(intent.expiresAt) }
+              : {}),
+          },
+        });
+        const signers = signersOf(approver, payload, body.signature);
+        if (signers.size !== 1) {
+          // As on DevNet: a known user who is not (or no longer) a member of the current quorum is refused with 400.
+          const outsider = [...users.values()].some((user) =>
+            verifies(user.publicKey, payload, body.signature as string),
+          );
+          return outsider
+            ? json(400, { error: "Signer is not a member of the key quorum" })
+            : json(401, { error: "Invalid signature" });
+        }
+        for (const signer of signers) intent.signers.add(signer);
+        if (intent.signers.size >= (approver.authorization_threshold ?? 1)) {
+          intent.status = "executed";
+          if (intent.kind === "KEY_QUORUM") {
+            // Privy's PATCH: each field the body carries replaces the quorum's.
+            const update = intent.body;
+            if (Array.isArray(update.user_ids)) {
+              approver.user_ids = update.user_ids as string[];
+            }
+            if (Array.isArray(update.public_keys)) {
+              approver.authorization_keys = (
+                update.public_keys as string[]
+              ).map((public_key) => ({ public_key, display_name: null }));
+            }
+            if (typeof update.authorization_threshold === "number") {
+              approver.authorization_threshold = update.authorization_threshold;
+            }
+          } else {
+            const hash = (intent.body.params as { hash: string }).hash;
+            intent.signatureHex = `0x${await state.signWith.signHex(hash.slice(2))}`;
+          }
+        }
+        return json(200, intentView(intent));
+      }
+    }
+    return json(404, { error: "Not found" });
+  };
+
+  return {
+    fetch,
+    requests,
+    wallets,
+    walletUsers,
+    quorums,
+    policies,
+    intents,
+    users,
+    state,
+    calls: (method: string, pattern: RegExp) =>
+      requests.filter(
+        (request) => request.method === method && pattern.test(request.path),
+      ),
+    /** A Privy user with a signing key, whose `jwt` the authenticate route accepts. */
+    addUser: async (name: string): Promise<FakeUser> => {
+      const pair = await generateP256KeyPair();
+      const user: FakeUser = {
+        userId: `did:privy:${name}`,
+        jwt: `eyJ${name}.payload-${name}-0123456789.signature-${name}`,
+        publicKey: pair.publicKey,
+        privateKey: pair.privateKey,
+      };
+      users.set(user.userId, user);
+      return user;
+    },
+  };
+}
+
+export interface FakeUser {
+  readonly userId: string;
+  readonly jwt: string;
+  readonly publicKey: string;
+  readonly privateKey: string;
+}
+
+export interface FakeIntent {
+  readonly id: string;
+  /** A raw sign (the default) or a key-quorum update. */
+  readonly kind?: "RAW_SIGN" | "KEY_QUORUM";
+  /** The resource: the wallet for a raw sign, the key quorum for an update. */
+  readonly walletId: string;
+  readonly url: string;
+  readonly body: Record<string, unknown>;
+  status: string;
+  readonly customExpiry: boolean;
+  readonly expiresAt: number;
+  readonly signers: Set<string>;
+  signatureHex?: string;
+  /** The action's HTTP status of a failed intent (400: Privy's policy refused the signature). */
+  failedStatusCode?: number;
+}
+
+export function verifies(
+  publicKeyDer: string,
+  payload: Uint8Array,
+  signature: string,
+): boolean {
+  try {
+    return verify(
+      "sha256",
+      payload,
+      createPublicKey({
+        key: Buffer.from(publicKeyDer, "base64"),
+        format: "der",
+        type: "spki",
+      }),
+      Buffer.from(signature, "base64"),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Privy's encryption of a user's signing key to the client's HPKE recipient key (P-256, HKDF-SHA256, ChaCha20). */
+export async function hpkeSeal(recipientSpkiBase64: string, plaintext: string) {
+  const suite = new CipherSuite({
+    kem: new DhkemP256HkdfSha256(),
+    kdf: new HkdfSha256(),
+    aead: new Chacha20Poly1305(),
+  });
+  const spki = await crypto.subtle.importKey(
+    "spki",
+    Uint8Array.from(Buffer.from(recipientSpkiBase64, "base64")),
+    { name: "ECDH", namedCurve: "P-256" },
+    true,
+    [],
+  );
+  const recipientPublicKey = await suite.kem.deserializePublicKey(
+    await crypto.subtle.exportKey("raw", spki),
+  );
+  const sender = await suite.createSenderContext({ recipientPublicKey });
+  const ciphertext = await sender.seal(
+    Uint8Array.from(new TextEncoder().encode(plaintext)).buffer,
+  );
+  return {
+    encapsulatedKey: Buffer.from(sender.enc).toString("base64"),
+    ciphertext: Buffer.from(ciphertext).toString("base64"),
+  };
+}
+
+export type FakePrivyApi = ReturnType<typeof createFakePrivyApi>;
