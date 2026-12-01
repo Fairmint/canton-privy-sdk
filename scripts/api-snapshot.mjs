@@ -29,7 +29,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
  */
 export const STUBBED_PEERS = Object.freeze({
   "@privy-io/react-auth": Object.freeze({
-    ".": Object.freeze(["usePrivy", "useIdentityToken", "getIdentityToken"]),
+    ".": Object.freeze([
+      "usePrivy",
+      "useIdentityToken",
+      "useLogin",
+      "getIdentityToken",
+    ]),
     "./extended-chains": Object.freeze(["useCreateWallet", "useSignRawHash"]),
   }),
   "@privy-io/expo": Object.freeze({

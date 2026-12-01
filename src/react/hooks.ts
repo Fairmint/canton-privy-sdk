@@ -6,8 +6,10 @@
 import {
   getIdentityToken,
   useIdentityToken,
+  useLogin,
   usePrivy,
 } from "@privy-io/react-auth";
+import { useState } from "react";
 import {
   useCreateWallet,
   useSignRawHash,
@@ -22,6 +24,7 @@ import {
   useCantonPrivyWith,
   useSharedConfirmQueue,
 } from "../internal/react-hooks.js";
+import { createModalLoginBridge } from "./login.js";
 
 /**
  * The user's Canton wallet through Privy, in one hook: call it under Privy's `PrivyProvider`, render
@@ -44,6 +47,11 @@ export function useCantonPrivy(
   const { identityToken } = useIdentityToken();
   const { createWallet } = useCreateWallet();
   const { signRawHash } = useSignRawHash();
+  const [bridge] = useState(createModalLoginBridge);
+  const { login } = useLogin({
+    onComplete: () => bridge.complete(),
+    onError: (error) => bridge.fail(error),
+  });
 
   const inputs: PrivyHookInputs = {
     state: {
@@ -52,7 +60,7 @@ export function useCantonPrivy(
       user: privy.user,
       signRawHash,
       createWallet,
-      login: () => privy.login(),
+      login: () => bridge.login(() => login()),
     },
     getAccessToken: () => privy.getAccessToken(),
     identityToken: () => identityToken,

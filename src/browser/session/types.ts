@@ -59,11 +59,12 @@ export interface CantonPrivyHookState<
    */
   createWallet?(input: { readonly chainType: string }): Promise<unknown>;
   /**
-   * `usePrivy().login` (`@privy-io/react-auth`), or the app's own login flow: `connect()` calls it once when the user
+   * Privy's login (`/react` passes `useLogin().login` as a promise that rejects when the user closes the modal, so
+   * `connect()` fails at once), or the app's own login flow: `connect()` calls it once when the user
    * is logged out, then waits for `update()` to report the login. Leave it out and `connect()` refuses a logged-out
    * user with `PRIVY_IDENTITY_REQUIRED`. The wait is bounded, and past it `connect()` rejects
-   * `PRIVY_IDENTITY_REQUIRED`: 5 minutes when `login` returns no promise (Privy's modal; closing it
-   * reports nothing) or its promise never settles, 10 seconds after a returned promise settles (the flow ended
+   * `PRIVY_IDENTITY_REQUIRED`: 5 minutes when `login` returns no promise or its
+   * promise never settles, 10 seconds after a returned promise settles (the flow ended
    * without a session), at once when it rejects. A login `update()` reports ends the wait even while the promise is
    * pending, and the connect `signal` or `dispose()` ends it too.
    */
