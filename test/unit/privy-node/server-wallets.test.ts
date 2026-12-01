@@ -2,7 +2,12 @@
  * `privyServerWallets` (one authorization key, passed once) and Privy's failures as error codes, over a real
  * `PrivyClient` and the fake Privy API.
  */
-import { createPrivateKey, sign } from "node:crypto";
+import {
+  type KeyObject,
+  createPrivateKey,
+  generateKeyPairSync,
+  sign,
+} from "node:crypto";
 
 import {
   PrivyClient,
@@ -160,11 +165,41 @@ describe("privyServerWallets", () => {
     expect(s.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
   });
 
+  it("accepts a P-256 PKCS#8 key as Privy and node:crypto give it", async () => {
+    const client = new PrivyClient({ appId: APP_ID, appSecret: APP_SECRET });
+    const fromPrivy = (await generateP256KeyPair()).privateKey;
+    const fromNode = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+      .privateKey.export({ format: "der", type: "pkcs8" })
+      .toString("base64");
+    for (const authorizationKey of [
+      fromPrivy,
+      `wallet-auth:${fromPrivy}`,
+      fromNode,
+    ]) {
+      expect(() =>
+        privyServerWallets(client, { authorizationKey }),
+      ).not.toThrow();
+    }
+  });
+
   it("refuses a malformed key when built, never quoting it", () => {
     const client = new PrivyClient({ appId: APP_ID, appSecret: APP_SECRET });
+    const der = (key: KeyObject, type: "pkcs8" | "spki") =>
+      key.export({ format: "der", type }).toString("base64");
+    const p256 = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const p384 = generateKeyPairSync("ec", { namedCurve: "secp384r1" });
+    const ed25519 = generateKeyPairSync("ed25519");
+    const p256Pkcs8 = Buffer.from(der(p256.privateKey, "pkcs8"), "base64");
     for (const authorizationKey of [
       "",
       "not base64 at all!",
+      // Valid base64 that is not a P-256 PKCS#8 private key.
+      "AAAA",
+      der(p256.publicKey, "spki"),
+      der(p384.privateKey, "pkcs8"),
+      der(ed25519.privateKey, "pkcs8"),
+      p256Pkcs8.subarray(0, p256Pkcs8.length - 1).toString("base64"),
+      Buffer.concat([p256Pkcs8, Buffer.from([0])]).toString("base64"),
       { sign: "nope" },
       42,
       null,

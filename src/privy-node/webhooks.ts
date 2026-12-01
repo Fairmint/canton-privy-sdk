@@ -42,9 +42,26 @@ export type CantonPrivyWebhookEvent =
       readonly actionStatusCode?: number;
     }
   | {
-      readonly type: CantonPrivyWalletWebhookType;
+      readonly type: Exclude<
+        CantonPrivyWalletWebhookType,
+        "user.wallet_created"
+      >;
       readonly eventId: string;
       readonly walletId: string;
+      readonly address: string;
+      /** Privy's chain type when the event names it (`canton` for the SDK's wallets). */
+      readonly chainType?: string;
+      /** The user the event names, canonical (without `did:privy:`), when it names one. */
+      readonly userId?: string;
+    }
+  | {
+      readonly type: "user.wallet_created";
+      readonly eventId: string;
+      /**
+       * Privy's wallet ID, when the event carries one. Privy types this event's wallet as a linked account, whose `id`
+       * may be null or absent (an external wallet has none): look the wallet up by address then.
+       */
+      readonly walletId?: string;
       readonly address: string;
       /** Privy's chain type when the event names it (`canton` for the SDK's wallets). */
       readonly chainType?: string;
@@ -96,7 +113,8 @@ const WALLET_TYPES: ReadonlySet<string> = new Set<CantonPrivyWalletWebhookType>(
  * timestamp, no signing secret) is `WEBHOOK_INVALID` too. No error carries the payload, a header or the secret.
  *
  * Intent events give `{ type, eventId, intentId, intentType, status, actionStatusCode? }`; wallet events `{ type,
- * eventId, walletId, address, chainType?, userId? }` (user IDs canonical, without `did:privy:`); any other type is `{
+ * eventId, walletId, address, chainType?, userId? }` (user IDs canonical, without `did:privy:`; `user.wallet_created`
+ * names `walletId` only when Privy's linked wallet carries an ID); any other type is `{
  * type: "other" }`. A verified intent or wallet event without those fields is `PRIVY_INVALID_RESPONSE`.
  *
  * An event is a hint, never authority: before acting, read the intent through the organization (`resumeByIntent`),
@@ -197,24 +215,47 @@ function narrow(event: unknown): CantonPrivyWebhookEvent {
     );
     if (
       eventId === undefined ||
-      walletId === undefined ||
-      address === undefined
+      address === undefined ||
+      // Only `user.wallet_created` may name a wallet without an ID (a linked account's `id` is nullable).
+      (walletId === undefined && !created) ||
+      (created && !isNullishOrNonEmpty(field(wallet, "id")))
     ) {
       throw invalidEvent();
     }
+    const extra = {
+      ...(chainType !== undefined ? { chainType } : {}),
+      ...(userId !== undefined ? { userId: canonicalPrivyUserId(userId) } : {}),
+    };
+    if (created) {
+      return Object.freeze({
+        type: "user.wallet_created" as const,
+        eventId,
+        ...(walletId !== undefined ? { walletId } : {}),
+        address,
+        ...extra,
+      });
+    }
+    if (walletId === undefined) throw invalidEvent();
     return Object.freeze({
-      type: type as CantonPrivyWalletWebhookType,
+      type: type as Exclude<
+        CantonPrivyWalletWebhookType,
+        "user.wallet_created"
+      >,
       eventId,
       walletId,
       address,
-      ...(chainType !== undefined ? { chainType } : {}),
-      ...(userId !== undefined ? { userId: canonicalPrivyUserId(userId) } : {}),
+      ...extra,
     });
   }
   return Object.freeze({
     type: "other" as const,
     ...(eventId !== undefined ? { eventId } : {}),
   });
+}
+
+/** True for null, undefined or a non-empty string: a nullable wallet ID that is not malformed. */
+function isNullishOrNonEmpty(value: unknown): boolean {
+  return value === null || value === undefined || nonEmpty(value) !== undefined;
 }
 
 /** One header's value from `Headers` or a record, case-insensitively; undefined when absent, empty or ambiguous. */

@@ -148,6 +148,42 @@ describe("verifyPrivyWebhook", () => {
           userId: "bob",
         },
       ],
+      [
+        // 0.42 types this wallet as `LinkedAccountBaseWallet`: no `id`, or an embedded wallet's `id: null`.
+        {
+          type: "user.wallet_created",
+          event_id: "evt_5",
+          user: { id: "did:privy:carol", linked_accounts: [] },
+          wallet: { address: "1220aa", chain_type: "canton", type: "wallet" },
+        },
+        {
+          type: "user.wallet_created",
+          eventId: "evt_5",
+          address: "1220aa",
+          chainType: "canton",
+          userId: "carol",
+        },
+      ],
+      [
+        {
+          type: "user.wallet_created",
+          event_id: "evt_6",
+          user: { id: "did:privy:dan", linked_accounts: [] },
+          wallet: {
+            id: null,
+            address: "1220bb",
+            chain_type: "canton",
+            type: "wallet",
+          },
+        },
+        {
+          type: "user.wallet_created",
+          eventId: "evt_6",
+          address: "1220bb",
+          chainType: "canton",
+          userId: "dan",
+        },
+      ],
     ] as const;
     for (const [event, expected] of events) {
       const payload = JSON.stringify(event);
@@ -296,6 +332,23 @@ describe("verifyPrivyWebhook", () => {
       { ...executed, intent_id: undefined },
       { ...executed, action_result: { status_code: "200" } },
       { type: "wallet.archived", event_id: "evt_9", wallet_id: "wallet-1" },
+      {
+        type: "wallet.archived",
+        event_id: "evt_9",
+        wallet_address: "1220abcd",
+      },
+      {
+        type: "user.wallet_created",
+        event_id: "evt_9",
+        user: { id: "did:privy:bob" },
+        wallet: { id: 7, address: "1220ef", chain_type: "canton" },
+      },
+      {
+        type: "user.wallet_created",
+        event_id: "evt_9",
+        user: { id: "did:privy:bob" },
+        wallet: { id: "wallet-2", chain_type: "canton" },
+      },
     ]) {
       const payload = JSON.stringify(event);
       expect(

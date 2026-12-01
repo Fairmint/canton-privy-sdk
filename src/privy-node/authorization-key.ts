@@ -94,7 +94,10 @@ export function authorizationContextOf(
     const privateKey = authorizationKey
       .replace(/\s/gu, "")
       .replace(/^wallet-auth:/u, "");
-    if (!/^[A-Za-z0-9+/]+={0,2}$/u.test(privateKey)) {
+    if (
+      !/^[A-Za-z0-9+/]+={0,2}$/u.test(privateKey) ||
+      !isP256Pkcs8(privateKey)
+    ) {
       throw new CantonPrivyError(
         "AUTHORIZATION_KEY_UNAVAILABLE",
         "authorization-key",
@@ -116,5 +119,103 @@ export function authorizationContextOf(
     "AUTHORIZATION_KEY_UNAVAILABLE",
     "authorization-key",
     "authorizationKey must be a base64 PKCS#8 P-256 private key or { sign(payload) }.",
+  );
+}
+
+/** DER `id-ecPublicKey` (1.2.840.10045.2.1) and `prime256v1` (1.2.840.10045.3.1.7). */
+const EC_PUBLIC_KEY_OID = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+const PRIME256V1_OID = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+
+/**
+ * Whether base64 text is a PKCS#8 P-256 private key: the DER structure (RFC 5208 over an RFC 5915 `ECPrivateKey`), the
+ * EC algorithm on curve prime256v1, and a 32-byte non-zero scalar. Synchronous and runtime-neutral, so a malformed key
+ * (another curve, an SPKI public key, base64 noise) is refused when the adapter is built.
+ */
+function isP256Pkcs8(base64: string): boolean {
+  let der: Uint8Array;
+  try {
+    der = base64ToBytes(base64);
+  } catch {
+    return false;
+  }
+  const outer = readDer(der, 0);
+  if (outer?.tag !== 0x30 || outer.end !== der.length) return false;
+  const version = readDer(der, outer.start);
+  if (!isSmallInteger(der, version, 0)) return false;
+  const algorithm = readDer(der, version.end);
+  if (algorithm?.tag !== 0x30 || algorithm.end > outer.end) return false;
+  const algorithmOid = readDer(der, algorithm.start);
+  const curveOid = algorithmOid && readDer(der, algorithmOid.end);
+  if (
+    !hasBytes(der, algorithmOid, 0x06, EC_PUBLIC_KEY_OID) ||
+    !hasBytes(der, curveOid, 0x06, PRIME256V1_OID) ||
+    curveOid.end !== algorithm.end
+  ) {
+    return false;
+  }
+  const wrapped = readDer(der, algorithm.end);
+  if (wrapped?.tag !== 0x04 || wrapped.end > outer.end) return false;
+  const ecKey = readDer(der, wrapped.start);
+  if (ecKey?.tag !== 0x30 || ecKey.end !== wrapped.end) return false;
+  const ecVersion = readDer(der, ecKey.start);
+  if (!isSmallInteger(der, ecVersion, 1)) return false;
+  const scalar = readDer(der, ecVersion.end);
+  return (
+    scalar?.tag === 0x04 &&
+    scalar.end - scalar.start === 32 &&
+    scalar.end <= ecKey.end &&
+    der.subarray(scalar.start, scalar.end).some((byte) => byte !== 0)
+  );
+}
+
+interface DerElement {
+  readonly tag: number;
+  readonly start: number;
+  readonly end: number;
+}
+
+/** One DER element at `offset` (definite lengths up to two bytes), or undefined when it overruns the input. */
+function readDer(der: Uint8Array, offset: number): DerElement | undefined {
+  const tag = der[offset];
+  let length = der[offset + 1];
+  if (tag === undefined || length === undefined) return undefined;
+  let start = offset + 2;
+  if (length & 0x80) {
+    const count = length & 0x7f;
+    if (count < 1 || count > 2) return undefined;
+    length = 0;
+    for (let index = 0; index < count; index += 1) {
+      const byte = der[start + index];
+      if (byte === undefined) return undefined;
+      length = length * 256 + byte;
+    }
+    start += count;
+  }
+  const end = start + length;
+  return end <= der.length ? { tag, start, end } : undefined;
+}
+
+function isSmallInteger(
+  der: Uint8Array,
+  element: DerElement | undefined,
+  value: number,
+): element is DerElement {
+  return (
+    element?.tag === 0x02 &&
+    element.end - element.start === 1 &&
+    der[element.start] === value
+  );
+}
+
+function hasBytes(
+  der: Uint8Array,
+  element: DerElement | undefined,
+  tag: number,
+  expected: readonly number[],
+): element is DerElement {
+  return (
+    element?.tag === tag &&
+    element.end - element.start === expected.length &&
+    expected.every((byte, index) => der[element.start + index] === byte)
   );
 }

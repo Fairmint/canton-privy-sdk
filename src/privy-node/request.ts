@@ -60,8 +60,9 @@ const MAX_TOKEN_LENGTH = 16_384;
  * may be incomplete), they come from `wallets().list({ user_id, chain_type: "canton" })`, archived wallets excluded.
  *
  * Returns `{ subject, identity }`, or null (the server answers 401) when a token is missing, malformed, expired or
- * invalid, or the two name different users. A failure to list the wallets throws `PRIVY_UNAVAILABLE` (also 401, with
- * the cause for the server's logs). Tokens are never logged, kept or put in an error.
+ * invalid, or the two name different users. A failure to list the wallets throws the mapped Privy failure
+ * (`PRIVY_UNAVAILABLE`, `PRIVY_RATE_LIMITED` with `retryAfterMs`, ...), without Privy's error as its cause; the server
+ * answers it as 401. Tokens are never logged, kept or put in an error.
  */
 export function verifyPrivyRequest(
   options: VerifyPrivyRequestOptions,
