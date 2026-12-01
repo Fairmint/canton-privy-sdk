@@ -12,6 +12,7 @@ import type { Cip103SigningSeam } from "../../provider/core.js";
 import { bytesToHex, throwIfAborted } from "../../provider/seam.js";
 import { validateRequiredString } from "../ledger-shared.js";
 import type {
+  CantonPrivyDelegatedWalletPolicy,
   ManagedSpec,
   PrivyKeyQuorumApprovals,
   PrivyServerWalletPolicyDecision,
@@ -131,16 +132,18 @@ export function validateQuorumApprovalUsers(
  * key-quorum wallet, with the quorum approvals given.
  */
 export function createManagedSeam(
-  spec: ManagedSpec,
-  wallet: PrivyServerWalletRecord,
+  spec: SeamSpec,
+  wallet: Pick<PrivyServerWalletRecord, "walletId" | "publicKeyDer">,
   /** The reference resolveManagedWallet validated (trimmed), fixed for the seam's lifetime. */
   authorizationKeyRef: string,
   now: () => number,
   quorumApprovals?: QuorumApprovals,
+  /** `delegated`: a user's wallet the app's key quorum signs for (the same path, reported as its own kind). */
+  kind: "server" | "delegated" = "server",
 ): Cip103SigningSeam<PrivyServerWalletPolicyDecision> {
   const publicKeyDer = canonicalCantonPublicKey(wallet.publicKeyDer);
   return {
-    kind: "server",
+    kind,
     publicKeyDer,
     providerType: "remote",
     async authorize(intent, { signal }) {
@@ -161,6 +164,14 @@ export function createManagedSeam(
     },
     async sign({ bytes, intent, expiresAtMs, signal, recheck }) {
       throwIfAborted(signal, "raw-sign");
+      if (intent.kind === "delegation") {
+        // A grant is the user's browser action; a server seam never signs one.
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "A server wallet does not sign signer grants.",
+        );
+      }
       recheck();
       const payloadHex = bytesToHex(bytes);
       const requestExpiresAtMs = expiresAtMs ?? now() + MANAGED_MESSAGE_TTL_MS;
@@ -236,9 +247,16 @@ export function createManagedSeam(
   };
 }
 
+/** What the managed seam signs with: the adapter, the app's policy and its ID (in every idempotency key). */
+export interface SeamSpec {
+  readonly privy: ManagedSpec["privy"];
+  readonly policy: CantonPrivyDelegatedWalletPolicy;
+  readonly policyId: string;
+}
+
 /** Asks the app's managed policy about `intent`: its decision, or the denial or failure as a `CantonPrivyError`. */
 export async function authorizeManagedIntent(
-  spec: ManagedSpec,
+  spec: Pick<SeamSpec, "policy">,
   intent: CantonPrivySigningIntent,
   givenSignal: AbortSignal | undefined,
 ): Promise<PrivyServerWalletPolicyDecision> {

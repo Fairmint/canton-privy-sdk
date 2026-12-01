@@ -22,7 +22,10 @@ import {
   type PrivyServerWalletRecord,
 } from "../../src/server.js";
 import type { Cip103Account, Cip103Command } from "../../src/index.js";
-import type { ServerWalletConfig } from "../../src/server/managed/types.js";
+import type {
+  CantonPrivyOrganizationWalletSpec,
+  ServerWalletConfig,
+} from "../../src/server/managed/types.js";
 import {
   AUDIENCE,
   NETWORK_ID,
@@ -259,6 +262,10 @@ export function createFakePrivyOrganization(input: {
     return intent;
   };
   const adapter = {
+    /** The app's key, as privyServerWallets names it: the facades read it from here, never from the spec. */
+    appAuthorizationKey: vi.fn<
+      NonNullable<CantonPrivyServerWalletAdapter["appAuthorizationKey"]>
+    >(async () => ({ ...appKey })),
     findWalletByExternalId: vi.fn<
       CantonPrivyServerWalletAdapter["findWalletByExternalId"]
     >(async ({ externalId }) => record(externalId)),
@@ -628,7 +635,12 @@ export async function setup(
     now,
   });
   /** The spec the server's facades take: the wallet without its adapter (the server's `privy` option supplies it). */
-  const { privy: _adapter, ...spec } = wallet;
+  const spec: CantonPrivyOrganizationWalletSpec = {
+    resourceKey: wallet.resourceKey,
+    displayName: wallet.displayName,
+    policy,
+    keyQuorum: quorum,
+  };
   /** What the `/node-sdk` organization token wallet takes: the server and the spec instead of a backend. */
   const serverBase = (userId: string) => ({
     server,

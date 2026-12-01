@@ -9,7 +9,7 @@ import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import { requireWalletKind } from "../../provider/seam.js";
 import { assertManagedWallet } from "../managed/records.js";
 import type {
-  ServerWalletConfig,
+  ManagedWalletConfig,
   PrivyIntentStatus,
   PrivyKeyQuorumOwner,
 } from "../managed/types.js";
@@ -130,7 +130,7 @@ export interface CantonPrivyOrganizationSignersOptions {
    * adapter with the intent methods (`createKeyQuorumUpdateIntent`, `getIntent`, `authorizeIntent`, `rejectIntent`,
    * `listIntents`, as each call needs them).
    */
-  readonly wallet: ServerWalletConfig;
+  readonly wallet: ManagedWalletConfig;
   /**
    * Required, deny by default: may the caller acting now take `action`? The app's own signer policy goes here (who may
    * propose, approve or reject, a minimum threshold, a backup signer, whether a member may veto their own removal).
@@ -469,7 +469,7 @@ export async function rejectCantonPrivyOrganizationSigners(
 
 /** The options of `server.organization(spec).recoverSigners()`. */
 export interface RecoverCantonPrivyOrganizationSignersOptions {
-  readonly wallet: ServerWalletConfig;
+  readonly wallet: ManagedWalletConfig;
   readonly signal?: AbortSignal;
 }
 

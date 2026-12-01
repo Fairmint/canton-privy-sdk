@@ -14,7 +14,7 @@ import type { CantonPrivyBackend } from "../backend/options.js";
 import { createInProcessTransport } from "../managed/provider.js";
 import type {
   CantonPrivyServerWalletAuth,
-  ServerWalletConfig,
+  ManagedWalletConfig,
   ManagedSpec,
   PrivyKeyQuorumOwner,
   CantonPrivyServerWalletAdapter,
@@ -43,7 +43,7 @@ export interface CantonPrivyOrganizationWallet {
 /** The options of `server.organization(spec).createWallet()`. */
 export interface CantonPrivyOrganizationWalletOptions {
   /** A `server` wallet with `keyQuorum`, and an adapter with `createKeyQuorumWallet`. */
-  readonly wallet: ServerWalletConfig;
+  readonly wallet: ManagedWalletConfig;
   readonly signal?: AbortSignal;
 }
 
@@ -125,7 +125,7 @@ interface OrganizationWallet<TAuth> {
  */
 export async function openOrganizationWallet<TAuth>(
   options: {
-    readonly wallet: ServerWalletConfig;
+    readonly wallet: ManagedWalletConfig;
     readonly audience: string;
     readonly backend: CantonPrivyBackend<TAuth>;
     readonly now?: () => number;
@@ -177,6 +177,7 @@ export function organizationContext<TAuth>(
     partyId,
     publicKeyDer: opened.publicKeyDer,
   });
+  const caller = resolveManagedAuth(auth, account);
   return {
     spec: opened.spec,
     adapter: opened.spec.privy,
@@ -185,10 +186,7 @@ export function organizationContext<TAuth>(
     appKeyIsQuorumMember: opened.appKeyIsQuorumMember,
     audience: opened.audience,
     account,
-    client: createInProcessTransport(
-      opened.backend,
-      resolveManagedAuth(auth, account),
-    ),
+    client: createInProcessTransport(opened.backend, () => caller),
     now: opened.now,
   };
 }

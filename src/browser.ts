@@ -26,6 +26,13 @@ export type {
   PrivyAuthorizationRequest,
   PrivyAuthorizationJson,
 } from "./core/wire-organization.js";
+export {
+  grantCantonPrivyServerSigner,
+  type GrantCantonPrivyServerSignerOptions,
+  revokeCantonPrivyServerSigner,
+  type RevokeCantonPrivyServerSignerOptions,
+  type PrivySignerInput,
+} from "./browser/server-signer.js";
 
 // ---- H4: dx ----
 export {

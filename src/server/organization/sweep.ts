@@ -21,7 +21,7 @@ import type {
   PrivyIntentRecord,
   PrivyIntentStatus,
   PrivyKeyQuorumOwner,
-  ServerWalletConfig,
+  ManagedWalletConfig,
 } from "../managed/types.js";
 import { canonicalP256Spki, resolveManagedWallet } from "../managed/wallet.js";
 import {
@@ -278,7 +278,7 @@ type Phase = "wallet" | "quorum";
  * out (a sweep closed them already). The wallet is found and checked at Privy first, as for any call.
  */
 export async function listOrganizationIntents(
-  wallet: ServerWalletConfig,
+  wallet: ManagedWalletConfig,
   options: CantonPrivyOrganizationListIntentsOptions,
   now: () => number,
 ): Promise<CantonPrivyOrganizationIntentPage> {

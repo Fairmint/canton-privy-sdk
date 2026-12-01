@@ -28,8 +28,8 @@ import { parseCantonTokenCommand } from "../../internal/token-wallet.js";
 import type { BackendContext } from "../backend/context.js";
 import { bindServerWallet, inProcessBackend } from "../managed/facade.js";
 import type {
+  CantonPrivyOrganizationWalletSpec,
   CantonPrivyServerWalletAuth,
-  CantonPrivyServerWalletSpec,
   PrivyKeyQuorumOwner,
 } from "../managed/types.js";
 import type { CantonPrivyOrganizationApproval } from "./approval.js";
@@ -100,8 +100,8 @@ import {
  * it may take; who is acting now; and the app's signer policy.
  */
 export interface CantonPrivyOrganizationSpec<TCaller = unknown> {
-  /** A `server` wallet with `keyQuorum`: the organization's signers as the app declares them now. */
-  readonly wallet: CantonPrivyServerWalletSpec;
+  /** The organization's wallet, with `keyQuorum`: its signers as the app declares them now. */
+  readonly wallet: CantonPrivyOrganizationWalletSpec;
   /** The organization's party (its namespace is the wallet key's fingerprint). Transactions need it. */
   readonly partyId?: string;
   /**

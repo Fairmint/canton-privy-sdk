@@ -1,6 +1,7 @@
 /** A managed wallet's CIP-0103 provider, reaching the backend in process. */
 
 import { readPartyNamespace } from "@fairmint/canton-protocol/party";
+import type { Cip103Account } from "../../core/cip103-types.js";
 import { CantonPrivyError } from "../../core/errors.js";
 import {
   RPC_PROTOCOL,
@@ -15,6 +16,7 @@ import {
 } from "../../internal/keys.js";
 import {
   type Cip103Provider,
+  type Cip103SigningSeam,
   createCip103ProviderCore,
 } from "../../provider/core.js";
 import {
@@ -34,7 +36,7 @@ import {
 } from "./seam.js";
 import type {
   CantonPrivyServerWalletAuth,
-  ServerWalletConfig,
+  ManagedWalletConfig,
   PrivyKeyQuorumApprovals,
 } from "./types.js";
 import {
@@ -47,7 +49,7 @@ import {
 
 /** The options of {@link createCantonPrivyProvider}. */
 export interface CantonPrivyServerProviderOptions<TAuth> {
-  readonly wallet: ServerWalletConfig;
+  readonly wallet: ManagedWalletConfig;
   /** The backend's binding audience. */
   readonly audience: string;
   readonly partyId: string;
@@ -97,23 +99,7 @@ export async function createCantonPrivyProvider<TAuth>(
     ...(options.signal ? { signal: options.signal } : {}),
   });
   const { wallet, authorizationKeyRef } = resolved;
-  const publicKeyDer = canonicalCantonPublicKey(wallet.publicKeyDer);
-  if (
-    typeof options.partyId !== "string" ||
-    readPartyNamespace(options.partyId) !==
-      cantonPublicKeyFingerprint(publicKeyDer)
-  ) {
-    throw new CantonPrivyError(
-      "WALLET_PUBLIC_KEY_MISMATCH",
-      "wallet",
-      "partyId's namespace is not the managed wallet key's fingerprint.",
-    );
-  }
-  const auth = resolveManagedAuth(options.auth, {
-    partyId: options.partyId,
-    publicKeyDer,
-  });
-  const provider = createCip103ProviderCore({
+  return managedProvider({
     seam: createManagedSeam(
       spec,
       wallet,
@@ -124,11 +110,9 @@ export async function createCantonPrivyProvider<TAuth>(
     audience: options.audience,
     partyId: options.partyId,
     networkId: options.networkId,
-    client: createInProcessTransport(
-      backend,
-      auth,
-      spec.keyQuorum !== undefined ? {} : undefined,
-    ),
+    backend,
+    auth: options.auth,
+    organization: spec.keyQuorum !== undefined,
     ...(options.allowMessage !== undefined
       ? { allowMessage: options.allowMessage }
       : {}),
@@ -136,6 +120,57 @@ export async function createCantonPrivyProvider<TAuth>(
       ? { maxPreparedTtlMs: options.maxPreparedTtlMs }
       : {}),
     now,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+}
+
+/**
+ * The provider once the wallet is resolved and its seam built: `partyId`'s namespace must be the seam key's fingerprint
+ * (`WALLET_PUBLIC_KEY_MISMATCH`), and the backend is reached in process with `auth`.
+ */
+export function managedProvider<TAuth, TContext>(options: {
+  readonly seam: Cip103SigningSeam<TContext>;
+  readonly audience: string;
+  readonly partyId: unknown;
+  readonly networkId: string;
+  readonly backend: CantonPrivyBackend<TAuth>;
+  readonly auth: CantonPrivyServerWalletAuth<TAuth>;
+  readonly organization: boolean;
+  readonly allowMessage?: (message: string) => boolean;
+  readonly maxPreparedTtlMs?: number;
+  readonly now: () => number;
+  readonly signal?: AbortSignal;
+}): Cip103Provider {
+  const publicKeyDer = canonicalCantonPublicKey(options.seam.publicKeyDer);
+  const { partyId } = options;
+  if (
+    typeof partyId !== "string" ||
+    readPartyNamespace(partyId) !== cantonPublicKeyFingerprint(publicKeyDer)
+  ) {
+    throw new CantonPrivyError(
+      "WALLET_PUBLIC_KEY_MISMATCH",
+      "wallet",
+      "partyId's namespace is not the wallet key's fingerprint.",
+    );
+  }
+  const auth = resolveManagedAuth(options.auth, { partyId, publicKeyDer });
+  const provider = createCip103ProviderCore({
+    seam: options.seam,
+    audience: options.audience,
+    partyId,
+    networkId: options.networkId,
+    client: createInProcessTransport(
+      options.backend,
+      () => auth,
+      options.organization ? {} : undefined,
+    ),
+    ...(options.allowMessage !== undefined
+      ? { allowMessage: options.allowMessage }
+      : {}),
+    ...(options.maxPreparedTtlMs !== undefined
+      ? { maxPreparedTtlMs: options.maxPreparedTtlMs }
+      : {}),
+    now: options.now,
   });
   const signal = options.signal;
   if (signal) {
@@ -155,7 +190,8 @@ export async function createCantonPrivyProvider<TAuth>(
  */
 export function createInProcessTransport<TAuth>(
   backend: CantonPrivyBackend<TAuth>,
-  auth: TAuth,
+  /** The backend `auth` for a call, from the account it acts as. */
+  authFor: (account: Cip103Account) => TAuth,
   /**
    * Marks every write as an organization's (a key-quorum wallet's), unless the call already names `organization`:
    * `prepare` gets `organization` as given, `prepareParty` gets `organization: {}` (the backend's own `ttlMs`), and
@@ -199,7 +235,11 @@ export function createInProcessTransport<TAuth>(
       const { signal } = callOptions;
       // Until handle() is entered nothing reached the backend, so an abort here is not submitted.
       throwIfAbortedBeforeDispatch(signal);
-      const handled = backend.handle(body, auth, signal ? { signal } : {});
+      const handled = backend.handle(
+        body,
+        authFor(Object.freeze({ ...account })),
+        signal ? { signal } : {},
+      );
       // Started before the race: if the abort wins (even one raised inside handle), the backend's later failure is
       // handled; the abort listener never outlives the call.
       Promise.resolve(handled).catch(() => undefined);

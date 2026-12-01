@@ -78,10 +78,45 @@ export async function privyNodeAuthorizationKey(
  * The app's Privy authorization key (P-256), passed once: the base64 PKCS#8 private key as Privy's dashboard and
  * `generateP256KeyPair` give it (whitespace and a `wallet-auth:` prefix are ignored), or a signer that keeps the key
  * elsewhere (a KMS): `sign(payload)` returns the base64 ECDSA P-256 signature over `payload`, as Privy's `sign_fns` do.
- * A server serves one network, so there is one key, never a per-network map.
+ * A KMS key names its public key (`publicKeyDer`, SPKI DER base64) for server and organization wallets, whose owner it
+ * names; the SDK derives it from a private key itself. A server serves one network, so there is one key, never a
+ * per-network map.
  */
 export type CantonPrivyAuthorizationKey =
-  string | { sign(payload: Uint8Array): Promise<string> };
+  | string
+  | {
+      sign(payload: Uint8Array): Promise<string>;
+      readonly publicKeyDer?: string;
+    };
+
+/** The key reference the adapter of {@link CantonPrivyAuthorizationKey} names its one key by. */
+export const APP_AUTHORIZATION_KEY_REF = "app";
+
+/**
+ * The {@link PrivyAuthorizationKeyRef} of the app's key: derived from a private key, or a KMS key's `publicKeyDer`
+ * (checked by the core). `AUTHORIZATION_KEY_UNAVAILABLE` for a KMS key without one; never quotes the key.
+ */
+export async function appAuthorizationKeyRef(
+  authorizationKey: CantonPrivyAuthorizationKey,
+): Promise<PrivyAuthorizationKeyRef> {
+  if (typeof authorizationKey === "string") {
+    return privyNodeAuthorizationKey({
+      keyRef: APP_AUTHORIZATION_KEY_REF,
+      privateKey: authorizationKey,
+    });
+  }
+  const publicKeyDer: unknown = isRecord(authorizationKey)
+    ? authorizationKey.publicKeyDer
+    : undefined;
+  if (typeof publicKeyDer !== "string" || !publicKeyDer) {
+    throw new CantonPrivyError(
+      "AUTHORIZATION_KEY_UNAVAILABLE",
+      "authorization-key",
+      "A KMS authorization key needs its publicKeyDer (P-256 SPKI DER base64) for server and organization wallets.",
+    );
+  }
+  return { keyRef: APP_AUTHORIZATION_KEY_REF, publicKeyDer };
+}
 
 /**
  * The Privy authorization context of {@link CantonPrivyAuthorizationKey}, or `AUTHORIZATION_KEY_UNAVAILABLE` (never

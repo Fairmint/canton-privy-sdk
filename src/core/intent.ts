@@ -55,6 +55,19 @@ export type CantonPrivySigningIntent =
       readonly partyHint: string;
       readonly publicKeyDer: string;
       readonly prepared: Omit<CantonPrivyPreparedOperation, "bindingToken">;
+    }
+  | {
+      /**
+       * Letting the app's server sign with the user's own wallet: its key quorum added as the wallet's additional signer
+       * (`grantCantonPrivyServerSigner`). Nothing is signed on the ledger by the grant itself.
+       */
+      readonly kind: "delegation";
+      /** The user's Privy `canton` address: its key's Canton fingerprint. */
+      readonly address: string;
+      /** The app's key quorum ID (Privy's `signerId`). */
+      readonly signerId: string;
+      /** The Privy policies the app's signer is held to instead of the wallet's own (`override_policy_ids`); may be empty. */
+      readonly policyIds: readonly string[];
     };
 
 /** One labelled line of an approval prompt, for an app's own dialog. */
@@ -186,6 +199,8 @@ export function describeCantonPrivySigningIntent(
       marks,
     );
   }
+  if (intent.kind === "delegation")
+    return describeDelegation(intent, show, marks);
   if (intent.kind === "party") {
     return prompt(
       "Create Canton party",
@@ -363,3 +378,31 @@ const MARKED_WARNING = "Contains marked whitespace";
 
 const ESCAPED_WARNING =
   "Contains right-to-left, look-alike or non-ASCII characters, or quotes (shown as \\u{...})";
+
+/**
+ * The grant of the app's server signer. TODO(H2): copy is H3's minimal proposal (title, summary, lines); the describer's
+ * owner may reword it.
+ */
+function describeDelegation(
+  intent: Extract<CantonPrivySigningIntent, { readonly kind: "delegation" }>,
+  show: Show,
+  marks: Marks,
+): CantonPrivyIntentDescription {
+  return prompt(
+    "Let this app sign for you",
+    "Allow this app's server to sign Canton transactions with your wallet, without asking you each time, until you revoke it. The app's own policy decides what it signs.",
+    [
+      { label: "Wallet", value: show(intent.address) },
+      { label: "App signer", value: show(intent.signerId) },
+      {
+        label: "Privy policy",
+        value:
+          intent.policyIds.length === 0
+            ? "The wallet's own policies"
+            : show(intent.policyIds.join(", ")),
+      },
+    ],
+    "Allow",
+    marks,
+  );
+}

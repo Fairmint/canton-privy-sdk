@@ -87,6 +87,11 @@ export type {
   PrivyServerWalletPolicy,
   CantonPrivyServerWalletSpec,
   CantonPrivyServerWalletAuth,
+  CantonPrivyManagedWalletSpec,
+  CantonPrivyDelegatedWalletSpec,
+  CantonPrivyDelegatedWalletPolicy,
+  CantonPrivyOrganizationWalletSpec,
+  PrivyUserWalletRecord,
 } from "./server/managed/types.js";
 export type {
   CantonPrivyServerWallet,

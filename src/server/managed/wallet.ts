@@ -22,8 +22,9 @@ import {
   validateAuthorizationKey,
 } from "./records.js";
 import type {
+  CantonPrivyServerWalletAdapter,
   CantonPrivyServerWalletAuth,
-  ServerWalletConfig,
+  ManagedWalletConfig,
   ManagedSpec,
   PrivyKeyQuorumOwner,
   PrivyAuthorizationKeyRef,
@@ -46,7 +47,7 @@ const MANAGED_WALLET_KEYS = [
   "additionalSignerIds",
 ] as const;
 
-export function validateManagedSpec(wallet: ServerWalletConfig): ManagedSpec {
+export function validateManagedSpec(wallet: ManagedWalletConfig): ManagedSpec {
   const invalid = (message: string) =>
     new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
   // Unknown fields are refused, not ignored: a field that no longer exists (or a misspelt one) must not quietly
@@ -75,7 +76,9 @@ export function validateManagedSpec(wallet: ServerWalletConfig): ManagedSpec {
   return {
     resourceKey: validateRequiredString(wallet.resourceKey, "resourceKey"),
     displayName: validateRequiredString(wallet.displayName, "displayName"),
-    authorizationKey: wallet.authorizationKey,
+    ...(wallet.authorizationKey !== undefined
+      ? { authorizationKey: wallet.authorizationKey }
+      : {}),
     privy,
     policy,
     policyId: validateRequiredString(policy.id, "policy.id"),
@@ -247,8 +250,10 @@ export async function findManagedWallet(
   readonly externalId: string;
 }> {
   throwIfAborted(signal, "wallet");
-  const authorizationKey = await validateAuthorizationKey(
+  const authorizationKey = await resolveAppAuthorizationKey(
+    spec.privy,
     spec.authorizationKey,
+    signal,
   );
   throwIfAborted(signal, "wallet");
   const externalId = managedWalletExternalId(spec.resourceKey);
@@ -279,6 +284,44 @@ export async function findManagedWallet(
       true,
     );
   }
+}
+
+/**
+ * The app's authorization key, checked: the one configured, else the adapter's `appAuthorizationKey()` (the key
+ * `privyServerWallets` was given). `AUTHORIZATION_KEY_UNAVAILABLE` when there is neither, or the adapter's fails (its
+ * failure is never quoted: it may name a key handle).
+ */
+export async function resolveAppAuthorizationKey(
+  privy: CantonPrivyServerWalletAdapter,
+  configured: PrivyAuthorizationKeyRef | undefined,
+  signal: AbortSignal | undefined,
+): Promise<PrivyAuthorizationKeyRef> {
+  if (configured !== undefined) return validateAuthorizationKey(configured);
+  const read = privy.appAuthorizationKey;
+  if (typeof read !== "function") {
+    throw new CantonPrivyError(
+      "AUTHORIZATION_KEY_UNAVAILABLE",
+      "authorization-key",
+      "The server's privy adapter does not name the app's authorization key (appAuthorizationKey): use privyServerWallets(client, { authorizationKey }).",
+    );
+  }
+  let key: PrivyAuthorizationKeyRef;
+  try {
+    key = await raceAbortSignal(
+      () => read.call(privy, signal ? { signal } : {}),
+      signal,
+      "authorization-key",
+    );
+  } catch (cause) {
+    throwIfAborted(signal, "authorization-key");
+    if (cause instanceof CantonPrivyError) throw cause;
+    throw new CantonPrivyError(
+      "AUTHORIZATION_KEY_UNAVAILABLE",
+      "authorization-key",
+      "The app's authorization key could not be read.",
+    );
+  }
+  return validateAuthorizationKey(key);
 }
 
 /**

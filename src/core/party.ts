@@ -17,8 +17,11 @@ import type {
  * - `server`: a wallet Privy holds and signs with for the app's server, under an application policy and
  *   authorization key, with no user in the loop. Server only. An organization's wallet is a `server` wallet whose
  *   owner is a key quorum.
+ * - `delegated`: the user's own Privy `canton` wallet, signed with on the server by the app's key quorum, which the user
+ *   added as the wallet's additional signer (`grantCantonPrivyServerSigner` in `/browser`), under the app's policy.
+ *   Server only (`server.serverWallet({ kind: "delegated", ... })`).
  */
-export type CantonPrivyWalletKind = "user" | "server";
+export type CantonPrivyWalletKind = "user" | "server" | "delegated";
 
 /**
  * What onboarding a party returns, for either wallet kind. A party found on the ledger is `recovered`: nothing was

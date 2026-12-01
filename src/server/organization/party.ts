@@ -32,7 +32,7 @@ import { readManagedPartyHint } from "../managed/onboarding.js";
 import { authorizeManagedIntent } from "../managed/seam.js";
 import type {
   CantonPrivyServerWalletAuth,
-  ServerWalletConfig,
+  ManagedWalletConfig,
 } from "../managed/types.js";
 import {
   callIntentAdapter,
@@ -111,7 +111,7 @@ export type CantonPrivyOrganizationPartyStatus =
 /** What every organization party call takes: the wallet (with `keyQuorum`), the backend, and the caller. */
 export interface CantonPrivyOrganizationPartyOptions<TAuth> {
   /** A `server` wallet with `keyQuorum`, and an adapter with the intent methods. */
-  readonly wallet: ServerWalletConfig;
+  readonly wallet: ManagedWalletConfig;
   readonly audience: string;
   /** A server with `parties` and `organization`. */
   readonly backend: CantonPrivyBackend<TAuth>;

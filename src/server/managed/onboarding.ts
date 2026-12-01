@@ -3,11 +3,8 @@
 import { buildExternalPartyId } from "@fairmint/canton-protocol/party";
 import { CantonPrivyError } from "../../core/errors.js";
 import type { CantonPrivyPartyResult } from "../../core/party.js";
-import {
-  canonicalCantonPublicKey,
-  cantonPublicKeyFingerprint,
-  withInputErrors,
-} from "../../internal/keys.js";
+import { withInputErrors } from "../../internal/keys.js";
+import type { Cip103SigningSeam } from "../../provider/core.js";
 import { runOnboardingCore } from "../../provider/onboarding.js";
 import { requireWalletKind, validateIdentifier } from "../../provider/seam.js";
 import type { CantonPrivyBackend } from "../backend/options.js";
@@ -19,7 +16,7 @@ import {
 } from "./seam.js";
 import type {
   CantonPrivyServerWalletAuth,
-  ServerWalletConfig,
+  ManagedWalletConfig,
   PrivyKeyQuorumApprovals,
 } from "./types.js";
 import {
@@ -31,7 +28,7 @@ import {
 
 /** The options of {@link onboardCantonPrivyParty}. */
 export interface OnboardCantonPrivyServerPartyOptions<TAuth> {
-  readonly wallet: ServerWalletConfig;
+  readonly wallet: ManagedWalletConfig;
   /**
    * Required. True only for a new lifecycle: a wallet that is not found is created. False for an existing or uncertain
    * resource: a missing wallet is `MANAGED_WALLET_REQUIRES_RECOVERY`, never replaced. Always false for a `keyQuorum`
@@ -44,10 +41,15 @@ export interface OnboardCantonPrivyServerPartyOptions<TAuth> {
   /** Defaults to a stable ID of the audience and party, so a retry shares it. */
   readonly requestId?: string;
   /**
-   * Required: the party ID's hint, the part before `::`. It is public and permanent on the Canton ledger: use an app
-   * label (`"treasury"`), never personal data.
+   * The party ID's hint, the part before `::`; required unless `discoverPartyHint`. It is public and permanent on the
+   * Canton ledger: use an app label (`"treasury"`), never personal data.
    */
-  readonly partyHint: string;
+  readonly partyHint?: string;
+  /**
+   * With no `partyHint`: the key's hosted party is recovered (the first by hint), else a new party gets a short suggested
+   * hint, as for a user. Without this flag a missing `partyHint` is refused.
+   */
+  readonly discoverPartyHint?: true;
   /** A `keyQuorum` wallet's approvals for the topology signature (see the provider's `approvals`). */
   readonly approvals?: PrivyKeyQuorumApprovals;
   /**
@@ -98,19 +100,17 @@ export async function onboardCantonPrivyParty<TAuth>(
   const quorumApprovals = validateQuorumApprovals(spec, options.approvals);
   const backend = validateBackend(options.backend);
   const now = options.now ?? Date.now;
-  // Before any Privy, policy or ledger call: a managed party has no user to list or choose for.
-  const partyHint = readManagedPartyHint(options.partyHint);
+  // Before any Privy, policy or ledger call: the hint is checked first, or (only when asked for) left to discovery.
+  const partyHint =
+    options.partyHint === undefined && options.discoverPartyHint === true
+      ? undefined
+      : readManagedPartyHint(options.partyHint);
   const resolved = await resolveManagedWallet(spec, {
     allowCreate: options.allowCreate,
     ...(options.signal ? { signal: options.signal } : {}),
   });
   const { wallet, authorizationKeyRef } = resolved;
-  const publicKeyDer = canonicalCantonPublicKey(wallet.publicKeyDer);
-  const auth = resolveManagedAuth(options.auth, {
-    partyId: `${partyHint}::${cantonPublicKeyFingerprint(publicKeyDer)}`,
-    publicKeyDer,
-  });
-  return runOnboardingCore({
+  return runManagedOnboarding({
     seam: createManagedSeam(
       spec,
       wallet,
@@ -119,20 +119,57 @@ export async function onboardCantonPrivyParty<TAuth>(
       withAppKeyApproval(quorumApprovals, resolved),
     ),
     audience: options.audience,
+    backend,
+    auth: options.auth,
     // An organization's party: the backend asks its actor hook and claims the allocation, as for a proposal.
-    client: createInProcessTransport(
-      backend,
-      auth,
-      spec.keyQuorum !== undefined ? {} : undefined,
-    ),
+    organization: spec.keyQuorum !== undefined,
+    ...(partyHint !== undefined ? { partyHint } : {}),
     ...(options.requestId !== undefined
       ? { requestId: options.requestId }
       : {}),
-    partyHint,
     ...(options.maxPreparedTtlMs !== undefined
       ? { maxPreparedTtlMs: options.maxPreparedTtlMs }
       : {}),
     now,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+}
+
+/**
+ * Onboarding once the wallet is resolved and its seam built: the backend in process with `auth` (resolved per call from
+ * the account it acts as), the party `partyHint::fingerprint`, or with no hint the key's hosted party (else a suggested
+ * hint), as `onboardCantonPrivyParty` in `/browser` does for a user.
+ */
+export function runManagedOnboarding<TAuth, TContext>(options: {
+  readonly seam: Cip103SigningSeam<TContext>;
+  readonly audience: string;
+  readonly backend: CantonPrivyBackend<TAuth>;
+  readonly auth: CantonPrivyServerWalletAuth<TAuth>;
+  readonly organization: boolean;
+  readonly partyHint?: string;
+  readonly requestId?: string;
+  readonly maxPreparedTtlMs?: number;
+  readonly now: () => number;
+  readonly signal?: AbortSignal;
+}): Promise<CantonPrivyPartyResult> {
+  return runOnboardingCore({
+    seam: options.seam,
+    audience: options.audience,
+    client: createInProcessTransport(
+      options.backend,
+      (account) => resolveManagedAuth(options.auth, account),
+      options.organization ? {} : undefined,
+    ),
+    ...(options.requestId !== undefined
+      ? { requestId: options.requestId }
+      : {}),
+    ...(options.partyHint !== undefined
+      ? { partyHint: options.partyHint }
+      : {}),
+    ...(options.maxPreparedTtlMs !== undefined
+      ? { maxPreparedTtlMs: options.maxPreparedTtlMs }
+      : {}),
+    now: options.now,
     ...(options.signal ? { signal: options.signal } : {}),
   });
 }

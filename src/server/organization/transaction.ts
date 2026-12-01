@@ -37,7 +37,7 @@ import {
 export type { CantonPrivyOrganizationApproval } from "./approval.js";
 import type {
   CantonPrivyServerWalletAuth,
-  ServerWalletConfig,
+  ManagedWalletConfig,
   PrivyRawSignIntentRecord,
 } from "../managed/types.js";
 import {
@@ -64,7 +64,7 @@ import { openOrganization, type OrganizationContext } from "./wallet.js";
 /** What every organization call takes: the wallet (with `keyQuorum`), the party and the backend, and the caller. */
 export interface CantonPrivyOrganizationOptions<TAuth> {
   /** A `server` wallet with `keyQuorum`, and an adapter with the intent methods. */
-  readonly wallet: ServerWalletConfig;
+  readonly wallet: ManagedWalletConfig;
   readonly audience: string;
   /** The organization's party: its namespace must be the wallet key's fingerprint. */
   readonly partyId: string;

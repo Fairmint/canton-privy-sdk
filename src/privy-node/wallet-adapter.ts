@@ -12,12 +12,17 @@ import type {
   PrivyAuthorizationJson,
   PrivyAuthorizationRequest,
 } from "../core/wire-organization.js";
-import { privyCantonPublicKeyToDer } from "../core/privy-keys.js";
+import {
+  canonicalPrivyUserId,
+  privyCantonPublicKeyToDer,
+} from "../core/privy-keys.js";
 import type {
   NonEmptyStrings,
+  PrivyAuthorizationKeyRef,
   PrivyIntentRecord,
   CantonPrivyServerWalletAdapter,
   PrivyServerWalletRecord,
+  PrivyUserWalletRecord,
 } from "../server/managed/types.js";
 import {
   PRIVY_AUTHORIZATION_SIGNATURE_WINDOW_MS,
@@ -25,6 +30,7 @@ import {
   PRIVY_INTENT_MAX_TTL_MS,
 } from "../core/privy-limits.js";
 import {
+  appAuthorizationKeyRef,
   authorizationContextOf,
   type CantonPrivyAuthorizationKey,
 } from "./authorization-key.js";
@@ -75,10 +81,14 @@ export function privyServerWallets(
     );
   }
   const context = authorizationContextOf(options.authorizationKey);
+  const { authorizationKey } = options;
+  let appKey: Promise<PrivyAuthorizationKeyRef> | undefined;
   // One key: every key reference the core names is the app's key.
   return createPrivyNodeServerWalletAdapter({
     client,
     authorizationContext: () => context,
+    appAuthorizationKey: () =>
+      (appKey ??= appAuthorizationKeyRef(authorizationKey)),
     ...(options.appId !== undefined ? { appId: options.appId } : {}),
   });
 }
@@ -102,6 +112,8 @@ export interface PrivyNodeServerWalletAdapterOptions {
     | Promise<AuthorizationContext | undefined>;
   /** The Privy app ID, for `intentAuthorizationRequest` (see {@link PrivyServerWalletsOptions.appId}). */
   readonly appId?: string;
+  /** The app's own key and its reference, for `appAuthorizationKey` (absent: the adapter has none). */
+  readonly appAuthorizationKey?: () => Promise<PrivyAuthorizationKeyRef>;
 }
 
 /**
@@ -317,6 +329,72 @@ export function createPrivyNodeServerWalletAdapter(
     };
   }
 
+  /** A user's `canton` wallet for a delegated wallet: refusals as for a server wallet's key, owner read when named. */
+  async function toUserRecord(
+    wallet: Wallet,
+    userId: string,
+    signal: AbortSignal | undefined,
+  ): Promise<PrivyUserWalletRecord> {
+    if (
+      wallet.chain_type !== "canton" ||
+      typeof wallet.id !== "string" ||
+      !wallet.id ||
+      typeof wallet.address !== "string"
+    ) {
+      throw invalidWallet();
+    }
+    refuseUnboundWallet(wallet);
+    const signers: unknown = wallet.additional_signers;
+    if (!Array.isArray(signers)) throw invalidWallet();
+    const additionalSigners = (signers as unknown[]).map((signer) => {
+      const signerId = isRecord(signer) ? signer.signer_id : undefined;
+      if (typeof signerId !== "string" || !signerId) throw invalidWallet();
+      const overrides: unknown = (signer as Record<string, unknown>)
+        .override_policy_ids;
+      if (
+        overrides != null &&
+        (!Array.isArray(overrides) ||
+          !overrides.every(
+            (policyId: unknown) => typeof policyId === "string" && policyId,
+          ))
+      ) {
+        throw invalidWallet();
+      }
+      return Object.freeze({
+        signerId,
+        overridePolicyIds: Object.freeze([...((overrides ?? []) as string[])]),
+      });
+    });
+    let publicKeyDer: string;
+    try {
+      publicKeyDer = privyCantonPublicKeyToDer(wallet.public_key ?? "");
+    } catch {
+      throw invalidWallet();
+    }
+    const ownerId: unknown = wallet.owner_id;
+    let ownerKeyQuorum: PrivyUserWalletRecord["ownerKeyQuorum"];
+    if (ownerId != null) {
+      if (typeof ownerId !== "string" || !ownerId) throw invalidWallet();
+      let quorum: KeyQuorum;
+      try {
+        quorum = await client
+          .keyQuorums()
+          .get(ownerId, signal ? { signal } : undefined);
+      } catch (error) {
+        throw privyFailure(error, "wallet", "wallet owner lookup");
+      }
+      ownerKeyQuorum = readKeyQuorum(quorum, ownerId);
+    }
+    return {
+      walletId: wallet.id,
+      address: wallet.address,
+      publicKeyDer,
+      userId,
+      ...(ownerKeyQuorum !== undefined ? { ownerKeyQuorum } : {}),
+      additionalSigners,
+    };
+  }
+
   /**
    * Calls one intent method and maps its answer. A failing `sign_fns` signer (a KMS key) is the app's signing key, not
    * Privy, and may be transient.
@@ -377,7 +455,55 @@ export function createPrivyNodeServerWalletAdapter(
     return expiresAtMs;
   }
 
+  const appKey = options.appAuthorizationKey;
   return {
+    ...(appKey !== undefined ? { appAuthorizationKey: () => appKey() } : {}),
+
+    async findUserWallet({ userId, address, signal }) {
+      const found: Wallet[] = [];
+      let cursor: string | undefined;
+      let pages = 0;
+      do {
+        pages += 1;
+        if (pages > MAX_USER_WALLET_PAGES) throw invalidWallet();
+        let page: {
+          readonly data: readonly Wallet[];
+          readonly next_cursor?: string | null;
+        };
+        try {
+          // Archived wallets included, so an archived one is refused rather than looked past.
+          page = await client.wallets().list(
+            {
+              user_id: `did:privy:${canonicalPrivyUserId(userId)}`,
+              chain_type: "canton",
+              include_archived: true,
+              ...(cursor !== undefined ? { cursor } : {}),
+            },
+            signal ? { signal } : undefined,
+          );
+        } catch (error) {
+          throw privyFailure(error, "wallet", "wallet listing");
+        }
+        if (!isRecord(page) || !Array.isArray(page.data)) throw invalidWallet();
+        for (const wallet of page.data as readonly unknown[]) {
+          if (!isRecord(wallet)) throw invalidWallet();
+          if (wallet.address === address)
+            found.push(wallet as unknown as Wallet);
+        }
+        const next: unknown = page.next_cursor;
+        cursor = typeof next === "string" && next ? next : undefined;
+      } while (cursor !== undefined);
+      if (found.length > 1) {
+        throw new CantonPrivyError(
+          "PRIVY_INVALID_RESPONSE",
+          "wallet",
+          "Privy listed more than one wallet of the user at one address.",
+        );
+      }
+      const [wallet] = found;
+      return wallet === undefined ? null : toUserRecord(wallet, userId, signal);
+    },
+
     async findWalletByExternalId({ externalId, signal }) {
       let wallets: readonly Wallet[];
       try {
@@ -892,6 +1018,34 @@ function signFnFailure(): CantonPrivyError {
     "The Privy authorization key could not sign the request.",
     { retryable: true },
   );
+}
+
+/** The most pages of a user's wallet listing read. */
+const MAX_USER_WALLET_PAGES = 10;
+
+/**
+ * Refuses a user's wallet whose key is not bound to Privy's custody and policies (`WALLET_OWNERSHIP_MISMATCH`), as a
+ * server wallet's is: exported or imported, derived from another wallet, or archived.
+ */
+function refuseUnboundWallet(wallet: Wallet): void {
+  if (
+    wallet.exported_at != null ||
+    wallet.imported_at != null ||
+    wallet.parent_wallet_id != null
+  ) {
+    throw new CantonPrivyError(
+      "WALLET_OWNERSHIP_MISMATCH",
+      "wallet",
+      "The user's Privy wallet's key was exported, imported or derived from another wallet.",
+    );
+  }
+  if (wallet.archived_at != null) {
+    throw new CantonPrivyError(
+      "WALLET_OWNERSHIP_MISMATCH",
+      "wallet",
+      "The user's Privy wallet is archived.",
+    );
+  }
 }
 
 function invalidWallet(): CantonPrivyError {

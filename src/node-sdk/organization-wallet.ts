@@ -47,7 +47,7 @@ import {
   inProcessBackend,
 } from "../server/managed/facade.js";
 import { createCantonPrivyProvider } from "../server/managed/provider.js";
-import type { CantonPrivyServerWalletSpec } from "../server/managed/types.js";
+import type { CantonPrivyOrganizationWalletSpec } from "../server/managed/types.js";
 import {
   CANTON_PRIVY_ORGANIZATION_MIN_SETTLEMENT_MS,
   DEFAULT_BURN_WINDOW_MS,
@@ -195,7 +195,7 @@ export type CantonPrivyNodeSdkOrganizationTokenWalletOptions<
   /** The server the proposals are prepared on (its audience, network and `privy` adapter). */
   readonly server: CantonPrivyServer<TAuth>;
   /** The organization's wallet, with `keyQuorum`. */
-  readonly wallet: CantonPrivyServerWalletSpec;
+  readonly wallet: CantonPrivyOrganizationWalletSpec;
   /** The declared actions (`cantonPrivyOrganizationTokenActions`): the only ones `propose` takes. */
   readonly actions: CantonPrivyOrganizationTokenActions<A>;
   /** The DA network the participant is on. */

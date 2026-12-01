@@ -16,7 +16,7 @@
 - `findPrivyIdentityLinkedCantonKey` (function)
 - `tokenStandardPolicy` (function)
 
-## Type exports (84)
+## Type exports (89)
 
 - `AllowChoicesOptions`
 - `AssertPrivyIdentityLinkedCantonKeyOptions`
@@ -31,6 +31,9 @@
 - `CantonPrivyCommandCheckInput`
 - `CantonPrivyCommandDecision`
 - `CantonPrivyCommandPolicy`
+- `CantonPrivyDelegatedWalletPolicy`
+- `CantonPrivyDelegatedWalletSpec`
+- `CantonPrivyManagedWalletSpec`
 - `CantonPrivyOperation`
 - `CantonPrivyOrganization`
 - `CantonPrivyOrganizationAction`
@@ -62,6 +65,7 @@
 - `CantonPrivyOrganizationTokenActionsOptions`
 - `CantonPrivyOrganizationTransactionTicket`
 - `CantonPrivyOrganizationWallet`
+- `CantonPrivyOrganizationWalletSpec`
 - `CantonPrivyPartyAllocateInput`
 - `CantonPrivyPartyAllocatedEvent`
 - `CantonPrivyPartyAllowInput`
@@ -101,4 +105,5 @@
 - `PrivyServerWalletPolicy`
 - `PrivyServerWalletPolicyDecision`
 - `PrivyServerWalletRecord`
+- `PrivyUserWalletRecord`
 - `TokenStandardPolicyOptions`

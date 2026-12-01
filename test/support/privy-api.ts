@@ -657,8 +657,16 @@ export function createFakePrivyApi(key: TestKey) {
     }
     const signMatch = /^\/v1\/wallets\/([^/]+)\/raw_sign$/u.exec(request.path);
     if (request.method === "POST" && signMatch) {
-      const owned = ownerOf(decodeURIComponent(signMatch[1] ?? ""));
-      if (!owned) return json(404, { error: "Not found" });
+      const walletId = decodeURIComponent(signMatch[1] ?? "");
+      const target = wallets.find((candidate) => candidate.id === walletId);
+      if (!target) return json(404, { error: "Not found" });
+      // The owner quorum (none for a user's own wallet) or any additional signer's quorum may authorize it.
+      const authorizers = [
+        ownerOf(walletId)?.quorum,
+        ...target.additional_signers.map(({ signer_id }) =>
+          quorums.get(signer_id),
+        ),
+      ].filter((quorum): quorum is KeyQuorum => quorum !== undefined);
       const payload = formatRequestForAuthorizationSignature({
         version: 1,
         method: "POST",
@@ -676,12 +684,14 @@ export function createFakePrivyApi(key: TestKey) {
             : {}),
         },
       });
-      const signers = signersOf(
-        owned.quorum,
-        payload,
-        headers.get("privy-authorization-signature") ?? "",
-      );
-      if (signers.size < (owned.quorum.authorization_threshold ?? 1)) {
+      const header = headers.get("privy-authorization-signature") ?? "";
+      if (
+        !authorizers.some(
+          (quorum) =>
+            signersOf(quorum, payload, header).size >=
+            (quorum.authorization_threshold ?? 1),
+        )
+      ) {
         return json(401, { error: "Invalid signature" });
       }
       const hash = (body?.params as { hash?: string } | undefined)?.hash ?? "";

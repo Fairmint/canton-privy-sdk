@@ -1607,7 +1607,9 @@ describe("error causes", () => {
 });
 
 describe("describeCantonPrivySigningIntent", () => {
-  function intent(command: Cip103Command): CantonPrivySigningIntent {
+  function intent(
+    command: Cip103Command,
+  ): Extract<CantonPrivySigningIntent, { readonly kind: "transaction" }> {
     return {
       kind: "transaction",
       partyId: ALICE,

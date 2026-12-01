@@ -185,20 +185,43 @@ describe("organization wallet checks", () => {
 
   it("refuses a missing authorization key on a quorum wallet as AUTHORIZATION_KEY_UNAVAILABLE, never a TypeError", async () => {
     const env = await setup();
-    for (const authorizationKey of [undefined, "not-a-key"]) {
-      await expect(
-        createCantonPrivyProvider({
-          ...env.base(ALICE),
-          wallet: {
-            ...env.wallet,
-            authorizationKey: authorizationKey as never,
+    // No key configured and none from the adapter, a malformed key configured, an adapter naming a malformed key, and
+    // an adapter whose key cannot be read.
+    const { appAuthorizationKey: _appKey, ...keyless } = env.privy.adapter;
+    const { authorizationKey: _key, ...unkeyed } = env.wallet;
+    for (const wallet of [
+      { ...unkeyed, privy: keyless },
+      { ...env.wallet, authorizationKey: "not-a-key" as never },
+      {
+        ...unkeyed,
+        privy: {
+          ...env.privy.adapter,
+          appAuthorizationKey: async () => "not-a-key" as never,
+        },
+      },
+      {
+        ...unkeyed,
+        privy: {
+          ...env.privy.adapter,
+          appAuthorizationKey: async () => {
+            throw new Error("kms://secret-handle");
           },
-          networkId: "canton:devnet",
-          approvals: {
-            users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }],
-          },
-        }),
-      ).rejects.toMatchObject({ code: "AUTHORIZATION_KEY_UNAVAILABLE" });
+        },
+      },
+    ]) {
+      const refused = createCantonPrivyProvider({
+        ...env.base(ALICE),
+        wallet,
+        networkId: "canton:devnet",
+        approvals: {
+          users: [{ userId: ALICE, jwt: JWTS[ALICE] as string }],
+        },
+      }).catch((error: unknown) => error);
+      await expect(refused).resolves.toMatchObject({
+        code: "AUTHORIZATION_KEY_UNAVAILABLE",
+      });
+      expect(JSON.stringify(await refused)).not.toContain("secret-handle");
+      expect(((await refused) as Error).message).not.toContain("secret-handle");
     }
     expect(env.privy.adapter.findWalletByExternalId).not.toHaveBeenCalled();
   });
