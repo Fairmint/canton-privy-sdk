@@ -42,6 +42,24 @@ README's organization section lists what was verified ("Verified on DevNet").
 
 ### Ledger-neutral core
 
+- **Breaking: `/node-sdk` is gone.** The package depends on no Canton client: no `@fairmint/canton-node-sdk` peer,
+  devDependency, entry or compatibility script.
+- **`createCantonPrivyServer({ ledgerApi, userId })`**: pass any Ledger JSON API client with a `request` method. DA's
+  `LedgerProvider` (`@canton-network/wallet-sdk`) fits as it is; `createLedgerApiFetch({ url, token })` is the built-in
+  one. The server builds its ledger and party ports over it; `ledger` and `parties` still replace them, and
+  `parties: false` turns onboarding off. `identityProviderId` is optional.
+- **`CantonLedgerPortError` and `isCantonLedgerPortError`** (`/server`): what a transport or port throws (`status`,
+  Canton's error fields, `outcomeUnknown`). The built-in ports map anything a transport throws into one, including
+  DA's bare Canton error bodies.
+- **The default synchronizer is asked for the acting party** (`/v2/state/connected-synchronizers?party=`); onboarding
+  asks without a party. `CantonLedgerPort.connectedSynchronizers` takes `{ partyId?, signal? }`.
+- **Breaking: `CantonLedgerPort.prepareSubmission` takes `commands`** (1 to `MAX_COMMANDS_PER_SUBMISSION`, 8), and
+  `Cip103Command` is an exactly-one-of union of the four command kinds.
+- The party directory (bounded, cached `GET /v2/parties` scan) is the SDK's own, typed with canton-protocol's party
+  answers.
+- The boundary check walks each entry's import graph and refuses any Canton client and any `@canton-network` package
+  but `core-ledger-proto` (server and browser only).
+
 ### Protocol and semantics
 
 ### Privy capabilities
