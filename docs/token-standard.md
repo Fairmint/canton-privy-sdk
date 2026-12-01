@@ -56,9 +56,9 @@ A `CantonRulePack` (`./server`) is a named, frozen list of actions with their ru
 - The backend default (`tokenStandardPolicy()`, used when `policy.commands` is left out) is `DEFAULT_TOKEN_ACTIONS`:
   `tokenStandardPack` + `cntnRegistryPack` + `amuletPack`, in that order (a test asserts it).
 - The organization default is `CNTN_TOKEN_ACTIONS`: `tokenStandardPack` + `cntnRegistryPack`, never `lock.release`.
-- `tokenStandardPolicy({ actions, packs })`: `actions` (default `DEFAULT_TOKEN_ACTIONS`) narrows the list, and each
-  pack's actions are added to it. Packs only add: `packs` without `actions` changes nothing, since the default already
-  holds every pack's actions. To build the list from packs, pass `actions: []` with them. Only the SDK's own pack
+- `tokenStandardPolicy({ actions, packs })` chooses the allowed actions: `actions` alone or `packs` alone is the
+  whole list (`packs: [tokenStandardPack]` means transfers only), both together are their union, and neither is
+  `DEFAULT_TOKEN_ACTIONS`. Only the SDK's own pack
   objects are accepted: `CantonRulePack` is a branded type, and anything else (a copy, a hand-made pack, a name)
   throws `INVALID_SIGNING_REQUEST` when the policy is built. An action outside the default list throws the same way.
   For the app's own commands, use `rules`.
@@ -66,7 +66,6 @@ A `CantonRulePack` (`./server`) is a named, frozen list of actions with their ru
 ```ts
 // Transfers only, plus the CNTN registry actions.
 tokenStandardPolicy({
-  actions: [],
   packs: [tokenStandardPack, cntnRegistryPack],
 });
 ```

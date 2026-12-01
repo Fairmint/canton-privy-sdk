@@ -286,7 +286,7 @@ declare const cantonRulePackBrand: unique symbol;
 
 /**
  * A named rule pack: a frozen list of token actions with their rules from {@link TOKEN_WALLET_ACTIONS}, in order.
- * `tokenStandardPolicy({ packs })` adds a pack's actions to its `actions`. Only the SDK's own packs
+ * `tokenStandardPolicy({ packs })` allows the packs' actions (with `actions`, the union). Only the SDK's own packs
  * (`tokenStandardPack`, `cntnRegistryPack`, `amuletPack`) are accepted: the type is branded, so an app cannot build
  * one, and the policy refuses any other object at runtime.
  */
@@ -634,12 +634,12 @@ export interface CantonLedgerReader {
 
 /** The options of {@link tokenStandardPolicy}. */
 export interface TokenStandardPolicyOptions<TCaller = unknown> {
-  /** The actions to allow, each with its published rule. Defaults to `DEFAULT_TOKEN_ACTIONS`. */
+  /** The actions to allow, each with its published rule. Defaults to `DEFAULT_TOKEN_ACTIONS` when `packs` is also absent. */
   readonly actions?: readonly CantonTokenAction[];
   /**
-   * Named packs whose actions are added to `actions` (see {@link CantonRulePack}). Only the SDK's own packs are
-   * accepted: anything else throws when the policy is built. Packs only add: since `actions` defaults to every
-   * default action, `packs` alone changes nothing. To build the list from packs, pass `actions: []` with them.
+   * Named packs (see {@link CantonRulePack}). Only the SDK's own packs are accepted: anything else throws when the
+   * policy is built. With `packs` and no `actions`, the allowed list is the packs' actions only
+   * (`packs: [tokenStandardPack]` means transfers only); with both, their union; with neither, `DEFAULT_TOKEN_ACTIONS`.
    */
   readonly packs?: readonly CantonRulePack[];
   readonly rules?: readonly CantonRule[];
@@ -671,7 +671,8 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
  * argument check, deny by default. The server uses it when `policy.commands` is left out. Every command of a
  * submission must pass, in order.
  *
- * - `actions` narrows it to some actions (all by default), and `packs` adds named packs' actions to them.
+ * - `actions` and `packs` choose the allowed actions: either alone is the whole list, both are their union, and with
+ *   neither it is `DEFAULT_TOKEN_ACTIONS`.
  * - `rules` adds the app's own rules (with their own `allows`).
  * - Before a `TransferPreapproval` create it reads the server's ledger (`input.ledger`): refused while the party
  *   already holds a preapproval covering it (as node-sdk's wallet checks in the browser), and refused when the read
@@ -689,7 +690,10 @@ export function tokenStandardPolicy<TCaller = unknown>(
   options: TokenStandardPolicyOptions<TCaller> = {},
 ): CantonPrivyCommandPolicy<TCaller> {
   const actions = new Set<DefaultTokenAction>();
-  for (const action of options.actions ?? DEFAULT_TOKEN_ACTIONS) {
+  const listed =
+    options.actions ??
+    (options.packs === undefined ? DEFAULT_TOKEN_ACTIONS : []);
+  for (const action of listed) {
     if (!isDefaultTokenAction(action)) {
       throw new CantonPrivyError(
         "INVALID_SIGNING_REQUEST",

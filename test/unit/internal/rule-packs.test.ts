@@ -126,13 +126,19 @@ describe("rule packs", () => {
     expect(await allows(amuletOnly, mintAccept)).toBe(false);
   });
 
-  it("leave the default policy as it is, and tolerate overlap with actions", async () => {
+  it("alone are the whole list, and tolerate overlap with actions", async () => {
+    const registryOnly = tokenStandardPolicy({ packs: [cntnRegistryPack] });
+    expect(await allows(registryOnly, mintAccept)).toBe(true);
+    expect(await allows(registryOnly, lockRelease)).toBe(false);
+
     const policy = tokenStandardPolicy({ packs: [...PACKS, amuletPack] });
     expect(await allows(policy, mintAccept)).toBe(true);
     expect(await allows(policy, lockRelease)).toBe(true);
+
     expect(await allows(tokenStandardPolicy({ packs: [] }), lockRelease)).toBe(
-      true,
+      false,
     );
+    expect(await allows(tokenStandardPolicy(), lockRelease)).toBe(true);
   });
 
   it("refuse anything but the SDK's own packs when the policy is built", () => {
