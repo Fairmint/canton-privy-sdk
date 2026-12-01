@@ -134,6 +134,7 @@ reason? }`), whenever a policy step refused the request. The trace holds no call
   (refused by the ledger's deduplication) and a lost execute answer resolved from `/v2/commands/completions`. The
   opt-in `devnet-reference-localnet` job runs it, keeps its output as an artifact, and now reaches Scan and the
   registry at `scan.localhost:4000`.
+- Disclosed contracts may carry a token-standard registry's optional `debugPackageName`, `debugPayload` and `debugCreatedAt` (what DA's wallet-sdk passes through from a choice context, the DevNet tap's included). They are accepted and dropped, never sent to the ledger or shown in an approval; any other unknown key is still refused. Found by the first LocalNet run, where every wallet-sdk tap was refused as `disclosedContracts is invalid`.
 
 ### Protocol and semantics
 
