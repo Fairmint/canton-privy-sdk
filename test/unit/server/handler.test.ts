@@ -213,16 +213,18 @@ async function bodyOf(response: Response): Promise<Record<string, unknown>> {
 function prepareBody(key: TestKey, commandId = "cmd-1") {
   return envelope("prepare", accountOf(key), {
     commandId,
-    command: {
-      ExerciseCommand: {
-        templateId: MINT_OFFER,
-        contractId: "00d1",
-        choice: "MintOffer_Accept",
-        choiceArgument: {
-          extraArgs: { context: { values: {} }, meta: { values: {} } },
+    commands: [
+      {
+        ExerciseCommand: {
+          templateId: MINT_OFFER,
+          contractId: "00d1",
+          choice: "MintOffer_Accept",
+          choiceArgument: {
+            extraArgs: { context: { values: {} }, meta: { values: {} } },
+          },
         },
       },
-    },
+    ],
   });
 }
 
@@ -500,28 +502,30 @@ describe("createCantonPrivyServer command policy", () => {
   const burnBody = (key: TestKey, commandId: string, executeBefore: string) =>
     envelope("prepare", accountOf(key), {
       commandId,
-      command: {
-        ExerciseCommand: {
-          templateId:
-            "#utility-registry-app-v0:Utility.Registry.App.V0.Service.AllocationFactory:AllocationFactory",
-          contractId: "00a1",
-          choice: "AllocationFactory_RequestBurn",
-          choiceArgument: {
-            expectedAdmin: ADMIN,
-            burn: {
-              instrumentId: { admin: ADMIN, id: "CNTN" },
-              amount: "3.0",
-              holder: key.partyId,
-              reference: "holder-burn-20261120T120000Z-abc123",
-              requestedAt: iso(-60_000),
-              executeBefore,
-              meta: { values: {} },
+      commands: [
+        {
+          ExerciseCommand: {
+            templateId:
+              "#utility-registry-app-v0:Utility.Registry.App.V0.Service.AllocationFactory:AllocationFactory",
+            contractId: "00a1",
+            choice: "AllocationFactory_RequestBurn",
+            choiceArgument: {
+              expectedAdmin: ADMIN,
+              burn: {
+                instrumentId: { admin: ADMIN, id: "CNTN" },
+                amount: "3.0",
+                holder: key.partyId,
+                reference: "holder-burn-20261120T120000Z-abc123",
+                requestedAt: iso(-60_000),
+                executeBefore,
+                meta: { values: {} },
+              },
+              holdingCids: ["00c1"],
+              extraArgs: { context: { values: {} }, meta: { values: {} } },
             },
-            holdingCids: ["00c1"],
-            extraArgs: { context: { values: {} }, meta: { values: {} } },
           },
         },
-      },
+      ],
     });
 
   it("narrows the default policy's burns with tokenStandardPolicy({ burn })", async () => {
@@ -716,7 +720,8 @@ describe("createCantonPrivyServer end to end", () => {
       provider.request({
         method: "prepareExecuteAndWait",
         params: {
-          commands: [(prepareBody(key).params as { command: unknown }).command],
+          commands: (prepareBody(key).params as { commands: Cip103Command[] })
+            .commands,
         },
       }),
     ).resolves.toMatchObject({ tx: { status: "executed" } });
@@ -1424,9 +1429,8 @@ describe("createCantonPrivyServer caller, call and serverWallet", () => {
       provider.request({
         method: "prepareExecuteAndWait",
         params: {
-          commands: [
-            (prepareBody(key).params as { command: Cip103Command }).command,
-          ],
+          commands: (prepareBody(key).params as { commands: Cip103Command[] })
+            .commands,
         },
       }),
     ).resolves.toMatchObject({ tx: { status: "executed" } });

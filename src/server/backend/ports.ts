@@ -85,7 +85,9 @@ export interface CantonLedgerPort {
     readonly deduplicationPeriodMs: number;
   }): Promise<{ readonly updateId: string; readonly completionOffset: number }>;
   /**
-   * Only ever receives one of the three constant reads. On failure throw a `CantonLedgerPortError` with its `status` (429 becomes
+   * Only ever receives one of the backend's reads ({@link CantonLedgerRead}): ledger end, the paged and unpaged active
+   * contracts and the updates, each filtered to the caller's party, with their bounded `query`. A transport may retry
+   * any of them. On failure throw a `CantonLedgerPortError` with its `status` (429 becomes
    * -32005; 404, 405 and 501 become 4200, so the provider's caller falls back to the unpaged read) or `{ code }` with a
    * CIP-0103 code. The unpaged `/v2/state/active-contracts` read always names `activeAtOffset` and is bounded by the
    * participant's `http-list-max-elements-limit`; do not raise that limit for the participant user this relays to.

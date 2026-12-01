@@ -187,7 +187,7 @@ export function organizationCommandInput<TAuth>(
     caller: auth,
     account,
     organization: true,
-    command,
+    commands: [command],
     disclosedContracts,
     ...(requested !== undefined ? { synchronizerId: requested as string } : {}),
     ...(preference !== undefined

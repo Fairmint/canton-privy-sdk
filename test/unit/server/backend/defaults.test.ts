@@ -91,7 +91,7 @@ async function prepareFor(
   return backend.handle(
     envelope("prepare", accountOf(key), {
       commandId: "cmd-1",
-      command: mintAccept(),
+      commands: [mintAccept()],
       ...params,
     }),
     "session",
@@ -460,7 +460,7 @@ describe("backend command policy", () => {
       },
     });
     await expect(
-      prepareFor(backend, key, { command: burn(key.partyId) }),
+      prepareFor(backend, key, { commands: [burn(key.partyId)] }),
     ).resolves.toMatchObject({ body: { error: { code: -32000 } } });
     expect(seen).toEqual([
       [
@@ -479,7 +479,7 @@ describe("backend command policy", () => {
       },
     };
     await expect(
-      prepareFor(backend, key, { command: other, commandId: "cmd-2" }),
+      prepareFor(backend, key, { commands: [other], commandId: "cmd-2" }),
     ).resolves.toMatchObject({ body: { error: { code: -32000 } } });
     expect(seen).toHaveLength(1);
     // An allowed action passes the rules and the app's check.
@@ -571,7 +571,7 @@ describe("createTestLedgerPort connectedSynchronizers", () => {
       backend.handle(
         envelope("prepare", accountOf(key), {
           commandId: "cmd-1",
-          command: mintAccept(),
+          commands: [mintAccept()],
         }),
         "session",
       ),
