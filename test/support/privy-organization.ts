@@ -21,7 +21,7 @@ import {
   type CantonPrivyServerWalletAdapter,
   type PrivyServerWalletRecord,
 } from "../../src/server.js";
-import type { Cip103Account } from "../../src/index.js";
+import type { Cip103Account, Cip103Command } from "../../src/index.js";
 import type { ServerWalletConfig } from "../../src/server/managed/types.js";
 import {
   AUDIENCE,
@@ -51,6 +51,39 @@ export const JWTS: Readonly<Record<string, string>> = {
 };
 
 export type Auth = { readonly userId: string };
+
+/** An app's own template (not a CNTN token action), proposed as a raw submission judged by command policy only. */
+export const APP_TEMPLATE = "#acme-app-v1:Acme.App.Note:Note";
+
+/** One exercise of the app's own template: a raw submission's command (a token command must be proposed as its action). */
+export function appCommand(contractId = "00a1"): Cip103Command {
+  return {
+    ExerciseCommand: {
+      templateId: APP_TEMPLATE,
+      contractId,
+      choice: "Note_Archive",
+      choiceArgument: {
+        extraArgs: { context: { values: {} }, meta: { values: {} } },
+      },
+    },
+  };
+}
+
+/** The server's default `policy.commands` in these tests: the token-wallet rules, plus the app's own template. */
+function defaultCommands(now: () => number): CantonPrivyCommandPolicy<Auth> {
+  const tokens = allowChoices(Object.values(TOKEN_WALLET_ACTIONS), { now });
+  return {
+    check: async (input) =>
+      input.commands.length > 0 &&
+      input.commands.every(
+        (command) =>
+          "ExerciseCommand" in command &&
+          command.ExerciseCommand.templateId === APP_TEMPLATE,
+      )
+        ? { allow: true }
+        : tokens.check(input),
+  };
+}
 
 /** One intent as the fake Privy keeps it. */
 export interface StoredIntent {
@@ -375,7 +408,7 @@ export async function setup(
       input: CantonPrivyOrganizationActorInput<Auth>,
     ) => boolean;
     readonly replayStore?: CantonPrivyReplayStore;
-    /** The server's `policy.commands`; defaults to the token-wallet rules. */
+    /** The server's `policy.commands`; defaults to the token-wallet rules plus the app's own template. */
     readonly commands?: CantonPrivyCommandPolicy<Auth>;
     /** The wallet's policy for the organization's party; defaults to one that allows everything. */
     readonly policy?: (partyId: string) => PrivyServerWalletPolicy;
@@ -440,9 +473,7 @@ export async function setup(
       policy: {
         writes: () => true,
         account: resolveAccount,
-        commands:
-          options.commands ??
-          allowChoices(Object.values(TOKEN_WALLET_ACTIONS), { now }),
+        commands: options.commands ?? defaultCommands(now),
         party: {
           allow: authorizeParty,
           ...(options.onboardingAllocate !== undefined

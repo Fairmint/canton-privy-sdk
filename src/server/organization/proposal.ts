@@ -110,7 +110,8 @@ export function organizationDeadline(
  * Checks a transaction proposal before anything is asked of Privy or the backend: its shape, then, for an action
  * proposal, the declared list (`POLICY_DENIED`), the one command read back and bound to the action and the party
  * (`SUBMISSION_MISMATCH`), and the approval window from the action's deadline. A raw submission (no `action`) is judged
- * by the server's command policy only, at prepare and again at execute.
+ * by the server's command policy only, at prepare and again at execute; it may not carry a CNTN token command
+ * (`POLICY_DENIED` when undeclared, else `SUBMISSION_MISMATCH`: propose it as its action).
  */
 export async function checkOrganizationSubmission(
   ctx: OrganizationProposalContext,
@@ -133,6 +134,22 @@ export async function checkOrganizationSubmission(
         "UNSUPPORTED_TRANSACTION",
         "input",
         "The server prepares one command per organization submission for now.",
+      );
+    }
+    // A CNTN token command is only proposed as its action, so the declared list, the binding and the deadline
+    // limits always apply: a raw submission cannot carry one past them.
+    const token = parseCantonTokenCommand(commands[0]);
+    if (token !== null) {
+      if (!(ctx.actions as readonly string[]).includes(token.action)) {
+        throw new CantonPrivyError(
+          "POLICY_DENIED",
+          "policy",
+          "The submission is a token action the organization does not declare; nothing was proposed.",
+          { safeContext: { action: token.action } },
+        );
+      }
+      throw mismatch(
+        `The submission is a ${token.action} command: propose it with its action; nothing was proposed.`,
       );
     }
     return Object.freeze({

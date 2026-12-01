@@ -26,6 +26,7 @@ import {
   JWTS,
   NOW,
   setup,
+  appCommand,
   type OrganizationEnv,
 } from "../../../support/privy-organization.js";
 
@@ -195,7 +196,7 @@ describe("organization tickets (golden vectors)", () => {
       }),
       "transaction-raw.json": await org.propose({
         kind: "transaction",
-        submission: { commands: [mintOffer("00d2")] },
+        submission: { commands: [appCommand("00d2")] },
         ttlMs: HOUR,
       }),
       "signers.json": await org.propose({

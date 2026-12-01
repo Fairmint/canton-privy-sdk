@@ -502,6 +502,27 @@ describe("the declared list at execute", () => {
         { userId: CAROL, jwt: JWTS[CAROL] as string },
       ),
     ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
+    // The ticket's action field is not trusted on its own: the bound command decides.
+    const stripped: Record<string, unknown> = { ...ticket };
+    delete stripped["action"];
+    for (const tampered of [stripped, { ...ticket, action: undefined }]) {
+      await expect(
+        narrowed.approve(tampered as never, {
+          userId: CAROL,
+          jwt: JWTS[CAROL] as string,
+        }),
+      ).rejects.toMatchObject({ code: "POLICY_DENIED" });
+      await expect(narrowed.status(tampered as never)).rejects.toMatchObject({
+        code: "POLICY_DENIED",
+      });
+      // Still declared, a token command must still be named by its ticket.
+      await expect(
+        orgFor(env, CAROL).approve(tampered as never, {
+          userId: CAROL,
+          jwt: JWTS[CAROL] as string,
+        }),
+      ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
+    }
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
     // It can still be rejected, so it never executes.
     await expect(narrowed.reject(ticket)).resolves.toEqual({
@@ -509,4 +530,39 @@ describe("the declared list at execute", () => {
       code: "USER_REJECTED",
     });
   });
+});
+
+describe("a raw submission that is a token action", () => {
+  it.each(["node-sdk.json", "da.json"])(
+    "is refused from %s before any Privy call: POLICY_DENIED when undeclared, else proposed only as its action",
+    async (file) => {
+      const env = await setup({ appKeyMember: false });
+      offersAt(env);
+      for (const fixture of load(file, env.partyId).fixtures) {
+        const others = (
+          await import("../../src/index.js")
+        ).CNTN_TOKEN_ACTIONS.filter((action) => action !== fixture.name);
+        await expect(
+          orgFor(env, ALICE, others).propose({
+            kind: "transaction",
+            submission: fixture.submission,
+          }),
+          fixture.name,
+        ).rejects.toMatchObject({
+          code: "POLICY_DENIED",
+          safeContext: { action: fixture.name },
+        });
+        await expect(
+          orgFor(env, ALICE).propose({
+            kind: "transaction",
+            submission: fixture.submission,
+          }),
+          fixture.name,
+        ).rejects.toMatchObject({
+          code: "SUBMISSION_MISMATCH",
+        });
+      }
+      expectNothingAsked(env);
+    },
+  );
 });

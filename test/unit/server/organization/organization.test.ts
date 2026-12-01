@@ -55,6 +55,7 @@ import {
   MALLORY,
   NOW,
   setup,
+  appCommand,
   type Auth,
 } from "../../../support/privy-organization.js";
 import { RPC_PROTOCOL } from "../../../../src/core/wire.js";
@@ -3172,7 +3173,7 @@ describe("server.organization(spec)", () => {
     const env = await setup();
     const ticket = await orgFor(env, ALICE).propose({
       kind: "transaction",
-      submission: { commands: [mintOfferCommand()] },
+      submission: { commands: [appCommand()] },
       ttlMs: HOUR,
     });
     expect(ticket).toMatchObject({ version: 1, kind: "transaction" });
@@ -3195,7 +3196,7 @@ describe("server.organization(spec)", () => {
     const refused = await orgFor(env, ALICE)
       .propose({
         kind: "transaction",
-        submission: { commands: [mintOfferCommand()] },
+        submission: { commands: [appCommand()] },
         ttlMs: HOUR,
       })
       .catch((error: unknown) => error);
@@ -3214,7 +3215,7 @@ describe("server.organization(spec)", () => {
   ) {
     const ticket = await orgFor(env, ALICE).propose({
       kind: "transaction",
-      submission: { commands: [mintOfferCommand()] },
+      submission: { commands: [appCommand()] },
       ttlMs: HOUR,
     });
     await expect(
@@ -3241,7 +3242,7 @@ describe("server.organization(spec)", () => {
 
     const rejected = await orgFor(env, ALICE).propose({
       kind: "transaction",
-      submission: { commands: [mintOfferCommand("00d2")] },
+      submission: { commands: [appCommand("00d2")] },
       ttlMs: HOUR,
     });
     await expect(orgFor(env, ALICE).reject(rejected)).resolves.toEqual({
@@ -3254,7 +3255,7 @@ describe("server.organization(spec)", () => {
 
     const expiring = await orgFor(env, ALICE).propose({
       kind: "transaction",
-      submission: { commands: [mintOfferCommand("00d3")] },
+      submission: { commands: [appCommand("00d3")] },
       ttlMs: HOUR,
     });
     env.advance(HOUR + 1);
@@ -3264,11 +3265,30 @@ describe("server.organization(spec)", () => {
     });
   });
 
+  it("returns the ledger's rejection at execute as failed LEDGER_REJECTED, and never executes it again", async () => {
+    const env = await setup({ appKeyMember: false });
+    const { org, ticket } = await proposedWithOneApproval(env);
+    env.ledger.executeSubmissionAndWait.mockRejectedValueOnce({
+      code: -32003,
+      message: "CONTRACT_NOT_FOUND",
+    });
+    await expect(
+      org.approve(ticket, { userId: CAROL, jwt: JWTS[CAROL] as string }),
+    ).resolves.toEqual({ state: "failed", code: "LEDGER_REJECTED" });
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    // The operation is claimed: a later status cannot tell what became of it (as after a rejection) and never runs
+    // the ledger again.
+    await expect(orgFor(env, "job").status(ticket)).rejects.toMatchObject({
+      code: "LEDGER_OUTCOME_UNKNOWN",
+    });
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+  });
+
   it("returns Privy's policy refusal as failed PRIVY_POLICY_DENIED", async () => {
     const env = await setup();
     const ticket = await orgFor(env, ALICE).propose({
       kind: "transaction",
-      submission: { commands: [mintOfferCommand()] },
+      submission: { commands: [appCommand()] },
       ttlMs: HOUR,
     });
     const stored = env.privy.intents.get(ticket.intentId);
@@ -3286,7 +3306,7 @@ describe("server.organization(spec)", () => {
     const env = await setup();
     const ticket = await orgFor(env, ALICE).propose({
       kind: "transaction",
-      submission: { commands: [mintOfferCommand()] },
+      submission: { commands: [appCommand()] },
       ttlMs: HOUR,
     });
     const reads = env.privy.adapter.getIntent.mock.calls.length;
@@ -3386,7 +3406,7 @@ describe("server.organization(spec)", () => {
     await expect(
       orgFor(env, ALICE, { partyId: null }).propose({
         kind: "transaction",
-        submission: { commands: [mintOfferCommand()] },
+        submission: { commands: [appCommand()] },
         ttlMs: HOUR,
       }),
     ).rejects.toMatchObject({
@@ -3398,7 +3418,7 @@ describe("server.organization(spec)", () => {
         .organization({ wallet: env.spec, partyId: env.partyId })
         .propose({
           kind: "transaction",
-          submission: { commands: [mintOfferCommand()] },
+          submission: { commands: [appCommand()] },
         }),
     ).rejects.toMatchObject({
       code: "INVALID_SIGNING_REQUEST",
@@ -3437,7 +3457,7 @@ describe("server.organization(spec)", () => {
       orgFor(env, ALICE).propose({
         kind: "transaction",
         submission: {
-          commands: [mintOfferCommand("00d1"), mintOfferCommand("00d2")],
+          commands: [appCommand("00d1"), appCommand("00d2")],
         },
       }),
     ).rejects.toMatchObject({ code: "UNSUPPORTED_TRANSACTION" });
@@ -3445,7 +3465,7 @@ describe("server.organization(spec)", () => {
       orgFor(env, ALICE).propose({
         kind: "transaction",
         submission: {
-          commands: Array.from({ length: 9 }, () => mintOfferCommand()),
+          commands: Array.from({ length: 9 }, () => appCommand()),
         },
       }),
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });

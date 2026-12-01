@@ -134,7 +134,8 @@ export interface CantonPrivyOrganizationSignersTarget {
  *   command the app's builder made for it (node-sdk, wallet-sdk, or any other). The command must be exactly that action
  *   for the organization's party (`SUBMISSION_MISMATCH` otherwise) and the action one of the declared ones
  *   (`POLICY_DENIED`); the approval window follows the action's deadline (see {@link CantonPrivyOrganization.deadline}).
- * - `transaction` without `action`: a raw submission of 1 to 8 commands, judged by the server's command policy only.
+ * - `transaction` without `action`: a raw submission of 1 to 8 commands, judged by the server's command policy only; a CNTN token
+ *   command is refused there (`POLICY_DENIED` when undeclared, else `SUBMISSION_MISMATCH`): propose it as its action.
  * - `party`: the organization's party (`partyHint` defaults to the spec's `partyId`'s).
  * - `signers`: a change of the signers to `to` (users, keys and threshold), approved by the current signers.
  *
@@ -349,28 +350,15 @@ export function createOrganizationFacade<TCaller>(
   const call = (options: CantonPrivyOrganizationCallOptions | undefined) =>
     options?.signal !== undefined ? { signal: options.signal } : {};
 
-  /** A transaction ticket's action must still be declared, and its command still that action, before it may execute. */
+  /**
+   * Before a transaction proposal may execute, its command, read from the binding token (the backend authenticates
+   * the token's MAC before anything runs), decides: a CNTN token command must still be a declared action and the one
+   * the ticket names, and a ticket that names an action must carry that action's command. The ticket's own `action`
+   * field is not trusted on its own: stripping it does not skip the declared list.
+   */
   const recheckAction = (ticket: unknown): void => {
-    if (!isRecord(ticket) || ticket["action"] === undefined) return;
-    const declared = ticket["action"];
-    if (
-      typeof declared !== "string" ||
-      !(actions as readonly string[]).includes(declared)
-    ) {
-      throw new CantonPrivyError(
-        "POLICY_DENIED",
-        "policy",
-        "The proposal's action is no longer one of the organization's declared actions; it can only be rejected.",
-        {
-          safeContext: {
-            ...(typeof declared === "string"
-              ? { action: declared.slice(0, 40) }
-              : {}),
-          },
-        },
-      );
-    }
-    const prepared = ticket["prepared"];
+    const named = isRecord(ticket) ? ticket["action"] : undefined;
+    const prepared = isRecord(ticket) ? ticket["prepared"] : undefined;
     const state = isRecord(prepared)
       ? bindingTokenState(
           prepared as unknown as CantonPrivyOrganizationTransactionTicket["prepared"],
@@ -378,7 +366,23 @@ export function createOrganizationFacade<TCaller>(
       : null;
     const command =
       state === null ? null : parseCantonTokenCommand(state["command"]);
-    if (command === null || command.action !== declared) {
+    if (command === null) {
+      if (named === undefined) return;
+      throw new CantonPrivyError(
+        "SUBMISSION_MISMATCH",
+        "input",
+        "The proposal's command is not the action its ticket names.",
+      );
+    }
+    if (!(actions as readonly string[]).includes(command.action)) {
+      throw new CantonPrivyError(
+        "POLICY_DENIED",
+        "policy",
+        "The proposal's action is no longer one of the organization's declared actions; it can only be rejected.",
+        { safeContext: { action: command.action } },
+      );
+    }
+    if (named !== command.action) {
       throw new CantonPrivyError(
         "SUBMISSION_MISMATCH",
         "input",
