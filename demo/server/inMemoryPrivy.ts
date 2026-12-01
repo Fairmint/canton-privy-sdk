@@ -64,6 +64,11 @@ export class InMemoryPrivyAdapter implements CantonPrivyServerWalletAdapter {
     this.#authorizationKeys = authorizationKeys;
   }
 
+  /** The app's authorization key, as `privyServerWallets(client, { authorizationKey })` names it to the server. */
+  async appAuthorizationKey(): Promise<PrivyAuthorizationKeyRef> {
+    return this.#authorizationKeys.get();
+  }
+
   async findWalletByExternalId(input: {
     readonly externalId: string;
   }): Promise<PrivyServerWalletRecord | null> {

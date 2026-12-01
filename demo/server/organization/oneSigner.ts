@@ -40,12 +40,12 @@ export async function runOneSignerOrganization(
   log(`Created wallet ${org.walletId}, owned by a 1-of-1 key quorum.`);
 
   // 2. Propose the organization's party. Nothing is signed yet.
-  const proposal = await app.organization(org).proposeParty({
-    caller: ALICE,
+  const proposal = await app.organization(org, ALICE).propose({
+    kind: "party",
     partyHint: org.partyHint,
     ttlMs: 24 * HOUR,
   });
-  if (proposal.status !== "pending") throw new Error("Expected a proposal.");
+  if (proposal.kind !== "party") throw new Error("Expected a party ticket.");
 
   // 3. Alice signs in, her browser checks the ticket against Privy's intent, and she approves: the threshold is met,
   //    so the same call gets Privy's signature and allocates the party.
@@ -53,15 +53,16 @@ export async function runOneSignerOrganization(
   const checked = await checkPartyTicketInBrowser({
     privy: app.privy,
     org,
-    ticket: proposal.ticket,
+    ticket: proposal,
   });
   log(`Alice's browser checked: ${checked.description.title}.`);
-  const party = await app.organization(org).approveParty({
-    caller: ALICE,
-    ticket: proposal.ticket,
-    approval: { userId: ALICE.userId, jwt: aliceToken },
+  const party = await app.organization(org, ALICE).approve(proposal, {
+    userId: ALICE.userId,
+    jwt: aliceToken,
   });
-  if (party.status !== "allocated") throw new Error("Expected the party.");
+  if (party.state !== "executed" || party.kind !== "party") {
+    throw new Error("Expected the party.");
+  }
   log(`Allocated ${party.partyId} (${party.outcome}).`);
 
   // 4. The registrar offers the organization 100 tokens; Alice proposes accepting it and approves it.
@@ -72,31 +73,29 @@ export async function runOneSignerOrganization(
     proposer: ALICE,
     offer,
   });
-  const accepted = await app.organization(org).approveTransaction({
-    caller: ALICE,
-    ticket: mint.ticket,
-    approval: { userId: ALICE.userId, jwt: aliceToken },
+  const accepted = await app.organization(org, ALICE).approve(mint.ticket, {
+    userId: ALICE.userId,
+    jwt: aliceToken,
   });
-  if (accepted.status !== "executed") throw new Error("Expected execution.");
+  if (accepted.state !== "executed" || accepted.kind !== "transaction") {
+    throw new Error("Expected execution.");
+  }
   log(`${mint.summary.title}: executed as ${accepted.updateId}.`);
 
   // 5. Add a backup signer (Bob), so one lost login no longer loses the organization. Alice approves it at Privy;
   //    the app stores the new signers only once the SDK reports the change executed.
-  const change = await app.organization(org).proposeSigners({
-    ...app.signersOptions(ALICE),
-    to: {
-      threshold: 1,
-      userIds: [ALICE.userId, BOB.userId],
-      authorizationPublicKeysDer: [],
-    },
+  const change = await app.organization(org, ALICE).propose({
+    kind: "signers",
+    to: { threshold: 1, userIds: [ALICE.userId, BOB.userId] },
     ttlMs: 72 * HOUR,
   });
-  const changed = await app.organization(org).approveSigners({
-    ...app.signersOptions(ALICE),
-    ticket: change.ticket,
-    approval: { userId: ALICE.userId, jwt: aliceToken },
+  const changed = await app.organization(org, ALICE).approve(change, {
+    userId: ALICE.userId,
+    jwt: aliceToken,
   });
-  if (changed.status !== "executed") throw new Error("Expected the change.");
+  if (changed.state !== "executed" || changed.kind !== "signers") {
+    throw new Error("Expected the change.");
+  }
   app.adoptSigners(org, changed.keyQuorum);
   log(
     `Signers are now ${changed.keyQuorum.userIds.join(", ")} (1 of ${String(changed.keyQuorum.userIds.length)}); the party is still ${org.partyId}.`,

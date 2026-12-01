@@ -54,13 +54,15 @@ describe("the example app's checks", () => {
       userIds: [ALICE.userId, BOB.userId],
       threshold: 2,
     });
-    const proposal = await app.organization(org).proposeParty({
-      caller: ALICE,
+    const ticket = await app.organization(org, ALICE).propose({
+      kind: "party",
       partyHint: org.partyHint,
       ttlMs: 24 * HOUR,
     });
-    if (proposal.status !== "pending") throw new Error("Expected pending.");
-    return { app, org, ticket: proposal.ticket };
+    await expect(
+      app.organization(org, ALICE).status(ticket),
+    ).resolves.toMatchObject({ state: "pending" });
+    return { app, org, ticket };
   }
 
   it("refuses an approval by someone outside the quorum before Privy is asked", async () => {
@@ -68,13 +70,9 @@ describe("the example app's checks", () => {
     const authorize = vi.spyOn(app.privy, "authorizeIntent");
 
     await expect(
-      app.organization(org).approveParty({
-        caller: MALLORY,
-        ticket,
-        approval: {
-          userId: MALLORY.userId,
-          jwt: app.privy.signIn(MALLORY.userId),
-        },
+      app.organization(org, MALLORY).approve(ticket, {
+        userId: MALLORY.userId,
+        jwt: app.privy.signIn(MALLORY.userId),
       }),
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     expect(authorize).not.toHaveBeenCalled();
@@ -86,10 +84,9 @@ describe("the example app's checks", () => {
     const authorize = vi.spyOn(app.privy, "authorizeIntent");
 
     await expect(
-      app.organization(org).approveParty({
-        caller: MALLORY,
-        ticket,
-        approval: { userId: BOB.userId, jwt: app.privy.signIn(BOB.userId) },
+      app.organization(org, MALLORY).approve(ticket, {
+        userId: BOB.userId,
+        jwt: app.privy.signIn(BOB.userId),
       }),
     ).rejects.toMatchObject({ code: "POLICY_DENIED", rpcCode: 4100 });
     expect(authorize).not.toHaveBeenCalled();
@@ -101,13 +98,9 @@ describe("the example app's checks", () => {
     const open = vi.spyOn(app.privy, "createKeyQuorumUpdateIntent");
 
     await expect(
-      app.organization(org).proposeSigners({
-        ...app.signersOptions(ALICE),
-        to: {
-          threshold: 1,
-          userIds: [ALICE.userId],
-          authorizationPublicKeysDer: [],
-        },
+      app.organization(org, ALICE).propose({
+        kind: "signers",
+        to: { threshold: 1, userIds: [ALICE.userId] },
         ttlMs: 24 * HOUR,
       }),
     ).rejects.toMatchObject({ code: "MANAGED_POLICY_DENIED" });

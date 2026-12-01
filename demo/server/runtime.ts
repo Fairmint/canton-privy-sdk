@@ -136,8 +136,7 @@ export class SimulationRuntime {
     )
       .serverWallet(this.#managedWallet())
       .onboard({
-        allowCreate: true,
-        caller: managedAuth,
+        create: true,
         requestId: input.requestId,
         partyHint: input.partyHint,
         now: this.#now,
@@ -165,7 +164,6 @@ export class SimulationRuntime {
       .serverWallet(this.#managedWallet())
       .provider({
         partyId: input.partyId,
-        caller: managedAuth,
         now: this.#now,
       });
     const result = (await provider.request({
@@ -260,13 +258,14 @@ export class SimulationRuntime {
     return this.ledger.reset();
   }
 
-  #managedWallet(): CantonPrivyServerWalletSpec {
+  /** The managed wallet's spec. Its owner key is the app's, which the server's `privy` adapter names. */
+  #managedWallet(): CantonPrivyServerWalletSpec<SimulationAuth> {
     return {
       kind: "server",
       resourceKey: "local-demo-managed-party",
       displayName: "Local demo managed wallet",
-      authorizationKey: this.#authorizationKeys.get(),
       policy: managedPolicy,
+      auth: managedAuth,
     };
   }
 

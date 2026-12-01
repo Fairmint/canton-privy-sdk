@@ -15,6 +15,7 @@ import {
 
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import type {
+  PrivyAuthorizationKeyRef,
   PrivyIntentApproval,
   PrivyIntentRecord,
   PrivyIntentStatus,
@@ -22,6 +23,8 @@ import type {
   CantonPrivyServerWalletAdapter,
   PrivyServerWalletRecord,
 } from "@fairmint/canton-privy-sdk/server";
+
+import { InMemoryAuthorizationKeyStore } from "../inMemoryPrivy.js";
 
 /** A non-empty list of strings (Privy policy IDs). */
 type NonEmptyStrings = readonly [string, ...string[]];
@@ -70,9 +73,16 @@ export class InMemoryPrivyOrganizations implements CantonPrivyServerWalletAdapte
   readonly #intents = new Map<string, StoredIntent>();
   /** Access token to Privy user ID. */
   readonly #sessions = new Map<string, string>();
+  /** The app's authorization key, as `privyServerWallets(client, { authorizationKey })` holds it. */
+  readonly #appKey = new InMemoryAuthorizationKeyStore().get();
 
   constructor(options: { readonly now?: () => number } = {}) {
     this.#now = options.now ?? Date.now;
+  }
+
+  /** The app's authorization key, as `privyServerWallets` names it to the server. */
+  async appAuthorizationKey(): Promise<PrivyAuthorizationKeyRef> {
+    return this.#appKey;
   }
 
   /** A member signs in: their Privy access token, which only they hold. */

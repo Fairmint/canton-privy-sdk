@@ -35,6 +35,21 @@ export function intentSummary(intent: CantonPrivySigningIntent): IntentSummary {
       ],
     };
   }
+  if (intent.kind === "delegation") {
+    return {
+      title: "Let this app sign for you",
+      rows: [
+        ["Wallet", intent.address],
+        ["App signer", intent.signerId],
+        [
+          "Privy policy",
+          intent.policyIds.length === 0
+            ? "The wallet's own policies"
+            : intent.policyIds.join(", "),
+        ],
+      ],
+    };
+  }
   const [command, ...more] = intent.commands;
   if (more.length > 0) {
     return {
