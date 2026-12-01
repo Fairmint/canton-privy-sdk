@@ -6,6 +6,7 @@
 import { PreparedTransaction } from "@canton-network/core-ledger-proto";
 import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
 import type { CantonHashingScheme } from "@fairmint/canton-privy-sdk/server";
+import { base64ToBytes, bytesToBase64 } from "../src/base64.js";
 
 const TEMPLATE_ID = {
   packageId: "ab".repeat(32),
@@ -103,7 +104,7 @@ export async function encodePreparedTransaction(input: {
     input.hashingSchemeVersion,
   );
   return {
-    preparedTransaction: Buffer.from(bytes).toString("base64"),
+    preparedTransaction: bytesToBase64(bytes),
     preparedTransactionHashHex: Array.from(hash, (byte) =>
       byte.toString(16).padStart(2, "0"),
     ).join(""),
@@ -116,7 +117,7 @@ export function decodePreparedTransactionNote(
   preparedTransaction: string,
 ): string {
   const decoded = PreparedTransaction.fromBinary(
-    Buffer.from(preparedTransaction, "base64"),
+    base64ToBytes(preparedTransaction),
   );
   const node = decoded.transaction?.nodes[0]?.versionedNode;
   const create =
