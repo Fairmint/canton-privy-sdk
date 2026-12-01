@@ -59,6 +59,15 @@ const packages = new URL(
 );
 const headers = { authorization: `Bearer ${token}` };
 const dar = await readFile(darPath);
+// A DAR is a zip whose entry names are stored uncompressed; its main DALF is
+// `<name>-<version>-<package id>/<name>-<version>-<package id>.dalf`. Refuse any other file before uploading, so a
+// participant that already lists the package cannot make a wrong DAR look uploaded.
+const mainDalf = `canton-privy-note-0.1.0-${PACKAGE_ID}/canton-privy-note-0.1.0-${PACKAGE_ID}.dalf`;
+if (!dar.includes(Buffer.from(mainDalf))) {
+  fail(
+    `${darPath} is not canton-privy-note 0.1.0 with package id ${PACKAGE_ID}.`,
+  );
+}
 
 const upload = await fetch(packages, {
   method: "POST",

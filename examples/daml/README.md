@@ -75,6 +75,7 @@ node examples/daml/upload.mjs path/to/canton-privy-note-0.1.0.dar
 - DevNet: the validator operator's Ledger JSON API URL (`https://`) and a token from its identity provider with
   participant-admin rights.
 
-Pass the release asset or `build.sh`'s output. `POST /v2/packages` uploads and vets the package; the script then checks
-that `GET /v2/packages` lists the id in `package-id`, so a different DAR fails.
+Pass the release asset or `build.sh`'s output. The script first checks that the DAR's main package is the id in
+`package-id` (it refuses any other file), then `POST /v2/packages` uploads and vets it, and the script checks that
+`GET /v2/packages` lists that id.
 It sends the token only over `https://` or to `localhost`.
