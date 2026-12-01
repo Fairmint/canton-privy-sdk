@@ -164,12 +164,12 @@ export function createManagedSeam(
     },
     async sign({ bytes, intent, expiresAtMs, signal, recheck }) {
       throwIfAborted(signal, "raw-sign");
-      if (intent.kind === "delegation") {
-        // A grant is the user's browser action; a server seam never signs one.
+      if (intent.kind === "delegation" || intent.kind === "export") {
+        // A grant or a key export is the user's browser action; a server seam never signs one.
         throw new CantonPrivyError(
           "INVALID_SIGNING_REQUEST",
           "input",
-          "A server wallet does not sign signer grants.",
+          "A server wallet does not sign signer grants or key exports.",
         );
       }
       recheck();

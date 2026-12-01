@@ -42,6 +42,10 @@ export {
   type PrivySignerInput,
 } from "./browser/server-signer.js";
 export {
+  exportCantonPrivyKey,
+  type ExportCantonPrivyKeyOptions,
+} from "./browser/export.js";
+export {
   createCantonPrivyBrowserSigner,
   type CreateCantonPrivyBrowserSignerOptions,
 } from "./browser/signer.js";

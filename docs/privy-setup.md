@@ -87,6 +87,9 @@ Name limits: a policy name is at most 100 characters, a rule name at most 50. Pr
 raw signing (a refusal is `PRIVY_POLICY_DENIED`, never retried). Let a quorum own an organization's policy, so the
 app's key alone can never loosen it.
 
+Exporting a key (`exportCantonPrivyKey` in the browser, `exportPrivyCantonKey` on the server) needs a policy that allows
+`exportPrivateKey`, attached deliberately; an export is a security event. See [Exporting a key](recovery.md#exporting-a-key).
+
 ## Key quorums
 
 An organization's wallet is owned by a key quorum: Privy users, optionally P-256 keys, and a threshold.

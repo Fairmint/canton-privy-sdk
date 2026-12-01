@@ -317,6 +317,14 @@ options)` over DA's wallet SDK); a key-quorum wallet a `CantonPrivyQuorumSigner`
   that key alone owns, `{ anyOwner: true }` any canton wallet (a user's or a quorum's included) as an explicit choice.
 - The key-quorum signer reports a reused intent's own expiry (it may close up to the 30-second skew earlier) and reuses
   only one that still leaves the quorum its minimum minute to approve.
+- Key export (docs/recovery.md, "Exporting a key"): `/browser`'s `exportCantonPrivyKey({ wallet, exportWallet, confirm })`
+  asks the app's `confirm` with a new `export` intent, then opens Privy's export modal (`useExportWallet()` from
+  `@privy-io/react-auth/extended-chains`); the key never reaches the app. `/privy-node`'s
+  `exportPrivyCantonKey({ client, appId, authorizationKey, walletId, recipient })` signs and sends
+  `POST /v1/wallets/:id/export` itself and returns the key HPKE-encrypted to the caller's P-256 recipient
+  (`PRIVY_KEY_EXPORT_HPKE_SUITE`), never decrypting it. `PrivyNodeWallets` adds `_export`, `PrivyNodeUtils` an optional
+  `requestSigner`. Both need a Privy policy that allows `exportPrivateKey` (`createPrivyCantonPolicy` denies it); a
+  managed wallet's seam refuses an `export` intent.
 
 ### Developer experience
 

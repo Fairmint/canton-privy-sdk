@@ -50,6 +50,15 @@ export function intentSummary(intent: CantonPrivySigningIntent): IntentSummary {
       ],
     };
   }
+  if (intent.kind === "export") {
+    return {
+      title: "Export your private key",
+      rows: [
+        ["Wallet", intent.address],
+        ["After export", "Treat this wallet as exposed: move your assets"],
+      ],
+    };
+  }
   const [command, ...more] = intent.commands;
   if (more.length > 0) {
     return {

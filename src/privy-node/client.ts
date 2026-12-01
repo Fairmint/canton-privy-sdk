@@ -4,6 +4,7 @@
  */
 
 import type {
+  AuthorizationContext,
   IntentResponse,
   KeyQuorum,
   Policy,
@@ -25,6 +26,8 @@ import type {
   UserCreateParams,
   UserGetByEmailAddressParams,
   UserPregenerateWalletsParams,
+  WalletExportParams,
+  WalletExportResponseBody,
   WalletGetParams,
   WalletListParams,
   WebhookPayload,
@@ -64,6 +67,15 @@ export interface PrivyNodeWallets {
     walletId: string,
     input: PrivyWalletsService.RawSignInput,
   ): PromiseLike<{ readonly encoding: string; readonly signature: string }>;
+  /**
+   * `POST /v1/wallets/:id/export` as sent (the authorization signature in the body's header params): the key encrypted
+   * to the given HPKE recipient. `exportPrivateKey` is not used: it decrypts the key in this process.
+   */
+  _export(
+    walletId: string,
+    params: WalletExportParams,
+    options?: PrivyNodeRequestOptions,
+  ): PromiseLike<WalletExportResponseBody>;
 }
 
 /** `client.keyQuorums()`. */
@@ -166,11 +178,21 @@ export interface PrivyNodeRequestFormatter {
   ): Uint8Array;
 }
 
+/** `client.utils().requestSigner()`: Privy's authorization signatures of a request, from an authorization context. */
+export interface PrivyNodeRequestSigner {
+  generateAuthorizationSignatures(input: {
+    authorizationContext: AuthorizationContext;
+    input: WalletApiRequestSignatureInput;
+  }): Promise<string[]>;
+}
+
 /** `client.utils()`. */
 export interface PrivyNodeUtils {
   auth(): PrivyNodeAuth;
   /** Used only to build approvals by signature (`intentAuthorizationRequest`). */
   requestFormatter?(): PrivyNodeRequestFormatter;
+  /** Used only to sign a key export (`exportPrivyCantonKey`), whose request the SDK sends itself. */
+  requestSigner?(): PrivyNodeRequestSigner;
 }
 
 /** `client.webhooks()`: synchronous svix verification (Privy's `InvalidWebhookError` on a bad signature or stale time). */

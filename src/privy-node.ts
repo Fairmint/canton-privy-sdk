@@ -32,6 +32,7 @@ export type {
   PrivyNodePolicies,
   PrivyNodeRequestFormatter,
   PrivyNodeRequestOptions,
+  PrivyNodeRequestSigner,
   PrivyNodeUsers,
   PrivyNodeUtils,
   PrivyNodeWallets,
@@ -61,6 +62,12 @@ export {
   type ArchivePrivyCantonWalletOwner,
   type PrivyArchivedCantonWallet,
 } from "./privy-node/archive.js";
+export {
+  exportPrivyCantonKey,
+  type ExportPrivyCantonKeyOptions,
+  PRIVY_KEY_EXPORT_HPKE_SUITE,
+  type PrivyCantonKeyExport,
+} from "./privy-node/export.js";
 export {
   listPrivyCantonWallets,
   type ListPrivyCantonWalletsOptions,

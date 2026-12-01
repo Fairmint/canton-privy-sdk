@@ -21,6 +21,9 @@ import { fromHex, toHex, type TestKey } from "./index.js";
 export const APP_ID = "test-app";
 export const APP_SECRET = "privy-app-secret-0123456789abcdef-never-logged";
 export const API_URL = "https://privy.test";
+/** The private key the fake's export hands out (sealed to the recipient), so a test can find any leak of it. */
+export const FAKE_EXPORTED_KEY =
+  "fake-exported-ed25519-private-key-0123456789abcdef";
 export const BASIC = `Basic ${btoa(`${APP_ID}:${APP_SECRET}`)}`;
 
 export interface RecordedRequest {
@@ -653,6 +656,62 @@ export function createFakePrivyApi(key: TestKey) {
         },
         expires_at: Date.now() + 60 * 60_000,
         wallets: [],
+      });
+    }
+    const exportMatch = /^\/v1\/wallets\/([^/]+)\/export$/u.exec(request.path);
+    if (request.method === "POST" && exportMatch) {
+      const walletId = decodeURIComponent(exportMatch[1] ?? "");
+      const owned = ownerOf(walletId);
+      if (!owned || owned.wallet.archived_at != null) {
+        return json(404, { error: "Not found" });
+      }
+      const recipient = body?.recipient_public_key;
+      if (body?.encryption_type !== "HPKE" || typeof recipient !== "string") {
+        return json(400, { error: "Invalid export request" });
+      }
+      // Only the owner quorum may export (an additional signer may not), over the request as sent.
+      const payload = formatRequestForAuthorizationSignature({
+        version: 1,
+        method: "POST",
+        url,
+        body,
+        headers: {
+          "privy-app-id": APP_ID,
+          ...(headers.get("privy-request-expiry")
+            ? { "privy-request-expiry": headers.get("privy-request-expiry")! }
+            : {}),
+        },
+      });
+      const header = headers.get("privy-authorization-signature") ?? "";
+      if (
+        signersOf(owned.quorum, payload, header).size <
+        (owned.quorum.authorization_threshold ?? 1)
+      ) {
+        return json(401, { error: "Invalid signature" });
+      }
+      const denied = owned.wallet.policy_ids.some((policyId) =>
+        (
+          (policies.get(policyId)?.rules ?? []) as {
+            method?: unknown;
+            action?: unknown;
+          }[]
+        ).some(
+          (rule) =>
+            rule.method === "exportPrivateKey" && rule.action === "DENY",
+        ),
+      );
+      if (denied) {
+        return json(400, {
+          code: "policy_violation",
+          error: `Policy violation: export of ${FAKE_EXPORTED_KEY}`,
+        });
+      }
+      owned.wallet.exported_at = Date.now();
+      const sealed = await hpkeSeal(recipient, FAKE_EXPORTED_KEY);
+      return json(200, {
+        encryption_type: "HPKE",
+        encapsulated_key: sealed.encapsulatedKey,
+        ciphertext: sealed.ciphertext,
       });
     }
     const signMatch = /^\/v1\/wallets\/([^/]+)\/raw_sign$/u.exec(request.path);

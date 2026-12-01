@@ -68,6 +68,15 @@ export type CantonPrivySigningIntent =
       readonly signerId: string;
       /** The Privy policies the app's signer is held to instead of the wallet's own (`override_policy_ids`); may be empty. */
       readonly policyIds: readonly string[];
+    }
+  | {
+      /**
+       * Showing the user their wallet's private key in Privy's export modal (`exportCantonPrivyKey`). Nothing is signed;
+       * once the key leaves Privy, the wallet is treated as compromised: the server refuses it as a delegated wallet.
+       */
+      readonly kind: "export";
+      /** The user's Privy `canton` address: its key's Canton fingerprint. */
+      readonly address: string;
     };
 
 /** One labelled line of an approval prompt, for an app's own dialog. */
@@ -201,6 +210,7 @@ export function describeCantonPrivySigningIntent(
   }
   if (intent.kind === "delegation")
     return describeDelegation(intent, show, marks);
+  if (intent.kind === "export") return describeExport(intent, show, marks);
   if (intent.kind === "party") {
     return prompt(
       "Create Canton party",
@@ -403,6 +413,30 @@ function describeDelegation(
       },
     ],
     "Allow",
+    marks,
+  );
+}
+
+/**
+ * The export of the wallet's private key. TODO(H2): copy is H3's minimal proposal (title, summary, lines); the
+ * describer's owner may reword it.
+ */
+function describeExport(
+  intent: Extract<CantonPrivySigningIntent, { readonly kind: "export" }>,
+  show: Show,
+  marks: Marks,
+): CantonPrivyIntentDescription {
+  return prompt(
+    "Export your private key",
+    "Privy will show this wallet's private key. Anyone who sees it can sign for your Canton party and move what it holds. Treat the wallet as exposed afterwards: move your assets to a new wallet.",
+    [
+      { label: "Wallet", value: show(intent.address) },
+      {
+        label: "After export",
+        value: "The app's server no longer signs with this wallet",
+      },
+    ],
+    "Show private key",
     marks,
   );
 }

@@ -202,7 +202,8 @@ members, or a backup member that is a key in your custody. See [Recovery](recove
 
 `wallet.private_key_export` or `wallet.archived` on a server or organization wallet means its key left Privy's custody
 or the SDK can no longer sign with it. Treat both as security incidents: page someone, stop proposing, and follow
-[Recovery](recovery.md). `createPrivyCantonPolicy` denies `exportPrivateKey`, so neither should happen.
+[Recovery](recovery.md). `createPrivyCantonPolicy` denies `exportPrivateKey`, so an export happens only after someone
+attached a policy that allows it (`exportPrivyCantonKey`, [Exporting a key](recovery.md#exporting-a-key)).
 
 ## Approvals
 

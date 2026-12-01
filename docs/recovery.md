@@ -14,19 +14,89 @@ A party the SDK onboards is an external party whose namespace is the wallet key'
 - **The key cannot change.** There is no key rotation for an external party's namespace. Lose the key and the party,
   and what it holds, are lost. Leak the key and someone else can sign for the party.
 
+## Exporting a key
+
+Export is the last resort, for moving a party's assets out by hand or to custody outside Privy. The party survives
+an export: its namespace is the key's fingerprint, and whoever holds the exported key can sign for it. What changes is
+the wallet: once the key leaves Privy's custody, Privy's policies and the SDK's policy hooks no longer stand between the
+key and a signature, so the SDK treats the wallet as compromised.
+
+**Export needs a policy that allows it.** `createPrivyCantonPolicy` always denies `exportPrivateKey` (there is no option
+to turn that off), so Privy refuses an export of a wallet under it (`PRIVY_POLICY_DENIED`). To export, the wallet's
+owner must first attach a policy that allows `exportPrivateKey`, deliberately, as its own reviewed step.
+
+**A user's own wallet**, from the browser: `exportCantonPrivyKey` from `/browser`, over `useExportWallet()` from
+`@privy-io/react-auth/extended-chains`. It asks the app's `confirm` with an `export` intent (describe it with
+`describeCantonPrivySigningIntent`), then opens Privy's export modal. The key is shown in Privy's iframe on Privy's
+domain: neither the app nor the SDK ever sees it.
+
+```ts
+import { useExportWallet } from "@privy-io/react-auth/extended-chains";
+import { exportCantonPrivyKey } from "@fairmint/canton-privy-sdk/browser";
+
+const { exportWallet } = useExportWallet();
+await exportCantonPrivyKey({ wallet, exportWallet, confirm });
+```
+
+**A server or organization wallet**, from the server: `exportPrivyCantonKey` from `/privy-node`. The key is encrypted
+with HPKE (RFC 9180, `PRIVY_KEY_EXPORT_HPKE_SUITE`: DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, ChaCha20Poly1305, no `info`
+and no AAD) to a recipient key you supply. The SDK signs the request with the owner's authorization key, sends it
+itself and returns only Privy's ciphertext: it never decrypts the key, so the key is never in the server's memory in the
+clear. Keep the recipient's private key where you will decrypt (a KMS, an offline machine), never next to the server.
+
+```ts
+import { exportPrivyCantonKey } from "@fairmint/canton-privy-sdk/privy-node";
+
+const exported = await exportPrivyCantonKey({
+  client, // new PrivyClient({ appId, appSecret })
+  appId: process.env.PRIVY_APP_ID!,
+  authorizationKey: process.env.PRIVY_AUTHORIZATION_KEY!, // the wallet's owner
+  walletId,
+  recipient: { publicKeyDer: recipientSpkiBase64 }, // P-256 SPKI DER, base64
+});
+// exported: { walletId, address, suite, encapsulatedKey, ciphertext }, all base64
+```
+
+Decrypt where the recipient key lives, for example with `@hpke/core` and `@hpke/chacha20poly1305` (the SDK does not
+ship a decrypt helper, so it needs neither at runtime):
+
+```ts
+const suite = new CipherSuite({
+  kem: new DhkemP256HkdfSha256(),
+  kdf: new HkdfSha256(),
+  aead: new Chacha20Poly1305(),
+});
+const recipient = await suite.createRecipientContext({
+  recipientKey,
+  enc: base64ToBytes(exported.encapsulatedKey),
+});
+const privateKey = new TextDecoder().decode(
+  await recipient.open(base64ToBytes(exported.ciphertext)),
+);
+```
+
+`exportPrivyCantonKey` refuses before anything is exported: a wallet Privy does not have or that is archived
+(`NO_CANTON_WALLET`), a wallet of another chain (`WALLET_KIND_UNSUPPORTED`), a recipient that is not a P-256 SPKI key or
+another malformed option (`INVALID_SIGNING_REQUEST`). Privy refusing the key's signature (the key does not own the wallet
+alone; an organization's quorum wallet needs its members) is `WALLET_OWNERSHIP_MISMATCH`. Pass `apiUrl` when the
+`PrivyClient` was built with one: the URL is part of what the key signs. No error carries the key, the signature, the
+ciphertext or Privy's message.
+
 ## A key was exported
 
-Privy lets the wallet's owner export a key unless a policy denies it. `createPrivyCantonPolicy` always denies
-`exportPrivateKey`, and the SDK has no export helper.
-
-If a key was exported anyway (Privy sends `wallet.private_key_export`):
+An export of a server or organization wallet is a security event, planned or not: Privy sends
+`wallet.private_key_export`. Page someone (see [Security alerts](organizations.md#security-alerts)).
 
 - The party still exists and still holds its assets.
-- The SDK no longer treats the wallet as safe: the key is outside Privy's custody, so a policy hook no longer stands
-  between the key and a signature. Stop signing with it through the SDK (remove it from your configuration).
+- **The SDK refuses the wallet from then on.** It reads Privy's `exported_at`: a server or organization wallet, and a
+  user's wallet the server signs for as a delegated wallet, whose key was ever exported is refused
+  (`WALLET_OWNERSHIP_MISMATCH`) before anything is signed, and is never replaced by a new key (a new key is a new
+  party). A user's own browser signature still works: Privy's browser wallet carries no export mark, and the user holds
+  the key anyway.
 - Move the assets to a new party whose key never left Privy as soon as possible. Sign that transfer with the exported
   key, outside the SDK. Assume whoever holds the export can move them first.
-- Do not delete the old party's record: you need its ID for the audit trail and for anything sent to it later.
+- Do not delete the old party's record: you need its ID for the audit trail and for anything sent to it later. Archive
+  the Privy wallet once its assets are moved (below).
 
 `wallet.archived` is the same alarm for the SDK: an archived wallet cannot sign. Restore it in Privy if the archive was
 a mistake; otherwise treat it as a lost key.
