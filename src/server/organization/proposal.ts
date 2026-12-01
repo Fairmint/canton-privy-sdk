@@ -42,7 +42,7 @@ import {
   type OrganizationTokenActionRequest,
 } from "./token-actions.js";
 
-/** The most commands one organization submission carries (an action proposal carries exactly one). */
+/** The most commands read from a submission's input; past one, a proposal is refused as unsupported for now. */
 export const MAX_ORGANIZATION_COMMANDS = 8;
 
 /** What a proposal is checked against: the organization's party and declared actions, the clock and the ledger. */
@@ -272,7 +272,7 @@ function readSubmission(value: unknown): {
     value["commands"].length > MAX_ORGANIZATION_COMMANDS
   ) {
     throw invalid(
-      `submission takes { commands (1 to ${String(MAX_ORGANIZATION_COMMANDS)} Ledger API commands), disclosedContracts? }.`,
+      "submission takes { commands (one Ledger API command), disclosedContracts? }.",
     );
   }
   const commands: Cip103Command[] = [];

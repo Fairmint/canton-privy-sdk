@@ -47,7 +47,7 @@ made. The SDK reads the command with `parseCantonTokenCommand` and refuses it be
 - `POLICY_DENIED` when the action is not in the organization's `actions`. The list is checked again at execute, so
   removing an action fails the proposals still pending.
 
-A raw `{ kind: "transaction", submission }` (no `action`, 1 to 8 commands) is for the app's own templates. It is judged
+A raw `{ kind: "transaction", submission }` (no `action`, one command: more are refused as `UNSUPPORTED_TRANSACTION` for now) is for the app's own templates. It is judged
 by the server's command policy only; a CNTN command there is refused: propose it as its action.
 
 Accepting a CNTN mint offer with node-sdk (`wallet.prepare` comes with node-sdk's next release):

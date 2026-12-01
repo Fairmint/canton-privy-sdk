@@ -239,6 +239,7 @@ gone (use `privyServerWallets`). Stored tickets gain `kind` and `version: 1`.
   whose signatures are pending intents, returned only when their approvals meet the wallet's current owner quorum.
 - `privySigningDriverMethods(...)`: a Wallet Gateway signing driver's nine methods, structurally
   `@canton-network/core-signing-lib` 1.18's `Methods` (type-tested). `getKeys` refuses rather than answer a partial list.
+  An `extraParams.hashingSchemeVersion` it does not know is refused (`INVALID_SIGNING_REQUEST`), never read as unset.
 - `exportPrivyCantonKey({ client, appId, authorizationKey, walletId, recipient })` returns a wallet's key
   HPKE-encrypted to the caller's P-256 recipient (`PRIVY_KEY_EXPORT_HPKE_SUITE`), never decrypting it.
 - `PrivyNodeClient` is split per service and covers wallets, key quorums, intents (including the change intents and
@@ -269,8 +270,8 @@ auth })`, the user's own wallet the app's key quorum may sign for, checked exact
 additionalSignerIds? }`); `auth` is the caller acting now; `authorizeSigners` and `authorizeChange` are the app's
   deny-by-default policies; `actions` the declared token actions (default `CNTN_TOKEN_ACTIONS`; only CNTN today).
 - `propose` takes `kind: "transaction"` (a token action, `CantonTokenActionRequest`, with the one command the app's
-  builder made, read back and matched to the action and party, else `SUBMISSION_MISMATCH`; or a raw submission judged
-  by the command policy), `"party"`, `"signers"` (`to: { userIds, publicKeysDer?, threshold }`) or `"change"` (the
+  builder made, read back and matched to the action and party, else `SUBMISSION_MISMATCH`; or a raw submission of one
+  command judged by the command policy, more refused as `UNSUPPORTED_TRANSACTION` for now), `"party"`, `"signers"` (`to: { userIds, publicKeysDer?, threshold }`) or `"change"` (the
   wallet's owner with `confirmOwnerChange: true`, its additional signers, a policy or one rule, through Privy's change
   intents; checked against the quorum and policies Privy holds first). Approval windows follow the action
   (`deadline({ type, executeBefore? })` for transfers and burns; an offer's own deadline for accepts and rejects) and

@@ -505,10 +505,20 @@ export function privySigningDriverMethods(
       // hashes under V3 to another hash, while a V3 one (with a max record time) does not hash under V2 at all.
       // Accepted exposure: with no scheme named, the gateway (which prepared the transaction) chooses it, so a V2
       // transaction, with no ledger-enforced expiry, is signed. Pass `extraParams.hashingSchemeVersion` to pin one.
+      // A named scheme the SDK does not know is refused: a misspelt pin never falls back to V2.
       const given = extra["hashingSchemeVersion"];
-      const schemes = isHashingScheme(given)
-        ? [given]
-        : (["HASHING_SCHEME_VERSION_V3", "HASHING_SCHEME_VERSION_V2"] as const);
+      if (given !== undefined && !isHashingScheme(given)) {
+        throw invalid(
+          "extraParams.hashingSchemeVersion must be HASHING_SCHEME_VERSION_V2 or HASHING_SCHEME_VERSION_V3.",
+        );
+      }
+      const schemes =
+        given === undefined
+          ? ([
+              "HASHING_SCHEME_VERSION_V3",
+              "HASHING_SCHEME_VERSION_V2",
+            ] as const)
+          : [given];
       let signed: string | CantonPrivyPendingSignature | undefined;
       let last: unknown;
       for (const scheme of schemes) {

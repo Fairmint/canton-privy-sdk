@@ -3220,11 +3220,12 @@ describe("server.organization(spec)", () => {
 
   it("refuses a raw submission of more commands than the server prepares, before anything is asked", async () => {
     const env = await setup();
+    // The type takes one command; a caller past the types still gets a refusal, never the first command alone.
     await expect(
       orgFor(env, ALICE).propose({
         kind: "transaction",
         submission: {
-          commands: [appCommand("00d1"), appCommand("00d2")],
+          commands: [appCommand("00d1"), appCommand("00d2")] as never,
         },
       }),
     ).rejects.toMatchObject({ code: "UNSUPPORTED_TRANSACTION" });
@@ -3232,7 +3233,7 @@ describe("server.organization(spec)", () => {
       orgFor(env, ALICE).propose({
         kind: "transaction",
         submission: {
-          commands: Array.from({ length: 9 }, () => appCommand()),
+          commands: Array.from({ length: 9 }, () => appCommand()) as never,
         },
       }),
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });

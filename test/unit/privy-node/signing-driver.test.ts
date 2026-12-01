@@ -280,6 +280,28 @@ describe("privySigningDriverMethods", () => {
     expect(s.api.calls("POST", /\/raw_sign$/u)).toHaveLength(0);
   });
 
+  it("refuses a hashing scheme it does not know rather than fall back to V2, signing nothing", async () => {
+    const s = await setup();
+    const key = await s.alice.createKey({ name: "main" });
+    if ("error" in key) throw new Error(key.error);
+    const tx = await buildPreparedTransaction({
+      partyId: s.key.partyId,
+      commandId: "cmd-1",
+    });
+    for (const hashingSchemeVersion of ["V3", 3, null]) {
+      await expect(
+        s.alice.signTransaction({
+          tx: tx.preparedTransaction,
+          txHash: tx.preparedTransactionHashHex,
+          keyIdentifier: { id: key.id },
+          extraParams: { hashingSchemeVersion },
+        }),
+      ).resolves.toMatchObject({ error: "INVALID_SIGNING_REQUEST" });
+    }
+    expect(s.policy.authorize).not.toHaveBeenCalled();
+    expect(s.api.calls("POST", /\/raw_sign$/u)).toHaveLength(0);
+  });
+
   it("refuses a hash it cannot recompute and another party's transaction, signing nothing", async () => {
     const s = await setup();
     const key = await s.alice.createKey({ name: "main" });

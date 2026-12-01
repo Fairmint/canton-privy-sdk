@@ -180,7 +180,8 @@ export interface CantonPrivyOrganizationSignersTarget {
  *   command the app's builder made for it (node-sdk, wallet-sdk, or any other). The command must be exactly that action
  *   for the organization's party (`SUBMISSION_MISMATCH` otherwise) and the action one of the declared ones
  *   (`POLICY_DENIED`); the approval window follows the action's deadline (see {@link CantonPrivyOrganization.deadline}).
- * - `transaction` without `action`: a raw submission of 1 to 8 commands, judged by the server's command policy only; a CNTN token
+ * - `transaction` without `action`: a raw submission of one command (more are refused as `UNSUPPORTED_TRANSACTION` for
+ *   now), judged by the server's command policy only; a CNTN token
  *   command is refused there (`POLICY_DENIED` when undeclared, else `SUBMISSION_MISMATCH`): propose it as its action.
  * - `party`: the organization's party (`partyHint` defaults to the spec's `partyId`'s).
  * - `signers`: a change of the signers to `to` (users, keys and threshold), approved by the current signers.
@@ -208,8 +209,8 @@ export type CantonPrivyOrganizationProposeOptions =
           readonly kind: "transaction";
           readonly action?: undefined;
           readonly submission: {
-            /** 1 to 8 commands. */
-            readonly commands: readonly Cip103Command[];
+            /** One command: an organization submission prepares one command for now. */
+            readonly commands: readonly [Cip103Command];
             readonly disclosedContracts?: readonly Cip103DisclosedContract[];
           };
           readonly ttlMs?: number;
