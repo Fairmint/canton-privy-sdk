@@ -2,6 +2,8 @@
  * Records the DevNet evidence: reads the steps' update ids from the page's log (its `EVIDENCE {...}` lines, saved with
  * "Download the log") or from arguments, confirms each on the ledger through the row's own wiring (and on Scan where the
  * update is public), and writes evidence.json with one row per step: `{ step, walletKind, updateId, wiring, ... }`.
+ * A party step's update id is the topology update that hosted the party on the participant: the page logs none (the
+ * allocation answers the party only), so this finds it in the participant's update stream (scripts/topology-update.ts).
  *
  * It never signs or submits anything: every ledger step was approved and signed by the user's Privy wallet in the page
  * (or, for extra rows only, by a server wallet). A `server` row never fills a user-approved step.
@@ -22,6 +24,10 @@ import {
   type ReferenceEnv,
 } from "../env.js";
 import { ledgerApiFor } from "../ledger-clients.js";
+import {
+  findPartyTopologyUpdate,
+  readPrunedOffset,
+} from "./topology-update.js";
 
 const STEPS = [
   "party-allocation",
@@ -40,7 +46,7 @@ const REQUIRED_USER_STEPS: readonly Step[] = [
   "cc-send",
   "non-cc-choice",
 ];
-/** Steps whose update Scan shows (Amulet moves); a party allocation has no update id. */
+/** Steps whose update Scan shows (Amulet moves); a party's topology update is the participant's, not Scan's. */
 const SCAN_STEPS: readonly Step[] = ["cc-receive", "cc-send", "cc-send-accept"];
 
 interface InputRow {
@@ -48,8 +54,17 @@ interface InputRow {
   readonly walletKind: "user" | "server";
   readonly wiring: LedgerClientKind;
   readonly partyId: string;
-  /** Null for a party allocation, which the participant answers with the party, not an update. */
+  /**
+   * The step's update. Null on input for a party step (the allocation answers the party, not an update): the recorder
+   * fills in the topology update that hosted the party. Given on a party step, it must be that update.
+   */
   readonly updateId: string | null;
+  /**
+   * A party step only, optional: the ledger end read before the allocation, so the topology lookup starts there. Without
+   * it the lookup starts at the participant's pruning offset (the participant filters the party's events, and the scan
+   * is bounded).
+   */
+  readonly allocatedAfter?: number;
   /**
    * A party step's onboarding outcome as the page logged it (`created`, `already-existed` or `recovered`). Only a
    * `created` party-allocation row shows that this wiring allocated the party.
@@ -78,6 +93,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function parseRow(value: unknown, where: string): InputRow {
   if (!isRecord(value)) throw new Error(`${where}: not an object.`);
   const { step, walletKind, wiring, partyId, updateId, outcome } = value;
+  const allocatedAfter =
+    typeof value["allocatedAfter"] === "string"
+      ? Number(value["allocatedAfter"])
+      : value["allocatedAfter"];
   if (!STEPS.includes(step as Step)) throw new Error(`${where}: unknown step.`);
   if (walletKind !== "user" && walletKind !== "server") {
     throw new Error(`${where}: walletKind must be user or server.`);
@@ -103,6 +122,19 @@ function parseRow(value: unknown, where: string): InputRow {
       `${where}: outcome is ${PARTY_OUTCOMES.join(", ")} on a party step only.`,
     );
   }
+  if (
+    allocatedAfter !== undefined &&
+    !(
+      partyStep &&
+      typeof allocatedAfter === "number" &&
+      Number.isSafeInteger(allocatedAfter) &&
+      allocatedAfter >= 0
+    )
+  ) {
+    throw new Error(
+      `${where}: allocatedAfter is an offset, on a party step only.`,
+    );
+  }
   return {
     step: step as Step,
     walletKind,
@@ -110,6 +142,7 @@ function parseRow(value: unknown, where: string): InputRow {
     partyId,
     updateId: typeof updateId === "string" ? updateId : null,
     ...(outcome !== undefined ? { outcome: outcome as PartyOutcome } : {}),
+    ...(typeof allocatedAfter === "number" ? { allocatedAfter } : {}),
   };
 }
 
@@ -155,11 +188,15 @@ function readArgs(args: readonly string[]): {
   return { rows, out };
 }
 
-/** The party is on the participant (a party allocation has no update to look up). */
+/**
+ * The party is on the participant, and the topology update that hosted it (found from `allocatedAfter`, else from the
+ * pruning offset). The row's update id is that update's; a given one must match it.
+ */
 async function confirmParty(
   ledger: CantonLedgerApi,
-  partyId: string,
-): Promise<EvidenceRow["ledger"]> {
+  row: InputRow,
+): Promise<{ ledger: EvidenceRow["ledger"]; updateId: string | null }> {
+  const { partyId } = row;
   const answer = await ledger.request(
     {
       method: "ledgerApi",
@@ -175,11 +212,54 @@ async function confirmParty(
     isRecord(answer) && Array.isArray(answer["partyDetails"])
       ? answer["partyDetails"]
       : [];
-  return details.some(
-    (detail: unknown) => isRecord(detail) && detail["party"] === partyId,
-  )
-    ? { confirmed: true }
-    : { confirmed: false, reason: "The participant does not list the party." };
+  if (
+    !details.some(
+      (detail: unknown) => isRecord(detail) && detail["party"] === partyId,
+    )
+  ) {
+    return {
+      ledger: {
+        confirmed: false,
+        reason: "The participant does not list the party.",
+      },
+      updateId: row.updateId,
+    };
+  }
+  const found = await findPartyTopologyUpdate(ledger, {
+    partyId,
+    beginExclusive: row.allocatedAfter ?? (await readPrunedOffset(ledger)),
+  });
+  if (found.status !== "found") {
+    return {
+      ledger: {
+        confirmed: false,
+        reason:
+          found.status === "bounded"
+            ? `No topology update hosting the party up to offset ${String(found.scannedTo)} (the lookup is bounded): pass allocatedAfter.`
+            : "No topology update hosting the party in the participant's update stream.",
+      },
+      updateId: row.updateId,
+    };
+  }
+  if (row.updateId !== null && row.updateId !== found.updateId) {
+    return {
+      ledger: {
+        confirmed: false,
+        reason: "The party's topology update is not the row's update id.",
+      },
+      updateId: row.updateId,
+    };
+  }
+  return {
+    ledger: {
+      confirmed: true,
+      offset: found.offset,
+      ...(found.recordTime !== undefined
+        ? { recordTime: found.recordTime }
+        : {}),
+    },
+    updateId: found.updateId,
+  };
 }
 
 /** The update exists on the ledger, as `partyId` sees it. */
@@ -255,12 +335,20 @@ async function confirmOnScan(
 
 async function record(env: ReferenceEnv, row: InputRow): Promise<EvidenceRow> {
   const ledger = ledgerApiFor(env, row.wiring);
+  const partyStep =
+    row.step === "party-allocation" || row.step === "receiver-party";
   let confirmation: EvidenceRow["ledger"];
+  let updateId = row.updateId;
   try {
-    confirmation =
-      row.updateId === null
-        ? await confirmParty(ledger, row.partyId)
-        : await confirmUpdate(ledger, row.updateId, row.partyId);
+    if (partyStep) {
+      ({ ledger: confirmation, updateId } = await confirmParty(ledger, row));
+    } else {
+      confirmation = await confirmUpdate(
+        ledger,
+        row.updateId ?? "",
+        row.partyId,
+      );
+    }
   } catch (error) {
     confirmation = {
       confirmed: false,
@@ -268,10 +356,10 @@ async function record(env: ReferenceEnv, row: InputRow): Promise<EvidenceRow> {
     };
   }
   const scan =
-    row.updateId !== null && SCAN_STEPS.includes(row.step)
-      ? await confirmOnScan(env, row.updateId)
+    updateId !== null && SCAN_STEPS.includes(row.step)
+      ? await confirmOnScan(env, updateId)
       : "skipped";
-  return { ...row, ledger: confirmation, scan };
+  return { ...row, updateId, ledger: confirmation, scan };
 }
 
 try {
@@ -285,7 +373,7 @@ try {
   );
   for (const row of recorded) {
     console.log(
-      `${row.wiring} ${row.step} (${row.walletKind}): ledger ${row.ledger.confirmed ? "confirmed" : `NOT confirmed: ${row.ledger.reason}`}, scan ${row.scan}`,
+      `${row.wiring} ${row.step} (${row.walletKind}): update ${row.updateId ?? "none"}, ledger ${row.ledger.confirmed ? "confirmed" : `NOT confirmed: ${row.ledger.reason}`}, scan ${row.scan}`,
     );
   }
   let complete = true;
@@ -298,6 +386,7 @@ try {
             row.step === step &&
             row.walletKind === "user" &&
             row.ledger.confirmed &&
+            row.updateId !== null &&
             // A party that already existed was not allocated through this wiring.
             (step !== "party-allocation" || row.outcome === "created"),
         ),

@@ -100,18 +100,38 @@ LocalNet is Canton Network Quickstart in Docker, owned by `@fairmint/canton-dev-
 npx --yes @fairmint/canton-dev-tools@0.2.1 start       # first run ~10-15 min
 npx --yes @fairmint/canton-dev-tools@0.2.1 readiness
 export NETWORK_ID=canton:localnet LEDGER_API_URL=http://localhost:3975
-export SCAN_API_URL=http://localhost:4000/api/scan REGISTRY_URL=http://localhost:4000/api/scan
+# Scan and the registry by host name (canton-dev-tools adds scan.localhost to /etc/hosts; plain localhost:4000 is the SV UI)
+export SCAN_API_URL=http://scan.localhost:4000/api/scan REGISTRY_URL=http://scan.localhost:4000
 # Shared-secret mode (CANTON_LOCALNET_AUTH_MODE=shared-secret): LEDGER_SHARED_SECRET and LEDGER_USER_ID.
 # OAuth2 mode (the default): LEDGER_OIDC_CONFIG_URL=http://localhost:8082/realms/AppProvider/.well-known/openid-configuration,
 # LEDGER_CLIENT_ID=app-provider-validator, LEDGER_CLIENT_SECRET (cn-quickstart's LocalNet default), LEDGER_USER_ID.
-npm run smoke:localnet                                  # both wirings, headless
+npm run smoke:localnet                                  # both wirings, against the participant
 npx --yes @fairmint/canton-dev-tools@0.2.1 teardown
 ```
 
-`npm run smoke:localnet` is the headless part, for both wirings: it reads the participant through each wiring's
-transport, builds the server as `server.ts` does, and checks that the route refuses calls without a Privy identity.
-The signed steps need a Privy user and run in the page. CI runs it in the opt-in `devnet-reference-localnet` job
-(manual dispatch, or a push to a pull request labelled `localnet`).
+`npm run smoke:localnet` runs the backend against the participant on both wirings, with a fresh local Ed25519 key per
+wiring standing in for the user's Privy wallet: the server is built as `server.ts` builds it and driven in process
+(`server.call`, the policy applies) as a caller whose verified identity links that key. Per wiring it
+
+0. checks that the route refuses a GET and a write without a Privy identity (401);
+1. onboards an external party of a fresh hint (`prepareParty`, the topology multi-hash signed RAW, `allocateParty`:
+   `created`), then sends the same signed allocation again and expects `already-existed`: Canton's source answers a
+   repeated external allocation with a 400 `INVALID_ARGUMENT` (its `EXTERNAL_PARTY_ALREADY_EXISTS` rewritten), which the
+   party port confirms by the party lookup. Read from the source, not yet seen on a LocalNet run;
+2. finds the topology update that hosted the party (`scripts/topology-update.ts`, from the ledger end read before the
+   allocation) and reads it back by ID;
+3. reads the party's connected synchronizers;
+4. taps CC to the party (the page's "Receive CC" command, built by wallet-sdk): `prepare`, the transaction hash signed
+   RAW, `execute`, and reads the update back as the party;
+5. sends the same signed execute to a second server instance (its own replay store): the ledger's command
+   deduplication refuses it; then taps again through a transport that loses the execute's answer and retries, so the
+   participant answers `DUPLICATE_COMMAND` and the server answers the first copy's update from
+   `/v2/commands/completions`.
+
+It prints each step's party, update IDs and offsets (never a token or a key) and exits non-zero on any failure. CI runs
+it in the opt-in `devnet-reference-localnet` job (manual dispatch, or a push to a pull request labelled `localnet`) and
+keeps its output as the `devnet-reference-localnet-smoke` artifact. The page's own signing (Privy login, the approval
+dialog, the Privy wallet's signature) needs a Privy user and runs in the page.
 
 ### DevNet
 
@@ -123,8 +143,8 @@ browser automation (`agent-browser` and the dev Privy test accounts; the buttons
 ## Evidence
 
 Each step that reaches the ledger appends an `EVIDENCE {...}` line to the page's log: the step, `walletKind: "user"`,
-the wiring, the party and the update ID (a party allocation has no update ID; its party is confirmed instead). Save the
-log ("Download the log"), once per wiring, then:
+the wiring, the party and the update ID. A party step logs none (the participant answers an allocation with the party,
+not an update): the recorder finds it. Save the log ("Download the log"), once per wiring, then:
 
 ```bash
 npm run evidence -- --log page-log-wallet-sdk.txt --log page-log-node-sdk.txt --out evidence.json
@@ -133,9 +153,18 @@ npm run evidence -- --row step=cc-send,walletKind=user,wiring=wallet-sdk,partyId
 ```
 
 `scripts/record-evidence.ts` never signs or submits: it looks each update up on the ledger through the row's own wiring
-(`/v2/updates/update-by-id`, as the row's party), each party on the participant (`/v2/parties/{party}`), and the CC
-updates on Scan (`/v2/updates/{id}`), and writes `evidence.json` with one row per step:
+(`/v2/updates/update-by-id`, as the row's party), each party on the participant (`/v2/parties/{party}`) together with
+the topology update that hosted it, and the CC updates on Scan (`/v2/updates/{id}`), and writes `evidence.json` with one
+row per step:
 `{ step, walletKind, updateId, wiring, partyId, ledger, scan }`. It reports, per wiring, which of the user-approved
 steps grant M1 needs (party allocation, CC receive, CC send, non-CC choice) are confirmed, and exits non-zero until
 all are. A server-wallet run may be recorded as extra rows (`walletKind: "server"`) but never fills a user-approved
 step.
+
+A party's update ID is the topology transaction in which the participant began hosting the party
+(`ParticipantAuthorizationAdded`, or `Changed`): `scripts/topology-update.ts` reads `POST /v2/updates` with only that
+party's participant-authorization topology events (the participant filters them; no transaction is read), page by page
+up to the ledger end, at most 50 pages of 100. It starts at the row's `allocatedAfter` (the ledger end before the
+allocation, when known; for example `--row step=party-allocation,...,allocatedAfter=<offset>`), else at the
+participant's pruning offset. A party row is confirmed only with that update, and a party-allocation row counts only
+with outcome `created`.
