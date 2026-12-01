@@ -69,7 +69,7 @@ export interface CantonPrivyConfirmQueueOptions {
 
 /**
  * Creates the approval dialog's queue. `knownContracts` is read at each request, so an accept, reject, withdraw or
- * cancel names the contract it acts on (node-sdk's `WalletState`, structurally); a getter that throws is ignored.
+ * cancel names the contract it acts on (the contracts the app already read); a getter that throws is ignored.
  */
 export function createCantonPrivyConfirmQueue(
   options: CantonPrivyConfirmQueueOptions = {},

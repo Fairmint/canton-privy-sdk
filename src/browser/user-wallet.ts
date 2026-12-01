@@ -33,10 +33,7 @@ export type CantonPrivyAppConfirm = (
   options: { readonly signal: AbortSignal },
 ) => Promise<boolean>;
 
-/**
- * The user's Privy `canton` wallet: a linked account of `usePrivy().user` (Privy's `WalletWithMetadata`), as
- * {@link privyCantonEmbeddedWallets} lists them.
- */
+/** The user's Privy `canton` wallet: a linked account of `usePrivy().user` (Privy's `WalletWithMetadata`). */
 export interface PrivyCantonBrowserWallet {
   /**
    * Privy's wallet ID (`WalletWithMetadata.id`), when Privy gives one: the `walletId` Privy's server APIs (signers,
@@ -68,8 +65,11 @@ export interface PrivyCantonSignRawHashInput {
   readonly hash: `0x${string}`;
 }
 
-/** Whether `wallet` is a Privy `canton` embedded wallet: an address, and no other chain type or wallet client. */
-export function isPrivyCantonEmbeddedWallet(
+/**
+ * Whether `wallet` is a Privy `canton` embedded wallet: an address, and no other chain type or wallet client. Internal:
+ * {@link userWallet} finds the wallet for the app.
+ */
+export function isCantonEmbeddedWallet(
   wallet: PrivyCantonBrowserWallet | null | undefined,
 ): boolean {
   if (!isRecord(wallet) || typeof wallet["address"] !== "string") return false;
@@ -81,17 +81,22 @@ export function isPrivyCantonEmbeddedWallet(
   );
 }
 
-/** The user's Privy `canton` wallet, and the app's own approval of each signature. */
+/** The user's Privy `canton` wallet, and the app's own approval of each signature. Build it with {@link userWallet}. */
 export interface CantonPrivyUserWallet<
   TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
 > {
   readonly kind: "user";
   readonly privyWallet: TWallet;
   /**
-   * `useSignRawHash().signRawHash` from `@privy-io/react-auth/extended-chains` (>=3.51.4 <4). Called with the wallet's
-   * address, `chainType: "canton"` and the hash; Privy shows no approval UI. With MFA on the wallet it may show its MFA
-   * verification, and the user cancelling it is a decline (4001); any other rejection is a failure. Its signature is
-   * verified against the wallet's key before anything is submitted.
+   * Privy's wallet ID (`WalletWithMetadata.id`), as Privy gave it, or null. Privy's server APIs (signers, policies,
+   * intents) take it. The SDK never derives it.
+   */
+  readonly walletId?: string | null;
+  /**
+   * `useSignRawHash().signRawHash` from `@privy-io/react-auth/extended-chains` (or `@privy-io/expo/extended-chains`).
+   * Called with the wallet's address, `chainType: "canton"` and the hash; Privy shows no approval UI. With MFA on the
+   * wallet it may show its MFA verification, and the user cancelling it is a decline (4001); any other rejection is a
+   * failure. Its signature is verified against the wallet's key before anything is submitted.
    */
   signRawHash(input: PrivyCantonSignRawHashInput): Promise<unknown>;
   /** Required: the app's approval of every signature (see {@link CantonPrivyAppConfirm}). */
@@ -100,12 +105,11 @@ export interface CantonPrivyUserWallet<
   readonly signingTimeoutMs?: number;
 }
 
-/** The options of {@link createCantonPrivyUserWallet}: the wallet's fields, without `kind`. */
-export type CantonPrivyUserWalletOptions<
-  TWallet extends PrivyCantonBrowserWallet = PrivyCantonBrowserWallet,
-> = Omit<CantonPrivyUserWallet<TWallet>, "kind">;
-
-/** The fields of a Privy linked account that say whether it is a Privy `canton` embedded wallet. */
+/**
+ * One Privy linked account, structurally. `@privy-io/react-auth` names the fields in camelCase (`linkedAccounts`,
+ * `chainType`, `walletClientType`, `publicKey`); `@privy-io/expo` in snake_case (`linked_accounts`, `chain_type`,
+ * `wallet_client_type`, `public_key`). Both are read.
+ */
 export interface PrivyLinkedAccountLike {
   readonly type?: string;
   /** The wallet's Privy ID (Privy's `WalletWithMetadata.id`). */
@@ -116,87 +120,166 @@ export interface PrivyLinkedAccountLike {
   readonly publicKey?: string | null;
   readonly walletClientType?: string;
   readonly chainType?: string;
+  /** `@privy-io/expo`'s spelling of `publicKey`. */
+  readonly public_key?: string | null;
+  /** `@privy-io/expo`'s spelling of `walletClientType`. */
+  readonly wallet_client_type?: string;
+  /** `@privy-io/expo`'s spelling of `chainType`. */
+  readonly chain_type?: string;
 }
 
 /**
- * Privy's `user` (`usePrivy().user`), structurally: its linked accounts, and its `id` where given
- * (`createCantonPrivySession` treats a change of `id` as another user).
+ * Privy's `user` (`usePrivy().user` from `@privy-io/react-auth` or `@privy-io/expo`), structurally: its linked
+ * accounts, and its `id` where given (`createCantonPrivySession` treats a change of `id` as another user).
  */
 export interface PrivyUserLike {
   readonly id?: string | null;
   readonly linkedAccounts?: readonly PrivyLinkedAccountLike[] | null;
+  /** `@privy-io/expo`'s spelling of `linkedAccounts`. */
+  readonly linked_accounts?: readonly PrivyLinkedAccountLike[] | null;
 }
 
-/** Whether a linked account is a Privy `canton` embedded wallet. */
-function isLinkedCantonEmbeddedWallet(
+/** Each snake_case account's camelCase view, kept so the same account always gives the same object. */
+const CAMEL_VIEWS = new WeakMap<object, PrivyCantonBrowserWallet>();
+
+/** The user's linked accounts, whichever SDK spelled them, or an empty list. */
+function linkedAccountsOf(user: PrivyUserLike | null | undefined): unknown[] {
+  if (!isRecord(user)) return [];
+  const camel: unknown = user["linkedAccounts"];
+  if (Array.isArray(camel)) return camel;
+  const snake: unknown = user["linked_accounts"];
+  return Array.isArray(snake) ? snake : [];
+}
+
+/** A linked account's field under either spelling. */
+function field(account: Record<string, unknown>, camel: string, snake: string) {
+  return account[camel] !== undefined ? account[camel] : account[snake];
+}
+
+/** Whether a linked account is a Privy `canton` embedded wallet (its address may not be filled in yet). */
+function isLinkedCantonAccount(
   account: unknown,
-): account is PrivyCantonBrowserWallet {
+): account is Record<string, unknown> {
   return (
     isRecord(account) &&
     account["type"] === "wallet" &&
-    account["walletClientType"] === "privy" &&
-    account["chainType"] === "canton" &&
-    typeof account["address"] === "string"
+    field(account, "walletClientType", "wallet_client_type") === "privy" &&
+    field(account, "chainType", "chain_type") === "canton"
   );
 }
 
+/** A linked `canton` embedded wallet as the SDK reads it: the account itself when camelCase, else its camelCase view. */
+function cantonWalletOf(account: unknown): PrivyCantonBrowserWallet | null {
+  if (!isLinkedCantonAccount(account) || typeof account["address"] !== "string")
+    return null;
+  if (account["chainType"] === "canton")
+    return account as unknown as PrivyCantonBrowserWallet;
+  const known = CAMEL_VIEWS.get(account);
+  if (known) return known;
+  const publicKey = account["public_key"];
+  const id = account["id"];
+  const view: PrivyCantonBrowserWallet = Object.freeze({
+    address: account["address"],
+    chainType: "canton",
+    walletClientType: "privy",
+    ...(typeof publicKey === "string" ? { publicKey } : {}),
+    ...(typeof id === "string" ? { id } : {}),
+  });
+  CAMEL_VIEWS.set(account, view);
+  return view;
+}
+
 /**
- * The user's Privy `canton` embedded wallets, from `user.linkedAccounts` (Privy has no wallet-list hook for extended
- * chains): every linked account of type `wallet`, wallet client `privy` and chain type `canton`.
+ * The user's linked Privy `canton` embedded wallets, in Privy's order (Privy has no wallet-list hook for extended
+ * chains, so its linked accounts are the list). Internal: the session's default wallet list.
  */
-export function privyCantonEmbeddedWallets(
+export function linkedCantonWallets(
   user: PrivyUserLike | null | undefined,
 ): readonly PrivyCantonBrowserWallet[] {
-  const accounts = isRecord(user) ? user.linkedAccounts : undefined;
-  if (!Array.isArray(accounts)) return [];
-  return accounts.filter((account: unknown) =>
-    isLinkedCantonEmbeddedWallet(account),
-  );
+  const wallets: PrivyCantonBrowserWallet[] = [];
+  for (const account of linkedAccountsOf(user)) {
+    const wallet = cantonWalletOf(account);
+    if (wallet) wallets.push(wallet);
+  }
+  return wallets;
 }
 
 /**
- * Whether the Privy user already has a `canton` embedded wallet in `user.linkedAccounts`. An app that finds none
- * listed but this true should wait for (or reload) Privy's user rather than create a second wallet: another wallet is
- * another key, and so another party.
+ * Whether the user links a Privy `canton` embedded wallet: any at all (even one whose address Privy has not filled in
+ * yet), or the one at `address`. Internal: the session's create guard.
  */
-export function hasLinkedPrivyCantonEmbeddedWallet(
+export function linksCantonWallet(
   user: PrivyUserLike | null | undefined,
+  address?: string,
 ): boolean {
-  const accounts = isRecord(user) ? user.linkedAccounts : undefined;
-  if (!Array.isArray(accounts)) return false;
-  // Any linked canton embedded wallet holds off a create, even one whose address Privy has not filled in yet.
-  return accounts.some(
-    (account: unknown) =>
-      isRecord(account) &&
-      account["type"] === "wallet" &&
-      account["walletClientType"] === "privy" &&
-      account["chainType"] === "canton",
+  return linkedAccountsOf(user).some(
+    (account) =>
+      isLinkedCantonAccount(account) &&
+      (address === undefined || account["address"] === address),
   );
 }
 
-/**
- * The wallet an app selects by default among the user's Privy `canton` wallets: the first Privy `canton` embedded
- * wallet, else null.
- */
-export function pickPrivyCantonWallet<TWallet extends PrivyCantonBrowserWallet>(
-  wallets: readonly TWallet[],
-): TWallet | null {
-  return wallets.find((wallet) => isPrivyCantonEmbeddedWallet(wallet)) ?? null;
+/** The options of {@link userWallet}. */
+export interface CantonPrivyUserWalletOptions {
+  /** `usePrivy().user` (from `@privy-io/react-auth` or `@privy-io/expo`). */
+  readonly user: PrivyUserLike | null | undefined;
+  /** `useSignRawHash().signRawHash` from Privy's `extended-chains` entry. */
+  readonly signRawHash: CantonPrivyUserWallet["signRawHash"];
+  /**
+   * The app's approval dialog: the only consent to every signature (see {@link CantonPrivyAppConfirm}).
+   * `useConfirmQueue()` from `/react` or `createCantonPrivyConfirmQueue().confirm` give one.
+   */
+  readonly confirm: CantonPrivyAppConfirm;
+  /** Picks this wallet when the user has more than one `canton` wallet. Defaults to the first one Privy lists. */
+  readonly address?: string;
+  /** How long Privy may take to sign once approved. Defaults to 120 seconds; at most 5 minutes. */
+  readonly signingTimeoutMs?: number;
 }
 
 /**
- * The user's Privy `canton` wallet as a {@link CantonPrivyUserWallet}, for {@link onboardCantonPrivyParty},
- * {@link listCantonPrivyParties} and {@link createCantonPrivyProvider} alike. `kind` is set for you; the other
- * fields are the wallet's, checked when it is used. `appConfirm` resolving false, or the user cancelling Privy's MFA
- * step, is the user declining: the provider rejects with a `CantonProviderError` 4001 and onboarding with a
- * `CantonPrivyError` `USER_REJECTED` (`isCantonPrivyUserRejection` recognizes both).
+ * The user's Privy `canton` embedded wallet, ready for {@link connectCantonPrivy}'s `listParties`, `onboard` and
+ * `connect`. It reads the wallet from `user`'s linked accounts (the first one, or the one at `address`) and keeps
+ * Privy's wallet ID as `walletId`. It throws `CantonPrivyError` `NO_CANTON_WALLET` when the user has none: create one
+ * with Privy's `useCreateWallet()` (`{ chainType: "canton" }`) first. `confirm` resolving false, or the user cancelling
+ * Privy's MFA step, is the user declining: the provider rejects with a `CantonProviderError` 4001 and onboarding with
+ * a `CantonPrivyError` `USER_REJECTED` (`isCantonPrivyUserRejection` recognizes both).
  */
-export function createCantonPrivyUserWallet<
-  TWallet extends PrivyCantonBrowserWallet,
->(
-  options: CantonPrivyUserWalletOptions<TWallet>,
-): CantonPrivyUserWallet<TWallet> {
-  return Object.freeze({ ...options, kind: "user" as const });
+export function userWallet(
+  options: CantonPrivyUserWalletOptions,
+): CantonPrivyUserWallet {
+  if (!isRecord(options)) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "userWallet takes { user, signRawHash, confirm }.",
+    );
+  }
+  const wallets = linkedCantonWallets(options.user);
+  const wanted = options.address;
+  const privyWallet =
+    wanted === undefined
+      ? wallets[0]
+      : wallets.find((wallet) => wallet.address === wanted);
+  if (!privyWallet) {
+    throw new CantonPrivyError(
+      "NO_CANTON_WALLET",
+      "wallet",
+      wanted === undefined
+        ? 'The Privy user has no canton embedded wallet: create one with useCreateWallet({ chainType: "canton" }).'
+        : "The Privy user has no canton embedded wallet at this address.",
+    );
+  }
+  const walletId = typeof privyWallet.id === "string" ? privyWallet.id : null;
+  return Object.freeze({
+    kind: "user" as const,
+    privyWallet,
+    walletId,
+    signRawHash: options.signRawHash,
+    appConfirm: options.confirm,
+    ...(options.signingTimeoutMs !== undefined
+      ? { signingTimeoutMs: options.signingTimeoutMs }
+      : {}),
+  });
 }
 
 /** The options of {@link createCantonPrivyProvider}. */
@@ -222,9 +305,9 @@ export interface CantonPrivyProviderOptions<
 }
 
 /**
- * A CIP-0103 provider whose party's key is the user's Privy `canton` wallet (`wallet.kind: "user"`). Drop it
- * into `@fairmint/canton-node-sdk`'s `createWallet({ provider, partyId, network })` (node-sdk 0.0.286). It reaches the
+ * A CIP-0103 provider whose party's key is the user's Privy `canton` wallet (`wallet.kind: "user"`). It reaches the
  * app's server, the Canton node hosting the party, through `transport` (usually {@link createCantonPrivyFetchTransport}).
+ * {@link connectCantonPrivy}'s `connect` calls it with the server's `audience` and `networkId`.
  *
  * A write is: backend `prepare`, the user's approval of the prepared operation (`appConfirm`), Privy's raw-hash
  * Ed25519 signature over the prepared hash (verified here against the party's key), backend `execute`. See the README
@@ -371,7 +454,7 @@ export function cantonWalletKey(privyWallet: PrivyCantonBrowserWallet): string {
       "wallet.privyWallet must be the user's Privy canton wallet.",
     );
   }
-  if (!isPrivyCantonEmbeddedWallet(privyWallet)) {
+  if (!isCantonEmbeddedWallet(privyWallet)) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",

@@ -1076,7 +1076,9 @@ describe("session controller", () => {
       retry: { name: "retry", length: 0 },
       clearError: { name: "clearError", length: 0 },
       createBlocker: { name: "createBlocker", length: 1 },
-      asWalletOption: { name: "asWalletOption", length: 0 },
+      connect: { name: "connect", length: 1 },
+      restore: { name: "restore", length: 0 },
+      live: "object",
       dispose: { name: "dispose", length: 0 },
     });
   });
@@ -1335,7 +1337,7 @@ describe("load and the returning visit", () => {
     expect(latch.submitted).toEqual(["privy"]);
   });
 
-  it("restores through the wallet option once logged in, once per session", async () => {
+  it("restores through restore() once logged in, once per session", async () => {
     const key = await createEd25519Key();
     const storage = memoryStorage({
       "canton-privy.party-prefix": JSON.stringify({ [key.address]: "alice" }),
@@ -1345,15 +1347,15 @@ describe("load and the returning visit", () => {
       existing: (k) => [`alice::${k.fingerprint}`],
       storage,
     });
-    const option = t.session.asWalletOption();
-    option.live.restore();
+    const option = t.session;
+    void option.restore();
     await flush();
     expect(t.loadContext).not.toHaveBeenCalled();
     t.session.update(t.hook());
     await waitForPhase(t.session, "ready");
     expect(option.live.getRetainKey()).toBe(`alice::${key.fingerprint}`);
     expect(option.live.getProvider()).toBe(t.session.getSnapshot().provider);
-    option.live.restore();
+    void option.restore();
     t.session.update(t.hook({ wallets: [embedded(key)] }));
     await flush();
     expect(t.loadContext).toHaveBeenCalledTimes(1);
@@ -1373,8 +1375,8 @@ describe("load and the returning visit", () => {
         k === a ? [`alice::${k.fingerprint}`] : [`bob::${k.fingerprint}`],
       storage,
     });
-    const option = t.session.asWalletOption();
-    option.live.restore();
+    const option = t.session;
+    void option.restore();
     t.session.update(t.hook({ wallets: [embedded(a!), embedded(b!)] }));
     await waitForPhase(t.session, "ready");
     t.session.setWallet(b!.address);
@@ -1396,8 +1398,8 @@ describe("load and the returning visit", () => {
       storage,
     });
     t.loadContext.mockImplementationOnce(() => gate.promise);
-    const option = t.session.asWalletOption();
-    option.live.restore();
+    const option = t.session;
+    void option.restore();
     t.session.update(t.hook());
     await vi.waitFor(() => {
       expect(t.session.getSnapshot().operation).toBe("load");
@@ -1422,8 +1424,8 @@ describe("load and the returning visit", () => {
       existing: (k) => [`alice::${k.fingerprint}`],
       storage,
     });
-    const option = t.session.asWalletOption();
-    option.live.restore();
+    const option = t.session;
+    void option.restore();
     t.session.update(t.hook());
     await waitForPhase(t.session, "ready");
     t.session.update(t.hook({ authenticated: false }));
@@ -1442,13 +1444,13 @@ describe("load and the returning visit", () => {
       storage,
     });
     failing.loadContext.mockRejectedValueOnce(new Error("offline"));
-    const again = failing.session.asWalletOption();
-    again.live.restore();
+    const again = failing.session;
+    void again.restore();
     failing.session.update(failing.hook());
     await vi.waitFor(() => {
       expect(failing.session.getSnapshot().error?.phase).toBe("load");
     });
-    again.live.restore();
+    void again.restore();
     await waitForPhase(failing.session, "ready");
     expect(failing.loadContext).toHaveBeenCalledTimes(2);
   });
@@ -2390,7 +2392,7 @@ describe("the provider", () => {
     await t.session.load();
     await t.session.choose("alice");
     await waitForPhase(t.session, "ready");
-    const option = t.session.asWalletOption();
+    const option = t.session;
     const alice = t.session.getSnapshot().provider!;
     await alice.request({ method: "connect" });
     gated = true;
@@ -2630,7 +2632,7 @@ describe("the write latch", () => {
     for (const latch of [disposedLatch, busyLatch]) {
       const loadContext = vi.fn<CantonPrivySessionOptions["loadContext"]>();
       const t = await setup({ session: { latch, loadContext } });
-      t.session.asWalletOption().live.restore();
+      void t.session.restore();
       t.session.update(t.hook());
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(loadContext).not.toHaveBeenCalled();
@@ -2650,7 +2652,7 @@ describe("the write latch", () => {
     });
     const write = deferred<void>();
     const writing = latch.run("token", () => write.promise);
-    t.session.asWalletOption().live.restore();
+    void t.session.restore();
     t.session.update(t.hook());
     await flush();
     expect(t.loadContext).not.toHaveBeenCalled();

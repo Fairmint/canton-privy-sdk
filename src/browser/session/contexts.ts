@@ -1,11 +1,11 @@
 /** The session's contexts: wallet selection, login changes, the provider build and the restore, plus the remembered hint. */
 
+import { notifyListeners } from "../../internal/observable.js";
 import type { Cip103Provider } from "../../provider/core.js";
 import {
   type CantonPrivyUserWallet,
-  createCantonPrivyUserWallet,
-  isPrivyCantonEmbeddedWallet,
-  pickPrivyCantonWallet,
+  isCantonEmbeddedWallet,
+  type PrivyCantonSignRawHashInput,
   type PrivyCantonBrowserWallet,
 } from "../user-wallet.js";
 import type { SessionContext } from "./context.js";
@@ -122,20 +122,21 @@ export function autoSelect<TWallet extends PrivyCantonBrowserWallet>(
   if (laterLogin(session)) {
     candidates = wallets.filter(
       (wallet) =>
-        !isPrivyCantonEmbeddedWallet(wallet) ||
+        !isCantonEmbeddedWallet(wallet) ||
         !excludedWallet(session, wallet.address),
     );
     const linked = candidates.filter(
       (wallet) =>
-        isPrivyCantonEmbeddedWallet(wallet) &&
+        isCantonEmbeddedWallet(wallet) &&
         linksCantonEmbeddedAddress(session.hook?.user, wallet.address),
     );
     if (linked.length > 0) candidates = linked;
   }
   // Only a wallet that can sign is taken by default: a keyless or mismatched one listed first must not hide a usable one.
   const next =
-    pickPrivyCantonWallet(
-      candidates.filter((wallet) => walletKey(session, wallet) !== null),
+    candidates.find(
+      (wallet) =>
+        isCantonEmbeddedWallet(wallet) && walletKey(session, wallet) !== null,
     )?.address ?? null;
   if (next !== session.selectedAddress) selectWallet(session, next);
 }
@@ -275,6 +276,8 @@ export function syncRestore<TWallet extends PrivyCantonBrowserWallet>(
   queueMicrotask(() => {
     void load(session, { recoverPreferred: true }).then((result) => {
       session.restoreInFlight = false;
+      // `restore()`'s waiters read the outcome now (the step already published its snapshot).
+      notifyListeners(session.restoreSettled);
       if (result.status !== "refused" || result.reason !== "busy") {
         session.restoreBusyRetries = 0;
         // A logout or wallet change re-armed restore while this one ran (and was superseded): run it for them now.
@@ -311,9 +314,11 @@ export function sessionUserWallet<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
   privyWallet: TWallet,
 ): CantonPrivyUserWallet<TWallet> {
-  return createCantonPrivyUserWallet<TWallet>({
+  return Object.freeze({
+    kind: "user" as const,
     privyWallet,
-    signRawHash: (signInput) => {
+    walletId: typeof privyWallet.id === "string" ? privyWallet.id : null,
+    signRawHash: (signInput: PrivyCantonSignRawHashInput) => {
       if (!session.hook) {
         return Promise.reject(new Error("Privy is not available."));
       }
@@ -323,15 +328,40 @@ export function sessionUserWallet<TWallet extends PrivyCantonBrowserWallet>(
   });
 }
 
-export function rememberedHint<TWallet extends PrivyCantonBrowserWallet>(
+/** How long a storage read may take before the session goes on without the remembered hint. */
+const STORAGE_READ_TIMEOUT_MS = 2_000;
+
+/** The storage's answer, or null when it throws, rejects or takes longer than {@link STORAGE_READ_TIMEOUT_MS}. */
+async function readStorage<TWallet extends PrivyCantonBrowserWallet>(
+  session: SessionContext<TWallet>,
+): Promise<string | null> {
+  const storage = session.storage;
+  if (!storage) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const value: unknown = await Promise.race([
+      Promise.resolve().then(() => storage.getItem(session.storageKey)),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), STORAGE_READ_TIMEOUT_MS);
+      }),
+    ]);
+    return typeof value === "string" ? value : null;
+  } catch {
+    return null;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/** The hint this wallet used last, from the session's storage (synchronous or asynchronous), or null. */
+export async function rememberedHint<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
   address: string,
-): string | null {
-  if (!session.storage) return null;
+): Promise<string | null> {
+  // Wait for this session's pending writes, so a hint just remembered is read back.
+  await session.storageWrites;
   try {
-    const stored: unknown = JSON.parse(
-      session.storage.getItem(session.storageKey) ?? "{}",
-    );
+    const stored: unknown = JSON.parse((await readStorage(session)) ?? "{}");
     if (typeof stored !== "object" || stored === null) return null;
     const hint: unknown = Reflect.get(stored, address);
     return typeof hint === "string" && hint !== "" ? hint : null;
@@ -340,29 +370,34 @@ export function rememberedHint<TWallet extends PrivyCantonBrowserWallet>(
   }
 }
 
+/**
+ * Remembers the hint this wallet used. Best effort and in the background: writes run one after another (each reads,
+ * merges and writes the map), and a storage that throws or rejects is ignored.
+ */
 export function rememberHint<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
   address: string,
   hint: string,
 ): void {
-  if (!session.storage) return;
-  try {
-    const stored: unknown = JSON.parse(
-      session.storage.getItem(session.storageKey) ?? "{}",
-    );
-    const next: Record<string, string> = {};
-    if (
-      typeof stored === "object" &&
-      stored !== null &&
-      !Array.isArray(stored)
-    ) {
-      for (const [key, value] of Object.entries(stored)) {
-        if (typeof value === "string") next[key] = value;
+  const storage = session.storage;
+  if (!storage) return;
+  session.storageWrites = session.storageWrites.then(async () => {
+    try {
+      const stored: unknown = JSON.parse((await readStorage(session)) ?? "{}");
+      const next: Record<string, string> = {};
+      if (
+        typeof stored === "object" &&
+        stored !== null &&
+        !Array.isArray(stored)
+      ) {
+        for (const [key, value] of Object.entries(stored)) {
+          if (typeof value === "string") next[key] = value;
+        }
       }
+      next[address] = hint;
+      await storage.setItem(session.storageKey, JSON.stringify(next));
+    } catch {
+      // Storage refused: a later visit recovers the stored party, or waits for the user's pick.
     }
-    next[address] = hint;
-    session.storage.setItem(session.storageKey, JSON.stringify(next));
-  } catch {
-    // Storage refused: a later visit recovers the stored party, or waits for the user's pick.
-  }
+  });
 }

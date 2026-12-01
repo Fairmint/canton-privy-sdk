@@ -67,6 +67,8 @@ export function forbiddenSpecifiersFor(entry) {
 export const OPTIONAL_ENTRY_PEERS = Object.freeze({
   "node-sdk": Object.freeze(["@fairmint/canton-node-sdk"]),
   "privy-node": Object.freeze(["@privy-io/node"]),
+  react: Object.freeze(["react", "@privy-io/react-auth"]),
+  expo: Object.freeze(["react", "@privy-io/expo", "@noble/curves"]),
 });
 
 /**
@@ -440,8 +442,33 @@ export function checkBuiltEntryBoundaries() {
       forbiddenSpecifiers: forbiddenSpecifiersFor(entry),
     });
   }
+  // The React and Expo entries run in a browser or React Native: no `node:` builtin and nothing under server/.
+  for (const entry of CLIENT_HOOK_ENTRIES) {
+    const result = checkEntryImportGraph({
+      distDir,
+      entry,
+      allowedPackages: [...core, ...OPTIONAL_ENTRY_PEERS[entry]],
+      forbiddenSpecifiers: forbiddenSpecifiersFor(entry),
+      allowNodeBuiltins: false,
+    });
+    const reached = result.modules.find(
+      (module) =>
+        module === "server.js" ||
+        module === "server.d.ts" ||
+        module.startsWith("server/"),
+    );
+    if (reached) {
+      throw new Error(`${entry} entry reaches server code (${reached}).`);
+    }
+  }
   return results;
 }
+
+/**
+ * Optional entries that run in the browser or React Native (`/react`, `/expo`): checked like the other optional
+ * entries, and also refused any `node:` builtin, any module under `server/` and the prepared-transaction stack.
+ */
+export const CLIENT_HOOK_ENTRIES = Object.freeze(["react", "expo"]);
 
 if (
   process.argv[1] &&

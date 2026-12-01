@@ -5,10 +5,10 @@ import { cantonPublicKeyFingerprint } from "../../internal/keys.js";
 import { notifyListeners } from "../../internal/observable.js";
 import { cantonPrivyPartyChoices } from "../../internal/party-choice.js";
 import {
-  hasLinkedPrivyCantonEmbeddedWallet,
-  isPrivyCantonEmbeddedWallet,
+  isCantonEmbeddedWallet,
+  linkedCantonWallets,
+  linksCantonWallet,
   type PrivyCantonBrowserWallet,
-  privyCantonEmbeddedWallets,
 } from "../user-wallet.js";
 import type { SessionContext } from "./context.js";
 import {
@@ -123,9 +123,7 @@ export function resolveHookState<TWallet extends PrivyCantonBrowserWallet>(
 ): ResolvedHookState<TWallet> {
   let wallets = state.wallets;
   if (wallets === undefined) {
-    const derived = privyCantonEmbeddedWallets(
-      state.user,
-    ) as readonly TWallet[];
+    const derived = linkedCantonWallets(state.user) as readonly TWallet[];
     wallets =
       session.derivedWallets.length === derived.length &&
       derived.every((wallet, index) => wallet === session.derivedWallets[index])
@@ -158,7 +156,7 @@ export function keyOf<TWallet extends PrivyCantonBrowserWallet>(
 ): WalletKey | null {
   // Eligibility is checked on every call, before the memo: the memo is keyed by address and key only, so a wallet
   // whose chain type or client changed must not get its earlier key back.
-  if (!wallet || !isPrivyCantonEmbeddedWallet(wallet)) return null;
+  if (!wallet || !isCantonEmbeddedWallet(wallet)) return null;
   const address = wallet.address;
   const publicKey: unknown = wallet.publicKey;
   if (
@@ -177,7 +175,7 @@ export function walletKey<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
   wallet: TWallet,
 ): WalletKey | null {
-  if (!isPrivyCantonEmbeddedWallet(wallet)) return null;
+  if (!isCantonEmbeddedWallet(wallet)) return null;
   try {
     const publicKeyDer = privyCantonWalletPublicKeyDer(wallet);
     return {
@@ -276,7 +274,7 @@ export function createHeld<TWallet extends PrivyCantonBrowserWallet>(
     embeddedSelected(session) ||
     session.createdWallet !== null ||
     session.createInFlight ||
-    hasLinkedPrivyCantonEmbeddedWallet(session.hook?.user)
+    linksCantonWallet(session.hook?.user)
   );
 }
 
@@ -292,7 +290,7 @@ export function embeddedListed<TWallet extends PrivyCantonBrowserWallet>(
   return (
     session.hook?.wallets.some(
       (wallet) =>
-        isPrivyCantonEmbeddedWallet(wallet) &&
+        isCantonEmbeddedWallet(wallet) &&
         !excludedWallet(session, wallet.address),
     ) ?? false
   );
@@ -308,7 +306,7 @@ export function embeddedSelected<TWallet extends PrivyCantonBrowserWallet>(
     session.selectedAddress === session.pendingCreatedAddress
   )
     return true;
-  return isPrivyCantonEmbeddedWallet(selectedWallet(session));
+  return isCantonEmbeddedWallet(selectedWallet(session));
 }
 
 export function phase<TWallet extends PrivyCantonBrowserWallet>(

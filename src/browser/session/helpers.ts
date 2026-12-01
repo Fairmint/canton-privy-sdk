@@ -1,7 +1,7 @@
 /** The session's module-level helpers. */
 
 import type { Cip103Provider } from "../../provider/core.js";
-import type { PrivyUserLike } from "../user-wallet.js";
+import { linksCantonWallet, type PrivyUserLike } from "../user-wallet.js";
 import type {
   CantonPrivySessionRefusal,
   CantonPrivySessionResult,
@@ -131,23 +131,13 @@ export function isEmbeddedWalletExistsError(cause: unknown): boolean {
   }
 }
 
-/** Whether `linkedAccounts` links this address as a `canton` embedded wallet of the user. */
+/** Whether the user's linked accounts link this address as a `canton` embedded wallet of the user. */
 export function linksCantonEmbeddedAddress(
   user: PrivyUserLike | null | undefined,
   address: string,
 ): boolean {
   try {
-    const accounts: unknown = user?.linkedAccounts;
-    if (!Array.isArray(accounts)) return false;
-    return accounts.some(
-      (account: unknown) =>
-        typeof account === "object" &&
-        account !== null &&
-        Reflect.get(account, "type") === "wallet" &&
-        Reflect.get(account, "walletClientType") === "privy" &&
-        Reflect.get(account, "chainType") === "canton" &&
-        Reflect.get(account, "address") === address,
-    );
+    return linksCantonWallet(user, address);
   } catch {
     return false;
   }
