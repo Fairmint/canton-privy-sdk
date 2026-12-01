@@ -17,13 +17,15 @@ type Listener = (...args: unknown[]) => void;
 function fakeProvider(name = "p") {
   const listeners = new Map<string, Set<Listener>>();
   const requests: { method: string; params?: unknown }[] = [];
-  const provider: Cip103Provider & {
+  type FakeProvider = Cip103Provider & {
     readonly requests: typeof requests;
     listenerCount(event: string): number;
-  } = {
+  };
+  // One untyped implementation behind the provider's typed overloads.
+  const provider = {
     requests,
-    listenerCount: (event) => listeners.get(event)?.size ?? 0,
-    async request(args) {
+    listenerCount: (event: string) => listeners.get(event)?.size ?? 0,
+    async request(args: { method: string; params?: unknown }) {
       requests.push({ ...args });
       switch (args.method) {
         case "connect":
@@ -40,23 +42,23 @@ function fakeProvider(name = "p") {
           );
       }
     },
-    on(event, listener) {
+    on(event: string, listener: Listener) {
       let set = listeners.get(event);
       if (!set) listeners.set(event, (set = new Set()));
       set.add(listener);
       return provider;
     },
-    removeListener(event, listener) {
+    removeListener(event: string, listener: Listener) {
       listeners.get(event)?.delete(listener);
       return provider;
     },
-    emit(event, ...args) {
+    emit(event: string, ...args: unknown[]) {
       const set = listeners.get(event);
       if (!set?.size) return false;
       for (const listener of [...set]) listener(...args);
       return true;
     },
-  };
+  } as unknown as FakeProvider;
   return provider;
 }
 

@@ -84,6 +84,14 @@ jobs:
       - name: Check the devnet-reference wirings differ only in ledgerApi
         run: node examples/devnet-reference/scripts/check-wirings.mjs
 
+      # The replay recipes depend on the SDK as `file:../../..`, which resolves through the built `dist/`.
+      - name: Replay-store recipes (Postgres, Redis) against the contract kit
+        run: |
+          npm run build
+          npm --prefix examples/devnet-reference/replay install --package-lock=false
+          npm --prefix examples/devnet-reference/replay run typecheck
+          npm --prefix examples/devnet-reference/replay test
+
   # H1: opt-in (manual dispatch, or a push to a pull request labelled `localnet`). Starts Canton LocalNet with
   # @fairmint/canton-dev-tools (Docker) and runs the reference flow's headless part on both wirings. The signed steps
   # need a Privy user and run in the page (examples/devnet-reference/README.md).
