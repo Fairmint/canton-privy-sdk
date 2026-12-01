@@ -222,9 +222,11 @@ options)` over DA's wallet SDK); a key-quorum wallet a `CantonPrivyQuorumSigner`
 - Live checks: `test/live/` runs against Privy's dev app only when `PRIVY_APP_ID`, `PRIVY_APP_SECRET` and
   `PRIVY_AUTHORIZATION_KEY` are set (managed wallet create, raw sign and verify; a quorum intent authorized and then
   rejected through the adapter; webhook verification with `PRIVY_WEBHOOK_SECRET`), in CI's `live-privy` job on pushes
-  to `main` and manual runs. `scripts/live-privy-checks.ts` (owner-run, Node 24) answers the open questions (DENY
+  to `main` (skipped with a warning while the secrets are unset). The webhook check verifies a delivery it signs
+  itself: it checks the secret, not Privy's delivery format. `scripts/live-privy-checks.ts` (owner-run, Node 24) answers the open questions (DENY
   `exportPrivateKey` for canton, a delegated signer's `override_policy_ids`, the reject's JSON body, an intent approved
-  at the end of its 24-hour window) and re-checks live facts 3 to 7; it prints no secret.
+  at the end of its 24-hour window) and re-checks live facts 3 to 7 (a key-quorum update is a `PATCH`; a removed member's first approval of an
+  earlier intent is refused and the intent stays pending); it prints no secret.
 
 ### Developer experience
 

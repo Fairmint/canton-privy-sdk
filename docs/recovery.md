@@ -24,8 +24,8 @@ If a key was exported anyway (Privy sends `wallet.private_key_export`):
 - The party still exists and still holds its assets.
 - The SDK no longer treats the wallet as safe: the key is outside Privy's custody, so a policy hook no longer stands
   between the key and a signature. Stop signing with it through the SDK (remove it from your configuration).
-- Move the assets to a new party whose key never left Privy, signed with the exported key or one last time through the
-  SDK, as soon as possible. Assume whoever holds the export can do the same.
+- Move the assets to a new party whose key never left Privy as soon as possible. Sign that transfer with the exported
+  key, outside the SDK. Assume whoever holds the export can move them first.
 - Do not delete the old party's record: you need its ID for the audit trail and for anything sent to it later.
 
 `wallet.archived` is the same alarm for the SDK: an archived wallet cannot sign. Restore it in Privy if the archive was

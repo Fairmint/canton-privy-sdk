@@ -1,10 +1,12 @@
 /**
  * Live checks against Privy's DEV app: skipped unless PRIVY_APP_ID, PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY (the
  * app's P-256 authorization key, base64 PKCS#8) are set, so the default run never reaches the network. CI runs them in
- * the `live-privy` job (push to main and manual runs). They create a policy, key quorums and `canton` wallets on that
+ * the `live-privy` job (push to main; skipped with a warning while the secrets are unset). They create a policy, key quorums and `canton` wallets on that
  * app (Privy cannot delete them): never point them at production.
  *
- * Optional: PRIVY_API_URL, PRIVY_WEBHOOK_SECRET (the webhook check signs its own delivery with it).
+ * Optional: PRIVY_API_URL, PRIVY_WEBHOOK_SECRET. The webhook check signs its own delivery with that secret: it proves the
+ * configured secret and the verifier work with the installed @privy-io/node, not Privy's real delivery format (a real
+ * delivery cannot be replayed later: the signature's timestamp is only accepted for a few minutes).
  *
  * Nothing here prints a secret, a key, a token or a Privy error body.
  */
@@ -205,8 +207,9 @@ describe.skipIf(!live)("live Privy", () => {
   );
 
   it.skipIf(WEBHOOK_SECRET === "")(
-    "verifies a delivery signed with the webhook secret, and refuses a tampered one without echoing it",
+    "checks the webhook secret (a self-signed delivery, not one from Privy) and refuses a tampered one without echoing it",
     () => {
+      // Signed here, not by Privy: this checks the secret and the verifier, not Privy's delivery format or headers.
       const privy = client();
       const payload = JSON.stringify({
         type: "intent.rejected",

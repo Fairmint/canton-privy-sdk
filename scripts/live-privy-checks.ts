@@ -32,8 +32,12 @@
  *                    (`PRIVY_POLICY_DENIED`).
  *   quorum-keys-der  Key-quorum authorization keys come back as the DER SPKI sent, byte for byte.
  *   app-secret-alone The app secret alone cannot raw-sign with a key-quorum-owned wallet (401).
- *   removed-member   A key removed from the quorum cannot authorize an intent opened before the change (400), and the
- *                    intent stays pending; the quorum update is a `PATCH` of the whole end state.
+ *   quorum-patch     A key-quorum update is a `PATCH`: an update naming only the display name keeps keys and threshold.
+ *   removed-member   A key removed from the quorum that first approves an intent opened before the change is refused
+ *                    (400), and the intent then reads `pending`.
+ *
+ * Also reported, not yet a live fact:
+ *   removed-earlier-approval  Does an approval a key gave before its removal still count when another member approves?
  *   expiry-cap       An intent expiring in 72 hours is accepted; in 7 days, refused with 400.
  */
 import { randomBytes } from "node:crypto";
@@ -161,6 +165,73 @@ async function quorumWallet(
     idempotencyKey: `${run.name}-${label}`,
   });
   return { walletId: wallet.walletId, keyQuorumId: quorum.keyQuorumId };
+}
+
+/** A canton wallet owned by a 2-of-3 quorum of fresh keys A, B and C, with a raw-sign intent opened before any change. */
+async function removalSetup(run: Run, label: string) {
+  const [a, b, c] = await Promise.all([
+    freshKey(run),
+    freshKey(run),
+    freshKey(run),
+  ]);
+  const policyId = await policy(run, a.publicKeyDer, label);
+  const { walletId, keyQuorumId } = await quorumWallet(
+    run,
+    a.adapter,
+    [a.publicKeyDer, b.publicKeyDer, c.publicKeyDer],
+    2,
+    policyId,
+    label,
+  );
+  const earlier = await method(
+    a.adapter,
+    "createRawSignIntent",
+  )({
+    walletId,
+    payloadHex: hash(),
+    expiresAtMs: Date.now() + HOUR,
+    idempotencyKey: `${run.name}-${label}`,
+  });
+  return { a, b, c, keyQuorumId, earlier };
+}
+
+/** A and B approve a quorum update that removes C, and the update is reported. */
+async function removeC(
+  run: Run,
+  setup: Awaited<ReturnType<typeof removalSetup>>,
+  id: string,
+): Promise<void> {
+  const { a, b, keyQuorumId } = setup;
+  const update = await method(
+    a.adapter,
+    "createKeyQuorumUpdateIntent",
+  )({
+    keyQuorumId,
+    threshold: 2,
+    userIds: [],
+    authorizationPublicKeysDer: [a.publicKeyDer, b.publicKeyDer],
+    expiresAtMs: Date.now() + HOUR,
+  });
+  for (const member of [a, b]) {
+    await method(
+      member.adapter,
+      "authorizeIntent",
+    )({
+      intentId: update.intentId,
+      authorizationKeyRef: await appKeyRef(member.adapter),
+    });
+  }
+  const updated = await method(
+    a.adapter,
+    "getIntent",
+  )({ intentId: update.intentId });
+  const quorum = await run.client.keyQuorums().get(keyQuorumId);
+  finding(
+    `${id} update`,
+    `${updated.status}; quorum now ${String(quorum.authorization_keys.length)} key(s), threshold ${String(
+      quorum.authorization_threshold,
+    )}`,
+  );
 }
 
 async function appKeyRef(adapter: CantonPrivyServerWalletAdapter) {
@@ -528,86 +599,10 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
   },
 
   async "removed-member"(run) {
-    const [a, b, c] = await Promise.all([
-      freshKey(run),
-      freshKey(run),
-      freshKey(run),
-    ]);
-    if (a === undefined || b === undefined || c === undefined) return;
-    const policyId = await policy(run, a.publicKeyDer, "removed");
-    const { walletId, keyQuorumId } = await quorumWallet(
-      run,
-      a.adapter,
-      [a.publicKeyDer, b.publicKeyDer, c.publicKeyDer],
-      2,
-      policyId,
-      "removed",
-    );
-    const earlier = await method(
-      a.adapter,
-      "createRawSignIntent",
-    )({
-      walletId,
-      payloadHex: hash(),
-      expiresAtMs: Date.now() + HOUR,
-      idempotencyKey: `${run.name}-removed`,
-    });
-    // C approves before the change, then A and B remove C.
-    await method(
-      c.adapter,
-      "authorizeIntent",
-    )({
-      intentId: earlier.intentId,
-      authorizationKeyRef: await appKeyRef(c.adapter),
-    });
-    const update = await method(
-      a.adapter,
-      "createKeyQuorumUpdateIntent",
-    )({
-      keyQuorumId,
-      threshold: 2,
-      userIds: [],
-      authorizationPublicKeysDer: [a.publicKeyDer, b.publicKeyDer],
-      expiresAtMs: Date.now() + HOUR,
-    });
-    for (const member of [a, b]) {
-      await method(
-        member.adapter,
-        "authorizeIntent",
-      )({
-        intentId: update.intentId,
-        authorizationKeyRef: await appKeyRef(member.adapter),
-      });
-    }
-    const updated = await method(
-      a.adapter,
-      "getIntent",
-    )({
-      intentId: update.intentId,
-    });
-    const quorum = await run.client.keyQuorums().get(keyQuorumId);
-    finding(
-      "removed-member update",
-      `${updated.status}; quorum now ${String(quorum.authorization_keys.length)} key(s), threshold ${String(
-        quorum.authorization_threshold,
-      )}`,
-    );
-    // A approves the earlier intent: with C's earlier approval it would meet the old threshold of 2.
-    try {
-      const after = await method(
-        a.adapter,
-        "authorizeIntent",
-      )({
-        intentId: earlier.intentId,
-        authorizationKeyRef: await appKeyRef(a.adapter),
-      });
-      finding(
-        "removed-member earlier intent",
-        `after the new member's approval: ${after.status} (executed means C's earlier approval still counted)`,
-      );
-    } catch (error) {
-      finding("removed-member earlier intent", `refused (${failure(error)})`);
-    }
+    // Live fact 6: C never approved before the change. Open the intent, remove C, then C approves for the first time.
+    const setup = await removalSetup(run, "removed");
+    const { a, c, earlier } = setup;
+    await removeC(run, setup, "removed-member");
     try {
       await method(
         c.adapter,
@@ -620,9 +615,88 @@ const checks: Record<string, (run: Run, args: Args) => Promise<void>> = {
     } catch (error) {
       finding(
         "removed-member",
-        `the removed key is refused (${failure(error)})`,
+        `the removed key's first approval is refused (${failure(error)}; expected HTTP 400)`,
       );
     }
+    const read = await method(
+      a.adapter,
+      "getIntent",
+    )({ intentId: earlier.intentId });
+    finding("removed-member intent", `${read.status} (expected pending)`);
+  },
+
+  async "removed-earlier-approval"(run) {
+    // Not a live fact yet: does an approval C gave BEFORE its removal still count toward the old threshold?
+    const setup = await removalSetup(run, "earlier");
+    const { a, c, earlier } = setup;
+    try {
+      await method(
+        c.adapter,
+        "authorizeIntent",
+      )({
+        intentId: earlier.intentId,
+        authorizationKeyRef: await appKeyRef(c.adapter),
+      });
+    } catch (error) {
+      finding(
+        "removed-earlier-approval",
+        `C's approval before the change failed (${failure(error)}); nothing to report`,
+      );
+      return;
+    }
+    await removeC(run, setup, "removed-earlier-approval");
+    try {
+      const after = await method(
+        a.adapter,
+        "authorizeIntent",
+      )({
+        intentId: earlier.intentId,
+        authorizationKeyRef: await appKeyRef(a.adapter),
+      });
+      finding(
+        "removed-earlier-approval",
+        `after A's approval: ${after.status} (executed means C's earlier approval still counted)`,
+      );
+    } catch (error) {
+      finding(
+        "removed-earlier-approval",
+        `A's approval refused (${failure(error)})`,
+      );
+    }
+  },
+
+  async "quorum-patch"(run) {
+    // Live fact 4: a key-quorum update is a PATCH. Send only a new display name; the keys and threshold must stay.
+    const [a, b] = await Promise.all([freshKey(run), freshKey(run)]);
+    const sent = [a.publicKeyDer, b.publicKeyDer];
+    const quorum = await sdk.createPrivyKeyQuorum({
+      client: run.client,
+      userIds: [],
+      publicKeysDer: sent,
+      threshold: 2,
+      displayName: `${run.name} patch`.slice(0, 50),
+    });
+    try {
+      await run.client.keyQuorums().update(quorum.keyQuorumId, {
+        display_name: `${run.name} patched`.slice(0, 50),
+        authorization_context: {
+          authorization_private_keys: [a.privateKey, b.privateKey],
+        },
+      });
+    } catch (error) {
+      finding("quorum-patch", `update failed (${failure(error)})`);
+      return;
+    }
+    const read = await run.client.keyQuorums().get(quorum.keyQuorumId);
+    const keys = read.authorization_keys.map((key) => key.public_key);
+    finding(
+      "quorum-patch",
+      `omitted fields kept: ${String(
+        read.authorization_threshold === 2 &&
+          keys.length === sent.length &&
+          sent.every((key) => keys.includes(key)),
+      )}`,
+    );
   },
 
   async "expiry-cap"(run) {
