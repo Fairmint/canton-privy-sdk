@@ -1,7 +1,7 @@
-/** The built-in party port over a fake `CantonLedgerApi`: request semantics, 409 confirmation, the bounded directory. */
+/** The built-in party port over a fake `CantonLedgerApi`: request semantics, existing-party confirmation, the bounded directory. */
 import { describe, expect, it } from "vitest";
 
-import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-protocol/party";
+import { encodeCantonPublicKey } from "@fairmint/canton-protocol/party";
 import type { CantonLedgerApi } from "../../../../src/server.js";
 import { createBuiltInPartyPort } from "../../../../src/server/ledger/party-directory.js";
 import { createEd25519Key } from "../../../support/index.js";
@@ -39,7 +39,7 @@ async function onboardingInput() {
     input: {
       partyId: key.partyId,
       partyHint: "alice",
-      publicKeyDer: normalizeEd25519PublicKeyForCanton(key.publicKeyDer),
+      publicKeyDer: encodeCantonPublicKey(key.publicKeyDer),
       publicKeyFingerprint: key.fingerprint,
       synchronizerId: "sync::1220",
     },
@@ -147,6 +147,64 @@ describe("built-in party port", () => {
       ),
     ).rejects.toMatchObject({ status: 409 });
     expect(busy.calls).toHaveLength(1);
+  });
+
+  it("confirms the participant's 400 INVALID_ARGUMENT for an existing external party through the lookup", async () => {
+    const { input } = await onboardingInput();
+    const allocation = {
+      ...input,
+      multiHashHex: "1220",
+      signatureBase64: "c2ln",
+      topologyTransactions: ["dHg="],
+      submissionId: "op-1",
+    };
+    // What Canton's allocateExternalParty answers for a party that exists: EXTERNAL_PARTY_ALREADY_EXISTS rewritten.
+    const rewritten = {
+      status: 400,
+      cantonError: {
+        code: "INVALID_ARGUMENT",
+        cause:
+          "The submitted request has invalid arguments: EXTERNAL_PARTY_ALREADY_EXISTS(9,0): Party already exists",
+        grpcCodeValue: 3,
+      },
+    };
+    const withLookup = (details: unknown) =>
+      fakeTransport((call) => {
+        if (call.requestMethod === "post") throw rewritten;
+        return { partyDetails: details };
+      });
+    const found = withLookup([{ party: input.partyId, isLocal: true }]);
+    await expect(
+      createBuiltInPartyPort({ ledgerApi: found.ledgerApi }).allocate(
+        allocation,
+      ),
+    ).resolves.toEqual({ outcome: "already-existed" });
+    expect(found.calls.map((call) => call.requestMethod)).toEqual([
+      "post",
+      "get",
+    ]);
+    // A party the lookup misses, or one hosted elsewhere: the INVALID_ARGUMENT stands.
+    for (const details of [[], [{ party: input.partyId, isLocal: false }]]) {
+      const fake = withLookup(details);
+      await expect(
+        createBuiltInPartyPort({ ledgerApi: fake.ledgerApi }).allocate(
+          allocation,
+        ),
+      ).rejects.toMatchObject({
+        status: 400,
+        cantonError: { code: "INVALID_ARGUMENT" },
+      });
+    }
+    // Another 400 is not looked up.
+    const other = fakeTransport(() => {
+      throw { status: 400, cantonError: { code: "INVALID_SIGNATURE" } };
+    });
+    await expect(
+      createBuiltInPartyPort({ ledgerApi: other.ledgerApi }).allocate(
+        allocation,
+      ),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(other.calls).toHaveLength(1);
   });
 
   it("scans GET /v2/parties within its page bound, caches a complete scan, and never an incomplete one", async () => {

@@ -74,7 +74,18 @@ export {
   type CantonLedgerRead,
   type CantonRuleInput,
   type CantonBurnPolicy,
+  type CantonRulePack,
+  tokenStandardPack,
+  cntnRegistryPack,
+  amuletPack,
 } from "./internal/rules.js";
+export {
+  AMULET_REGISTRY_DISCLOSURES,
+  DA_UTILITY_REGISTRY_DISCLOSURES,
+  type CantonDisclosedContractsDefaults,
+  type CantonDisclosedContractsHook,
+  type CantonTemplateReference,
+} from "./internal/disclosed-contracts.js";
 
 // ---- H3: privy ----
 export {

@@ -13,7 +13,7 @@ import {
 } from "../../src/index.js";
 import {
   fingerprintEd25519PublicKey,
-  normalizeEd25519PublicKeyForCanton,
+  encodeCantonPublicKey,
 } from "@fairmint/canton-protocol/party";
 import {
   createCantonPrivyFetchTransport,
@@ -3176,9 +3176,7 @@ describe("CIP-0103 backend", () => {
           "ledgerApi",
           {
             partyId: alice.partyId,
-            publicKeyDer: normalizeEd25519PublicKeyForCanton(
-              alice.publicKeyDer,
-            ),
+            publicKeyDer: encodeCantonPublicKey(alice.publicKeyDer),
           },
           { requestMethod: "get", resource: "/v2/state/ledger-end" },
         ),
@@ -3221,8 +3219,7 @@ describe("server provider", () => {
         _op: CantonPrivyOperation,
       ) =>
         auth.type === "managed" &&
-        normalizeEd25519PublicKeyForCanton(auth.publicKeyDer) ===
-          claimed.publicKeyDer
+        encodeCantonPublicKey(auth.publicKeyDer) === claimed.publicKeyDer
           ? claimed
           : null,
     );
@@ -3530,7 +3527,7 @@ describe("server provider", () => {
     expect(auth).toHaveBeenCalledTimes(1);
     expect(auth).toHaveBeenCalledWith({
       partyId: ok.key.partyId,
-      publicKeyDer: normalizeEd25519PublicKeyForCanton(ok.key.publicKeyDer),
+      publicKeyDer: encodeCantonPublicKey(ok.key.publicKeyDer),
     });
   });
 
@@ -3960,7 +3957,7 @@ describe("CIP-0103 backend onboarding", () => {
     });
     expect(partyLedger.generateTopology).toHaveBeenCalledWith({
       partyHint: "alice",
-      publicKeyDer: normalizeEd25519PublicKeyForCanton(alice.publicKeyDer),
+      publicKeyDer: encodeCantonPublicKey(alice.publicKeyDer),
       publicKeyFingerprint: fingerprintEd25519PublicKey(alice.publicKeyDer),
       synchronizerId: SYNCHRONIZER,
     });

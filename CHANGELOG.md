@@ -46,8 +46,14 @@ README's organization section lists what was verified ("Verified on DevNet").
   devDependency, entry or compatibility script.
 - **`createCantonPrivyServer({ ledgerApi, userId })`**: pass any Ledger JSON API client with a `request` method. DA's
   `LedgerProvider` (`@canton-network/wallet-sdk`) fits as it is; `createLedgerApiFetch({ url, token })` is the built-in
-  one. The server builds its ledger and party ports over it; `ledger` and `parties` still replace them, and
+  one. The server builds its ledger and party ports over it; `ledger` or `parties` replaces one of them, and
   `parties: false` turns onboarding off. `identityProviderId` is optional.
+- **Breaking: `CantonPrivyServerOptions` is a union the compiler checks**: `{ ledgerApi, userId, identityProviderId? }`
+  with at most one of `ledger` and `parties`, or `{ ledger, parties? }` with no `ledgerApi`, `userId` or
+  `identityProviderId`. Any other shape is a type error, not only a runtime one; the runtime check stays for JavaScript
+  callers.
+- **Breaking: a `prepare` that sends the old single `command`** is refused by the ordinary parameter check (-32602,
+  `submitted: false`), with no message about reloading the page. `PROTOCOL_VERSION` stays 1.
 - **`CantonLedgerPortError` and `isCantonLedgerPortError`** (`/server`): what a transport or port throws (`status`,
   Canton's error fields, `outcomeUnknown`). The built-in ports map anything a transport throws into one, including
   DA's bare Canton error bodies.
@@ -114,8 +120,83 @@ reason? }`), whenever a policy step refused the request. The trace holds no call
   an opt-in `devnet-reference-localnet` job (LocalNet through `@fairmint/canton-dev-tools`, a headless smoke on both
   wirings).
 - Docs: `docs/ledger-clients.md`, `docs/cip-0103.md`, `docs/replay-stores.md` and `docs/devnet-funding.md`.
+- The built-in party port also confirms a 400 `INVALID_ARGUMENT` from `/v2/parties/external/allocate` through the
+  party lookup (`already-existed` when the party is there, hosted here; else the error stands): Canton's
+  `allocateExternalParty` rewrites `EXTERNAL_PARTY_ALREADY_EXISTS` into it, so a repeated allocation never answered
+  409 there.
+- `examples/devnet-reference`: a party step's evidence row now carries an update ID, the topology transaction that
+  hosted the party (`scripts/topology-update.ts`: `POST /v2/updates` with the party's participant-authorization
+  topology events only, paged and bounded, through either wiring); the recorder confirms a party only with it.
+- `examples/devnet-reference`: `npm run smoke:localnet` runs the backend against a real participant on both wirings with
+  a local Ed25519 key: external party allocation (and the repeated allocation, `already-existed`), its topology
+  update, the party's synchronizers, a DevNet tap through `prepare` and `execute`, the same execute on a second
+  instance (refused by the ledger's deduplication) and a lost execute answer resolved from `/v2/commands/completions`.
+  The opt-in `devnet-reference-localnet` job runs it, keeps its output as an artifact, and reaches Scan and the
+  registry at `scan.localhost:4000`. Every step passed on both wirings on LocalNet (CI run 46712740124, 1 December
+  2026).
+- Disclosed contracts may carry a token-standard registry's optional `debugPackageName`, `debugPayload` and `debugCreatedAt` (what DA's wallet-sdk passes through from a choice context, the DevNet tap's included). They are accepted and dropped, never sent to the ledger or shown in an approval; any other unknown key is still refused. Found by the first LocalNet run, where every wallet-sdk tap was refused as `disclosedContracts is invalid`.
 
 ### Protocol and semantics
+
+- **`@fairmint/canton-protocol` 0.2.0** (was 0.1.0), and the SDK's own copies of what it now provides are gone:
+  - no placeholder hashes: a malformed participant hash or multi-hash is left out of canton-protocol's check (its
+    `hash` and `multiHash` are optional), so the transaction or topology is still read and bound to the request, then
+    refused as a mismatch;
+  - a managed party's hint is checked with `assertPartyHint` (it was a party ID built on a placeholder fingerprint);
+  - `signMessage` signatures are verified with canton-protocol's `verifyEd25519Signature` (the SDK's own WebCrypto
+    copy is gone; a platform without Ed25519 still answers "not valid");
+  - one reader of Privy's signing answers (`{ signature }`, `data`, bytes, hex with or without `0x`, base64), strings
+    through canton-protocol's `decodeEd25519Signature`; the browser's separate `0x`-hex reader is gone;
+  - base64 input is canonical only: trailing bits that do not round-trip, or padding that does not complete the last
+    quantum, are refused (`INVALID_SIGNING_REQUEST`);
+  - token rules read party IDs by canton-protocol's `parsePartyId` (at most 255 characters, ASCII spaces allowed in
+    the hint, the namespace still lowercase hex): a managed party whose hint holds a space now passes them;
+  - the backend's hashing schemes are canton-protocol's `HASHING_SCHEMES`;
+  - `listParties` reads discovery failures as canton-protocol's `ExternalPartyDiscoveryError`.
+
+- Disclosed contracts are checked by default (D6). A command rule names the templates its command may disclose
+  (`disclosed`); `allowChoices` and `tokenStandardPolicy` refuse any other disclosed contract, or one without a
+  `templateId`, before the ledger with `DISCLOSED_CONTRACT_REFUSED` (`submitted: false`). Package-id references match
+  on `Module:Entity`. The default registry actions (transfer, transfer accept/reject/withdraw, mint offer accept, burn
+  request) expect the choice-context templates of Canton Coin's registry and the DA Utility Registry
+  (`AMULET_REGISTRY_DISCLOSURES`, `DA_UTILITY_REGISTRY_DISCLOSURES`); the other default actions expect none.
+- `tokenStandardPolicy({ disclosedContracts })` (and `cantonPrivyOrganizationTokenActions(...).commandPolicy`) take the
+  app's own disclosure decision. It replaces the rule-level check and receives it as a third argument
+  (`CantonDisclosedContractsHook`, `CantonDisclosedContractsDefaults`); the list it returns becomes
+  `replaceDisclosedContracts`, and a throw or an invalid list refuses with `DISCLOSED_CONTRACT_REFUSED`.
+- An organization's `execute` refused by the command policy (4100) now carries the policy's `backendCode`.
+- Command rules take `describe(argument)`, returning a `CantonPrivyApprovalPrompt`, so a rule list doubles as describers.
+- `describeCantonPrivySigningIntent` takes `describers` (`CantonChoiceDescriber`: `templateId` as `#name:Module:Entity`
+  or `{ packageId, module, entity }`, `choice`, `describe(argument)`). They describe only exercise choices the SDK would
+  show raw; token actions, Splice and DA Utility Registry modules and token-standard interface choices are reserved, so
+  an app cannot relabel a token transfer. A describer that throws or returns an invalid prompt is ignored (raw JSON).
+  App detail labels are ASCII words and must not start with a label the SDK writes itself.
+- A transaction of 2 to 8 commands is described one section per command, in order (`Command i of n`), replacing the
+  single raw `Commands` line. More than 8 commands is refused with `INVALID_SIGNING_REQUEST` (not submitted).
+- The prepared-transaction reader (`readPreparedCommands`, internal) reads one command per root node, in order, 1 to 8,
+  with known contracts and metadata; no root, more than 8, or a fetch or rollback root is refused. The organization
+  ticket check still requires exactly one command (a multi-root transaction is refused, never cut to its first).
+- Token-standard fixtures generated from DA wallet-sdk 1.7.0 (core-token-standard-service 2.4.0: CIP-56 V1 and V2
+  transfers, instruction accept/reject/withdraw, allocations) and node-sdk 0.0.301 (its 11 token-wallet actions), with
+  disclosed contracts and choice context, all ids fake (`npm run fixtures:token-standard`, `-- --check` fails on
+  drift). Neither package becomes a dependency. V2 and allocation reads are `it.todo` until the reader moves to
+  canton-protocol `./token-standard` (D8).
+- `./server`: `CantonRulePack` (branded: only the SDK's packs typecheck) and the named packs `tokenStandardPack`
+  (transfer, transfer.accept/reject/withdraw), `cntnRegistryPack` (mintOffer.accept/reject, burn.request/cancel,
+  preapproval.create/remove) and `amuletPack` (lock.release). `DEFAULT_TOKEN_ACTIONS` is exactly the three, in that
+  order; the organization default stays `CNTN_TOKEN_ACTIONS`. `tokenStandardPolicy({ packs })` without `actions` allows
+  the packs' actions only (`packs: [tokenStandardPack]` is transfers only); with `actions`, their union; anything but the SDK's packs throws
+  `INVALID_SIGNING_REQUEST`. `allocationPack` (D10) and `amuletDevNetTapPack` follow the reader move (D8).
+- `docs/token-standard.md`: the token actions and their standard choices, packs and defaults, disclosed-contract
+  expectations per action, burn policy, app rules (`allowChoices`), app describers, and the app-side fetch of a
+  registry's choice context and disclosed contracts.
+- `examples/daml`: the non-Canton-Coin example package `canton-privy-note` 0.1.0 (template `Note`, consuming choice
+  `Note_Edit`, package id `133bc832…f550` in `package-id`), `build.sh` (fails when a rebuild gives another id),
+  `upload.mjs <dar>` for a Ledger JSON API, and `note-policy.ts`: `allowChoices` rules with `allows`, `describe` and
+  `disclosed: []`, tested in `test/unit/examples/note.test.ts`. The DAR is not committed: CI builds it (artifact
+  `canton-privy-note-dar` on pull requests) and each release attaches it to the GitHub release.
+- `docs/signing-boundary.md`: hostile-browser model, what the backend recomputes and checks, what a signature does and
+  does not authorize, disclosed contracts, known limits, and the grant's M1 negative tests by file and test name.
 
 ### Privy capabilities
 

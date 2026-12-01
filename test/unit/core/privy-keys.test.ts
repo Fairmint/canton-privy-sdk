@@ -1,7 +1,10 @@
 /** Privy user IDs in one form: only the exact, case-sensitive, leading `did:privy:` is removed, once. */
 import { describe, expect, it } from "vitest";
 
-import { canonicalPrivyUserId } from "../../../src/core/privy-keys.js";
+import {
+  canonicalPrivyUserId,
+  normalizePrivySignatureBytes,
+} from "../../../src/core/privy-keys.js";
 import { sameUserIds } from "../../../src/server/managed/records.js";
 
 describe("canonicalPrivyUserId", () => {
@@ -29,5 +32,48 @@ describe("canonicalPrivyUserId", () => {
     expect(sameUserIds(["xdid:privy:a"], ["did:privy:a"])).toBe(false);
     expect(sameUserIds(["DID:PRIVY:a"], ["a"])).toBe(false);
     expect(sameUserIds(["DID:PRIVY:a"], ["did:privy:a"])).toBe(false);
+  });
+});
+
+describe("normalizePrivySignatureBytes: the one reader of Privy's signing answers", () => {
+  const signature = Uint8Array.from({ length: 64 }, (_, index) => index * 3);
+  const hex = Buffer.from(signature).toString("hex");
+  const base64 = Buffer.from(signature).toString("base64");
+
+  it("reads the browser's 0x hex, plain hex, base64 and bytes, bare or under signature / data", () => {
+    for (const answer of [
+      `0x${hex}`,
+      hex.toUpperCase(),
+      base64,
+      signature,
+      signature.buffer.slice(0),
+      Array.from(signature),
+      { signature: `0x${hex}` },
+      { data: { signature: base64 } },
+    ]) {
+      expect(normalizePrivySignatureBytes(answer)).toEqual(signature);
+    }
+  });
+
+  it("refuses a string that is not a 64-byte signature, non-canonical base64, and anything else", () => {
+    const nonCanonical = `${base64.slice(0, -3)}B==`;
+    for (const answer of [
+      "",
+      `0x${hex.slice(2)}`,
+      Buffer.from(signature.subarray(1)).toString("base64"),
+      nonCanonical,
+      42,
+      null,
+      { other: hex },
+    ]) {
+      expect(() => normalizePrivySignatureBytes(answer)).toThrow(
+        expect.objectContaining({ code: "PRIVY_INVALID_RESPONSE" }) as Error,
+      );
+    }
+    const cycle: Record<string, unknown> = {};
+    cycle["data"] = cycle;
+    expect(() => normalizePrivySignatureBytes(cycle)).toThrow(
+      expect.objectContaining({ code: "PRIVY_INVALID_RESPONSE" }) as Error,
+    );
   });
 });

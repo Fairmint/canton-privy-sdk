@@ -37,6 +37,7 @@ import { RPC_PROTOCOL } from "../../../src/core/wire.js";
 import { MAX_PREPARED_TTL_MS } from "../../../src/internal/lifetime.js";
 import { base64ToBytes, bytesToBase64 } from "../../../src/core/encoding.js";
 import { DEDUPLICATION_MARGIN_MS } from "../../../src/server/backend/options.js";
+import { loadTokenStandardFixtures } from "../../fixtures/token-standard/index.js";
 
 const NOW = Date.parse("2026-11-20T12:00:00.000Z");
 const iso = (offsetMs: number) => new Date(NOW + offsetMs).toISOString();
@@ -71,7 +72,9 @@ const extraArgs = () => ({
   meta: { values: {} },
 });
 
-// The commands `@fairmint/canton-node-sdk` 0.0.286's `wallets/commands.js` builds, field for field.
+// Hand-copied from `@fairmint/canton-node-sdk` 0.0.286's `wallets/commands.js`, kept as the base the refusal tests
+// mutate. The reference is node-sdk 0.0.301's generated output (`test/fixtures/token-standard`); delete this copy with
+// the reader rewrite (D8), deriving the mutations from the generated fixtures.
 const nodeSdk = {
   transfer: (
     overrides: { transfer?: Record<string, unknown> } & Record<
@@ -253,7 +256,26 @@ const allowed = (command: Cip103Command) =>
   allow({ command, account: ACCOUNT });
 
 describe("token-wallet rules", () => {
-  it("allow every action node-sdk's createWallet builds, exactly as it builds it", () => {
+  it("allow every action node-sdk's createWallet builds, exactly as it builds it", async () => {
+    // node-sdk 0.0.301's own builder output (generated fixtures), acting as the party that submits it, at their clock.
+    const generated = loadTokenStandardFixtures().filter(
+      (entry) => entry.source === "node-sdk",
+    );
+    expect(generated).toHaveLength(11);
+    for (const entry of generated) {
+      const [command] = entry.commands;
+      const [partyId] = entry.actAs;
+      if (command === undefined || partyId === undefined) {
+        throw new Error(`${entry.id}: no command or party`);
+      }
+      expect([
+        entry.id,
+        await allow({ command, account: { partyId, publicKeyDer: "unused" } }),
+      ]).toEqual([entry.id, true]);
+    }
+    // The hand bases the refusal tests below mutate: each is allowed unmutated, so a refusal there is the mutation's
+    // doing, not the base's. Then variants of the same builders: preapproval of every instrument, a self-transfer, a
+    // transfer with no memo.
     const commands = {
       transfer: nodeSdk.transfer(),
       accept: nodeSdk.instruction("TransferInstruction_Accept"),
@@ -264,9 +286,9 @@ describe("token-wallet rules", () => {
       burn: nodeSdk.requestBurn(),
       cancelBurn: nodeSdk.cancelBurn(),
       preapprove: nodeSdk.createPreapproval(),
-      preapproveAll: nodeSdk.createPreapproval({ instrumentAllowances: [] }),
       unpreapprove: nodeSdk.withdrawPreapproval(),
       "lock.release": nodeSdk.ownerExpireLock(),
+      preapproveAll: nodeSdk.createPreapproval({ instrumentAllowances: [] }),
       selfTransfer: nodeSdk.transfer({ transfer: { receiver: ALICE } }),
       noMemo: nodeSdk.transfer({ transfer: { meta: { values: {} } } }),
     };
@@ -534,12 +556,22 @@ describe("token-wallet rules", () => {
     ).toBe(true);
   });
 
-  it("refuse party ids and contract ids that are not Canton's format (any whitespace included)", () => {
+  it("refuse party ids and contract ids that are not Canton's format (whitespace other than a hint's ASCII spaces included)", () => {
+    // A hint may hold ASCII spaces (a Daml-LF Party character): canton-protocol's party rule, which managed onboarding
+    // allocates by.
+    for (const spaced of [` ${BOB}`, `bob ::1220${"3".repeat(64)}`]) {
+      expect(
+        parseCantonTokenCommand(
+          nodeSdk.transfer({ transfer: { receiver: spaced } }),
+        ),
+        spaced,
+      ).not.toBeNull();
+    }
     const badParties = [
-      ` ${BOB}`,
       `${BOB} `,
-      `bob ::1220${"3".repeat(64)}`,
       `bob::1220 ${"3".repeat(64)}`,
+      `bob::1220${"3".repeat(64)}\t`,
+      `${"b".repeat(186)}::1220${"3".repeat(64)}`,
       `bob\u00A0::1220${"3".repeat(64)}`,
       `b\u2003ob::1220${"3".repeat(64)}`,
       "bob",
@@ -612,6 +644,33 @@ describe("token-wallet rules", () => {
       }
     }
     expect(parseCantonTokenCommand(nodeSdk.transfer())).not.toBeNull();
+  });
+
+  it("read and allow a party whose hint holds a space, as managed onboarding allocates it (canton-protocol's party rule)", async () => {
+    const spaced = `Acme Treasury::1220${"5".repeat(64)}`;
+    const command = nodeSdk.transfer({ transfer: { sender: spaced } });
+    expect(parseCantonTokenCommand(command)).toMatchObject({
+      action: "transfer",
+    });
+    expect(
+      await allow({
+        command,
+        account: { partyId: spaced, publicKeyDer: "unused-by-the-rules" },
+      }),
+    ).toBe(true);
+    // Still not any text: a party ID needs exactly one "::" and Daml-LF Party characters.
+    for (const bad of [
+      "Acme Treasury",
+      "a::b::c",
+      `trésor::1220${"5".repeat(64)}`,
+    ]) {
+      expect(
+        parseCantonTokenCommand(
+          nodeSdk.transfer({ transfer: { sender: bad } }),
+        ),
+        bad,
+      ).toBeNull();
+    }
   });
 
   it("allow a mint offer rejection with any bounded reason an approval can show", () => {
@@ -1644,9 +1703,10 @@ describe("describeCantonPrivySigningIntent", () => {
     expect(detail(prompt, "Memo")).toBe("rent");
   });
 
-  it("keeps whole identifiers (up to the reader's 512 characters) in details", () => {
-    const longAdmin = `registrar::1220${"a".repeat(480)}`;
-    const longReceiver = `bob::1220${"b".repeat(490)}`;
+  it("keeps whole identifiers (party IDs up to Canton's 255 characters) in details", () => {
+    const longAdmin = `${"r".repeat(185)}::1220${"a".repeat(64)}`;
+    const longReceiver = `${"b".repeat(185)}::1220${"b".repeat(64)}`;
+    expect([longAdmin.length, longReceiver.length]).toEqual([255, 255]);
     const prompt = describeCantonPrivySigningIntent(
       intent(
         nodeSdk.transfer({

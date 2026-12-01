@@ -3,7 +3,7 @@
  * participant returned for each. Test data only (not published: `files` is `dist` and `LICENSE`).
  *
  * Source: https://github.com/canton-network/wallet/tree/5b76a9e77565465bd637419924e3145fb4b83bbc/core/tx-hashing/vectors
- * (`v2/v2-exercise-consuming.json`, `v3/v3-exercise-consuming.json`). Apache-2.0, Copyright Digital Asset (Switzerland)
+ * (`v2/v2-exercise-consuming.json`, `v3/v3-exercise-consuming.json`, `v2/v2-create-and-exercise.json`). Apache-2.0, Copyright Digital Asset (Switzerland)
  * GmbH and/or its affiliates.
  */
 export interface CapturedPreparedTransaction {
@@ -51,3 +51,24 @@ export const CAPTURED_PREPARED_TRANSACTIONS: readonly CapturedPreparedTransactio
       },
     },
   ];
+
+/**
+ * A two-root transaction (`v2/v2-create-and-exercise.json`, same source): the participant's prepare of a
+ * `CreateAndExerciseCommand`, whose create and non-consuming exercise are two root nodes. Kept out of
+ * {@link CAPTURED_PREPARED_TRANSACTIONS}, whose transactions are each one root exercise.
+ */
+export const CAPTURED_MULTI_ROOT_PREPARED_TRANSACTION: CapturedPreparedTransaction =
+  {
+    id: "v2-create-and-exercise",
+    scheme: "HASHING_SCHEME_VERSION_V2",
+    preparedTransaction:
+      "CrkJCgMyLjESATASATEasAQKATDCPqkECqYECgMyLjESQjAwNTU1Zjk3YTI3ZTdlMjM4ZjgyY2MxYTZmZTY2NTc5MGJlNDkzYzE0NTM5NjkzY2VhNDAzMWRjZjI3MmUzZGU4MBoMaGFzaC12ZWN0b3JzIlYKQDdhYzA2NTBlZjRkMzg2YTQyYmNiYzdmZTEyOWY0MTgwNmRhYTA0MDYzZmYwOTcwYTVhM2NkZDZmNGY4MjllNjgSC0hhc2hWZWN0b3JzGgVQbGFpbirAAXK9AQpWCkA3YWMwNjUwZWY0ZDM4NmE0MmJjYmM3ZmUxMjlmNDE4MDZkYWEwNDA2M2ZmMDk3MGE1YTNjZGQ2ZjRmODI5ZTY4EgtIYXNoVmVjdG9ycxoFUGxhaW4SYwoFb3duZXISWjpYaGFzaC12ZWN0b3JzLW93bmVyOjoxMjIwZWQzYjIxNzQ1NGJiNmRmNzE1MzlkODExOWQ2NzkyMTBlZjUyOGNhOGQzNjcxMTc3OWViMDlkNWQ3MzM3YjA5NTJYaGFzaC12ZWN0b3JzLW93bmVyOjoxMjIwZWQzYjIxNzQ1NGJiNmRmNzE1MzlkODExOWQ2NzkyMTBlZjUyOGNhOGQzNjcxMTc3OWViMDlkNWQ3MzM3YjA5NTpYaGFzaC12ZWN0b3JzLW93bmVyOjoxMjIwZWQzYjIxNzQ1NGJiNmRmNzE1MzlkODExOWQ2NzkyMTBlZjUyOGNhOGQzNjcxMTc3OWViMDlkNWQ3MzM3YjA5NRquBAoBMcI+pwQapAQKAzIuMRJCMDA1NTVmOTdhMjdlN2UyMzhmODJjYzFhNmZlNjY1NzkwYmU0OTNjMTQ1Mzk2OTNjZWE0MDMxZGNmMjcyZTNkZTgwGgxoYXNoLXZlY3RvcnMiVgpAN2FjMDY1MGVmNGQzODZhNDJiY2JjN2ZlMTI5ZjQxODA2ZGFhMDQwNjNmZjA5NzBhNWEzY2RkNmY0ZjgyOWU2OBILSGFzaFZlY3RvcnMaBVBsYWluKlhoYXNoLXZlY3RvcnMtb3duZXI6OjEyMjBlZDNiMjE3NDU0YmI2ZGY3MTUzOWQ4MTE5ZDY3OTIxMGVmNTI4Y2E4ZDM2NzExNzc5ZWIwOWQ1ZDczMzdiMDk1MlhoYXNoLXZlY3RvcnMtb3duZXI6OjEyMjBlZDNiMjE3NDU0YmI2ZGY3MTUzOWQ4MTE5ZDY3OTIxMGVmNTI4Y2E4ZDM2NzExNzc5ZWIwOWQ1ZDczMzdiMDk1OlhoYXNoLXZlY3RvcnMtb3duZXI6OjEyMjBlZDNiMjE3NDU0YmI2ZGY3MTUzOWQ4MTE5ZDY3OTIxMGVmNTI4Y2E4ZDM2NzExNzc5ZWIwOWQ1ZDczMzdiMDk1SgVDaGVja1JaclgKVgpAN2FjMDY1MGVmNGQzODZhNDJiY2JjN2ZlMTI5ZjQxODA2ZGFhMDQwNjNmZjA5NzBhNWEzY2RkNmY0ZjgyOWU2OBILSGFzaFZlY3RvcnMaBUNoZWNragIQASIiEiCfkSrbDYiGZJuiQfk8ER79tRHJrO5ES3k6xtZm2rbWryIkCAESIOT8FGH20gceP/PYCEq7JhKdAiEQMxOhmUXzWYq8CWZcEoYCEoABClhoYXNoLXZlY3RvcnMtb3duZXI6OjEyMjBlZDNiMjE3NDU0YmI2ZGY3MTUzOWQ4MTE5ZDY3OTIxMGVmNTI4Y2E4ZDM2NzExNzc5ZWIwOWQ1ZDczMzdiMDk1EiRkZDE2NGUyYS1hM2M3LTQ1NWItYTkxZS05NjcwYzVlYmNkYWUaUndhbGxldDo6MTIyMGU3YjIzZWE1MmViNWM2NzJmYjBiMWNkYmM5MTY5MjJmZmVkM2RkNzY3NmMyMjNhNjA1NjY0MzE1ZTJkNDNlZGQ6OjM1LTAqJGRjYjlhODhhLWEwZTQtNGQwNS05NThlLWU4M2UyMzQzYTIyZDDh9pyM+tOXAw==",
+    expected: {
+      hash: "a51f9031a5a7ed9aec5f88457b8e55b2cf71520e5b5e80b483afe5dddc26d3ec",
+    },
+    source: {
+      canton: "3.5.10",
+      protocolVersion: 35,
+      scenario: "create-and-exercise",
+    },
+  };

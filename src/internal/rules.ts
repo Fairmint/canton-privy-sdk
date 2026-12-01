@@ -9,6 +9,7 @@ import type {
   Cip103DisclosedContract,
 } from "../core/cip103-types.js";
 import { CantonPrivyError } from "../core/errors.js";
+import type { CantonPrivyApprovalPrompt } from "../core/intent.js";
 import type {
   CantonPrivyCommandCheckInput,
   CantonPrivyCommandDecision,
@@ -28,6 +29,14 @@ import {
   TRANSFER_INSTRUCTION_INTERFACE,
   parseCantonTokenCommand,
 } from "./token-wallet.js";
+import {
+  AMULET_REGISTRY_DISCLOSURES,
+  DA_UTILITY_REGISTRY_DISCLOSURES,
+  checkDisclosedContracts,
+  replacedDisclosedContracts,
+  type CantonDisclosedContractsHook,
+  type CantonTemplateReference,
+} from "./disclosed-contracts.js";
 import {
   DEFAULT_TOKEN_ACTIONS,
   type CantonTokenAction,
@@ -71,7 +80,7 @@ export interface CantonRuleInput {
 /** A command a {@link allowChoices} rule allows. */
 export interface CantonRule {
   /** The package-name reference (`#pkg:Module:Entity`): the template, or for an interface choice the interface. */
-  readonly templateId: `#${string}:${string}:${string}`;
+  readonly templateId: CantonTemplateReference;
   /** The choice an `ExerciseCommand` (or the `kind` below) exercises. */
   readonly choice?: string;
   /** Allows a `CreateCommand` of the template. */
@@ -84,6 +93,22 @@ export interface CantonRule {
    * every argument, so never add one next to a published rule for the same choice unless that is meant.
    */
   readonly allows?: (input: CantonRuleInput) => boolean;
+  /**
+   * The templates (`#pkg:Module:Entity`) whose contracts a submission of this command may disclose, typically the
+   * registry's choice-context contracts. Deny by default: a disclosed contract whose template no rule that allowed one
+   * of the submission's commands names is refused (`DISCLOSED_CONTRACT_REFUSED`) before the ledger. A contract in
+   * package-id form (`<package id>:Module:Entity`, as registries answer) matches on `Module:Entity`; one in
+   * package-name form must name the same package. Disclosure grants no authority (the participant authenticates each
+   * `createdEventBlob`, and only the signatories' own choices act on it), so this narrows what a submission carries;
+   * it does not replace the command checks.
+   */
+  readonly disclosed?: readonly CantonTemplateReference[];
+  /**
+   * The approval prompt for this command, from its argument (`createArguments` of a `CreateCommand`,
+   * `choiceArgument` otherwise), so a rule list doubles as the app's describers (`{ templateId, choice, describe }`).
+   * Not used to allow or deny.
+   */
+  readonly describe?: (argument: unknown) => CantonPrivyApprovalPrompt;
 }
 
 /** What one rule check judges: one command of a submission. */
@@ -146,6 +171,17 @@ function saneTimes(
 }
 
 /**
+ * What the default rules of a registry-backed action (a transfer, a transfer offer's answer, a mint offer's accept, a
+ * burn request) expect disclosed: the choice-context contracts of Canton Coin's registry and of the DA Utility Registry,
+ * the two registries those actions are verified against. A submission through any other registry discloses its own
+ * templates: give `tokenStandardPolicy` a `disclosedContracts` hook for it. The other actions disclose nothing.
+ */
+const REGISTRY_DISCLOSURES: readonly CantonTemplateReference[] = Object.freeze([
+  ...AMULET_REGISTRY_DISCLOSURES,
+  ...DA_UTILITY_REGISTRY_DISCLOSURES,
+]);
+
+/**
  * One rule per token-wallet action of `@fairmint/canton-node-sdk`'s `createWallet`, each with its argument check: the
  * exact shape node-sdk builds, acting for the caller's own party.
  */
@@ -157,6 +193,7 @@ export const TOKEN_WALLET_ACTIONS: Readonly<
   transfer: Object.freeze({
     templateId: TRANSFER_FACTORY_INTERFACE,
     choice: "TransferFactory_Transfer",
+    disclosed: REGISTRY_DISCLOSURES,
     allows: (input: CantonRuleInput) => {
       const transfer = parsed(input, "transfer");
       return (
@@ -171,24 +208,28 @@ export const TOKEN_WALLET_ACTIONS: Readonly<
   "transfer.accept": Object.freeze({
     templateId: TRANSFER_INSTRUCTION_INTERFACE,
     choice: "TransferInstruction_Accept",
+    disclosed: REGISTRY_DISCLOSURES,
     allows: (input: CantonRuleInput) =>
       parsed(input, "transfer.accept") !== null,
   }),
   "transfer.reject": Object.freeze({
     templateId: TRANSFER_INSTRUCTION_INTERFACE,
     choice: "TransferInstruction_Reject",
+    disclosed: REGISTRY_DISCLOSURES,
     allows: (input: CantonRuleInput) =>
       parsed(input, "transfer.reject") !== null,
   }),
   "transfer.withdraw": Object.freeze({
     templateId: TRANSFER_INSTRUCTION_INTERFACE,
     choice: "TransferInstruction_Withdraw",
+    disclosed: REGISTRY_DISCLOSURES,
     allows: (input: CantonRuleInput) =>
       parsed(input, "transfer.withdraw") !== null,
   }),
   "mintOffer.accept": Object.freeze({
     templateId: DA_MINT_OFFER_TEMPLATE,
     choice: "MintOffer_Accept",
+    disclosed: REGISTRY_DISCLOSURES,
     allows: (input: CantonRuleInput) =>
       parsed(input, "mintOffer.accept") !== null,
   }),
@@ -202,6 +243,7 @@ export const TOKEN_WALLET_ACTIONS: Readonly<
   "burn.request": Object.freeze({
     templateId: DA_ALLOCATION_FACTORY_TEMPLATE,
     choice: "AllocationFactory_RequestBurn",
+    disclosed: REGISTRY_DISCLOSURES,
     allows: (input: CantonRuleInput) => {
       const burn = parsed(input, "burn.request");
       return (
@@ -245,6 +287,93 @@ export const TOKEN_WALLET_ACTIONS: Readonly<
 const TOKEN_WALLET_RULES: readonly CantonRule[] = Object.freeze(
   DEFAULT_TOKEN_ACTIONS.map((action) => TOKEN_WALLET_ACTIONS[action]),
 );
+
+/** Brands the SDK's own packs: an app cannot build a value of this type without a cast. */
+declare const cantonRulePackBrand: unique symbol;
+
+/**
+ * A named rule pack: a frozen list of token actions with their rules from {@link TOKEN_WALLET_ACTIONS}, in order.
+ * `tokenStandardPolicy({ packs })` allows the packs' actions (with `actions`, the union). Only the SDK's own packs
+ * (`tokenStandardPack`, `cntnRegistryPack`, `amuletPack`) are accepted: the type is branded, so an app cannot build
+ * one, and the policy refuses any other object at runtime.
+ */
+export interface CantonRulePack {
+  readonly [cantonRulePackBrand]: true;
+  readonly name: string;
+  readonly actions: readonly CantonTokenAction[];
+  /** `TOKEN_WALLET_ACTIONS[action]` for each of `actions`, in the same order. */
+  readonly rules: readonly CantonRule[];
+}
+
+function rulePack(
+  name: string,
+  actions: readonly DefaultTokenAction[],
+): CantonRulePack {
+  // The brand is type-only: no runtime property carries it.
+  return Object.freeze({
+    name,
+    actions: Object.freeze([...actions]),
+    rules: Object.freeze(actions.map((action) => TOKEN_WALLET_ACTIONS[action])),
+  }) as unknown as CantonRulePack;
+}
+
+/** The CIP-56 token standard: a transfer and a transfer offer's accept, reject and withdraw (V1 today). Default. */
+export const tokenStandardPack: CantonRulePack = rulePack("tokenStandard", [
+  "transfer",
+  "transfer.accept",
+  "transfer.reject",
+  "transfer.withdraw",
+]);
+
+/**
+ * The DA Utility Registry (CNTN): mint offer accept and reject, burn request and cancel, preapproval create and
+ * remove. Default.
+ */
+export const cntnRegistryPack: CantonRulePack = rulePack("cntnRegistry", [
+  "mintOffer.accept",
+  "mintOffer.reject",
+  "burn.request",
+  "burn.cancel",
+  "preapproval.create",
+  "preapproval.remove",
+]);
+
+/**
+ * Splice Amulet: the owner's release of its own expired lock (`lock.release`). In the backend default, never in an
+ * organization's (`CNTN_TOKEN_ACTIONS`).
+ */
+export const amuletPack: CantonRulePack = rulePack("amulet", ["lock.release"]);
+
+/** The packs `tokenStandardPolicy({ packs })` accepts: these objects only, so an app cannot pass rules as a pack. */
+const PUBLISHED_PACKS: ReadonlySet<unknown> = new Set<unknown>([
+  tokenStandardPack,
+  cntnRegistryPack,
+  amuletPack,
+]);
+
+/** The actions of `packs`, refusing anything but the SDK's own packs. */
+function packActions(packs: unknown): readonly DefaultTokenAction[] {
+  if (packs === undefined) return [];
+  if (!Array.isArray(packs)) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "packs must be an array of the SDK's rule packs.",
+    );
+  }
+  const actions: DefaultTokenAction[] = [];
+  for (const pack of packs as readonly unknown[]) {
+    if (!PUBLISHED_PACKS.has(pack)) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        "Unknown rule pack: pass tokenStandardPack, cntnRegistryPack or amuletPack. For the app's own commands, use rules.",
+      );
+    }
+    actions.push(...((pack as CantonRulePack).actions as DefaultTokenAction[]));
+  }
+  return actions;
+}
 
 const PACKAGE_NAME_REFERENCE_PATTERN = /^#[^:\s]+:[^:\s]+:[^:\s]+$/u;
 
@@ -294,37 +423,54 @@ export interface AllowChoicesOptions {
  * rule. It matches the exact package-name reference (`#pkg:Module:Entity`) and choice, so the package-ID form of a
  * template is refused, then runs the rule's `allows` predicate when it has one. It also refuses any non-empty
  * `packageIdSelectionPreference`: a preference can pin which vetted package version the reference runs, which a rule
- * naming only the reference cannot judge (canton-node-sdk wallets never send one).
+ * naming only the reference cannot judge (canton-node-sdk wallets never send one). Each disclosed contract must be of a
+ * template that a rule which allowed one of the commands names in `disclosed`; anything else is refused with
+ * `DISCLOSED_CONTRACT_REFUSED`.
  */
 export function allowChoices(
   rules: readonly CantonRule[],
   options: AllowChoicesOptions = {},
 ): CantonPrivyCommandPolicy {
-  const allows = ruleCheck(rules, options);
+  const match = ruleMatcher(rules, options);
   return Object.freeze({
-    check: async (input: CantonPrivyCommandCheckInput) =>
-      everyCommand(input, allows) ? ALLOW : DENY,
+    check: async (input: CantonPrivyCommandCheckInput) => {
+      if (!isRecord(input) || input.commands.length === 0) return DENY;
+      const expected = new Set<string>();
+      for (const command of input.commands) {
+        const matched = match(ruleInput(input, command));
+        if (matched.length === 0) return DENY;
+        expectDisclosures(expected, matched);
+      }
+      return (
+        checkDisclosedContracts(input.disclosedContracts, expected) ?? ALLOW
+      );
+    },
   });
 }
 
-/** Whether `allows` accepts each of the submission's commands (at least one). */
-function everyCommand(
+/** One command of a submission, as a rule check judges it. */
+function ruleInput(
   input: CantonPrivyCommandCheckInput,
-  allows: (input: RuleCheckInput) => boolean,
-): boolean {
-  return (
-    input.commands.length > 0 &&
-    input.commands.every((command) =>
-      allows({
-        account: input.account,
-        command,
-        disclosedContracts: input.disclosedContracts,
-        ...(input.packageIdSelectionPreference !== undefined
-          ? { packageIdSelectionPreference: input.packageIdSelectionPreference }
-          : {}),
-      }),
-    )
-  );
+  command: Cip103Command,
+): RuleCheckInput {
+  return {
+    account: input.account,
+    command,
+    disclosedContracts: input.disclosedContracts,
+    ...(input.packageIdSelectionPreference !== undefined
+      ? { packageIdSelectionPreference: input.packageIdSelectionPreference }
+      : {}),
+  };
+}
+
+/** Adds the templates the rules that allowed a command expect disclosed. */
+function expectDisclosures(
+  expected: Set<string>,
+  matched: readonly CantonRule[],
+): void {
+  for (const rule of matched) {
+    for (const templateId of rule.disclosed ?? []) expected.add(templateId);
+  }
 }
 
 /** {@link allowChoices}'s check of one command, synchronous. Internal (not re-exported by an entry). */
@@ -332,6 +478,15 @@ export function ruleCheck(
   rules: readonly CantonRule[],
   options: AllowChoicesOptions = {},
 ): (input: RuleCheckInput) => boolean {
+  const match = ruleMatcher(rules, options);
+  return (input) => match(input).length > 0;
+}
+
+/** The rules that allow one command (none: refused). */
+function ruleMatcher(
+  rules: readonly CantonRule[],
+  options: AllowChoicesOptions = {},
+): (input: RuleCheckInput) => readonly CantonRule[] {
   const now = options.now ?? Date.now;
   assertNoLooseDuplicates(rules);
   const checked = rules.map((rule) => {
@@ -347,15 +502,27 @@ export function ruleCheck(
       (rule.kind === undefined ||
         rule.kind === "CreateAndExerciseCommand" ||
         rule.kind === "ExerciseByKeyCommand") &&
-      (rule.allows === undefined || typeof rule.allows === "function");
+      (rule.allows === undefined || typeof rule.allows === "function") &&
+      (rule.describe === undefined || typeof rule.describe === "function") &&
+      (rule.disclosed === undefined ||
+        (Array.isArray(rule.disclosed) &&
+          rule.disclosed.every(
+            (id: unknown) =>
+              typeof id === "string" && PACKAGE_NAME_REFERENCE_PATTERN.test(id),
+          )));
     if (!valid) {
       throw new CantonPrivyError(
         "INVALID_SIGNING_REQUEST",
         "input",
-        "Each rule needs a #pkg:Module:Entity templateId, either a choice or create: true, and an optional allows function.",
+        "Each rule needs a #pkg:Module:Entity templateId, either a choice or create: true, optional allows and describe functions, and optional disclosed #pkg:Module:Entity template ids.",
       );
     }
-    return Object.freeze({ ...rule });
+    return Object.freeze({
+      ...rule,
+      ...(rule.disclosed !== undefined
+        ? { disclosed: Object.freeze([...rule.disclosed]) }
+        : {}),
+    });
   });
   return (input) => {
     const { command, packageIdSelectionPreference } = input;
@@ -363,17 +530,17 @@ export function ruleCheck(
       packageIdSelectionPreference !== undefined &&
       packageIdSelectionPreference.length > 0
     ) {
-      return false;
+      return [];
     }
     const parts = cip103CommandParts(command);
-    if (!parts) return false;
+    if (!parts) return [];
     const templateId = parts.body["templateId"];
     const choice = parts.body["choice"];
     const argument =
       parts.kind === "CreateCommand"
         ? parts.body["createArguments"]
         : parts.body["choiceArgument"];
-    return checked.some((rule) => {
+    return checked.filter((rule) => {
       if (rule.templateId !== templateId) return false;
       const matches =
         parts.kind === "CreateCommand"
@@ -474,7 +641,14 @@ export interface CantonLedgerReader {
 
 /** The options of {@link tokenStandardPolicy}. */
 export interface TokenStandardPolicyOptions<TCaller = unknown> {
+  /** The actions to allow, each with its published rule. Defaults to `DEFAULT_TOKEN_ACTIONS` when `packs` is also absent. */
   readonly actions?: readonly CantonTokenAction[];
+  /**
+   * Named packs (see {@link CantonRulePack}). Only the SDK's own packs are accepted: anything else throws when the
+   * policy is built. With `packs` and no `actions`, the allowed list is the packs' actions only
+   * (`packs: [tokenStandardPack]` means transfers only); with both, their union; with neither, `DEFAULT_TOKEN_ACTIONS`.
+   */
+  readonly packs?: readonly CantonRulePack[];
   readonly rules?: readonly CantonRule[];
   readonly burn?: CantonBurnPolicy;
   /** The app's last check of each command; only exactly true (returned or resolved) allows. */
@@ -485,6 +659,17 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
       readonly action: CantonTokenCommand | null;
     },
   ) => boolean | Promise<boolean>;
+  /**
+   * The app's disclosure decision. It turns the rule-level template check off: asked once the submission's commands
+   * are allowed, with the caller's disclosed contracts, the commands and the default check (`defaults.expected`, the
+   * rules' templates, and `defaults.accepts(list)`), it returns the list to submit, which becomes the decision's
+   * `replaceDisclosedContracts`. Returning `contracts` unchanged forwards the caller's list unchecked; to keep the
+   * default check, throw unless `defaults.accepts(contracts)` (and, for example, also accept one more registry's
+   * templates yourself), or return a replacement fetched from the registry yourself. A throw, anything but an array, or
+   * an invalid list refuses with `DISCLOSED_CONTRACT_REFUSED`. Without it, each disclosed contract must be of a
+   * template a rule that allowed one of the commands names in its `disclosed` (see {@link CantonRule.disclosed}).
+   */
+  readonly disclosedContracts?: CantonDisclosedContractsHook;
   readonly now?: () => number;
 }
 
@@ -493,7 +678,8 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
  * argument check, deny by default. The server uses it when `policy.commands` is left out. Every command of a
  * submission must pass, in order.
  *
- * - `actions` narrows it to some actions (all by default).
+ * - `actions` and `packs` choose the allowed actions: either alone is the whole list, both are their union, and with
+ *   neither it is `DEFAULT_TOKEN_ACTIONS`.
  * - `rules` adds the app's own rules (with their own `allows`).
  * - Before a `TransferPreapproval` create it reads the server's ledger (`input.ledger`): refused while the party
  *   already holds a preapproval covering it (as node-sdk's wallet checks in the browser), and refused when the read
@@ -502,12 +688,19 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
  *   {@link CantonBurnPolicy}).
  * - `authorize` is a last async check for the app (for example by `input.caller`, its own ledger read or a feature
  *   flag); a command is allowed only when it resolves true.
+ * - Disclosed contracts: each must be of a template the rules of the submission's commands expect (a registry's choice
+ *   context: Canton Coin's or the DA Utility Registry's), else the submission is refused with
+ *   `DISCLOSED_CONTRACT_REFUSED`; `disclosedContracts` puts the app's own decision in its place (it gets the default
+ *   check to build on, and turns it off unless it calls it).
  */
 export function tokenStandardPolicy<TCaller = unknown>(
   options: TokenStandardPolicyOptions<TCaller> = {},
 ): CantonPrivyCommandPolicy<TCaller> {
-  const actions: DefaultTokenAction[] = [];
-  for (const action of options.actions ?? DEFAULT_TOKEN_ACTIONS) {
+  const actions = new Set<DefaultTokenAction>();
+  const listed =
+    options.actions ??
+    (options.packs === undefined ? DEFAULT_TOKEN_ACTIONS : []);
+  for (const action of listed) {
     if (!isDefaultTokenAction(action)) {
       throw new CantonPrivyError(
         "INVALID_SIGNING_REQUEST",
@@ -515,8 +708,9 @@ export function tokenStandardPolicy<TCaller = unknown>(
         `Unknown token-wallet action: ${String(action)}.`,
       );
     }
-    actions.push(action);
+    actions.add(action);
   }
+  for (const action of packActions(options.packs)) actions.add(action);
   if (
     options.authorize !== undefined &&
     typeof options.authorize !== "function"
@@ -527,35 +721,37 @@ export function tokenStandardPolicy<TCaller = unknown>(
       "authorize must be a function.",
     );
   }
+  if (
+    options.disclosedContracts !== undefined &&
+    typeof options.disclosedContracts !== "function"
+  ) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "disclosedContracts must be a function.",
+    );
+  }
   const burnAllowed = burnPolicyCheck(options.burn);
   const now = options.now ?? Date.now;
-  const allow = ruleCheck(
+  const match = ruleMatcher(
     [
-      ...actions.map((action) => TOKEN_WALLET_ACTIONS[action]),
+      ...[...actions].map((action) => TOKEN_WALLET_ACTIONS[action]),
       ...(options.rules ?? []),
     ],
     options.now ? { now: options.now } : {},
   );
   const { authorize } = options;
+  const { disclosedContracts: disclosedContractsHook } = options;
+  /** The rules that allowed the command once every check passed, else null. */
   const allowsOne = async (
     input: CantonPrivyCommandCheckInput<TCaller>,
     command: Cip103Command,
-  ): Promise<boolean> => {
-    if (
-      !allow({
-        account: input.account,
-        command,
-        disclosedContracts: input.disclosedContracts,
-        ...(input.packageIdSelectionPreference !== undefined
-          ? { packageIdSelectionPreference: input.packageIdSelectionPreference }
-          : {}),
-      })
-    ) {
-      return false;
-    }
+  ): Promise<readonly CantonRule[] | null> => {
+    const matched = match(ruleInput(input, command));
+    if (matched.length === 0) return null;
     const action = parseCantonTokenCommand(command);
     if (action?.action === "burn.request" && !burnAllowed(action, now())) {
-      return false;
+      return null;
     }
     if (
       action?.action === "preapproval.create" &&
@@ -566,18 +762,39 @@ export function tokenStandardPolicy<TCaller = unknown>(
         (error) => policyRefusalCauses.set(input, error),
       ))
     ) {
-      return false;
+      return null;
     }
-    if (authorize === undefined) return true;
-    return (await authorize({ ...input, command, action })) === true;
+    if (authorize === undefined) return matched;
+    return (await authorize({ ...input, command, action })) === true
+      ? matched
+      : null;
   };
   return Object.freeze({
     check: async (input: CantonPrivyCommandCheckInput<TCaller>) => {
       if (!isRecord(input) || input.commands.length === 0) return DENY;
+      const expected = new Set<string>();
       for (const command of input.commands) {
-        if (!(await allowsOne(input, command))) return DENY;
+        const matched = await allowsOne(input, command);
+        if (matched === null) return DENY;
+        expectDisclosures(expected, matched);
       }
-      return ALLOW;
+      if (disclosedContractsHook !== undefined) {
+        const decided = await replacedDisclosedContracts(
+          disclosedContractsHook,
+          input.disclosedContracts,
+          input.commands,
+          expected,
+        );
+        return "refused" in decided
+          ? decided.refused
+          : Object.freeze({
+              allow: true,
+              replaceDisclosedContracts: decided.replaced,
+            });
+      }
+      return (
+        checkDisclosedContracts(input.disclosedContracts, expected) ?? ALLOW
+      );
     },
   });
 }

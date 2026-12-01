@@ -93,7 +93,7 @@ jobs:
       - name: Check the devnet-reference wirings differ only in ledgerApi
         run: node examples/devnet-reference/scripts/check-wirings.mjs
 
-      - name: The devnet-reference node-sdk adapter against a stub client
+      - name: The devnet-reference unit tests (node-sdk adapter, party topology lookup)
         run: npm --prefix examples/devnet-reference test
 
       # The replay recipes depend on the SDK as `file:../../..`, which resolves through the built `dist/`.
@@ -257,8 +257,9 @@ jobs:
         run: npm run check:docs-dts
 
   # H1: opt-in (manual dispatch, or a push to a pull request labelled `localnet`). Starts Canton LocalNet with
-  # @fairmint/canton-dev-tools (Docker) and runs the reference flow's headless part on both wirings. The signed steps
-  # need a Privy user and run in the page (examples/devnet-reference/README.md).
+  # @fairmint/canton-dev-tools (Docker) and runs the reference backend on both wirings, signing with a local Ed25519 key
+  # (party allocation, its topology update, synchronizers, a tap, duplicate executes). Only the page's Privy signing
+  # needs a Privy user (examples/devnet-reference/README.md).
   devnet-reference-localnet:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'localnet'))
     runs-on: ubuntu-latest
@@ -270,10 +271,13 @@ jobs:
       LEDGER_USER_ID: ledger-api-user
       LEDGER_SHARED_SECRET: unsafe
       LEDGER_AUDIENCE: https://canton.network.global
-      SCAN_API_URL: http://localhost:4000/api/scan
-      REGISTRY_URL: http://localhost:4000/api/scan
+      # LocalNet's nginx routes Scan and its token-standard registry by host name (`scan.localhost`, which the
+      # canton-dev-tools CLI adds to /etc/hosts); plain localhost:4000 serves the SV UI only.
+      SCAN_API_URL: http://scan.localhost:4000/api/scan
+      REGISTRY_URL: http://scan.localhost:4000
       # Not secrets: LocalNet-only values. The smoke never verifies a Privy token (it checks that calls without one
-      # are refused), so the Privy app is a placeholder.
+      # are refused, then drives the server in process as a caller whose identity links its own local key), so the
+      # Privy app is a placeholder.
       BINDING_SECRET: devnet-reference-localnet-binding-secret-0123456789
       PRIVY_APP_ID: localnet-smoke
       PRIVY_APP_SECRET: localnet-smoke
@@ -300,8 +304,20 @@ jobs:
           npx --yes @fairmint/canton-dev-tools@0.2.1 start
           npx --yes @fairmint/canton-dev-tools@0.2.1 readiness
 
-      - name: Reference flow, headless, both wirings
-        run: npm --prefix examples/devnet-reference run smoke:localnet
+      - name: Reference flow against LocalNet, both wirings
+        # Party allocation (and the repeated allocation), its topology update id, the party's synchronizers, a tap
+        # signed by a local key through prepare and execute, and the duplicate executes.
+        run: |
+          set -o pipefail
+          npm --prefix examples/devnet-reference run smoke:localnet 2>&1 | tee localnet-smoke.log
+
+      - name: Upload the smoke's output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: devnet-reference-localnet-smoke
+          path: localnet-smoke.log
+          if-no-files-found: warn
 
       - name: LocalNet diagnostics
         if: failure()
@@ -310,3 +326,29 @@ jobs:
       - name: Stop LocalNet
         if: always()
         run: npx --yes @fairmint/canton-dev-tools@0.2.1 teardown
+
+  example-dar:
+    name: Example DAR
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install dpm (Daml SDK 3.4.11)
+        run: curl -sSL https://get.digitalasset.com/install/install.sh | sh -s 3.4.11
+
+      - name: Build and check the package id
+        run: examples/daml/build.sh
+
+      - name: Upload the DAR
+        uses: actions/upload-artifact@v6
+        with:
+          name: canton-privy-note-dar
+          path: examples/daml/.daml/dist/canton-privy-note-0.1.0.dar
+          if-no-files-found: error

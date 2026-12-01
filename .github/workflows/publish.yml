@@ -70,6 +70,13 @@ jobs:
       - name: Smoke package exports
         run: npm run smoke:package
 
+      # The example DAR is built before anything is published or tagged, so a DAR that does not build stops the release.
+      - name: Install dpm (Daml SDK 3.4.11)
+        run: curl -sSL https://get.digitalasset.com/install/install.sh | sh -s 3.4.11
+
+      - name: Build and check the example DAR
+        run: examples/daml/build.sh
+
       # Publishes via npm Trusted Publisher (OIDC) with provenance; do not set NODE_AUTH_TOKEN here.
       # A stable version (1.0.0) is published as `latest`; a prerelease (1.0.0-rc.1) as `next`, so it never becomes
       # what `npm install` picks.
@@ -92,3 +99,36 @@ jobs:
           git config --local user.name "GitHub Action"
           git tag -a "v${{ steps.release.outputs.version }}" -m "Release v${{ steps.release.outputs.version }}"
           git push origin "v${{ steps.release.outputs.version }}"
+
+      # Runs on every push, not only when this run tags: a run that tagged but failed to attach the DAR is repaired by the
+      # next one (prepare-release then answers should_tag: false). The DAR is built from the tag's own source.
+      - name: Attach the example DAR to the version's GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v${{ steps.release.outputs.version }}
+        run: |
+          ASSET=canton-privy-note-0.1.0.dar
+          if ! git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+            echo "No tag $TAG yet: nothing to attach."
+            exit 0
+          fi
+          if gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "$ASSET"; then
+            echo "$TAG already has $ASSET."
+            exit 0
+          fi
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          if [[ "$(git rev-parse "$TAG^{commit}")" == "$(git rev-parse HEAD)" ]]; then
+            SOURCE=.
+          else
+            SOURCE="$RUNNER_TEMP/release-source"
+            git worktree add --detach "$SOURCE" "$TAG"
+            "$SOURCE/examples/daml/build.sh"
+          fi
+          DAR="$SOURCE/examples/daml/.daml/dist/$ASSET"
+          PRERELEASE=""
+          if [[ "$TAG" == *-* ]]; then PRERELEASE="--prerelease"; fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DAR" --clobber
+          else
+            gh release create "$TAG" "$DAR" --verify-tag --generate-notes $PRERELEASE
+          fi

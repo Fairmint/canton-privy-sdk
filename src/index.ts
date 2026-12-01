@@ -84,6 +84,7 @@ export {
   type CantonPrivyIntentDescription,
   type CantonKnownContracts,
   type CantonKnownTransferOffer,
+  type CantonChoiceDescriber,
   describeCantonPrivySigningIntent,
   type DescribeCantonPrivySigningIntentOptions,
 } from "./core/intent.js";

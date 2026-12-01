@@ -11,7 +11,8 @@ import {
   contextLines,
 } from "./intent.js";
 
-interface DescribedCommand {
+/** A command described in plain language: the title, a one-line summary, the button and the facts. */
+export interface DescribedCommand {
   readonly title: string;
   readonly summary: string;
   readonly buttonText: string;

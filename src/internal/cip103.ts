@@ -189,7 +189,19 @@ export function cip103CommandParts(command: Cip103Command): {
 }
 
 /**
- * A list of disclosed contracts (`contractId` and `createdEventBlob` required; no other keys), or null. The contract id
+ * The optional fields a token-standard registry adds to each disclosed contract of a choice context
+ * (`debugPackageName`, `debugPayload`, `debugCreatedAt`). DA's wallet-sdk passes them through as it gets them. They are
+ * the registry's unverified hints: accepted, never checked, and dropped, so they reach neither the ledger nor an approval.
+ */
+const TOKEN_STANDARD_DEBUG_KEYS = [
+  "debugPackageName",
+  "debugPayload",
+  "debugCreatedAt",
+] as const;
+
+/**
+ * A list of disclosed contracts (`contractId` and `createdEventBlob` required; no other keys but the token-standard
+ * registry's `debug*` fields, which are dropped), or null. The contract id
  * is required although the Ledger JSON API makes it optional: it authenticates the blob and is what the approval shows,
  * so two submissions that disclose different blobs never read the same. At most 100 contracts, each blob
  * at most 1 MiB and all blobs together at most 2 MiB.
@@ -210,6 +222,7 @@ export function parseCip103DisclosedContracts(
         "contractId",
         "createdEventBlob",
         "synchronizerId",
+        ...TOKEN_STANDARD_DEBUG_KEYS,
       ])
     ) {
       return null;

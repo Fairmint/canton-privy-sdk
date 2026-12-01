@@ -2,8 +2,8 @@
 
 import { CantonPrivyError } from "../core/errors.js";
 import type { CantonPrivySigningIntent } from "../core/intent.js";
+import { normalizePrivySignatureBytes } from "../core/privy-keys.js";
 import { classifyPrivySignRejection } from "../internal/privy-decline.js";
-import { privyRawSignatureToBytes } from "../internal/raw-signature.js";
 import type { Cip103SigningSeam } from "../provider/core.js";
 import {
   abortPromise,
@@ -65,7 +65,8 @@ export function createUserSeam<TWallet extends PrivyCantonBrowserWallet>(
         signal,
         ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
       });
-      return privyRawSignatureToBytes(raw);
+      // Privy's answer (`{ signature: "0x…" }` or the hex), read by the SDK's one Privy signature reader.
+      return normalizePrivySignatureBytes(raw);
     },
   };
 }

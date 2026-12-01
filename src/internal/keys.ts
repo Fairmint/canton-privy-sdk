@@ -8,7 +8,7 @@ import {
   decodeEd25519PublicKey,
   fingerprintEd25519PublicKey,
   isCantonProtocolError,
-  normalizeEd25519PublicKeyForCanton,
+  encodeCantonPublicKey,
 } from "@fairmint/canton-protocol/party";
 
 import { base64ToBytes } from "../core/encoding.js";
@@ -32,7 +32,7 @@ export function cantonPublicKeyFingerprint(publicKeyDer: string): string {
 /** Canton's DER X.509 SubjectPublicKeyInfo encoding (standard base64) of a raw or DER Ed25519 public key in base64. */
 export function canonicalCantonPublicKey(publicKeyDer: string): string {
   const bytes = base64ToBytes(publicKeyDer);
-  return withInputErrors(() => normalizeEd25519PublicKeyForCanton(bytes));
+  return withInputErrors(() => encodeCantonPublicKey(bytes));
 }
 
 /** `call()`, with a `CantonProtocolError` `INVALID_INPUT` as `INVALID_SIGNING_REQUEST`; anything else as it is. */
