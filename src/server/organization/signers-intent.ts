@@ -14,7 +14,6 @@ import {
   sameStrings,
   sameUserIds,
 } from "../managed/records.js";
-import { validateQuorumApprovalUsers } from "../managed/seam.js";
 import type {
   ManagedWalletConfig,
   ManagedSpec,
@@ -214,7 +213,6 @@ export function readSignersApproval(
   }
   // The app's key is checked against the wallet Privy holds, once it is read; here only users are.
   const checked = readOrganizationApproval(
-    ctx.spec,
     from,
     value,
     { isMember: false, keyRef: "" },

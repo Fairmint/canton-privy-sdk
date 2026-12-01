@@ -17,7 +17,6 @@ import {
 } from "../../internal/organization-ticket.js";
 import type {
   ManagedSpec,
-  PrivyIntentApproval,
   PrivyIntentRecord,
   PrivyIntentStatus,
   PrivyKeyQuorumOwner,

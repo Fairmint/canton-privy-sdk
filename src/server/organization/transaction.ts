@@ -12,10 +12,8 @@ import {
 } from "../../core/rpc-errors.js";
 import type { CantonPrivyPreparedOperation } from "../../core/wire.js";
 import {
-  hasOnlyKeys,
   isBoundedIdentifier,
   isCip103CommandId,
-  isRecord,
   parseCip103Command,
   parseCip103DisclosedContracts,
   validatePreparedOperation,
@@ -110,19 +108,6 @@ export type CantonPrivyOrganizationTransactionOptions<TAuth> =
   };
 
 /**
- * Proposes a transaction for an organization wallet's party: {@link prepareCantonPrivyOrganizationTransaction}, then
- * {@link openCantonPrivyOrganizationIntent}. Server only.
- *
- * Returns `pending` with the ticket to store. Nothing is signed or submitted yet. The facade runs the two steps itself.
- */
-export async function proposeCantonPrivyOrganizationTransaction<TAuth>(
-  options: CantonPrivyOrganizationTransactionOptions<TAuth>,
-): Promise<OrganizationTransactionStatus> {
-  const draft = await prepareCantonPrivyOrganizationTransaction(options);
-  return openCantonPrivyOrganizationIntent({ ...options, draft });
-}
-
-/**
  * Prepares a transaction for an organization wallet's party, with no Privy write (Privy is only read, to check the wallet): backend
  * `prepare` (as an organization operation, asking `policy.organization.actor` for `propose`, with the command policy
  * as always) with a lifetime of `ttlMs`, then the wallet's policy over the exact prepared operation. Server only.
@@ -214,7 +199,7 @@ export async function prepareCantonPrivyOrganizationTransaction<TAuth>(
     );
   }
   const { bindingToken: _bindingToken, ...shown } = prepared;
-  // The wallet's policy judges the exact prepared operation, as for a synchronous signature.
+  // The wallet's policy judges the exact prepared operation, as for a server wallet's signature.
   await authorizeManagedIntent(
     org.spec,
     Object.freeze({
@@ -429,7 +414,6 @@ export function readApprover(
   value: unknown,
 ): CheckedApproval {
   return readOrganizationApproval(
-    org.spec,
     org.spec.keyQuorum,
     value,
     { isMember: org.appKeyIsQuorumMember, keyRef: org.authorizationKeyRef },

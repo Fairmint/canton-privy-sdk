@@ -28,13 +28,14 @@ import {
   type CantonPrivyOrganizationTransactionTicket,
 } from "../../../../src/server.js";
 import { proposeCantonPrivyOrganizationParty } from "../../../../src/server/organization/party.js";
-import { proposeCantonPrivyOrganizationTransaction } from "../../../../src/server/organization/transaction.js";
+
 import {
   ALICE,
   HOUR,
   NOW,
   setup,
   type OrganizationEnv,
+  proposeOrganizationTransaction,
 } from "../../../support/privy-organization.js";
 import { CAPTURED_PREPARED_TRANSACTIONS } from "../../../vectors/prepared-transactions.js";
 import { SYNCHRONIZER, createEd25519Key } from "../../../support/index.js";
@@ -316,7 +317,7 @@ function prepareRoots(
 }
 
 async function proposeTransaction(env: OrganizationEnv) {
-  const status = await proposeCantonPrivyOrganizationTransaction({
+  const status = await proposeOrganizationTransaction({
     ...env.base(ALICE),
     ttlMs: 4 * HOUR,
     command: mintOfferCommand(),

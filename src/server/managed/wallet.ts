@@ -31,6 +31,21 @@ import type {
   PrivyServerWalletRecord,
 } from "./types.js";
 
+/**
+ * A server wallet's spec only: a wallet owned by a key quorum is an organization's, whose signatures are proposed and
+ * approved through `server.organization(spec)`, never made in one call. `INVALID_SIGNING_REQUEST` before Privy is asked.
+ */
+export function refuseKeyQuorum(spec: ManagedSpec): ManagedSpec {
+  if (spec.keyQuorum !== undefined) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "A wallet owned by a key quorum is an organization's: use server.organization({ wallet }).",
+    );
+  }
+  return spec;
+}
+
 /** The most members a configured key quorum may have. */
 export const MAX_QUORUM_MEMBERS = 64;
 

@@ -6,7 +6,6 @@
 import type { Cip103Account } from "../../core/cip103-types.js";
 import type { CantonPrivySigningIntent } from "../../core/intent.js";
 import type { PrivyAuthorizationRequest } from "../../core/wire-organization.js";
-import { listIntents } from "../organization/intent.js";
 
 export type NonEmptyStrings = readonly [string, ...string[]];
 
@@ -76,18 +75,6 @@ export interface PrivyPolicyRecord {
   readonly policyId: string;
   /** The key quorum that owns it (Privy's `owner_id`; a key owner is a quorum of that key), absent when none. */
   readonly ownerId?: string;
-}
-
-/** The approvals a synchronous key-quorum signature carries, beyond the app's own key. */
-export interface PrivyKeyQuorumApprovals {
-  /**
-   * Members approving with their Privy access token (JWT), which Privy exchanges for their signing key. `userId` must
-   * be a member; the JWT goes to the adapter's `rawSign` only, never into an error or event.
-   */
-  readonly users?: readonly {
-    readonly userId: string;
-    readonly jwt: string;
-  }[];
 }
 
 /** The status of a Privy intent (`intents.get`). */
@@ -370,15 +357,6 @@ export interface CantonPrivyServerWalletAdapter {
     /** When Privy must stop signing (`request_expiry`), in Unix milliseconds. */
     readonly expiresAtMs: number;
     readonly signal?: AbortSignal;
-    /**
-     * A key-quorum wallet's approvals: sign with exactly these as Privy's `authorization_context`
-     * (`authorization_private_keys` for the key refs, `user_jwts` for the tokens), and not with `authorizationKeyRef`
-     * alone. Absent for a single-key wallet.
-     */
-    readonly quorum?: {
-      readonly authorizationKeyRefs: readonly string[];
-      readonly userJwts: readonly string[];
-    };
   }) => Promise<{ readonly signatureHex: string }>;
   /**
    * Creates a `canton` wallet owned by a key quorum (`owner_id`), for `server.organization(spec).createWallet()`.
@@ -696,16 +674,4 @@ export interface ManagedSpec {
   readonly policyIds: NonEmptyStrings;
   readonly keyQuorum?: PrivyKeyQuorumOwner;
   readonly additionalSignerIds: readonly string[];
-}
-
-/** The members' approvals a key-quorum wallet's caller gave, checked against the configured quorum. */
-export interface QuorumUserApprovals {
-  readonly userIds: readonly string[];
-  readonly userJwts: readonly string[];
-  readonly threshold: number;
-}
-
-/** The approvals a key-quorum seam signs with: the app's key when it is a member, and the members' tokens. */
-export interface QuorumApprovals extends QuorumUserApprovals {
-  readonly authorizationKeyRefs: readonly string[];
 }

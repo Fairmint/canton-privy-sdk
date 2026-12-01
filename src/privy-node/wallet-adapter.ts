@@ -44,7 +44,6 @@ import {
   privyErrorStatus,
   privyFailure,
   readKeyQuorum,
-  readQuorumApprovals,
   toIntentRecord,
 } from "./records.js";
 
@@ -148,9 +147,8 @@ export interface PrivyAdapterOptions {
  * - `createWallet` creates a `canton` wallet owned by `owner.public_key`; `createKeyQuorumWallet` one owned by the key
  *   quorum (`owner_id`) with the additional signers; both with the policy IDs and the idempotency key.
  * - `rawSign` sends `{ hash: "0x" + payloadHex }` (no rehash, no prefix) with the idempotency key, the request expiry and
- *   an authorization context: the wallet key reference's for a single-key wallet; for a key quorum exactly the
- *   approvals the core gives (`user_jwts`, plus the context of each quorum key reference, never the wallet's own key
- *   otherwise), refused before any request when there are none.
+ *   the authorization context of the key reference (a server wallet's owner, or a delegated wallet's signer). A key
+ *   quorum's wallet signs through intents only.
  * - The intent methods: `createRawSignIntent` (`intents.rawSign` with the expiry as `request_expiry`; Privy offers no
  *   idempotency key for intents), `createKeyQuorumUpdateIntent` (`intents.updateKeyQuorum` with the quorum's whole end
  *   state, `key_quorum_ids: []`, never `display_name`, and the expiry as `request_expiry`), `createChangeIntent`
@@ -185,8 +183,7 @@ export interface PrivyAdapterOptions {
  * party allocation, 1-of-n and 2-of-2 transactions, a signers change (add, remove, raise the threshold) and an
  * organization accepting a CNTN mint offer; the approvals' shape (one entry `{ threshold, members, display_name }`,
  * members `{ type: "user", user_id, signed_at }` with `user_id` without `did:privy:`), the policy refusal as 400, the
- * expiry cap and the reject's 415. The reject's JSON body and the synchronous quorum `rawSign` are tested against a fake
- * Privy only until they run live.
+ * expiry cap and the reject's 415. The reject's JSON body is tested against a fake Privy only until it runs live.
  */
 export function createPrivyAdapter(
   options: PrivyAdapterOptions,
@@ -645,24 +642,7 @@ export function createPrivyAdapter(
     },
 
     async rawSign(input) {
-      let context: AuthorizationContext;
-      if (input.quorum === undefined) {
-        context = await keyContext(input.authorizationKeyRef);
-      } else {
-        // Exactly the approvals the core gives: the members' tokens and the quorum key references (the app's key only
-        // when the core names it), never the wallet's `authorizationKeyRef` on its own.
-        const { userJwts, authorizationKeyRefs } = readQuorumApprovals(
-          input.quorum,
-        );
-        const contexts: AuthorizationContext[] = [];
-        for (const keyRef of authorizationKeyRefs) {
-          contexts.push(await keyContext(keyRef));
-        }
-        context = mergeContexts([
-          ...(userJwts.length > 0 ? [{ user_jwts: [...userJwts] }] : []),
-          ...contexts,
-        ]);
-      }
+      const context = await keyContext(input.authorizationKeyRef);
       const tracked = trackSignFns(context);
       let response: { readonly encoding: string; readonly signature: string };
       try {
@@ -1059,34 +1039,6 @@ function deepFreeze<T>(value: T): T {
     Object.freeze(value);
   }
   return value;
-}
-
-/** One authorization context of several: every signer of each. */
-function mergeContexts(
-  contexts: readonly AuthorizationContext[],
-): AuthorizationContext {
-  const merged: AuthorizationContext = {};
-  for (const context of contexts) {
-    if (context.authorization_private_keys?.length) {
-      merged.authorization_private_keys = [
-        ...(merged.authorization_private_keys ?? []),
-        ...context.authorization_private_keys,
-      ];
-    }
-    if (context.user_jwts?.length) {
-      merged.user_jwts = [...(merged.user_jwts ?? []), ...context.user_jwts];
-    }
-    if (context.user_auth?.length) {
-      merged.user_auth = [...(merged.user_auth ?? []), ...context.user_auth];
-    }
-    if (context.signatures?.length) {
-      merged.signatures = [...(merged.signatures ?? []), ...context.signatures];
-    }
-    if (context.sign_fns?.length) {
-      merged.sign_fns = [...(merged.sign_fns ?? []), ...context.sign_fns];
-    }
-  }
-  return merged;
 }
 
 /** The context with its `sign_fns` wrapped, so a failure of the app's own signer is told apart from Privy's. */

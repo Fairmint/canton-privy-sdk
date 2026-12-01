@@ -30,7 +30,6 @@ import {
 } from "../../../../src/server/organization/signers.js";
 import {
   approveCantonPrivyOrganizationTransaction,
-  proposeCantonPrivyOrganizationTransaction,
   resumeCantonPrivyOrganizationTransaction,
 } from "../../../../src/server/organization/transaction.js";
 import {
@@ -48,6 +47,7 @@ import {
   NOW,
   setup,
   type OrganizationEnv,
+  proposeOrganizationTransaction,
 } from "../../../support/privy-organization.js";
 import {
   ORGANIZATION_SIGNERS_MAX_TTL_MS,
@@ -163,7 +163,7 @@ async function proposeTransaction(
   wallet: ServerWalletConfig = env.wallet,
   commandId = "org-cmd-1",
 ): Promise<CantonPrivyOrganizationTransactionTicket> {
-  const status = await proposeCantonPrivyOrganizationTransaction({
+  const status = await proposeOrganizationTransaction({
     ...env.base(ALICE),
     wallet,
     ttlMs: HOUR,

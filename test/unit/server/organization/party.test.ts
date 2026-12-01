@@ -24,7 +24,7 @@ import {
   resumeCantonPrivyOrganizationParty,
 } from "../../../../src/server/organization/party.js";
 import { createCantonPrivyOrganizationWallet } from "../../../../src/server/organization/wallet.js";
-import { proposeCantonPrivyOrganizationTransaction } from "../../../../src/server/organization/transaction.js";
+
 import {
   AUDIENCE,
   SECRET,
@@ -47,6 +47,7 @@ import {
   setup,
   type Auth,
   type OrganizationEnv,
+  proposeOrganizationTransaction,
 } from "../../../support/privy-organization.js";
 import {
   TEST_PARTICIPANT_UID,
@@ -586,7 +587,7 @@ describe("organization party: refusals", () => {
         },
       }),
     ).rejects.toMatchObject({ code: "WALLET_PUBLIC_KEY_MISMATCH" });
-    const transaction = await proposeCantonPrivyOrganizationTransaction({
+    const transaction = await proposeOrganizationTransaction({
       ...env.base(ALICE),
       ttlMs: HOUR,
       command: {

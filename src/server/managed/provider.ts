@@ -8,8 +8,7 @@ import {
   PROTOCOL_VERSION,
   type CantonPrivyTransport,
 } from "../../core/wire.js";
-import { decodeCip103Response, isRecord } from "../../internal/cip103.js";
-import type { CantonPrivyJsonValue } from "../../internal/issuer.js";
+import { decodeCip103Response } from "../../internal/cip103.js";
 import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,
@@ -23,24 +22,15 @@ import {
   requireWalletKind,
   throwIfAbortedBeforeDispatch,
 } from "../../provider/seam.js";
-import { allocateParty } from "../backend/allocate-party.js";
-import { execute } from "../backend/execute.js";
-import type { CantonPrivyOperation } from "../../core/policy-types.js";
 import type { CantonPrivyBackend } from "../backend/options.js";
-import { prepareParty } from "../backend/parties.js";
-import { prepare } from "../backend/prepare.js";
-import {
-  createManagedSeam,
-  validateQuorumApprovals,
-  withAppKeyApproval,
-} from "./seam.js";
+import { createManagedSeam } from "./seam.js";
 import type {
   CantonPrivyServerWalletAuth,
   ManagedWalletConfig,
-  PrivyKeyQuorumApprovals,
 } from "./types.js";
 import {
   raceAbortSignal,
+  refuseKeyQuorum,
   resolveManagedAuth,
   resolveManagedWallet,
   validateBackend,
@@ -60,13 +50,6 @@ export interface CantonPrivyServerProviderOptions<TAuth> {
   /** Required to sign any message: a managed wallet signs none by default. */
   readonly allowMessage?: (message: string) => boolean;
   /**
-   * A `keyQuorum` wallet's approvals for every signature this provider makes, with the app's key when it is a member:
-   * together they must meet the threshold, or a signature is refused before the policy or Privy is asked (-32000 with
-   * `data.backendCode: "QUORUM_APPROVALS_INSUFFICIENT"`). When they cannot, use
-   * `server.organization(spec).propose({ kind: "transaction" })`.
-   */
-  readonly approvals?: PrivyKeyQuorumApprovals;
-  /**
    * The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours
    * (`MAX_PREPARED_TTL_MS`). Must be at least the backend's `ttlMs`.
    */
@@ -81,7 +64,8 @@ export interface CantonPrivyServerProviderOptions<TAuth> {
  * runs the same path as the user provider, calling `backend` in-process with `auth`: backend `prepare`, the
  * policy's approval of the prepared operation, Privy raw signing (verified here), backend `execute`.
  *
- * It never creates a wallet (a missing one is `MANAGED_WALLET_REQUIRES_RECOVERY`: onboard first), and `partyId`'s
+ * It never creates a wallet (a missing one is `MANAGED_WALLET_REQUIRES_RECOVERY`: onboard first), refuses a wallet
+ * owned by a key quorum (an organization's, signed through `server.organization(spec)`), and `partyId`'s
  * namespace must be the wallet key's fingerprint (`WALLET_PUBLIC_KEY_MISMATCH` otherwise). A policy denial is
  * -32000 with `data.category: "not-allowed"` and `data.backendCode: "MANAGED_POLICY_DENIED"`; a policy failure is
  * -32000 too.
@@ -90,29 +74,20 @@ export async function createCantonPrivyProvider<TAuth>(
   options: CantonPrivyServerProviderOptions<TAuth>,
 ): Promise<Cip103Provider> {
   requireWalletKind(options.wallet, "server");
-  const spec = validateManagedSpec(options.wallet);
-  const quorumApprovals = validateQuorumApprovals(spec, options.approvals);
+  const spec = refuseKeyQuorum(validateManagedSpec(options.wallet));
   const backend = validateBackend(options.backend);
   const now = options.now ?? Date.now;
-  const resolved = await resolveManagedWallet(spec, {
+  const { wallet, authorizationKeyRef } = await resolveManagedWallet(spec, {
     allowCreate: false,
     ...(options.signal ? { signal: options.signal } : {}),
   });
-  const { wallet, authorizationKeyRef } = resolved;
   return managedProvider({
-    seam: createManagedSeam(
-      spec,
-      wallet,
-      authorizationKeyRef,
-      now,
-      withAppKeyApproval(quorumApprovals, resolved),
-    ),
+    seam: createManagedSeam(spec, wallet, authorizationKeyRef, now),
     audience: options.audience,
     partyId: options.partyId,
     networkId: options.networkId,
     backend,
     auth: options.auth,
-    organization: spec.keyQuorum !== undefined,
     ...(options.allowMessage !== undefined
       ? { allowMessage: options.allowMessage }
       : {}),
@@ -135,7 +110,6 @@ export function managedProvider<TAuth, TContext>(options: {
   readonly networkId: string;
   readonly backend: CantonPrivyBackend<TAuth>;
   readonly auth: CantonPrivyServerWalletAuth<TAuth>;
-  readonly organization: boolean;
   readonly allowMessage?: (message: string) => boolean;
   readonly maxPreparedTtlMs?: number;
   readonly now: () => number;
@@ -159,11 +133,7 @@ export function managedProvider<TAuth, TContext>(options: {
     audience: options.audience,
     partyId,
     networkId: options.networkId,
-    client: createInProcessTransport(
-      options.backend,
-      () => auth,
-      options.organization ? {} : undefined,
-    ),
+    client: createInProcessTransport(options.backend, () => auth),
     ...(options.allowMessage !== undefined
       ? { allowMessage: options.allowMessage }
       : {}),
@@ -192,33 +162,9 @@ export function createInProcessTransport<TAuth>(
   backend: CantonPrivyBackend<TAuth>,
   /** The backend `auth` for a call, from the account it acts as. */
   authFor: (account: Cip103Account) => TAuth,
-  /**
-   * Marks every write as an organization's (a key-quorum wallet's), unless the call already names `organization`:
-   * `prepare` gets `organization` as given, `prepareParty` gets `organization: {}` (the backend's own `ttlMs`), and
-   * `execute` and `allocateParty` get `organization: true`. So the backend asks `policy.organization.actor` for
-   * `propose` and `execute` and claims a party allocation once, as for a proposal approved over time.
-   */
-  organization?: { readonly ttlMs?: number },
 ): CantonPrivyTransport {
-  const marks: Partial<Record<CantonPrivyOperation, CantonPrivyJsonValue>> =
-    organization === undefined
-      ? {}
-      : {
-          prepare: { ...organization },
-          prepareParty: {},
-          execute: true,
-          allocateParty: true,
-        };
   return {
     async call(op, account, params, callOptions) {
-      const mark = marks[op];
-      const sent =
-        mark !== undefined &&
-        isRecord(params) &&
-        (params as Readonly<Record<string, unknown>>)["organization"] ===
-          undefined
-          ? { ...params, organization: mark }
-          : params;
       // A JSON round trip, so the backend sees exactly what an HTTP client would send.
       const body: unknown = JSON.parse(
         JSON.stringify({
@@ -229,7 +175,7 @@ export function createInProcessTransport<TAuth>(
             partyId: account.partyId,
             publicKeyDer: account.publicKeyDer,
           },
-          params: sent,
+          params,
         }),
       );
       const { signal } = callOptions;

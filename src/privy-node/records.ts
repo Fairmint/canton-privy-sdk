@@ -72,36 +72,6 @@ export function ownerOf(record: PrivyKeyQuorumRecord): PrivyKeyQuorumOwner {
   });
 }
 
-/** The core's quorum approvals for a synchronous signature: at least one, each a non-empty string. */
-export function readQuorumApprovals(quorum: unknown): {
-  readonly userJwts: readonly string[];
-  readonly authorizationKeyRefs: readonly string[];
-} {
-  const userJwts: unknown = isRecord(quorum) ? quorum.userJwts : undefined;
-  const authorizationKeyRefs: unknown = isRecord(quorum)
-    ? quorum.authorizationKeyRefs
-    : undefined;
-  const nonEmptyStrings = (value: unknown): value is string[] =>
-    Array.isArray(value) &&
-    value.every((entry: unknown) => typeof entry === "string" && entry !== "");
-  if (!nonEmptyStrings(userJwts) || !nonEmptyStrings(authorizationKeyRefs)) {
-    // Never quote the values: they are access tokens.
-    throw new CantonPrivyError(
-      "INVALID_SIGNING_REQUEST",
-      "input",
-      "quorum must list the members' access tokens and key references.",
-    );
-  }
-  if (userJwts.length === 0 && authorizationKeyRefs.length === 0) {
-    throw new CantonPrivyError(
-      "QUORUM_APPROVALS_INSUFFICIENT",
-      "authorization-key",
-      "A key-quorum signature needs its members' approvals; none were given.",
-    );
-  }
-  return { userJwts, authorizationKeyRefs };
-}
-
 /** The most intents `listIntents` reads for one resource. */
 export const MAX_LISTED_INTENTS = 1_000;
 

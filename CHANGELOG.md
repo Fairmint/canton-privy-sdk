@@ -124,8 +124,9 @@ proposal (removed: `proposeTransaction`, `prepareTransaction`, `openIntent`, `re
 `rejectTransaction`, `proposeParty`, `resumeParty`, `approveParty`, `rejectParty`, `proposeSigners`, `approveSigners`,
 `resumeSigners`, `rejectSigners`, their options types, `CantonPrivyOrganizationDraft`,
 `CantonPrivyOrganizationPartyStatus`, `CantonPrivyOrganizationSignersStatus`, `CantonPrivyOrganizationSigners`);
-`server.serverWallet(spec)` and `server.organization({ wallet })` take new specs (below); `PrivyKeyQuorumApprovals` is
-no longer exported. `/privy-node`: `createPrivyNodeServerWalletAdapter` and `PrivyNodeServerWalletAdapterOptions` are
+`server.serverWallet(spec)` and `server.organization({ wallet })` take new specs (below). Synchronous key-quorum
+signing is removed: a key-quorum wallet signs only through approved proposals, so `PrivyKeyQuorumApprovals`, the
+`approvals` option and the adapter's `rawSign` `quorum` input are gone. `/privy-node`: `createPrivyNodeServerWalletAdapter` and `PrivyNodeServerWalletAdapterOptions` are
 gone (use `privyServerWallets`). Stored tickets gain `kind` and `version: 1`.
 
 **`/privy-node`**

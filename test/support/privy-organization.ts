@@ -4,6 +4,12 @@
  * pending, executed (with the wallet's signature), rejected and expired; and a backend with `organization`.
  */
 import { vi } from "vitest";
+import type { OrganizationTransactionStatus } from "../../src/server/organization/status.js";
+import {
+  type CantonPrivyOrganizationTransactionOptions,
+  openCantonPrivyOrganizationIntent,
+  prepareCantonPrivyOrganizationTransaction,
+} from "../../src/server/organization/transaction.js";
 
 import {
   allowChoices,
@@ -340,12 +346,10 @@ export function createFakePrivyOrganization(input: {
     })),
     rawSign: vi.fn<CantonPrivyServerWalletAdapter["rawSign"]>(
       async (request) => {
+        // The app's key alone, as Privy counts it against the wallet's owner quorum.
         if (
-          !request.quorum ||
-          memberCount({
-            keyRefs: request.quorum.authorizationKeyRefs,
-            jwts: request.quorum.userJwts,
-          }) < quorum.threshold
+          memberCount({ keyRefs: [request.authorizationKeyRef], jwts: [] }) <
+          quorum.threshold
         ) {
           throw new Error("401 insufficient authorization signatures");
         }
@@ -822,3 +826,14 @@ export async function setup(
 }
 
 export type OrganizationEnv = Awaited<ReturnType<typeof setup>>;
+
+/**
+ * Proposes a transaction as the facade's `propose({ kind: "transaction" })` does: prepare, then open the intent over the
+ * draft.
+ */
+export async function proposeOrganizationTransaction<TAuth>(
+  options: CantonPrivyOrganizationTransactionOptions<TAuth>,
+): Promise<OrganizationTransactionStatus> {
+  const draft = await prepareCantonPrivyOrganizationTransaction(options);
+  return openCantonPrivyOrganizationIntent({ ...options, draft });
+}

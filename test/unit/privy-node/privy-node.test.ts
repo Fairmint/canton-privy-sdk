@@ -44,7 +44,6 @@ import {
   approveCantonPrivyOrganizationTransaction,
   openCantonPrivyOrganizationIntent,
   prepareCantonPrivyOrganizationTransaction,
-  proposeCantonPrivyOrganizationTransaction,
   rejectCantonPrivyOrganizationTransaction,
   resumeCantonPrivyOrganizationTransaction,
 } from "../../../src/server/organization/transaction.js";
@@ -72,9 +71,7 @@ import {
   createTestBackend,
   createTestLedger,
   createTestPartyLedger,
-  fromHex,
   managedWallet,
-  toHex,
   type TestAuth,
   type TestKey,
   backendFor,
@@ -88,12 +85,12 @@ import {
   BASIC,
   createFakePrivyApi,
   json,
-  verifies,
   type FakePrivyApi,
   type FakeIntent,
   type FakeUser,
   type RecordedRequest,
 } from "../../support/privy-api.js";
+import { proposeOrganizationTransaction } from "../../support/privy-organization.js";
 
 const MINT_OFFER =
   "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer";
@@ -109,38 +106,6 @@ function mintOfferCommand(): Cip103Command {
       },
     },
   };
-}
-
-/**
- * For each signature in a raw-sign request's `privy-authorization-signature`, the names of the `candidates` keys (base64
- * DER SPKI) it verifies against, over the request as the fake verifies it. Independent of @privy-io/node's caches.
- */
-function rawSignSigners(
-  request: RecordedRequest | undefined,
-  candidates: Readonly<Record<string, string>>,
-): string[][] {
-  if (!request) throw new Error("no request");
-  const idempotencyKey = request.headers.get("privy-idempotency-key");
-  const expiry = request.headers.get("privy-request-expiry");
-  const payload = formatRequestForAuthorizationSignature({
-    version: 1,
-    method: "POST",
-    url: request.url,
-    body: request.body,
-    headers: {
-      "privy-app-id": APP_ID,
-      ...(idempotencyKey ? { "privy-idempotency-key": idempotencyKey } : {}),
-      ...(expiry ? { "privy-request-expiry": expiry } : {}),
-    },
-  });
-  return (request.headers.get("privy-authorization-signature") ?? "")
-    .split(",")
-    .filter(Boolean)
-    .map((signature) =>
-      Object.entries(candidates)
-        .filter(([, publicKey]) => verifies(publicKey, payload, signature))
-        .map(([name]) => name),
-    );
 }
 
 const managedAuth = (account: Cip103Account): TestAuth => ({
@@ -1046,21 +1011,17 @@ async function orgSetup(
     userId: member.userId,
     jwt: member.jwt,
   });
-  /** Creates the wallet and allocates its party with every member's approval, synchronously. */
+  /**
+   * Creates the wallet, and hosts its party on the participant as an earlier party proposal would have: the tests that
+   * start here are about transactions and signers, so no Privy intent or ID is spent on the party.
+   */
   const onboard = async () => {
     await createCantonPrivyOrganizationWallet({ wallet });
-    return onboardCantonPrivyParty({
-      wallet,
-      allowCreate: false,
-      audience: AUDIENCE,
-      backend,
-      auth: { userId: members[0]!.userId },
-      partyHint: "acme",
-      approvals: { users: members.map(approvalOf) },
-    });
+    partyLedger.parties.add(key.partyId);
+    return { partyId: key.partyId };
   };
   const propose = (commandId: string, walletOverride = wallet) =>
-    proposeCantonPrivyOrganizationTransaction({
+    proposeOrganizationTransaction({
       ...base(members[0]!.userId, walletOverride),
       ttlMs: HOUR,
       command: mintOfferCommand(),
@@ -1115,7 +1076,7 @@ function approve(
 }
 
 describe("organization (key-quorum) wallets over a fake Privy API", () => {
-  it("2-of-2 user quorum: creates the quorum, its policy and the wallet, onboards with both members, and executes a proposal both approve", async () => {
+  it("2-of-2 user quorum: creates the quorum, its policy and the wallet, allocates the party both members approve, and executes a proposal both approve", async () => {
     const s = await orgSetup({ users: 2 });
     const [alice, bob] = s.members as [FakeUser, FakeUser];
     expect(s.api.calls("POST", /^\/v1\/key_quorums$/u)).toHaveLength(1);
@@ -1178,10 +1139,31 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
       displayName: s.organization.displayName,
     });
 
-    await expect(s.onboard()).resolves.toMatchObject({
-      partyId: s.key.partyId,
-      outcome: "created",
+    await createCantonPrivyOrganizationWallet({ wallet: s.wallet });
+    const partyOptions = (member: FakeUser) => ({
+      wallet: s.wallet,
+      audience: AUDIENCE,
+      backend: s.backend,
+      auth: { userId: member.userId },
     });
+    const party = await proposeCantonPrivyOrganizationParty({
+      ...partyOptions(alice),
+      ttlMs: HOUR,
+      partyHint: "acme",
+    });
+    if (party.status !== "pending") throw new Error("not pending");
+    for (const [member, expected] of [
+      [alice, "pending"],
+      [bob, "allocated"],
+    ] as const) {
+      await expect(
+        approveCantonPrivyOrganizationParty({
+          ...partyOptions(member),
+          ticket: party.ticket,
+          approval: s.approvalOf(member),
+        }),
+      ).resolves.toMatchObject({ status: expected });
+    }
     const created = s.api.calls("POST", /^\/v1\/wallets$/u);
     expect(created).toHaveLength(1);
     expect(created[0]?.body).toEqual({
@@ -1195,12 +1177,10 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
     expect(created[0]?.headers.get("privy-idempotency-key")).toMatch(
       /^privy_wallet_/u,
     );
-    // The synchronous quorum signature: both members' keys (from their JWTs), never the app's key.
-    const signs = s.api.calls("POST", /^\/v1\/wallets\/[^/]+\/raw_sign$/u);
-    expect(signs).toHaveLength(1);
+    // Both members approved the party's intent with their own tokens: never a synchronous signature, nor the app's key.
     expect(
-      signs[0]?.headers.get("privy-authorization-signature")?.split(","),
-    ).toHaveLength(2);
+      s.api.calls("POST", /^\/v1\/wallets\/[^/]+\/raw_sign$/u),
+    ).toHaveLength(0);
     expect(authenticatedJwts(s.api)).toEqual(new Set([alice.jwt, bob.jwt]));
     expect(s.authorizationContext).not.toHaveBeenCalled();
     expect(s.partyLedger.allocate).toHaveBeenCalledTimes(1);
@@ -1219,18 +1199,19 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
     });
     if (proposed.status !== "pending") throw new Error("not pending");
     const { ticket } = proposed;
+    // The party's intent, then the transaction's.
     const intentCreate = s.api.calls("POST", /^\/v1\/intents\/wallets\//u);
-    expect(intentCreate).toHaveLength(1);
-    expect(intentCreate[0]?.path).toBe("/v1/intents/wallets/wallet-3/raw_sign");
-    expect(intentCreate[0]?.body).toEqual({
+    expect(intentCreate).toHaveLength(2);
+    expect(intentCreate[1]?.path).toBe("/v1/intents/wallets/wallet-3/raw_sign");
+    expect(intentCreate[1]?.body).toEqual({
       params: { hash: `0x${ticket.prepared.payloadHex}` },
     });
     // The prepared operation's expiry, in milliseconds; Privy offers no idempotency key for intents.
-    expect(Number(intentCreate[0]?.headers.get("privy-request-expiry"))).toBe(
+    expect(Number(intentCreate[1]?.headers.get("privy-request-expiry"))).toBe(
       Date.parse(ticket.prepared.expiresAt),
     );
-    expect(intentCreate[0]?.headers.get("privy-idempotency-key")).toBeNull();
-    expect(ticket.intentId).toBe("intent-4");
+    expect(intentCreate[1]?.headers.get("privy-idempotency-key")).toBeNull();
+    expect(ticket.intentId).toBe("intent-5");
 
     await expect(approve(s, ticket, alice)).resolves.toMatchObject({
       status: "pending",
@@ -1249,9 +1230,10 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
       updateId: "update-1",
     });
     expect(s.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
+    // Two approvals of the party, two of the transaction.
     expect(
       s.api.calls("POST", /^\/v1\/intents\/[^/]+\/authorize$/u),
-    ).toHaveLength(2);
+    ).toHaveLength(4);
     expect(s.authorizationContext).not.toHaveBeenCalled();
   });
 
@@ -1611,15 +1593,7 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
     const s = await orgSetup({ users: 1, appKeyMember: true });
     const [alice] = s.members as [FakeUser];
     const appKey = s.authorizationKey.publicKeyDer;
-    await expect(s.onboard()).resolves.toMatchObject({ outcome: "created" });
-    // The synchronous onboarding signature: alice's JWT and the app's key, which the core names as a member.
-    expect(
-      rawSignSigners(
-        s.api.calls("POST", /^\/v1\/wallets\/[^/]+\/raw_sign$/u).at(-1),
-        { app: appKey, alice: alice.publicKey },
-      ).sort(),
-    ).toEqual([["alice"], ["app"]]);
-    s.authorizationContext.mockClear();
+    await s.onboard();
 
     const ticket = await pendingTicket(s.propose("org-cmd-k"));
     const authenticateBefore = s.api.calls(
@@ -1880,112 +1854,6 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
     expect(s.api.requests).toHaveLength(before);
   });
 
-  it("a quorum raw sign with no approvals, an unknown key reference or malformed approvals is refused before any request", async () => {
-    const s = await orgSetup({ users: 1 });
-    await s.onboard();
-    const before = s.api.requests.length;
-    const sign = (quorum: unknown) =>
-      s.privy.rawSign({
-        walletId: "wallet-3",
-        authorizationKeyRef: "stage",
-        payloadHex: "ab".repeat(34),
-        idempotencyKey: "idem-1",
-        expiresAtMs: Date.now() + 60_000,
-        quorum: quorum as {
-          authorizationKeyRefs: string[];
-          userJwts: string[];
-        },
-      });
-    await expect(
-      sign({ authorizationKeyRefs: [], userJwts: [] }),
-    ).rejects.toMatchObject({ code: "QUORUM_APPROVALS_INSUFFICIENT" });
-    await expect(
-      sign({ authorizationKeyRefs: ["other"], userJwts: [s.members[0]!.jwt] }),
-    ).rejects.toMatchObject({ code: "AUTHORIZATION_KEY_UNAVAILABLE" });
-    for (const quorum of [
-      {},
-      { authorizationKeyRefs: [], userJwts: [""] },
-      { authorizationKeyRefs: "stage", userJwts: [] },
-    ]) {
-      await expect(sign(quorum)).rejects.toMatchObject({
-        code: "INVALID_SIGNING_REQUEST",
-      });
-    }
-    expect(s.api.requests).toHaveLength(before);
-    expect(s.authorizationContext).toHaveBeenCalledTimes(1);
-    expect(s.authorizationContext).toHaveBeenCalledWith("other");
-  });
-
-  it("the synchronous quorum raw sign sends exactly the given user_jwts, and the app's key only when the core names it", async () => {
-    const s = await orgSetup({ users: 2 });
-    const [alice, bob] = s.members as [FakeUser, FakeUser];
-    await s.onboard();
-    const sign = (quorum: {
-      authorizationKeyRefs: string[];
-      userJwts: string[];
-    }) =>
-      s.privy.rawSign({
-        walletId: "wallet-3",
-        authorizationKeyRef: "stage",
-        payloadHex: "cd".repeat(34),
-        idempotencyKey: `idem-${String(s.api.requests.length)}`,
-        expiresAtMs: Date.now() + 60_000,
-        quorum,
-      });
-    // One member of a 2-of-2: Privy refuses; the app's key is never added.
-    const before = s.api.requests.length;
-    await expect(
-      sign({ authorizationKeyRefs: [], userJwts: [alice.jwt] }),
-    ).rejects.toMatchObject({
-      code: "PRIVY_UNAVAILABLE",
-      safeContext: { privyStatus: 401 },
-    });
-    const refused = s.api.requests
-      .slice(before)
-      .filter((request) => request.path.endsWith("/raw_sign"));
-    expect(refused).toHaveLength(1);
-    expect(
-      refused[0]?.headers.get("privy-authorization-signature")?.split(","),
-    ).toHaveLength(1);
-    const memberKeys = {
-      app: s.authorizationKey.publicKeyDer,
-      alice: alice.publicKey,
-      bob: bob.publicKey,
-    };
-    // That one signature is alice's key, never bob's (named in the onboarding) or the app's.
-    expect(rawSignSigners(refused[0], memberKeys)).toEqual([["alice"]]);
-    expect(s.authorizationContext).not.toHaveBeenCalled();
-
-    // A quorum of the app's key and alice (2-of-2): the key reference the core names and alice's JWT, merged.
-    s.api.quorums.set("kq-1", {
-      ...s.api.quorums.get("kq-1")!,
-      authorization_keys: [
-        {
-          public_key: s.authorizationKey.publicKeyDer,
-          display_name: null,
-        },
-      ],
-      user_ids: [alice.userId],
-    });
-    const signed = await sign({
-      authorizationKeyRefs: ["stage"],
-      userJwts: [alice.jwt],
-    });
-    expect(signed.signatureHex).toMatch(/^0x[0-9a-f]{128}$/u);
-    const last = s.api.calls("POST", /\/raw_sign$/u).at(-1);
-    expect(
-      last?.headers.get("privy-authorization-signature")?.split(","),
-    ).toHaveLength(2);
-    expect(s.authorizationContext).toHaveBeenCalledTimes(1);
-    expect(s.authorizationContext).toHaveBeenCalledWith("stage");
-    // Each signature verifies against exactly one member key: the app's and alice's, never bob's. (@privy-io/node caches
-    // a JWT's exchanged key, so the authenticate requests alone could not show this.)
-    expect(rawSignSigners(last, memberKeys).sort()).toEqual([
-      ["alice"],
-      ["app"],
-    ]);
-  });
-
   describe("never surfaces a JWT, the app secret or Privy's error body", () => {
     for (const route of [
       "authenticate",
@@ -2059,22 +1927,6 @@ describe("organization (key-quorum) wallets over a fake Privy API", () => {
         expect(s.partyLedger.allocate).not.toHaveBeenCalled();
       });
     }
-
-    it("a failing synchronous quorum signature", async () => {
-      const s = await orgSetup({ users: 2 });
-      const [alice, bob] = s.members as [FakeUser, FakeUser];
-      s.api.state.override = (request) =>
-        request.path.endsWith("/raw_sign")
-          ? json(401, { error: `${alice.jwt} ${bob.jwt} ${APP_SECRET}` })
-          : undefined;
-      const error = await s.onboard().catch((caught: unknown) => caught);
-      expect(error).toMatchObject({
-        code: "PRIVY_UNAVAILABLE",
-        phase: "raw-sign",
-        safeContext: { privyStatus: 401 },
-      });
-      expectNoSecrets(error, [alice.jwt, bob.jwt, APP_SECRET]);
-    });
   });
 });
 
@@ -2396,31 +2248,6 @@ describe("Privy refusals as seen on DevNet", () => {
       code: "PRIVY_SIGNING_FAILED",
       retryable: false,
       safeContext: { intentStatus: "failed", privyStatus: 500 },
-    });
-  });
-
-  it("reports a synchronous raw sign Privy refuses with 400 as PRIVY_POLICY_DENIED", async () => {
-    const s = await orgSetup({ users: 1 });
-    await s.onboard();
-    s.api.state.override = (request) =>
-      /^\/v1\/wallets\/[^/]+\/raw_sign$/u.test(request.path)
-        ? json(400, { error: "Policy violation" })
-        : undefined;
-    await expect(
-      s.privy.rawSign({
-        walletId: "wallet-3",
-        authorizationKeyRef: "stage",
-        payloadHex: "ab".repeat(34),
-        idempotencyKey: "idem-policy",
-        expiresAtMs: Date.now() + 60_000,
-        quorum: { authorizationKeyRefs: [], userJwts: [s.members[0]!.jwt] },
-      }),
-    ).rejects.toMatchObject({
-      code: "PRIVY_POLICY_DENIED",
-      phase: "raw-sign",
-      retryable: false,
-      outcome: "not-submitted",
-      safeContext: { privyStatus: 400 },
     });
   });
 

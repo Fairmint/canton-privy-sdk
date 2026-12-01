@@ -6,8 +6,8 @@ import { PRIVY_AUTHORIZATION_SIGNATURE_WINDOW_MS } from "../../core/privy-limits
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
 import type { CantonPrivyOrganizationApprover } from "../backend/organization-op.js";
 import type { PrivyIntentRecord } from "../managed/types.js";
-import { validateQuorumApprovalUsers } from "../managed/seam.js";
-import type { ManagedSpec, PrivyKeyQuorumOwner } from "../managed/types.js";
+import type { PrivyKeyQuorumOwner } from "../managed/types.js";
+import { validateRequiredString } from "../ledger-shared.js";
 
 /**
  * One member's approval of a proposal, by `server.organization(spec).approve()`:
@@ -63,7 +63,6 @@ const SIGNATURE = /^[A-Za-z0-9+/]{1,1024}={0,2}$/u;
  * 5-minute window of `nowMs`. `INVALID_SIGNING_REQUEST` otherwise, never quoting a token or signature.
  */
 export function readOrganizationApproval(
-  spec: ManagedSpec,
   quorum: PrivyKeyQuorumOwner,
   value: unknown,
   appKey: { readonly isMember: boolean; readonly keyRef: string },
@@ -110,7 +109,7 @@ export function readOrganizationApproval(
         "approval.timestamp must be the signed request's timestamp, within 5 minutes of now (sign a fresh approvalRequest).",
       );
     }
-    const userId = memberOf(spec, quorum, value["userId"]);
+    const userId = memberOf(quorum, value["userId"]);
     return Object.freeze({
       adapter: Object.freeze({
         signature: Object.freeze({ signature, timestamp }),
@@ -131,41 +130,45 @@ export function readOrganizationApproval(
     // Never quote the value: it is a credential.
     throw invalid("approval.mfaToken must be the member's MFA token.");
   }
-  const users = validateQuorumApprovalUsers({ ...spec, keyQuorum: quorum }, [
-    { userId: value["userId"], jwt: value["jwt"] },
-  ]);
+  const { jwt } = value;
+  if (typeof jwt !== "string" || !JWT.test(jwt)) {
+    // Never quote the value: it is an access token.
+    throw invalid("approval.jwt must be the member's Privy access token.");
+  }
   return Object.freeze({
     adapter: Object.freeze({
-      userJwt: users.userJwts[0] as string,
+      userJwt: jwt,
       ...(mfaToken !== undefined ? { mfaToken } : {}),
     }),
     approver: Object.freeze({
       kind: "user",
-      userId: declaredMember(quorum, users.userIds[0] as string),
+      userId: memberOf(quorum, value["userId"]),
     }),
   });
 }
 
-/** The member as the quorum declares it (the app's own form, with or without `did:privy:`), matched canonically. */
-function declaredMember(quorum: PrivyKeyQuorumOwner, userId: string): string {
-  const canonical = canonicalPrivyUserId(userId);
-  return (
-    quorum.userIds.find((id) => canonicalPrivyUserId(id) === canonical) ??
-    userId
-  );
-}
+/** A Privy access token's characters and bound (never quoted in an error). */
+const JWT = /^[A-Za-z0-9_\-.=+/]{1,16384}$/u;
 
-/** A member of `quorum`, as the quorum declares it. */
-function memberOf(
-  spec: ManagedSpec,
-  quorum: PrivyKeyQuorumOwner,
-  value: unknown,
-): string {
-  // The same member check a token approval gets, with a placeholder token that is never sent anywhere.
-  const users = validateQuorumApprovalUsers({ ...spec, keyQuorum: quorum }, [
-    { userId: value, jwt: "signature" },
-  ]);
-  return declaredMember(quorum, users.userIds[0] as string);
+/**
+ * A member of `quorum`, as the quorum declares it (the app's own form, with or without `did:privy:`, matched
+ * canonically). `INVALID_SIGNING_REQUEST` for anyone else.
+ */
+function memberOf(quorum: PrivyKeyQuorumOwner, value: unknown): string {
+  const member = canonicalPrivyUserId(
+    validateRequiredString(value, "approval.userId"),
+  );
+  const declared = quorum.userIds.find(
+    (id) => canonicalPrivyUserId(id) === member,
+  );
+  if (declared === undefined) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "approval.userId must be a member of the wallet's key quorum.",
+    );
+  }
+  return declared;
 }
 
 /**
