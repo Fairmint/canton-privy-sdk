@@ -14,6 +14,7 @@ import type {
   ManagedWalletConfig,
   PrivyIntentStatus,
   PrivyKeyQuorumOwner,
+  PrivyKeyQuorumUpdateIntentRecord,
 } from "../managed/types.js";
 import {
   findManagedWallet,
@@ -31,6 +32,7 @@ import {
   hookApprover,
   readSignersApproval,
   readSignersIntent,
+  refuseMisattributedWalletApproval,
   requireFoundWallet,
   sameQuorum,
   signersStatus,
@@ -38,9 +40,11 @@ import {
 } from "./signers-intent.js";
 import {
   type AdapterApproval,
+  approvalAttribution,
   assertApproverSigned,
   assertApproverUnsigned,
   bindApprovalCredential,
+  serializeApproval,
 } from "./approval.js";
 import {
   type CantonPrivyOrganizationApproval,
@@ -281,8 +285,10 @@ export type ApproveCantonPrivyOrganizationSignersOptions =
 /**
  * One current signer's approval of a signers change, then `server.organization(spec).status()`'s answer (so the
  * approval that meets the threshold also adopts the change). `approval` is a member of `ticket.from`: a user's Privy
- * access token (`{ userId, jwt }`; a member being added cannot approve their own addition) or the app's key
- * (`{ authorizationKey: true }`, only when it is a member). `authorizeActor` is asked for `approve` before Privy is
+ * access token (`{ userId, jwt }`; a member being added cannot approve their own addition), a user's signature
+ * (`{ userId, signature, timestamp }`) or the app's key (`{ authorizationKey: true }`, only when it is a member). A
+ * signature Privy counts as another member's than `userId` is refused (`APPROVAL_ATTRIBUTION_MISMATCH`, the intent
+ * rejected while pending); one that met the threshold was already applied by Privy, which the SDK cannot undo. `authorizeActor` is asked for `approve` before Privy is
  * asked anything; the intent is read and must be exactly the ticket's change (`SIGNER_PARTY_MISMATCH` otherwise)
  * before the approval is counted. The token goes to the adapter only. Server only.
  */
@@ -313,10 +319,23 @@ export async function approveCantonPrivyOrganizationSigners(
     },
     signal,
   );
-  const current = await readSignersIntent(ctx, ticket, signal);
-  if (current.status !== "pending") {
-    return signersStatus(ctx, ticket, current, signal);
-  }
+  // One approval of the intent at a time in this process, so Privy's answer differs from this read by it alone.
+  const record = await serializeApproval(ticket.intentId, async () => {
+    const current = await readSignersIntent(ctx, ticket, signal);
+    if (current.status !== "pending") return current;
+    return countSignersApproval(ctx, ticket, approval, current, signal);
+  });
+  return signersStatus(ctx, ticket, record, signal);
+}
+
+/** Counts one approval of a pending signers change at Privy (see {@link approveCantonPrivyOrganizationSigners}). */
+async function countSignersApproval(
+  ctx: Parameters<typeof readSignersIntent>[0],
+  ticket: CantonPrivyOrganizationSignersTicket,
+  approval: ReturnType<typeof readSignersApproval>,
+  current: PrivyKeyQuorumUpdateIntentRecord,
+  signal: AbortSignal | undefined,
+): Promise<PrivyKeyQuorumUpdateIntentRecord> {
   if (!("authorizationKey" in approval)) {
     assertApproverUnsigned(current, approval.approver);
   }
@@ -364,7 +383,20 @@ export async function approveCantonPrivyOrganizationSigners(
     }
     return answer;
   });
-  return signersStatus(ctx, ticket, record, signal);
+  if (
+    !("authorizationKey" in approval) &&
+    approvalAttribution(current, record, approval.approver) === "mismatch"
+  ) {
+    return refuseMisattributedWalletApproval(
+      ctx,
+      ticket.intentId,
+      record,
+      signal,
+      "signers change",
+    );
+  }
+  assertSignersIntentMatches(record, ticket);
+  return record;
 }
 
 /** The options of `server.organization(spec).status()`. */

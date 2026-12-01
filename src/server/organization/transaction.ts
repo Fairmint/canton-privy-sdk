@@ -27,12 +27,14 @@ import {
 import type { CantonPrivyOrganizationOperationKind } from "../../core/policy-types.js";
 import { authorizeManagedIntent } from "../managed/seam.js";
 import {
+  approvalAttribution,
   assertApproverSigned,
   assertApproverUnsigned,
   bindApprovalCredential,
   type CantonPrivyOrganizationApproval,
   type CheckedApproval,
   readOrganizationApproval,
+  serializeApproval,
 } from "./approval.js";
 
 export type { CantonPrivyOrganizationApproval } from "./approval.js";
@@ -52,6 +54,7 @@ import {
   type OrganizationTransactionStatus,
   closeOrganizationOperation,
   organizationStatus,
+  refuseMisattributedApproval,
 } from "./status.js";
 import type { CantonPrivyOrganizationTokenAction } from "./token-actions.js";
 import {
@@ -381,10 +384,13 @@ export type ApproveCantonPrivyOrganizationTransactionOptions<TAuth> =
  * `approval` is the app's own key (`{ authorizationKey: true }`, only when it is a quorum member), a member's Privy
  * access token (`{ userId, jwt, mfaToken? }`, verified locally to name `userId` before the actor hook or Privy is asked:
  * `INVALID_SIGNING_REQUEST`, outcome `not-submitted`, otherwise) or a member's signature of `approvalRequest(ticket)`
- * (`{ signature, timestamp }`, naming no member). Privy checks the token or signature is a member's; for a token the SDK
- * also requires Privy's answer to show the named member signed (`SIGNER_PARTY_MISMATCH`, outcome `unknown`). The actor
- * hook is told whose approval it is (`approver`: `user`, `authorization-key` or `signature`). Tokens and signatures go
- * to the adapter only.
+ * (`{ userId, signature, timestamp }`). Privy checks the token or signature is a member's; for a token the SDK also
+ * requires Privy's answer to show the named member signed (`SIGNER_PARTY_MISMATCH`, outcome `unknown`). A signature
+ * cannot be attributed before it is relayed, so after Privy counted it the SDK requires that exactly the named member
+ * newly signed; otherwise the intent is rejected while pending, the operation closed and `APPROVAL_ATTRIBUTION_MISMATCH`
+ * thrown, and the transaction is never executed through the SDK, even when that approval met the threshold. The actor
+ * hook is told whose approval it is (`approver`: `authorization-key`, or `user` with its `userId` and `credential`).
+ * Tokens and signatures go to the adapter only.
  */
 export async function approveCantonPrivyOrganizationTransaction<TAuth>(
   options: ApproveCantonPrivyOrganizationTransactionOptions<TAuth>,
@@ -407,17 +413,20 @@ export async function approveCantonPrivyOrganizationTransaction<TAuth>(
     approver.approver,
   );
   // Read first: the member approves exactly this wallet's intent for exactly the authenticated hash, never another.
-  const current = await readIntent(org, ticket, options.signal);
-  if (current.status !== "pending") {
-    return organizationStatus(org, ticket, current, options.signal);
-  }
-  assertApproverUnsigned(current, approver.approver);
-  const record = await authorizeIntentFor(
-    org,
-    ticket,
-    approver,
-    options.signal,
-  );
+  // One approval of the intent at a time in this process, so Privy's answer differs from this read by it alone.
+  const record = await serializeApproval(ticket.intentId, async () => {
+    const current = await readIntent(org, ticket, options.signal);
+    if (current.status !== "pending") return current;
+    assertApproverUnsigned(current, approver.approver);
+    return authorizeIntentFor(
+      org,
+      ticket,
+      approver,
+      current,
+      "transaction",
+      options.signal,
+    );
+  });
   return organizationStatus(org, ticket, record, options.signal);
 }
 
@@ -434,7 +443,12 @@ export function readApprover(
   );
 }
 
-/** Asks Privy to count one approval of the ticket's intent, and checks the intent it answers with (and that the named member signed). */
+/**
+ * Asks Privy to count one approval of the ticket's intent, and checks the intent it answers with: a token approval's
+ * member must show as signed (`SIGNER_PARTY_MISMATCH`), and a signature approval's member must be exactly who Privy
+ * newly counted against `before`, the intent as read just before (else the proposal is refused and closed:
+ * {@link refuseMisattributedApproval}, `APPROVAL_ATTRIBUTION_MISMATCH`, and nothing is ever executed through the SDK).
+ */
 export async function authorizeIntentFor(
   org: OrganizationContext,
   ticket: {
@@ -442,9 +456,11 @@ export async function authorizeIntentFor(
     readonly prepared: CantonPrivyPreparedOperation;
   },
   approval: CheckedApproval,
+  before: PrivyRawSignIntentRecord,
+  kind: CantonPrivyOrganizationOperationKind,
   signal: AbortSignal | undefined,
 ): Promise<PrivyRawSignIntentRecord> {
-  return authorizeAtPrivy(signal, "raw-sign", async () => {
+  const record = await authorizeAtPrivy(signal, "raw-sign", async () => {
     const record = await callIntentAdapter(
       () =>
         org.adapter.authorizeIntent!.call(org.spec.privy, {
@@ -459,6 +475,10 @@ export async function authorizeIntentFor(
     assertApproverSigned(record, approval.approver, "raw-sign");
     return record;
   });
+  if (approvalAttribution(before, record, approval.approver) === "mismatch") {
+    return refuseMisattributedApproval(org, ticket, record, signal, kind);
+  }
+  return record;
 }
 
 /** The options of `server.organization(spec).reject()`. */

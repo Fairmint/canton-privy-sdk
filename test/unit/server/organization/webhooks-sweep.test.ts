@@ -507,7 +507,7 @@ describe("intents opened under old signers", () => {
 });
 
 describe("approvals by signature and with MFA", () => {
-  it("approves with a member's signature of approvalRequest, telling the actor hook it names no member", async () => {
+  it("approves with a member's signature of approvalRequest, telling the actor hook the named member and the credential", async () => {
     const env = await setup();
     const org = organization(env, env.quorum, ALICE);
     const ticket = await proposeRaw(org);
@@ -530,6 +530,7 @@ describe("approvals by signature and with MFA", () => {
     );
     await expect(
       org.approve(ticket, {
+        userId: ALICE,
         signature,
         timestamp: request.input.timestamp,
       }),
@@ -543,7 +544,8 @@ describe("approvals by signature and with MFA", () => {
     expect(env.authorizeActor).toHaveBeenCalledWith(
       expect.objectContaining({
         action: "approve",
-        approver: { kind: "signature" },
+        // Canonical: without did:privy:.
+        approver: { kind: "user", userId: "alice", credential: "signature" },
       }),
     );
     expect(JSON.stringify(env.authorizeActor.mock.calls)).not.toContain(
@@ -574,12 +576,12 @@ describe("approvals by signature and with MFA", () => {
     const timestamp = request.input.timestamp;
     const signature = fakeApprovalSignature(ALICE, ticket.intentId, timestamp);
     const refusals = [
-      { signature, timestamp: timestamp - 6 * 60_000 },
-      { signature: "not base64!", timestamp },
-      // A signature never names a member: the SDK cannot tell whose it is.
-      { userId: ALICE, signature, timestamp },
+      { userId: ALICE, signature, timestamp: timestamp - 6 * 60_000 },
+      { userId: ALICE, signature: "not base64!", timestamp },
+      // A signature approval names its member, who must be one.
+      { signature, timestamp },
       { userId: MALLORY, signature, timestamp },
-      { signature, timestamp, jwt: JWTS[ALICE] },
+      { userId: ALICE, signature, timestamp, jwt: JWTS[ALICE] },
       { userId: ALICE, mfaToken: "mfa" },
       { authorizationKey: true, userId: ALICE },
     ];
@@ -707,12 +709,17 @@ describe("signCantonPrivyOrganizationApproval (/browser)", () => {
       }),
     );
     const approval = await signCantonPrivyOrganizationApproval({
+      userId: ALICE,
       request: JSON.parse(JSON.stringify(request)),
       verified,
       generateAuthorizationSignature,
       now: env.now,
     });
-    expect(Object.keys(approval).sort()).toEqual(["signature", "timestamp"]);
+    expect(Object.keys(approval).sort()).toEqual([
+      "signature",
+      "timestamp",
+      "userId",
+    ]);
     expect(generateAuthorizationSignature).toHaveBeenCalledWith(request.input);
     await expect(org.approve(ticket, approval)).resolves.toMatchObject({
       state: "pending",
@@ -720,27 +727,23 @@ describe("signCantonPrivyOrganizationApproval (/browser)", () => {
     });
   });
 
-  it("a signature approval cannot name a member, so the actor hook is never told it is someone's", async () => {
-    const { env, org, ticket, request } = await prepared();
-    // Bob's own signature of the request, relayed by a caller who names Carol (both are members).
-    const bobs = fakeApprovalSignature(
-      BOB,
-      request.intentId,
-      request.input.timestamp,
-    );
-    env.privy.adapter.authorizeIntent.mockClear();
-    await expect(
-      org.approve(ticket, {
-        userId: CAROL,
-        signature: bobs,
-        timestamp: request.input.timestamp,
-      } as never),
-    ).rejects.toMatchObject({
-      code: "INVALID_SIGNING_REQUEST",
-      outcome: "not-submitted",
-    });
-    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
-    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  it("refuses a signature approval without a userId before signing", async () => {
+    const { env, request, verified } = await prepared();
+    const generateAuthorizationSignature = vi.fn(async () => ({
+      signature: "c2ln",
+    }));
+    for (const userId of [undefined, "", "two words"]) {
+      await expect(
+        signCantonPrivyOrganizationApproval({
+          ...(userId !== undefined ? { userId } : {}),
+          request,
+          verified,
+          generateAuthorizationSignature,
+          now: env.now,
+        } as never),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    }
+    expect(generateAuthorizationSignature).not.toHaveBeenCalled();
   });
 
   it("reports a member cancelling Privy's prompt or MFA as USER_REJECTED, and a Privy failure as its code", async () => {
@@ -769,6 +772,7 @@ describe("signCantonPrivyOrganizationApproval (/browser)", () => {
     ];
     for (const [thrown, expected] of cases) {
       const error: unknown = await signCantonPrivyOrganizationApproval({
+        userId: ALICE,
         request,
         verified,
         generateAuthorizationSignature: vi.fn(async () => {
@@ -791,6 +795,7 @@ describe("signCantonPrivyOrganizationApproval (/browser)", () => {
       now = env.now,
     ) =>
       signCantonPrivyOrganizationApproval({
+        userId: ALICE,
         request: requestValue,
         verified: verifiedValue as CantonPrivyOrganizationTicketCheck,
         generateAuthorizationSignature,
@@ -829,6 +834,7 @@ describe("signCantonPrivyOrganizationApproval (/browser)", () => {
   it("maps a member cancelling Privy's prompt to a not-submitted refusal", async () => {
     const { env, request, verified } = await prepared();
     const error = await signCantonPrivyOrganizationApproval({
+      userId: ALICE,
       request,
       verified,
       generateAuthorizationSignature: async () => {
@@ -838,6 +844,175 @@ describe("signCantonPrivyOrganizationApproval (/browser)", () => {
     }).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(CantonPrivyError);
     expect(error).toMatchObject({ outcome: "not-submitted" });
+  });
+});
+
+describe("signature approvals attributed after relay", () => {
+  async function signed(
+    env: OrganizationEnv,
+    ticket: { intentId: string },
+    signer: string,
+  ) {
+    const timestamp = env.now();
+    return {
+      signature: fakeApprovalSignature(signer, ticket.intentId, timestamp),
+      timestamp,
+    };
+  }
+
+  it("rejects a pending intent and closes its operation when Privy counts another member than the one named", async () => {
+    const env = await setup();
+    const org = organization(env, env.quorum, ALICE);
+    const ticket = await proposeRaw(org);
+    // Copilot's race: Alice is named (and the actor hook judges Alice), but the signature relayed is Bob's.
+    const bobs = await signed(env, ticket, BOB);
+    const error: unknown = await org
+      .approve(ticket, { userId: ALICE, ...bobs })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(CantonPrivyError);
+    expect(error).toMatchObject({
+      code: "APPROVAL_ATTRIBUTION_MISMATCH",
+      category: "not-allowed",
+      outcome: "not-submitted",
+      safeContext: {
+        intentId: ticket.intentId,
+        operationId: ticket.prepared.operationId,
+        intentStatus: "rejected",
+        rejected: true,
+        closed: true,
+      },
+    });
+    expect(errorText(error)).not.toContain(bobs.signature);
+    expect(JSON.stringify((error as CantonPrivyError).safeContext)).not.toMatch(
+      /alice|bob/u,
+    );
+    expect(env.privy.intents.get(ticket.intentId)?.status).toBe("rejected");
+    // Closed in the replay store: no later status or approval executes it.
+    await org.status(ticket).catch(() => undefined);
+    await org
+      .approve(ticket, { userId: BOB, jwt: JWTS[BOB] as string })
+      .catch(() => undefined);
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("never executes a transaction whose final approval Privy counted as another member's, though Privy signed it", async () => {
+    const env = await setup();
+    const org = organization(env, env.quorum, ALICE);
+    const ticket = await proposeRaw(org);
+    await org.approve(ticket, { userId: ALICE, jwt: JWTS[ALICE] as string });
+    // Carol is named, Bob's signature meets the threshold: Privy signs, and returns the signature to the SDK.
+    const error: unknown = await org
+      .approve(ticket, { userId: CAROL, ...(await signed(env, ticket, BOB)) })
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      code: "APPROVAL_ATTRIBUTION_MISMATCH",
+      outcome: "not-submitted",
+      safeContext: { intentStatus: "executed", rejected: false, closed: true },
+    });
+    expect(env.privy.intents.get(ticket.intentId)?.status).toBe("executed");
+    // The SDK holds Privy's signature but never submits it, now or on a later resume.
+    await org.status(ticket).catch(() => undefined);
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("treats a race that shows two new members as a mismatch (fail safe)", async () => {
+    const env = await setup();
+    const org = organization(env, env.quorum, ALICE);
+    const ticket = await proposeRaw(org);
+    const original = env.privy.adapter.authorizeIntent.getMockImplementation()!;
+    // Bob's token approval lands at Privy between the read and Alice's own (correct) signature.
+    env.privy.adapter.authorizeIntent.mockImplementationOnce(async (input) => {
+      await original({
+        intentId: ticket.intentId,
+        userJwt: JWTS[BOB] as string,
+      });
+      return original(input);
+    });
+    await expect(
+      org.approve(ticket, {
+        userId: ALICE,
+        ...(await signed(env, ticket, ALICE)),
+      }),
+    ).rejects.toMatchObject({
+      code: "APPROVAL_ATTRIBUTION_MISMATCH",
+      safeContext: { closed: true },
+    });
+    expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("closes the operation even when the reject fails, and reports the outcome unknown when the close is refused", async () => {
+    const env = await setup();
+    const org = organization(env, env.quorum, ALICE);
+    const ticket = await proposeRaw(org);
+    env.privy.adapter.rejectIntent.mockRejectedValueOnce(new Error("503"));
+    await expect(
+      org.approve(ticket, {
+        userId: ALICE,
+        ...(await signed(env, ticket, BOB)),
+      }),
+    ).rejects.toMatchObject({
+      code: "APPROVAL_ATTRIBUTION_MISMATCH",
+      outcome: "not-submitted",
+      safeContext: { intentStatus: "pending", rejected: false, closed: true },
+    });
+    expect(env.authorizeActor).toHaveBeenLastCalledWith(
+      expect.objectContaining({ action: "close" }),
+    );
+
+    const refusing = await setup({
+      authorizeActor: (input) => input.action !== "close",
+    });
+    const other = organization(refusing, refusing.quorum, ALICE);
+    const second = await proposeRaw(other);
+    await expect(
+      other.approve(second, {
+        userId: ALICE,
+        ...(await signed(refusing, second, BOB)),
+      }),
+    ).rejects.toMatchObject({
+      code: "APPROVAL_ATTRIBUTION_MISMATCH",
+      outcome: "unknown",
+      safeContext: { intentStatus: "rejected", rejected: true, closed: false },
+    });
+    expect(refusing.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
+  });
+
+  it("refuses a party whose approval Privy counted as another member's: nothing is allocated", async () => {
+    const env = await setup();
+    const org = env.server.organization({
+      wallet: env.spec,
+      auth: { userId: ALICE },
+    }) as CantonPrivyOrganization<Auth>;
+    const party = await org.propose({
+      kind: "party",
+      partyHint: "acme",
+      ttlMs: HOUR,
+    });
+    await org.approve(party, { userId: ALICE, jwt: JWTS[ALICE] as string });
+    await expect(
+      org.approve(party, { userId: CAROL, ...(await signed(env, party, BOB)) }),
+    ).rejects.toMatchObject({
+      code: "APPROVAL_ATTRIBUTION_MISMATCH",
+      safeContext: { intentStatus: "executed", closed: true },
+    });
+    await org.status(party).catch(() => undefined);
+    expect(env.partyLedger.allocate).not.toHaveBeenCalled();
+  });
+
+  it("accepts the named member in either form, with or without did:privy:", async () => {
+    const env = await setup();
+    const org = organization(env, env.quorum, ALICE);
+    const ticket = await proposeRaw(org);
+    await expect(
+      org.approve(ticket, {
+        userId: "alice",
+        ...(await signed(env, ticket, ALICE)),
+      }),
+    ).resolves.toMatchObject({ state: "pending", approvals: 1 });
+    await expect(
+      org.approve(ticket, { userId: BOB, ...(await signed(env, ticket, BOB)) }),
+    ).resolves.toMatchObject({ state: "executed", kind: "transaction" });
+    expect(env.ledger.executeSubmissionAndWait).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -865,39 +1040,55 @@ describe("organizationAction wire (backend)", () => {
     const ticket = await proposeRaw(organization(env));
     const approved = await wire(env, {
       action: "approve",
-      approver: { kind: "user", userId: ALICE },
+      approver: { kind: "user", userId: ALICE, credential: "token" },
       ...operation(ticket),
     });
     expect(approved.body).toMatchObject({ result: { action: "approve" } });
     expect(env.authorizeActor).toHaveBeenLastCalledWith(
       expect.objectContaining({
         action: "approve",
-        approver: { kind: "user", userId: ALICE },
+        approver: { kind: "user", userId: ALICE, credential: "token" },
       }),
     );
-    // A signature approval names no member.
+    // A signature approval names its member too.
     const signed = await wire(env, {
       action: "approve",
-      approver: { kind: "signature" },
+      approver: { kind: "user", userId: ALICE, credential: "signature" },
       ...operation(ticket),
     });
     expect(signed.body).toMatchObject({ result: { action: "approve" } });
     expect(env.authorizeActor).toHaveBeenLastCalledWith(
       expect.objectContaining({
         action: "approve",
-        approver: { kind: "signature" },
+        approver: { kind: "user", userId: ALICE, credential: "signature" },
       }),
     );
     for (const params of [
       { action: "approve", approver: { kind: "user" }, ...operation(ticket) },
       {
         action: "approve",
-        approver: { kind: "signature", userId: ALICE },
+        approver: { kind: "user", userId: ALICE },
         ...operation(ticket),
       },
       {
         action: "approve",
-        approver: { kind: "user", userId: "two words" },
+        approver: { kind: "signature" },
+        ...operation(ticket),
+      },
+      {
+        action: "approve",
+        approver: { kind: "user", userId: ALICE, credential: "password" },
+        ...operation(ticket),
+      },
+      {
+        action: "approve",
+        approver: { kind: "user", userId: ALICE, credential: "token" },
+        reason: "attribution-mismatch",
+        ...operation(ticket),
+      },
+      {
+        action: "approve",
+        approver: { kind: "user", userId: "two words", credential: "token" },
         ...operation(ticket),
       },
       {

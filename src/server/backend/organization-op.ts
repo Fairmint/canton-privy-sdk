@@ -179,6 +179,7 @@ export async function organizationAction<TAuth>(
     "bindingToken",
     ...(action === "close" ? ["payloadHex", "intentStatus"] : []),
   ];
+  const reason = isRecord(params) ? params["reason"] : undefined;
   const kindParam = isRecord(params) ? params["kind"] : undefined;
   const approverParam = isRecord(params) ? params["approver"] : undefined;
   const approver = readApprover(approverParam);
@@ -188,8 +189,10 @@ export async function organizationAction<TAuth>(
       ...fields,
       "kind",
       ...(action === "approve" ? ["approver"] : []),
+      ...(action === "close" ? ["reason"] : []),
     ]) ||
     (approverParam !== undefined && approver === undefined) ||
+    (reason !== undefined && reason !== "attribution-mismatch") ||
     (kindParam !== undefined &&
       kindParam !== "party" &&
       kindParam !== "transaction") ||
@@ -205,7 +208,7 @@ export async function organizationAction<TAuth>(
     )
   ) {
     throw badParams(
-      "organizationAction takes { action: approve | reject | inspect, operationId, requestId, bindingToken, kind?: transaction | party, approver? (approve only) }, or { action: close, operationId, requestId, bindingToken, payloadHex, intentStatus, kind? }.",
+      "organizationAction takes { action: approve | reject | inspect, operationId, requestId, bindingToken, kind?: transaction | party, approver? (approve only) }, or { action: close, operationId, requestId, bindingToken, payloadHex, intentStatus, kind?, reason?: attribution-mismatch }.",
     );
   }
   const kind: CantonPrivyOrganizationOperationKind =
@@ -221,6 +224,7 @@ export async function organizationAction<TAuth>(
       bindingToken: params["bindingToken"] as string,
       payloadHex: params["payloadHex"] as string,
       intentStatus: params["intentStatus"] as string,
+      attributionMismatch: reason === "attribution-mismatch",
     });
   }
   let inspected: {
@@ -273,7 +277,10 @@ export async function organizationAction<TAuth>(
   };
 }
 
-/** The `approve` action's `approver`: the app's key, a member's Privy user ID (bounded, one line), or a signature; else undefined. */
+/**
+ * The `approve` action's `approver`: the app's key, or a member's Privy user ID (bounded, one line) and how they
+ * approve (`token` or `signature`); else undefined.
+ */
 function readApprover(
   value: unknown,
 ): CantonPrivyOrganizationApprover | undefined {
@@ -281,19 +288,17 @@ function readApprover(
   if (hasOnlyKeys(value, ["kind"]) && value["kind"] === "authorization-key") {
     return Object.freeze({ kind: "authorization-key" });
   }
-  if (hasOnlyKeys(value, ["kind"]) && value["kind"] === "signature") {
-    return Object.freeze({ kind: "signature" });
-  }
-  const userId = value["userId"];
+  const { userId, credential } = value;
   if (
-    hasOnlyKeys(value, ["kind", "userId"]) &&
+    hasOnlyKeys(value, ["kind", "userId", "credential"]) &&
     value["kind"] === "user" &&
+    (credential === "token" || credential === "signature") &&
     typeof userId === "string" &&
     userId.length > 0 &&
     userId.length <= 256 &&
     !/[\s]/u.test(userId)
   ) {
-    return Object.freeze({ kind: "user", userId });
+    return Object.freeze({ kind: "user", userId, credential });
   }
   return undefined;
 }
@@ -350,7 +355,9 @@ export async function alreadyClaimed<TAuth>(
  * see that Privy reached the end the caller reports, so a close of an operation that has not expired by this
  * backend's clock (a `rejected`, `expired`, `failed` or `dismissed` intent) asks `policy.organization.actor` for `close` before
  * the claim: a refused caller leaves the operation open for the members. An expired operation closes without asking:
- * it can no longer be executed by anyone.
+ * it can no longer be executed by anyone. With `reason: "attribution-mismatch"` (the SDK found Privy counted a
+ * signature approval as another member's than the one named), a live operation closes whatever the intent's status,
+ * asking the hook for `close` as above, so it is never executed through the SDK.
  */
 export async function closeOrganizationOperation<TAuth>(
   ctx: BackendContext<TAuth>,
@@ -364,6 +371,7 @@ export async function closeOrganizationOperation<TAuth>(
     readonly bindingToken: string;
     readonly payloadHex: string;
     readonly intentStatus: string;
+    readonly attributionMismatch: boolean;
   },
 ): Promise<CantonPrivyRpcOps["organizationAction"]["result"]> {
   const { now, badParams } = ctx;
@@ -427,7 +435,9 @@ export async function closeOrganizationOperation<TAuth>(
             throw error;
           }
         }
-        if (live && !changed) {
+        // After a misattributed signature approval (the SDK found Privy counted another member than the one named),
+        // a live operation closes on the caller's word, asking the hook below, as an unsigned end does.
+        if (live && !changed && !params.attributionMismatch) {
           // A pending intent may still be signed: only the authenticated operation's own expiry, by this backend's
           // clock, or a change of the organization's signers ends it. Never the caller's word, so a live operation is
           // never closed.

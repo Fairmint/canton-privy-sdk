@@ -1166,18 +1166,25 @@ code }`. Terminal states are answers, not throws. The call that sees the thresho
 
 ### Approvals
 
-| Approval                                 | Who signs                                            | What it binds                                                                                                                               |
-| ---------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `{ signature, timestamp }` (recommended) | a member, in their browser, after Privy's prompt     | exactly this intent's request (`approvalRequest(ticket)`), within 5 minutes; it names no member, and the hook sees `{ kind: "signature" }`  |
-| `{ userId, jwt, mfaToken? }`             | Privy, with the member's key exchanged for the token | everything the member can do until the token expires; verified locally to name `userId` first, and the hook sees `{ kind: "user", userId }` |
-| `{ authorizationKey: true }`             | the app's key, when it is a quorum member            | this intent; the hook sees `{ kind: "authorization-key" }`                                                                                  |
+| Approval                                         | Who signs                                            | What it binds, and when it is bound to `userId`                                                                                                                                                                       |
+| ------------------------------------------------ | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{ userId, signature, timestamp }` (recommended) | a member, in their browser, after Privy's prompt     | exactly this intent's request (`approvalRequest(ticket)`), within 5 minutes; bound after relay (Privy must show exactly `userId` newly signed), and the hook sees `{ kind: "user", userId, credential: "signature" }` |
+| `{ userId, jwt, mfaToken? }`                     | Privy, with the member's key exchanged for the token | everything the member can do until the token expires; verified locally to name `userId` before relay, and the hook sees `{ kind: "user", userId, credential: "token" }`                                               |
+| `{ authorizationKey: true }`                     | the app's key, when it is a quorum member            | this intent; the hook sees `{ kind: "authorization-key" }`                                                                                                                                                            |
 
 By signature: the server returns `await org.approvalRequest(ticket)` to the browser, which verifies the ticket, shows it,
-and signs with `signCantonPrivyOrganizationApproval({ request, verified, generateAuthorizationSignature })` (Privy's
-`useAuthorizationSignature`); it relays only `{ signature, timestamp }`, and the server calls
-`org.approve(ticket, { signature, timestamp })`. Relay signatures, not tokens: a relayed access token can sign anything
-the member can. `approvalRequest` needs `privyServerWallets(client, { authorizationKey, appId })`. Signers and other
-changes have no browser helper: approve them with a token, the app's key, or a signature made with Privy's own
+and signs with `signCantonPrivyOrganizationApproval({ request, verified, userId, generateAuthorizationSignature })`
+(Privy's `useAuthorizationSignature`, and the signed-in member's `user.id`); it relays only
+`{ userId, signature, timestamp }`, and the server calls `org.approve(ticket, approval)`. Relay signatures, not tokens: a
+member's access token alone lets whoever holds it raw-sign with all of that member's Canton wallets (Privy's only other
+gate is an `Origin` header, which a server can set). A signature cannot be attributed before Privy counts it (its key is
+one Privy holds for the member and never exposes), so the SDK checks Privy's answer afterwards; if Privy counted another
+member (or more than one), the approval is refused with `APPROVAL_ATTRIBUTION_MISMATCH`: a pending intent is rejected, and
+a transaction or party is closed and never executed through the SDK, even when that approval met the threshold. A
+signers or wallet change Privy applies itself on the approval that meets its threshold, so a misattributed final approval
+of one stays applied (the residual limitation; see [docs/organizations.md](docs/organizations.md#approvals)).
+`approvalRequest` needs `privyServerWallets(client, { authorizationKey, appId })`. Signers and other changes have no
+browser helper: approve them with a token, the app's key, or a signature made with Privy's own
 `generateAuthorizationSignature` over `approvalRequest(ticket)`.
 
 `policy.organization.actor` is asked, deny by default, on `propose`, `status`, `approve`, `reject` and

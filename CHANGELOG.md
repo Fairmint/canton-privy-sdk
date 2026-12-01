@@ -277,7 +277,7 @@ auth })`, the user's own wallet the app's key quorum may sign for, checked exact
   `account?` when the spec names `partyId`, `from` and `to` as `CantonPrivyOrganizationSignerSet` `{ userIds,
 publicKeysDer, threshold }`) and `change` (`CantonPrivyOrganizationChangeActorInput`: `from`, `change`,
   `recovered?`), each with `caller` and, on `approve`, `approver` (`{ kind: "authorization-key" } | { kind: "user",
-userId } | { kind: "signature" }`, never the token or signature). Signers and change actions are
+userId, credential: "token" | "signature" }`, never the token or signature). Signers and change actions are
   `CantonPrivyOrganizationChangeAction` (`propose`, `approve`, `reject`, `resume`). They need the server's
   `organization` option and the spec's `auth` (a function `auth` also needs `partyId`), else
   `INVALID_SIGNING_REQUEST` before the hook or Privy; a refusal or throw is `MANAGED_POLICY_DENIED`. The SDK enforces
@@ -314,8 +314,9 @@ userId } | { kind: "signature" }`, never the token or signature). Signers and ch
   thrown. Approvals count the current members canonically; a proposal opened under replaced signers is closed
   (`STATE_CONFLICT`).
 - `approve(ticket, approval)` takes `{ authorizationKey: true }`, `{ userId, jwt, mfaToken? }` or
-  `{ signature, timestamp }`, the signature over `approvalRequest(ticket)`; Privy's answer must show the named
-  member signed (`SIGNER_PARTY_MISMATCH`), and a member who already signed is `STATE_CONFLICT`.
+  `{ userId, signature, timestamp }`, the signature over `approvalRequest(ticket)`; Privy's answer must show the named
+  member signed (`SIGNER_PARTY_MISMATCH` for a token, `APPROVAL_ATTRIBUTION_MISMATCH` for a signature, below), and a
+  member who already signed is `STATE_CONFLICT`.
   `policy.organization.actor` receives `approver` on `approve` (wire op `approver` field).
 - A token approval is bound to its member before the actor hook or Privy is asked: the adapter's new
   `verifyUserJwt` (`utils().auth().verifyAccessToken` in `privyServerWallets`) verifies the token locally and it must
@@ -323,10 +324,24 @@ userId } | { kind: "signature" }`, never the token or signature). Signers and ch
   `not-submitted`, and the token is never relayed. Two concurrent approvals naming one member could both pass the
   `STATE_CONFLICT` check, and the second could relay another member's token past the hook's judgement of the named
   member. An adapter without `verifyUserJwt` refuses token approvals.
-- A signature approval is `{ signature, timestamp }` and names no member: the SDK cannot tell whose signature it is
-  (Privy never exposes the member's key), so it no longer attributes one to a `userId` (`{ userId, signature,
-timestamp }` is `INVALID_SIGNING_REQUEST`). The actor hook receives `approver: { kind: "signature" }` (signers and
-  change hooks: `approval: { signature: true }`).
+- **Breaking: signature approvals name their member, attributed after relay.** A signature approval is
+  `{ userId, signature, timestamp }` (`{ signature, timestamp }` is now `INVALID_SIGNING_REQUEST`), and the actor hook
+  receives `approver: { kind: "user", userId, credential: "signature" }` (token approvals `credential: "token"`;
+  `{ kind: "signature" }` is gone, no alias; the backend's `organizationAction` wire `approver` follows).
+  `signCantonPrivyOrganizationApproval` (`/browser`) takes the signed-in member's `userId` and returns
+  `{ userId, signature, timestamp }`. A browser signature is made with a key Privy holds for the member and never
+  exposes, so it cannot be attributed before relay; after Privy counted it, the SDK compares the intent read just
+  before with Privy's answer, and the users whose `signed_at` appeared must be exactly `userId` (canonically). Otherwise
+  `APPROVAL_ATTRIBUTION_MISMATCH` (new code, category `not-allowed`, `safeContext` with the intent, operation, the
+  intent's status, `rejected` and `closed`, never a credential or user ID): a pending intent is rejected at Privy
+  (a failing reject tolerated); a transaction or party operation is closed in the replay store (new `close` wire
+  `reason: "attribution-mismatch"`, which closes a live operation after asking the hook for `close`), so it never
+  executes or allocates through the SDK even when that approval met the threshold (outcome `not-submitted` once
+  closed, else `unknown`). A signers or wallet/policy change Privy applies itself at the threshold, so a misattributed
+  final approval of one stays applied (residual limitation, documented). Approvals of one intent are serialized per
+  process; a race across processes that shows more than one new member is refused as a mismatch (fail safe). Docs:
+  relaying a member's access token hands the server raw-sign power over all of that member's Canton wallets (Privy's
+  only other gate is an `Origin` header): prefer signatures.
 - Webhooks and the sweep (ENG-2969): `resumeByIntent({ intentId, loadTicket })` resumes the proposal behind a verified
   delivery or a listed intent, re-reading the intent from Privy, idempotent through the replay claim (others answer
   `{ state: "claimed" }`). `listIntents({ status?, pendingMemberId?, cursor?, includeSuperseded? })` pages the

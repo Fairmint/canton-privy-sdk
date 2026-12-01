@@ -3317,7 +3317,7 @@ describe("approvals by signature and with MFA over a fake Privy API", () => {
         ),
       ),
     );
-    // Alice signs in her browser with her own authorization key; only the signature and timestamp come back.
+    // Alice signs in her browser with her own authorization key; only her user ID, the signature and timestamp come back.
     const signature = generateAuthorizationSignature({
       authorizationPrivateKey: alice.privateKey,
       input: Uint8Array.from(Buffer.from(request.payloadBase64, "base64")),
@@ -3330,7 +3330,7 @@ describe("approvals by signature and with MFA over a fake Privy API", () => {
       approveCantonPrivyOrganizationTransaction({
         ...s.base(alice.userId, wallet),
         ticket,
-        approval: { signature, timestamp },
+        approval: { userId: alice.userId, signature, timestamp },
       }),
     ).resolves.toMatchObject({ status: "pending", signed: 1, required: 2 });
     const authorizations = s.api.calls("POST", /\/authorize$/u);
@@ -3373,10 +3373,41 @@ describe("approvals by signature and with MFA over a fake Privy API", () => {
       approveCantonPrivyOrganizationTransaction({
         ...s.base(alice.userId, wallet),
         ticket: second,
-        approval: { signature, timestamp },
+        approval: { userId: alice.userId, signature, timestamp },
       }),
     ).rejects.toBeInstanceOf(CantonPrivyError);
     expect(s.api.intents.get(second.intentId)?.signers.size).toBe(0);
+  });
+
+  it("a member's real signature relayed under another member's name: Privy counts it, the SDK rejects the intent and closes the operation", async () => {
+    const s = await orgSetup({ users: 2 });
+    const [alice, bob] = s.members as [FakeUser, FakeUser];
+    await s.onboard();
+    const wallet = withAppId(s);
+    const ticket = await pendingTicket(s.propose("misattributed-1", wallet));
+    const timestamp = Date.now();
+    const { request } = await wallet.privy.intentAuthorizationRequest!({
+      intentId: ticket.intentId,
+      timestamp,
+    });
+    // Bob signs; the caller names Alice (whom the actor hook judges).
+    const signature = generateAuthorizationSignature({
+      authorizationPrivateKey: bob.privateKey,
+      input: Uint8Array.from(Buffer.from(request.payloadBase64, "base64")),
+    });
+    const error: unknown = await approveCantonPrivyOrganizationTransaction({
+      ...s.base(alice.userId, wallet),
+      ticket,
+      approval: { userId: alice.userId, signature, timestamp },
+    }).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      code: "APPROVAL_ATTRIBUTION_MISMATCH",
+      outcome: "not-submitted",
+      safeContext: { intentStatus: "rejected", rejected: true, closed: true },
+    });
+    expect(JSON.stringify(error) + String(error)).not.toContain(signature);
+    expect(s.api.intents.get(ticket.intentId)?.status).toBe("rejected");
+    expect(s.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();
   });
 
   it("needs the app ID for an approval request, and refuses a malformed approval before any request", async () => {

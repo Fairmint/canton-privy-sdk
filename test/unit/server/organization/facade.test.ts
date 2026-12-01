@@ -554,7 +554,7 @@ describe("server.organization(spec): signers changes", () => {
         kind: "signers",
         action: "approve",
         intentId: ticket.intentId,
-        approver: { kind: "user", userId: "bob" },
+        approver: { kind: "user", userId: "bob", credential: "token" },
       }),
     );
     expect(JSON.stringify(actor.mock.calls)).not.toContain(JWTS[BOB]);

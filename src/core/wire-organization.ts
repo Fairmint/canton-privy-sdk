@@ -26,15 +26,25 @@ export interface OrganizationActionWire {
     readonly kind?: "transaction" | "party";
     /**
      * For `approve` only: whose approval it is, which `policy.organization.actor` receives as `approver`. The app's own
-     * key (`authorization-key`); a member's access token (`user`, the Privy user ID as the organization's signers
-     * declare it: the SDK verified the token names this member before sending this, and the app checks the member is
-     * the caller); or a member's precomputed signature (`signature`, naming no member: neither the SDK nor the app can
-     * tell whose signature it is before Privy counts it). Absent: the hook is not told.
+     * key (`authorization-key`), or a member (`user`, the Privy user ID without `did:privy:`; the app checks the member
+     * is the caller) by `credential`: `token` (the SDK verified the access token names this member before sending
+     * this) or `signature` (the member's signature of `approvalRequest`: nothing can tell whose it is before Privy
+     * counts it, so the SDK checks afterwards that Privy newly counted exactly this member, and otherwise refuses the
+     * proposal and closes it with `reason: "attribution-mismatch"`). Absent: the hook is not told.
      */
     readonly approver?:
       | { readonly kind: "authorization-key" }
-      | { readonly kind: "user"; readonly userId: string }
-      | { readonly kind: "signature" };
+      | {
+          readonly kind: "user";
+          readonly userId: string;
+          readonly credential: "token" | "signature";
+        };
+    /**
+     * For `close` only: `attribution-mismatch` when the SDK found Privy counted a signature approval as another
+     * member's than the one named. The operation then closes even while its intent is `pending` or `processing` and the
+     * operation is live (asking `policy.organization.actor` for `close`), so a misattributed approval never executes it.
+     */
+    readonly reason?: "attribution-mismatch";
     readonly operationId: string;
     readonly requestId: string;
     readonly bindingToken: string;
@@ -84,8 +94,8 @@ export type PrivyAuthorizationJson =
  * What a member signs to approve an organization proposal's Privy intent away from the server (in their browser, with
  * Privy's `useAuthorizationSignature().generateAuthorizationSignature`): `server.organization(spec).approvalRequest()`
  * builds it from the intent Privy holds, and `signCantonPrivyOrganizationApproval` (`/browser`) signs it after checking
- * it is the intent of the ticket `verifyCantonPrivyOrganizationTicket` verified. The signature and `input.timestamp` go
- * back to `approve(ticket, { signature, timestamp })`. It holds no secret.
+ * it is the intent of the ticket `verifyCantonPrivyOrganizationTicket` verified. The member's user ID, the signature
+ * and `input.timestamp` go back to `approve(ticket, { userId, signature, timestamp })`. It holds no secret.
  */
 export interface PrivyAuthorizationRequest {
   /** The Privy intent it approves. */

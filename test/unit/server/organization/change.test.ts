@@ -178,7 +178,7 @@ describe("organization changes: additional signers", () => {
     expect(actor).toHaveBeenCalledWith(
       expect.objectContaining({
         action: "approve",
-        approver: { kind: "user", userId: "bob" }, // without did:privy:
+        approver: { kind: "user", userId: "bob", credential: "token" }, // without did:privy:
         intentId: ticket.intentId,
       }),
     );

@@ -112,10 +112,20 @@ export type CantonPrivyOrganizationChange =
 export type CantonPrivyOrganizationApprover =
   /** The app's own authorization key, a member of the quorum. */
   | { readonly kind: "authorization-key" }
-  /** A member whose Privy access token the SDK verified: their Privy user ID, without `did:privy:`. */
-  | { readonly kind: "user"; readonly userId: string }
-  /** A member's precomputed signature: it names no member (the SDK cannot tell whose signature it is). */
-  | { readonly kind: "signature" };
+  /**
+   * A member, by their Privy user ID (without `did:privy:`), and how they approve:
+   *
+   * - `token`: their Privy access token, which the SDK verified names this member before anything is asked.
+   * - `signature`: their own signature of `approvalRequest(ticket)`, made in their browser. Its key is one Privy holds
+   *   for the member and never exposes, so nothing can check whose it is before Privy counts it: the SDK checks Privy's
+   *   answer afterwards (exactly this member's approval must be newly counted) and otherwise refuses the proposal
+   *   (`APPROVAL_ATTRIBUTION_MISMATCH`). A signers or wallet change Privy applies itself on that approval stays applied.
+   */
+  | {
+      readonly kind: "user";
+      readonly userId: string;
+      readonly credential: "token" | "signature";
+    };
 
 /**
  * An organization's signers as `policy.organization.actor` sees them for a signers or change proposal: the members

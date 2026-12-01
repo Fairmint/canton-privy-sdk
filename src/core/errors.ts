@@ -37,6 +37,8 @@ export type CantonPrivyErrorPhase = (typeof CANTON_PRIVY_ERROR_PHASES)[number];
  * - `BACKEND_REFUSED`: any other backend refusal; `rpcCode` and `category` say which.
  * - `SUBMISSION_MISMATCH`: an organization action's submission is not that action.
  * - `UNSUPPORTED_TRANSACTION`: a prepared transaction the SDK cannot read as commands; signers refuse it.
+ * - `APPROVAL_ATTRIBUTION_MISMATCH`: Privy counted a signature approval as another member's (or more members') than the
+ *   one it named, so the SDK refused the proposal: a pending intent is rejected and an unexecuted operation closed.
  */
 export const CANTON_PRIVY_ERROR_CODES = [
   "INVALID_SIGNING_REQUEST",
@@ -78,6 +80,7 @@ export const CANTON_PRIVY_ERROR_CODES = [
   "LEDGER_REJECTED",
   "RATE_LIMITED",
   "BACKEND_REFUSED",
+  "APPROVAL_ATTRIBUTION_MISMATCH",
 ] as const;
 
 export type CantonPrivyErrorCode = (typeof CANTON_PRIVY_ERROR_CODES)[number];
@@ -194,6 +197,7 @@ const DEFAULT_CATEGORY: Readonly<
   LEDGER_REJECTED: "ledger-rejected",
   RATE_LIMITED: "rate-limited",
   BACKEND_REFUSED: "unknown",
+  APPROVAL_ATTRIBUTION_MISMATCH: "not-allowed",
 };
 
 /**

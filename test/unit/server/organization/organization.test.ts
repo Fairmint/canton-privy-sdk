@@ -796,7 +796,7 @@ describe("approval over time (Privy intents)", () => {
     expect(env.authorizeActor).toHaveBeenLastCalledWith(
       expect.objectContaining({
         action: "approve",
-        approver: { kind: "user", userId: "alice" },
+        approver: { kind: "user", userId: "alice", credential: "token" },
       }),
     );
     // A verifier that refuses (an expired or foreign token): refused, never relayed, the verifier's error not quoted.

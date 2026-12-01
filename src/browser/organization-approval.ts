@@ -33,11 +33,19 @@ export interface SignCantonPrivyOrganizationApprovalOptions {
   readonly generateAuthorizationSignature: (
     input: PrivyAuthorizationRequest["input"],
   ) => Promise<{ readonly signature: string }>;
+  /**
+   * The signed-in member's Privy user ID (`usePrivy().user.id`, with or without `did:privy:`), relayed with the
+   * signature. The server cannot tell whose a signature is before Privy counts it: it checks afterwards that Privy
+   * counted exactly this member, and refuses the proposal otherwise (`APPROVAL_ATTRIBUTION_MISMATCH`).
+   */
+  readonly userId: string;
   readonly now?: () => number;
 }
 
-/** A member's approval to relay to the app's server: `approve(ticket, { signature, timestamp })`. */
+/** A member's approval to relay to the app's server: `approve(ticket, { userId, signature, timestamp })`. */
 export interface CantonPrivyOrganizationApprovalSignature {
+  /** The member's Privy user ID, as `userId` was given. */
+  readonly userId: string;
   readonly signature: string;
   /** The signed request's timestamp, in Unix milliseconds: relay it unchanged. */
   readonly timestamp: number;
@@ -45,7 +53,7 @@ export interface CantonPrivyOrganizationApprovalSignature {
 
 /**
  * Signs a member's approval of an organization proposal in their browser: verify, then sign, then relay only the
- * signature. Call it after `verifyCantonPrivyOrganizationTicket` checked the ticket against the intent read from Privy
+ * signature with the member's user ID and the timestamp (no access token). Call it after `verifyCantonPrivyOrganizationTicket` checked the ticket against the intent read from Privy
  * (pass its result as `verified`), and once the member chose to approve what its `description` says.
  *
  * Refuses before anything is signed: a request that is not a Privy authorization request (`INVALID_SIGNING_REQUEST`);
@@ -63,14 +71,19 @@ export async function signCantonPrivyOrganizationApproval(
 ): Promise<CantonPrivyOrganizationApprovalSignature> {
   if (
     !isRecord(options as unknown) ||
-    typeof options.generateAuthorizationSignature !== "function"
+    typeof options.generateAuthorizationSignature !== "function" ||
+    typeof options.userId !== "string" ||
+    options.userId.length === 0 ||
+    options.userId.length > 256 ||
+    /\s/u.test(options.userId)
   ) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
-      "signCantonPrivyOrganizationApproval takes { request, verified, generateAuthorizationSignature }.",
+      "signCantonPrivyOrganizationApproval takes { request, verified, userId, generateAuthorizationSignature }.",
     );
   }
+  const { userId } = options;
   const request = readPrivyAuthorizationRequest(options.request);
   const verified = readVerified(options.verified);
   const mismatch = (reason: "intent" | "hash", message: string) =>
@@ -137,7 +150,11 @@ export async function signCantonPrivyOrganizationApproval(
       "Privy returned an invalid authorization signature.",
     );
   }
-  return Object.freeze({ signature, timestamp: request.input.timestamp });
+  return Object.freeze({
+    userId,
+    signature,
+    timestamp: request.input.timestamp,
+  });
 }
 
 /** The verified ticket's intent, hash (lowercase hex) and expiry, from either kind of check. */

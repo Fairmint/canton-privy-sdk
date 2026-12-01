@@ -8,7 +8,7 @@
  *   POST /proposals                         { action, submission }  propose a token action (client-built command)
  *   GET  /proposals/:id                                             its status (and executes it once approved)
  *   GET  /proposals/:id/approval-request                            the exact request the member's browser signs
- *   POST /proposals/:id/approve             { signature, timestamp } the member's approval, by signature
+ *   POST /proposals/:id/approve             { signature, timestamp } the caller's own approval, by signature
  *   POST /proposals/:id/reject                                      reject it at Privy; it never executes
  *   GET  /intents/mine                                              the proposals waiting for this member
  *   POST /privy/webhook                                             Privy's intent.* and wallet.* deliveries
@@ -115,6 +115,13 @@ const server = await createCantonPrivyServer<Caller>({
           return ["execute", "close", "resume"].includes(input.action);
         }
         if (!isMember(input.caller.userId)) return false;
+        // A member approves only as themselves (the SDK binds a signature to its userId once Privy counted it).
+        if (
+          input.approver?.kind === "user" &&
+          input.approver.userId !== canonicalPrivyUserId(input.caller.userId)
+        ) {
+          return false;
+        }
         return (
           input.kind !== "signers" ||
           input.to.userIds.length + input.to.publicKeysDer.length >
@@ -198,10 +205,15 @@ async function route(request: Request, caller: Caller): Promise<Response> {
       readonly signature: string;
       readonly timestamp: number;
     };
-    // A signature names no member (whose it is cannot be told before Privy counts it): the actor hook judges the
-    // caller relaying it, and Privy counts it only as a quorum member's own signature over this intent's request.
+    // The approval names the authenticated caller, never a member from the body. Whose a signature is cannot be told
+    // before Privy counts it: if Privy counts anyone else, the SDK rejects the intent and closes the proposal
+    // (APPROVAL_ATTRIBUTION_MISMATCH), so it never executes.
     return Response.json(
-      await members.approve(ticket, { signature, timestamp }),
+      await members.approve(ticket, {
+        userId: caller.userId,
+        signature,
+        timestamp,
+      }),
     );
   }
   if (request.method === "POST" && verb === "reject") {

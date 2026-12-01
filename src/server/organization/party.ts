@@ -34,7 +34,11 @@ import type {
   CantonPrivyServerWalletAuth,
   ManagedWalletConfig,
 } from "../managed/types.js";
-import { assertApproverUnsigned, bindApprovalCredential } from "./approval.js";
+import {
+  assertApproverUnsigned,
+  bindApprovalCredential,
+  serializeApproval,
+} from "./approval.js";
 import {
   callIntentAdapter,
   findReusableRawSignIntent,
@@ -338,7 +342,9 @@ export type ApproveCantonPrivyOrganizationPartyOptions<TAuth> =
  * approval that meets the threshold also allocates the party). The backend's `policy.organization.actor` must allow
  * `approve` (kind `party`) for `auth` first, and returns the topology the ticket's binding token authenticates: the
  * ticket must hold exactly that operation (`SIGNER_PARTY_MISMATCH` otherwise), and the intent is read and checked
- * against it (wallet and exact multi-hash) before Privy is asked to count the approval. Server only.
+ * against it (wallet and exact multi-hash) before Privy is asked to count the approval. A signature approval Privy
+ * counts as another member's than the one it named is refused as a transaction's is (`APPROVAL_ATTRIBUTION_MISMATCH`):
+ * the intent rejected while pending, the proposal closed, and the party never allocated through the SDK. Server only.
  */
 export async function approveCantonPrivyOrganizationParty<TAuth>(
   options: ApproveCantonPrivyOrganizationPartyOptions<TAuth>,
@@ -364,17 +370,20 @@ export async function approveCantonPrivyOrganizationParty<TAuth>(
       approver.approver,
     );
     // Read first: the member approves exactly this wallet's intent for exactly the authenticated hash, never another.
-    const current = await readIntent(org, ticket, options.signal);
-    if (current.status !== "pending") {
-      return organizationPartyStatus(org, ticket, current, options.signal);
-    }
-    assertApproverUnsigned(current, approver.approver);
-    const record = await authorizeIntentFor(
-      org,
-      ticket,
-      approver,
-      options.signal,
-    );
+    // One approval of the intent at a time in this process, so Privy's answer differs from this read by it alone.
+    const record = await serializeApproval(ticket.intentId, async () => {
+      const current = await readIntent(org, ticket, options.signal);
+      if (current.status !== "pending") return current;
+      assertApproverUnsigned(current, approver.approver);
+      return authorizeIntentFor(
+        org,
+        ticket,
+        approver,
+        current,
+        "party",
+        options.signal,
+      );
+    });
     return organizationPartyStatus(org, ticket, record, options.signal);
   });
 }

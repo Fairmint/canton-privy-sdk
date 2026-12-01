@@ -1,6 +1,10 @@
 /** The signers change's ticket, key-quorum update intent, status and read-back. */
 
-import { type CheckedApproval, readOrganizationApproval } from "./approval.js";
+import {
+  approvalAttributionMismatch,
+  type CheckedApproval,
+  readOrganizationApproval,
+} from "./approval.js";
 import { CantonPrivyError } from "../../core/errors.js";
 import type { CantonPrivyOrganizationApprover } from "../../core/organization-types.js";
 import { hasOnlyKeys, isRecord } from "../../internal/cip103.js";
@@ -195,8 +199,9 @@ export function parseSignersTicket(
 }
 
 /**
- * One approval of a signers change: the app's key, a member of `from` with a JWT (and MFA token), or a signature made
- * within Privy's window (never quoted; it names no member). A JWT is bound to its member by `bindApprovalCredential`.
+ * One approval of a signers change: the app's key, a member of `from` with a JWT (and MFA token), or a member of `from`
+ * with a signature made within Privy's window (never quoted). A JWT is bound to its member by `bindApprovalCredential`,
+ * a signature checked against Privy's answer once counted (`approvalAttribution`).
  */
 export function readSignersApproval(
   ctx: Pick<SignersContext, "spec" | "now">,
@@ -225,6 +230,53 @@ export function readSignersApproval(
     );
   }
   return checked;
+}
+
+/**
+ * Refuses a signers change or a wallet or policy change after Privy counted a signature approval as another member's
+ * than the one it named (`approvalAttribution`). A still-pending intent is rejected at Privy (best effort: a failing
+ * reject is tolerated, and the refusal stands). Privy applies these changes itself when the threshold is met, so a
+ * misattributed approval that met it has already been applied: the SDK cannot undo that (the residual limitation), and
+ * says so (`intentStatus` `executed`, outcome `unknown`); review the signers, and resume the ticket to adopt what Privy
+ * holds. Throws `APPROVAL_ATTRIBUTION_MISMATCH`, outcome `not-submitted` only once Privy reports the intent rejected;
+ * `safeContext` never carries a credential or a user ID.
+ */
+export async function refuseMisattributedWalletApproval(
+  ctx: Pick<SignersContext, "spec" | "adapter">,
+  intentId: string,
+  record: PrivyIntentRecord,
+  signal: AbortSignal | undefined,
+  subject: "signers change" | "change",
+): Promise<never> {
+  let status = record.status;
+  if (status === "pending" && typeof ctx.adapter.rejectIntent === "function") {
+    try {
+      const answer = await callIntentAdapter(
+        () =>
+          ctx.adapter.rejectIntent!.call(ctx.spec.privy, {
+            intentId,
+            ...(signal ? { signal } : {}),
+          }),
+        signal,
+        "Privy could not reject the intent.",
+        "wallet",
+      );
+      if (answer.intentId === intentId) status = answer.status;
+    } catch {
+      // Tolerated: the refusal stands either way.
+    }
+  }
+  const rejected = status === "rejected";
+  throw approvalAttributionMismatch(
+    "wallet",
+    rejected
+      ? `Privy counted this signature approval as another member's than the one it named, so the ${subject} was rejected at Privy and never applied.`
+      : status === "pending"
+        ? `Privy counted this signature approval as another member's than the one it named; the ${subject} could not be rejected at Privy and is still pending: reject it.`
+        : `Privy counted this signature approval as another member's than the one it named, and Privy ${status === "executed" ? "already applied" : "is applying"} the ${subject} itself: the SDK cannot undo it. Review the signers.`,
+    { intentId, intentStatus: status, rejected },
+    rejected ? "not-submitted" : "unknown",
+  );
 }
 
 /** What a signers or change actor hook is told about an approval (never the token or signature). */
