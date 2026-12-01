@@ -242,6 +242,41 @@ describe("useCantonPrivy's controller", () => {
     }
   });
 
+  it("keeps an older connect's failure out of `error` once a newer connect started", async () => {
+    const key = await createEd25519Key();
+    const rejects: ((error: unknown) => void)[] = [];
+    const login = vi.fn(
+      () => new Promise<void>((_resolve, reject) => rejects.push(reject)),
+    );
+    const { controller, inputs } = await harness(key, {
+      authenticated: false,
+      user: null,
+      login,
+    });
+    try {
+      const first = controller.connect();
+      await vi.waitFor(() => expect(rejects.length).toBeGreaterThan(0));
+      const second = controller.connect();
+      rejects[0]?.(new Error("superseded by another login"));
+      await first;
+      expect(controller.getState().error).toBeNull();
+      const signedIn = {
+        ...inputs.current.state,
+        authenticated: true,
+        user: {
+          id: "did:privy:alice",
+          linkedAccounts: [privyCantonWallet(key)],
+        },
+      };
+      inputs.current = { ...inputs.current, state: signedIn };
+      controller.session.update(signedIn);
+      await second;
+      expect(controller.getState().error).toBeNull();
+    } finally {
+      controller.dispose();
+    }
+  });
+
   it("asks the user through the shared queue useConfirmQueue renders", async () => {
     const queue = sharedConfirmQueue();
     expect(sharedConfirmQueue()).toBe(queue);

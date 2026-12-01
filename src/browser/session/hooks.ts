@@ -308,12 +308,17 @@ export function createCantonPrivyHookController(
   };
   const unsubscribe = session.subscribe(changed);
 
+  // Only the latest connect()/onboard() reports: an older call that settles after a newer one started (a second
+  // click supersedes the first login) must not overwrite the newer call's outcome.
+  let latestRun = 0;
   const run = async (action: () => Promise<unknown>) => {
+    const id = ++latestRun;
     lastError = null;
     changed();
     try {
       await action();
     } catch (caught) {
+      if (id !== latestRun) return;
       lastError = actionError(caught);
       changed();
     }
