@@ -26,6 +26,7 @@ import type {
   CantonLedgerPort,
   CantonPartyPort,
 } from "./ports.js";
+import type { CantonLedgerApi } from "../ledger/transport.js";
 import type { CantonPrivyReplayStore } from "./replay-store.js";
 
 /** One answer of the server's RPC: the HTTP status and the JSON body (`handle` sends exactly these). */
@@ -138,13 +139,28 @@ export interface CantonPrivyServerOrganizationOptions<TCaller> {
 
 /** {@link createCantonPrivyServer}'s options. */
 export interface CantonPrivyServerOptions<TCaller> {
-  /** The ledger port: prepare, execute and the reads the server forwards. */
-  readonly ledger: CantonLedgerPort;
   /**
-   * The party port. With it, party onboarding (`listParties`, `findParty`, `prepareParty`, `allocateParty`) is offered;
-   * without it those ops are -32601.
+   * The participant's Ledger JSON API transport, the primary input: DA's `LedgerProvider`
+   * (`@canton-network/wallet-sdk`), `createLedgerApiFetch`, or any client with the same `request` method. The
+   * server builds its ledger and party ports over it. Required unless `ledger` is given; refused when both `ledger` and
+   * `parties` are given (it would serve nothing).
    */
-  readonly parties?: CantonPartyPort;
+  readonly ledgerApi?: CantonLedgerApi;
+  /**
+   * With `ledgerApi`, required: the participant user that prepares and executes (it needs `actAs` for the parties the
+   * app hosts; one user for both is what makes command deduplication apply), and that each newly allocated party grants
+   * `CanActAs`.
+   */
+  readonly userId?: string;
+  /** With `ledgerApi`: the identity provider parties are allocated and read under. Defaults to "" (the participant's). */
+  readonly identityProviderId?: string;
+  /** Advanced: replaces the built-in ledger port (prepare, execute and the reads the server forwards). */
+  readonly ledger?: CantonLedgerPort;
+  /**
+   * Advanced: replaces the built-in party port. `false` turns party onboarding off (`listParties`, `findParty`,
+   * `prepareParty` and `allocateParty` are then -32601); without `ledgerApi` onboarding is offered only with a port here.
+   */
+  readonly parties?: CantonPartyPort | false;
   /** The binding audience; the browser's providers pass the same value. */
   readonly audience: string;
   /** `canton:<name>`, for example `canton:devnet`: the browser provider's `networkId`, which `GET` answers. */
@@ -198,7 +214,8 @@ export interface CantonPrivyServerOptions<TCaller> {
   readonly onError?: (event: CantonPrivyServerErrorEvent) => void;
   /**
    * Used when neither the request nor its disclosed contracts name a synchronizer, and for onboarding. Defaults to the
-   * ledger's one connected synchronizer (`ledger.connectedSynchronizers()`), cached for 60 seconds.
+   * ledger's one connected synchronizer for the acting party (`/v2/state/connected-synchronizers`, through
+   * `ledger.connectedSynchronizers`), cached for 60 seconds.
    */
   readonly synchronizerId?: string | (() => Promise<string>);
   /**

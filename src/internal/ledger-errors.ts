@@ -61,13 +61,12 @@ const DUPLICATE_IDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The category of a ledger port failure: `@fairmint/canton-node-sdk`'s `ApiError` (`status` and the Canton error body as
- * `context`), its `ValidationError` (`schema`), a timeout or network error, a bare `{ status }`, or anything else
- * (`unknown`).
+ * The category of a ledger port failure: a `CantonLedgerPortError` (`status`, `cantonError`, `outcomeUnknown`), an error
+ * carrying `status` and a Canton error body (as `context` or `response`), a bare Canton error body, a validation error
+ * (`schema`), a timeout or network error, or anything else (`unknown`).
  */
 export function classifyLedgerFailure(error: unknown): LedgerFailureCause {
-  // The error and, for node-sdk's `UnknownMutationOutcomeError` and similar wrappers, what it kept on `cause` (at most
-  // three levels down, each seen once).
+  // The error and what wrappers kept on `cause` (at most three levels down, each seen once).
   const chain: unknown[] = [];
   for (
     let next: unknown = error;
@@ -78,7 +77,9 @@ export function classifyLedgerFailure(error: unknown): LedgerFailureCause {
   }
   const name = nameOf(error);
   const unknownOutcome = chain.some(
-    (link) => nameOf(link) === "UnknownMutationOutcomeError",
+    (link) =>
+      (link as Record<string, unknown>)["outcomeUnknown"] === true ||
+      nameOf(link) === "UnknownMutationOutcomeError",
   );
   let status: number | undefined;
   let rawId: string | undefined;
@@ -87,15 +88,17 @@ export function classifyLedgerFailure(error: unknown): LedgerFailureCause {
   for (const link of chain) {
     const record = link as Record<string, unknown>;
     status ??= readNumber(record["status"]) ?? readNumber(record["statusCode"]);
-    // The participant's error body is a record `context` or `response`, or a bare non-Error object a port throws. An
-    // Error's own `code` is node-sdk's (`API_ERROR`, `NETWORK_ERROR`) or this SDK's, never a Canton error ID.
-    const body: Record<string, unknown> = isRecord(record["context"])
-      ? record["context"]
-      : isRecord(record["response"])
-        ? record["response"]
-        : link instanceof Error
-          ? {}
-          : record;
+    // The participant's error body is a port error's `cantonError`, a record `context` or `response`, or a bare
+    // non-Error object a port throws. An Error's own `code` is a client library's or this SDK's, never a Canton error ID.
+    const body: Record<string, unknown> = isRecord(record["cantonError"])
+      ? record["cantonError"]
+      : isRecord(record["context"])
+        ? record["context"]
+        : isRecord(record["response"])
+          ? record["response"]
+          : link instanceof Error
+            ? {}
+            : record;
     if (rawId === undefined && typeof body["code"] === "string") {
       rawId = body["code"];
     }
@@ -120,12 +123,12 @@ export function classifyLedgerFailure(error: unknown): LedgerFailureCause {
     ...(status !== undefined ? { status } : {}),
   });
 
-  // A duplicate is what Canton's error ID says it is. HTTP 409 and gRPC ALREADY_EXISTS alone prove nothing: node-sdk
-  // itself sees 409 for SEQUENCER_BACKPRESSURE.
+  // A duplicate is what Canton's error ID says it is. HTTP 409 and gRPC ALREADY_EXISTS alone prove nothing: Canton
+  // answers 409 for SEQUENCER_BACKPRESSURE too.
   if (cantonErrorId !== undefined && DUPLICATE_IDS.has(cantonErrorId)) {
     return cause("duplicate");
   }
-  // node-sdk's UnknownMutationOutcomeError: the outcome is unknown whatever the nested error looks like (a duplicate
+  // A mutation whose outcome the transport could not learn: unknown whatever the nested error looks like (a duplicate
   // above still says the ledger has the command).
   if (unknownOutcome) return cause("unknown");
   if (cantonErrorId !== undefined && OVERLOAD_IDS.has(cantonErrorId)) {

@@ -104,10 +104,14 @@ export interface BackendContext<TAuth> {
     message?: string,
     cause?: unknown,
   ) => CantonProviderError;
-  /** The configured synchronizer, else the ledger's one connected synchronizer (a success is cached for 60 seconds). */
-  readonly synchronizerCache: {
-    connected: { readonly id: string; readonly at: number } | undefined;
-  };
+  /**
+   * The ledger's one connected synchronizer for each party asked about ("" for the participant's own, as onboarding asks
+   * before the party exists); a success is cached for 60 seconds.
+   */
+  readonly synchronizerCache: Map<
+    string,
+    { readonly id: string; readonly at: number }
+  >;
 }
 
 export interface Trace {

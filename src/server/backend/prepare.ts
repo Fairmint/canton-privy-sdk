@@ -178,6 +178,7 @@ export async function prepare<TAuth>(
     ctx,
     requested,
     forwardedContracts,
+    account.partyId,
   );
   // Lifetime: min(ttlMs (or an organization operation's own `ttlMs`), the command's executeBefore, the maxRecordTime
   // the prepared transaction carries), never more than MAX_PREPARED_TTL_MS. Under hashing scheme V3 the
@@ -196,7 +197,8 @@ export async function prepare<TAuth>(
     }
   }
   // Splice 0.10.x refuses a transfer whose requestedAt is over 24 hours old when the ledger processes it, and
-  // node-sdk stamps requestedAt before the approval window opens: the operation must expire safely before then.
+  // a wallet stamps requestedAt when it builds the command, before the approval window opens: the operation must
+  // expire safely before then.
   let boundByRequestedAt = false;
   if (action?.action === "transfer") {
     const requestedAtDeadline =
@@ -228,7 +230,7 @@ export async function prepare<TAuth>(
     const common = {
       partyId: account.partyId,
       commandId,
-      command,
+      commands: [command],
       disclosedContracts: forwardedContracts,
       synchronizerId,
       ...(preference !== undefined
@@ -511,10 +513,15 @@ export async function assertCommandAllowed<TAuth>(
   return parsed;
 }
 
+/**
+ * The synchronizer a submission goes to: the one requested, else the one its disclosed contracts name, else the default
+ * ({@link defaultSynchronizer}) for `partyId`.
+ */
 export async function resolveSynchronizer<TAuth>(
   ctx: BackendContext<TAuth>,
   requested: string | undefined,
   disclosed: readonly Cip103DisclosedContract[],
+  partyId?: string,
 ): Promise<string> {
   const { badParams } = ctx;
   if (requested !== undefined) return requested;
@@ -530,11 +537,19 @@ export async function resolveSynchronizer<TAuth>(
   }
   const [shared] = named;
   if (shared !== undefined) return shared;
-  return defaultSynchronizer(ctx);
+  return defaultSynchronizer(ctx, partyId);
 }
 
+/** Most parties whose connected synchronizer one backend keeps; past it, the cache starts over. */
+const SYNCHRONIZER_CACHE_ENTRIES = 1_000;
+
+/**
+ * The configured `synchronizerId`, else the ledger's one connected synchronizer for `partyId` (the participant's own
+ * without one), cached per party for {@link SYNCHRONIZER_CACHE_MS}.
+ */
 export async function defaultSynchronizer<TAuth>(
   ctx: BackendContext<TAuth>,
+  partyId?: string,
 ): Promise<string> {
   const { ledger, now, fail, options, synchronizerCache } = ctx;
   const notConfigured = (cause: unknown) =>
@@ -560,15 +575,16 @@ export async function defaultSynchronizer<TAuth>(
     return configured;
   }
   const at = now();
-  if (
-    synchronizerCache.connected !== undefined &&
-    at - synchronizerCache.connected.at < SYNCHRONIZER_CACHE_MS
-  ) {
-    return synchronizerCache.connected.id;
+  const cacheKey = partyId ?? "";
+  const cached = synchronizerCache.get(cacheKey);
+  if (cached !== undefined && at - cached.at < SYNCHRONIZER_CACHE_MS) {
+    return cached.id;
   }
   let ids: unknown;
   try {
-    ids = await ledger.connectedSynchronizers?.();
+    ids = await ledger.connectedSynchronizers?.(
+      partyId !== undefined ? { partyId } : {},
+    );
   } catch (error) {
     throw notConfigured(error);
   }
@@ -586,6 +602,9 @@ export async function defaultSynchronizer<TAuth>(
       ),
     );
   }
-  synchronizerCache.connected = { id: unique[0], at };
+  if (synchronizerCache.size >= SYNCHRONIZER_CACHE_ENTRIES) {
+    synchronizerCache.clear();
+  }
+  synchronizerCache.set(cacheKey, { id: unique[0], at });
   return unique[0];
 }

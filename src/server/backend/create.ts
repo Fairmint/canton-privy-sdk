@@ -21,7 +21,9 @@ import {
 } from "../../internal/issuer.js";
 import { DEFAULT_PREPARED_TTL_MS } from "../../internal/lifetime.js";
 import { tokenStandardPolicy } from "../../internal/rules.js";
-import { HASHING_SCHEMES } from "../ledger-shared.js";
+import { createBuiltInPartyPort } from "../ledger/party-directory.js";
+import { createBuiltInLedgerPort } from "../ledger/ports.js";
+import { HASHING_SCHEMES, validateRequiredString } from "../ledger-shared.js";
 import { createServerWalletFacade } from "../managed/facade.js";
 import { createOrganizationFacade } from "../organization/facade.js";
 import { createServerRpc } from "../handler.js";
@@ -39,7 +41,11 @@ import {
   ORGANIZATION_MAX_TTL_MS,
   ORGANIZATION_PARTY_MAX_TTL_MS,
 } from "./options.js";
-import type { CantonHashingScheme } from "./ports.js";
+import type {
+  CantonHashingScheme,
+  CantonLedgerPort,
+  CantonPartyPort,
+} from "./ports.js";
 import { createInMemoryCantonPrivyReplayStore } from "./replay-store.js";
 
 const NETWORK_ID_PATTERN = /^canton:[A-Za-z0-9_-]{1,32}$/u;
@@ -47,6 +53,10 @@ const NETWORK_ID_PATTERN = /^canton:[A-Za-z0-9_-]{1,32}$/u;
 /**
  * The app's server: the CIP-0103 backend every provider reaches, party onboarding, and the server-side wallets, behind
  * one policy (`policy`: writes → account → party / organization → commands, deny by default).
+ *
+ * It reaches the participant through `ledgerApi` as `userId`: DA's `LedgerProvider`, `createLedgerApiFetch`, or any
+ * client with the same `request` method, over which it builds its ledger and party ports (`ledger` and `parties`
+ * replace them).
  *
  * - `handle(request, { caller? })` serves one route: `GET` answers the configuration a browser needs (`protocol`,
  *   `version`, `audience`, `networkId`, `onboarding`) to an authenticated caller; `POST` takes one wire call, checked
@@ -84,14 +94,7 @@ export async function createCantonPrivyServer<TCaller>(
   ) {
     throw invalidOption("replayStore must be a CantonPrivyReplayStore.");
   }
-  if (
-    !isRecord(options.ledger) ||
-    typeof options.ledger.prepareSubmission !== "function" ||
-    typeof options.ledger.executeSubmissionAndWait !== "function" ||
-    typeof options.ledger.read !== "function"
-  ) {
-    throw invalidOption("ledger must implement CantonLedgerPort.");
-  }
+  const { ledger, parties } = resolvePorts(options, invalidOption);
   const policy = validatePolicy(options.policy, invalidOption);
   const networkId = options.networkId;
   if (typeof networkId !== "string" || !NETWORK_ID_PATTERN.test(networkId)) {
@@ -128,7 +131,7 @@ export async function createCantonPrivyServer<TCaller>(
     throw invalidOption("subjectOf must be a function.");
   }
   if (options.synchronizerId === undefined) {
-    if (typeof options.ledger.connectedSynchronizers !== "function") {
+    if (typeof ledger.connectedSynchronizers !== "function") {
       throw invalidOption(
         "synchronizerId is required unless the ledger implements connectedSynchronizers.",
       );
@@ -138,18 +141,6 @@ export async function createCantonPrivyServer<TCaller>(
     !isBoundedIdentifier(options.synchronizerId)
   ) {
     throw invalidOption("synchronizerId is invalid.");
-  }
-  const parties = options.parties;
-  if (
-    parties !== undefined &&
-    (!isRecord(parties) ||
-      typeof parties.participantId !== "function" ||
-      typeof parties.generateTopology !== "function" ||
-      typeof parties.allocate !== "function" ||
-      typeof parties.findParty !== "function" ||
-      typeof parties.listParties !== "function")
-  ) {
-    throw invalidOption("parties must implement CantonPartyPort.");
   }
   const partyPolicy = policy.party;
   const onboarding: PartyOnboarding<TCaller> | undefined =
@@ -304,7 +295,6 @@ export async function createCantonPrivyServer<TCaller>(
         ]),
       ...(options.now !== undefined ? { now: options.now } : {}),
     });
-  const { ledger } = options;
   const now = options.now ?? Date.now;
   const ttlMs = options.ttlMs ?? DEFAULT_PREPARED_TTL_MS;
   /**
@@ -405,7 +395,7 @@ export async function createCantonPrivyServer<TCaller>(
     badParams,
     unauthorized,
     options,
-    synchronizerCache: { connected: undefined },
+    synchronizerCache: new Map(),
   };
   const rpc = createServerRpc(ctx);
   const server: CantonPrivyServer<TCaller> = {
@@ -419,7 +409,7 @@ export async function createCantonPrivyServer<TCaller>(
   return frozen;
 }
 
-/** Each server's context, for the SDK's own in-process helpers (the `/node-sdk` organization token wallet). */
+/** Each server's context, for the SDK's own in-process helpers and the test suites. */
 const serverContexts = new WeakMap<object, object>();
 
 /** The context of a server `createCantonPrivyServer` made, or `INVALID_SIGNING_REQUEST`. */
@@ -490,4 +480,93 @@ function validatePolicy<TCaller>(
   hooks(policy.party, ["allow", "allocate", "onAllocated"], "policy.party");
   hooks(policy.organization, ["actor"], "policy.organization");
   return policy;
+}
+
+/**
+ * The ledger and party ports: each given one, else the built-in one over `ledgerApi` as `userId`. `ledgerApi` is
+ * required unless `ledger` is given, and refused when both ports are given (it would serve nothing). `parties: false`
+ * turns onboarding off; without `ledgerApi` and `parties` it is off too.
+ */
+function resolvePorts<TCaller>(
+  options: CantonPrivyServerOptions<TCaller>,
+  invalidOption: (message: string) => CantonPrivyError,
+): { readonly ledger: CantonLedgerPort; readonly parties?: CantonPartyPort } {
+  const given = options.ledger;
+  if (
+    given !== undefined &&
+    (!isRecord(given) ||
+      typeof given.prepareSubmission !== "function" ||
+      typeof given.executeSubmissionAndWait !== "function" ||
+      typeof given.read !== "function")
+  ) {
+    throw invalidOption("ledger must implement CantonLedgerPort.");
+  }
+  const givenParties = options.parties;
+  if (
+    givenParties !== undefined &&
+    givenParties !== false &&
+    (!isRecord(givenParties) ||
+      typeof givenParties.participantId !== "function" ||
+      typeof givenParties.generateTopology !== "function" ||
+      typeof givenParties.allocate !== "function" ||
+      typeof givenParties.findParty !== "function" ||
+      typeof givenParties.listParties !== "function")
+  ) {
+    throw invalidOption("parties must implement CantonPartyPort.");
+  }
+  const { ledgerApi } = options;
+  if (ledgerApi === undefined) {
+    if (
+      options.userId !== undefined ||
+      options.identityProviderId !== undefined
+    ) {
+      throw invalidOption("userId and identityProviderId go with ledgerApi.");
+    }
+    if (given === undefined) {
+      throw invalidOption(
+        "ledgerApi is required (DA's LedgerProvider, createLedgerApiFetch, or any client with its request method).",
+      );
+    }
+    return givenParties === undefined || givenParties === false
+      ? { ledger: given }
+      : { ledger: given, parties: givenParties };
+  }
+  if (!isRecord(ledgerApi) || typeof ledgerApi.request !== "function") {
+    throw invalidOption(
+      "ledgerApi must have a request method (CantonLedgerApi).",
+    );
+  }
+  if (given !== undefined && givenParties !== undefined) {
+    throw invalidOption(
+      "ledgerApi is not used when both ledger and parties are given: leave it out.",
+    );
+  }
+  const userId = validateRequiredString(options.userId, "userId");
+  const identityProviderId = options.identityProviderId ?? "";
+  if (
+    typeof identityProviderId !== "string" ||
+    identityProviderId.length > 512 ||
+    identityProviderId.trim() !== identityProviderId ||
+    /[\r\n]/u.test(identityProviderId)
+  ) {
+    throw invalidOption("identityProviderId is invalid.");
+  }
+  const ledger =
+    given ??
+    createBuiltInLedgerPort({
+      ledgerApi,
+      userId,
+      ...(identityProviderId !== "" ? { identityProviderId } : {}),
+    });
+  if (givenParties === false) return { ledger };
+  return {
+    ledger,
+    parties:
+      givenParties ??
+      createBuiltInPartyPort({
+        ledgerApi,
+        userId,
+        ...(identityProviderId !== "" ? { identityProviderId } : {}),
+      }),
+  };
 }

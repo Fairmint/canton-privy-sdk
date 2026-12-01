@@ -113,7 +113,9 @@ describe("backend synchronizer default", () => {
     let time = 1_000_000;
     const key = await createEd25519Key();
     const ledger = createTestLedger({ now: () => time });
-    const connectedSynchronizers = vi.fn(async () => ["s1", "s1"]);
+    const connectedSynchronizers = vi.fn(
+      async (_input?: { readonly partyId?: string }) => ["s1", "s1"],
+    );
     const { backend, partyLedger } = await backendWith({
       ledger: { ...ledger, connectedSynchronizers },
       now: () => time,
@@ -135,10 +137,16 @@ describe("backend synchronizer default", () => {
     expect(partyLedger.generateTopology).toHaveBeenCalledWith(
       expect.objectContaining({ synchronizerId: "s1" }),
     );
-    expect(connectedSynchronizers).toHaveBeenCalledTimes(1);
+    // Asked for the acting party, then (onboarding, before the party exists) for the participant's own.
+    expect(connectedSynchronizers.mock.calls).toEqual([
+      [{ partyId: key.partyId }],
+      [{}],
+    ]);
+    await prepareFor(backend, key, { commandId: "cmd-1b" });
+    expect(connectedSynchronizers).toHaveBeenCalledTimes(2);
     time += 61_000;
     await prepareFor(backend, key, { commandId: "cmd-2" });
-    expect(connectedSynchronizers).toHaveBeenCalledTimes(2);
+    expect(connectedSynchronizers).toHaveBeenCalledTimes(3);
   });
 
   it("refuses none or several connected synchronizers with -32603, not submitted, and reports why", async () => {
@@ -517,15 +525,15 @@ describe("createTestLedgerPort connectedSynchronizers", () => {
     ]);
   });
 
-  it("needs a synchronizer party, and refuses an answer of another shape", async () => {
+  it("asks for the participant's own without a party, and refuses an answer of another shape", async () => {
     const none = participant({ connectedSynchronizers: [] });
     await expect(
       createTestLedgerPort({
         ledgerApi: none.ledgerApi,
         userId: "u",
       }).connectedSynchronizers(),
-    ).rejects.toThrowError(/synchronizerParty/u);
-    expect(none.gets).toEqual([]);
+    ).resolves.toEqual([]);
+    expect(none.gets).toEqual(["/v2/state/connected-synchronizers"]);
     await expect(
       createTestLedgerPort({
         ledgerApi: participant({ unexpected: true }).ledgerApi,

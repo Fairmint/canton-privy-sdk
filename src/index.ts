@@ -36,11 +36,13 @@ export {
   CantonProviderError,
   isCantonPrivyUserRejection,
 } from "./core/rpc-errors.js";
-export type {
-  Cip103CommandKind,
-  Cip103Command,
-  Cip103DisclosedContract,
-  Cip103Account,
+export {
+  type Cip103CommandKind,
+  type Cip103CommandBody,
+  type Cip103Command,
+  type Cip103DisclosedContract,
+  type Cip103Account,
+  MAX_COMMANDS_PER_SUBMISSION,
 } from "./core/cip103-types.js";
 export {
   type CantonPrivyWalletKind,

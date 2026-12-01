@@ -1,0 +1,266 @@
+/**
+ * The built-in ledger port: prepare, execute, the forwarded reads and the connected synchronizers, over a
+ * {@link CantonLedgerApi}. Server only; `createCantonPrivyServer` builds it from `ledgerApi` and `userId`.
+ */
+import { base64ToBytes } from "../../core/encoding.js";
+import { CantonPrivyError } from "../../core/errors.js";
+import { isRecord } from "../../internal/cip103.js";
+import { bytesToHex } from "../../provider/seam.js";
+import type {
+  CantonHashingScheme,
+  CantonLedgerPort,
+} from "../backend/ports.js";
+import { HASHING_SCHEMES, UNSERVED_HTTP_STATUSES } from "../ledger-shared.js";
+import { type CantonLedgerApi, toCantonLedgerPortError } from "./transport.js";
+
+/** What {@link createBuiltInLedgerPort} takes. */
+export interface BuiltInLedgerPortOptions {
+  readonly ledgerApi: CantonLedgerApi;
+  /** The participant user prepare and execute run as (already validated). */
+  readonly userId: string;
+  /** The identity provider connected synchronizers are asked under; "" or absent is the participant's default. */
+  readonly identityProviderId?: string;
+}
+
+/** One request through the transport; anything it throws becomes a `CantonLedgerPortError`. */
+export async function ledgerRequest(
+  ledgerApi: CantonLedgerApi,
+  params: {
+    readonly requestMethod: "get" | "post";
+    readonly resource: string;
+    readonly body?: unknown;
+    readonly query?: Readonly<Record<string, string | number | undefined>>;
+    readonly path?: Readonly<Record<string, string>>;
+  },
+  semantics: "read" | "mutation",
+  signal?: AbortSignal,
+): Promise<unknown> {
+  try {
+    return await ledgerApi.request(
+      { method: "ledgerApi", params },
+      { semantics, ...(signal !== undefined ? { signal } : {}) },
+    );
+  } catch (error) {
+    throw toCantonLedgerPortError(error, semantics);
+  }
+}
+
+/**
+ * The backend's {@link CantonLedgerPort} over the transport:
+ *
+ * - `prepareSubmission` posts `/v2/interactive-submission/prepare` as `userId`, acting as the party only (`actAs:
+ *   [partyId]`, `readAs: []`), with the commands in order, under the backend's `hashingSchemeVersion`, forwarding the
+ *   V3 `maxRecordTime` (the operation's expiry; V2 has none). The hash comes back as hex; the backend recomputes it
+ *   before anything is signed. A read: a transport may retry it.
+ * - `executeSubmissionAndWait` posts `/v2/interactive-submission/executeAndWait` as the same user with the party's
+ *   Ed25519 signature (`SIGNATURE_FORMAT_RAW`) and the backend's deduplication period, so the participant refuses a
+ *   replay on any instance. A mutation.
+ * - `read` forwards the backend's constant reads. Once the participant answered the paged read with 404, 405 or 501
+ *   (Canton 3.5 serves it as GET only), later paged reads answer 404 without a round trip, so the caller falls back to
+ *   the unpaged read at once.
+ * - `connectedSynchronizers` reads `/v2/state/connected-synchronizers` for the party asked about (no configured party:
+ *   without one, the participant's own).
+ */
+export function createBuiltInLedgerPort(
+  options: BuiltInLedgerPortOptions,
+): Required<CantonLedgerPort> {
+  const { ledgerApi, userId } = options;
+  const identityProviderId = options.identityProviderId ?? "";
+  let pagedUnserved = false;
+  const invalidResponse = (message: string) =>
+    new CantonPrivyError("TRANSPORT_INVALID_RESPONSE", "transport", message);
+
+  return {
+    async prepareSubmission(input) {
+      const response = await ledgerRequest(
+        ledgerApi,
+        {
+          requestMethod: "post",
+          resource: "/v2/interactive-submission/prepare",
+          body: {
+            userId,
+            commandId: input.commandId,
+            commands: [...input.commands],
+            actAs: [input.partyId],
+            readAs: [],
+            synchronizerId: input.synchronizerId,
+            disclosedContracts: input.disclosedContracts,
+            packageIdSelectionPreference:
+              input.packageIdSelectionPreference ?? [],
+            verboseHashing: false,
+            hashingSchemeVersion: input.hashingSchemeVersion,
+            // The operation's expiry, required under V3, whose hash covers it: the synchronizer refuses the
+            // transaction recorded after it.
+            ...(input.hashingSchemeVersion === "HASHING_SCHEME_VERSION_V3"
+              ? { maxRecordTime: input.maxRecordTime }
+              : {}),
+          },
+        },
+        "read",
+      );
+      const prepared = isRecord(response) ? response : {};
+      const transaction = prepared["preparedTransaction"];
+      const hash = prepared["preparedTransactionHash"];
+      const scheme =
+        prepared["hashingSchemeVersion"] ?? input.hashingSchemeVersion;
+      if (
+        typeof transaction !== "string" ||
+        transaction.length === 0 ||
+        typeof hash !== "string" ||
+        typeof scheme !== "string" ||
+        !HASHING_SCHEMES.includes(scheme)
+      ) {
+        throw invalidResponse(
+          "The participant returned an invalid prepared transaction.",
+        );
+      }
+      const hashBytes = decodeBase64(hash);
+      if (hashBytes.length === 0) {
+        throw invalidResponse(
+          "The participant returned an empty prepared transaction hash.",
+        );
+      }
+      return {
+        preparedTransaction: transaction,
+        preparedTransactionHashHex: bytesToHex(hashBytes),
+        hashingSchemeVersion: scheme as CantonHashingScheme,
+      };
+    },
+
+    async executeSubmissionAndWait(input) {
+      if (
+        !Number.isSafeInteger(input.deduplicationPeriodMs) ||
+        input.deduplicationPeriodMs < 1_000
+      ) {
+        throw new CantonPrivyError(
+          "INVALID_SIGNING_REQUEST",
+          "input",
+          "deduplicationPeriodMs must be a whole number of milliseconds, at least 1 second.",
+        );
+      }
+      const seconds = Math.floor(input.deduplicationPeriodMs / 1_000);
+      const nanos = (input.deduplicationPeriodMs % 1_000) * 1_000_000;
+      const response = await ledgerRequest(
+        ledgerApi,
+        {
+          requestMethod: "post",
+          resource: "/v2/interactive-submission/executeAndWait",
+          body: {
+            userId,
+            preparedTransaction: input.preparedTransaction,
+            hashingSchemeVersion: input.hashingSchemeVersion,
+            submissionId: input.submissionId,
+            deduplicationPeriod: {
+              DeduplicationDuration: { value: { seconds, nanos } },
+            },
+            partySignatures: {
+              signatures: [
+                {
+                  party: input.partyId,
+                  signatures: [
+                    {
+                      signature: input.signatureBase64,
+                      signedBy: input.publicKeyFingerprint,
+                      format: "SIGNATURE_FORMAT_RAW",
+                      signingAlgorithmSpec: "SIGNING_ALGORITHM_SPEC_ED25519",
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+        "mutation",
+      );
+      const executed = isRecord(response) ? response : {};
+      const updateId = executed["updateId"];
+      const completionOffset = executed["completionOffset"];
+      if (
+        typeof updateId !== "string" ||
+        typeof completionOffset !== "number"
+      ) {
+        // The participant accepted the submission but answered something unreadable: the outcome is unknown.
+        throw invalidResponse(
+          "The participant returned an invalid execution result.",
+        );
+      }
+      return { updateId, completionOffset };
+    },
+
+    async read(input) {
+      if (input.requestMethod === "get") {
+        return ledgerRequest(
+          ledgerApi,
+          { requestMethod: "get", resource: input.resource },
+          "read",
+        );
+      }
+      const paged = input.resource === "/v2/state/active-contracts-page";
+      if (paged && pagedUnserved) {
+        throw toCantonLedgerPortError({ status: 404 }, "read");
+      }
+      try {
+        return await ledgerRequest(
+          ledgerApi,
+          {
+            requestMethod: "post",
+            resource: input.resource,
+            body: input.body,
+          },
+          "read",
+        );
+      } catch (error) {
+        if (
+          paged &&
+          isRecord(error) &&
+          typeof error["status"] === "number" &&
+          UNSERVED_HTTP_STATUSES.has(error["status"])
+        ) {
+          pagedUnserved = true;
+        }
+        throw error;
+      }
+    },
+
+    async connectedSynchronizers(input) {
+      const partyId = input?.partyId;
+      const response = await ledgerRequest(
+        ledgerApi,
+        {
+          requestMethod: "get",
+          resource: "/v2/state/connected-synchronizers",
+          query: {
+            ...(partyId !== undefined ? { party: partyId } : {}),
+            ...(identityProviderId !== "" ? { identityProviderId } : {}),
+          },
+        },
+        "read",
+        input?.signal,
+      );
+      const list =
+        isRecord(response) && Array.isArray(response["connectedSynchronizers"])
+          ? (response["connectedSynchronizers"] as unknown[])
+          : null;
+      if (list === null) {
+        throw invalidResponse(
+          "The participant returned an invalid list of connected synchronizers.",
+        );
+      }
+      const ids = new Set<string>();
+      for (const entry of list) {
+        const id = isRecord(entry) ? entry["synchronizerId"] : undefined;
+        if (typeof id === "string" && id.length > 0) ids.add(id);
+      }
+      return [...ids];
+    },
+  };
+}
+
+/** A participant's base64 field as bytes; unreadable is empty (the caller refuses it as an invalid answer). */
+function decodeBase64(value: string): Uint8Array {
+  try {
+    return base64ToBytes(value);
+  } catch {
+    return new Uint8Array();
+  }
+}

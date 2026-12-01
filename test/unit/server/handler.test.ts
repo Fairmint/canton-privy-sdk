@@ -20,6 +20,7 @@ import {
   createCantonPrivyServer,
   createInMemoryCantonPrivyRateLimiter,
   tokenStandardPolicy,
+  type CantonLedgerApi,
   type CantonPartyPort,
   type CantonPrivyPolicy,
   type CantonPrivyRateLimiter,
@@ -110,7 +111,7 @@ interface Caller {
 type ServerOptions = Parameters<typeof createCantonPrivyServer<Caller>>[0];
 
 async function setup(
-  options: Partial<Omit<ServerOptions, "policy" | "parties">> & {
+  options: Partial<Omit<ServerOptions, "policy" | "parties" | "ledgerApi">> & {
     readonly keys?: TestKey[];
     /** With an in-memory participant, the server runs over the participant's ledger and party ports, as `userId`. */
     readonly ledgerApi?: TestLedgerApi;
@@ -1071,31 +1072,89 @@ describe("createCantonPrivyServer construction", () => {
     authenticate: async () => null,
     policy: { writes: () => false, account: async () => null },
   };
-  const ledgerClient = {
-    getApiUrl: () => "https://participant.example",
-    makeGetRequest: async <T>() => ({}) as T,
-    makePostRequest: async <T>() => ({}) as T,
+  const ledgerApi: CantonLedgerApi = {
+    request: async () => ({}),
   };
 
-  it("requires ledger", async () => {
+  it("requires ledgerApi or a ledger port", async () => {
     await expect(createCantonPrivyServer(base as never)).rejects.toThrowError(
-      /ledger must implement CantonLedgerPort/u,
+      /ledgerApi is required/u,
     );
-    // node-sdk's client and user are not options here: without ledger, they are refused as a missing ledger.
-    for (const withoutLedger of [
-      { ledgerClient, userId: "u" },
-      { ledgerClient },
+    // The participant user and identity provider go with ledgerApi only.
+    for (const withoutLedgerApi of [
       { userId: "u" },
+      { identityProviderId: "idp" },
+      { ledger: createTestLedger(), userId: "u" },
     ]) {
       await expect(
-        createCantonPrivyServer({ ...base, ...withoutLedger } as never),
+        createCantonPrivyServer({ ...base, ...withoutLedgerApi } as never),
       ).rejects.toMatchObject({
         code: "INVALID_SIGNING_REQUEST",
-        message: expect.stringMatching(
-          /ledger must implement CantonLedgerPort/u,
-        ),
+        message: expect.stringMatching(/go with ledgerApi/u),
       });
     }
+  });
+
+  it("builds both ports over ledgerApi as userId, and refuses a ledgerApi nothing would use", async () => {
+    await expect(
+      createCantonPrivyServer({ ...base, ledgerApi }),
+    ).rejects.toThrowError(/userId is invalid/u);
+    await expect(
+      createCantonPrivyServer({ ...base, ledgerApi: {} as never, userId: "u" }),
+    ).rejects.toThrowError(/ledgerApi must have a request method/u);
+    await expect(
+      createCantonPrivyServer({
+        ...base,
+        ledgerApi,
+        userId: "u",
+        identityProviderId: " idp",
+      }),
+    ).rejects.toThrowError(/identityProviderId is invalid/u);
+    await expect(
+      createCantonPrivyServer({
+        ...base,
+        ledgerApi,
+        userId: "u",
+        ledger: createTestLedger(),
+        parties: createTestPartyLedger(),
+      }),
+    ).rejects.toThrowError(/ledgerApi is not used/u);
+    const caller = { subject: "s" };
+    const get = () =>
+      new Request(URL_, {
+        method: "GET",
+        headers: { authorization: "Bearer s" },
+      });
+    const on = await createCantonPrivyServer({
+      ...base,
+      authenticate: async () => caller,
+      ledgerApi,
+      userId: "app-user",
+    });
+    expect(await (await on.handle(get())).json()).toMatchObject({
+      onboarding: true,
+    });
+    // One port replaced, the other built over ledgerApi.
+    const replaced = await createCantonPrivyServer({
+      ...base,
+      authenticate: async () => caller,
+      ledgerApi,
+      userId: "app-user",
+      ledger: createTestLedger(),
+    });
+    expect(await (await replaced.handle(get())).json()).toMatchObject({
+      onboarding: true,
+    });
+    const off = await createCantonPrivyServer({
+      ...base,
+      authenticate: async () => caller,
+      ledgerApi,
+      userId: "app-user",
+      parties: false,
+    });
+    expect(await (await off.handle(get())).json()).toMatchObject({
+      onboarding: false,
+    });
   });
 
   it("refuses a hashingSchemeVersion other than V2 or V3", async () => {

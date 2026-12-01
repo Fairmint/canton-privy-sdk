@@ -15,6 +15,13 @@ export type {
   CantonLedgerPort,
   CantonPartyPort,
 } from "./server/backend/ports.js";
+export {
+  type CantonLedgerApi,
+  type CantonLedgerApiFetchOptions,
+  type CantonLedgerPortError,
+  createLedgerApiFetch,
+  isCantonLedgerPortError,
+} from "./server/ledger/transport.js";
 export { createCantonPrivyServer } from "./server/backend/create.js";
 export type {
   CantonPrivyRpcResponse,

@@ -38,7 +38,10 @@ import {
   validateRequestTtl,
 } from "./seam.js";
 
-/** A CIP-0103 provider (EIP-1193 style). Assignable to `@fairmint/canton-node-sdk`'s `Cip103Provider`. */
+/**
+ * A CIP-0103 provider (EIP-1193 style), usable by DA's dapp-sdk and wallet-sdk, Fairmint's Canton node SDK, or any
+ * CIP-0103 client.
+ */
 export interface Cip103Provider {
   request(args: {
     readonly method: string;

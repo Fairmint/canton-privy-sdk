@@ -381,7 +381,9 @@ export function ruleCheck(
         return (
           rule.allows({
             account: input.account,
-            command: Object.freeze({ [parts.kind]: parts.body }),
+            command: Object.freeze({
+              [parts.kind]: parts.body,
+            }) as Cip103Command,
             argument,
             disclosedContracts: input.disclosedContracts ?? [],
             now: now(),

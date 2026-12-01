@@ -496,7 +496,7 @@ describe("CIP-0103 provider", () => {
     expect(ledger.mocks.prepareSubmission).toHaveBeenCalledWith({
       partyId: key.partyId,
       commandId: "cmd-1",
-      command: mintOfferCommand(),
+      commands: [mintOfferCommand()],
       disclosedContracts: [],
       synchronizerId: SYNCHRONIZER,
       // The backend's scheme (V2 by default), with no maxRecordTime, which V2's hash does not cover.
@@ -978,7 +978,7 @@ describe("CIP-0103 provider", () => {
     });
     expect(ledger.mocks.prepareSubmission).toHaveBeenCalledWith(
       expect.objectContaining({
-        command: mintOfferCommand(),
+        commands: [mintOfferCommand()],
         packageIdSelectionPreference: ["pkg-a"],
       }),
     );
@@ -1071,10 +1071,8 @@ describe("CIP-0103 provider", () => {
     expect(Object.getPrototypeOf(seen)).toBe(Object.prototype);
     expect("receiver" in (seen ?? {})).toBe(false);
     expect(Object.keys(seen ?? {})).toContain("__proto__");
-    const sent = ledger.mocks.prepareSubmission.mock.calls[0]?.[0] as {
-      command: unknown;
-    };
-    expect(JSON.stringify(sent.command)).toBe(JSON.stringify(raw));
+    const sent = ledger.mocks.prepareSubmission.mock.calls[0]?.[0];
+    expect(JSON.stringify(sent?.commands)).toBe(JSON.stringify([raw]));
   });
 
   it("swallows a confirmation that rejects after disconnect won the race", async () => {
@@ -2244,7 +2242,7 @@ describe("CIP-0103 backend", () => {
     );
   });
 
-  it("answers 4200 for a read the participant does not serve, so node-sdk falls back", async () => {
+  it("answers 4200 for a read the participant does not serve, so the caller falls back", async () => {
     const { account: alice } = await account();
     const ledger = createLedger();
     const { backend } = await createBackend({ ledger });

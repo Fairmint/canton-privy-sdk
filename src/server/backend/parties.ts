@@ -3,8 +3,6 @@
 import {
   discoverExternalParties,
   type ExternalPartyDiscovery,
-  type ExternalPartyListAnswer,
-  type ExternalPartyLookupAnswer,
   isCantonProtocolError,
   isPartyHint,
 } from "@fairmint/canton-protocol/party";
@@ -367,18 +365,18 @@ export async function listParties<TAuth>(
       hints: requestedHints,
       ...(signal ? { signal } : {}),
       listParties: async (request) =>
-        (await ledger.listParties({
+        ledger.listParties({
           publicKeyDer,
           publicKeyFingerprint,
           ...(request.signal ? { signal: request.signal } : {}),
-        })) as ExternalPartyListAnswer,
+        }),
       // A port's lookup takes no signal; discovery still checks it before each lookup and races it.
       findParty: async (request) =>
-        (await ledger.findParty({
+        ledger.findParty({
           partyId: request.partyId,
           publicKeyDer,
           publicKeyFingerprint,
-        })) as ExternalPartyLookupAnswer,
+        }),
     });
   } catch (error) {
     if (!isCantonProtocolError(error)) throw error;

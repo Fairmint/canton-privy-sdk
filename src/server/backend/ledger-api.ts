@@ -10,7 +10,7 @@ import { ledgerFailure } from "./errors.js";
 
 export const DEFAULT_MAX_PAGE_SIZE = 1_000;
 
-/** `@fairmint/canton-node-sdk` asks for pages of 200 (`ACS_PAGE_SIZE`). */
+/** The smallest cap on a paged read's `maxPageSize`: wallets page active contracts 200 at a time. */
 export const MIN_MAX_PAGE_SIZE = 200;
 
 export async function ledgerApi<TAuth>(
@@ -59,8 +59,8 @@ export async function ledgerApi<TAuth>(
   try {
     return await ledger.read(read);
   } catch (error) {
-    // A participant that does not serve this endpoint (Canton 3.5 serves the paged read as GET only): 4200, so
-    // `@fairmint/canton-node-sdk` falls back to the unpaged read.
+    // A participant that does not serve this endpoint (Canton 3.5 serves the paged read as GET only): 4200, so the
+    // caller falls back to the unpaged read.
     if (
       isRecord(error) &&
       typeof error["status"] === "number" &&

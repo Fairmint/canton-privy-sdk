@@ -7,9 +7,41 @@ export type Cip103CommandKind =
   | "CreateAndExerciseCommand"
   | "ExerciseByKeyCommand";
 
-export type Cip103Command = Readonly<
-  Partial<Record<Cip103CommandKind, Readonly<Record<string, unknown>>>>
->;
+/** One command's body: the Ledger JSON API v2 fields of its kind (template ID, contract ID, choice, arguments). */
+export type Cip103CommandBody = Readonly<Record<string, unknown>>;
+
+/**
+ * One Ledger JSON API v2 command: exactly one of {@link Cip103CommandKind}'s keys, whose value is the command's body. The
+ * runtime check refuses `{}` and an object with two keys as well.
+ */
+export type Cip103Command =
+  | {
+      readonly CreateCommand: Cip103CommandBody;
+      readonly ExerciseCommand?: never;
+      readonly CreateAndExerciseCommand?: never;
+      readonly ExerciseByKeyCommand?: never;
+    }
+  | {
+      readonly CreateCommand?: never;
+      readonly ExerciseCommand: Cip103CommandBody;
+      readonly CreateAndExerciseCommand?: never;
+      readonly ExerciseByKeyCommand?: never;
+    }
+  | {
+      readonly CreateCommand?: never;
+      readonly ExerciseCommand?: never;
+      readonly CreateAndExerciseCommand: Cip103CommandBody;
+      readonly ExerciseByKeyCommand?: never;
+    }
+  | {
+      readonly CreateCommand?: never;
+      readonly ExerciseCommand?: never;
+      readonly CreateAndExerciseCommand?: never;
+      readonly ExerciseByKeyCommand: Cip103CommandBody;
+    };
+
+/** The most commands one submission carries (a prepare, an organization operation, a signing intent). */
+export const MAX_COMMANDS_PER_SUBMISSION = 8;
 
 /**
  * A contract disclosed with a submission (Ledger JSON API v2 `DisclosedContract`). `contractId` is required here (the
