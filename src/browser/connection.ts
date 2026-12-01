@@ -10,13 +10,18 @@ import {
   RPC_PROTOCOL,
   type CantonPrivyTransport,
 } from "../core/wire.js";
+import {
+  CantonProviderError,
+  CIP103_ERROR_CODES,
+  toCantonPrivyError,
+} from "../core/rpc-errors.js";
 import { isRecord } from "../internal/cip103.js";
 import {
   cantonPrivyPartyChoices,
   type CantonPrivyPartyChoice,
 } from "../internal/party-choice.js";
 import type { Cip103Provider } from "../provider/core.js";
-import { linkAbortSignal } from "../provider/seam.js";
+import { throwIfAbortedBeforeDispatch } from "../provider/seam.js";
 import { createCantonPrivyFetchTransport, raceAbort } from "./transport.js";
 import {
   createCantonPrivyProvider,
@@ -51,8 +56,9 @@ export interface ConnectCantonPrivyOptions {
   /** Defaults to `globalThis.fetch`. */
   readonly fetch?: typeof fetch;
   /**
-   * Per-call deadline in milliseconds, for the config `GET` and every `POST` alike, from dispatch to the answer read.
-   * Unbounded by default.
+   * Per-call deadline in milliseconds, for the config `GET` and every `POST` alike: a `POST` from dispatch to the answer
+   * read, the shared config `GET` from its start (`getHeaders` included) to the answer read. Both time out with the
+   * same error as a read `POST` (not submitted). Unbounded by default.
    */
   readonly timeoutMs?: number;
 }
@@ -105,9 +111,11 @@ export interface CantonPrivyConnection {
   /** The `POST` transport every method uses (for `createCantonPrivySession`, or a custom provider). */
   readonly transport: CantonPrivyTransport;
   /**
-   * The server's config, read with `GET` once and cached (a failed read is not cached). Rejects with
-   * `TRANSPORT_FAILED` when the route cannot be reached (category `timeout` and `safeContext.transport: "timeout"`
-   * when it did not answer within `timeoutMs`), `BACKEND_REFUSED` when it refuses (`safeContext.status`), and
+   * The server's config, read with `GET` once and cached (a failed read is not cached). Concurrent callers share one
+   * read, bounded by `timeoutMs` only; each caller's `signal` ends that caller's own wait (`SIGNING_ABORTED`, not
+   * submitted) and never the shared read. Rejects with `TRANSPORT_FAILED` when the route cannot be reached, the same
+   * error as a timed-out read `POST` when it did not answer within `timeoutMs` (`rpcCode` -32603, not submitted,
+   * `safeContext.transport: "timeout"`), `BACKEND_REFUSED` when it refuses (`safeContext.status`), and
    * `TRANSPORT_INVALID_RESPONSE` (category `schema`) when it answers another protocol or version.
    */
   config(options?: CantonPrivyConfigOptions): Promise<CantonPrivyServerConfig>;
@@ -167,14 +175,25 @@ export function connectCantonPrivy(
   const url = options.url;
   let cached: Promise<CantonPrivyServerConfig> | null = null;
 
-  const config = (configOptions: CantonPrivyConfigOptions = {}) => {
-    if (cached) return cached;
-    const pending = readConfig(options, configOptions.signal);
-    cached = pending;
-    pending.catch(() => {
-      if (cached === pending) cached = null;
-    });
-    return pending;
+  const config = (
+    configOptions: CantonPrivyConfigOptions = {},
+  ): Promise<CantonPrivyServerConfig> => {
+    const signal = configOptions.signal;
+    try {
+      // Nothing is read for a caller already aborted, as for a POST.
+      throwIfAbortedBeforeDispatch(signal);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    if (!cached) {
+      // The shared read carries only the deadline: one caller's abort must not reject the others.
+      const pending = readConfig(options);
+      cached = pending;
+      pending.catch(() => {
+        if (cached === pending) cached = null;
+      });
+    }
+    return signal ? waitUnlessAborted(cached, signal) : cached;
   };
 
   return Object.freeze({
@@ -247,10 +266,54 @@ export function connectCantonPrivy(
   });
 }
 
-/** Issues the route's `GET` and checks its answer. */
+/**
+ * Settles with `shared`, or ends this caller's wait when its `signal` aborts, with the abort a transport throws before
+ * dispatch (`SIGNING_ABORTED`, not submitted): a config read submits nothing. `shared` keeps running for the others.
+ */
+function waitUnlessAborted<T>(
+  shared: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      try {
+        throwIfAbortedBeforeDispatch(signal);
+      } catch (error) {
+        reject(error);
+      }
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    shared.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+/**
+ * The error of a read that ran out of `timeoutMs`: exactly what a timed-out read `POST` (`listParties`, `findParty`)
+ * becomes in `onboard` (the transport's -32603 with `data.transport: "timeout"`, marked `submitted: false` as a read
+ * submits nothing, through `toCantonPrivyError`), so an app handles both the same way.
+ */
+function configTimeoutError(): unknown {
+  return toCantonPrivyError(
+    new CantonProviderError(
+      CIP103_ERROR_CODES.internalError,
+      "The Canton backend did not answer in time.",
+      { transport: "timeout", submitted: false },
+    ),
+  );
+}
+
+/** Issues the route's `GET` and checks its answer, within `timeoutMs` (headers included). */
 async function readConfig(
   options: ConnectCantonPrivyOptions,
-  signal: AbortSignal | undefined,
 ): Promise<CantonPrivyServerConfig> {
   const fetchImplementation: typeof fetch | undefined =
     options.fetch ??
@@ -265,55 +328,49 @@ async function readConfig(
     );
   }
   const timeoutMs = options.timeoutMs;
-  // One controller per read: the caller's signal aborts it, and so does the deadline (as for the POST transport).
+  // One controller per read, aborted only by the deadline. The deadline also covers `getHeaders`: the read is shared,
+  // so no caller's signal can end a hung header source for the others.
   const controller = new AbortController();
-  const unlink = linkAbortSignal(signal, controller);
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let timedOut = false;
-  const failed = (caught: unknown) =>
-    timedOut
-      ? new CantonPrivyError(
-          "TRANSPORT_FAILED",
-          "transport",
-          "The Canton backend did not answer in time.",
-          {
-            cause: caught,
-            retryable: true,
-            outcome: "not-submitted",
-            category: "timeout",
-            safeContext: { transport: "timeout" },
-          },
-        )
-      : new CantonPrivyError(
-          "TRANSPORT_FAILED",
-          "transport",
-          "The Canton backend could not be reached.",
-          { cause: caught, retryable: true, outcome: "not-submitted" },
-        );
+  if (timeoutMs !== undefined) {
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+  }
+  const unreachable = (caught: unknown) =>
+    new CantonPrivyError(
+      "TRANSPORT_FAILED",
+      "transport",
+      "The Canton backend could not be reached.",
+      { cause: caught, retryable: true, outcome: "not-submitted" },
+    );
   try {
+    let headers: Record<string, string>;
+    try {
+      const acquired = options.getHeaders?.();
+      headers = {
+        ...((acquired === undefined
+          ? undefined
+          : await raceAbort(acquired, controller.signal)) ?? {}),
+      };
+    } catch (caught) {
+      if (controller.signal.aborted) throw configTimeoutError();
+      throw unreachable(caught);
+    }
+    // Checked again right before dispatch, as the POST transport does.
+    if (controller.signal.aborted) throw configTimeoutError();
     let response: Response;
     try {
-      const headers = { ...((await options.getHeaders?.()) ?? {}) };
-      if (controller.signal.aborted) throw new Error("aborted");
-      if (timeoutMs !== undefined) {
-        timer = setTimeout(() => {
-          timedOut = true;
-          controller.abort();
-        }, timeoutMs);
-      }
       response = await raceAbort(
         fetchImplementation(options.url, {
           method: "GET",
           headers,
-          // Only when something can abort it, so a fetch without signal support still works unbounded.
-          ...(signal || timeoutMs !== undefined
-            ? { signal: controller.signal }
-            : {}),
+          // Only when the deadline can abort it, so a fetch without signal support still works unbounded.
+          ...(timeoutMs !== undefined ? { signal: controller.signal } : {}),
         }),
         controller.signal,
       );
     } catch (caught) {
-      throw failed(caught);
+      if (controller.signal.aborted) throw configTimeoutError();
+      throw unreachable(caught);
     }
     let body: unknown;
     try {
@@ -322,11 +379,10 @@ async function readConfig(
     } catch {
       body = undefined;
     }
-    if (controller.signal.aborted) throw failed(undefined);
+    if (controller.signal.aborted) throw configTimeoutError();
     return checkConfig(response, body);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
-    unlink();
   }
 }
 
