@@ -59,16 +59,18 @@ function envelope(op: string, account: Cip103Account, params: unknown) {
 function prepareParams(organization: boolean) {
   return {
     commandId: "cmd-trace-1",
-    command: {
-      ExerciseCommand: {
-        templateId: MINT_OFFER,
-        contractId: "00d1",
-        choice: "MintOffer_Accept",
-        choiceArgument: {
-          extraArgs: { context: { values: {} }, meta: { values: {} } },
+    commands: [
+      {
+        ExerciseCommand: {
+          templateId: MINT_OFFER,
+          contractId: "00d1",
+          choice: "MintOffer_Accept",
+          choiceArgument: {
+            extraArgs: { context: { values: {} }, meta: { values: {} } },
+          },
         },
       },
-    },
+    ],
     ...(organization ? { organization: {} } : {}),
   };
 }
