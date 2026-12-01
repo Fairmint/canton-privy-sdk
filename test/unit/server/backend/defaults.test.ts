@@ -59,7 +59,12 @@ function accountOf(key: TestKey): Cip103Account {
 }
 
 async function backendWith(
-  options: Partial<Omit<CantonPrivyServerOptions<string>, "policy">> & {
+  options: Partial<
+    Omit<
+      CantonPrivyServerOptions<string>,
+      "policy" | "ledgerApi" | "userId" | "identityProviderId"
+    >
+  > & {
     readonly policy?: Partial<CantonPrivyPolicy<string>>;
   } = {},
 ) {
@@ -109,7 +114,7 @@ describe("backend handle", () => {
 });
 
 describe("backend prepare params", () => {
-  it("tells a client that sends the old single command to load the page again", async () => {
+  it("refuses a prepare that sends a single command instead of commands, before the ledger", async () => {
     const { backend, ledger } = await backendWith({ synchronizerId: "s1" });
     const key = await createEd25519Key();
     const response = await backend.handle(
@@ -123,7 +128,7 @@ describe("backend prepare params", () => {
       error: {
         code: -32602,
         message: expect.stringMatching(
-          /commands \(a list\) instead of command/u,
+          /^prepare takes \{ commandId, commands,/u,
         ) as unknown,
         data: { submitted: false },
       },

@@ -46,8 +46,14 @@ README's organization section lists what was verified ("Verified on DevNet").
   devDependency, entry or compatibility script.
 - **`createCantonPrivyServer({ ledgerApi, userId })`**: pass any Ledger JSON API client with a `request` method. DA's
   `LedgerProvider` (`@canton-network/wallet-sdk`) fits as it is; `createLedgerApiFetch({ url, token })` is the built-in
-  one. The server builds its ledger and party ports over it; `ledger` and `parties` still replace them, and
+  one. The server builds its ledger and party ports over it; `ledger` or `parties` replaces one of them, and
   `parties: false` turns onboarding off. `identityProviderId` is optional.
+- **Breaking: `CantonPrivyServerOptions` is a union the compiler checks**: `{ ledgerApi, userId, identityProviderId? }`
+  with at most one of `ledger` and `parties`, or `{ ledger, parties? }` with no `ledgerApi`, `userId` or
+  `identityProviderId`. Any other shape is a type error, not only a runtime one; the runtime check stays for JavaScript
+  callers.
+- **Breaking: a `prepare` that sends the old single `command`** is refused by the ordinary parameter check (-32602,
+  `submitted: false`), with no message about reloading the page. `PROTOCOL_VERSION` stays 1.
 - **`CantonLedgerPortError` and `isCantonLedgerPortError`** (`/server`): what a transport or port throws (`status`,
   Canton's error fields, `outcomeUnknown`). The built-in ports map anything a transport throws into one, including
   DA's bare Canton error bodies.
