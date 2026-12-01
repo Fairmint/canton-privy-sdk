@@ -24,12 +24,14 @@ import {
   type ExternalSigningRequest,
 } from "../../internal/external-signer.js";
 import { throwIfAborted } from "../../provider/seam.js";
+import { findReusableRawSignIntent } from "../organization/intent.js";
 import { signedMembers } from "../organization/status.js";
 import { authorizeManagedIntent, signatureHexToBytes } from "./seam.js";
 import type {
   CantonPrivyServerWalletAdapter,
   NonEmptyStrings,
   PrivyIntentRecord,
+  PrivyRawSignIntentRecord,
   PrivyServerWalletPolicyDecision,
   PrivyServerWalletRecord,
 } from "./types.js";
@@ -289,6 +291,15 @@ export function createPrivyQuorumWalletSigner(
     maxIntentTtlMs: PRIVY_INTENT_MAX_TTL_MS,
     defaultIntentTtlMs: DEFAULT_QUORUM_INTENT_TTL_MS,
     async open(request, expiresAtMs, signal) {
+      const reused = await reusableIntent(
+        privy,
+        walletId,
+        request.payloadHex,
+        expiresAtMs,
+        input.now(),
+        signal,
+      );
+      if (reused !== undefined) return { intentId: reused.intentId };
       let intent: PrivyIntentRecord;
       try {
         intent = await raceAbortSignal(
@@ -392,6 +403,53 @@ export function createPrivyQuorumWalletSigner(
       }
     },
   });
+}
+
+/**
+ * A pending intent already open for this exact signature (`findReusableRawSignIntent`): same wallet, hash and expiry
+ * (within the skew), opened under the wallet's owner quorum as Privy reports it now. Only when the adapter lists
+ * intents; a failed wallet read or listing finds none, so the signer opens a new intent as before (a possible duplicate
+ * signs the same bytes). Only a cancellation throws.
+ */
+async function reusableIntent(
+  privy: CantonPrivyServerWalletAdapter,
+  walletId: string,
+  payloadHex: string,
+  expiresAtMs: number,
+  nowMs: number,
+  signal: AbortSignal | undefined,
+): Promise<PrivyRawSignIntentRecord | undefined> {
+  const getWallet = privy.getWallet;
+  if (
+    typeof privy.listIntentPage !== "function" ||
+    typeof getWallet !== "function"
+  ) {
+    return undefined;
+  }
+  let wallet: PrivyServerWalletRecord | null;
+  try {
+    wallet = await raceAbortSignal(
+      () => getWallet.call(privy, { walletId, ...(signal ? { signal } : {}) }),
+      signal,
+      "raw-sign",
+    );
+  } catch {
+    throwIfAborted(signal, "raw-sign");
+    return undefined;
+  }
+  const quorum = wallet?.ownerKeyQuorum;
+  if (
+    wallet?.walletId !== walletId ||
+    quorum === undefined ||
+    (quorum.nestedKeyQuorumIds ?? []).length > 0
+  ) {
+    return undefined;
+  }
+  return findReusableRawSignIntent(
+    { privy },
+    { walletId, payloadHex, expiresAtMs, quorum, nowMs },
+    signal,
+  );
 }
 
 /**

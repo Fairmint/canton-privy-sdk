@@ -43,6 +43,7 @@ import type {
 } from "../managed/types.js";
 import {
   assertIntentMatches,
+  findReusableRawSignIntent,
   authorizeAtPrivy,
   callIntentAdapter,
   readIntent,
@@ -257,9 +258,11 @@ export type OpenCantonPrivyOrganizationIntentOptions<TAuth> =
  * already expired is `SIGNING_REQUEST_EXPIRED`, and one already closed or submitted -32002, both before Privy is asked.
  * Returns `pending` with the ticket to store (or `executed`, should the intent come back signed).
  *
- * Privy offers no idempotency key for intents: opening the same draft twice opens two intents over the same hash. Both
- * sign the same operation, which executes at most once, but approvals may be split between them, so open a draft once
- * and store the ticket.
+ * Privy offers no idempotency key for intents. Opening the same draft again answers with the intent already open for it
+ * when the adapter can list intents (`listIntentPage`) and Privy lists one still pending, over exactly the prepared hash,
+ * with the same expiry (within 30 seconds) and opened under the organization's current signers; otherwise a second
+ * intent is opened. Both would sign the same operation, which executes at most once, but approvals may be split between
+ * them, so open a draft once and store the ticket.
  */
 export async function openCantonPrivyOrganizationIntent<TAuth>(
   options: OpenCantonPrivyOrganizationIntentOptions<TAuth>,
@@ -285,24 +288,39 @@ export async function openCantonPrivyOrganizationIntent<TAuth>(
       "The organization's draft expired before its intent was opened; nothing was submitted, and it can no longer be.",
     );
   }
-  const record = await callIntentAdapter(
-    () =>
-      org.adapter.createRawSignIntent!.call(org.spec.privy, {
-        walletId: org.wallet.walletId,
-        payloadHex: prepared.payloadHex,
-        expiresAtMs: Date.parse(prepared.expiresAt),
-        idempotencyKey: deriveCantonPrivyStableId("privy_raw_sign_intent", [
-          org.wallet.walletId,
-          prepared.operationId,
-          org.spec.policyId,
-          prepared.payloadHex,
-          prepared.expiresAt,
-        ]),
-        ...(options.signal ? { signal: options.signal } : {}),
-      }),
+  // A retry answers with the intent already open for this exact signature, under the current signers, when Privy
+  // lists one (see findReusableRawSignIntent); otherwise a new intent, as before.
+  const reused = await findReusableRawSignIntent(
+    org.spec,
+    {
+      walletId: org.wallet.walletId,
+      payloadHex: prepared.payloadHex,
+      expiresAtMs: Date.parse(prepared.expiresAt),
+      quorum: org.spec.keyQuorum,
+      nowMs: org.now(),
+    },
     options.signal,
-    "The Privy intent could not be created.",
   );
+  const record =
+    reused ??
+    (await callIntentAdapter(
+      () =>
+        org.adapter.createRawSignIntent!.call(org.spec.privy, {
+          walletId: org.wallet.walletId,
+          payloadHex: prepared.payloadHex,
+          expiresAtMs: Date.parse(prepared.expiresAt),
+          idempotencyKey: deriveCantonPrivyStableId("privy_raw_sign_intent", [
+            org.wallet.walletId,
+            prepared.operationId,
+            org.spec.policyId,
+            prepared.payloadHex,
+            prepared.expiresAt,
+          ]),
+          ...(options.signal ? { signal: options.signal } : {}),
+        }),
+      options.signal,
+      "The Privy intent could not be created.",
+    ));
   const ticket: CantonPrivyOrganizationTransactionTicket = Object.freeze({
     version: 1,
     kind: "transaction",

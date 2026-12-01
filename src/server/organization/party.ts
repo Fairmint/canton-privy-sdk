@@ -37,6 +37,7 @@ import type {
 import { assertApproverUnsigned } from "./approval.js";
 import {
   callIntentAdapter,
+  findReusableRawSignIntent,
   type IntentAdapterMethod,
   readIntent,
 } from "./intent.js";
@@ -239,28 +240,43 @@ export async function proposeCantonPrivyOrganizationParty<TAuth>(
     } as const),
     options.signal,
   );
-  const record = await callIntentAdapter(
-    () =>
-      org.adapter.createRawSignIntent!.call(org.spec.privy, {
-        walletId: org.wallet.walletId,
-        payloadHex: prepared.payloadHex,
-        expiresAtMs: Date.parse(prepared.expiresAt),
-        idempotencyKey: deriveCantonPrivyStableId(
-          "privy_raw_sign_party_intent",
-          [
-            org.wallet.walletId,
-            prepared.operationId,
-            prepared.requestId,
-            org.spec.policyId,
-            prepared.payloadHex,
-            prepared.expiresAt,
-          ],
-        ),
-        ...(options.signal ? { signal: options.signal } : {}),
-      }),
+  // A retry answers with the intent already open for this exact signature, under the current signers, when Privy
+  // lists one (see findReusableRawSignIntent); otherwise a new intent, as before.
+  const reused = await findReusableRawSignIntent(
+    org.spec,
+    {
+      walletId: org.wallet.walletId,
+      payloadHex: prepared.payloadHex,
+      expiresAtMs: Date.parse(prepared.expiresAt),
+      quorum: org.spec.keyQuorum,
+      nowMs: org.now(),
+    },
     options.signal,
-    "The Privy intent could not be created.",
   );
+  const record =
+    reused ??
+    (await callIntentAdapter(
+      () =>
+        org.adapter.createRawSignIntent!.call(org.spec.privy, {
+          walletId: org.wallet.walletId,
+          payloadHex: prepared.payloadHex,
+          expiresAtMs: Date.parse(prepared.expiresAt),
+          idempotencyKey: deriveCantonPrivyStableId(
+            "privy_raw_sign_party_intent",
+            [
+              org.wallet.walletId,
+              prepared.operationId,
+              prepared.requestId,
+              org.spec.policyId,
+              prepared.payloadHex,
+              prepared.expiresAt,
+            ],
+          ),
+          ...(options.signal ? { signal: options.signal } : {}),
+        }),
+      options.signal,
+      "The Privy intent could not be created.",
+    ));
   const ticket: CantonPrivyOrganizationPartyTicket = Object.freeze({
     version: 1,
     kind: "party",

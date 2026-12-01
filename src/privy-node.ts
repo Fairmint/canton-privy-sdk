@@ -56,6 +56,11 @@ export {
   type CreatePrivyCantonPolicyOptions,
 } from "./privy-node/policy.js";
 export {
+  archivePrivyCantonWallet,
+  type ArchivePrivyCantonWalletOptions,
+  type PrivyArchivedCantonWallet,
+} from "./privy-node/archive.js";
+export {
   listPrivyCantonWallets,
   type ListPrivyCantonWalletsOptions,
   pregenerateCantonPrivyUserWallet,

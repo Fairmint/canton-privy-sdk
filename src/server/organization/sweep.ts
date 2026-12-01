@@ -23,11 +23,12 @@ import type {
   PrivyKeyQuorumOwner,
   ManagedWalletConfig,
 } from "../managed/types.js";
-import { canonicalP256Spki, resolveManagedWallet } from "../managed/wallet.js";
+import { resolveManagedWallet } from "../managed/wallet.js";
 import {
   assertIntentMatches,
   callIntentAdapter,
   listIntentPage,
+  openedUnder,
   readIntent,
   requestIntentAuthorization,
 } from "./intent.js";
@@ -405,34 +406,4 @@ function summarize(
     ),
     superseded: !approvals.some((entry) => openedUnder(entry, quorum)),
   });
-}
-
-/** Was this approval entry the quorum's: the same threshold and exactly its members (users canonical, keys as SPKI)? */
-function openedUnder(
-  entry: PrivyIntentApproval,
-  quorum: PrivyKeyQuorumOwner,
-): boolean {
-  if (
-    entry.memberUserIds === undefined ||
-    entry.memberAuthorizationPublicKeysDer === undefined ||
-    entry.threshold !== quorum.threshold
-  ) {
-    return false;
-  }
-  const same = (left: readonly string[], right: readonly string[]) => {
-    const a = new Set(left);
-    const b = new Set(right);
-    return a.size === b.size && [...a].every((item) => b.has(item));
-  };
-  const key = (value: string) => canonicalP256Spki(value) ?? value;
-  return (
-    same(
-      entry.memberUserIds.map(canonicalPrivyUserId),
-      quorum.userIds.map(canonicalPrivyUserId),
-    ) &&
-    same(
-      entry.memberAuthorizationPublicKeysDer.map(key),
-      quorum.authorizationPublicKeysDer.map(key),
-    )
-  );
 }

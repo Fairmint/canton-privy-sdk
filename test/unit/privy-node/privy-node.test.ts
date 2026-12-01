@@ -42,6 +42,8 @@ import {
 } from "../../../src/server/organization/party.js";
 import {
   approveCantonPrivyOrganizationTransaction,
+  openCantonPrivyOrganizationIntent,
+  prepareCantonPrivyOrganizationTransaction,
   proposeCantonPrivyOrganizationTransaction,
   rejectCantonPrivyOrganizationTransaction,
   resumeCantonPrivyOrganizationTransaction,
@@ -82,6 +84,7 @@ import {
   json,
   verifies,
   type FakePrivyApi,
+  type FakeIntent,
   type FakeUser,
   type RecordedRequest,
 } from "../../support/privy-api.js";
@@ -2643,7 +2646,8 @@ describe("organization signers over a fake Privy API", () => {
       .calls("GET", /^\/v1\/intents$/u)
       .map((request) => request.search.get("resource_id"));
     expect(listed).toEqual([
-      expect.any(String), // the wallet
+      expect.any(String), // the wallet: a pending intent to reuse, before the transaction's intent opened
+      expect.any(String), // the wallet: its intents to supersede
       "kq-1",
       s.organization.policyId,
     ]);
@@ -2875,6 +2879,8 @@ describe("organization signers over a fake Privy API", () => {
     }
     s.api.state.pageSize = 1;
     const walletId = s.api.wallets[0]!.id;
+    // Opening each proposal first looked for a pending intent to reuse; count only this listing's pages.
+    const before = s.api.calls("GET", /^\/v1\/intents$/u).length;
     const records = await s.privy.listIntents!({
       resourceId: walletId,
       status: "pending",
@@ -2885,7 +2891,7 @@ describe("organization signers over a fake Privy API", () => {
       "RAW_SIGN",
       "RAW_SIGN",
     ]);
-    const lists = s.api.calls("GET", /^\/v1\/intents$/u);
+    const lists = s.api.calls("GET", /^\/v1\/intents$/u).slice(before);
     expect(lists).toHaveLength(3);
     expect(lists[0]?.search.get("resource_id")).toBe(walletId);
     expect(lists[0]?.search.get("status")).toBe("pending");
@@ -3550,5 +3556,104 @@ describe("intent pages and members over a fake Privy API", () => {
       memberUserIds: ["alice", "bob"],
       signedUserIds: [],
     });
+  });
+});
+
+describe("a retried intent: the pending one for the same signature is reused", () => {
+  async function draftSetup() {
+    const s = await orgSetup({ users: 2 });
+    await s.onboard();
+    const base = s.base(s.members[0]!.userId);
+    const draft = await prepareCantonPrivyOrganizationTransaction({
+      ...base,
+      ttlMs: HOUR,
+      command: mintOfferCommand(),
+      commandId: "org-cmd-reuse",
+    });
+    const open = async () =>
+      (
+        await pendingTicket(
+          openCantonPrivyOrganizationIntent({ ...base, draft }),
+        )
+      ).intentId;
+    const opened = () =>
+      s.api.calls("POST", /^\/v1\/intents\/wallets\/[^/]+\/raw_sign$/u);
+    return { ...s, draft, open, opened };
+  }
+
+  it("a retry of the same draft answers with the open intent, approvals kept, and opens no second one", async () => {
+    const s = await draftSetup();
+    const first = await s.open();
+    expect(s.opened()).toHaveLength(1);
+    s.api.intents.get(first)!.signers.add(s.members[0]!.userId);
+    await expect(s.open()).resolves.toBe(first);
+    expect(s.opened()).toHaveLength(1);
+    const lists = s.api.calls("GET", /^\/v1\/intents$/u);
+    expect(lists.at(-1)?.search.get("status")).toBe("pending");
+    expect(lists.at(-1)?.search.get("intent_type")).toBe("RAW_SIGN");
+  });
+
+  it("never reuses an intent over another hash, with another expiry, past its expiry or no longer pending", async () => {
+    const s = await draftSetup();
+    const first = await s.open();
+    const intent = s.api.intents.get(first)!;
+    const replace = (changes: Partial<FakeIntent>) =>
+      s.api.intents.set(first, { ...intent, ...changes });
+
+    replace({ body: { params: { hash: `0x${"ab".repeat(32)}` } } });
+    const otherHash = await s.open();
+    expect(otherHash).not.toBe(first);
+    s.api.intents.get(otherHash)!.status = "rejected";
+
+    replace({ expiresAt: intent.expiresAt + 31_000 });
+    const otherExpiry = await s.open();
+    expect([first, otherHash]).not.toContain(otherExpiry);
+    s.api.intents.get(otherExpiry)!.status = "rejected";
+
+    // Within the skew (30 seconds) it is the same expiry.
+    replace({ expiresAt: intent.expiresAt - 30_000 });
+    await expect(s.open()).resolves.toBe(first);
+
+    replace({ status: "rejected" });
+    const afterReject = await s.open();
+    expect([first, otherHash, otherExpiry]).not.toContain(afterReject);
+    expect(s.opened()).toHaveLength(4);
+  });
+
+  it("never reuses an intent opened under other signers", async () => {
+    const s = await draftSetup();
+    const first = await s.open();
+    const intent = s.api.intents.get(first)!;
+    // Privy keeps an intent's members as they were when it was opened: here, a quorum of Alice alone.
+    s.api.intents.set(first, {
+      ...intent,
+      members: { threshold: 1, userIds: [s.members[0]!.userId], keys: [] },
+    });
+    const second = await s.open();
+    expect(second).not.toBe(first);
+    // Same members under another threshold: still another quorum.
+    s.api.intents.get(second)!.status = "rejected";
+    s.api.intents.set(first, {
+      ...intent,
+      members: {
+        threshold: 1,
+        userIds: s.members.map((member) => member.userId),
+        keys: [],
+      },
+    });
+    const third = await s.open();
+    expect([first, second]).not.toContain(third);
+  });
+
+  it("opens a new intent when Privy cannot list intents, as before", async () => {
+    const s = await draftSetup();
+    const first = await s.open();
+    s.api.state.override = (request) =>
+      request.method === "GET" && request.path === "/v1/intents"
+        ? json(503, { error: "unavailable" })
+        : undefined;
+    const second = await s.open();
+    expect(second).not.toBe(first);
+    expect(s.opened()).toHaveLength(2);
   });
 });

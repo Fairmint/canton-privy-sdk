@@ -306,6 +306,14 @@ options)` over DA's wallet SDK); a key-quorum wallet a `CantonPrivyQuorumSigner`
   signature only when its approvals meet the wallet's current owner quorum, read when the signature is asked for
   (`STATE_CONFLICT` otherwise; Privy does not close an intent when its quorum changes). `server.organization`'s spec
   `actions` takes any `CantonTokenAction`; only CNTN actions are accepted today.
+- A retried raw-sign intent (`server.organization` opening a transaction or party proposal, a key-quorum
+  `createPrivyCantonSigner`) reuses the pending intent Privy lists for the same wallet, hash and expiry (within 30
+  seconds), opened under the wallet's current signers, instead of opening a duplicate; any other intent (another hash
+  or expiry, past its expiry, not pending, opened under another quorum) is never reused. When the adapter cannot list
+  intents or the listing fails, a new intent is opened as before (a duplicate signs the same operation).
+- `/privy-node`: `archivePrivyCantonWallet({ client, walletId, authorizationKey? })` archives a `canton` wallet over
+  `wallets().archive`; another chain is `WALLET_KIND_UNSUPPORTED`, an unknown wallet `NO_CANTON_WALLET`, an already
+  archived one `alreadyArchived: true` (idempotent); with `authorizationKey`, only a wallet that key alone owns.
 
 ### Developer experience
 

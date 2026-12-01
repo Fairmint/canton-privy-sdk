@@ -269,8 +269,9 @@ export interface CantonPrivyServerWalletAdapter {
   /**
    * Organization approval over time (Privy intents), for `server.organization(spec).proposeTransaction()` and the calls that
    * follow it. `createRawSignIntent` is `intents.rawSign(walletId, { params: { hash: "0x" + payloadHex },
-   * request_expiry })`; Privy offers no idempotency key for intents, so a retry may create a second intent for the same
-   * bytes (harmless: both sign one operation, which executes once).
+   * request_expiry })`; Privy offers no idempotency key for intents, so the core first looks for a pending intent over
+   * the same bytes, expiry and signers with `listIntentPage` (when the adapter has it) and opens one only when none is
+   * listed. A second intent for the same bytes is harmless (both sign one operation, which executes once).
    */
   readonly createRawSignIntent?: (input: {
     readonly walletId: string;

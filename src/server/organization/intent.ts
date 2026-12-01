@@ -1,6 +1,8 @@
 /** Privy intents of an organization wallet: read, list and check against the proposal. */
 
 import { CantonPrivyError } from "../../core/errors.js";
+import { canonicalPrivyUserId } from "../../core/privy-keys.js";
+import { PRIVY_INTENT_EXPIRY_SKEW_MS } from "../../core/privy-limits.js";
 import type { CantonPrivyPreparedOperation } from "../../core/wire.js";
 import type { PrivyAuthorizationRequest } from "../../core/wire-organization.js";
 import { readPrivyAuthorizationRequest } from "../../internal/organization-ticket.js";
@@ -9,11 +11,13 @@ import { throwIfAborted } from "../../provider/seam.js";
 import type {
   ManagedSpec,
   PrivyIntentApproval,
+  PrivyKeyQuorumOwner,
   PrivyIntentRecord,
   PrivyIntentStatus,
   PrivyRawSignIntentRecord,
 } from "../managed/types.js";
 import {
+  canonicalP256Spki,
   MAX_QUORUM_MEMBERS,
   raceAbortSignal,
   wrapManagedError,
@@ -71,7 +75,7 @@ export async function listIntents(
  * of that status, at most {@link MAX_LISTED_INTENTS}, and a cursor that is one bounded line.
  */
 export async function listIntentPage(
-  spec: ManagedSpec,
+  spec: Pick<ManagedSpec, "privy">,
   query: {
     readonly resourceId: string;
     readonly status?: PrivyIntentStatus;
@@ -137,6 +141,115 @@ export async function listIntentPage(
     intents: Object.freeze(intents),
     ...(typeof next === "string" ? { next } : {}),
   });
+}
+
+/** The most pages of an organization wallet's pending raw-sign intents read when looking for one to reuse. */
+const MAX_REUSE_PAGES = 5;
+
+/**
+ * A pending raw-sign intent already open for exactly this signature, to answer a retry with instead of a second intent
+ * (Privy offers no idempotency key for intents, and approvals split between two intents count for neither). Read with
+ * the adapter's `listIntentPage` (pending `RAW_SIGN` intents of the wallet, newest first, at most
+ * {@link MAX_REUSE_PAGES} pages). An intent is reused only when all of these hold:
+ *
+ * - it is a raw-sign intent on `walletId`, still `pending`, over exactly `payloadHex`;
+ * - its expiry is the requested one within {@link PRIVY_INTENT_EXPIRY_SKEW_MS} and still ahead of `nowMs`;
+ * - it was opened under `quorum`: one of its approval entries has the quorum's threshold and exactly its members (user
+ *   IDs canonical, keys as canonical SPKI), as Privy lists them from when the intent was opened. An entry that does not
+ *   list its members never matches, and without a `quorum` nothing is reused.
+ *
+ * Of several, the one with the most approvals, then the newest. Undefined when none qualifies, when the adapter cannot
+ * list, or when the listing fails or reads as invalid: the caller then opens a new intent, as it always did before this
+ * lookup, so a listing outage costs a possible duplicate (harmless: both sign one operation, which executes at most
+ * once) and never blocks a signature. Only a cancellation throws.
+ */
+export async function findReusableRawSignIntent(
+  spec: Pick<ManagedSpec, "privy">,
+  request: {
+    readonly walletId: string;
+    readonly payloadHex: string;
+    readonly expiresAtMs: number;
+    readonly quorum: PrivyKeyQuorumOwner | undefined;
+    readonly nowMs: number;
+  },
+  signal: AbortSignal | undefined,
+): Promise<PrivyRawSignIntentRecord | undefined> {
+  const { quorum } = request;
+  if (typeof spec.privy.listIntentPage !== "function" || quorum === undefined) {
+    return undefined;
+  }
+  const hash = request.payloadHex.toLowerCase().replace(/^0x/u, "");
+  const matches: PrivyRawSignIntentRecord[] = [];
+  let cursor: string | undefined;
+  for (let pages = 0; pages < MAX_REUSE_PAGES; pages += 1) {
+    let page: Awaited<ReturnType<typeof listIntentPage>>;
+    try {
+      page = await listIntentPage(
+        spec,
+        {
+          resourceId: request.walletId,
+          status: "pending",
+          intentType: "RAW_SIGN",
+          ...(cursor !== undefined ? { cursor } : {}),
+        },
+        signal,
+      );
+    } catch {
+      throwIfAborted(signal, "raw-sign");
+      return undefined;
+    }
+    for (const record of page.intents) {
+      if (
+        record.intentType === "RAW_SIGN" &&
+        record.walletId === request.walletId &&
+        record.status === "pending" &&
+        record.hashHex.toLowerCase().replace(/^0x/u, "") === hash &&
+        Math.abs(record.expiresAtMs - request.expiresAtMs) <=
+          PRIVY_INTENT_EXPIRY_SKEW_MS &&
+        record.expiresAtMs > request.nowMs &&
+        record.approvals.some((entry) => openedUnder(entry, quorum))
+      ) {
+        matches.push(record);
+      }
+    }
+    if (page.next === undefined) break;
+    cursor = page.next;
+  }
+  const approved = (record: PrivyRawSignIntentRecord) =>
+    record.approvals.reduce((sum, entry) => sum + entry.approved, 0);
+  return matches.sort(
+    (a, b) => approved(b) - approved(a) || b.createdAtMs - a.createdAtMs,
+  )[0];
+}
+
+/** Was this approval entry the quorum's: the same threshold and exactly its members (users canonical, keys as SPKI)? */
+export function openedUnder(
+  entry: PrivyIntentApproval,
+  quorum: PrivyKeyQuorumOwner,
+): boolean {
+  if (
+    entry.memberUserIds === undefined ||
+    entry.memberAuthorizationPublicKeysDer === undefined ||
+    entry.threshold !== quorum.threshold
+  ) {
+    return false;
+  }
+  const same = (left: readonly string[], right: readonly string[]) => {
+    const a = new Set(left);
+    const b = new Set(right);
+    return a.size === b.size && [...a].every((item) => b.has(item));
+  };
+  const key = (value: string) => canonicalP256Spki(value) ?? value;
+  return (
+    same(
+      entry.memberUserIds.map(canonicalPrivyUserId),
+      quorum.userIds.map(canonicalPrivyUserId),
+    ) &&
+    same(
+      entry.memberAuthorizationPublicKeysDer.map(key),
+      quorum.authorizationPublicKeysDer.map(key),
+    )
+  );
 }
 
 /**

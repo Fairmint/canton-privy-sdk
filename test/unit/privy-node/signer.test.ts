@@ -555,6 +555,79 @@ describe("createPrivyCantonSigner: a key-quorum wallet", () => {
   });
 });
 
+describe("createPrivyCantonSigner: a retried quorum signature", () => {
+  async function retrySetup() {
+    const s = await setup();
+    let at = Date.now();
+    const signerOf = async () => {
+      const alice = await s.api.addUser("alice");
+      const quorum = await s.client.keyQuorums().create({
+        user_ids: [alice.userId],
+        authorization_threshold: 1,
+        display_name: "org",
+      });
+      const wallet = await s.client.wallets().create({
+        chain_type: "canton",
+        external_id: "org-wallet",
+        owner_id: quorum.id,
+        policy_ids: ["policy-1"],
+        idempotency_key: "org-wallet-1",
+      });
+      const signer = await createPrivyCantonSigner({
+        client: s.client,
+        authorizationKey: s.app.privateKey,
+        wallet: { walletId: wallet.id },
+        policy: allowPolicy(),
+        participantId: TEST_PARTICIPANT_UID,
+        now: () => at,
+      });
+      if (signer.kind !== "quorum") throw new Error("expected a quorum signer");
+      return signer;
+    };
+    const signer = await signerOf();
+    const tx = await buildPreparedTransaction({
+      partyId: s.key.partyId,
+      commandId: "cmd-retry",
+    });
+    const sign = async () => {
+      const pending = await signer.signPreparedTransaction({
+        preparedTransaction: tx.preparedTransaction,
+        preparedTransactionHash: tx.preparedTransactionHashHex,
+        hashingSchemeVersion: tx.hashingSchemeVersion,
+      });
+      if (pending.status !== "pending") throw new Error("not pending");
+      return pending.intentId;
+    };
+    return { ...s, sign, later: (ms: number) => (at += ms) };
+  }
+
+  it("reuses the pending intent for the same hash and expiry instead of opening another", async () => {
+    const s = await retrySetup();
+    const first = await s.sign();
+    await expect(s.sign()).resolves.toBe(first);
+    expect(s.rawSigns()).toHaveLength(1);
+  });
+
+  it("opens another for another expiry, or when the open one was opened under other signers", async () => {
+    const s = await retrySetup();
+    const first = await s.sign();
+    // A later retry asks for a later expiry (beyond the 30-second skew): another intent.
+    s.later(60_000);
+    const second = await s.sign();
+    expect(second).not.toBe(first);
+    await expect(s.sign()).resolves.toBe(second);
+    // The open one was opened under another quorum (Privy lists its members from then): never reused.
+    const intent = s.api.intents.get(second)!;
+    s.api.intents.set(second, {
+      ...intent,
+      members: { threshold: 1, userIds: ["did:privy:mallory"], keys: [] },
+    });
+    const third = await s.sign();
+    expect([first, second]).not.toContain(third);
+    expect(s.rawSigns()).toHaveLength(3);
+  });
+});
+
 describe("the same Privy wallet, app-side and as a signer", () => {
   it("signs for the party the server wallet onboarded, through createPrivyCantonSigner and serverWallet().signer()", async () => {
     const s = await setup();
