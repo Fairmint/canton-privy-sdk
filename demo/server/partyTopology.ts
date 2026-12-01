@@ -4,7 +4,7 @@
  * it), so the SDK's backend can bind and recompute it as it does a participant's. Browser-safe (WebCrypto only).
  */
 import { TopologyTransaction } from "@canton-network/core-ledger-proto";
-import { base64ToBytes, bytesToBase64 } from "@fairmint/canton-privy-sdk";
+import { base64ToBytes, bytesToBase64 } from "../src/base64.js";
 
 /** The simulated participant every party is hosted on. */
 export const SIM_PARTICIPANT_UID = `simulated-participant::1220${"5a".repeat(32)}`;
@@ -45,15 +45,15 @@ async function cantonHash(
   return [0x12, 0x20, ...new Uint8Array(digest)];
 }
 
-/** The topology generate-topology returns for the party `partyId` of the Ed25519 key `publicKeyBase64` (raw or DER). */
+/** The topology generate-topology returns for the party `partyId` of the Ed25519 key `publicKeyDer` (raw or DER). */
 export async function encodePartyTopology(input: {
   readonly partyId: string;
-  readonly publicKeyBase64: string;
+  readonly publicKeyDer: string;
 }): Promise<{
   readonly multiHashHex: string;
   readonly topologyTransactions: string[];
 }> {
-  const key = base64ToBytes(input.publicKeyBase64);
+  const key = base64ToBytes(input.publicKeyDer);
   const der =
     key.length === 32 ? Uint8Array.from([...ED25519_SPKI_PREFIX, ...key]) : key;
   const data = TopologyTransaction.toBinary(

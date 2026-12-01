@@ -1,6 +1,6 @@
 /**
  * An in-memory stand-in for the Canton participant the app server hosts its parties on: the ledger ports the SDK's
- * CIP-0103 backend calls (`CantonPrivyCip103Ledger` and `CantonPrivyPartyLedger`). Browser-safe (WebCrypto only), so
+ * CIP-0103 backend calls (`CantonLedgerPort` and `CantonPartyPort`). Browser-safe (WebCrypto only), so
  * the static build runs the same simulation in the page.
  *
  * It keeps active contracts with explicit stakeholders, so a party reads only what it is a stakeholder of, and it
@@ -10,13 +10,13 @@
  * controller", no topology beyond what onboarding generates (`partyTopology.ts`).
  */
 import {
-  type CantonPrivyCip103Command,
-  type CantonPrivyCip103DisclosedContract,
+  type Cip103Command,
+  type Cip103DisclosedContract,
 } from "@fairmint/canton-privy-sdk";
 import type {
-  CantonPrivyCip103Ledger,
-  CantonPrivyCip103Read,
-  CantonPrivyPartyLedger,
+  CantonLedgerPort,
+  CantonLedgerRead,
+  CantonPartyPort,
 } from "@fairmint/canton-privy-sdk/server";
 import {
   formatDecimalUnits,
@@ -56,7 +56,7 @@ export type SimulationControlMode = "browser" | "managed";
 export interface SimulationParty {
   readonly partyId: string;
   readonly partyHint: string;
-  readonly publicKeyBase64: string;
+  readonly publicKeyDer: string;
   readonly controlMode: SimulationControlMode;
   readonly createdAt: string;
 }
@@ -93,10 +93,7 @@ export class SimulationHttpError extends Error {
 }
 
 /** The `CreateCommand` of a note, as the browser and the managed provider send it. */
-export function noteCommand(
-  partyId: string,
-  text: string,
-): CantonPrivyCip103Command {
+export function noteCommand(partyId: string, text: string): Cip103Command {
   return {
     CreateCommand: {
       templateId: NOTE_TEMPLATE_ID,
@@ -107,7 +104,7 @@ export function noteCommand(
 
 /** The note's owner and text, if `command` is a note `CreateCommand`, or null. */
 export function readNoteCommand(
-  command: CantonPrivyCip103Command,
+  command: Cip103Command,
 ): { readonly owner: string; readonly text: string } | null {
   const create = command.CreateCommand;
   const args = create?.["createArguments"];
@@ -162,7 +159,7 @@ type Plan =
 interface PreparedPayload {
   readonly partyId: string;
   readonly commandId: string;
-  readonly command: CantonPrivyCip103Command;
+  readonly command: Cip103Command;
   readonly disclosedContractIds: readonly string[];
 }
 
@@ -191,7 +188,7 @@ export class SimulationLedger {
     string,
     { readonly updateId: string; readonly completionOffset: number }
   >();
-  readonly #isManagedKey: (publicKeyBase64: string) => boolean;
+  readonly #isManagedKey: (publicKeyDer: string) => boolean;
   #offset = 0;
   #prepared = 0;
   #operations = 0;
@@ -202,7 +199,7 @@ export class SimulationLedger {
     options: {
       readonly now?: () => number;
       /** Whether a (DER) key is a managed wallet's, so its party shows as managed. */
-      readonly isManagedKey?: (publicKeyBase64: string) => boolean;
+      readonly isManagedKey?: (publicKeyDer: string) => boolean;
     } = {},
   ) {
     this.#now = options.now ?? Date.now;
@@ -210,7 +207,7 @@ export class SimulationLedger {
     this.#seed();
   }
 
-  readonly transactions: CantonPrivyCip103Ledger = {
+  readonly transactions: CantonLedgerPort = {
     prepareSubmission: async (input) => {
       // Validated here (-32000 / -32001) and again, against the then-active contracts, at execution (-32003).
       this.#plan(
@@ -279,7 +276,7 @@ export class SimulationLedger {
     read: async (input) => this.#read(input),
   };
 
-  readonly parties: CantonPrivyPartyLedger = {
+  readonly parties: CantonPartyPort = {
     participantId: async () => SIM_PARTICIPANT_UID,
     generateTopology: async (input) => {
       this.#prepared += 1;
@@ -290,7 +287,7 @@ export class SimulationLedger {
         partyId,
         ...(await encodePartyTopology({
           partyId,
-          publicKeyBase64: input.publicKeyBase64,
+          publicKeyDer: input.publicKeyDer,
         })),
       };
     },
@@ -300,8 +297,8 @@ export class SimulationLedger {
       this.#parties.set(input.partyId, {
         partyId: input.partyId,
         partyHint: input.partyHint,
-        publicKeyBase64: input.publicKeyBase64,
-        controlMode: this.#isManagedKey(input.publicKeyBase64)
+        publicKeyDer: input.publicKeyDer,
+        controlMode: this.#isManagedKey(input.publicKeyDer)
           ? "managed"
           : "browser",
         createdAt: new Date(this.#now()).toISOString(),
@@ -572,8 +569,8 @@ export class SimulationLedger {
   /** What `command` would do as `partyId`, or a refusal: -32000 while preparing, -32003 at execution. */
   #plan(
     partyId: string,
-    command: CantonPrivyCip103Command,
-    disclosed: readonly CantonPrivyCip103DisclosedContract[],
+    command: Cip103Command,
+    disclosed: readonly Cip103DisclosedContract[],
     phase: Phase,
   ): Plan {
     const note = readNoteCommand(command);
@@ -677,7 +674,7 @@ export class SimulationLedger {
     partyId: string,
     factoryCid: unknown,
     args: Record<string, unknown>,
-    disclosed: readonly CantonPrivyCip103DisclosedContract[],
+    disclosed: readonly Cip103DisclosedContract[],
     phase: Phase,
   ): Plan {
     // The factory is the registrar's, so the party sees it only through the registry's disclosure.
@@ -813,7 +810,7 @@ export class SimulationLedger {
     }
   }
 
-  async #read(input: CantonPrivyCip103Read): Promise<unknown> {
+  async #read(input: CantonLedgerRead): Promise<unknown> {
     if (input.resource === "/v2/state/ledger-end") {
       return { offset: this.#offset };
     }

@@ -11,26 +11,27 @@ import {
   normalizeEd25519PublicKeyForCanton,
 } from "@fairmint/canton-protocol/party";
 
-import { CantonPrivyError, base64ToBytes } from "../index.js";
+import { base64ToBytes } from "../core/encoding.js";
+import { CantonPrivyError } from "../core/errors.js";
 
 /**
  * The raw 32-byte key of a raw or DER Ed25519 public key in base64, refusing a non-canonical, off-curve or small-order
  * key as `INVALID_SIGNING_REQUEST`.
  */
-export function decodeCantonPublicKey(publicKeyBase64: string): Uint8Array {
-  const bytes = base64ToBytes(publicKeyBase64);
+export function decodeCantonPublicKey(publicKeyDer: string): Uint8Array {
+  const bytes = base64ToBytes(publicKeyDer);
   return withInputErrors(() => decodeEd25519PublicKey(bytes));
 }
 
 /** The Canton fingerprint (`1220…`, 68 lowercase hex characters) of a raw or DER Ed25519 public key in base64. */
-export function cantonPublicKeyFingerprint(publicKeyBase64: string): string {
-  const bytes = base64ToBytes(publicKeyBase64);
+export function cantonPublicKeyFingerprint(publicKeyDer: string): string {
+  const bytes = base64ToBytes(publicKeyDer);
   return withInputErrors(() => fingerprintEd25519PublicKey(bytes));
 }
 
 /** Canton's DER X.509 SubjectPublicKeyInfo encoding (standard base64) of a raw or DER Ed25519 public key in base64. */
-export function canonicalCantonPublicKey(publicKeyBase64: string): string {
-  const bytes = base64ToBytes(publicKeyBase64);
+export function canonicalCantonPublicKey(publicKeyDer: string): string {
+  const bytes = base64ToBytes(publicKeyDer);
   return withInputErrors(() => normalizeEd25519PublicKeyForCanton(bytes));
 }
 

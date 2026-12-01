@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import type { CantonPrivyCip103Provider } from "@fairmint/canton-privy-sdk/browser";
+import type { Cip103Provider } from "@fairmint/canton-privy-sdk/browser";
 
 import { noteCommand } from "../server/simulationService.js";
 
@@ -30,7 +30,7 @@ export function ProviderPanel({
   /** The party exists and the provider is being (re)built, e.g. after an approval-mode change. */
   readonly connecting: boolean;
   readonly partyId: string | null;
-  readonly provider: CantonPrivyCip103Provider | null;
+  readonly provider: Cip103Provider | null;
   readonly run: RunAction;
 }) {
   const [note, setNote] = useState("This note was signed through the SDK.");
@@ -63,10 +63,10 @@ export function ProviderPanel({
         <div>
           <h2>The CIP-0103 provider</h2>
           <p>
-            <code>createCantonPrivyCip103Provider</code> with the user-signed
-            wallet: the standard Canton dApp API. Reads go through the backend,
-            pinned to your party; a write is prepare, your approval, the
-            verified signature, execute.
+            <code>createCantonPrivyProvider</code> with the user wallet: the
+            standard Canton dApp API. Reads go through the backend, pinned to
+            your party; a write is prepare, your approval, the verified
+            signature, execute.
           </p>
         </div>
       </div>

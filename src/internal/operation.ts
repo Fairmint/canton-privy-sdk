@@ -4,13 +4,15 @@
  */
 import { z } from "zod";
 
+import { CantonPrivyError } from "../core/errors.js";
 import {
-  CantonPrivyError,
+  PROTOCOL_VERSION,
+  RPC_PROTOCOL,
   type CantonPrivyOperationReceipt,
   type CantonPrivyPreparedOperation,
-} from "../index.js";
+} from "../core/wire.js";
 import {
-  CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH,
+  MAX_BINDING_TOKEN_LENGTH,
   boundedIdentifierSchema,
   contextValueSchema,
   fingerprintSchema,
@@ -22,25 +24,21 @@ import {
 
 const cantonPrivyPreparedOperationSchema = z
   .object({
-    protocol: z.literal("canton-privy"),
-    version: z.literal(1),
+    protocol: z.literal(RPC_PROTOCOL),
+    version: z.literal(PROTOCOL_VERSION),
     audience: boundedIdentifierSchema,
     operationId: boundedIdentifierSchema,
     requestId: boundedIdentifierSchema,
     purpose: purposeSchema,
     partyId: boundedIdentifierSchema,
-    publicKeyBase64: publicKeySchema,
+    publicKeyDer: publicKeySchema,
     publicKeyFingerprint: fingerprintSchema,
     synchronizerId: boundedIdentifierSchema,
     payloadHex: payloadHexSchema,
     payloadBase64: z.string().trim().min(1).max(131_072),
     issuedAt: timestampSchema,
     expiresAt: timestampSchema,
-    bindingToken: z
-      .string()
-      .trim()
-      .min(1)
-      .max(CANTON_PRIVY_MAX_BINDING_TOKEN_LENGTH),
+    bindingToken: z.string().trim().min(1).max(MAX_BINDING_TOKEN_LENGTH),
     context: z.record(z.string(), contextValueSchema).optional(),
   })
   .strict();
@@ -69,7 +67,7 @@ export function parseCantonPrivyPreparedOperation(
       requestId: parsed.requestId,
       purpose: parsed.purpose,
       partyId: parsed.partyId,
-      publicKeyBase64: parsed.publicKeyBase64,
+      publicKeyDer: parsed.publicKeyDer,
       publicKeyFingerprint: parsed.publicKeyFingerprint,
       synchronizerId: parsed.synchronizerId,
       payloadHex: parsed.payloadHex,

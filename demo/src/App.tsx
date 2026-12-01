@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { normalizeEd25519PublicKeyForCanton } from "@fairmint/canton-protocol/party";
 import {
-  createCantonPrivyCip103Provider,
+  createCantonPrivyProvider,
   onboardCantonPrivyParty,
-  type CantonPrivyCip103Provider,
+  type Cip103Provider,
 } from "@fairmint/canton-privy-sdk/browser";
 import { createWallet, type Wallet } from "@fairmint/canton-node-sdk/wallets";
 
@@ -50,7 +50,7 @@ interface LatestResult {
 /** The provider and the token wallet over it, for one party, key and simulation generation. */
 interface Connection {
   readonly partyId: string;
-  readonly provider: CantonPrivyCip103Provider;
+  readonly provider: Cip103Provider;
   readonly tokenWallet: Wallet;
 }
 
@@ -114,15 +114,15 @@ export function App() {
 
   // The browser party is the one whose key is the current wallet's (a rotated key has no party yet).
   const browserParty = useMemo(() => {
-    if (!wallet.publicKeyBase64) return undefined;
-    const key = normalizeEd25519PublicKeyForCanton(wallet.publicKeyBase64);
+    if (!wallet.publicKeyDer) return undefined;
+    const key = normalizeEd25519PublicKeyForCanton(wallet.publicKeyDer);
     return [...state.parties]
       .reverse()
       .find(
         (party) =>
-          party.controlMode === "browser" && party.publicKeyBase64 === key,
+          party.controlMode === "browser" && party.publicKeyDer === key,
       );
-  }, [state.parties, wallet.publicKeyBase64]);
+  }, [state.parties, wallet.publicKeyDer]);
   const managedParty = useMemo(
     () =>
       [...state.parties]
@@ -140,12 +140,12 @@ export function App() {
     const userWallet = wallet.wallet;
     if (!userWallet || !browserPartyId) return;
     let live = true;
-    void createCantonPrivyCip103Provider({
+    void createCantonPrivyProvider({
       wallet: userWallet,
       audience: SIMULATION_AUDIENCE,
       partyId: browserPartyId,
       networkId: SIMULATION_NETWORK_ID,
-      backend: backend.client,
+      transport: backend.client,
     }).then(
       (provider) => {
         if (!live) return;
@@ -210,7 +210,7 @@ export function App() {
           const party = await onboardCantonPrivyParty({
             wallet: userWallet,
             audience: SIMULATION_AUDIENCE,
-            backend: backend.client,
+            transport: backend.client,
             requestId: action.requestId,
             partyHint: action.partyHint,
           });
@@ -373,7 +373,7 @@ export function App() {
           <div className="mode-tabs" aria-label="Wallet kind">
             <ModeTab
               active={mode === "browser"}
-              description="user-signed: the user approves every signature"
+              description="user: the user approves every signature"
               label="Browser approval"
               onClick={() => {
                 setMode("browser");
@@ -382,7 +382,7 @@ export function App() {
             />
             <ModeTab
               active={mode === "managed"}
-              description="privy-managed: an explicit server policy signs"
+              description="server: an explicit server policy signs"
               label="Managed backend"
               onClick={() => {
                 setMode("managed");
@@ -446,10 +446,10 @@ export function App() {
                   title="Create the party"
                   copy={
                     mode === "browser"
-                      ? "onboardCantonPrivyParty (user-signed), the one call outside CIP-0103: the backend prepares the party topology, the user approves it in the app's dialog, Privy raw-signs its hash."
+                      ? "onboardCantonPrivyParty (user), the one call outside CIP-0103: the backend prepares the party topology, the user approves it in the app's dialog, Privy raw-signs its hash."
                       : backend.managed
-                        ? "privy-managed: the server finds or creates an in-memory managed wallet, and its policy approves the prepared topology before Privy signs."
-                        : "privy-managed wallets are server-only, so this static build cannot run them. Run the local server (npm --prefix demo run dev)."
+                        ? "server: the server finds or creates an in-memory managed wallet, and its policy approves the prepared topology before Privy signs."
+                        : "server wallets are server-only, so this static build cannot run them. Run the local server (npm --prefix demo run dev)."
                   }
                 />
 
@@ -545,7 +545,7 @@ export function App() {
                   />
                   <p className="quiet-copy">
                     A managed wallet has no approval UI; the Privy policy plus
-                    your authorizeCommand are the consent.
+                    your command policy are the consent.
                   </p>
                   {managedParty ? null : (
                     <div className="empty-callout">

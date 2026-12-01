@@ -1,0 +1,247 @@
+/** `createCantonPrivyServer`'s options, the server it returns, and the types they take. */
+
+import { PRIVY_INTENT_MAX_TTL_MS } from "../../core/privy-limits.js";
+import type { Cip103Account } from "../../core/cip103-types.js";
+import type { CantonPrivyErrorCategory } from "../../core/errors.js";
+import type {
+  CantonPrivyOperation,
+  CantonPrivyOrganizationOperationKind,
+  CantonPrivyPolicy,
+} from "../../core/policy-types.js";
+import type { CantonPrivyRpcRequest } from "../../core/wire.js";
+import { MAX_PREPARED_TTL_MS } from "../../internal/lifetime.js";
+import type { CantonPrivyServerWallet } from "../managed/facade.js";
+import type {
+  CantonPrivyServerWalletAdapter,
+  CantonPrivyServerWalletSpec,
+  PrivyKeyQuorumOwner,
+} from "../managed/types.js";
+import type {
+  CantonPrivyOrganization,
+  CantonPrivyOrganizationSpec,
+} from "../organization/facade.js";
+import type { CantonPrivyRateLimiter } from "../rate-limit.js";
+import type {
+  CantonHashingScheme,
+  CantonLedgerPort,
+  CantonPartyPort,
+} from "./ports.js";
+import type { CantonPrivyReplayStore } from "./replay-store.js";
+
+/** One answer of the server's RPC: the HTTP status and the JSON body (`handle` sends exactly these). */
+export interface CantonPrivyRpcResponse {
+  readonly status: number;
+  readonly body:
+    | { readonly result: unknown }
+    | {
+        readonly error: {
+          readonly code: number;
+          readonly message: string;
+          readonly data?: unknown;
+        };
+      };
+}
+
+/**
+ * The server's RPC without the `writes` gate or the HTTP checks: what the server-wallet and organization facades call
+ * in process. Internal.
+ */
+export interface CantonPrivyBackend<TAuth> {
+  /**
+   * Handle one JSON body for the caller `auth`. `signal` (optional) is the caller's request: the party listing stops
+   * waiting on the ledger once it aborts, and the `allocate` hook receives it.
+   */
+  readonly handle: (
+    body: unknown,
+    auth: TAuth,
+    options?: { readonly signal?: AbortSignal },
+  ) => Promise<CantonPrivyRpcResponse>;
+}
+
+/**
+ * The longest an organization operation may wait for approval: Canton's default `preparationTimeRecordTimeTolerance`,
+ * 24 hours, past which the synchronizer refuses a prepared transaction however it was signed.
+ */
+export const ORGANIZATION_MAX_TTL_MS = MAX_PREPARED_TTL_MS;
+
+/**
+ * The longest an organization's party proposal may wait for approval: 72 hours, the backend's default and maximum
+ * `organization.maxPartyTtlMs`. Canton sets no deadline between generating an external party's topology and allocating
+ * it (the topology is a serial-1 `Replace` transaction with no timestamp; `allocateExternalParty` checks only that
+ * serial and the synchronizer's protocol version), so the bound is how long Privy's intent may stay open: Privy refused
+ * a 7-day `request_expiry` on DevNet and honoured 72 hours ({@link PRIVY_INTENT_MAX_TTL_MS}).
+ */
+export const ORGANIZATION_PARTY_MAX_TTL_MS = PRIVY_INTENT_MAX_TTL_MS;
+
+/** What the server's `onError` receives for each error it answers. */
+export interface CantonPrivyServerErrorEvent {
+  /** The operation, once the request named a known one. */
+  readonly op?: CantonPrivyOperation;
+  /** The claimed account's party, once the request named one. */
+  readonly partyId?: string;
+  /** The CIP-0103 code and message the response carries. */
+  readonly code: number;
+  readonly message: string;
+  /** The HTTP status `handle` answers with (`call` answers the same `status`). */
+  readonly status: number;
+  readonly category?: CantonPrivyErrorCategory;
+  readonly cantonErrorId?: string;
+  /** The caller, as `subjectOf` names it, when it names one. */
+  readonly subject?: string;
+  /** What threw, when something did (the ledger port, a policy hook, `authenticate`). Server logs only. */
+  readonly cause?: unknown;
+}
+
+/**
+ * Added to the backend's `ttlMs` for the ledger's command deduplication period: allowance for clock skew between the
+ * instances that issue and verify a binding token and the participant. The participant's maximum deduplication
+ * duration (Canton's default is 7 days) must stay above `ttlMs` plus this.
+ */
+export const DEDUPLICATION_MARGIN_MS = 5 * 60_000;
+
+/**
+ * How far a prepared transaction's `preparationTime` may lie outside the backend's prepare call (before the request,
+ * after the answer): the allowance for clock skew between the backend and the participant.
+ */
+export const CLOCK_SKEW_MS = 5 * 60_000;
+
+/** The server's organization (key-quorum wallet) support. */
+export interface CantonPrivyServerOrganizationOptions<TCaller> {
+  /**
+   * The organization's signers as the app declares them now: the same key quorum the wallet spec's `keyQuorum` carries
+   * for `account` (the organization's party; for a party proposal, the party to create). The server's own record of
+   * whose approval an operation needs: an organization `prepare` or `prepareParty` keeps a digest of it in the binding
+   * token, and `execute` and `allocateParty` ask again before the replay claim. An operation prepared under other
+   * signers is then closed (claimed, so it can never execute) and refused with `submitted: false` (-32000,
+   * `data.superseded: true`); one already claimed is -32002. A throw or an answer that is not a valid key quorum
+   * refuses the call (-32603, `submitted: false`) and leaves the operation unclaimed.
+   */
+  readonly keyQuorum: (input: {
+    readonly caller: TCaller;
+    readonly account: Cip103Account;
+    readonly kind: CantonPrivyOrganizationOperationKind;
+  }) => PrivyKeyQuorumOwner | Promise<PrivyKeyQuorumOwner>;
+  /**
+   * The longest lifetime an organization `prepare` may ask for, so that several people can approve one prepared
+   * operation. Defaults to and at most {@link ORGANIZATION_MAX_TTL_MS} (24 hours); at least 15 minutes. A token-wallet
+   * command's own `executeBefore` and (under hashing scheme V3) the prepared transaction's `maxRecordTime` shorten it.
+   * Every execute deduplicates for the operation's whole lifetime, so the participant's maximum deduplication duration
+   * (7 days by default) must stay above it plus 5 minutes.
+   */
+  readonly maxTtlMs?: number;
+  /**
+   * The longest lifetime an organization's party proposal may ask for. Defaults to and at most
+   * {@link ORGANIZATION_PARTY_MAX_TTL_MS} (72 hours, Privy's longest verified intent expiry); at least 15 minutes. A party proposal needs `parties` too.
+   */
+  readonly maxPartyTtlMs?: number;
+}
+
+/** {@link createCantonPrivyServer}'s options. */
+export interface CantonPrivyServerOptions<TCaller> {
+  /** The ledger port: prepare, execute and the reads the server forwards. */
+  readonly ledger: CantonLedgerPort;
+  /**
+   * The party port. With it, party onboarding (`listParties`, `findParty`, `prepareParty`, `allocateParty`) is offered;
+   * without it those ops are -32601.
+   */
+  readonly parties?: CantonPartyPort;
+  /** The binding audience; the browser's providers pass the same value. */
+  readonly audience: string;
+  /** `canton:<name>`, for example `canton:devnet`: the browser provider's `networkId`, which `GET` answers. */
+  readonly networkId: string;
+  /** At least 32 bytes of secret key material, shared by every instance that verifies submissions. */
+  readonly secret: string | Uint8Array;
+  /**
+   * Authenticates an HTTP request (for example the Privy access token in its `authorization` header) and returns the
+   * caller, or null to refuse it (401). The body is already read when it is called: read headers only. What it throws
+   * reaches `onError` as `cause`, so it must never throw an error that quotes the token. Not asked when `handle` is
+   * given a `caller`; without it, `handle` answers 401 unless it is.
+   */
+  readonly authenticate?: (request: Request) => Promise<TCaller | null>;
+  /**
+   * Names the caller: the rate-limit key and `onError`'s `subject`. Return a stable ID (for example the Privy DID),
+   * never a token. Defaults to `caller.subject` when the caller is an object with a string `subject`. `handle` refuses a
+   * caller it cannot name (401).
+   */
+  readonly subjectOf?: (caller: TCaller) => string;
+  /** Every decision about a caller: who may write, which account it is, and what it may create and submit. */
+  readonly policy: CantonPrivyPolicy<TCaller>;
+  /** Privy's server-wallet API, for `serverWallet` and `organization` (`privyServerWallets(...)` or an adapter). */
+  readonly privy?: CantonPrivyServerWalletAdapter;
+  /**
+   * Organization (key-quorum) wallets: needs `policy.organization.actor` and a shared `replayStore`. Without it, a
+   * `prepare` that names `organization` is refused (-32602) and `organizationAction` is -32601.
+   */
+  readonly organization?: CantonPrivyServerOrganizationOptions<TCaller>;
+  /**
+   * Defaults to an in-memory store, which covers this process only. Across instances the replay guard is the ledger's
+   * command deduplication, which the ledger port forwards; a port that cannot forward it needs a shared store here.
+   * Required with `organization`: one durable store shared by every instance.
+   */
+  readonly replayStore?: CantonPrivyReplayStore;
+  /** `handle`'s limits; `call` and the facades are not limited. */
+  readonly limits?: {
+    /** Reads (`ledgerApi`, `listParties`, and `findParty` without `onAllocated`) per caller per minute. Defaults to 120. */
+    readonly readsPerMinute?: number;
+    /** Writes per caller per minute. Defaults to 10. */
+    readonly writesPerMinute?: number;
+    /** The largest body accepted. Defaults to 4 MiB; at most 16 MiB. */
+    readonly maxBodyBytes?: number;
+    /** Defaults to an in-memory limiter (one instance). */
+    readonly limiter?: CantonPrivyRateLimiter;
+  };
+  /**
+   * Called for every error the server answers, with the real cause. For the app's server logs only: the cause may name
+   * contracts, parties or URLs, so never send it to the browser. A throwing or async hook is ignored. The event never
+   * holds the caller, the request, its headers or body, a binding token, a signature or the secret.
+   */
+  readonly onError?: (event: CantonPrivyServerErrorEvent) => void;
+  /**
+   * Used when neither the request nor its disclosed contracts name a synchronizer, and for onboarding. Defaults to the
+   * ledger's one connected synchronizer (`ledger.connectedSynchronizers()`), cached for 60 seconds.
+   */
+  readonly synchronizerId?: string | (() => Promise<string>);
+  /**
+   * How long a prepared operation stays signable (approval included). Defaults to 5 minutes (`DEFAULT_PREPARED_TTL_MS`);
+   * at least 1 second and at most 24 hours (`MAX_PREPARED_TTL_MS`). A transaction's expiry is clamped to a transfer's or
+   * burn request's `executeBefore` and to the `maxRecordTime` the prepared transaction carries. Every execute asks the
+   * ledger to deduplicate the command for the longer of `ttlMs` and the operation's own lifetime, plus
+   * {@link DEDUPLICATION_MARGIN_MS}.
+   */
+  readonly ttlMs?: number;
+  /**
+   * The hashing scheme every transaction is prepared and signed under. Defaults to `HASHING_SCHEME_VERSION_V2`; under
+   * `HASHING_SCHEME_VERSION_V3` the server also sends the operation's expiry as `maxRecordTime` and requires the
+   * transaction to carry it.
+   */
+  readonly hashingSchemeVersion?: CantonHashingScheme;
+  /** The largest `maxPageSize` of a paged read. Defaults to 1000; at least 200. */
+  readonly maxPageSize?: number;
+  readonly now?: () => number;
+}
+
+/**
+ * The app's server: one RPC (`handle` over HTTP, `call` in process) and the server-side wallets.
+ *
+ * - `handle(request, { caller? })`: mount it on one route for GET and POST. With `caller`, `authenticate` is skipped
+ *   (for an app that authenticated the request itself).
+ * - `call(body, caller)`: the same RPC without HTTP: the `writes` gate and the policy apply, the limits do not.
+ * - `serverWallet(spec)`, `organization(spec)`: server wallets and organization wallets, acting in process.
+ */
+export interface CantonPrivyServer<TCaller> {
+  handle(
+    request: Request,
+    options?: { readonly caller?: TCaller },
+  ): Promise<Response>;
+  call(
+    body: CantonPrivyRpcRequest,
+    caller: TCaller,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<CantonPrivyRpcResponse>;
+  serverWallet(
+    spec: CantonPrivyServerWalletSpec,
+  ): CantonPrivyServerWallet<TCaller>;
+  organization(
+    spec: CantonPrivyOrganizationSpec,
+  ): CantonPrivyOrganization<TCaller>;
+}

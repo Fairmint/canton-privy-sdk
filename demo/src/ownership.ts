@@ -8,7 +8,7 @@
  * expired, the key's Canton fingerprint must be the party's namespace, and the Ed25519 signature must verify over the
  * message's UTF-8 bytes.
  */
-import { base64ToBytes } from "@fairmint/canton-privy-sdk";
+import { base64ToBytes } from "./base64.js";
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
   buildWalletOwnershipMessage,

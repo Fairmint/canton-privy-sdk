@@ -1,0 +1,388 @@
+/**
+ * The `server` wallet kind's types: a wallet Privy holds and signs with for the server, the Privy adapter the
+ * app passes in, and its records (wallets, key quorums, intents).
+ */
+
+import type { Cip103Account } from "../../core/cip103-types.js";
+import type { CantonPrivySigningIntent } from "../../core/intent.js";
+import { listIntents } from "../organization/intent.js";
+
+export type NonEmptyStrings = readonly [string, ...string[]];
+
+export interface PrivyAuthorizationKeyRef {
+  readonly keyRef: string;
+  readonly publicKeyDer: string;
+}
+
+/**
+ * The wallet record a {@link CantonPrivyServerWalletAdapter} returns from Privy: a Privy `canton` wallet (the adapter refuses
+ * any other chain). Not the provider's wallet config, which is {@link CantonPrivyServerWalletSpec}.
+ */
+export interface PrivyServerWalletRecord {
+  readonly walletId: string;
+  readonly externalId: string;
+  /** Privy's `address`: the key's Canton fingerprint (checked exactly). */
+  readonly address: string;
+  /**
+   * The wallet's Ed25519 key, raw or DER base64. Privy's `public_key` is hex (`00` and the 32-byte key):
+   * `privyCantonPublicKeyToDer(wallet.public_key)` (root entry) converts it.
+   */
+  readonly publicKeyDer: string;
+  /**
+   * The owner when it is one P-256 authorization key (the app's): its SPKI DER, base64. Absent for a wallet owned by a
+   * key quorum ({@link ownerKeyQuorum}). Exactly one of the two.
+   */
+  readonly ownerAuthorizationPublicKeyDer?: string;
+  /** The owner when it is a Privy key quorum (an organization wallet): Privy's `owner_id` quorum, read with its members. */
+  readonly ownerKeyQuorum?: PrivyKeyQuorumRecord;
+  /**
+   * Privy's `additional_signers` (their `signer_id`s), `[]` when there are none. Required for every wallet: a signer can
+   * sign without the owner, so the set must be exactly the configured one.
+   */
+  readonly additionalSignerIds: readonly string[];
+  readonly policyIds: NonEmptyStrings;
+}
+
+/**
+ * The key quorum an organization wallet must be owned by (`wallet.keyQuorum`): Privy's quorum ID, its m-of-n
+ * threshold, and every member, exactly. Nested quorums are not supported.
+ */
+export interface PrivyKeyQuorumOwner {
+  /** Privy's key quorum ID (the wallet's `owner_id`). */
+  readonly keyQuorumId: string;
+  /** How many members must approve each signature (Privy's `authorization_threshold`). */
+  readonly threshold: number;
+  /** The Privy user IDs (DIDs) that are members. */
+  readonly userIds: readonly string[];
+  /** The P-256 authorization keys that are members, SPKI DER base64 (the app's own key, when it is one). */
+  readonly authorizationPublicKeysDer: readonly string[];
+}
+
+/** A key quorum as Privy reports it (`key-quorums.get`): {@link PrivyKeyQuorumOwner} plus any nested quorums. */
+export interface PrivyKeyQuorumRecord extends PrivyKeyQuorumOwner {
+  /** Privy's `key_quorum_ids`. Must be empty: a nested quorum's members cannot be checked here. */
+  readonly nestedKeyQuorumIds?: readonly string[];
+}
+
+/** The approvals a synchronous key-quorum signature carries, beyond the app's own key. */
+export interface PrivyKeyQuorumApprovals {
+  /**
+   * Members approving with their Privy access token (JWT), which Privy exchanges for their signing key. `userId` must
+   * be a member; the JWT goes to the adapter's `rawSign` only, never into an error or event.
+   */
+  readonly users?: readonly {
+    readonly userId: string;
+    readonly jwt: string;
+  }[];
+}
+
+/** The status of a Privy intent (`intents.get`). */
+export type PrivyIntentStatus =
+  | "pending"
+  | "processing"
+  | "executed"
+  | "failed"
+  | "expired"
+  | "rejected"
+  | "dismissed";
+
+/**
+ * One quorum Privy asks to approve an intent (`authorization_details`): its threshold, how many of its members approved
+ * so far, and which. The core counts `signedUserIds` and `signedAuthorizationPublicKeysDer` against the wallet's
+ * current key quorum before it executes a signed intent, so an adapter must report them (empty when nobody signed).
+ */
+export interface PrivyIntentApproval {
+  readonly threshold: number;
+  readonly approved: number;
+  /** The key quorum this entry is, when Privy names it (the wallet's owner quorum or one of its additional signers). */
+  readonly keyQuorumId?: string;
+  /**
+   * The user members that approved (a numeric `signed_at`), as Privy names them: an intent's `authorization_details`
+   * names a user without `did:privy:` (seen live on DevNet), the quorum with it. The core compares both forms as one.
+   */
+  readonly signedUserIds: readonly string[];
+  /** The key members that approved (a `signed_at`), P-256 SPKI DER base64. */
+  readonly signedAuthorizationPublicKeysDer: readonly string[];
+}
+
+/** A Privy raw-sign intent, as a {@link CantonPrivyServerWalletAdapter} maps Privy's `RawSignIntentResponse`. */
+export interface PrivyRawSignIntentRecord {
+  /** `intent_id`. */
+  readonly intentId: string;
+  readonly intentType: "RAW_SIGN";
+  /** `resource_id`: the wallet the intent signs with. */
+  readonly walletId: string;
+  /** `request_details.body.params.hash`, hex (with or without `0x`): the exact bytes the wallet signs. */
+  readonly hashHex: string;
+  readonly status: PrivyIntentStatus;
+  /** `expires_at`, milliseconds since the epoch. */
+  readonly expiresAtMs: number;
+  /** `created_at`, milliseconds since the epoch. */
+  readonly createdAtMs: number;
+  /** `action_result.response_body.data.signature` once `executed`. */
+  readonly signatureHex?: string;
+  /**
+   * `action_result.status_code` once Privy ran the request (`executed` or `failed`). A `failed` intent with a 400 is
+   * Privy's policy for the wallet refusing the signature (seen live on DevNet): `PRIVY_POLICY_DENIED`, never transient.
+   */
+  readonly actionStatusCode?: number;
+  /**
+   * `authorization_details`, per quorum, with who signed. Required: a signed intent executes only once the core counted
+   * these against the wallet's current signers, and an answer without them is `PRIVY_INVALID_RESPONSE`.
+   */
+  readonly approvals: readonly PrivyIntentApproval[];
+}
+
+/**
+ * A Privy key-quorum update intent (`intent_type: "KEY_QUORUM"`, a `PATCH` of the quorum), as a
+ * {@link CantonPrivyServerWalletAdapter} maps Privy's `KeyQuorumUpdateIntentResponse`. A key-quorum delete intent is a
+ * {@link PrivyOtherIntentRecord}.
+ */
+export interface PrivyKeyQuorumUpdateIntentRecord {
+  readonly intentId: string;
+  readonly intentType: "KEY_QUORUM";
+  /** `resource_id`: the key quorum the intent updates. */
+  readonly keyQuorumId: string;
+  /**
+   * `request_details.body`: the fields the update sets (`authorization_threshold`, `user_ids`, `public_keys`,
+   * `key_quorum_ids`, `display_name`). A field the body does not carry is absent here.
+   */
+  readonly update: {
+    readonly threshold?: number;
+    readonly userIds?: readonly string[];
+    /** P-256 SPKI DER base64. */
+    readonly authorizationPublicKeysDer?: readonly string[];
+    readonly nestedKeyQuorumIds?: readonly string[];
+    readonly displayName?: string;
+  };
+  readonly status: PrivyIntentStatus;
+  /** `expires_at`, milliseconds since the epoch. */
+  readonly expiresAtMs: number;
+  /** `created_at`, milliseconds since the epoch. */
+  readonly createdAtMs: number;
+  /** `action_result.status_code` once Privy ran the update (`executed` or `failed`). */
+  readonly actionStatusCode?: number;
+  /**
+   * `action_result.executed_at` once Privy ran the update, milliseconds since the epoch. Adopting the change supersedes
+   * only the intents created before it (an intent created later was opened under the new signers); without it, every
+   * pending intent is superseded.
+   */
+  readonly executedAtMs?: number;
+  /** `authorization_details`, per quorum, with who signed. Required, as for a raw-sign intent. */
+  readonly approvals: readonly PrivyIntentApproval[];
+}
+
+/**
+ * Any other Privy intent (a wallet or policy intent, a key-quorum delete, a type this SDK does not read): only what
+ * superseding it needs. It never matches a ticket.
+ */
+export interface PrivyOtherIntentRecord {
+  readonly intentId: string;
+  readonly intentType: "OTHER";
+  /** Privy's own `intent_type`. */
+  readonly privyIntentType: string;
+  /** `resource_id`. */
+  readonly resourceId: string;
+  readonly status: PrivyIntentStatus;
+  readonly expiresAtMs: number;
+  /** `created_at`, milliseconds since the epoch. */
+  readonly createdAtMs: number;
+}
+
+/** A Privy intent, as a {@link CantonPrivyServerWalletAdapter} maps Privy's `IntentResponse`. */
+export type PrivyIntentRecord =
+  | PrivyRawSignIntentRecord
+  | PrivyKeyQuorumUpdateIntentRecord
+  | PrivyOtherIntentRecord;
+
+/**
+ * The app's port to Privy's managed-wallet API. A ready-made one over `@privy-io/node` is
+ * `createPrivyNodeServerWalletAdapter` in `@fairmint/canton-privy-sdk/privy-node`.
+ */
+export interface CantonPrivyServerWalletAdapter {
+  /** The `canton` wallet whose external ID is exactly `externalId` (archived ones included), or null. */
+  readonly findWalletByExternalId: (input: {
+    readonly externalId: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyServerWalletRecord | null>;
+  /** Creates a Privy `canton` wallet. */
+  readonly createWallet: (input: {
+    readonly externalId: string;
+    readonly displayName: string;
+    readonly ownerAuthorizationPublicKeyDer: string;
+    readonly policyIds: NonEmptyStrings;
+    readonly idempotencyKey: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyServerWalletRecord>;
+  readonly rawSign: (input: {
+    readonly walletId: string;
+    readonly authorizationKeyRef: string;
+    readonly payloadHex: string;
+    readonly idempotencyKey: string;
+    /** When Privy must stop signing (`request_expiry`), in Unix milliseconds. */
+    readonly expiresAtMs: number;
+    readonly signal?: AbortSignal;
+    /**
+     * A key-quorum wallet's approvals: sign with exactly these as Privy's `authorization_context`
+     * (`authorization_private_keys` for the key refs, `user_jwts` for the tokens), and not with `authorizationKeyRef`
+     * alone. Absent for a single-key wallet.
+     */
+    readonly quorum?: {
+      readonly authorizationKeyRefs: readonly string[];
+      readonly userJwts: readonly string[];
+    };
+  }) => Promise<{ readonly signatureHex: string }>;
+  /**
+   * Creates a `canton` wallet owned by a key quorum (`owner_id`), for `server.organization(spec).createWallet()`.
+   * Optional: without it, an organization wallet must already exist.
+   */
+  readonly createKeyQuorumWallet?: (input: {
+    readonly externalId: string;
+    readonly displayName: string;
+    readonly ownerKeyQuorumId: string;
+    readonly additionalSignerIds: readonly string[];
+    readonly policyIds: NonEmptyStrings;
+    readonly idempotencyKey: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyServerWalletRecord>;
+  /**
+   * Organization approval over time (Privy intents), for `server.organization(spec).proposeTransaction()` and the calls that
+   * follow it. `createRawSignIntent` is `intents.rawSign(walletId, { params: { hash: "0x" + payloadHex },
+   * request_expiry })`; Privy offers no idempotency key for intents, so a retry may create a second intent for the same
+   * bytes (harmless: both sign one operation, which executes once).
+   */
+  readonly createRawSignIntent?: (input: {
+    readonly walletId: string;
+    readonly payloadHex: string;
+    /** The prepared operation's expiry, in Unix milliseconds: the intent's custom expiry. */
+    readonly expiresAtMs: number;
+    readonly idempotencyKey: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyIntentRecord>;
+  /** `intents.get(intentId)`: any intent type. */
+  readonly getIntent?: (input: {
+    readonly intentId: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyIntentRecord>;
+  /**
+   * `intents.authorize(intentId, { authorization_context })` for one member: the app's key (`authorizationKeyRef`) or
+   * a member's access token (`userJwt`), exactly one.
+   */
+  readonly authorizeIntent?: (input: {
+    readonly intentId: string;
+    readonly authorizationKeyRef?: string;
+    readonly userJwt?: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyIntentRecord>;
+  /** `intents.reject(intentId)` with the app secret: any intent type. */
+  readonly rejectIntent?: (input: {
+    readonly intentId: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyIntentRecord>;
+  /**
+   * A signers change of an organization wallet (`server.organization(spec).proposeSigners()`):
+   * `intents.updateKeyQuorum(keyQuorumId, { authorization_threshold, user_ids, public_keys, key_quorum_ids: [],
+   * request_expiry })`, always the quorum's whole end state and never `display_name`.
+   */
+  readonly createKeyQuorumUpdateIntent?: (input: {
+    readonly keyQuorumId: string;
+    readonly threshold: number;
+    readonly userIds: readonly string[];
+    /** P-256 SPKI DER base64. */
+    readonly authorizationPublicKeysDer: readonly string[];
+    /** The intent's custom expiry, in Unix milliseconds. */
+    readonly expiresAtMs: number;
+    readonly signal?: AbortSignal;
+  }) => Promise<PrivyIntentRecord>;
+  /**
+   * `intents.list({ resource_id, status, intent_type })`, every page: the intents on one resource (a wallet, a key
+   * quorum or a policy). For superseding the intents opened under an organization's old signers and recovering a signers
+   * change the app did not record.
+   */
+  readonly listIntents?: (input: {
+    readonly resourceId: string;
+    readonly status?: PrivyIntentStatus;
+    readonly intentType?: "RAW_SIGN" | "KEY_QUORUM";
+    readonly signal?: AbortSignal;
+  }) => Promise<readonly PrivyIntentRecord[]>;
+}
+
+export type PrivyServerWalletPolicyDecision =
+  | { readonly allow: true; readonly decisionId: string }
+  | { readonly allow: false; readonly reason: string };
+
+/**
+ * The app's policy for a managed wallet: there is no user in the loop, so it approves every signature. It judges the
+ * intent (the prepared transaction, the party topology, or the message) and must deny anything it does not recognize.
+ */
+export interface PrivyServerWalletPolicy {
+  readonly id: string;
+  /** The Privy policy IDs the wallet must carry, exactly. */
+  readonly privyPolicyIds: NonEmptyStrings;
+  readonly authorize: (
+    intent: CantonPrivySigningIntent,
+    options: { readonly signal?: AbortSignal },
+  ) => Promise<PrivyServerWalletPolicyDecision>;
+}
+
+/**
+ * A wallet Privy holds and signs with for the app's server (`kind: "server"`), under the app's policy and
+ * authorization key, with no user in the loop.
+ */
+export interface CantonPrivyServerWalletSpec {
+  readonly kind: "server";
+  /**
+   * The app's stable key for this wallet's owner: one Privy `canton` wallet per resource key, whose external ID is
+   * derived from it alone.
+   */
+  readonly resourceKey: string;
+  readonly displayName: string;
+  /** A pre-resolved application authorization key, normally shared by one deployment stage. */
+  readonly authorizationKey: PrivyAuthorizationKeyRef;
+  readonly policy: PrivyServerWalletPolicy;
+  /**
+   * An organization wallet: owned by this Privy key quorum instead of `authorizationKey` alone, and checked against it
+   * exactly (quorum ID, threshold, user and key members). `authorizationKey` is still the app's key: it approves as
+   * one member when its public key is among `authorizationPublicKeysDer`, and never otherwise.
+   */
+  readonly keyQuorum?: PrivyKeyQuorumOwner;
+  /** The wallet's additional signers (Privy key quorum IDs), exactly. Defaults to none. */
+  readonly additionalSignerIds?: readonly string[];
+}
+
+/** A server wallet's spec with the Privy adapter it uses (the server's `privy` option). Internal. */
+export interface ServerWalletConfig extends CantonPrivyServerWalletSpec {
+  readonly privy: CantonPrivyServerWalletAdapter;
+}
+
+/**
+ * The backend `auth` a managed provider passes for its party, or a function of the account that returns it. The
+ * function is called only after the managed wallet passed every check, so it may carry the key that was checked
+ * against Privy. Never derive it from request input.
+ */
+export type CantonPrivyServerWalletAuth<TAuth> =
+  TAuth | ((account: Cip103Account) => TAuth);
+
+export interface ManagedSpec {
+  readonly resourceKey: string;
+  readonly displayName: string;
+  readonly authorizationKey: PrivyAuthorizationKeyRef;
+  readonly privy: CantonPrivyServerWalletAdapter;
+  readonly policy: PrivyServerWalletPolicy;
+  readonly policyId: string;
+  readonly policyIds: NonEmptyStrings;
+  readonly keyQuorum?: PrivyKeyQuorumOwner;
+  readonly additionalSignerIds: readonly string[];
+}
+
+/** The members' approvals a key-quorum wallet's caller gave, checked against the configured quorum. */
+export interface QuorumUserApprovals {
+  readonly userIds: readonly string[];
+  readonly userJwts: readonly string[];
+  readonly threshold: number;
+}
+
+/** The approvals a key-quorum seam signs with: the app's key when it is a member, and the members' tokens. */
+export interface QuorumApprovals extends QuorumUserApprovals {
+  readonly authorizationKeyRefs: readonly string[];
+}

@@ -2,11 +2,11 @@
  * Reads a ledger port's failure into a bounded, safe category for `error.data`, without its message (which may name
  * contracts or parties). Server only in practice; pure. Not a package entry point.
  */
-import type { CantonPrivyCip103ErrorCategory } from "../index.js";
+import type { CantonPrivyErrorCategory } from "../core/errors.js";
 import { isRecord } from "./cip103.js";
 
 export interface LedgerFailureCause {
-  readonly category: CantonPrivyCip103ErrorCategory;
+  readonly category: CantonPrivyErrorCategory;
   /** Canton's error ID (for example `CONTRACT_NOT_FOUND`), when the participant answered one. */
   readonly cantonErrorId?: string;
   /** The participant's HTTP status, when there was one. */
@@ -114,9 +114,7 @@ export function classifyLedgerFailure(error: unknown): LedgerFailureCause {
     rawId !== undefined && CANTON_ERROR_ID_PATTERN.test(rawId)
       ? rawId
       : undefined;
-  const cause = (
-    category: CantonPrivyCip103ErrorCategory,
-  ): LedgerFailureCause => ({
+  const cause = (category: CantonPrivyErrorCategory): LedgerFailureCause => ({
     category,
     ...(cantonErrorId !== undefined ? { cantonErrorId } : {}),
     ...(status !== undefined ? { status } : {}),

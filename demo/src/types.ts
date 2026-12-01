@@ -3,7 +3,7 @@ export type ControlMode = "browser" | "managed";
 export interface SimulationParty {
   readonly partyId: string;
   readonly partyHint: string;
-  readonly publicKeyBase64: string;
+  readonly publicKeyDer: string;
   readonly controlMode: ControlMode;
   readonly createdAt: string;
 }
@@ -44,7 +44,7 @@ export interface ManagedOperationResult {
   readonly signer: {
     readonly controlMode: "server";
     readonly address: string;
-    readonly publicKeyBase64: string;
+    readonly publicKeyDer: string;
     readonly policyId: string;
   };
 }

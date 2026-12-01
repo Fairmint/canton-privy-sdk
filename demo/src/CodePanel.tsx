@@ -1,10 +1,10 @@
 const BROWSER_CODE = `import { createWallet, proveWalletOwnership } from "@fairmint/canton-node-sdk/wallets";
 import {
-  createCantonPrivyCip103Provider,
-  createCantonPrivyFetchClient,
+  createCantonPrivyProvider,
+  createCantonPrivyFetchTransport,
   onboardCantonPrivyParty,
   privyCantonEmbeddedWallets,
-  type CantonPrivyUserSignedWallet,
+  type CantonPrivyUserWallet,
 } from "@fairmint/canton-privy-sdk/browser";
 import { describeCantonPrivySigningIntent } from "@fairmint/canton-privy-sdk";
 
@@ -15,23 +15,23 @@ import { useCreateWallet, useSignRawHash } from "@privy-io/react-auth/extended-c
 const [privyWallet] = privyCantonEmbeddedWallets(user); // usePrivy().user.linkedAccounts
 const { signRawHash } = useSignRawHash();
 // The annotation keeps the literal kind, and types the confirm callback's intent.
-const wallet: CantonPrivyUserSignedWallet<typeof privyWallet> = {
-  kind: "user-signed",
+const wallet: CantonPrivyUserWallet<typeof privyWallet> = {
+  kind: "user",
   privyWallet,
   signRawHash, // Privy shows no UI for a raw-hash signature...
   appConfirm: (intent) => myConfirmDialog(describeCantonPrivySigningIntent(intent)), // ...so your dialog is the consent
 };
-const backend = createCantonPrivyFetchClient({
+const transport = createCantonPrivyFetchTransport({
   url: "/api/canton",
   getHeaders: async () => ({ authorization: \`Bearer \${await getAccessToken()}\` }),
 });
 
 // 1. Once per user, outside CIP-0103: create the party whose key is the Privy wallet.
-const { partyId } = await onboardCantonPrivyParty({ wallet, audience, backend, requestId, partyHint });
+const { partyId } = await onboardCantonPrivyParty({ wallet, audience, transport, requestId, partyHint });
 
 // 2. The CIP-0103 provider for that party.
-const provider = await createCantonPrivyCip103Provider({
-  wallet, audience, partyId, networkId: "canton:devnet", backend,
+const provider = await createCantonPrivyProvider({
+  wallet, audience, partyId, networkId: "canton:devnet", transport,
 });
 
 // 3. A token wallet over it: CIP-56 and DA Utility Registry actions.
@@ -59,31 +59,33 @@ if (incoming) {
 const proof = await proveWalletOwnership({ provider, partyId, network: "devnet" }, { challenge });`;
 
 const SERVER_CODE = `import {
-  cantonPrivyTokenWalletPolicy,
-  createCantonPrivyCip103Backend,
+  tokenStandardPolicy,
+  createCantonPrivyServer,
   createInMemoryCantonPrivyReplayStore,
 } from "@fairmint/canton-privy-sdk/server";
-import { createNodeSdkCip103Ledger } from "@fairmint/canton-privy-sdk/node-sdk"; // needs @fairmint/canton-node-sdk
+import { createNodeSdkLedgerPort } from "@fairmint/canton-privy-sdk/node-sdk"; // needs @fairmint/canton-node-sdk
 
-const ledger = createNodeSdkCip103Ledger({ ledgerClient, userId }); // forwards the replay-guarding deduplication period
-const backend = await createCantonPrivyCip103Backend({
+const server = await createCantonPrivyServer({
+  ledger: createNodeSdkLedgerPort({ ledgerClient, userId }), // forwards the replay-guarding deduplication period
+  parties: partyLedger,
   audience,
+  networkId: "canton:devnet",
   secret, // 32+ bytes, shared by every instance
   replayStore: createInMemoryCantonPrivyReplayStore(), // first line; the ledger refuses replays across instances
-  ledger,
-  // The verified Privy identity's linked key (assertPrivyIdentityLinkedCantonKey) and your key-to-party record.
-  resolveAccount: async (auth, claimed) => accountOf(auth, claimed),
-  // Omit it for the token wallet alone; here the app adds its note.
-  authorizeCommand: cantonPrivyTokenWalletPolicy({ ledger, rules: [noteRule] }),
+  authenticate, // the verified Privy session: { subject, identity }
+  policy: {
+    writes: (caller) => caller.signedIn, // deny by default
+    // The verified Privy identity's linked key (assertPrivyIdentityLinkedCantonKey) and your key-to-party record.
+    account: async (caller, claimed) => accountOf(caller, claimed),
+    // Omit it for the token wallet alone; here the app adds its note.
+    commands: tokenStandardPolicy({ rules: [noteRule] }),
+    party: { allow: allowParty },
+  },
   synchronizerId,
-  onboarding: { ledger: partyLedger, authorizeParty },
-  onError: (event) => log.warn("canton backend", event), // the real cause, server-side only
+  onError: (event) => log.warn("canton server", event), // the real cause, server-side only
 });
-// One POST route, after authenticating the caller:
-app.post("/api/canton", async (req, res) => {
-  const reply = await backend.handle(req.body, await authenticate(req));
-  res.status(reply.status).json(reply.body);
-});`;
+// One route for GET and POST:
+app.all("/api/canton", (req) => server.handle(req));`;
 
 /** The exact integrator code behind the panels above, for a real app (not the simulation). */
 export function CodePanel() {

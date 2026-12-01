@@ -28,47 +28,49 @@ const requestedNodeSdkVersion =
 let tarballPath;
 
 /**
- * Both wallet kinds' providers in the real node-sdk wallets. User-signed: an ownership proof the root
+ * Both wallet kinds' providers in the real node-sdk wallets. User wallet: an ownership proof the root
  * `verifyWalletOwnership` accepts, a holdings read, a transfer-offer accept, and `createWallet(...).acceptMintOffer`
- * (the drop-in path) through the backend over the fetch client and its token-wallet command rules. Privy-managed: the
+ * (the drop-in path) through the backend over the fetch transport and its token-wallet command rules. Server wallet: the
  * party onboarded through the same backend (in memory), then the same ownership proof, holdings read and
- * `acceptMintOffer`, with the backend called in-process.
+ * `mintOffer.accept`, with the backend called in-process.
  */
 const RUNTIME_SMOKE = `
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { createRequire } from "node:module";
-import { bytesToBase64 } from "@fairmint/canton-privy-sdk";
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
-  createCantonPrivyFetchClient,
-  createCantonPrivyCip103Provider,
+  createCantonPrivyFetchTransport,
+  createCantonPrivyProvider,
   listCantonPrivyParties,
 } from "@fairmint/canton-privy-sdk/browser";
 import {
-  createCantonPrivyCip103Backend,
+  assertPrivyIdentityLinkedCantonKey,
   createCantonPrivyServer,
-  createCantonPrivyCip103Provider as createManagedProvider,
   createInMemoryCantonPrivyReplayStore,
-  onboardCantonPrivyParty,
-  onboardCantonPrivyParty as onboardManagedParty,
 } from "@fairmint/canton-privy-sdk/server";
 import {
   createNodeSdkCantonPrivyServer,
-  createNodeSdkCip103Ledger,
-  createNodeSdkPartyLedger,
+  createNodeSdkLedgerPort,
+  createNodeSdkPartyPort,
 } from "@fairmint/canton-privy-sdk/node-sdk";
-import { onboardCantonPrivyParty as onboardUserSignedParty } from "@fairmint/canton-privy-sdk/browser";
+import { onboardCantonPrivyParty as onboardUserParty } from "@fairmint/canton-privy-sdk/browser";
 import { PreparedTransaction, TopologyTransaction } from "@canton-network/core-ledger-proto";
 import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
 
 const require = createRequire(import.meta.url);
+// The linked-key check: the claimed key must be a Privy canton embedded wallet linked to the caller's identity.
+const linkedKeyAccount = async (caller, claimed) => {
+  assertPrivyIdentityLinkedCantonKey({ verifiedIdentity: caller.identity, publicKeyDer: claimed.publicKeyDer });
+  return claimed;
+};
+const bytesToBase64 = (bytes) => Buffer.from(bytes).toString("base64");
 const Wallets = require("@fairmint/canton-node-sdk/wallets");
 const { verifyWalletOwnership } = require("@fairmint/canton-node-sdk");
 
 const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
-const publicKeyBase64 = bytesToBase64(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
-const partyId = "alice::" + fingerprintEd25519PublicKey(publicKeyBase64);
+const publicKeyDer = bytesToBase64(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
+const partyId = "alice::" + fingerprintEd25519PublicKey(publicKeyDer);
 // A Privy canton embedded wallet as usePrivy().user.linkedAccounts lists it: its address is the key's fingerprint and
 // its public key is hex, 00 then the 32-byte key. signRawHash is shaped like useSignRawHash() (extended-chains).
 const toHex = (bytes) => Buffer.from(bytes).toString("hex");
@@ -86,7 +88,7 @@ const signRawHashWith = (privateKey, address) => async (input) => {
   const signature = await crypto.subtle.sign({ name: "Ed25519" }, privateKey, Buffer.from(input.hash.slice(2), "hex"));
   return { signature: "0x" + toHex(new Uint8Array(signature)) };
 };
-const privyWallet = privyCantonWallet(publicKeyBase64);
+const privyWallet = privyCantonWallet(publicKeyDer);
 const signRawHash = signRawHashWith(pair.privateKey, privyWallet.address);
 
 async function preparedTransactionFor(input, note) {
@@ -217,7 +219,7 @@ const partyLedger = {
               threshold: 1,
               participants: [{ participantUid, permission: 2 }],
               partySigningKeys: {
-                keys: [{ format: 4, publicKey: Buffer.from(input.publicKeyBase64, "base64"), scheme: 0, usage: [1, 5, 4], keySpec: 1 }],
+                keys: [{ format: 4, publicKey: Buffer.from(input.publicKeyDer, "base64"), scheme: 0, usage: [1, 5, 4], keySpec: 1 }],
                 threshold: 1,
               },
             },
@@ -326,23 +328,53 @@ const registry = {
   },
   trustedProviders: { [registrar]: [registryProvider] },
 };
-// One backend for both kinds: the HTTP route passes the session's auth; the managed provider passes its own.
-const backend = await createCantonPrivyCip103Backend({
+// The server kind's Privy (in memory, node:crypto Ed25519): the server's privy option.
+const managedKey = generateKeyPairSync("ed25519");
+const managedPublicKeyDer = managedKey.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+const wallets = new Map();
+const privy = {
+  async findWalletByExternalId({ externalId }) {
+    return wallets.get(externalId) ?? null;
+  },
+  async createWallet(input) {
+    const wallet = {
+      walletId: "managed-wallet-1",
+      externalId: input.externalId,
+      address: fingerprintEd25519PublicKey(managedPublicKeyDer),
+      publicKeyDer: managedPublicKeyDer,
+      ownerAuthorizationPublicKeyDer: input.ownerAuthorizationPublicKeyDer,
+      additionalSignerIds: [],
+      policyIds: [...input.policyIds],
+    };
+    wallets.set(input.externalId, wallet);
+    return wallet;
+  },
+  async rawSign({ payloadHex }) {
+    return { signatureHex: nodeSign(null, Buffer.from(payloadHex, "hex"), managedKey.privateKey).toString("hex") };
+  },
+};
+// One server for both kinds: the route passes the session's caller to call(); the server wallet passes its own.
+const backend = await createCantonPrivyServer({
   audience: "compat",
+  networkId: "canton:devnet",
   secret: "compatibility-binding-secret-32-bytes!",
   replayStore: createInMemoryCantonPrivyReplayStore(),
   ledger,
-  resolveAccount: async (auth, claimed) =>
-    auth === "session" || (auth?.type === "managed" && auth.publicKeyBase64 === claimed.publicKeyBase64)
-      ? claimed
-      : null,
-  // No authorizeCommand: the default token-wallet policy judges node-sdk's real commands, arguments included.
+  parties: partyLedger,
+  privy,
+  policy: {
+    writes: () => true,
+    account: async (caller, claimed) =>
+      caller === "session" || (caller?.type === "managed" && caller.publicKeyDer === claimed.publicKeyDer)
+        ? claimed
+        : null,
+    // No commands: the default token-wallet policy judges node-sdk's real commands, arguments included.
+  },
   synchronizerId: "global-domain::1220abcd",
-  onboarding: { ledger: partyLedger, authorizeParty: () => true },
 });
-const provider = await createCantonPrivyCip103Provider({
+const provider = await createCantonPrivyProvider({
   wallet: {
-    kind: "user-signed",
+    kind: "user",
     privyWallet,
     signRawHash,
     appConfirm: async () => true,
@@ -350,10 +382,10 @@ const provider = await createCantonPrivyCip103Provider({
   audience: "compat",
   partyId,
   networkId: "canton:devnet",
-  backend: createCantonPrivyFetchClient({
+  transport: createCantonPrivyFetchTransport({
     url: "/api/canton",
     fetch: async (_url, init) => {
-      const response = await backend.handle(JSON.parse(init.body), "session");
+      const response = await backend.call(JSON.parse(init.body), "session");
       return new Response(JSON.stringify(response.body), { status: response.status });
     },
   }),
@@ -399,70 +431,39 @@ await assert.rejects(daWallet.acceptMintOffer("00d1"), (error) => {
   return true;
 });
 
-// The privy-managed kind: a Privy-held wallet (in memory, node:crypto Ed25519), onboarded and then used through the
+// The server kind: a Privy-held wallet (in memory, node:crypto Ed25519), onboarded and then used through the
 // same backend and the same node-sdk wallet.
-const managedKey = generateKeyPairSync("ed25519");
-const managedPublicKeyBase64 = managedKey.publicKey.export({ type: "spki", format: "der" }).toString("base64");
-const wallets = new Map();
-const privy = {
-  async findWalletByExternalId({ externalId }) {
-    return wallets.get(externalId) ?? null;
-  },
-  async createWallet(input) {
-    const wallet = {
-      walletId: "managed-wallet-1",
-      externalId: input.externalId,
-      address: fingerprintEd25519PublicKey(managedPublicKeyBase64),
-      publicKeyBase64: managedPublicKeyBase64,
-      ownerAuthorizationPublicKeyDerBase64: input.ownerAuthorizationPublicKeyDerBase64,
-      additionalSignerIds: [],
-      policyIds: [...input.policyIds],
-    };
-    wallets.set(input.externalId, wallet);
-    return wallet;
-  },
-  async rawSign({ payloadHex }) {
-    return { signatureHex: nodeSign(null, Buffer.from(payloadHex, "hex"), managedKey.privateKey).toString("hex") };
-  },
-};
 const managedWallet = {
-  kind: "privy-managed",
+  kind: "server",
   resourceKey: "compat/treasury",
   displayName: "Compat treasury",
   authorizationKey: {
     keyRef: "memory://compat",
-    publicKeyDerBase64:
+    publicKeyDer:
       "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE9eMtfmx4TfWXuCK+nGARS3eZbyK5yt1R7kgJKxXle/idvDTRMkaxQggcr6NZt+74VE6X0iq9d/+Ze1ZMNHycew==",
   },
-  privy,
   policy: { id: "compat-allow-all", privyPolicyIds: ["policy-1"], authorize: async () => ({ allow: true, decisionId: "compat" }) },
 };
-const managedAuth = (account) => ({ type: "managed", publicKeyBase64: account.publicKeyBase64 });
-const party = await onboardCantonPrivyParty({
-  wallet: managedWallet,
+const managedAuth = (account) => ({ type: "managed", publicKeyDer: account.publicKeyDer });
+const treasury = backend.serverWallet(managedWallet);
+const party = await treasury.onboard({
   allowCreate: true,
-  audience: "compat",
-  backend,
-  auth: managedAuth,
+  caller: managedAuth,
   requestId: "compat-treasury",
   partyHint: "treasury",
 });
 assert.equal(party.outcome, "created");
-assert.equal(party.walletKind, "privy-managed");
+assert.equal(party.walletKind, "server");
 holders.add(party.partyId);
-const managedProvider = await createManagedProvider({
-  wallet: managedWallet,
-  audience: "compat",
+const managedProvider = await treasury.provider({
   partyId: party.partyId,
-  networkId: "canton:devnet",
-  backend,
-  auth: managedAuth,
+  caller: managedAuth,
   // node-sdk's ownership proof is the only message this server signs.
   allowMessage: (message) => message.startsWith("Canton wallet ownership proof\\n"),
 });
 const managedStatus = await managedProvider.request({ method: "status" });
 assert.equal(managedStatus.provider.providerType, "remote");
-assert.equal(managedStatus.provider.walletKind, "privy-managed");
+assert.equal(managedStatus.provider.walletKind, "server");
 const managedChallenge = { ...challenge, nonce: "nonce-managed-0123456789" };
 const managedProof = await Wallets.proveWalletOwnership({ provider: managedProvider, partyId: party.partyId, network: "devnet" }, { challenge: managedChallenge });
 const managedVerification = verifyWalletOwnership(managedProof, {
@@ -479,17 +480,12 @@ const managedDaWallet = Wallets.createWallet({ provider: managedProvider, partyI
 const managedMinted = await managedDaWallet.acceptMintOffer("00d1");
 assert.equal(managedMinted.updateId, "update-1");
 assert.equal(submitted.at(-1).ExerciseCommand.choice, "MintOffer_Accept");
-assert.equal(typeof createNodeSdkCip103Ledger, "function");
+assert.equal(typeof createNodeSdkLedgerPort, "function");
 
 // The managed party again: found on the ledger, so recovered without the policy or Privy signing.
-const recoveredManaged = await onboardManagedParty({
-  wallet: { ...managedWallet, policy: { ...managedWallet.policy, authorize: async () => { throw new Error("recovery must not ask the policy"); } } },
-  allowCreate: false,
-  audience: "compat",
-  backend,
-  auth: managedAuth,
-  partyHint: "treasury",
-});
+const recoveredManaged = await backend
+  .serverWallet({ ...managedWallet, policy: { ...managedWallet.policy, authorize: async () => { throw new Error("recovery must not ask the policy"); } } })
+  .onboard({ allowCreate: false, caller: managedAuth, partyHint: "treasury" });
 assert.equal(recoveredManaged.outcome, "recovered");
 assert.equal(recoveredManaged.partyId, party.partyId);
 
@@ -502,18 +498,18 @@ const serverAddress = serverCantonWallet.address;
 const server = await createCantonPrivyServer({
   ledger,
   audience: "compat-server",
-  network: "canton:devnet",
+  networkId: "canton:devnet",
   secret: "compatibility-server-secret-32-bytes!!",
   synchronizerId: "global-domain::1220abcd",
-  verifyRequest: async (request) =>
+  authenticate: async (request) =>
     request.headers.get("authorization") === "Bearer session"
       ? { subject: "user-1", identity: { linked_accounts: [{ type: "wallet", chain_type: "canton", wallet_client_type: "privy", address: serverAddress }] } }
       : null,
-  writes: () => true,
-  onboarding: { ledger: partyLedger },
+  parties: partyLedger,
+  policy: { writes: () => true, account: linkedKeyAccount },
 });
 const serverOps = [];
-const serverBackend = createCantonPrivyFetchClient({
+const serverBackend = createCantonPrivyFetchTransport({
   url: "https://app.example/api/canton",
   getHeaders: () => ({ authorization: "Bearer session" }),
   fetch: async (url, init) => {
@@ -522,23 +518,23 @@ const serverBackend = createCantonPrivyFetchClient({
   },
 });
 const serverWallet = {
-  kind: "user-signed",
+  kind: "user",
   privyWallet: serverCantonWallet,
   signRawHash: signRawHashWith(serverPair.privateKey, serverAddress),
   appConfirm: async () => true,
 };
-const onboarded = await onboardUserSignedParty({ wallet: serverWallet, audience: "compat-server", backend: serverBackend });
+const onboarded = await onboardUserParty({ wallet: serverWallet, audience: "compat-server", transport: serverBackend });
 assert.equal(onboarded.outcome, "created");
 assert.equal(onboarded.partyId, "wallet::" + fingerprintEd25519PublicKey(serverKey));
 // Default onboarding lists the key's parties first, then looks the chosen one up exactly.
 assert.deepEqual(serverOps, ["listParties", "findParty", "prepareParty", "allocateParty"]);
 serverOps.length = 0;
-const recoveredUser = await onboardUserSignedParty({ wallet: serverWallet, audience: "compat-server", backend: serverBackend });
+const recoveredUser = await onboardUserParty({ wallet: serverWallet, audience: "compat-server", transport: serverBackend });
 assert.equal(recoveredUser.outcome, "recovered");
 assert.deepEqual(serverOps, ["listParties", "findParty"]);
 serverOps.length = 0;
 // Listing is read-only: one listParties, never findParty.
-const discovered = await listCantonPrivyParties({ wallet: serverWallet, backend: serverBackend });
+const discovered = await listCantonPrivyParties({ wallet: serverWallet, transport: serverBackend });
 assert.deepEqual(serverOps, ["listParties"]);
 assert.deepEqual(discovered.parties.map((party) => party.partyId), [onboarded.partyId]);
 assert.equal(discovered.suggestedHint, "wallet-2");
@@ -549,15 +545,15 @@ const partyGets = [];
 const portServer = await createCantonPrivyServer({
   ledger,
   audience: "compat-port",
-  network: "canton:devnet",
+  networkId: "canton:devnet",
   secret: "compatibility-server-secret-32-bytes!!",
   synchronizerId: "global-domain::1220abcd",
-  verifyRequest: async () => ({
+  authenticate: async () => ({
     subject: "user-1",
     identity: { linked_accounts: [{ type: "wallet", chain_type: "canton", wallet_client_type: "privy", address: serverAddress }] },
   }),
-  onboarding: {
-    ledger: createNodeSdkPartyLedger({
+  policy: { writes: () => false, account: linkedKeyAccount },
+  parties: createNodeSdkPartyPort({
       ledgerClient: {
         getApiUrl: () => "https://participant.example",
         makeGetRequest: async (url, _config, options) => {
@@ -574,11 +570,10 @@ const portServer = await createCantonPrivyServer({
         makePostRequest: async () => ({}),
       },
     }),
-  },
 });
 const portDiscovered = await listCantonPrivyParties({
   wallet: serverWallet,
-  backend: createCantonPrivyFetchClient({
+  transport: createCantonPrivyFetchTransport({
     url: "https://app.example/api/canton",
     fetch: async (url, init) => portServer.handle(new Request(url, init)),
   }),
@@ -592,12 +587,12 @@ assert.deepEqual(portDiscovered, {
 // One listing scan; the exact lookups of the requested hints follow it.
 assert.equal(partyGets.filter((url) => url.includes("/v2/parties?")).length, 1);
 holders.add(onboarded.partyId);
-const serverProvider = await createCantonPrivyCip103Provider({
+const serverProvider = await createCantonPrivyProvider({
   wallet: serverWallet,
   audience: "compat-server",
   partyId: onboarded.partyId,
   networkId: "canton:devnet",
-  backend: serverBackend,
+  transport: serverBackend,
 });
 const serverMinted = await Wallets.createWallet({ provider: serverProvider, partyId: onboarded.partyId, network: "devnet", registry }).acceptMintOffer("00d1");
 assert.equal(serverMinted.updateId, "update-1");
@@ -613,10 +608,10 @@ const nodeSdkServer = await createNodeSdkCantonPrivyServer({
   ledgerClient: nodeSdkClient,
   userId: "app-user",
   audience: "compat-node-sdk",
-  network: "canton:devnet",
+  networkId: "canton:devnet",
   secret: "compatibility-server-secret-32-bytes!!",
   synchronizerId: "global-domain::1220abcd",
-  verifyRequest: async () => null,
+  policy: { writes: () => false, account: async () => null },
 });
 assert.equal(typeof nodeSdkServer.handle, "function");
 await assert.rejects(
@@ -624,9 +619,9 @@ await assert.rejects(
     ledgerClient: nodeSdkClient,
     userId: "app-user",
     audience: "compat-node-sdk",
-    network: "canton:devnet",
+    networkId: "canton:devnet",
     secret: "compatibility-server-secret-32-bytes!!",
-    verifyRequest: async () => null,
+    policy: { writes: () => false, account: async () => null },
   }),
   /synchronizerId/,
 );
@@ -635,26 +630,26 @@ await assert.rejects(
     ledgerClient: nodeSdkClient,
     userId: "app-user",
     audience: "compat-node-sdk",
-    network: "canton:devnet",
+    networkId: "canton:devnet",
     secret: "compatibility-server-secret-32-bytes!!",
-    verifyRequest: async () => null,
+    policy: { writes: () => false, account: async () => null },
   }),
-  /ledger is required/,
+  /ledger must implement CantonLedgerPort/,
 );
 // Unknown port options (such as a hashing scheme, which is the backend's) are refused, not silently ignored.
 assert.throws(
-  () => createNodeSdkCip103Ledger({ ledgerClient: nodeSdkClient, userId: "app-user", hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3" }),
-  /createNodeSdkCip103Ledger takes only ledgerClient, userId and synchronizerParty/,
+  () => createNodeSdkLedgerPort({ ledgerClient: nodeSdkClient, userId: "app-user", hashingSchemeVersion: "HASHING_SCHEME_VERSION_V3" }),
+  /createNodeSdkLedgerPort takes only ledgerClient, userId and synchronizerParty/,
 );
 await assert.rejects(
   createNodeSdkCantonPrivyServer({
     ledgerClient: nodeSdkClient,
     userId: "app-user",
     audience: "compat-node-sdk",
-    network: "canton:devnet",
+    networkId: "canton:devnet",
     secret: "compatibility-server-secret-32-bytes!!",
     synchronizerId: "global-domain::1220abcd",
-    verifyRequest: async () => null,
+    policy: { writes: () => false, account: async () => null },
     hashingSchemeVersion: "HASHING_SCHEME_VERSION_V4",
   }),
   /hashingSchemeVersion must be/,
@@ -689,13 +684,12 @@ try {
       tarballPath,
       `@fairmint/canton-node-sdk@${requestedNodeSdkVersion}`,
       // The smoke's fake participant builds real prepared transactions with core-ledger-proto and hashes them with
-      // core-tx-hashing. The tarball no longer depends on them directly (only @fairmint/canton-protocol, which the
-      // smoke also derives fingerprints with, does), so install them at the test pins, the versions canton-protocol
-      // pins, so npm keeps one copy of each.
-      ...[
-        "@canton-network/core-ledger-proto",
-        "@canton-network/core-tx-hashing",
-      ].map((name) => `${name}@${packageJson.devDependencies[name]}`),
+      // core-tx-hashing. The tarball depends on core-ledger-proto (the browser's organization-ticket check reads the
+      // messages back) but not on core-tx-hashing (only @fairmint/canton-protocol, which the smoke also derives
+      // fingerprints with, does), so install both at the package's pins, the versions canton-protocol pins, so npm
+      // keeps one copy of each.
+      `@canton-network/core-ledger-proto@${packageJson.dependencies["@canton-network/core-ledger-proto"]}`,
+      `@canton-network/core-tx-hashing@${packageJson.devDependencies["@canton-network/core-tx-hashing"]}`,
     ],
     { cwd: compatibilityDir, stdio: "inherit" },
   );
@@ -732,20 +726,32 @@ type IsAssignable<From, To> = [From] extends [To] ? true : false;
 ${
   hasWallets
     ? `
-import type { Cip103Provider } from "@fairmint/canton-node-sdk/wallets";
-import type { createCantonPrivyCip103Provider as createUserSignedProvider } from "@fairmint/canton-privy-sdk/browser";
-import type { createCantonPrivyCip103Provider as createManagedProvider } from "@fairmint/canton-privy-sdk/server";
-import type { CantonPrivyNodeSdkLedgerClient } from "@fairmint/canton-privy-sdk/node-sdk";
+import type { Cip103Provider, DaRegistryOptions, WalletState } from "@fairmint/canton-node-sdk/wallets";
+import type { createCantonPrivyProvider as createUserProvider } from "@fairmint/canton-privy-sdk/browser";
+import type { CantonPrivyServerWallet } from "@fairmint/canton-privy-sdk/server";
+import type {
+  CantonPrivyNodeSdkLedgerClient,
+  CantonPrivyNodeSdkOrganizationTokenWalletOptions,
+  CantonPrivyOrganizationTokenWallet,
+} from "@fairmint/canton-privy-sdk/node-sdk";
 import type { LedgerJsonApiClient } from "@fairmint/canton-node-sdk";
 
-// createNodeSdkCip103Ledger takes node-sdk's own client, with no cast.
+// createNodeSdkLedgerPort takes node-sdk's own client, with no cast.
 type LedgerClientFitsTheNodeSdkPort = Assert<IsAssignable<LedgerJsonApiClient, CantonPrivyNodeSdkLedgerClient>>;
 
-type UserSignedProviderImplementsNodeSdkProvider = Assert<
-  IsAssignable<Awaited<ReturnType<typeof createUserSignedProvider>>, Cip103Provider>
+type UserProviderImplementsNodeSdkProvider = Assert<
+  IsAssignable<Awaited<ReturnType<typeof createUserProvider>>, Cip103Provider>
 >;
 type ManagedProviderImplementsNodeSdkProvider = Assert<
-  IsAssignable<Awaited<ReturnType<typeof createManagedProvider>>, Cip103Provider>
+  IsAssignable<Awaited<ReturnType<CantonPrivyServerWallet<unknown>["provider"]>>, Cip103Provider>
+>;
+
+// The organization wallet reads node-sdk's own wallet state and takes its registry options.
+type OrganizationStateIsNodeSdkState = Assert<
+  IsAssignable<Awaited<ReturnType<CantonPrivyOrganizationTokenWallet<"mintOffer.accept">["loadState"]>>, WalletState>
+>;
+type OrganizationTakesNodeSdkRegistry = Assert<
+  IsAssignable<DaRegistryOptions, NonNullable<CantonPrivyNodeSdkOrganizationTokenWalletOptions<"mintOffer.accept", unknown>["registry"]>>
 >;
 `
     : ""

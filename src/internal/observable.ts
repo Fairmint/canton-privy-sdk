@@ -18,19 +18,19 @@ export function notifyListeners(listeners: ReadonlySet<() => void>): void {
 }
 
 /** `Pick<Storage, "getItem" | "setItem" | "removeItem">`, structurally: `localStorage`, `sessionStorage` or a fake. */
-export interface StorageLike {
+export interface CantonPrivyStorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
 }
 
 /** `globalThis.localStorage`, or null where reading it throws or there is none. */
-export function defaultLocalStorage(): StorageLike | null {
+export function defaultLocalStorage(): CantonPrivyStorageLike | null {
   try {
     const storage: unknown = (globalThis as { localStorage?: unknown })
       .localStorage;
     return typeof storage === "object" && storage !== null
-      ? (storage as StorageLike)
+      ? (storage as CantonPrivyStorageLike)
       : null;
   } catch {
     return null;

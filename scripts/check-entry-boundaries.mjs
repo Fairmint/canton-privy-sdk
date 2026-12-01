@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -18,34 +19,45 @@ const forbiddenPatterns = [
 
 /**
  * The packages the core (root, `/browser`, `/server`) may depend on at runtime: `@fairmint/canton-protocol` (Canton's
- * formats, hashes and cryptography), `@noble/hashes` (synchronous SHA-256) and zod. The `@canton-network` packages
- * come only through canton-protocol's `/transaction` entry, never as a direct import.
+ * formats, hashes and cryptography), `@noble/hashes` (synchronous SHA-256), zod, and
+ * `@canton-network/core-ledger-proto` (the prepared-transaction messages, which the browser's organization-ticket check
+ * reads back; pinned to the version canton-protocol pins, see {@link assertLedgerProtoPin}). The hashing library
+ * (`@canton-network/core-tx-hashing`) comes only through canton-protocol's `/transaction` entry, never as a direct
+ * import.
  */
 export const ALLOWED_CORE_DEPENDENCIES = Object.freeze([
+  "@canton-network/core-ledger-proto",
   "@fairmint/canton-protocol",
   "@noble/hashes",
   "zod",
 ]);
 
 /**
- * Import specifiers only `./server` (and an optional entry built on it) may name: canton-protocol's prepared-transaction
- * entry, which loads `@canton-network/core-tx-hashing` and its protobuf runtime. The root, `/browser` and the
- * type-only `/privy-node` never do; canton-protocol's root never re-exports it.
+ * The prepared-transaction stack: canton-protocol's `/transaction` entry (which loads `@canton-network/core-tx-hashing`
+ * and its protobuf runtime) and `@canton-network/core-ledger-proto`. Only {@link TRANSACTION_ENTRIES} may reach them: the
+ * root and the type-only `/privy-node` never do (canton-protocol's root never re-exports `/transaction` either).
  */
-export const SERVER_ONLY_SPECIFIERS = Object.freeze([
+export const TRANSACTION_SPECIFIERS = Object.freeze([
   "@fairmint/canton-protocol/transaction",
+  "@canton-network/core-ledger-proto",
 ]);
 
-/** Whether `specifier` is (or is under) a {@link SERVER_ONLY_SPECIFIERS} entry. */
-export function isServerOnlySpecifier(specifier) {
-  return SERVER_ONLY_SPECIFIERS.some(
+/**
+ * The entries that may reach the prepared-transaction stack: the server (the backend's own checks) and the browser (the
+ * organization-ticket check a member's browser runs before approving).
+ */
+export const TRANSACTION_ENTRIES = Object.freeze(["server", "browser"]);
+
+/** Whether `specifier` is (or is under) a {@link TRANSACTION_SPECIFIERS} entry. */
+export function isTransactionSpecifier(specifier) {
+  return TRANSACTION_SPECIFIERS.some(
     (name) => specifier === name || specifier.startsWith(`${name}/`),
   );
 }
 
-/** The specifiers an entry's import graph must not name: every entry but `server` refuses the server-only ones. */
+/** The specifiers an entry's import graph must not name: every entry but {@link TRANSACTION_ENTRIES} refuses the stack. */
 export function forbiddenSpecifiersFor(entry) {
-  return entry === "server" ? [] : [...SERVER_ONLY_SPECIFIERS];
+  return TRANSACTION_ENTRIES.includes(entry) ? [] : [...TRANSACTION_SPECIFIERS];
 }
 
 /**
@@ -70,6 +82,17 @@ export const STRUCTURAL_PEERS = Object.freeze(["@privy-io/react-auth"]);
  * files name the peer.
  */
 export const TYPE_ONLY_PEER_ENTRIES = Object.freeze(["privy-node"]);
+
+/**
+ * The built directories (under `dist/`, recursively) whose modules the root and browser entries share: each must be
+ * browser-safe ({@link assertSafeEntrySource}). Server code lives under `server/` only.
+ */
+export const BROWSER_SAFE_DIRS = Object.freeze([
+  "core",
+  "internal",
+  "provider",
+  "browser",
+]);
 
 /** The core entries: they reach no optional entry and import only `dependencies`. */
 export const CORE_ENTRIES = Object.freeze(["index", "browser", "server"]);
@@ -96,6 +119,13 @@ function forbiddenSpecifier(specifier) {
   );
 }
 
+/**
+ * Fails when browser-safe `source` (the root, the browser entry, or a shared module under `internal/`) holds server code,
+ * imports an optional entry or its peer, or imports a `@canton-network` package other than
+ * `@canton-network/core-ledger-proto` (the hashing library comes through canton-protocol). The root itself never
+ * imports the prepared-transaction stack ({@link TRANSACTION_SPECIFIERS}); a shared module may, and the root's import
+ * graph ({@link forbiddenSpecifiersFor}) keeps it from reaching one that does.
+ */
 export function assertSafeEntrySource(label, source) {
   for (const forbidden of forbiddenPatterns) {
     if (forbidden.test(source)) {
@@ -104,14 +134,18 @@ export function assertSafeEntrySource(label, source) {
       );
     }
   }
-  // Specifiers only: the prepared-transaction hashing stays on the server, and no `@canton-network` package is imported
-  // directly (canton-protocol wraps them).
+  // Specifiers only, so a doc comment naming a package is fine.
   for (const specifier of collectSpecifiers(source)) {
+    if (label === "root" && isTransactionSpecifier(specifier)) {
+      throw new Error(
+        `${label} entry imports the prepared-transaction stack: ${specifier}`,
+      );
+    }
     if (
-      isServerOnlySpecifier(specifier) ||
-      specifier.startsWith("@canton-network/")
+      specifier.startsWith("@canton-network/") &&
+      !isTransactionSpecifier(specifier)
     ) {
-      throw new Error(`${label} entry imports server-only code: ${specifier}`);
+      throw new Error(`${label} entry imports ${specifier} directly`);
     }
   }
   assertNoOptionalEntryImport(label, source);
@@ -227,7 +261,7 @@ export function checkEntryImportGraph({
         )
       ) {
         throw new Error(
-          `${entry} entry imports ${specifier} (${relative(distDir, file)}), which only the server entry may import.`,
+          `${entry} entry imports ${specifier} (${relative(distDir, file)}), which only the server and browser entries may import.`,
         );
       }
       packages.add(name);
@@ -311,18 +345,52 @@ export function assertDependencyPolicy(pkg) {
   }
 }
 
+/**
+ * `@canton-network/core-ledger-proto` is pinned to exactly the version `@fairmint/canton-protocol` pins: the browser
+ * reads back the messages canton-protocol's hashing library hashed, so both must be one copy of one version (a second
+ * version could read a field the hash did not cover).
+ */
+export function assertLedgerProtoPin(pkg, cantonProtocolPkg) {
+  const name = "@canton-network/core-ledger-proto";
+  const ours = pkg.dependencies?.[name];
+  const theirs = cantonProtocolPkg.dependencies?.[name];
+  if (typeof ours !== "string" || ours !== theirs) {
+    throw new Error(
+      `${name} must be pinned to ${String(theirs)}, the version @fairmint/canton-protocol pins; found ${String(ours)}.`,
+    );
+  }
+}
+
 export function checkBuiltEntryBoundaries() {
   const distDir = fileURLToPath(new URL("../dist/", import.meta.url));
   const pkg = JSON.parse(
     readFileSync(new URL("../package.json", import.meta.url), "utf8"),
   );
   assertDependencyPolicy(pkg);
+  assertLedgerProtoPin(
+    pkg,
+    JSON.parse(
+      readFileSync(
+        createRequire(import.meta.url).resolve(
+          "@fairmint/canton-protocol/package.json",
+        ),
+        "utf8",
+      ),
+    ),
+  );
 
   const read = (path) => readFileSync(join(distDir, path), "utf8");
-  // Shared modules the browser entry imports must be browser-safe too.
-  const internal = readdirSync(join(distDir, "internal"))
-    .filter((name) => name.endsWith(".js"))
-    .map((name) => [`internal/${name}`, read(`internal/${name}`)]);
+  // Every built module under `dir` (recursively), as [path, source] pairs; none when the directory is not built.
+  const modulesUnder = (dir) =>
+    existsSync(join(distDir, dir))
+      ? readdirSync(join(distDir, dir), { recursive: true })
+          .map((name) => String(name).split(sep).join("/"))
+          .filter((name) => name.endsWith(".js"))
+          .sort()
+          .map((name) => [`${dir}/${name}`, read(`${dir}/${name}`)])
+      : [];
+  // Shared modules the root and browser entries import must be browser-safe too.
+  const internal = BROWSER_SAFE_DIRS.flatMap(modulesUnder);
 
   const browser = read("browser.js");
   for (const [label, source] of [
@@ -333,11 +401,7 @@ export function checkBuiltEntryBoundaries() {
     assertSafeEntrySource(label, source);
   }
   // The server entry and its modules may hold managed-wallet code, but import no optional entry or peer either.
-  const serverModules = existsSync(join(distDir, "server"))
-    ? readdirSync(join(distDir, "server"))
-        .filter((name) => name.endsWith(".js"))
-        .map((name) => [`server/${name}`, read(`server/${name}`)])
-    : [];
+  const serverModules = modulesUnder("server");
   for (const [label, source] of [
     ["server", read("server.js")],
     ...serverModules,

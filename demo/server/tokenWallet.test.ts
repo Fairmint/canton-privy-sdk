@@ -1,6 +1,6 @@
 /**
- * End to end over the real pieces: the SDK's CIP-0103 backend (`createCantonPrivyCip103Backend`, through the runtime's
- * HTTP route), the user-signed CIP-0103 provider, and node-sdk's `createWallet` against the simulated registry. Only
+ * End to end over the real pieces: the SDK's CIP-0103 backend (`createCantonPrivyServer`, through the runtime's
+ * HTTP route), the user CIP-0103 provider, and node-sdk's `createWallet` against the simulated registry. Only
  * the participant, the registry and the Privy wallet are simulated.
  */
 import { generateKeyPairSync, sign } from "node:crypto";
@@ -10,8 +10,8 @@ import { describe, expect, it } from "vitest";
 import { type CantonPrivySigningIntent } from "@fairmint/canton-privy-sdk";
 import { fingerprintEd25519PublicKey } from "@fairmint/canton-protocol/party";
 import {
-  createCantonPrivyCip103Provider,
-  createCantonPrivyFetchClient,
+  createCantonPrivyProvider,
+  createCantonPrivyFetchTransport,
   onboardCantonPrivyParty,
   type CantonPrivyAppConfirm,
   type PrivyCantonSignRawHashInput,
@@ -45,12 +45,12 @@ type Signing = PrivyCantonSignRawHashInput;
 /** One simulated user: a node:crypto key standing in for the Privy canton embedded wallet, and the runtime's HTTP route. */
 function user(runtime: SimulationRuntime) {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-  const publicKeyBase64 = publicKey
+  const publicKeyDer = publicKey
     .export({ type: "spki", format: "der" })
     .toString("base64");
   const signings: Signing[] = [];
   let nextGate: Promise<void> | null = null;
-  const backend = createCantonPrivyFetchClient({
+  const transport = createCantonPrivyFetchTransport({
     url: "/api/canton",
     fetch: async (_url, init) => {
       const reply = await runtime.handleCanton(JSON.parse(String(init?.body)));
@@ -58,11 +58,11 @@ function user(runtime: SimulationRuntime) {
     },
   });
   const walletWith = (appConfirm: CantonPrivyAppConfirm) => ({
-    kind: "user-signed" as const,
+    kind: "user" as const,
     // As usePrivy().user.linkedAccounts lists Privy's canton embedded wallet.
     privyWallet: {
-      address: fingerprintEd25519PublicKey(publicKeyBase64),
-      publicKey: `00${Buffer.from(publicKeyBase64, "base64").subarray(-32).toString("hex")}`,
+      address: fingerprintEd25519PublicKey(publicKeyDer),
+      publicKey: `00${Buffer.from(publicKeyDer, "base64").subarray(-32).toString("hex")}`,
       chainType: "canton",
       walletClientType: "privy",
     },
@@ -82,7 +82,7 @@ function user(runtime: SimulationRuntime) {
     },
   });
   return {
-    backend,
+    transport,
     signings,
     walletWith,
     /** Hold the next signature until the returned release is called. */
@@ -110,17 +110,17 @@ async function setup(approval: CantonPrivyAppConfirm = APPROVE) {
   const party = await onboardCantonPrivyParty({
     wallet: alice.walletWith(APPROVE),
     audience: SIMULATION_AUDIENCE,
-    backend: alice.backend,
+    transport: alice.transport,
     requestId: "onboard-1",
     partyHint: "holder",
   });
   const providerFor = (walletApproval: CantonPrivyAppConfirm) =>
-    createCantonPrivyCip103Provider({
+    createCantonPrivyProvider({
       wallet: alice.walletWith(walletApproval),
       audience: SIMULATION_AUDIENCE,
       partyId: party.partyId,
       networkId: SIMULATION_NETWORK_ID,
-      backend: alice.backend,
+      transport: alice.transport,
     });
   const provider = await providerFor(approval);
   const walletFor = (
@@ -152,7 +152,7 @@ async function unlocked(wallet: Wallet): Promise<string> {
   return state.balances[0]?.unlocked ?? "0";
 }
 
-describe("createWallet over the user-signed provider and the simulated registry", () => {
+describe("createWallet over the user provider and the simulated registry", () => {
   it("accepts a mint offer, offers and withdraws a transfer, and answers incoming offers", async () => {
     const { runtime, partyId, wallet } = await setup();
 

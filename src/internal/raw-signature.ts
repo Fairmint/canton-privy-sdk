@@ -2,7 +2,7 @@
  * Privy's raw-sign answer as signature bytes. Not a package entry point. Browser-safe: nothing here may import server
  * code.
  */
-import { CantonPrivyError } from "../index.js";
+import { CantonPrivyError } from "../core/errors.js";
 import { isRecord } from "./cip103.js";
 
 /**

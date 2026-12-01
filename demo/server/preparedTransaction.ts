@@ -5,8 +5,8 @@
  */
 import { PreparedTransaction } from "@canton-network/core-ledger-proto";
 import { computePreparedTransactionHash } from "@canton-network/core-tx-hashing";
-import { base64ToBytes, bytesToBase64 } from "@fairmint/canton-privy-sdk";
-import type { CantonPrivyCip103HashingScheme } from "@fairmint/canton-privy-sdk/server";
+import type { CantonHashingScheme } from "@fairmint/canton-privy-sdk/server";
+import { base64ToBytes, bytesToBase64 } from "../src/base64.js";
 
 const TEMPLATE_ID = {
   packageId: "ab".repeat(32),
@@ -26,13 +26,13 @@ export async function encodePreparedTransaction(input: {
   /** When the participant prepared it (milliseconds); the backend refuses a transaction prepared outside its call. */
   readonly preparationTimeMs: number;
   /** The scheme the backend asked for; the answer names the same. */
-  readonly hashingSchemeVersion: CantonPrivyCip103HashingScheme;
+  readonly hashingSchemeVersion: CantonHashingScheme;
   /** The backend's requested `maxRecordTime` (ISO-8601), given under V3 only. */
   readonly maxRecordTime?: string;
 }): Promise<{
   readonly preparedTransaction: string;
   readonly preparedTransactionHashHex: string;
-  readonly hashingSchemeVersion: CantonPrivyCip103HashingScheme;
+  readonly hashingSchemeVersion: CantonHashingScheme;
 }> {
   const bytes = PreparedTransaction.toBinary(
     PreparedTransaction.create({

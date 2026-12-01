@@ -6,6 +6,8 @@
   "scripts": {
     "build": "npm run typecheck && vite build",
     "dev": "tsx server/index.ts",
+    "org:m-of-n": "tsx server/organization/cli.ts m-of-n",
+    "org:one-signer": "tsx server/organization/cli.ts one-signer",
     "start": "tsx server/index.ts --production",
     "test": "vitest run",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit"

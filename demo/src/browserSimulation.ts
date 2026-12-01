@@ -1,5 +1,5 @@
-import type { CantonPrivyCip103Client } from "@fairmint/canton-privy-sdk";
-import { createCantonPrivyFetchClient } from "@fairmint/canton-privy-sdk/browser";
+import type { CantonPrivyTransport } from "@fairmint/canton-privy-sdk";
+import { createCantonPrivyFetchTransport } from "@fairmint/canton-privy-sdk/browser";
 import type {
   WalletOwnershipChallenge,
   WalletOwnershipProof,
@@ -9,9 +9,10 @@ import {
   OwnershipChallenges,
   type OwnershipVerdict,
 } from "../server/ownershipChallenges.js";
+import type { CantonPrivyRpcRequest } from "@fairmint/canton-privy-sdk";
 import {
-  createSimulationBackend,
-  type SimulationBackend,
+  createSimulationServer,
+  type SimulationServer,
 } from "../server/simulationBackend.js";
 import {
   SIMULATION_NETWORK_ID,
@@ -23,21 +24,23 @@ import type { SimulationState } from "./types";
 
 /**
  * Runs the app server's side of the simulation in the page, so the static Pages build needs no `/api` server: the
- * SDK's backend over the in-memory participant, reached through the same fetch client as the local server. It is a
+ * SDK's server over the in-memory participant, reached through the same fetch client as the local server. It is a
  * stand-in for a server, with a throwaway binding secret and an in-memory replay store; a real app never runs the
  * backend in the browser. There is no managed wallet here: that wallet kind is server-only.
  */
 export class BrowserSimulation {
   #ledger = new SimulationLedger();
-  #backend: Promise<SimulationBackend> = createSimulationBackend(this.#ledger);
+  #server: Promise<SimulationServer> = createSimulationServer(this.#ledger);
   readonly #challenges = new OwnershipChallenges();
 
-  readonly client: CantonPrivyCip103Client = createCantonPrivyFetchClient({
+  readonly client: CantonPrivyTransport = createCantonPrivyFetchTransport({
     url: "/simulated-backend",
     fetch: async (_url, init) => {
       const reply = await (
-        await this.#backend
-      ).handle(JSON.parse(String(init?.body)), { type: "session" });
+        await this.#server
+      ).call(JSON.parse(String(init?.body)) as CantonPrivyRpcRequest, {
+        type: "session",
+      });
       return new Response(JSON.stringify(reply.body), { status: reply.status });
     },
   });
@@ -48,7 +51,7 @@ export class BrowserSimulation {
 
   async resetSimulation(): Promise<SimulationState> {
     this.#ledger = new SimulationLedger();
-    this.#backend = createSimulationBackend(this.#ledger);
+    this.#server = createSimulationServer(this.#ledger);
     this.#challenges.clear();
     return this.#ledger.getState();
   }

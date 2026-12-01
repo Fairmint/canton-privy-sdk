@@ -1,6 +1,6 @@
 {
   "name": "@fairmint/canton-privy-sdk",
-  "version": "0.1.0-rc.18",
+  "version": "0.2.0-rc.0",
   "description": "Reusable TypeScript helpers for Privy-backed Canton external signing flows.",
   "keywords": [
     "canton",
@@ -49,6 +49,8 @@
     "LICENSE"
   ],
   "scripts": {
+    "api:check": "npm run build && node scripts/api-snapshot.mjs check",
+    "api:update": "npm run build && node scripts/api-snapshot.mjs update",
     "build": "tsc",
     "check:boundaries": "npm run clean && npm run build && node scripts/check-entry-boundaries.mjs",
     "check:node-sdk-compat": "node scripts/check-canton-node-sdk-compatibility.mjs",
@@ -64,6 +66,7 @@
     "validate": "npm run format && npm run typecheck && npm run test"
   },
   "dependencies": {
+    "@canton-network/core-ledger-proto": "1.17.0",
     "@fairmint/canton-protocol": "0.1.0",
     "@noble/hashes": "2.4.0",
     "zod": "4.6.7"
@@ -85,10 +88,11 @@
     }
   },
   "devDependencies": {
-    "@canton-network/core-ledger-proto": "1.17.0",
     "@canton-network/core-tx-hashing": "1.2.0",
     "@canton-network/core-tx-visualizer": "1.18.0",
     "@fairmint/canton-node-sdk": "0.0.301",
+    "@hpke/chacha20poly1305": "1.8.1",
+    "@hpke/core": "1.10.1",
     "@privy-io/api-base": "2.1.1",
     "@privy-io/js-sdk-core": "0.81.0",
     "@privy-io/node": "0.42.0",

@@ -2,22 +2,26 @@
  * Pure helpers the browser and server entries share. Not a package entry point: import them through `./browser` or
  * `./server`. Browser-safe: nothing here may import server code.
  */
+import type {
+  Cip103Command,
+  Cip103CommandKind,
+  Cip103DisclosedContract,
+} from "../core/cip103-types.js";
+import { CantonPrivyError } from "../core/errors.js";
 import {
-  CANTON_PRIVY_CIP103_ERROR_CODES as CODES,
-  CantonPrivyCip103Error,
-  CantonPrivyError,
-  type CantonPrivyCip103Command,
-  type CantonPrivyCip103CommandKind,
-  type CantonPrivyCip103DisclosedContract,
-  type CantonPrivyPreparedOperation,
-  type CantonSigningPurpose,
-} from "../index.js";
+  CantonProviderError,
+  CIP103_ERROR_CODES as CODES,
+} from "../core/rpc-errors.js";
+import type {
+  CantonPrivyPreparedOperation,
+  CantonSigningPurpose,
+} from "../core/wire.js";
 import { parsePartyId } from "@fairmint/canton-protocol/party";
 import { canonicalCantonPublicKey } from "./keys.js";
 import { parseCantonPrivyPreparedOperation } from "./operation.js";
 import { validateCantonSigningRequest } from "./signing.js";
 
-export const CIP103_COMMAND_KINDS: readonly CantonPrivyCip103CommandKind[] = [
+export const CIP103_COMMAND_KINDS: readonly Cip103CommandKind[] = [
   "CreateCommand",
   "ExerciseCommand",
   "CreateAndExerciseCommand",
@@ -82,13 +86,11 @@ export function boundedText(value: unknown): string | null {
  * The result is a frozen deep copy of plain JSON (anything else is refused), so the caller cannot change what was
  * approved, prepared and signed after it was parsed.
  */
-export function parseCip103Command(
-  value: unknown,
-): CantonPrivyCip103Command | null {
+export function parseCip103Command(value: unknown): Cip103Command | null {
   if (!isRecord(value)) return null;
   const keys = Object.keys(value);
   if (keys.length !== 1) return null;
-  const kind = keys[0] as CantonPrivyCip103CommandKind;
+  const kind = keys[0] as Cip103CommandKind;
   if (!CIP103_COMMAND_KINDS.includes(kind)) return null;
   let body: unknown;
   try {
@@ -98,7 +100,7 @@ export function parseCip103Command(
   }
   if (!isRecord(body)) return null;
   if (JSON.stringify(body).length > MAX_COMMAND_JSON_LENGTH) return null;
-  return Object.freeze({ [kind]: body }) as CantonPrivyCip103Command;
+  return Object.freeze({ [kind]: body }) as Cip103Command;
 }
 
 /**
@@ -147,13 +149,13 @@ function snapshotJson(value: unknown, depth: number): unknown {
 }
 
 /** The command's kind and body (it holds exactly one key once parsed). */
-export function cip103CommandParts(command: CantonPrivyCip103Command): {
-  readonly kind: CantonPrivyCip103CommandKind;
+export function cip103CommandParts(command: Cip103Command): {
+  readonly kind: Cip103CommandKind;
   readonly body: Readonly<Record<string, unknown>>;
 } | null {
   const parsed = parseCip103Command(command);
   if (!parsed) return null;
-  const kind = Object.keys(parsed)[0] as CantonPrivyCip103CommandKind;
+  const kind = Object.keys(parsed)[0] as Cip103CommandKind;
   const body = parsed[kind];
   return body ? { kind, body } : null;
 }
@@ -166,11 +168,11 @@ export function cip103CommandParts(command: CantonPrivyCip103Command): {
  */
 export function parseCip103DisclosedContracts(
   value: unknown,
-): readonly CantonPrivyCip103DisclosedContract[] | null {
+): readonly Cip103DisclosedContract[] | null {
   if (!Array.isArray(value) || value.length > MAX_DISCLOSED_CONTRACTS) {
     return null;
   }
-  const contracts: CantonPrivyCip103DisclosedContract[] = [];
+  const contracts: Cip103DisclosedContract[] = [];
   let totalBlobLength = 0;
   for (const item of value) {
     if (
@@ -222,7 +224,7 @@ export function validatePreparedOperation(
   input: unknown,
   expected: {
     readonly audience: string;
-    readonly publicKeyBase64: string;
+    readonly publicKeyDer: string;
     readonly maxTtlMs: number;
     readonly now: () => number;
     readonly purpose?: CantonSigningPurpose;
@@ -240,8 +242,8 @@ export function validatePreparedOperation(
     );
   }
   if (
-    canonicalCantonPublicKey(prepared.publicKeyBase64) !==
-    canonicalCantonPublicKey(expected.publicKeyBase64)
+    canonicalCantonPublicKey(prepared.publicKeyDer) !==
+    canonicalCantonPublicKey(expected.publicKeyDer)
   ) {
     throw new CantonPrivyError(
       "SIGNER_PARTY_MISMATCH",
@@ -272,7 +274,7 @@ export function validatePreparedOperation(
     ...signingRequest
   } = prepared;
   const validated = validateCantonSigningRequest(signingRequest, {
-    publicKeyBase64: expected.publicKeyBase64,
+    publicKeyDer: expected.publicKeyDer,
     maxTtlMs: expected.maxTtlMs,
     now: expected.now,
   });
@@ -280,7 +282,7 @@ export function validatePreparedOperation(
 }
 
 /**
- * Reads one backend reply: its CIP-0103 `error` (thrown as a `CantonPrivyCip103Error` with the body's code), an HTTP
+ * Reads one backend reply: its CIP-0103 `error` (thrown as a `CantonProviderError` with the body's code), an HTTP
  * failure without one (-32005 for 429, -32603 otherwise), or its `result`.
  */
 export function decodeCip103Response(reply: {
@@ -296,7 +298,7 @@ export function decodeCip103Response(reply: {
   if (error && typeof code === "number" && Number.isInteger(code)) {
     const message = boundedText(error["message"]);
     const data = error["data"];
-    throw new CantonPrivyCip103Error(
+    throw new CantonProviderError(
       code,
       message ?? "The Canton backend refused the request.",
       isRecord(data) ? data : undefined,
@@ -304,19 +306,19 @@ export function decodeCip103Response(reply: {
   }
   if (!reply.ok) {
     throw reply.status === 429
-      ? new CantonPrivyCip103Error(
+      ? new CantonProviderError(
           CODES.limitExceeded,
           "The Canton backend rate-limited the request.",
           { status: 429 },
         )
-      : new CantonPrivyCip103Error(
+      : new CantonProviderError(
           CODES.internalError,
           `The Canton backend answered HTTP ${String(reply.status)}.`,
           { status: reply.status },
         );
   }
   if (!isRecord(reply.json) || !("result" in reply.json)) {
-    throw new CantonPrivyCip103Error(
+    throw new CantonProviderError(
       CODES.internalError,
       "The Canton backend returned an invalid response.",
     );

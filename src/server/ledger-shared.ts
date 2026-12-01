@@ -2,7 +2,7 @@
  * Server-only constants and checks the backend (`../server.ts`) and the node-sdk ledger port
  * (`../node-sdk/cip103-ledger.ts`) share.
  */
-import { CantonPrivyError } from "../index.js";
+import { CantonPrivyError } from "../core/errors.js";
 
 /** The prepared-transaction hashing schemes the backend accepts. */
 export const HASHING_SCHEMES: readonly string[] = [
