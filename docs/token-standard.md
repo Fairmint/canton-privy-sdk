@@ -63,6 +63,9 @@ A `CantonRulePack` (`./server`) is a named, frozen list of actions with their ru
   throws `INVALID_SIGNING_REQUEST` when the policy is built. An action outside the default list throws the same way.
   For the app's own commands, use `rules`.
 
+<!-- docs-typecheck: prelude
+import { tokenStandardPolicy, tokenStandardPack, cntnRegistryPack } from "@fairmint/canton-privy-sdk/server"; -->
+
 ```ts
 // Transfers only, plus the CNTN registry actions.
 tokenStandardPolicy({
@@ -78,6 +81,9 @@ DevNet only, opt-in).
 
 `tokenStandardPolicy({ burn })` narrows `burn.request` beyond the default rule (any ISO-8601 times, `executeBefore`
 within a year). It can only narrow; an unknown key or a bad value throws when the policy is built.
+
+<!-- docs-typecheck: prelude
+import { tokenStandardPolicy } from "@fairmint/canton-privy-sdk/server"; -->
 
 ```ts
 tokenStandardPolicy({
@@ -96,6 +102,9 @@ and `defaults.accepts(list)` the default check. The list it returns is what the 
 (`replaceDisclosedContracts`). A throw, anything but an array, or an invalid list refuses with
 `DISCLOSED_CONTRACT_REFUSED`. Returning `contracts` unchanged forwards the caller's list unchecked, so keep the default
 check unless you mean that:
+
+<!-- docs-typecheck: prelude
+import { tokenStandardPolicy } from "@fairmint/canton-privy-sdk/server"; -->
 
 ```ts
 tokenStandardPolicy({
@@ -145,6 +154,10 @@ the token actions. A rule (`CantonRule`) has:
 
 Any non-empty `packageIdSelectionPreference` is refused.
 
+<!-- docs-typecheck: prelude
+import { createCantonPrivyServer, tokenStandardPolicy, type CantonRule } from "@fairmint/canton-privy-sdk/server";
+declare const options: Parameters<typeof createCantonPrivyServer>[0]; -->
+
 ```ts
 const NOTE = "#notes:Notes.Note:Note";
 const noteRules = [
@@ -160,8 +173,13 @@ const noteRules = [
   },
 ] satisfies CantonRule[];
 
+// `options`: the rest of your server options.
 createCantonPrivyServer({
-  policy: { commands: tokenStandardPolicy({ rules: noteRules }) } /* ... */,
+  ...options,
+  policy: {
+    ...options.policy,
+    commands: tokenStandardPolicy({ rules: noteRules }),
+  },
 });
 ```
 
@@ -195,7 +213,15 @@ async function instructionChoice(
     body: JSON.stringify({ excludeDebugFields: true }),
   });
   if (!response.ok) throw new Error(`Registry answered ${response.status}.`);
-  const { choiceContextData, disclosedContracts } = await response.json();
+  const { choiceContextData, disclosedContracts } = (await response.json()) as {
+    choiceContextData: { values?: Record<string, unknown> };
+    disclosedContracts: {
+      templateId: string;
+      contractId: string;
+      createdEventBlob: string;
+      synchronizerId: string;
+    }[];
+  };
   const choice = `TransferInstruction_${action[0].toUpperCase()}${action.slice(1)}`;
   const command = {
     ExerciseCommand: {

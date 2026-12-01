@@ -18,7 +18,7 @@ These pages are the package's public documentation. They replace the old project
 | Page                                    | What it covers                                                                               |
 | --------------------------------------- | -------------------------------------------------------------------------------------------- |
 | [Signing boundary](signing-boundary.md) | What the browser may hold and propose, what the backend checks, what a signature authorizes. |
-| [Approval prompts](prompts.md)          | The text the approval dialog shows for each action. Generated from the describer fixtures.   |
+| Approval prompts (coming)               | The text the approval dialog shows for each action, generated from the describer fixtures.   |
 | [Token standard](token-standard.md)     | Token actions, rule packs, and how to allow your own Daml choices.                           |
 | [Organizations](organizations.md)       | Organization wallets owned by a Privy key quorum: setup, approvals, signer changes.          |
 | [Recovery](recovery.md)                 | What survives when a user or signer loses access, and what does not.                         |

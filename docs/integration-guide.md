@@ -189,7 +189,9 @@ new user's wallet when it can, else waits up to 30 seconds for the list before `
 The dialog is the only consent. Show every line in full; never shorten an amount or a party ID. Key it by `request.id`
 and answer with that id (`approve(request.id)`): an id that is no longer the open request's does nothing, so a click
 aimed at a request that closed never answers the one that replaced it. The text comes from the
-SDK's describer ([prompts.md](prompts.md)).
+SDK's describer, `describeCantonPrivySigningIntent`; your own choices use your rules' `describe`
+([token-standard.md](token-standard.md#describing-app-choices)). A transaction of 2 to 8 commands shows one section per command, in
+order (`Command i of n`); more than 8 is refused, never submitted.
 
 ### Without React
 
@@ -247,7 +249,8 @@ const result = await provider.request({
 ```
 
 Build `transferCommand` with any builder: `@canton-network/wallet-sdk`'s token-standard helpers, or
-`buildCntnRegistryCommand` for the CNTN registry actions. The SDK sets `actAs` to the user's party and `readAs` to
+node-sdk's token wallet for the CNTN registry actions (pure builders, `buildCntnRegistryCommand`, follow in
+canton-protocol; see [token-standard.md](token-standard.md#fetching-a-registrys-choice-context)). The SDK sets `actAs` to the user's party and `readAs` to
 `[]`; the browser cannot change either.
 
 ## Policy-managed server wallet

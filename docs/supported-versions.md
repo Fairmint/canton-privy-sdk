@@ -21,24 +21,24 @@ and runs the whole suite. A peer range widens only after that job passes on the 
 
 ## Splice
 
-| Item                       | Supported                                          | Notes                                                                                                                                                |
-| -------------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Token standard (CIP-56)    | V1 and V2                                          | Transfers and transfer-instruction accept, reject and withdraw under both. See [token-standard.md](token-standard.md).                               |
-| Transfer age               | Splice 0.10.x                                      | Splice 0.10.x refuses a transfer whose `requestedAt` is more than 24 hours old, so the backend ends a transfer's expiry 5 minutes before that point. |
-| DA Utility Registry (CNTN) | Mint offers, burn requests, transfer pre-approvals | The registry actions the default policy allows. The app fetches the registry's choice context.                                                       |
-| Amulet                     | `lock.release`                                     | The owner releasing its own expired lock. The DevNet tap is opt-in (`amuletDevNetTapPack`).                                                          |
+| Item                       | Supported                                          | Notes                                                                                                                                                        |
+| -------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Token standard (CIP-56)    | V1                                                 | Transfers and transfer-instruction accept, reject and withdraw. V2 follows the reader's move to canton-protocol. See [token-standard.md](token-standard.md). |
+| Transfer age               | Splice 0.10.x                                      | Splice 0.10.x refuses a transfer whose `requestedAt` is more than 24 hours old, so the backend ends a transfer's expiry 5 minutes before that point.         |
+| DA Utility Registry (CNTN) | Mint offers, burn requests, transfer pre-approvals | The registry actions the default policy allows. The app fetches the registry's choice context.                                                               |
+| Amulet                     | `lock.release`                                     | The owner releasing its own expired lock. The DevNet tap is not allowed; its opt-in pack is not built yet.                                                   |
 
 ## Privy
 
 All Privy packages are optional peer dependencies. Install only the ones your entries use.
 
-| Package                | Peer range         | Tested             | Used by                                  | Notes                                                                                                                                                        |
-| ---------------------- | ------------------ | ------------------ | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `@privy-io/node`       | `>=0.42.0 <0.43.0` | 0.42.0             | `/privy-node`                            | 0.42.0 is the latest release. 0.42's `intents.reject` posts no body and Privy answers 415, so the adapter sends `{}`; the compatibility job keeps that test. |
-| `@privy-io/react-auth` | `>=3.51.4 <4`      | 3.52.1, and 3.51.4 | `/react`                                 | 3.51.4 is the first version whose `signRawHash` runs Privy's MFA step, so the first that can report the user cancelling it.                                  |
-| `@privy-io/expo`       | `>=0.80.0 <0.81.0` | 0.80.0             | `/expo`                                  | Same extended-chains hooks as react-auth: `useCreateWallet`, `useSignRawHash`.                                                                               |
-| `react`                | `>=18.0.0 <20`     | 19.3.1             | `/react`, `/expo`                        | The hooks need `useSyncExternalStore` (React 18). React 18 itself is not tested.                                                                             |
-| `@noble/curves`        | `>=1.9.7 <2`       | 1.9.7              | `/expo` (`installCantonPrivyExpoCrypto`) | Ed25519 verify where React Native has no WebCrypto. `@privy-io/expo` 0.80 already depends on this range.                                                     |
+| Package                | Peer range         | Tested             | Used by                                  | Notes                                                                                                                                                                |
+| ---------------------- | ------------------ | ------------------ | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@privy-io/node`       | `>=0.42.0 <0.43.0` | 0.42.0             | `/privy-node`                            | 0.42.0 is the latest release. 0.42's `intents.reject` posts no body and Privy answers 415, so the adapter sends `{}`; the compatibility job keeps that test.         |
+| `@privy-io/react-auth` | `>=3.51.4 <4`      | 3.52.1, and 3.51.4 | `/react`                                 | 3.51.4 is the first version whose `signRawHash` runs Privy's MFA step, so the first that can report the user cancelling it.                                          |
+| `@privy-io/expo`       | `>=0.80.0 <0.81.0` | 0.80.0             | `/expo`                                  | Same extended-chains hooks as react-auth: `useCreateWallet`, `useSignRawHash`.                                                                                       |
+| `react`                | `>=18.0.0 <20`     | 19.3.1             | `/react`, `/expo`                        | The hooks need `useSyncExternalStore` (React 18). React 18 itself is not tested.                                                                                     |
+| `@noble/curves`        | `>=1.9.7 <2`       | 1.9.7              | `/expo` (`installCantonPrivyExpoCrypto`) | Ed25519 verify where React Native has no WebCrypto (canton-protocol 0.2.0 still verifies with `crypto.subtle`). `@privy-io/expo` 0.80 already depends on this range. |
 
 The wallets must be Privy `canton` embedded wallets (chain type `canton`). The SDK refuses a wallet of another chain
 type or wallet client. Privy's limits the SDK stays inside are in [wire-spec.md](wire-spec.md#verified-on-devnet)
@@ -70,7 +70,7 @@ The server reaches the participant through a transport the app supplies. See [le
 
 | Package                             | Version | Why                                                                                                                                      |
 | ----------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `@fairmint/canton-protocol`         | 0.1.0   | Canton's formats, hashes and cryptography. Brings DA's `@canton-network/core-tx-hashing` and `@canton-network/core-ledger-proto`.        |
+| `@fairmint/canton-protocol`         | 0.2.0   | Canton's formats, hashes and cryptography. Brings DA's `@canton-network/core-tx-hashing` and `@canton-network/core-ledger-proto`.        |
 | `@canton-network/core-ledger-proto` | 1.17.0  | The prepared-transaction messages the organization-ticket check reads. Pinned to the version canton-protocol pins, so one copy installs. |
 | `@noble/hashes`                     | 2.4.0   | Synchronous SHA-256 for stable IDs.                                                                                                      |
 | `zod`                               | 4.6.7   | Wire schema validation.                                                                                                                  |

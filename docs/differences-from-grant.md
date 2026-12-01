@@ -24,8 +24,8 @@ also signs for a Solana or Stellar account.
 **1.0:** the browser signs with Privy's `signRawHash` (`useSignRawHash` from the `extended-chains` entry). That call
 shows no Privy UI. The consent is the app's own approval dialog (`confirm`), which runs after the backend prepared the
 operation and shows it in full. Privy is asked to sign only once the dialog resolved `true`. The SDK writes the dialog's
-text (`describeSigningIntent`, [prompts.md](prompts.md)); the app renders it (`useConfirmQueue`). Privy may still show
-its own MFA step where the app enabled MFA.
+text (`describeCantonPrivySigningIntent`, [signing-boundary.md](signing-boundary.md)); the app renders it
+(`useConfirmQueue`). Privy may still show its own MFA step where the app enabled MFA.
 
 **Why:** `signRawHash` is the Privy call for `canton` wallets, and it takes no UI options. The operation-specific prompt
 the proposal promised exists; it is rendered by the app instead of by Privy.
@@ -49,9 +49,11 @@ policy does not allow. See [signing-boundary.md](signing-boundary.md).
 **Filed (line 106):** a hostile browser cannot "set `actAs`, `readAs`, or disclosed contracts (the backend owns those)".
 
 **1.0:** the browser may propose disclosed contracts (item c), and the command policy checks them. Each rule declares
-the templates it expects disclosed; any other disclosed contract is refused with `DISCLOSED_CONTRACT_REFUSED` before
-the ledger is called (`data.submitted: false`). A policy may also replace the list with the contracts it fetched
-itself. A disclosed contract grants no authority: its contract ID authenticates its contents on the synchronizer.
+the templates it expects disclosed (`CantonRule.disclosed`, `#pkg:Module:Entity` references; the default token
+actions expect their registry's choice-context templates); any other disclosed contract is refused with
+`DISCLOSED_CONTRACT_REFUSED` before the ledger is called (`data.submitted: false`). A policy may also replace the list
+with the contracts it fetched itself (`replaceDisclosedContracts`, or `tokenStandardPolicy({ disclosedContracts })`).
+See [token-standard.md](token-standard.md#the-disclosedcontracts-hook). A disclosed contract grants no authority: its contract ID authenticates its contents on the synchronizer.
 
 This gap was closed in code before 1.0 (the "Protocol and semantics" work in the [changelog](../CHANGELOG.md)).
 
@@ -70,16 +72,16 @@ every hash, and on the **browser** entry, for the organization member's ticket c
 transaction they approve). The root, `/privy-node`, `/react` and `/expo` entries do not load it.
 
 Size of each entry with every runtime dependency bundled and minified, peers excluded (`npm run docs:sizes`: rolldown 1.3.4, gzip level 9,
-measured on this branch):
+canton-protocol 0.2.0, measured on this branch after H2's merge):
 
 | Entry         | Gzip     | Of which the prepared-transaction stack |
 | ------------- | -------- | --------------------------------------- |
-| `.` (root)    | 33.1 kB  | none                                    |
-| `/browser`    | 107.0 kB | about 43 kB                             |
-| `/server`     | 133.6 kB | about 49 kB                             |
+| `.` (root)    | 34.3 kB  | none                                    |
+| `/browser`    | 109.0 kB | about 43 kB                             |
+| `/server`     | 135.3 kB | about 50 kB                             |
 | `/privy-node` | 30.9 kB  | none                                    |
-| `/react`      | 57.7 kB  | none                                    |
-| `/expo`       | 58.5 kB  | none                                    |
+| `/react`      | 59.6 kB  | none                                    |
+| `/expo`       | 60.3 kB  | none                                    |
 
 `zod` accounts for about 20 to 25 kB of every entry. The "of which" column is the entry's size minus its size with
 core-tx-hashing, core-ledger-proto and canton-protocol's `/transaction` left out.

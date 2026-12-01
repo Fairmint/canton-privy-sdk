@@ -25,7 +25,7 @@ The SDK does not run a participant, buy traffic or decide recovery. Each adopter
 | `networkId`      | e.g. `canton:devnet`                                                    | A MainNet value. The browser reads it from the server's `GET`; never hard-code it in the page.            |
 | `audience`       | Your DevNet origin                                                      | Your MainNet origin.                                                                                      |
 | Binding `secret` | DevNet secret                                                           | A new secret of 32 or more random bytes, shared by every MainNet instance.                                |
-| Funding source   | Validator wallet tap or faucet ([devnet-funding.md](devnet-funding.md)) | Real Canton Coin, bought or transferred. There is no tap. Do not enable `amuletDevNetTapPack`.            |
+| Funding source   | Validator wallet tap or faucet ([devnet-funding.md](devnet-funding.md)) | Real Canton Coin, bought or transferred. There is no tap. Never allow `AmuletRules_DevNet_Tap`.           |
 | Privy app        | Privy dev app                                                           | A separate production Privy app, with its own allowed origins and policies.                               |
 
 ## Never reuse DevNet keys

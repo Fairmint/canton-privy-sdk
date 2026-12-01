@@ -28,22 +28,23 @@ H1 merged (PR 111). Its names in the docs were checked against the merged code; 
 
 ## H2: protocol and semantics
 
-- [ ] `describeSigningIntent` (`differences-from-grant.md` (b)): today the root exports
-      `describeCantonPrivySigningIntent`.
-- [ ] `buildCntnRegistryCommand` (`integration-guide.md`, "Using the provider"): not exported today.
-- [ ] Token standard **V2** support (`supported-versions.md`, Splice table): today `src/internal/token-wallet.ts` names
-      `splice-api-token-transfer-instruction-v1` only.
-- [ ] `amuletDevNetTapPack` (`supported-versions.md`, `mainnet-checklist.md`): not in the code today.
-- [ ] Disclosed-contract rule declarations and `replaceDisclosedContracts` (`differences-from-grant.md` (d)):
-      `DISCLOSED_CONTRACT_REFUSED` exists in `src/core/errors.ts`; the per-rule template declaration is H2's.
-- [ ] canton-protocol 0.2.0: `supported-versions.md` lists `@fairmint/canton-protocol` 0.1.0 and
-      `@canton-network/core-ledger-proto` 1.17.0 as runtime dependencies. When H2's `decodePreparedTransaction` lands,
-      core-ledger-proto leaves `dependencies`: update the dependency table and re-run `npm run docs:sizes` for
-      `differences-from-grant.md` (e). If canton-protocol 0.2.0 verifies Ed25519 without WebCrypto (D2), drop the
-      `@noble/curves` row and the Ed25519 half of `installCantonPrivyExpoCrypto` from `supported-versions.md`.
-- [ ] Docs linked that do not exist yet: `signing-boundary.md`, `prompts.md`, `token-standard.md`.
-- [ ] "Expected disclosed templates per rule" wording in `differences-from-grant.md` (d): check against H2's
-      `CantonChoiceRule.disclosed`.
+H2 merged (PR 113) with canton-protocol 0.2.0 (PR 115). Its names in the docs were checked against the merged code:
+`describeCantonPrivySigningIntent` (the docs no longer say `describeSigningIntent`), `tokenStandardPolicy` and the
+packs, `CantonRule.disclosed` and `replaceDisclosedContracts`, `docs/signing-boundary.md` and `docs/token-standard.md`
+(their code blocks typecheck), and the canton-protocol 0.2.0 rows and sizes. These H2 deliverables were deferred and
+the docs say so; each needs its doc line updated when it lands:
+
+- [ ] `buildCntnRegistryCommand` (D9): moves to canton-protocol's `./token-standard` entry with the reader (D8).
+      `integration-guide.md` "Using the provider" and `token-standard.md` say it follows; name the real import then.
+- [ ] Token standard **V2** reads (D8): `supported-versions.md` lists V1 only; add V2 when the reader moves.
+- [ ] `amuletDevNetTapPack` and `allocationPack` (D10): not built. `supported-versions.md` (Amulet row) and
+      `mainnet-checklist.md` (funding row) say the tap is not allowed.
+- [ ] D2, Ed25519 without WebCrypto: canton-protocol 0.2.0 still verifies with `crypto.subtle`, so
+      `installCantonPrivyExpoCrypto` keeps its Ed25519 half and `@noble/curves` stays a peer. When canton-protocol
+      ships the `@noble/curves` path, drop both and the `@noble/curves` row of `supported-versions.md`.
+- [ ] `docs/prompts.md` (generated from the describer fixtures): not delivered. `docs/README.md` lists it as
+      "coming"; link it from there, `integration-guide.md` ("The dialog") and `differences-from-grant.md` (b) once it
+      exists.
 
 ## H3: Privy capabilities
 
@@ -111,16 +112,13 @@ H1 merged (PR 111). Its names in the docs were checked against the merged code; 
       of `@canton-network/core-provider-ledger`, a devDependency.)
 - [ ] dev-docs task doc: copy `differences-from-grant.md` into "Where we differ".
 
-## Link targets owned by H2 and H3 that do not exist yet
+## Link targets owned by H3 that do not exist yet
 
 Every other relative link in `README.md`, `docs/`, `demo/README.md` and `examples/` resolves. These are linked ahead
 of their handoff's merge. Run a link check after the merge.
 
 | Target                                                      | Owner | Linked from                                                                             |
 | ----------------------------------------------------------- | ----- | --------------------------------------------------------------------------------------- |
-| `docs/signing-boundary.md`                                  | H2    | `docs/README.md`, integration guide, differences                                        |
-| `docs/prompts.md`                                           | H2    | `docs/README.md`, integration guide, differences                                        |
-| `docs/token-standard.md`                                    | H2    | `docs/README.md`, integration guide, supported versions                                 |
 | `docs/privy-setup.md`                                       | H3    | `README.md`, `docs/README.md`, integration guide, supported versions, MainNet checklist |
 | `docs/organizations.md`                                     | H3    | `README.md`, `docs/README.md`, integration guide                                        |
 | `docs/recovery.md`                                          | H3    | `docs/README.md`, MainNet checklist                                                     |
@@ -153,7 +151,6 @@ A skipped block also needs its free names declared once it is checked: add a
   `assertPrivyIdentityLinkedCantonKey({ verifiedIdentity })` (H3).
 - The identity-token header `privy-id-token`, used by the browser quick start and by `useCantonPrivy` (H3's
   `verifyPrivyRequest` default).
-- `tokenStandardPolicy()` as the default command policy, covering `DEFAULT_TOKEN_ACTIONS` (H2).
 - `org.status` states `pending`, `executed`, `rejected`, `expired`, `failed` (H3).
 - `useAuthorizationSignature` as the source of `generateAuthorizationSignature` (H3, Privy react-auth).
 

@@ -1,7 +1,7 @@
 /**
  * The WebCrypto pieces React Native lacks, for the SDK's own checks: SHA-256 (`crypto.subtle.digest`, which DA's
  * prepared-transaction hashing calls itself) and Ed25519 signature verification (`importKey` and `verify`, which
- * `@fairmint/canton-protocol` 0.1 calls).
+ * `@fairmint/canton-protocol` 0.2 calls: it still verifies with WebCrypto).
  *
  * Minimum React Native setup, once, at the top of the app's entry file, before anything signs or verifies:
  *
