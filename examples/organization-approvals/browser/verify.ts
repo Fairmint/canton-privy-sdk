@@ -67,10 +67,14 @@ export async function loadProposal(
  */
 export async function verifyProposal(
   proposal: ProposalView,
-  privy: {
+  options: {
     readonly appId: string;
     readonly accessToken: string;
+    /** The participant that must host a party being created (`name::1220…`), as the page is configured: party tickets. */
+    readonly participantUid?: string;
     readonly fetchImpl?: typeof fetch;
+    /** The clock, Unix ms (default `Date.now`). */
+    readonly now?: () => number;
   },
 ): Promise<VerifiedProposal> {
   const ticket: unknown = proposal.ticket;
@@ -81,24 +85,29 @@ export async function verifyProposal(
   if (typeof intentId !== "string") {
     throw new Error("The ticket names no Privy intent.");
   }
-  // Privy answers a user's token only for intents that user must approve, created or signed.
+  // Privy's documented scope for a user token: intents the user created, must approve, or has signed (`PRIVY_API`).
   const fromPrivy = await readPrivyIntent({
-    appId: privy.appId,
+    appId: options.appId,
     intentId,
-    accessToken: privy.accessToken,
-    ...(privy.fetchImpl ? { fetchImpl: privy.fetchImpl } : {}),
+    accessToken: options.accessToken,
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   });
   const check = await verifyCantonPrivyOrganizationTicket({
     ticket,
     intent: fromPrivy.intent,
     walletId: proposal.walletId,
     partyId: proposal.partyId,
+    ...(options.participantUid === undefined
+      ? {}
+      : { participantUid: options.participantUid }),
+    ...(options.now ? { now: options.now } : {}),
   });
   const approvalRequest = checkApprovalRequest({
     request: proposal.approvalRequest,
     privy: fromPrivy,
     verified: check,
-    appId: privy.appId,
+    appId: options.appId,
+    ...(options.now ? { now: options.now } : {}),
   });
   return { check, approvalRequest };
 }

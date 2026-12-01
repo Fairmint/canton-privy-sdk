@@ -8,15 +8,19 @@ What the page does:
 1. The member signs in with Privy.
 2. It loads the proposal from the app's server: the ticket and the approval request (`verify.ts`). Both are untrusted.
 3. It reads the ticket's Privy intent from Privy itself, `GET https://api.privy.io/v1/intents/<id>` with the member's
-   own access token (`privy-intent.ts`). Privy answers a member's token only for intents that member must approve, so
-   the server that built the proposal never supplies the intent. An intent that is not a pending raw signature is
-   refused.
+   own access token (`privy-intent.ts`), so the server that built the proposal never supplies the intent. Privy's
+   Node SDK documents that a user's token retrieves only the intents that user created, must approve, or has signed
+   (others answer 404); this is not yet confirmed live from a browser. An intent that is not a pending raw signature
+   is refused.
 4. It calls `verifyCantonPrivyOrganizationTicket` with that intent. The hash is recomputed in the browser from the
    ticket's bytes and compared with the intent's hash. A ticket that is not what the intent signs is refused and
    nothing is shown.
 5. It accepts the approval request only if it is exactly that intent's: the same intent ID, Privy's own method, URL
-   and body (so it signs the verified hash), and this app's ID. A server that pairs a harmless ticket with a request
-   for another intent is refused before anything is shown.
+   and body (so it signs the verified hash), this app's ID and the intent's own expiry header, nothing else. Its
+   `payloadBase64` must be exactly the canonical bytes of that input (recomputed as Privy's
+   `formatRequestForAuthorizationSignature` does), its `timestamp` within Privy's 5-minute window and its
+   `signBeforeMs` still ahead. A server that pairs a harmless ticket with a request for another intent, or with other
+   bytes to sign, is refused before anything is shown.
 6. It shows the command the approval signs, every line in full.
 7. On approve, `signCantonPrivyOrganizationApproval` signs that request, and only that request, with the member's own
    key (`useAuthorizationSignature`), checking it against the verified ticket again. Only `{ signature, timestamp }`
@@ -32,6 +36,7 @@ The server never holds a member's session or key, and a hash or intent the membe
    ```sh
    VITE_PRIVY_APP_ID=<your dev app id>
    VITE_ORG_API=http://localhost:3000/api/organization
+   VITE_PARTICIPANT_UID=<participant::1220…>        # hosts a party being created: party proposals only
    ```
 
 3. Install and start. This folder has no `package.json` (the example's is the backend's), so use the

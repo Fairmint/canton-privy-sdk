@@ -18,6 +18,7 @@ import { loadProposal, verifyProposal, type VerifiedProposal } from "./verify";
 
 const API = import.meta.env.VITE_ORG_API ?? "/api/organization";
 const APP_ID = import.meta.env.VITE_PRIVY_APP_ID ?? "";
+const PARTICIPANT_UID = import.meta.env.VITE_PARTICIPANT_UID;
 const proposalId = new URLSearchParams(location.search).get("proposal") ?? "";
 
 function Approval() {
@@ -38,6 +39,7 @@ function Approval() {
       const verified = await verifyProposal(loaded, {
         appId: APP_ID,
         accessToken: token,
+        ...(PARTICIPANT_UID ? { participantUid: PARTICIPANT_UID } : {}),
       });
       setProposal(verified);
       setLines(verified.check.description.lines);

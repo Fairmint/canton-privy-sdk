@@ -314,8 +314,9 @@ const status = await org.status(ticket);
 ### Member's browser
 
 The member must see what they approve. The browser reads the Privy intent from Privy itself, with the member's own
-access token (`GET https://api.privy.io/v1/intents/<id>`: Privy answers a user's token only for intents that user must
-approve), never from your server, which built the proposal and is the party being checked. It checks the ticket against
+access token (`GET https://api.privy.io/v1/intents/<id>`; Privy's Node SDK documents that a user's token retrieves only
+intents that user created, must approve, or has signed, which is still to be confirmed live from a browser), never from
+your server, which built the proposal and is the party being checked. It checks the ticket against
 that intent, and signs your server's approval request only if it is that intent's request over the verified hash:
 
 <!-- docs-typecheck: skip H3 signCantonPrivyOrganizationApproval is not merged -->
@@ -350,7 +351,8 @@ await fetch("/api/org/approve", {
 party, wallet or intent differ from what the member is about to sign. It makes no network call, so it is only as good
 as the `intent` you pass: read it from Privy in the member's browser. The
 [organization-approvals example](../examples/organization-approvals/browser/) reads the intent and checks the approval
-request's intent ID, method, URL and body against it before signing.
+request's intent ID, method, URL, body and headers against it, its payload bytes against that input, and its timestamp
+and deadline against the clock, before signing.
 
 One signer works but is discouraged: if that person loses their Privy login, the organization loses its party. Prefer
 a backup signer. Lifecycle, signer changes and recovery are in [organizations.md](organizations.md).

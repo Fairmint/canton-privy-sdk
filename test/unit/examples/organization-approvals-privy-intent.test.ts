@@ -2,11 +2,15 @@
  * The organization-approvals example's member page must sign only the approval request of the intent it read from
  * Privy and verified the ticket against: a server cannot pair a harmless ticket with a request for another intent.
  */
+import { formatRequestForAuthorizationSignature } from "@privy-io/node";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  authorizationPayloadBase64,
+  canonicalJson,
   checkApprovalRequest,
   readPrivyIntent,
+  type Json,
   type PrivyIntentAsRead,
 } from "../../../examples/organization-approvals/browser/privy-intent.js";
 
@@ -14,6 +18,19 @@ const APP_ID = "app-test";
 const HASH = "ab".repeat(32);
 const OTHER_HASH = "cd".repeat(32);
 const URL_RAW_SIGN = "https://api.privy.io/v1/wallets/wallet-1/raw_sign";
+const NOW = 1_700_000_000_000;
+const now = () => NOW;
+
+/** Privy's own bytes for an authorization input (`@privy-io/node`), base64: the reference the page must match. */
+function privyPayloadBase64(input: Record<string, unknown>): string {
+  return Buffer.from(
+    formatRequestForAuthorizationSignature(
+      structuredClone(input) as unknown as Parameters<
+        typeof formatRequestForAuthorizationSignature
+      >[0],
+    ),
+  ).toString("base64");
+}
 
 function privyIntent(overrides: Record<string, unknown> = {}) {
   return {
@@ -40,27 +57,31 @@ function fetchAnswering(body: unknown, status = 200) {
   );
 }
 
+/** The request a correct server relays: Privy's input for the intent, its bytes, and Privy's 5-minute deadline. */
 function approvalRequest(
   overrides: {
     intentId?: string;
     input?: Record<string, unknown>;
+    payloadBase64?: string;
+    signBeforeMs?: number;
   } = {},
 ) {
   const intentId = overrides.intentId ?? "intent-1";
+  const input = {
+    version: 1,
+    method: "POST",
+    url: URL_RAW_SIGN,
+    body: { params: { hash: `0x${HASH}` } },
+    timestamp: NOW,
+    intent_id: intentId,
+    headers: { "privy-app-id": APP_ID },
+    ...overrides.input,
+  };
   return {
     intentId,
-    input: {
-      version: 1,
-      method: "POST",
-      url: URL_RAW_SIGN,
-      body: { params: { hash: `0x${HASH}` } },
-      timestamp: 1_700_000_000_000,
-      intent_id: intentId,
-      headers: { "privy-app-id": APP_ID },
-      ...overrides.input,
-    },
-    payloadBase64: "AA==",
-    signBeforeMs: 1_700_000_300_000,
+    input,
+    payloadBase64: overrides.payloadBase64 ?? privyPayloadBase64(input),
+    signBeforeMs: overrides.signBeforeMs ?? input.timestamp + 5 * 60 * 1000,
   };
 }
 
@@ -142,7 +163,7 @@ describe("checkApprovalRequest", () => {
     const privy = await readOne();
     const request = approvalRequest();
     expect(
-      checkApprovalRequest({ request, privy, verified, appId: APP_ID }),
+      checkApprovalRequest({ request, privy, verified, appId: APP_ID, now }),
     ).toBe(request);
   });
 
@@ -157,6 +178,7 @@ describe("checkApprovalRequest", () => {
         privy,
         verified,
         appId: APP_ID,
+        now,
       }),
     ).toThrow(/another intent/u);
   });
@@ -175,6 +197,7 @@ describe("checkApprovalRequest", () => {
           privy,
           verified,
           appId: APP_ID,
+          now,
         }),
       ).toThrow(/refused/u);
     }
@@ -188,6 +211,7 @@ describe("checkApprovalRequest", () => {
         privy,
         verified: { ...verified, hashHex: OTHER_HASH },
         appId: APP_ID,
+        now,
       }),
     ).toThrow(/verified ticket/u);
   });
@@ -204,6 +228,7 @@ describe("checkApprovalRequest", () => {
           privy,
           verified,
           appId: APP_ID,
+          now,
         }),
       ).toThrow(/another Privy app/u);
     }
@@ -217,7 +242,128 @@ describe("checkApprovalRequest", () => {
         privy,
         verified,
         appId: APP_ID,
+        now,
       }),
     ).toThrow(/not a Privy authorization request/u);
+  });
+
+  it("refuses a payload that is not the canonical bytes of its input", async () => {
+    const privy = await readOne();
+    const other = approvalRequest({
+      input: { body: { params: { hash: `0x${OTHER_HASH}` } } },
+    });
+    for (const payloadBase64 of [
+      other.payloadBase64, // the bytes of another intent's request
+      Buffer.from(JSON.stringify(approvalRequest().input)).toString("base64"), // not canonical
+      "AA==",
+      "not base64!",
+    ]) {
+      expect(() =>
+        checkApprovalRequest({
+          request: approvalRequest({ payloadBase64 }),
+          privy,
+          verified,
+          appId: APP_ID,
+          now,
+        }),
+      ).toThrow(/payload is not the canonical bytes/u);
+    }
+  });
+
+  it("refuses an input with a field Privy's input does not have", async () => {
+    const privy = await readOne();
+    expect(() =>
+      checkApprovalRequest({
+        request: approvalRequest({ input: { extra: "signed too" } }),
+        privy,
+        verified,
+        appId: APP_ID,
+        now,
+      }),
+    ).toThrow(/not exactly the intent's authorization input/u);
+  });
+
+  it("signs the intent's own expiry header, and refuses a request without it or with another", async () => {
+    const privy = await readPrivyIntent({
+      appId: APP_ID,
+      intentId: "intent-1",
+      accessToken: "member-token",
+      fetchImpl: fetchAnswering(
+        privyIntent({ custom_expiry: true, expires_at: NOW + 3_600_000 }),
+      ) as unknown as typeof fetch,
+    });
+    expect(privy.requestExpiry).toBe(String(NOW + 3_600_000));
+    const headers = {
+      "privy-app-id": APP_ID,
+      "privy-request-expiry": String(NOW + 3_600_000),
+    };
+    const request = approvalRequest({ input: { headers } });
+    expect(
+      checkApprovalRequest({ request, privy, verified, appId: APP_ID, now }),
+    ).toBe(request);
+    for (const input of [
+      { headers: { "privy-app-id": APP_ID } },
+      { headers: { ...headers, "privy-request-expiry": String(NOW + 1) } },
+    ]) {
+      expect(() =>
+        checkApprovalRequest({
+          request: approvalRequest({ input }),
+          privy,
+          verified,
+          appId: APP_ID,
+          now,
+        }),
+      ).toThrow(/not exactly the intent's authorization input/u);
+    }
+  });
+
+  it("refuses an expired deadline, a stale or future timestamp, and a deadline Privy would not accept", async () => {
+    const privy = await readOne();
+    const window = 5 * 60 * 1000;
+    for (const request of [
+      approvalRequest({ signBeforeMs: NOW }), // expired
+      approvalRequest({ signBeforeMs: NOW - 1 }),
+      approvalRequest({ input: { timestamp: NOW - window - 1 } }), // stale
+      approvalRequest({
+        input: { timestamp: NOW + window + 1 },
+        signBeforeMs: NOW + 2 * window,
+      }), // from the future
+      approvalRequest({ signBeforeMs: NOW + window + 1 }), // past Privy's window
+      approvalRequest({ input: { timestamp: NOW + 0.5 } }), // not an integer
+    ]) {
+      expect(() =>
+        checkApprovalRequest({
+          request,
+          privy,
+          verified,
+          appId: APP_ID,
+          now,
+        }),
+      ).toThrow(/expired, or its timestamp is not current/u);
+    }
+  });
+});
+
+describe("canonicalJson", () => {
+  it("writes the bytes Privy's formatRequestForAuthorizationSignature writes", () => {
+    const input = {
+      version: 1,
+      method: "POST",
+      url: URL_RAW_SIGN,
+      body: {
+        params: { hash: `0x${HASH}`, encoding: "hex" },
+        z: [1, -0.5, 1e21, true, null, 'é\u2028"\\'],
+        B: { "€": 1, a: {}, "\ud83d\ude00": [], A: "" },
+      },
+      timestamp: NOW,
+      intent_id: "intent-1",
+      headers: { "privy-app-id": APP_ID, "privy-request-expiry": "1" },
+    } as const;
+    expect(authorizationPayloadBase64(input as unknown as Json)).toBe(
+      privyPayloadBase64(input),
+    );
+    expect(canonicalJson({ b: 1, a: [{ d: 2, c: 3 }] })).toBe(
+      '{"a":[{"c":3,"d":2}],"b":1}',
+    );
   });
 });
