@@ -52,4 +52,27 @@ describe("the simulated network's pass-through", () => {
     }
     expect(globalThis.fetch).toBe(fetch);
   });
+
+  it("passes a Request POST for another origin through with its body intact (installSimulatedRegistryProxy)", async () => {
+    const bodies: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      async function (this: unknown, input: string | URL | Request) {
+        if (input instanceof Request) bodies.push(await input.text());
+        return new Response("{}");
+      },
+    );
+    const uninstall = installSimulatedRegistryProxy("https://demo.example");
+    try {
+      await globalThis.fetch(
+        new Request("https://elsewhere.example/z", {
+          method: "POST",
+          body: '{"a":1}',
+        }),
+      );
+      expect(bodies).toEqual(['{"a":1}']);
+    } finally {
+      uninstall();
+    }
+  });
 });

@@ -66,9 +66,19 @@ export function installSimulatedRegistryProxy(
   const passThrough: typeof fetch = (input, init) =>
     original.call(globalThis, input, init);
   const proxied: typeof fetch = async (input, init) => {
+    // Check the origin before building a Request: `new Request(input, init)` takes over a Request input's body, so a
+    // request for any other origin must go through untouched.
+    const href =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    if (!URL.canParse(href) || new URL(href).origin !== SIM_REGISTRY_URL) {
+      return passThrough(input, init);
+    }
     const request = new Request(input, init);
     const url = new URL(request.url);
-    if (url.origin !== SIM_REGISTRY_URL) return passThrough(input, init);
     const body =
       request.method === "GET" || request.method === "HEAD"
         ? undefined
