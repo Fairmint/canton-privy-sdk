@@ -792,10 +792,11 @@ describe("approval over time (Privy intents)", () => {
         approval: { userId: "alice", jwt: JWTS[ALICE] as string },
       }),
     ).resolves.toMatchObject({ status: "pending" });
+    // The hook sees her ID without did:privy:, though the app declares it with the prefix.
     expect(env.authorizeActor).toHaveBeenLastCalledWith(
       expect.objectContaining({
         action: "approve",
-        approver: { kind: "user", userId: ALICE },
+        approver: { kind: "user", userId: "alice" },
       }),
     );
     // A verifier that refuses (an expired or foreign token): refused, never relayed, the verifier's error not quoted.
@@ -3334,13 +3335,25 @@ describe("server.organization(spec)", () => {
     const decoded = JSON.parse(
       Buffer.from(body, "base64url").toString("utf8"),
     ) as { state: { commands: Cip103Command[] } };
-    decoded.state.commands[1] = appCommand("00ff");
-    const swapped = {
+    const reencoded = () => ({
       ...ticket,
       prepared: {
         ...ticket.prepared,
         bindingToken: `${String(prefix)}.${Buffer.from(JSON.stringify(decoded), "utf8").toString("base64url")}.${String(mac)}`,
       },
+    });
+    // Control: the same state, re-encoded under the original MAC, is accepted (the round trip itself is valid).
+    await expect(orgFor(env, "job").status(reencoded())).resolves.toMatchObject(
+      {
+        state: "pending",
+      },
+    );
+    decoded.state.commands[1] = appCommand("00ff");
+    const swapped = reencoded();
+    // The backend's MAC check refuses it: the binding token no longer verifies.
+    const refused = {
+      code: "POLICY_DENIED",
+      message: "The binding token is not valid for this account.",
     };
     for (const userId of [ALICE, CAROL]) {
       await expect(
@@ -3348,10 +3361,10 @@ describe("server.organization(spec)", () => {
           userId,
           jwt: JWTS[userId] as string,
         }),
-      ).rejects.toBeInstanceOf(CantonPrivyError);
+      ).rejects.toMatchObject(refused);
     }
-    await expect(orgFor(env, "job").status(swapped)).rejects.toBeInstanceOf(
-      CantonPrivyError,
+    await expect(orgFor(env, "job").status(swapped)).rejects.toMatchObject(
+      refused,
     );
     expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
     expect(env.ledger.executeSubmissionAndWait).not.toHaveBeenCalled();

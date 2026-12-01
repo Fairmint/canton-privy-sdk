@@ -530,7 +530,7 @@ describe("approving and adopting a signers change", () => {
           from: env.quorum,
           to,
           intentId: ticket.intentId,
-          approver: { kind: "user", userId: BOB },
+          approver: { kind: "user", userId: "bob" }, // without did:privy:
         },
       ]),
     );

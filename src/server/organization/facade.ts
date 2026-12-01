@@ -19,6 +19,7 @@ import {
   type CantonPrivyErrorCode,
 } from "../../core/errors.js";
 import type { CantonPrivyOrganizationSignerSet } from "../../core/organization-types.js";
+import { canonicalPrivyUserId } from "../../core/privy-keys.js";
 import type { PrivyAuthorizationRequest } from "../../core/wire-organization.js";
 import {
   CantonProviderError,
@@ -144,7 +145,9 @@ export interface CantonPrivyOrganizationSpec<TCaller = unknown> {
    * The caller acting now (the proposer, the approving member or delegate, or the job that resumes), as the server's
    * `policy.account` and `policy.organization.actor` see it, or a function of the account that returns it (which needs
    * `partyId` for a signers or change call). Never derive it from request input. Required by every call that asks the
-   * actor hook (every one but `createWallet`, `deadline`, `listIntents`, the recover calls and `approvalRequest`).
+   * actor hook (every one but `createWallet`, `deadline`, `listIntents`, the recover calls and `approvalRequest`), and
+   * by a transaction or party `approvalRequest`, which reads the operation from the backend as the caller. A signers or
+   * change `approvalRequest` needs none.
    */
   readonly auth?: CantonPrivyServerWalletAuth<TCaller>;
 }
@@ -977,7 +980,7 @@ export function createOrganizationFacade<TCaller>(
           }
           case "change":
             return changeApprovalRequest({
-              ...(await changeOptions(options?.signal)),
+              ...noActor,
               ...call(options),
               ticket: ticket as CantonPrivyOrganizationChangeTicket,
             });
@@ -1159,14 +1162,14 @@ function readActions(
 }
 
 /**
- * A key quorum as `policy.organization.actor` sees it: user IDs as the app declares them (the form an `approver`'s
- * `userId` takes too), keys and threshold.
+ * A key quorum as `policy.organization.actor` sees it: user IDs in {@link canonicalPrivyUserId}'s form (without
+ * `did:privy:`, whichever form the app declares; the form an `approver`'s `userId` takes too), keys and threshold.
  */
 function signerSet(
   quorum: PrivyKeyQuorumOwner,
 ): CantonPrivyOrganizationSignerSet {
   return Object.freeze({
-    userIds: Object.freeze([...quorum.userIds]),
+    userIds: Object.freeze(quorum.userIds.map(canonicalPrivyUserId)),
     publicKeysDer: Object.freeze([...quorum.authorizationPublicKeysDer]),
     threshold: quorum.threshold,
   });

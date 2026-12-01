@@ -1232,9 +1232,36 @@ const server = await createCantonPrivyServer({
   policy: {
     // ...as above
     organization: {
-      // Your own record of the organization's members and delegates. Exactly true allows; anything else is 4100.
-      actor: async ({ caller, account, action, operationId }) =>
-        isOrgMember(caller.userId, account.partyId, action),
+      // Your own organization rules, by kind. Exactly true allows; anything else is 4100. This one hook also judges
+      // signers and wallet/policy changes: a hook that ignores `kind` lets any member change the signers or hand the
+      // wallet to a new owner.
+      actor: async (input) => {
+        switch (input.kind) {
+          case "transaction":
+          case "party": // your record of the organization's members and delegates
+            return isOrgMember(
+              input.caller.userId,
+              input.account.partyId,
+              input.action,
+            );
+          case "signers": // your signer policy (user IDs without did:privy:; `account` is optional here)
+            return maySetSigners(
+              input.caller,
+              input.action,
+              input.from,
+              input.to,
+              input.approver,
+            );
+          case "change": // owner, policy owner, additional signers, policies: only an explicit admin rule
+            return isOrgAdmin(
+              input.caller.userId,
+              input.walletId,
+              input.change,
+            );
+          default:
+            return false;
+        }
+      },
     },
   },
   organization: {
@@ -1247,7 +1274,11 @@ const server = await createCantonPrivyServer({
 });
 ```
 
-`policy.organization.actor` receives `kind`: `"transaction"`, or `"party"` for the organization's own party (below). It is asked
+`policy.organization.actor` receives `kind`: `"transaction"`, `"party"` for the organization's own party (below),
+`"signers"` for a change of its signers ([Changing the signers](#changing-the-signers)), or `"change"` for a change of its
+wallet's owner, a policy's owner, its additional signers or its policies. A hook that does not branch on `kind` judges
+all four alike, so a rule written for transactions would also let a member change the signers or the wallet's owner;
+`account` is optional for `signers` and `change`. For `transaction` and `party`, it is asked
 for `propose` (at `prepare` and `prepareParty`), `approve` and `reject` (the `organizationAction` op, which checks the
 binding token and signs nothing), `close` (the same op, when an intent ended unsigned: asked before an operation that
 has not expired by the backend's clock is claimed, since the backend has only the caller's word for Privy's end; an
@@ -1718,7 +1749,7 @@ await org.reject(ticket); // the app secret rejects it at Privy
 - **The SDK enforces no signer policy.** Who may propose, approve or reject, whether one member may veto alone, a
   minimum threshold or a backup signer: the server's `policy.organization.actor` decides (`kind: "signers"`), for every
   action (`propose`, `approve`, `reject`, `resume`), with the caller, `from`, `to` (each `{ userIds, publicKeysDer,
-threshold }`), the intent and, for an approval, the `approver` (never the token). It is asked before any Privy write;
+threshold }`, user IDs without `did:privy:`), the intent and, for an approval, the `approver` (never the token). It is asked before any Privy write;
   anything but exactly `true` is `MANAGED_POLICY_DENIED`. **A single signer is discouraged**, as is a threshold that every member must meet: the party's key can
   never be rotated, so losing signers below the threshold loses the wallet, its party and everything it holds (see
   the recovery outline below). The SDK refuses only what can never work: an invalid quorum (1 to 64 distinct members,

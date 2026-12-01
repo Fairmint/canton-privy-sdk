@@ -160,24 +160,22 @@ export function readOrganizationApproval(
 const JWT = /^[A-Za-z0-9_\-.=+/]{1,16384}$/u;
 
 /**
- * A member of `quorum`, as the quorum declares it (the app's own form, with or without `did:privy:`, matched
- * canonically). `INVALID_SIGNING_REQUEST` for anyone else.
+ * A member of `quorum`, matched and returned in {@link canonicalPrivyUserId}'s form (without `did:privy:`, whichever
+ * form the app declares or the approval names), the form `policy.organization.actor` sees every user ID in.
+ * `INVALID_SIGNING_REQUEST` for anyone else.
  */
 function memberOf(quorum: PrivyKeyQuorumOwner, value: unknown): string {
   const member = canonicalPrivyUserId(
     validateRequiredString(value, "approval.userId"),
   );
-  const declared = quorum.userIds.find(
-    (id) => canonicalPrivyUserId(id) === member,
-  );
-  if (declared === undefined) {
+  if (!quorum.userIds.some((id) => canonicalPrivyUserId(id) === member)) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
       "approval.userId must be a member of the wallet's key quorum.",
     );
   }
-  return declared;
+  return member;
 }
 
 /**

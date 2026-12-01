@@ -178,7 +178,7 @@ describe("organization changes: additional signers", () => {
     expect(actor).toHaveBeenCalledWith(
       expect.objectContaining({
         action: "approve",
-        approver: { kind: "user", userId: BOB },
+        approver: { kind: "user", userId: "bob" }, // without did:privy:
         intentId: ticket.intentId,
       }),
     );
@@ -741,6 +741,14 @@ describe("organization changes: lifecycle", () => {
       url: "https://privy.test/v1/policies/policy-1/rules",
       body: { name: RULE.name, method: "*", action: "ALLOW" },
     });
+    // approvalRequest asks no hook and needs no auth: the same request, the hook never asked.
+    const hookCalls = env.authorizeActor.mock.calls.length;
+    await expect(
+      env.server
+        .organization({ wallet: env.spec, partyId: env.partyId })
+        .approvalRequest(ticket),
+    ).resolves.toEqual(request);
+    expect(env.authorizeActor).toHaveBeenCalledTimes(hookCalls);
     await expect(
       org.resumeByIntent({
         intentId: ticket.intentId,

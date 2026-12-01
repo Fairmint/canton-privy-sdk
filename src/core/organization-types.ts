@@ -112,15 +112,16 @@ export type CantonPrivyOrganizationChange =
 export type CantonPrivyOrganizationApprover =
   /** The app's own authorization key, a member of the quorum. */
   | { readonly kind: "authorization-key" }
-  /** A member whose Privy access token the SDK verified: their user ID as the app declares it in `keyQuorum`. */
+  /** A member whose Privy access token the SDK verified: their Privy user ID, without `did:privy:`. */
   | { readonly kind: "user"; readonly userId: string }
   /** A member's precomputed signature: it names no member (the SDK cannot tell whose signature it is). */
   | { readonly kind: "signature" };
 
 /**
  * An organization's signers as `policy.organization.actor` sees them for a signers or change proposal: the members
- * (Privy user IDs as the app declares them in `keyQuorum`, the form an approver's `userId` takes too, and P-256
- * authorization keys, SPKI DER base64) and how many must approve.
+ * (Privy user IDs without `did:privy:`, whichever form the app declares in `keyQuorum`, the form an approver's `userId`
+ * takes too, and P-256 authorization keys, SPKI DER base64) and how many must approve. Strip `did:privy:` from a
+ * `caller`'s user ID before comparing it with them.
  */
 export interface CantonPrivyOrganizationSignerSet {
   readonly userIds: readonly string[];

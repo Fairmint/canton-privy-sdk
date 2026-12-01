@@ -288,8 +288,9 @@ helper: `signCantonPrivyOrganizationApproval` refuses a change's request; approv
 
 The SDK enforces none of these; put them in the server's `policy.organization.actor`, deny by default. It is asked for
 every kind of proposal: `transaction` and `party` (with the account and operation), `signers` (with `from` and `to`, each
-`{ userIds, publicKeysDer, threshold }`, user IDs as you declare them) and `change` (with `from` and the change), and on
-`approve` with `approver` (whose approval it is):
+`{ userIds, publicKeysDer, threshold }`) and `change` (with `from` and the change), and on `approve` with `approver`
+(whose approval it is). Every user ID the hook receives, in `from`, `to` and `approver.userId`, is a Privy user ID
+without `did:privy:`, whichever form you declare: strip the prefix from the caller's user ID before comparing.
 
 - who may propose, approve, reject or change the signers, and whether a member may veto their own removal;
 - a minimum threshold, a required backup signer, a cap on pending proposals;
@@ -306,7 +307,7 @@ organization: {
   actor: (input) => {
     if (input.kind === "signers") {
       return (
-        input.from.userIds.includes(input.caller.userId) &&
+        input.from.userIds.includes(input.caller.userId.replace(/^did:privy:/u, "")) &&
         input.to.userIds.length + input.to.publicKeysDer.length > input.to.threshold // keeps a backup
       );
     }

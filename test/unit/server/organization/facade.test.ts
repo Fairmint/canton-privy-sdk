@@ -524,8 +524,9 @@ describe("server.organization(spec): signers changes", () => {
       keyQuorum: { userIds: [ALICE, CAROL, DAVE], threshold: 2 },
       supersededIntentIds: [],
     });
-    // policy.organization.actor judges it (kind signers): the caller, the party, from and to (canonical user IDs,
-    // keys and threshold), and for an approval whose it is (never the token).
+    // policy.organization.actor judges it (kind signers): the caller, the party, from and to (keys, threshold and user
+    // IDs without did:privy:, though the app declares them with it), and for an approval whose it is (never the token),
+    // in the same form.
     const proposed = actor.mock.calls[0]?.[0];
     expect(proposed).toEqual({
       kind: "signers",
@@ -537,11 +538,15 @@ describe("server.organization(spec): signers changes", () => {
       action: "propose",
       walletId: "org-wallet",
       from: {
-        userIds: [ALICE, BOB, CAROL],
+        userIds: ["alice", "bob", "carol"],
         publicKeysDer: [],
         threshold: 2,
       },
-      to: { userIds: [ALICE, CAROL, DAVE], publicKeysDer: [], threshold: 2 },
+      to: {
+        userIds: ["alice", "carol", "dave"],
+        publicKeysDer: [],
+        threshold: 2,
+      },
     });
     expect(Object.isFrozen(proposed)).toBe(true);
     expect(actor).toHaveBeenCalledWith(
@@ -549,13 +554,13 @@ describe("server.organization(spec): signers changes", () => {
         kind: "signers",
         action: "approve",
         intentId: ticket.intentId,
-        approver: { kind: "user", userId: BOB },
+        approver: { kind: "user", userId: "bob" },
       }),
     );
     expect(JSON.stringify(actor.mock.calls)).not.toContain(JWTS[BOB]);
   });
 
-  it("is denied by default by policy.organization.actor (no answer for signers, false, a throw), before Privy is asked", async () => {
+  it("is denied by default by policy.organization.actor (no answer for signers, false, a throw), before any Privy write", async () => {
     const env = await setup({ appKeyMember: false });
     await expect(
       orgFor(env).propose({
@@ -574,7 +579,10 @@ describe("server.organization(spec): signers changes", () => {
       code: "MANAGED_POLICY_DENIED",
       message: expect.not.stringContaining("secret") as unknown,
     });
-    // Without auth, nothing is asked of the hook or Privy.
+    // Without auth, nothing is asked of the hook or Privy (not even the wallet read the hook's account needs).
+    const hookCalls = env.authorizeActor.mock.calls.length;
+    const privyReads =
+      env.privy.adapter.findWalletByExternalId.mock.calls.length;
     await expect(
       env.server
         .organization({ wallet: env.spec, partyId: env.partyId })
@@ -586,6 +594,10 @@ describe("server.organization(spec): signers changes", () => {
       code: "INVALID_SIGNING_REQUEST",
       message: expect.stringContaining("auth") as unknown,
     });
+    expect(env.authorizeActor).toHaveBeenCalledTimes(hookCalls);
+    expect(env.privy.adapter.findWalletByExternalId).toHaveBeenCalledTimes(
+      privyReads,
+    );
     await expect(
       orgFor(env, () => false).propose({
         kind: "signers",

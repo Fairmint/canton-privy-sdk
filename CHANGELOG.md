@@ -284,7 +284,10 @@ userId } | { kind: "signature" }`, never the token or signature). Signers and ch
   no signer policy; the docs and the type's comment discourage a single signer as a disaster-recovery risk.
   `CantonPrivyOrganizationSignersAction` and the old `/server` signers and change actor input types are gone;
   `CantonPrivyOrganizationApprover`, `CantonPrivyOrganizationSignerSet` and `CantonPrivyOrganizationChange` are
-  defined once in `src/core/organization-types.ts` (still exported from `/server`).
+  defined once in `src/core/organization-types.ts` (still exported from `/server`). Every user ID the hook receives (a
+  signer set's `userIds`, `approver.userId`) is a Privy user ID without `did:privy:`, whichever form the app declares.
+  A signers or change `approvalRequest` asks no hook and needs neither `auth` nor the server's actor hook. The
+  README's organization-server example branches on `kind`: one hook now also judges signers and wallet changes.
 - **Raw organization submissions of 1 to 8 commands, end to end.** The backend's organization `prepare` no longer
   refuses more than one command; its binding state keeps `commands` (1 to 8, in order) and the organization execute
   asks the command policy about all of them again. `propose({ kind: "transaction" })` without `action` takes

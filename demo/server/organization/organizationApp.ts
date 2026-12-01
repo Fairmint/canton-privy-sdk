@@ -153,7 +153,7 @@ export class OrganizationApp {
             }
             if (input.kind === "signers") {
               return (
-                input.from.userIds.includes(caller.userId) &&
+                input.from.userIds.includes(privyUserId(caller.userId)) &&
                 keepsBackup(input.to)
               );
             }
@@ -269,4 +269,11 @@ export class OrganizationApp {
  */
 function keepsBackup(to: CantonPrivyOrganizationSignerSet): boolean {
   return to.userIds.length + to.publicKeysDer.length > to.threshold;
+}
+
+/** A Privy user ID without `did:privy:`: the form the actor hook's signer sets and approvers carry. */
+function privyUserId(userId: string): string {
+  return userId.startsWith("did:privy:")
+    ? userId.slice("did:privy:".length)
+    : userId;
 }
