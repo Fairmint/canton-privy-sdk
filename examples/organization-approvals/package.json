@@ -1,0 +1,20 @@
+{
+  "name": "canton-privy-example-organization-approvals",
+  "version": "0.0.0",
+  "private": true,
+  "description": "An organization's members propose CNTN token actions, approve them by signature, and see them execute (webhook route and sweep cron).",
+  "type": "module",
+  "scripts": {
+    "start": "node --experimental-strip-types server.ts",
+    "typecheck": "tsc --ignoreConfig --noEmit --strict --exactOptionalPropertyTypes --skipLibCheck --target ES2022 --lib ES2022,DOM --module NodeNext --moduleResolution NodeNext --types node server.ts"
+  },
+  "dependencies": {
+    "@fairmint/canton-node-sdk": "0.0.301",
+    "@fairmint/canton-privy-sdk": "file:../..",
+    "@privy-io/node": "0.42.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2"
+  }
+}

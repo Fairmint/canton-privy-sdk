@@ -208,6 +208,23 @@ options)` over DA's wallet SDK); a key-quorum wallet a `CantonPrivyQuorumSigner`
   by the gateway's key, so `getKeys` (and naming a key by `publicKey` alone) reads at most 10 pages and refuses
   (`PRIVY_UNAVAILABLE`) rather than answer a partial list; a key the driver created or listed is named without listing. The adapter gains
   `getWallet`, and wallet records `displayName`.
+- Docs: `docs/privy-setup.md` (dashboard settings, the app secret and the P-256 authorization key, policies, key
+  quorums, webhooks, each with the SDK error code when it is missing; Privy policies cannot read Canton transactions,
+  so the SDK's policy hooks are the semantic check; `@privy-io/node` 0.42.0 at least), `docs/organizations.md` (the
+  lifecycle, token actions over client-built submissions with a mint-offer accept on node-sdk and on DA's wallet SDK,
+  deadlines, webhooks and the sweep, signers changes, the policies the app decides, security alerts, approvals, an
+  organization backend over HTTP) and `docs/recovery.md` (the party survives, its key cannot change; exported or
+  archived keys, a departed member, a lost login or authorization key).
+- Examples: `examples/wallet-sdk-server-wallet` (a Privy server wallet as DA's wallet SDK's signer: party onboarding
+  and a token transfer, printing the update ID) and `examples/organization-approvals/server.ts` (propose, status,
+  approval request, approve by signature, reject, a member's pending list, the webhook route and the sweep cron), each
+  a private package with its own `typecheck`.
+- Live checks: `test/live/` runs against Privy's dev app only when `PRIVY_APP_ID`, `PRIVY_APP_SECRET` and
+  `PRIVY_AUTHORIZATION_KEY` are set (managed wallet create, raw sign and verify; a quorum intent authorized and then
+  rejected through the adapter; webhook verification with `PRIVY_WEBHOOK_SECRET`), in CI's `live-privy` job on pushes
+  to `main` and manual runs. `scripts/live-privy-checks.ts` (owner-run, Node 24) answers the open questions (DENY
+  `exportPrivateKey` for canton, a delegated signer's `override_policy_ids`, the reject's JSON body, an intent approved
+  at the end of its 24-hour window) and re-checks live facts 3 to 7; it prints no secret.
 
 ### Developer experience
 

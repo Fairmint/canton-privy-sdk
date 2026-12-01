@@ -1,9 +1,110 @@
 # Organizations
 
-An organization is a Privy `canton` wallet owned by a key quorum (its members and threshold), bound to the server with
-`server.organization(spec)`. This page covers how proposals complete without a page refresh (webhooks and a sweep) and
-how members approve. The rest of the lifecycle (creating the wallet, proposing, token actions, signer changes) is
-documented in the README until the docs pass moves it here.
+An organization is a Privy `canton` wallet owned by a key quorum: its members (Privy users, optionally P-256 keys)
+and a threshold. Its Canton party's key is the wallet's key, so every transaction needs the threshold of members'
+approvals at Privy. `server.organization(spec)` binds one to the server; every method throws only `CantonPrivyError`
+and returns terminal states (`rejected`, `expired`, `failed`) instead of throwing them.
+
+## Lifecycle
+
+1. **Members and policy.** Create the key quorum (`createPrivyKeyQuorum`, or `createPrivyNodeOrganizationQuorum`,
+   which also creates a `canton` policy the quorum owns). See [Privy setup](privy-setup.md).
+2. **Wallet.** `server.organization({ wallet }).createWallet()` finds or creates the wallet owned by the quorum. Store
+   its `walletId` and `publicKeyDer`. The party ID is `${partyHint}::${publicKeyFingerprint}`, known before it exists.
+3. **Party.** `propose({ kind: "party", partyHint })`; the members approve; `status` allocates the party once the
+   threshold is met.
+4. **Transactions.** `propose({ kind: "transaction", action, submission })` (below); the members approve.
+5. **Signers changes.** `propose({ kind: "signers", to: { userIds, publicKeysDer?, threshold } })`; the current
+   members approve. Store `status(...).keyQuorum` as the wallet's `keyQuorum` only once it is `executed`.
+
+The server needs the `organization` option (`keyQuorum`: your current record of the signers), `policy.organization.actor`
+(deny by default: who may propose, approve, reject, close, execute) and a durable `replayStore` shared by every
+instance. `examples/organization-approvals/server.ts` wires all of it.
+
+```ts
+const org = server.organization({
+  wallet: { resourceKey: `org/${id}`, keyQuorum, policy }, // policy: actions.walletPolicy({ ... })
+  partyId,
+  actions: ["mintOffer.accept", "transfer"], // default: every CNTN action
+  auth: { userId }, // the caller acting now, from your verified session, never from the request body
+});
+const ticket = await org.propose({ kind: "party", partyHint: "acme" });
+await db.proposals.insert({ id, ticket: JSON.stringify(ticket) }); // plain JSON, no secret
+```
+
+A ticket has one `kind` and `version: 1`. Store it next to the proposal and pass it back to `status`, `approve`,
+`reject`, `approvalRequest` and `resumeByIntent`'s `loadTicket`, from any instance.
+
+## Token actions over client-built submissions
+
+The app says what it means (a `CantonTokenActionRequest`, no template ID) and passes the one command its own builder
+made. The SDK reads the command with `parseCantonTokenCommand` and refuses it before anything reaches Privy:
+
+- `SUBMISSION_MISMATCH` unless it is exactly that action, for the organization's party (receiver, amount, instrument,
+  contract);
+- `POLICY_DENIED` when the action is not in the organization's `actions`. The list is checked again at execute, so
+  removing an action fails the proposals still pending.
+
+A raw `{ kind: "transaction", submission }` (no `action`, 1 to 8 commands) is for the app's own templates. It is judged
+by the server's command policy only; a CNTN command there is refused: propose it as its action.
+
+Accepting a CNTN mint offer with node-sdk (`wallet.prepare` comes with node-sdk's next release):
+
+```ts
+// @fairmint/canton-node-sdk: `provider` reads as the organization's party; prepare never signs or submits.
+const wallet = createWallet({ provider, partyId, network: "devnet" });
+const submission = await wallet.prepare("acceptMintOffer", { mintOfferCid });
+const ticket = await org.propose({
+  kind: "transaction",
+  action: { type: "mintOffer.accept", contractId: mintOfferCid },
+  submission, // { commands: [command], disclosedContracts }
+});
+```
+
+With DA's wallet SDK, which has no Utility Registry builder, use `buildCntnRegistryCommand` (from
+`@fairmint/canton-privy-sdk`) with the registry's choice context, fetched by the app:
+
+```ts
+const choiceContext = await fetchRegistryChoiceContext(
+  registryUrl,
+  mintOfferCid,
+); // the app's ~10-line fetch
+const submission = buildCntnRegistryCommand({
+  action: "mintOffer.accept",
+  partyId,
+  contractId: mintOfferCid,
+  choiceContext,
+});
+const ticket = await org.propose({
+  kind: "transaction",
+  action: { type: "mintOffer.accept", contractId: mintOfferCid },
+  submission,
+});
+```
+
+Transfers from DA's wallet SDK pass `sdk.token.transfer.create(...)`'s `[command, disclosedContracts]` as
+`{ commands: [command], disclosedContracts }`.
+
+### Deadlines
+
+A transfer or burn request carries an `executeBefore` that must outlast the approval window:
+
+```ts
+const { executeBefore, ttlMs } = org.deadline({ type: "transfer" }); // default: window end + 24 hours
+// build the command with executeBefore, then:
+await org.propose({
+  kind: "transaction",
+  action: { type: "transfer", receiver, amount, instrumentId, executeBefore },
+  submission,
+  ttlMs,
+});
+```
+
+- Transfers and burn requests keep 60 minutes after the approval window, else `INVALID_SIGNING_REQUEST`.
+- Accepts and rejects of an offer end 1 minute before the offer's own deadline, which the SDK reads from the ledger:
+  `STATE_CONFLICT` when the offer is gone, `SIGNING_REQUEST_EXPIRED` when too little time is left.
+- A transaction proposal lives at most 24 hours (Canton's preparation tolerance); party and signers proposals at most
+  72 hours (Privy's intent expiry cap).
 
 ## Webhooks and the sweep
 
@@ -72,6 +173,37 @@ the SDK (the backend refuses an operation prepared under other signers, and the 
 and the sweep then rejects it at Privy as cleanup. `listIntents` omits those intents by default and never lists them
 for `pendingMemberId`, which is counted against the current signers (a member's to-do list).
 
+## Signers changes
+
+`propose({ kind: "signers", to })` opens a Privy key-quorum update approved by the **current** signers. `to` is the
+whole end state: users, keys and threshold. Once it executes:
+
+- store the returned `keyQuorum` as the wallet's `keyQuorum` and as the backend's `organization.keyQuorum`;
+- every transaction or party proposal prepared under the old signers can never execute: the backend refuses it
+  (`STATE_CONFLICT`), the sweep closes it, and the SDK rejects its Privy intent as cleanup (Privy keeps it pending
+  until it expires). `supersededIntentIds` lists them: propose them again.
+
+`recoverSigners()` finds signers changes the app holds no ticket for (an intent created but never stored).
+
+## Policies the app decides
+
+The SDK enforces none of these; put them in `authorizeSigners` and `policy.organization.actor`, both deny by default:
+
+- who may propose, approve, reject or change the signers, and whether a member may veto their own removal;
+- a minimum threshold, a required backup signer, a cap on pending proposals;
+- reject semantics: one member's `reject` ends a proposal for everyone. Allow `reject` only to those who should have
+  that power.
+
+**A single signer is discouraged.** The party's key is the wallet's and can never be rotated. If the only member loses
+their Privy login, the organization loses its wallet, its party and everything the party holds. Keep at least two
+members, or a backup member that is a key in your custody. See [Recovery](recovery.md).
+
+## Security alerts
+
+`wallet.private_key_export` or `wallet.archived` on a server or organization wallet means its key left Privy's custody
+or the SDK can no longer sign with it. Treat both as security incidents: page someone, stop proposing, and follow
+[Recovery](recovery.md). `createPrivyCantonPolicy` denies `exportPrivateKey`, so neither should happen.
+
 ## Approvals
 
 `approve(ticket, approval)` takes one member's approval:
@@ -118,6 +250,19 @@ A signers change has no browser helper yet: `signCantonPrivyOrganizationApproval
 proposal's `verifyCantonPrivyOrganizationTicket` result and refuses a signers change's `PATCH` request. Approve a
 signers change with `{ userId, jwt, mfaToken? }` or `{ authorizationKey: true }` on the server.
 
-Over HTTP (an organization backend mounted behind the app's server): the signature approval is the one that crosses a
-trust boundary safely, since it binds one intent and cannot be replayed for another; a relayed access token can sign
-anything the member can until it expires, so keep it in process.
+## An organization backend over HTTP
+
+`server.organization(spec)` calls the backend in process. A backend mounted on a route (the server's `handle`) is
+supported too; these are the places where HTTP is a real concern:
+
+- **Mark the organization's account.** Have `policy.account` return the organization's party with
+  `organization: true`. The backend then refuses its writes sent without the organization flag, so a client cannot
+  skip `policy.organization.actor`. Without the marker it could prepare the party's transaction as a plain one (it
+  still could not sign it: that takes the quorum at Privy).
+- **The caller comes from the route's authentication** (`verifyPrivyRequest`), never from the body.
+- **`close` takes the caller's word** that Privy's intent ended unsigned. Allow it only to callers who may `reject`;
+  an expired operation closes without asking.
+- **Relay signatures, not tokens.** An approval by signature binds one intent and cannot be replayed for another. A
+  relayed access token can sign anything the member can until it expires: keep token approvals in process.
+- **The signers digest still holds.** The backend asks `organization.keyQuorum` again at execute, so a signature the
+  current signers did not approve never executes, whoever posts it.

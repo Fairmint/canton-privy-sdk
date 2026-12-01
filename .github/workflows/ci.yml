@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 jobs:
   validate:
@@ -51,3 +52,37 @@ jobs:
 
       - name: Build demo
         run: npm --prefix demo run build
+
+  # Live checks against Privy's dev app (test/live): managed wallet raw sign, quorum intent authorize and reject,
+  # webhook verification. Secrets never reach pull requests from forks: only pushes to main and manual runs.
+  live-privy:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      - name: Live Privy checks
+        env:
+          PRIVY_APP_ID: ${{ secrets.PRIVY_APP_ID }}
+          PRIVY_APP_SECRET: ${{ secrets.PRIVY_APP_SECRET }}
+          PRIVY_AUTHORIZATION_KEY: ${{ secrets.PRIVY_AUTHORIZATION_KEY }}
+          PRIVY_WEBHOOK_SECRET: ${{ secrets.PRIVY_WEBHOOK_SECRET }}
+        run: |
+          if [ -z "$PRIVY_APP_ID" ] || [ -z "$PRIVY_APP_SECRET" ] || [ -z "$PRIVY_AUTHORIZATION_KEY" ]; then
+            echo "::error::Set PRIVY_APP_ID, PRIVY_APP_SECRET and PRIVY_AUTHORIZATION_KEY for the live job."
+            exit 1
+          fi
+          npx vitest run test/live
