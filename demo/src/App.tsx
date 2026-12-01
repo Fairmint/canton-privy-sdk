@@ -6,9 +6,7 @@ import {
   onboardCantonPrivyParty,
   type Cip103Provider,
 } from "@fairmint/canton-privy-sdk/browser";
-import { createWallet, type Wallet } from "@fairmint/canton-node-sdk/wallets";
 
-import { createSimulatedRegistry } from "../server/simulatedRegistry.js";
 import { SIMULATION_NETWORK_ID } from "../server/simulationService.js";
 import { SIMULATION_AUDIENCE } from "./api";
 import { AppConfirmDialog } from "./AppConfirmDialog";
@@ -16,7 +14,6 @@ import { createDemoBackend } from "./backend";
 import { CodePanel } from "./CodePanel";
 import { describeError } from "./errors";
 import { ProviderPanel, type RunAction } from "./ProviderPanel";
-import { TokenWalletPanel } from "./TokenWalletPanel";
 import type {
   ActivityItem,
   ControlMode,
@@ -47,12 +44,13 @@ interface LatestResult {
   readonly operation: OperationSummary;
 }
 
-/** The provider and the token wallet over it, for one party, key and simulation generation. */
+/** The CIP-0103 provider for one party, key and simulation generation. */
 interface Connection {
   readonly partyId: string;
   readonly provider: Cip103Provider;
-  readonly tokenWallet: Wallet;
 }
+
+const REPO_URL = "https://github.com/Fairmint/canton-privy-sdk";
 
 const emptyState: SimulationState = {
   simulationOnly: true,
@@ -133,8 +131,7 @@ export function App() {
   const activeParty = mode === "browser" ? browserParty : managedParty;
   const browserPartyId = browserParty?.partyId ?? null;
 
-  // The CIP-0103 provider and node-sdk's token wallet, rebuilt for each party, key and reset. A rebuild or reset ends
-  // the old token wallet: `isActive` refuses its in-flight writes.
+  // The CIP-0103 provider, rebuilt for each party, key and reset.
   useEffect(() => {
     setConnection(null);
     const userWallet = wallet.wallet;
@@ -152,13 +149,6 @@ export function App() {
         setConnection({
           partyId: browserPartyId,
           provider,
-          tokenWallet: createWallet({
-            provider,
-            partyId: browserPartyId,
-            network: "devnet", // selects DA's API; the simulated registry answers in its place
-            registry: createSimulatedRegistry(),
-            isActive: () => live && generation === backend.generation,
-          }),
         });
       },
       (cause: unknown) => {
@@ -295,7 +285,7 @@ export function App() {
     setBusy(true);
     setError(null);
     try {
-      // Bumps the generation first: every open token wallet refuses its writes from here on.
+      // Bumps the generation first, so the provider is rebuilt for the new simulation.
       const next = await backend.resetSimulation();
       await wallet.rotate();
       setState(next);
@@ -311,8 +301,7 @@ export function App() {
     } catch (cause) {
       setError(describeError(cause));
     } finally {
-      // Sync even when the reset failed: the old token wallet stays retired, and a new one is built for the bumped
-      // generation, so writes work again instead of being refused until a later reset succeeds.
+      // Sync even when the reset failed: the provider is rebuilt for the bumped generation.
       setGeneration(backend.generation);
       setBusy(false);
     }
@@ -327,7 +316,6 @@ export function App() {
     { label: "Sign in (simulated)", done: wallet.wallet !== null },
     { label: "Create party (onboardCantonPrivyParty)", done: !!browserParty },
     { label: "Connect the CIP-0103 provider", done: connection !== null },
-    { label: "Use the wallet (createWallet)", done: connection !== null },
   ];
 
   return (
@@ -336,13 +324,18 @@ export function App() {
         <WarningIcon />
         <strong>
           {backend.simulated
-            ? "Simulation only — not production"
-            : "Local simulation only"}
+            ? "Playground (simulation) — not production"
+            : "Playground (simulation), local server"}
         </strong>
         <span>
           {backend.simulated
-            ? "This hosted demo runs entirely in your browser. No real Privy account, Canton node, registry or backend server is contacted. All keys and state are in memory and clear on reload."
-            : "No Privy account, Canton node or registry is contacted. All state and keys are in memory."}
+            ? "This hosted playground runs entirely in your browser. No real Privy account, Canton node, registry or backend server is contacted. All keys and state are in memory and clear on reload."
+            : "No Privy account, Canton node or registry is contacted. All state and keys are in memory."}{" "}
+          <a href={`${REPO_URL}/blob/main/docs/devnet-evidence.md`}>
+            Real DevNet evidence
+          </a>
+          {" · "}
+          <a href={`${REPO_URL}/tree/main/demo#readme`}>Run it locally</a>
         </span>
       </div>
 
@@ -352,10 +345,10 @@ export function App() {
             CP
           </div>
           <div>
-            <h1>Canton + Privy integration lab</h1>
+            <h1>Canton + Privy Playground (simulation)</h1>
             <p>
-              A Privy wallet as a CIP-0103 provider, and a token wallet on top
-              of it.
+              Playground (simulation): a Privy wallet as a CIP-0103
+              provider. Nothing here touches a real network.
             </p>
           </div>
         </div>
@@ -522,15 +515,6 @@ export function App() {
                     partyId={connection?.partyId ?? null}
                     provider={connection?.provider ?? null}
                     run={run}
-                  />
-                  <TokenWalletPanel
-                    backend={backend}
-                    busy={busy}
-                    connecting={browserPartyId !== null && connection === null}
-                    partyId={connection?.partyId ?? null}
-                    provider={connection?.provider ?? null}
-                    run={run}
-                    wallet={connection?.tokenWallet ?? null}
                   />
                   <CodePanel />
                 </>
