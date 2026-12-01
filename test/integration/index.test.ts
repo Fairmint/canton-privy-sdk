@@ -16,10 +16,8 @@ import {
   canonicalCantonPublicKey,
   cantonPublicKeyFingerprint,
 } from "../../src/internal/keys.js";
-import {
-  verifyHashSignature,
-  verifyMessageSignature,
-} from "../../src/internal/signature.js";
+import { verifyHashSignature } from "../../src/internal/signature.js";
+import { verifyEd25519Signature } from "@fairmint/canton-protocol/signature";
 import {
   validateCantonSigningRequest,
   type CantonEd25519SigningRequest,
@@ -296,13 +294,6 @@ describe("root protocol", () => {
             signatureBase64: bytesToBase64(new Uint8Array(64)),
           }),
         ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
-        await expect(
-          verifyMessageSignature({
-            publicKeyDer,
-            message: new Uint8Array(64),
-            signatureBase64: bytesToBase64(new Uint8Array(64)),
-          }),
-        ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
       }
     },
   );
@@ -321,13 +312,6 @@ describe("root protocol", () => {
       verifyHashSignature({
         publicKeyDer,
         payloadHex: "01",
-        signatureBase64: bytesToBase64(trivialSignature),
-      }),
-    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
-    await expect(
-      verifyMessageSignature({
-        publicKeyDer,
-        message: new Uint8Array([1]),
         signatureBase64: bytesToBase64(trivialSignature),
       }),
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
@@ -470,10 +454,10 @@ describe("root protocol", () => {
     ).join("");
     const signature = await key.sign(messageHex);
     await expect(
-      verifyMessageSignature({
-        publicKeyDer: key.publicKeyDer,
+      verifyEd25519Signature({
+        publicKey: key.publicKeyDer,
         message,
-        signatureBase64: bytesToBase64(signature),
+        signature,
       }),
     ).resolves.toBe(true);
     // A message is not a Canton hash: the hash check never accepts it.
@@ -487,36 +471,18 @@ describe("root protocol", () => {
     const altered = Uint8Array.from(message);
     altered[0] = (altered[0] ?? 0) ^ 1;
     await expect(
-      verifyMessageSignature({
-        publicKeyDer: key.publicKeyDer,
+      verifyEd25519Signature({
+        publicKey: key.publicKeyDer,
         message: altered,
-        signatureBase64: bytesToBase64(signature),
+        signature,
       }),
     ).resolves.toBe(false);
-    await expect(
-      verifyMessageSignature({
-        publicKeyDer: key.publicKeyDer,
-        message,
-        signatureBase64: bytesToBase64(signature.slice(0, 63)),
-      }),
-    ).resolves.toBe(false);
-    await expect(
-      verifyMessageSignature({
-        publicKeyDer: key.publicKeyDer,
-        message,
-        signatureBase64: "not base64!",
-      }),
-    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
   });
 
   it("answers false, never true, when the platform cannot verify Ed25519", async () => {
     const key = await createKey();
     const request = requestFor(key);
     const signatureBase64 = bytesToBase64(await key.sign(request.payloadHex));
-    const message = new Uint8Array(64).fill(0x61);
-    const messageSignatureBase64 = bytesToBase64(
-      await key.sign("61".repeat(64)),
-    );
     const subtle = globalThis.crypto.subtle;
     const failures = [
       () => Promise.reject(new DOMException("no Ed25519", "NotSupportedError")),
@@ -531,13 +497,6 @@ describe("root protocol", () => {
               publicKeyDer: key.publicKeyDer,
               payloadHex: request.payloadHex,
               signatureBase64,
-            }),
-          ).resolves.toBe(false);
-          await expect(
-            verifyMessageSignature({
-              publicKeyDer: key.publicKeyDer,
-              message,
-              signatureBase64: messageSignatureBase64,
             }),
           ).resolves.toBe(false);
         } finally {
@@ -555,13 +514,6 @@ describe("root protocol", () => {
           publicKeyDer: key.publicKeyDer,
           payloadHex: request.payloadHex,
           signatureBase64,
-        }),
-      ).resolves.toBe(false);
-      await expect(
-        verifyMessageSignature({
-          publicKeyDer: key.publicKeyDer,
-          message,
-          signatureBase64: messageSignatureBase64,
         }),
       ).resolves.toBe(false);
     } finally {
@@ -982,17 +934,14 @@ describe("user onboarding", () => {
   );
 
   it.each(PRIVY_FAILURES)(
-    "%s in Privy is PRIVY_SIGNING_FAILED, not a decline, and allocates nothing",
-    async (_name, make) => {
+    "%s in Privy is not a decline, keeps its code, is not submitted and allocates nothing",
+    async (_name, make, code) => {
       const { signRawHash, partyLedger, onboard } = await userSetup();
       const cause = make();
       signRawHash.mockRejectedValueOnce(cause as never);
       const error: unknown = await onboard().catch((caught: unknown) => caught);
       expect(error).toBeInstanceOf(CantonPrivyError);
-      expect(error).toMatchObject({
-        code: "PRIVY_SIGNING_FAILED",
-        retryable: true,
-      });
+      expect(error).toMatchObject({ code, outcome: "not-submitted" });
       expect((error as Error).cause).toBe(cause);
       expect(isCantonPrivyUserRejection(error)).toBe(false);
       expect(partyLedger.allocate).not.toHaveBeenCalled();

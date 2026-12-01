@@ -51,9 +51,18 @@ describe("classifyPrivySignRejection", () => {
     expect(classifyPrivySignRejection(make())).toBe("failure");
   });
 
+  it.each(PRIVY_FAILURES)(
+    "%s surfaces as the code the shared fixtures expect",
+    (_name, make, code) => {
+      expect(classifyPrivySignFailure(make()).code).toBe(code);
+    },
+  );
+
   it("agrees with Privy's own predicates", () => {
     expect(errorIndicatesMfaCanceled(mfaEnrollmentCanceled())).toBe(true);
-    const failures = new Map(PRIVY_FAILURES);
+    const failures = new Map(
+      PRIVY_FAILURES.map(([name, make]) => [name, make] as const),
+    );
     expect(
       errorIndicatesMfaTimeout(failures.get("react-auth MFA timeout")?.()),
     ).toBe(true);

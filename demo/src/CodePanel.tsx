@@ -62,19 +62,22 @@ const SERVER_CODE = `import {
   tokenStandardPolicy,
   createCantonPrivyServer,
   createInMemoryCantonPrivyReplayStore,
+  createLedgerApiFetch,
 } from "@fairmint/canton-privy-sdk/server";
-import { createNodeSdkLedgerPort } from "@fairmint/canton-privy-sdk/node-sdk"; // needs @fairmint/canton-node-sdk
+import { verifyPrivyRequest } from "@fairmint/canton-privy-sdk/privy-node"; // needs @privy-io/node
 
 const server = await createCantonPrivyServer({
-  ledger: createNodeSdkLedgerPort({ ledgerClient, userId }), // forwards the replay-guarding deduplication period
-  parties: partyLedger,
+  // Any Ledger JSON API client with request(): DA's LedgerProvider, or the built-in fetch client. The built-in ports
+  // forward the replay-guarding deduplication period.
+  ledgerApi: createLedgerApiFetch({ url: ledgerApiUrl, token: participantToken }),
+  userId, // the participant user that prepares and executes
   audience,
   networkId: "canton:devnet",
   secret, // 32+ bytes, shared by every instance
   replayStore: createInMemoryCantonPrivyReplayStore(), // first line; the ledger refuses replays across instances
-  authenticate, // the verified Privy session: { subject, identity }
+  authenticate: verifyPrivyRequest({ client: privy }), // Privy's access and identity tokens: { subject, identity }
   policy: {
-    writes: (caller) => caller.signedIn, // deny by default
+    writes: () => true, // deny by default: () => false serves reads only
     // The verified Privy identity's linked key (assertPrivyIdentityLinkedCantonKey) and your key-to-party record.
     account: async (caller, claimed) => accountOf(caller, claimed),
     // Omit it for the token wallet alone; here the app adds its note.

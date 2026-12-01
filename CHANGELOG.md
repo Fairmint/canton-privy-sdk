@@ -377,6 +377,24 @@ timestamp }` is `INVALID_SIGNING_REQUEST`). The actor hook receives `approver: {
   `examples/organization-approvals/server.ts` (propose, approve by signature, webhook route and sweep).
 - `test/live/` runs against Privy's dev app when the secrets are set, in CI's `live-privy` job on pushes to `main`;
   `scripts/live-privy-checks.ts` (owner-run) re-checks the live facts and prints no secret.
+- README: the server quick start uses `ledgerApi` and `verifyPrivyRequest`; the server-wallet, delegated-wallet,
+  standalone-signer, key-export and organization sections document the current API (`privyServerWallets`, `auth` in
+  the spec, `propose`/`status`/`approve`/`reject`/`approvalRequest`, approvals by token or signature and what each binds,
+  webhooks and the sweep, `buildCntnRegistryCommand`) and link `docs/privy-setup.md`, `docs/organizations.md`,
+  `docs/recovery.md` and both examples. References to the removed `/node-sdk` entry and `check:node-sdk-compat` are
+  gone from the README, the demo's code panel and `docs/signing-boundary.md`.
+
+**Browser signing errors**
+
+- The user wallet's signing path (`createCantonPrivyProvider`, `onboardCantonPrivyParty`) reports Privy's failures
+  around `signRawHash` by code, as the browser signer does: `PRIVY_MFA_REQUIRED`, `PRIVY_MFA_FAILED`,
+  `PRIVY_POLICY_DENIED`, `PRIVY_RATE_LIMITED` (with `retryAfterMs`), else `PRIVY_SIGNING_FAILED`, all `outcome:
+"not-submitted"`. Before, every failure was `PRIVY_SIGNING_FAILED`.
+- A provider reports them as -32000 with `data.backendCode` (and, for a rate limit, `category: "rate-limited"` and
+  `retryAfterMs`); a policy refusal also carries `category: "not-allowed"`. A `signMessage` refused this way is -32000,
+  not -32603. `toCantonPrivyError` maps the `backendCode` back to the SDK code.
+- A `signMessage` signature is checked with canton-protocol's `verifyEd25519Signature` directly; the internal
+  `verifyMessageSignature` wrapper is gone.
 
 ### Developer experience
 

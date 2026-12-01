@@ -190,6 +190,9 @@ function codeForRpc(error: CantonProviderError): CantonPrivyErrorCode {
   const backendCode = error.data?.["backendCode"];
   if (backendCode === "MANAGED_POLICY_DENIED") return "MANAGED_POLICY_DENIED";
   if (backendCode === "PRIVY_POLICY_DENIED") return "PRIVY_POLICY_DENIED";
+  if (backendCode === "PRIVY_MFA_REQUIRED") return "PRIVY_MFA_REQUIRED";
+  if (backendCode === "PRIVY_MFA_FAILED") return "PRIVY_MFA_FAILED";
+  if (backendCode === "PRIVY_RATE_LIMITED") return "PRIVY_RATE_LIMITED";
   switch (error.category) {
     case "not-allowed":
       return "POLICY_DENIED";

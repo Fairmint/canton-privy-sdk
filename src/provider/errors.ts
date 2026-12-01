@@ -30,7 +30,9 @@ const NOT_SUBMITTED_CODES: ReadonlySet<number> = new Set([
  * A failure before the signature reached the backend: nothing was submitted. 4001 (declined), 4900 (disconnected) and the request/params codes pass through; anything else (a backend, policy, Privy
  * or network failure, a rate limit) becomes -32000 with its message, so the dApp knows it may prepare again. A server
  * wallet's policy denial is -32000 with `category: "not-allowed"` and `backendCode: "MANAGED_POLICY_DENIED"` (the app's
- * policy) or `"PRIVY_POLICY_DENIED"` (Privy's policy for the wallet, HTTP 400 on its raw sign).
+ * policy) or `"PRIVY_POLICY_DENIED"` (Privy's policy for the wallet, HTTP 400 on its raw sign). Privy's MFA and rate-limit
+ * failures are -32000 with `backendCode` `"PRIVY_MFA_REQUIRED"`, `"PRIVY_MFA_FAILED"` or `"PRIVY_RATE_LIMITED"` (the
+ * last with `category: "rate-limited"` and `retryAfterMs` when Privy gave one).
  */
 export function beforeSubmitError<TContext>(
   ctx: ProviderContext<TContext>,
@@ -73,6 +75,13 @@ export function beforeSubmitError<TContext>(
           ...unsubmitted,
           category: "not-allowed",
           backendCode: error.code,
+        });
+      case "PRIVY_MFA_REQUIRED":
+      case "PRIVY_MFA_FAILED":
+      case "PRIVY_RATE_LIMITED":
+        return fail(CODES.invalidInput, error.message, {
+          ...unsubmitted,
+          ...privyFailureData(error),
         });
       case "SIGNING_ABORTED":
         return fail(CODES.disconnected, error.message, unsubmitted);
@@ -157,6 +166,10 @@ export function signingError<TContext>(
         });
       case "MANAGED_POLICY_INVALID":
         return fail(CODES.invalidInput, error.message);
+      case "PRIVY_MFA_REQUIRED":
+      case "PRIVY_MFA_FAILED":
+      case "PRIVY_RATE_LIMITED":
+        return fail(CODES.invalidInput, error.message, privyFailureData(error));
       case "SIGNING_ABORTED":
         return fail(CODES.disconnected, error.message);
       case "INVALID_SIGNING_REQUEST":
@@ -166,6 +179,26 @@ export function signingError<TContext>(
     }
   }
   return fail(CODES.internalError, "The message was not signed.");
+}
+
+/**
+ * Privy's named signing failures (MFA, rate limit; see `privySignFailureError`) as wire data: the SDK code as
+ * `backendCode`, and for a rate limit `category: "rate-limited"` with Privy's bounded `retryAfterMs`, so a dApp can tell
+ * "complete MFA" and "retry later" from a generic failure. Never Privy's message or payload.
+ */
+function privyFailureData(error: CantonPrivyError): Readonly<{
+  backendCode: string;
+  category?: "rate-limited";
+  retryAfterMs?: number;
+}> {
+  if (error.code !== "PRIVY_RATE_LIMITED") return { backendCode: error.code };
+  return {
+    backendCode: error.code,
+    category: "rate-limited",
+    ...(error.retryAfterMs === undefined
+      ? {}
+      : { retryAfterMs: error.retryAfterMs }),
+  };
 }
 
 /**

@@ -3,7 +3,10 @@
 import { CantonPrivyError } from "../core/errors.js";
 import type { CantonPrivySigningIntent } from "../core/intent.js";
 import { normalizePrivySignatureBytes } from "../core/privy-keys.js";
-import { classifyPrivySignRejection } from "../internal/privy-decline.js";
+import {
+  classifyPrivySignRejection,
+  privySignFailureError,
+} from "../internal/privy-decline.js";
 import type { Cip103SigningSeam } from "../provider/core.js";
 import {
   abortPromise,
@@ -137,12 +140,8 @@ async function signWithPrivy(input: {
           { cause: error, safeContext: { declinedIn: rejection.declinedIn } },
         );
       }
-      throw new CantonPrivyError(
-        "PRIVY_SIGNING_FAILED",
-        "browser-sign",
-        "Privy could not sign the Canton request.",
-        { retryable: true, cause: error },
-      );
+      // MFA, Privy policy and rate-limit failures keep their own codes; anything else is PRIVY_SIGNING_FAILED.
+      throw privySignFailureError(error);
     });
   } finally {
     if (timeout !== undefined) clearTimeout(timeout);

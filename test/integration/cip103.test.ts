@@ -38,6 +38,7 @@ import {
 import { createCantonPrivyOperationIssuer } from "../../src/internal/issuer.js";
 import { readFileSync } from "node:fs";
 import { isCantonPrivyUserRejection } from "../../src/index.js";
+import { toCantonPrivyError } from "../../src/core/rpc-errors.js";
 import {
   PRIVY_DECLINES,
   PRIVY_FAILURES,
@@ -619,8 +620,8 @@ describe("CIP-0103 provider", () => {
     );
 
     it.each(PRIVY_FAILURES)(
-      "%s: a transaction is -32000 not submitted, not the user declining",
-      async (_name, make) => {
+      "%s: a transaction is -32000 not submitted with its Privy code, not the user declining",
+      async (_name, make, code) => {
         const { provider, ledger, privy } = await setup();
         privy.signRawHash.mockRejectedValueOnce(make());
         const error: unknown = await provider
@@ -628,7 +629,20 @@ describe("CIP-0103 provider", () => {
           .catch((caught: unknown) => caught);
         expect(error).toMatchObject({
           code: -32000,
-          data: { commandId: "cmd-fail", submitted: false },
+          data: {
+            commandId: "cmd-fail",
+            submitted: false,
+            ...(code === "PRIVY_SIGNING_FAILED" ? {} : { backendCode: code }),
+          },
+        });
+        if (code === "PRIVY_RATE_LIMITED") {
+          expect(error).toMatchObject({
+            category: "rate-limited",
+            retryAfterMs: 20_000,
+          });
+        }
+        expect(toCantonPrivyError(error)).toMatchObject({
+          code: code === "PRIVY_SIGNING_FAILED" ? "BACKEND_REFUSED" : code,
         });
         expect(isCantonPrivyUserRejection(error)).toBe(false);
         expect(ledger.mocks.prepareSubmission).toHaveBeenCalledTimes(1);
@@ -650,8 +664,8 @@ describe("CIP-0103 provider", () => {
     });
 
     it.each(PRIVY_FAILURES)(
-      "%s: a message is -32603, not the user declining",
-      async (_name, make) => {
+      "%s: a message is -32603 (or -32000 with its Privy code), not the user declining",
+      async (_name, make, code) => {
         const { key, provider, privy } = await setup();
         privy.signRawHash.mockRejectedValueOnce(make());
         const error: unknown = await provider
@@ -660,10 +674,50 @@ describe("CIP-0103 provider", () => {
             params: { message: ownershipMessage(key.partyId) },
           })
           .catch((caught: unknown) => caught);
-        expect(error).toMatchObject({ code: -32603 });
+        expect(error).toMatchObject(
+          code === "PRIVY_SIGNING_FAILED"
+            ? { code: -32603 }
+            : { code: -32000, data: { backendCode: code } },
+        );
         expect(isCantonPrivyUserRejection(error)).toBe(false);
       },
     );
+
+    it("returns a message signature only when canton-protocol verifies it against the wallet key", async () => {
+      const other = await createKey("mallory");
+      const { key, provider, privy } = await setup();
+      const message = ownershipMessage(key.partyId);
+      const bytes = new TextEncoder().encode(message);
+      // Another key's signature over the same bytes.
+      privy.signRawHash.mockResolvedValueOnce({
+        signature: `0x${Buffer.from(await other.sign(bytes)).toString("hex")}`,
+      });
+      await expect(
+        provider.request({ method: "signMessage", params: { message } }),
+      ).rejects.toMatchObject({
+        code: -32603,
+        message: "Privy returned a signature that does not match the wallet.",
+      });
+      // A platform that cannot verify Ed25519, or a verify that answers something other than true, is never valid.
+      const subtle = globalThis.crypto.subtle;
+      for (const failure of [
+        () =>
+          Promise.reject(new DOMException("no Ed25519", "NotSupportedError")),
+        () => Promise.resolve(1 as unknown as boolean),
+      ]) {
+        const spy = vi.spyOn(subtle, "verify").mockImplementation(failure);
+        try {
+          await expect(
+            provider.request({ method: "signMessage", params: { message } }),
+          ).rejects.toMatchObject({ code: -32603 });
+        } finally {
+          spy.mockRestore();
+        }
+      }
+      await expect(
+        provider.request({ method: "signMessage", params: { message } }),
+      ).resolves.toMatchObject({ signature: expect.any(String) as unknown });
+    });
 
     it("never copies Privy's error message onto the wire", async () => {
       const { provider, privy } = await setup();

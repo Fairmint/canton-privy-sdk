@@ -199,7 +199,7 @@ try {
       '    "ed25519PublicKeyDerToSolanaAddress",',
       '    "ed25519PublicKeyDerToStellarAddress",',
       '    "deriveCantonPrivyPartyHint",',
-      "    // @fairmint/canton-protocol/party's fingerprintEd25519PublicKey and normalizeEd25519PublicKeyForCanton.",
+      "    // @fairmint/canton-protocol/party's fingerprintEd25519PublicKey and encodeCantonPublicKey (was normalizeEd25519PublicKeyForCanton).",
       '    "deriveCantonEd25519PublicKeyFingerprint",',
       '    "normalizeEd25519PublicKeyForCanton",',
       "    // @fairmint/canton-protocol/signature's verifyCantonHashSignature.",

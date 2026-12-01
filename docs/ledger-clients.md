@@ -124,8 +124,10 @@ every command, as it judges any write, at prepare and again at execute.
 
 - **canton-node-sdk:** pending. A `wallet.prepare(action, options)` that returns the submission without sending it is
   proposed upstream. Until it is published, build the command with node-sdk's command builders.
-- **DA Utility Registry actions** (mint offers, burns) that wallet-sdk does not build: a builder in this package is
-  planned. Until then, build the `ExerciseCommand` from the registry's choice context.
+- **DA Utility Registry actions** (mint offers, burns, preapprovals) that wallet-sdk does not build:
+  `buildCntnRegistryCommand({ action, contractId, choiceContext })` (root entry, browser-safe, no I/O) builds the
+  command and its disclosed contracts from the registry's choice-context answer. See
+  [Organizations](organizations.md#token-actions-over-client-built-submissions).
 
 A transfer's or burn request's `executeBefore` must leave at least 60 minutes after the members' approval window. The
 proposal's window is shortened (down to 1 minute) to keep it; a deadline that leaves less is refused.

@@ -1,5 +1,7 @@
 /** Helpers the wallet seams share: the verified signature, input checks and abort handling. */
 
+import { verifyEd25519Signature } from "@fairmint/canton-protocol/signature";
+
 import { bytesToBase64 } from "../core/encoding.js";
 import {
   CantonPrivyError,
@@ -17,12 +19,10 @@ import type {
   CantonPrivyPreparedOperation,
 } from "../core/wire.js";
 import { isRecord } from "../internal/cip103.js";
+import { decodeCantonPublicKey } from "../internal/keys.js";
 import { normalizeIdentifier } from "../internal/identifier.js";
 import { MAX_PREPARED_TTL_MS } from "../internal/lifetime.js";
-import {
-  verifyHashSignature,
-  verifyMessageSignature,
-} from "../internal/signature.js";
+import { verifyHashSignature } from "../internal/signature.js";
 import type { Cip103SigningSeam } from "./core.js";
 
 /** Asks the seam to sign, then checks it returned a 64-byte Ed25519 signature by the wallet's key over `bytes`. */
@@ -63,11 +63,12 @@ export async function signVerified<TContext>(
   // A message is its UTF-8 text, not a Canton hash; a transaction or party payload is the hash the backend prepared.
   const verified =
     input.intent.kind === "message"
-      ? await verifyMessageSignature({
-          publicKeyDer: seam.publicKeyDer,
+      ? // canton-protocol's WebCrypto check; anything but `true` (a platform without Ed25519 included) is invalid.
+        (await verifyEd25519Signature({
           message: input.bytes,
-          signatureBase64,
-        })
+          signature,
+          publicKey: decodeCantonPublicKey(seam.publicKeyDer),
+        }).catch(() => false)) === true
       : await verifyHashSignature({
           publicKeyDer: seam.publicKeyDer,
           payloadHex: bytesToHex(input.bytes),
