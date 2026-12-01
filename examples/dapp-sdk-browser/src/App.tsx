@@ -15,7 +15,7 @@ import {
   useCreateWallet,
   useSignRawHash,
 } from "@privy-io/react-auth/extended-chains";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { loadBackendContext } from "./config";
 import { sessionForAdapter } from "./session-shim";
@@ -92,38 +92,69 @@ function ConfirmDialog(props: {
   );
 }
 
+/** One confirm queue, session, adapter and dapp-sdk instance for the page. */
+interface Page {
+  readonly queue: ReturnType<typeof createCantonPrivyConfirmQueue>;
+  readonly session: ReturnType<typeof createCantonPrivySession>;
+  readonly adapter: ReturnType<typeof createCantonPrivyProviderAdapter>;
+  readonly sdk: DappSDK;
+  /** The Privy identity token the backend reads from `privy-id-token`. */
+  readonly tokenRef: { current: string | null };
+  /** Whether `sdk.init` has run for this page. */
+  readonly initialized: { current: boolean };
+}
+
+function createPage(): Page {
+  const queue = createCantonPrivyConfirmQueue();
+  const tokenRef: { current: string | null } = { current: null };
+  const session = createCantonPrivySession({
+    transport: ({ signal }) =>
+      createCantonPrivyFetchTransport({
+        // Same-origin: Vite proxies `/api` to the backend (vite.config.ts).
+        url: "/api/canton",
+        signal,
+        getHeaders: async (): Promise<Record<string, string>> => {
+          const token = tokenRef.current;
+          return token ? { "privy-id-token": token } : {};
+        },
+      }),
+    // The backend's facts, as it answers them, so the page binds to the audience and network it verifies.
+    loadContext: loadBackendContext,
+    confirm: queue.confirm,
+  });
+  const adapter = createCantonPrivyProviderAdapter({
+    session: sessionForAdapter(session),
+    name: "Privy",
+  });
+  return {
+    queue,
+    session,
+    adapter,
+    sdk: new DappSDK(),
+    tokenRef,
+    initialized: { current: false },
+  };
+}
+
 export function App() {
+  // The page is created in an effect and disposed by that same effect's cleanup, so StrictMode's replayed
+  // setup and cleanup (and a remount) always get a live session instead of one an earlier cleanup disposed.
+  const [page, setPage] = useState<Page | null>(null);
+  useEffect(() => {
+    const next = createPage();
+    setPage(next);
+    return () => next.session.dispose();
+  }, []);
+  return page ? <Wallet page={page} /> : <p>Starting…</p>;
+}
+
+function Wallet(props: { readonly page: Page }) {
+  const { page } = props;
   const { ready, authenticated, user, login, logout } = usePrivy();
   // examples/devnet-reference reads the Privy identity token (the user's linked wallets) from `privy-id-token`.
   const { identityToken } = useIdentityToken();
   const { signRawHash } = useSignRawHash();
   const { createWallet } = useCreateWallet();
-
-  // One confirm queue, session, adapter and dapp-sdk instance for the page.
-  const [page] = useState(() => {
-    const queue = createCantonPrivyConfirmQueue();
-    const tokenRef: { current: string | null } = { current: null };
-    const session = createCantonPrivySession({
-      transport: ({ signal }) =>
-        createCantonPrivyFetchTransport({
-          // Same-origin: Vite proxies `/api` to the backend (vite.config.ts).
-          url: "/api/canton",
-          signal,
-          getHeaders: async (): Promise<Record<string, string>> => {
-            const token = tokenRef.current;
-            return token ? { "privy-id-token": token } : {};
-          },
-        }),
-      // The backend's facts, as it answers them, so the page binds to the audience and network it verifies.
-      loadContext: loadBackendContext,
-      confirm: queue.confirm,
-    });
-    const adapter = createCantonPrivyProviderAdapter({
-      session: sessionForAdapter(session),
-      name: "Privy",
-    });
-    return { queue, session, adapter, sdk: new DappSDK(), tokenRef };
-  });
   page.tokenRef.current = identityToken;
 
   useEffect(() => {
@@ -135,7 +166,6 @@ export function App() {
       createWallet,
     });
   }, [page, ready, authenticated, user, signRawHash, createWallet]);
-  useEffect(() => () => page.session.dispose(), [page]);
 
   const confirm = useSyncExternalStore(
     page.queue.subscribe,
@@ -144,7 +174,6 @@ export function App() {
   const [log, setLog] = useState<string[]>([]);
   const [submission, setSubmission] = useState(SAMPLE);
   const [busy, setBusy] = useState(false);
-  const initialized = useRef(false);
   const append = (line: string) => setLog((lines) => [...lines, line]);
 
   const step = async (label: string, run: () => Promise<string>) => {
@@ -162,13 +191,13 @@ export function App() {
 
   const connect = () =>
     step("connect", async () => {
-      if (!initialized.current) {
+      if (!page.initialized.current) {
         // Only the Privy wallet in dapp-sdk's picker (no default gateways).
         await page.sdk.init({
           defaultAdapters: [],
           additionalAdapters: [page.adapter],
         });
-        initialized.current = true;
+        page.initialized.current = true;
       }
       const connection = await page.sdk.connect();
       const accounts = await page.sdk.listAccounts();

@@ -249,6 +249,34 @@ describe("built-in party port", () => {
     await expect(waiting).rejects.toMatchObject({ code: "TRANSPORT_FAILED" });
   });
 
+  it("refuses a caller's wait at once when its signal aborts while the scan is starting", async () => {
+    const key = await createEd25519Key();
+    const controller = new AbortController();
+    const stalled = fakeTransport(
+      (call) =>
+        new Promise((_resolve, reject) => {
+          // The transport aborts the caller's signal synchronously, before listParties attaches its listener.
+          controller.abort();
+          call.signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          );
+        }),
+    );
+    const port = createBuiltInPartyPort({
+      ledgerApi: stalled.ledgerApi,
+      listTimeoutMs: 60_000,
+    });
+    const started = performance.now();
+    await expect(
+      port.listParties({
+        publicKeyDer: key.publicKeyDer,
+        publicKeyFingerprint: key.fingerprint,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ code: "TRANSPORT_FAILED" });
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it("refuses out-of-range directory bounds", () => {
     const { ledgerApi } = fakeTransport(() => ({}));
     for (const [name, value] of [

@@ -449,6 +449,8 @@ export function createBuiltInPartyPort(
             ),
           );
         signal.addEventListener("abort", onAbort, { once: true });
+        // An abort raised while the scan was starting fired before the listener existed.
+        if (signal.aborted) onAbort();
         scanned.then(
           (answer) => {
             signal.removeEventListener("abort", onAbort);
