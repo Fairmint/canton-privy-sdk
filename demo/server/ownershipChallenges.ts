@@ -1,12 +1,14 @@
 /**
- * The app server's side of a wallet ownership proof, minus the verification itself, shared by both SDK paths: it
- * issues a challenge (a random, single-use nonce that expires in 5 minutes) and takes it back exactly once. Each path
- * verifies the proof its own way (`integrations/<sdk>/server.ts`). Browser-safe, and imports neither SDK.
+ * A hand-written challenge store: it issues a challenge (a random, single-use nonce that expires in 5 minutes) and
+ * takes it back exactly once. The wallet-sdk path uses it, because wallet-sdk has no ownership proof
+ * (`integrations/wallet-sdk/server.ts`), and so does the node-sdk path's static-build stand-in
+ * (`integrations/node-sdk/pageVerifier.ts`). The node-sdk path's server does not: node-sdk ships its own challenger
+ * (`createWalletOwnershipChallenger`). Browser-safe, and imports neither SDK.
  */
 
 /**
- * What the app server issues. Structurally node-sdk's `WalletOwnershipChallenge` (its path checks that with
- * `satisfies`); the wallet-sdk path signs its own message over the same fields.
+ * What the store issues. Structurally node-sdk's `WalletOwnershipChallenge`, so the node-sdk stand-in can hand it to
+ * `proveWalletOwnership`; the wallet-sdk path signs its own message over the same fields.
  */
 export interface OwnershipChallenge {
   readonly domain: string;
@@ -25,12 +27,14 @@ export interface IssuedChallenge {
   readonly partyId: string;
 }
 
-/** What a verifier needs from the issuer: the challenge issued with a nonce, once. */
-export interface ChallengeTaker {
+/** What an app server needs from the store: issue a challenge for a party, and take it back once. */
+export interface ChallengeStore {
+  /** `network` defaults to the simulation's own CIP-0103 network id. */
+  issue(partyId: string, network?: string): OwnershipChallenge;
   take(nonce: string): IssuedChallenge | null;
 }
 
-export class OwnershipChallenges implements ChallengeTaker {
+export class OwnershipChallenges {
   readonly #now: () => number;
   readonly #issued = new Map<string, IssuedChallenge>();
 
@@ -73,16 +77,14 @@ export class OwnershipChallenges implements ChallengeTaker {
   }
 }
 
-/** What the page shows for a proof: verified, or why not, and who checked it. */
+/**
+ * What the page shows for a proof: verified, or why not. node-sdk's `WalletOwnershipVerdict` is a structural subtype,
+ * so the node-sdk path returns the SDK's verdict as is.
+ */
 export type OwnershipVerdict =
-  | {
-      readonly verified: true;
-      readonly verifiedBy: "server" | "page";
-      readonly partyId: string;
-    }
+  | { readonly verified: true; readonly partyId: string }
   | {
       readonly verified: false;
-      readonly verifiedBy: "server" | "page";
       readonly reason: string;
       readonly message: string;
     };

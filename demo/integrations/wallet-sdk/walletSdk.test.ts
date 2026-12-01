@@ -1,8 +1,9 @@
 /**
  * What only the wallet-sdk path has, or does differently: every read goes to the participant from the app server (none
- * through the user's provider), DA's transfer command passes the SDK's default policy unchanged, and the ownership
- * message is the app's own.
+ * through the user's provider, which cannot start DA's SDK), DA's transfer command passes the SDK's default policy
+ * unchanged, and the ownership message is the app's own.
  */
+import { SDK } from "@canton-network/wallet-sdk";
 import { describe, expect, it } from "vitest";
 
 import type { Cip103Provider } from "@fairmint/canton-privy-sdk/browser";
@@ -19,9 +20,11 @@ import {
 } from "../../server/simulatedRegistry.js";
 import {
   connectTokenWallet,
+  localApiFetch,
   setupSimulation,
   useSimulatedNetwork,
 } from "../testing.js";
+import { createWalletSdkClient } from "./client.js";
 import {
   createWalletSdkAppServer,
   walletSdkOwnershipMessage,
@@ -31,14 +34,17 @@ useSimulatedNetwork();
 
 function recording(provider: Cip103Provider) {
   const methods: string[] = [];
+  const resources: string[] = [];
   const wrapped: Cip103Provider = {
     ...provider,
     request: ((args: { method: string; params?: unknown }) => {
       methods.push(args.method);
+      const { resource } = (args.params ?? {}) as { resource?: string };
+      if (resource) resources.push(resource);
       return provider.request(args as never);
     }) as Cip103Provider["request"],
   };
-  return { methods, provider: wrapped };
+  return { methods, resources, provider: wrapped };
 }
 
 async function funded() {
@@ -75,6 +81,28 @@ describe("the wallet-sdk path", () => {
     expect(methods).toStrictEqual(["prepareExecuteAndWait"]);
   });
 
+  it("cannot start on the user's CIP-0103 provider: SDK.create first reads the participant user, which the provider does not serve", async () => {
+    const { provider } = await setupSimulation();
+    const { resources, provider: watched } = recording(provider);
+    await expect(
+      SDK.create({
+        ledgerProvider: watched,
+        synchronizerId: SIM_SYNCHRONIZER_ID,
+        logAdapter: "console",
+      }),
+    ).rejects.toThrow();
+    expect(resources).toStrictEqual(["/v2/authenticated-user"]);
+  });
+
+  it("refuses an action the page made up, at the build route", async () => {
+    const { runtime } = await setupSimulation();
+    const response = await localApiFetch(runtime)("/api/wallet-sdk/build", {
+      method: "POST",
+      body: JSON.stringify({ action: { kind: "burn", cid: "00ab" } }),
+    });
+    expect(response.status).toBe(400);
+  });
+
   it("builds a transfer the SDK's default policy accepts unchanged: Splice's 8 transfer keys, the memo as the reason", async () => {
     const { partyId, provider, server } = await funded();
     const built = await server.build({
@@ -84,7 +112,8 @@ describe("the wallet-sdk path", () => {
       amount: "10",
       memo: "Lunch",
     });
-    const exercise = built.commands[0]["ExerciseCommand"] as {
+    const exercise = (built.commands[0] as { ExerciseCommand: unknown })
+      .ExerciseCommand as {
       readonly choice: string;
       readonly choiceArgument: { readonly transfer: Record<string, unknown> };
     };
@@ -113,28 +142,22 @@ describe("the wallet-sdk path", () => {
 
   it("signs and verifies the app's own ownership message, once", async () => {
     const { runtime, partyId, provider } = await setupSimulation();
-    const challenge = runtime.ownershipChallenge(partyId);
+    const challenge = runtime.challenges.issue(partyId);
     const message = walletSdkOwnershipMessage(challenge, partyId);
     expect(message).toContain(`Nonce: ${challenge.nonce}`);
-    const { signature } = (await provider.request({
+    const { signature } = await provider.request({
       method: "signMessage",
       params: { message },
-    })) as { signature: string };
-    const { publicKey } = (await provider.request({
-      method: "getPrimaryAccount",
-    })) as { publicKey: string };
-    const server = createWalletSdkAppServer({
-      participantUrl: SIM_PARTICIPANT_URL,
-      participantToken: SIM_PARTICIPANT_TOKEN,
-      registryUrl: SIM_REGISTRAR_REGISTRY_URL,
-      synchronizerId: SIM_SYNCHRONIZER_ID,
-      challenges: runtime.challenges,
     });
+    const { publicKey } = await provider.request({
+      method: "getPrimaryAccount",
+    });
+    // Over the local server's routes: the JSON round trip and the route's body checks included.
+    const server = createWalletSdkClient(localApiFetch(runtime));
     const proof = { partyId, message, signature, publicKey };
     // Single use: the second verification of the same challenge fails.
     expect(await server.verifyOwnership(challenge.nonce, proof)).toStrictEqual({
       verified: true,
-      verifiedBy: "server",
       partyId,
     });
     expect(await server.verifyOwnership(challenge.nonce, proof)).toMatchObject({
@@ -142,7 +165,7 @@ describe("the wallet-sdk path", () => {
       reason: "unknown-challenge",
     });
     // A signature over another text does not verify.
-    const other = runtime.ownershipChallenge(partyId);
+    const other = runtime.challenges.issue(partyId);
     expect(
       await server.verifyOwnership(other.nonce, {
         ...proof,
@@ -160,7 +183,8 @@ describe("the wallet-sdk path", () => {
       amount: "1",
       memo: "",
     });
-    const exercise = built.commands[0]["ExerciseCommand"] as {
+    const exercise = (built.commands[0] as { ExerciseCommand: unknown })
+      .ExerciseCommand as {
       readonly choiceArgument: { readonly transfer: Record<string, unknown> };
     };
     expect(exercise.choiceArgument.transfer["meta"]).toStrictEqual({

@@ -1,52 +1,39 @@
 /**
- * The node-sdk path, app server half: verify a wallet ownership proof with canton-node-sdk's `verifyWalletOwnership`
- * (the package root, Node only) against every field the server issued: the nonce, domain, network, validity window
- * and party. The challenge is taken once, so a proof verifies once.
+ * The node-sdk path, app server half: canton-node-sdk's challenger (`createWalletOwnershipChallenger`, the package
+ * root, Node only) mounted at the page's two ownership routes. The SDK owns the whole check: a MACed challenge token
+ * bound to the signed-in user (`subject`) and the host, a nonce store so each challenge gets one verdict, the TTL, and
+ * `verifyWalletOwnership` against every field it issued. Fetch API in and out.
  */
-import { verifyWalletOwnership } from "@fairmint/canton-node-sdk";
-import type { WalletOwnershipChallenge } from "@fairmint/canton-node-sdk/wallets";
+import { createWalletOwnershipChallenger } from "@fairmint/canton-node-sdk";
 
-import {
-  OWNERSHIP_DOMAIN,
-  type ChallengeTaker,
-  type OwnershipVerdict,
-} from "../../server/ownershipChallenges.js";
+import { NODE_SDK_OWNERSHIP_URLS } from "./wallet.js";
 
-export function verifyNodeSdkOwnership(
-  challenges: ChallengeTaker,
-  nonce: string,
-  proof: unknown,
-  now: () => number = Date.now,
-): OwnershipVerdict {
-  const issued = challenges.take(nonce);
-  if (!issued) {
-    return {
-      verified: false,
-      verifiedBy: "server",
-      reason: "unknown-challenge",
-      message: "The challenge is unknown, already used or expired.",
-    };
-  }
-  // A real app also checks here that `issued.partyId` belongs to the signed-in user.
-  const { partyId } = issued;
-  const challenge = issued.challenge satisfies WalletOwnershipChallenge;
-  const result = verifyWalletOwnership(proof, {
-    expectedNonce: challenge.nonce,
-    expectedDomain: OWNERSHIP_DOMAIN,
-    expectedPartyId: partyId,
-    ...(challenge.network !== undefined
-      ? { expectedNetwork: challenge.network }
-      : {}),
-    expectedIssuedAt: challenge.issuedAt,
-    expectedExpiresAt: challenge.expiresAt,
-    now: new Date(now()),
+export function createNodeSdkRoutes(options: {
+  /** The MAC secret: 32+ random bytes from the app's configuration. */
+  readonly secret: string | Uint8Array;
+  /**
+   * The signed-in user's stable id. A real app authenticates the request first and reads it from its session; only
+   * that user can have the proof verified.
+   */
+  readonly subject: (request: Request) => string;
+}): (request: Request) => Promise<Response | null> {
+  const challenger = createWalletOwnershipChallenger({
+    secret: options.secret,
+    purpose: "canton-privy-demo:wallet-ownership",
   });
-  return result.verified
-    ? { verified: true, verifiedBy: "server", partyId: result.partyId }
-    : {
-        verified: false,
-        verifiedBy: "server",
-        reason: result.reason,
-        message: result.message,
-      };
+  return async (request) => {
+    const { pathname } = new URL(request.url);
+    if (request.method !== "POST") return null;
+    if (pathname === NODE_SDK_OWNERSHIP_URLS.challengeUrl) {
+      return challenger.handleChallenge(request, {
+        subject: options.subject(request),
+      });
+    }
+    if (pathname === NODE_SDK_OWNERSHIP_URLS.verifyUrl) {
+      return challenger.handleVerify(request, {
+        subject: options.subject(request),
+      });
+    }
+    return null;
+  };
 }

@@ -25,7 +25,7 @@ import {
 } from "./simulationBackend.js";
 import {
   OwnershipChallenges,
-  type ChallengeTaker,
+  type ChallengeStore,
   type OwnershipChallenge,
 } from "./ownershipChallenges.js";
 import {
@@ -201,16 +201,17 @@ export class SimulationRuntime {
     return this.ledger.faucetIncomingTransfer(partyId, amount);
   }
 
-  /** A single-use ownership challenge for the party; each SDK path verifies the proof its own way. */
-  ownershipChallenge(partyId: string): OwnershipChallenge {
-    if (!this.ledger.getState().parties.some((p) => p.partyId === partyId)) {
-      throw new SimulationHttpError(404, "Create the party first.");
-    }
-    return this.#challenges.issue(partyId, SIMULATION_NETWORK_ID);
-  }
-
-  /** The issued challenges, each taken once by a verifier. */
-  readonly challenges: ChallengeTaker = {
+  /**
+   * The hand-written challenge store (the wallet-sdk path's app server uses it): single-use challenges for a party of
+   * this ledger, each taken once by a verifier.
+   */
+  readonly challenges: ChallengeStore = {
+    issue: (partyId, network = SIMULATION_NETWORK_ID): OwnershipChallenge => {
+      if (!this.ledger.getState().parties.some((p) => p.partyId === partyId)) {
+        throw new SimulationHttpError(404, "Create the party first.");
+      }
+      return this.#challenges.issue(partyId, network);
+    },
     take: (nonce) => this.#challenges.take(nonce),
   };
 

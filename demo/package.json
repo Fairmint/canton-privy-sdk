@@ -5,17 +5,21 @@
   "type": "module",
   "scripts": {
     "build": "npm run typecheck && vite build",
+    "comparison:lines": "node scripts/check-integrations.mjs --ranges",
     "dev": "tsx server/index.ts",
     "org:m-of-n": "tsx server/organization/cli.ts m-of-n",
     "org:one-signer": "tsx server/organization/cli.ts one-signer",
     "start": "tsx server/index.ts --production",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && node scripts/check-integrations.mjs"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.test.json --noEmit && node scripts/check-integrations.mjs"
   },
   "dependencies": {
     "@canton-network/core-ledger-proto": "1.17.0",
+    "@canton-network/core-provider-dapp": "1.18.0",
     "@canton-network/core-signing-lib": "1.18.0",
+    "@canton-network/core-splice-provider": "1.18.0",
     "@canton-network/core-tx-hashing": "1.2.0",
+    "@canton-network/core-wallet-dapp-rpc-client": "1.18.0",
     "@canton-network/wallet-sdk": "1.7.0",
     "@fairmint/canton-node-sdk": "0.0.301",
     "@fairmint/canton-protocol": "0.1.0",

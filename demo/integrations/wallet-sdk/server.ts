@@ -3,26 +3,30 @@
  * and builds each command, and never signs or submits. The page submits every command through its own CIP-0103
  * provider (`wallet.ts`), so the user's Privy wallet signs it after the user approved it.
  *
- * Why a server: DA's `SDK.create` reads the participant as a participant user (`/v2/authenticated-user`, a bearer
- * token), which a CIP-0103 provider in the page cannot do. Browser-safe all the same: the static build runs this file
- * in the page as a stand-in for the app server.
+ * Why a server: DA's `SDK.create` accepts a CIP-0103 (`DappLedgerRpc`) provider, but at startup it reads the
+ * participant user from `/v2/authenticated-user`, which a dApp provider (canton-privy-sdk's included) does not serve.
+ * So the SDK runs where a participant user's token is, and the page reaches it over `routes.ts`. Browser-safe all the
+ * same: the static build runs this file in the page as a stand-in for the app server.
  */
 import { verifySignedTxHash } from "@canton-network/core-signing-lib";
+import type {
+  DisclosedContract,
+  PrepareExecuteParams,
+} from "@canton-network/core-wallet-dapp-rpc-client";
 import { SDK } from "@canton-network/wallet-sdk";
 import { Decimal } from "decimal.js";
 
 import type {
-  ChallengeTaker,
+  ChallengeStore,
   OwnershipChallenge,
   OwnershipVerdict,
 } from "../../server/ownershipChallenges.js";
 import type { TokenWalletSnapshot } from "../tokenWallet.js";
 
-/** One command and its disclosed contracts, in the shape CIP-0103's `prepareExecuteAndWait` takes. */
-export interface BuiltCommand {
-  readonly commands: readonly [Record<string, unknown>];
-  readonly disclosedContracts: readonly Record<string, unknown>[];
-}
+/** One command and its disclosed contracts: DA's CIP-0103 `prepareExecuteAndWait` params. */
+export type BuiltCommand = Required<
+  Pick<PrepareExecuteParams, "commands" | "disclosedContracts">
+>;
 
 /** What the page asks the app server to build. */
 export type WalletSdkAction =
@@ -49,7 +53,7 @@ export interface WalletSdkOwnershipProof {
   readonly publicKey: string;
 }
 
-/** The app server's API, as the page reaches it (HTTP on the local server, direct calls in the static build). */
+/** The app server's API (`routes.ts` serves it over HTTP, `client.ts` calls it from the page). */
 export interface WalletSdkAppApi {
   state(partyId: string): Promise<TokenWalletSnapshot>;
   build(action: WalletSdkAction): Promise<BuiltCommand>;
@@ -93,17 +97,18 @@ export function createWalletSdkAppServer(options: {
   readonly synchronizerId: string;
   /** The participant user's access token (a real app gets one from its identity provider). */
   readonly participantToken: string;
-  readonly challenges: ChallengeTaker;
+  /** wallet-sdk has no ownership challenge: the app's own store (`server/ownershipChallenges.ts`). */
+  readonly challenges: ChallengeStore;
   readonly now?: () => number;
-}): Omit<WalletSdkAppApi, "ownershipChallenge"> {
+}): WalletSdkAppApi {
   const { registryUrl } = options;
   const now = options.now ?? Date.now;
   const auth = { method: "static", token: options.participantToken } as const;
   const create = () =>
     SDK.create({
       // `ledgerClientUrl` + `auth` builds DA's `LedgerProvider` with an `AuthTokenProvider`. (Passing
-      // `ledgerProvider: new LedgerProvider(...)` does not type-check under `moduleResolution: "Bundler"` unless
-      // SDK.create's ledger type parameter is spelled out.)
+      // `ledgerProvider: new LedgerProvider(...)` does not type-check unless SDK.create's ledger type parameter,
+      // `DappLedgerRpc` by default, is spelled out.)
       ledgerClientUrl: options.participantUrl,
       auth,
       synchronizerId: options.synchronizerId,
@@ -121,33 +126,32 @@ export function createWalletSdkAppServer(options: {
   };
 
   return {
+    ownershipChallenge: async (partyId) => options.challenges.issue(partyId),
+
     async state(partyId) {
       const wallet = await ready();
-      const holdings = await wallet.token.v1.utxos.list({ partyId });
-      // No balance call: the unlocked amount is summed here (`list` leaves locked holdings out by default).
-      const unlocked = holdings
-        .filter((h) => h.interfaceViewValue.instrumentId.id === INSTRUMENT_ID)
-        .reduce(
-          (sum, h) => sum.plus(h.interfaceViewValue.amount),
-          new Decimal(0),
-        );
-      // `pending` returns every transfer instruction the party sees: split into incoming and outgoing here.
+      // No balance call: the DEMO holdings are picked and summed here (`list` leaves locked holdings out by default).
+      const holdings = (await wallet.token.v1.utxos.list({ partyId })).filter(
+        (h) => h.interfaceViewValue.instrumentId.id === INSTRUMENT_ID,
+      );
+      const unlocked = holdings.reduce(
+        (sum, h) => sum.plus(h.interfaceViewValue.amount),
+        new Decimal(0),
+      );
+      // `pending` returns every transfer instruction the party sees: DEMO's, split into incoming and outgoing here.
       const pending = await wallet.token.v1.transfer.pending(partyId);
       const incoming = [];
       const outgoing = [];
       for (const { contractId, interfaceViewValue } of pending) {
-        const { sender, receiver, amount, meta } = interfaceViewValue.transfer;
+        const { sender, receiver, amount, meta, instrumentId } =
+          interfaceViewValue.transfer;
+        if (instrumentId.id !== INSTRUMENT_ID) continue;
         if (receiver === partyId) {
           incoming.push({ contractId, sender, amount });
         } else if (sender === partyId) {
           // DA writes the reason key even without a memo (as "").
           const memo = meta.values["splice.lfdecentralizedtrust.org/reason"];
-          outgoing.push({
-            contractId,
-            receiver,
-            amount,
-            ...(memo ? { memo } : {}),
-          });
+          outgoing.push({ contractId, receiver, amount, memo: memo || null });
         }
       }
       // DA Utility Registry mint offers: no wallet-sdk call, so an ACS read by template, and a trust check on the
@@ -197,8 +201,8 @@ export function createWalletSdkAppServer(options: {
     async build(action) {
       const wallet = await ready();
       switch (action.kind) {
-        case "transfer":
-          return built(
+        case "transfer": {
+          const [command, disclosedContracts] =
             await wallet.token.v1.transfer.create({
               sender: action.sender,
               recipient: action.receiver,
@@ -206,17 +210,20 @@ export function createWalletSdkAppServer(options: {
               instrumentId: INSTRUMENT_ID,
               registryUrl,
               memo: action.memo,
-            }),
-          );
+            });
+          return { commands: [command], disclosedContracts };
+        }
         case "accept":
         case "withdraw":
-        case "reject":
-          return built(
-            await wallet.token.v1.transfer[action.kind]({
-              transferInstructionCid: action.transferInstructionCid,
-              registryUrl,
-            }),
-          );
+        case "reject": {
+          const [command, disclosedContracts] = await wallet.token.v1.transfer[
+            action.kind
+          ]({
+            transferInstructionCid: action.transferInstructionCid,
+            registryUrl,
+          });
+          return { commands: [command], disclosedContracts };
+        }
         case "acceptMint":
           return acceptMintOffer(action.cid);
       }
@@ -225,7 +232,6 @@ export function createWalletSdkAppServer(options: {
     async verifyOwnership(nonce, proof) {
       const fail = (reason: string, message: string): OwnershipVerdict => ({
         verified: false,
-        verifiedBy: "server",
         reason,
         message,
       });
@@ -280,7 +286,7 @@ export function createWalletSdkAppServer(options: {
         verified = false;
       }
       return verified
-        ? { verified: true, verifiedBy: "server", partyId }
+        ? { verified: true, partyId }
         : fail(
             "bad-signature",
             "The signature does not verify against the key.",
@@ -309,7 +315,7 @@ export function createWalletSdkAppServer(options: {
     }
     const context = (await response.json()) as {
       readonly choiceContextData: Record<string, unknown>;
-      readonly disclosedContracts: readonly Record<string, unknown>[];
+      readonly disclosedContracts: DisclosedContract[];
     };
     return {
       commands: [
@@ -330,20 +336,6 @@ export function createWalletSdkAppServer(options: {
       disclosedContracts: context.disclosedContracts,
     };
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** wallet-sdk's `[command, disclosedContracts]` as CIP-0103 params. */
-function built(prepared: readonly [unknown, readonly unknown[]]): BuiltCommand {
-  const [command, disclosedContracts] = prepared;
-  if (!isRecord(command)) throw new Error("wallet-sdk built no command.");
-  return {
-    commands: [command],
-    disclosedContracts: disclosedContracts.filter(isRecord),
-  };
 }
 
 function base64ToBytes(value: string): Uint8Array {

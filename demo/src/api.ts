@@ -1,13 +1,3 @@
-import type {
-  BuiltCommand,
-  WalletSdkAction,
-  WalletSdkOwnershipProof,
-} from "../integrations/wallet-sdk/server.js";
-import type { TokenWalletSnapshot } from "../integrations/tokenWallet.js";
-import type {
-  OwnershipChallenge,
-  OwnershipVerdict,
-} from "../server/ownershipChallenges.js";
 import type { ManagedOperationResult, SimulationState } from "./types";
 
 export const SIMULATION_AUDIENCE = "canton-privy-local-demo";
@@ -52,39 +42,6 @@ export async function faucetIncomingTransfer(input: {
 }): Promise<{ readonly contractId: string }> {
   return requestJson("/api/faucet/incoming-transfer", input);
 }
-
-/** A single-use ownership challenge from the app server (both SDK paths sign it). */
-export async function requestOwnershipChallenge(
-  partyId: string,
-): Promise<OwnershipChallenge> {
-  return (
-    await requestJson<{ readonly challenge: OwnershipChallenge }>(
-      "/api/ownership/challenge",
-      { partyId },
-    )
-  ).challenge;
-}
-
-/** The node-sdk path: the server verifies the proof with node-sdk's `verifyWalletOwnership`. */
-export async function verifyNodeSdkOwnership(
-  nonce: string,
-  proof: unknown,
-): Promise<OwnershipVerdict> {
-  return requestJson("/api/node-sdk/ownership/verify", { nonce, proof });
-}
-
-/** The wallet-sdk path's app server routes: reads, command builds and the ownership check. */
-export const walletSdkRoutes = {
-  state: (partyId: string): Promise<TokenWalletSnapshot> =>
-    requestJson("/api/wallet-sdk/state", { partyId }),
-  build: (action: WalletSdkAction): Promise<BuiltCommand> =>
-    requestJson("/api/wallet-sdk/build", { action }),
-  verifyOwnership: (
-    nonce: string,
-    proof: WalletSdkOwnershipProof,
-  ): Promise<OwnershipVerdict> =>
-    requestJson("/api/wallet-sdk/ownership/verify", { nonce, proof }),
-};
 
 export function readApiError(value: unknown, status: number): string {
   return isRecord(value) && typeof value["error"] === "string"

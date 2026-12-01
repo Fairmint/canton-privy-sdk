@@ -31,9 +31,13 @@ export interface TokenWalletSnapshot {
     readonly contractId: string;
     readonly receiver: string;
     readonly amount: string;
-    readonly memo?: string;
+    /** The sender's reason, or null without one. */
+    readonly memo: string | null;
   }[];
 }
+
+/** How a path's page reaches its app server: the global `fetch` on the local server, an in-page stand-in in the static build. */
+export type AppFetch = (url: string, init: RequestInit) => Promise<Response>;
 
 export interface DemoTokenWallet {
   load(): Promise<TokenWalletSnapshot>;

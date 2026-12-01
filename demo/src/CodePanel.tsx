@@ -1,4 +1,8 @@
+import nodeSdkPageVerifier from "../integrations/node-sdk/pageVerifier.ts?raw";
+import nodeSdkServer from "../integrations/node-sdk/server.ts?raw";
 import nodeSdkWallet from "../integrations/node-sdk/wallet.ts?raw";
+import walletSdkClient from "../integrations/wallet-sdk/client.ts?raw";
+import walletSdkRoutes from "../integrations/wallet-sdk/routes.ts?raw";
 import walletSdkServer from "../integrations/wallet-sdk/server.ts?raw";
 import walletSdkWallet from "../integrations/wallet-sdk/wallet.ts?raw";
 import {
@@ -83,16 +87,32 @@ const server = await createCantonPrivyServer({
 app.all("/api/canton", (req) => server.handle(req));`;
 }
 
-/** The token-wallet source of each path, imported raw so the panel shows exactly the code that runs. */
-const TOKEN_WALLET_SOURCES: Readonly<
-  Record<SdkId, readonly { readonly file: string; readonly source: string }[]>
-> = {
+interface Source {
+  readonly file: string;
+  readonly source: string;
+  /** The static build's stand-in for the app server: shown, but not part of what a real app writes. */
+  readonly standIn?: true;
+}
+
+/**
+ * The token-wallet source of each path, page half then app server half, imported raw so the panel shows exactly the
+ * code that runs.
+ */
+const TOKEN_WALLET_SOURCES: Readonly<Record<SdkId, readonly Source[]>> = {
   "node-sdk": [
     { file: "demo/integrations/node-sdk/wallet.ts", source: nodeSdkWallet },
+    { file: "demo/integrations/node-sdk/server.ts", source: nodeSdkServer },
+    {
+      file: "demo/integrations/node-sdk/pageVerifier.ts",
+      source: nodeSdkPageVerifier,
+      standIn: true,
+    },
   ],
   "wallet-sdk": [
     { file: "demo/integrations/wallet-sdk/wallet.ts", source: walletSdkWallet },
+    { file: "demo/integrations/wallet-sdk/client.ts", source: walletSdkClient },
     { file: "demo/integrations/wallet-sdk/server.ts", source: walletSdkServer },
+    { file: "demo/integrations/wallet-sdk/routes.ts", source: walletSdkRoutes },
   ],
 };
 
@@ -119,7 +139,8 @@ function codeLines(source: string): number {
 /** The exact integrator code behind the panels above, for a real app (not the playground). */
 export function CodePanel({ sdk }: { readonly sdk: SdkId }) {
   const sources = TOKEN_WALLET_SOURCES[sdk];
-  const lines = sources.reduce((sum, { source }) => sum + codeLines(source), 0);
+  const counted = sources.filter(({ standIn }) => !standIn);
+  const lines = counted.reduce((sum, { source }) => sum + codeLines(source), 0);
   const other = SDK_IDS.find((id) => id !== sdk) ?? sdk;
   return (
     <details className="panel code-panel">
@@ -137,14 +158,17 @@ export function CodePanel({ sdk }: { readonly sdk: SdkId }) {
       <h3>Token wallet with {SDK_LABELS[sdk]}</h3>
       <p className="code-caption">
         {lines} lines of code (comments and blank lines left out) in{" "}
-        {sources.map(({ file }) => file).join(" and ")}.{" "}
+        {counted.map(({ file }) => file).join(", ")}.{" "}
         <a href={sdkChoiceHref(other)}>Open the {SDK_LABELS[other]} path</a> to
         compare.
       </p>
-      {sources.map(({ file, source }) => (
+      {sources.map(({ file, source, standIn }) => (
         <div key={file}>
           <p className="code-caption">
             <code>{file}</code>
+            {standIn
+              ? " (static build only: a stand-in for the app server, not counted)"
+              : null}
           </p>
           <pre>{source}</pre>
         </div>

@@ -38,49 +38,57 @@ features, read the same simulated ledger (switching keeps your party and tokens)
 write through the same CIP-0103 provider, so the user approves each one in the app's dialog and
 Privy signs it.
 
-| Path                      | Code                                                  | Where it runs                                                                                                                       |
-| ------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| canton-node-sdk `0.0.301` | [`integrations/node-sdk/`](integrations/node-sdk)     | `createWallet` runs in the page, on the CIP-0103 provider. The app server issues and verifies the ownership challenge only.         |
-| DA wallet-sdk `1.7.0`     | [`integrations/wallet-sdk/`](integrations/wallet-sdk) | The app server reads the participant and builds each command (`server.ts`); the page submits it through the provider (`wallet.ts`). |
+| Path                      | Code                                                  | Where it runs                                                                                                                                                                                   |
+| ------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| canton-node-sdk `0.0.301` | [`integrations/node-sdk/`](integrations/node-sdk)     | `createWallet` runs in the page, on the CIP-0103 provider (`wallet.ts`). The app server only mounts node-sdk's ownership challenger (`server.ts`).                                              |
+| DA wallet-sdk `1.7.0`     | [`integrations/wallet-sdk/`](integrations/wallet-sdk) | The app server reads the participant and builds each command (`server.ts`, served by `routes.ts`); the page calls it (`client.ts`) and submits each command through the provider (`wallet.ts`). |
 
-Both implement one small interface, [`integrations/tokenWallet.ts`](integrations/tokenWallet.ts),
-and call their SDK directly: there is no adapter layer. What they share is SDK-neutral: the
-simulated participant, registry and Privy (`server/`), and the page (`src/`).
-`scripts/check-integrations.mjs` (part of `npm run typecheck`) fails if the shared code imports
-either SDK or one path imports the other's, and prints each path's code lines. Today: node-sdk 194
-(of which 76 are the static build's page verifier), wallet-sdk 378.
+Each folder holds its whole path, page half and app server half, routes and client included, so a
+consumer can copy one folder. Both implement one small interface,
+[`integrations/tokenWallet.ts`](integrations/tokenWallet.ts), and call their SDK directly: there is
+no adapter layer. What they share is SDK-neutral: the simulated participant, registry and Privy
+(`server/`), and the page (`src/`), which only mount each path's routes. `scripts/check-integrations.mjs`
+(part of `npm run typecheck`) fails if the shared code imports either SDK, or one path imports the
+other path's files or SDK, and prints each path's code lines. Today: node-sdk 99 for a real app (228
+with the static build's stand-in), wallet-sdk 504.
 
 [`COMPARISON.md`](COMPARISON.md) compares the two paths' consumer code in depth, with line links per
-capability, a verdict per dimension and recommendations for both SDKs.
+capability, a verdict per dimension and recommendations for both SDKs (`npm run comparison:lines`
+recounts its ranges).
 
 ### Capability by capability
 
-Lines are code lines (no comments or blank lines) in the path's files.
+Lines are code lines (no comments or blank lines) in the path's files, as COMPARISON.md counts them.
 
-| Capability                        | canton-node-sdk                                                                      | DA wallet-sdk                                                                                                                                                                          | Lines (node / DA) |
-| --------------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
-| Setup                             | `createWallet({ provider, partyId, network, registry, isActive })` in the page       | `SDK.create({ ledgerClientUrl, auth, synchronizerId, token })` on the app server, created lazily and retried                                                                           | 7 / 16            |
-| Mint offers (DA Utility Registry) | `loadState().mintOffers`, `acceptMintOffer(cid)`                                     | By hand: an ACS read by template (`acsReader.raw`), a registrar trust check against `token.find(...).admin`, the Utilities API choice-context fetch and the `MintOffer_Accept` command | 1 / 75            |
-| Balance                           | `balances[].unlocked`                                                                | By hand: `utxos.list` summed with decimal.js                                                                                                                                           | 1 / 6             |
-| Incoming and outgoing offers      | `transferOffers.incoming` / `.outgoing`                                              | By hand: `transfer.pending` split by sender and receiver, memo read from the reason key                                                                                                | 2 / 17            |
-| Transfer                          | `planTransfer` then `plan.submit()`; the plan names the registry's kind (`offer`)    | `transfer.create`; DA drops the registry's `transferKind`, so there is no preview                                                                                                      | 8 / 10            |
-| Accept, reject, withdraw          | One call each                                                                        | `transfer.accept` / `.reject` / `.withdraw` (built on the server, submitted by the page)                                                                                               | 3 / 9             |
-| Ownership proof                   | `proveWalletOwnership` in the page, `verifyWalletOwnership` on the server            | By hand: the message format, `signMessage` and `getPrimaryAccount`, DER to raw key, `keys.fingerprint`, `verifySignedTxHash`                                                           | 41 / 112          |
-| Session end (`isActive`)          | An option of `createWallet`                                                          | Checked by hand before and after each build                                                                                                                                            | 1 / 2             |
-| Running in the browser            | Yes: reads and writes go through the CIP-0103 provider                               | No: `SDK.create` needs `/v2/authenticated-user` and a participant token, so reads and builds need an app server, three routes and a round trip per action                              |                   |
-| Errors                            | `WalletSubmitError { outcome, code }`                                                | The provider's raw CIP-0103 error (`code` only)                                                                                                                                        |                   |
-| Test seams                        | `registry.fetch` can be passed                                                       | None: the ledger and registry clients use the global `fetch` (the playground wraps it, `server/simulatedNetwork.ts`)                                                                   |                   |
-| Preapproval create                | `createTransferPreapproval` (tested only; the simulated participant does not run it) | No call                                                                                                                                                                                |                   |
+| Capability                        | canton-node-sdk                                                                              | DA wallet-sdk                                                                                                                                                                          | Lines (node / DA) |
+| --------------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| Setup                             | `createWallet({ provider, partyId, network, registry, cantonCoin, isActive })`               | `SDK.create({ ledgerClientUrl, auth, synchronizerId, token })` on the app server, created lazily and retried                                                                           | 8 / 19            |
+| Mint offers (DA Utility Registry) | the DEMO token's `mintOffers`, `acceptMintOffer(cid)`                                        | By hand: an ACS read by template (`acsReader.raw`), a registrar trust check against `token.find(...).admin`, the Utilities API choice-context fetch and the `MintOffer_Accept` command | 2 / 72            |
+| Balance                           | `walletTokens(state)`, the DEMO token's `available`                                          | By hand: `utxos.list` filtered and summed with decimal.js                                                                                                                              | 7 / 7             |
+| Incoming and outgoing offers      | the DEMO token's `offers.incoming` / `.outgoing`                                             | By hand: `transfer.pending` filtered, split by sender and receiver, memo read from the reason key                                                                                      | 2 / 14            |
+| Transfer                          | `planTransfer` then `plan.submit()`; the plan names the registry's kind (`offer`)            | `transfer.create`; DA drops the registry's `transferKind`, so there is no preview                                                                                                      | 13 / 26           |
+| Accept, reject, withdraw          | One call each                                                                                | `transfer.accept` / `.reject` / `.withdraw` (built on the server, submitted by the page)                                                                                               | 3 / 17            |
+| Ownership proof                   | `requestWalletOwnershipVerdict` in the page, `createWalletOwnershipChallenger` on the server | By hand: the message format, `signMessage` and `getPrimaryAccount`, DER to raw key, `keys.fingerprint`, `verifySignedTxHash`, a challenge store                                        | 36 / 106          |
+| App server routes and client      | The challenger's two handlers                                                                | Four routes with hand-written body checks, a client, and the types they share                                                                                                          | 15 / 170          |
+| Session end (`isActive`)          | An option of `createWallet`                                                                  | Checked by hand before and after each build                                                                                                                                            | 1 / 2             |
+| Running in the browser            | Yes: reads and writes go through the CIP-0103 provider                                       | No: `SDK.create` takes a CIP-0103 provider, but first reads `/v2/authenticated-user`, which a dApp provider does not serve; so reads and builds need an app server                     |                   |
+| Errors                            | `WalletSubmitError { outcome, code }`                                                        | The provider's raw CIP-0103 error (`code` only)                                                                                                                                        |                   |
+| Test seams                        | `registry.fetch`, and the ownership client's `fetch`                                         | `ledgerProvider` for the ledger; the registry client uses the global `fetch` (the playground wraps it, `server/simulatedNetwork.ts`)                                                   |                   |
+| Preapproval create                | `createTransferPreapproval` (tested only; the simulated participant does not run it)         | No call                                                                                                                                                                                |                   |
 
-Notes from the tests (`integrations/**/*.test.ts`, every shared check runs once per path):
+Notes from the tests (`integrations/**/*.test.ts`, every shared check runs once per path, each path
+through its own HTTP routes on the local server's API):
 
 - DA's transfer, accept, reject and withdraw commands pass the SDK's default `tokenStandardPolicy`
   unchanged. DA always writes the reason key, as `""` when there is no memo; the policy accepts it.
-- node-sdk's `verifyWalletOwnership` is exported from the Node-only package root, so the static
-  build checks node-sdk proofs with a page verifier
-  ([`integrations/node-sdk/pageVerifier.ts`](integrations/node-sdk/pageVerifier.ts)).
-- DA's cached ACS reader follows `/v2/updates`; the wallet-sdk path reads mint offers with the
-  uncached `acsReader.raw`, as DA's token namespace does.
+- `SDK.create({ ledgerProvider })` over the user's provider fails at its first read,
+  `/v2/authenticated-user`.
+- node-sdk's challenger is Node-only by design, so the static build answers its two routes with a
+  stand-in in the page
+  ([`integrations/node-sdk/pageVerifier.ts`](integrations/node-sdk/pageVerifier.ts)); the page code is
+  the same.
+- DA's cached ACS reader follows `/v2/updates`, which the simulated participant does not serve; the
+  wallet-sdk path reads mint offers with the uncached `acsReader.raw`, as DA's token namespace does.
 - The CNTN organization mint accept (`server/organization/`) builds its command by hand and uses
   neither SDK.
 

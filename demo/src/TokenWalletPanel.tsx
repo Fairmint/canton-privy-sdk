@@ -48,6 +48,8 @@ export function TokenWalletPanel({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [state, setState] = useState<TokenWalletSnapshot | null>(null);
   const [verdict, setVerdict] = useState<OwnershipVerdict | null>(null);
+  /** The static build runs each path's app server in the page: say who checked the proof. */
+  const checkedBy = backend.simulated ? "page" : "server";
   const [amount, setAmount] = useState("10");
   const ready = wallet !== null && partyId !== null && !busy;
   const { generation } = backend;
@@ -183,8 +185,8 @@ export function TokenWalletPanel({
         <code>signMessage</code>, through the approval dialog), and{" "}
         {sdk === "node-sdk"
           ? backend.simulated
-            ? "the page checks it (simulation: node-sdk's verifyWalletOwnership is Node-only; a real app verifies on its server)."
-            : "the server verifies it with node-sdk's verifyWalletOwnership."
+            ? "a stand-in in the page checks it (simulation: node-sdk's challenger is Node-only by design; a real app verifies on its server)."
+            : "the server verifies it with node-sdk's challenger (createWalletOwnershipChallenger)."
           : "the app server verifies it by hand (wallet-sdk has no ownership proof)."}
       </p>
       <button
@@ -200,7 +202,7 @@ export function TokenWalletPanel({
             },
             (result) =>
               result.verified
-                ? `verified by the ${result.verifiedBy}`
+                ? `verified by the ${checkedBy}`
                 : `not verified: ${result.reason}`,
           )
         }
@@ -213,8 +215,8 @@ export function TokenWalletPanel({
           <span>
             Verdict:{" "}
             {verdict.verified
-              ? `verified by the ${verdict.verifiedBy}`
-              : `${verdict.reason} (checked by the ${verdict.verifiedBy}): ${verdict.message}`}
+              ? `verified by the ${checkedBy}`
+              : `${verdict.reason} (checked by the ${checkedBy}): ${verdict.message}`}
           </span>
         </div>
       ) : null}

@@ -1,7 +1,7 @@
 /**
  * Tests only: a simulated user and party over a `SimulationRuntime`, the simulated network for a test file, and one
- * `DemoTokenWallet` per SDK path wired in process. The app server's API is direct calls (the local server's HTTP routes
- * and the static build's in-page server make the same calls).
+ * `DemoTokenWallet` per SDK path. Each path's page reaches its app server over the local server's own API
+ * (`createLocalApi`, Fetch API in and out), so the tests run every path's HTTP routes and JSON round trips.
  */
 import { generateKeyPairSync, sign } from "node:crypto";
 
@@ -17,6 +17,7 @@ import {
   type PrivyCantonSignRawHashInput,
 } from "@fairmint/canton-privy-sdk/browser";
 
+import { createLocalApi } from "../server/api.js";
 import { SimulationRuntime } from "../server/runtime.js";
 import { installSimulatedNetwork } from "../server/simulatedNetwork.js";
 import {
@@ -24,19 +25,34 @@ import {
   SIMULATION_NETWORK_ID,
   type SimulationLedger,
 } from "../server/simulationService.js";
-import {
-  SIM_PARTICIPANT_TOKEN,
-  SIM_PARTICIPANT_URL,
-} from "../server/simulatedParticipantApi.js";
-import {
-  SIM_REGISTRAR_REGISTRY_URL,
-  SIM_SYNCHRONIZER_ID,
-} from "../server/simulatedRegistry.js";
 import { createNodeSdkTokenWallet } from "./node-sdk/wallet.js";
-import { verifyNodeSdkOwnership } from "./node-sdk/server.js";
-import type { DemoTokenWallet, SdkId } from "./tokenWallet.js";
-import { createWalletSdkAppServer } from "./wallet-sdk/server.js";
+import type { AppFetch, DemoTokenWallet, SdkId } from "./tokenWallet.js";
 import { createWalletSdkTokenWallet } from "./wallet-sdk/wallet.js";
+
+/** The local server's origin, as the page's requests carry it (node-sdk's challenger binds the proof to its host). */
+export const LOCAL_ORIGIN = "http://127.0.0.1:5173";
+
+const apis = new WeakMap<
+  SimulationRuntime,
+  (request: Request) => Promise<Response>
+>();
+
+/** The page's `fetch` to the local server's API over `runtime`, in process, as a same-origin browser request. */
+export function localApiFetch(runtime: SimulationRuntime): AppFetch {
+  let api = apis.get(runtime);
+  if (!api) {
+    api = createLocalApi(runtime);
+    apis.set(runtime, api);
+  }
+  const handle = api;
+  return async (url, init) => {
+    const headers = new Headers(init.headers);
+    headers.set("origin", LOCAL_ORIGIN);
+    return handle(
+      new Request(new URL(url, LOCAL_ORIGIN), { ...init, headers }),
+    );
+  };
+}
 
 export function connectTokenWallet(
   sdk: SdkId,
@@ -48,34 +64,15 @@ export function connectTokenWallet(
   },
 ): DemoTokenWallet {
   const { runtime, provider, partyId } = context;
-  const isActive = context.isActive ?? (() => true);
-  const ownershipChallenge = async (party: string) =>
-    runtime.ownershipChallenge(party);
-  if (sdk === "node-sdk") {
-    return createNodeSdkTokenWallet({
-      provider,
-      partyId,
-      isActive,
-      app: {
-        ownershipChallenge,
-        verifyOwnership: async (nonce, proof) =>
-          verifyNodeSdkOwnership(runtime.challenges, nonce, proof),
-      },
-    });
-  }
-  const server = createWalletSdkAppServer({
-    participantUrl: SIM_PARTICIPANT_URL,
-    participantToken: SIM_PARTICIPANT_TOKEN,
-    registryUrl: SIM_REGISTRAR_REGISTRY_URL,
-    synchronizerId: SIM_SYNCHRONIZER_ID,
-    challenges: runtime.challenges,
-  });
-  return createWalletSdkTokenWallet({
+  const options = {
     provider,
     partyId,
-    isActive,
-    app: { ...server, ownershipChallenge },
-  });
+    isActive: context.isActive ?? (() => true),
+    appFetch: localApiFetch(runtime),
+  };
+  return sdk === "node-sdk"
+    ? createNodeSdkTokenWallet(options)
+    : createWalletSdkTokenWallet(options);
 }
 
 /** The user agrees to everything in the app's dialog. */

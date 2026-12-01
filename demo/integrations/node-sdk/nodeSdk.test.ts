@@ -1,7 +1,7 @@
 /**
  * What only the node-sdk path has, or does differently: typed submit errors, its read pattern through the provider,
- * calls with no wallet-sdk counterpart (a preapproval create), and the page verifier the static build needs because
- * node-sdk's `verifyWalletOwnership` is Node-only.
+ * calls with no wallet-sdk counterpart (a preapproval create), node-sdk's own ownership challenger on the server, and
+ * the stand-in the static build answers its routes with (the challenger is Node-only by design).
  */
 import { describe, expect, it } from "vitest";
 
@@ -9,7 +9,9 @@ import {
   WalletSubmitError,
   createWallet,
   proveWalletOwnership,
+  requestWalletOwnershipVerdict,
   type Cip103Provider,
+  type WalletOwnershipChallengeResponse,
 } from "@fairmint/canton-node-sdk/wallets";
 
 import {
@@ -17,9 +19,14 @@ import {
   SIM_INSTRUMENT,
   SIM_REGISTRY_URL,
 } from "../../server/simulatedRegistry.js";
-import { setupSimulation, useSimulatedNetwork } from "../testing.js";
-import { verifyOwnershipInPage } from "./pageVerifier.js";
-import { verifyNodeSdkOwnership } from "./server.js";
+import {
+  localApiFetch,
+  setupSimulation,
+  useSimulatedNetwork,
+} from "../testing.js";
+import type { AppFetch } from "../tokenWallet.js";
+import { createPageOwnershipRoutes } from "./pageVerifier.js";
+import { NODE_SDK_OWNERSHIP_URLS } from "./wallet.js";
 
 useSimulatedNetwork();
 
@@ -117,42 +124,72 @@ describe("the node-sdk path", () => {
     ).rejects.toMatchObject({ outcome: "failed", code: -32000 });
   });
 
-  it("verifies a proof on the server with the root verifyWalletOwnership, once", async () => {
+  it("verifies a proof with node-sdk's challenger on the local server, once", async () => {
     const { runtime, partyId, provider } = await setupSimulation();
-    const challenge = runtime.ownershipChallenge(partyId);
+    const appFetch = localApiFetch(runtime);
+    const post = async (url: string, body: unknown) =>
+      (await (
+        await appFetch(url, { method: "POST", body: JSON.stringify(body) })
+      ).json()) as { data?: unknown; error?: string };
+    const { data } = await post(NODE_SDK_OWNERSHIP_URLS.challengeUrl, {
+      network: "devnet",
+      partyId,
+    });
+    const { challenge, token } = data as WalletOwnershipChallengeResponse;
+    // The message names the host the page called, and the token binds the subject (the signed-in user).
+    expect(challenge.domain).toBe("127.0.0.1:5173");
     const proof = await proveWalletOwnership(
       { provider, partyId, network: "devnet" },
       { challenge },
     );
-    expect(
-      verifyNodeSdkOwnership(runtime.challenges, challenge.nonce, proof),
-    ).toStrictEqual({ verified: true, verifiedBy: "server", partyId });
-    expect(
-      verifyNodeSdkOwnership(runtime.challenges, challenge.nonce, proof),
-    ).toMatchObject({ verified: false, reason: "unknown-challenge" });
+    await expect(
+      post(NODE_SDK_OWNERSHIP_URLS.verifyUrl, { token, proof }),
+    ).resolves.toMatchObject({ data: { verified: true, partyId } });
+    await expect(
+      post(NODE_SDK_OWNERSHIP_URLS.verifyUrl, { token, proof }),
+    ).resolves.toMatchObject({
+      data: { verified: false, reason: "challenge-used" },
+    });
   });
 
-  it("verifies a proof in the page (the static build), once per issued text", async () => {
+  it("the static build's stand-in answers the same routes, so the page code is unchanged", async () => {
     const { runtime, partyId, provider } = await setupSimulation();
-    const challenge = runtime.ownershipChallenge(partyId);
-    const proof = await proveWalletOwnership(
-      { provider, partyId, network: "devnet" },
-      { challenge },
-    );
+    let now = Date.now();
+    const routes = createPageOwnershipRoutes(runtime.challenges, () => now);
+    const inPage: AppFetch = async (url, init) =>
+      (await routes(new Request(new URL(url, "http://page.invalid"), init))) ??
+      new Response(null, { status: 404 });
+    const connection = { provider, partyId, network: "devnet" } as const;
     await expect(
-      verifyOwnershipInPage(proof, { challenge, partyId }),
-    ).resolves.toStrictEqual({ verified: true, verifiedBy: "page", partyId });
+      requestWalletOwnershipVerdict(connection, {
+        ...NODE_SDK_OWNERSHIP_URLS,
+        fetch: inPage,
+      }),
+    ).resolves.toMatchObject({ verified: true, partyId });
+    // A signed text that is not exactly the issued challenge does not verify.
+    const tampered: AppFetch = async (url, init) => {
+      if (url !== NODE_SDK_OWNERSHIP_URLS.verifyUrl) return inPage(url, init);
+      const body = JSON.parse(String(init.body)) as {
+        proof: { message: string };
+      };
+      body.proof.message = `${body.proof.message} `;
+      return inPage(url, { ...init, body: JSON.stringify(body) });
+    };
     await expect(
-      verifyOwnershipInPage(
-        { ...proof, message: `${proof.message} ` },
-        { challenge, partyId },
-      ),
-    ).resolves.toMatchObject({ verified: false, reason: "message-mismatch" });
+      requestWalletOwnershipVerdict(connection, {
+        ...NODE_SDK_OWNERSHIP_URLS,
+        fetch: tampered,
+      }),
+    ).resolves.toMatchObject({ verified: false, reason: "malformed-message" });
+    // An expired challenge does not verify.
+    const late: AppFetch = async (url, init) => {
+      if (url === NODE_SDK_OWNERSHIP_URLS.verifyUrl) now += 10 * 60_000;
+      return inPage(url, init);
+    };
     await expect(
-      verifyOwnershipInPage(proof, {
-        challenge,
-        partyId,
-        now: () => Date.parse(challenge.expiresAt),
+      requestWalletOwnershipVerdict(connection, {
+        ...NODE_SDK_OWNERSHIP_URLS,
+        fetch: late,
       }),
     ).resolves.toMatchObject({ verified: false, reason: "expired" });
   });

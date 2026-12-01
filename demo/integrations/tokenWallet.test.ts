@@ -85,12 +85,11 @@ describe.each(SDK_IDS)("the %s token wallet", (sdk: SdkId) => {
     expect(final.outgoing).toStrictEqual([]);
   });
 
-  it("proves ownership: the app server verifies the signed challenge", async () => {
+  it("proves ownership: the app server verifies the signed challenge over its HTTP routes", async () => {
     const { runtime, partyId, provider } = await setupSimulation();
     const wallet = connect(runtime, provider, partyId);
-    expect(await wallet.proveOwnership()).toStrictEqual({
+    expect(await wallet.proveOwnership()).toMatchObject({
       verified: true,
-      verifiedBy: "server",
       partyId,
     });
     // Each proof takes its own single-use challenge (each path's own test checks a challenge verifies once).

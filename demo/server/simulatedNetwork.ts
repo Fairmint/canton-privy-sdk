@@ -4,8 +4,10 @@
  * every other request to the original `fetch`. Both SDK paths then use plain URLs, as a real app does, and neither
  * path's code shows simulation plumbing. A real app installs nothing: its URLs reach a real participant and registry.
  *
- * It exists because DA wallet-sdk's `LedgerProvider` and `TokenStandardClient` call the global `fetch` and take no
- * `fetch` option. Browser-safe, and imports neither SDK.
+ * Why the global `fetch`: DA wallet-sdk's token-standard registry client calls it and takes no `fetch` option. Its
+ * ledger could take any `ledgerProvider` instead, but the path uses DA's own `LedgerProvider` over a participant URL,
+ * as a real app does. The node-sdk page's registry proxy below wraps the global `fetch` too, by choice: node-sdk takes
+ * `registry.fetch`, which the path leaves out as production does. Browser-safe, and imports neither SDK.
  */
 import {
   SIM_PARTICIPANT_URL,

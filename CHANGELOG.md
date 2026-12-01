@@ -177,7 +177,8 @@ Details:
 - **Demo** is now "Playground (simulation)", with two token-wallet paths (owner decision, 1 December 2026): one
   built with `@fairmint/canton-node-sdk` (`demo/integrations/node-sdk/`), one with DA's `@canton-network/wallet-sdk`
   1.7.0 (`demo/integrations/wallet-sdk/`). A header switch and `?sdk=node-sdk|wallet-sdk` pick the path; both read
-  the same simulated ledger and have the same features. The code panel shows the active path's source. The shared
+  the same simulated ledger and have the same features. Each path's folder holds its page half and its app server
+  half (node-sdk's ownership challenger; wallet-sdk's server, routes and client), and the code panel shows both. The shared
   simulation (`demo/server`) and page (`demo/src`) import neither SDK, and the demo's tests run once per path. Both
   SDKs are the demo's own dependencies, never this package's. The demo's `/node-sdk` aliases are gone with the entry.
 - **Package metadata for the public release**: a new description and keywords, `homepage` pointing at the README,
