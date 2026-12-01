@@ -68,10 +68,11 @@ browser-safe; every CNTN action, the same JSON as node-sdk 0.0.301). It does no 
 choice-context answer, which carries the disclosed contracts:
 
 ```ts
-const url = `${registryUrl}/api/utilities/v0/registry/mint/v0/offer/${mintOfferCid}/choice-contexts/accept`;
-const choiceContext = await (
-  await fetch(url, { method: "POST", body: "{}" })
-).json();
+const url = `${registryUrl}/api/utilities/v0/registry/mint/v0/offer/${encodeURIComponent(mintOfferCid)}/choice-contexts/accept`;
+const headers = { "content-type": "application/json" };
+const response = await fetch(url, { method: "POST", headers, body: "{}" });
+if (!response.ok) throw new Error(`registry answered ${response.status}`);
+const choiceContext = await response.json();
 const ticket = await org.propose({
   kind: "transaction",
   action: { type: "mintOffer.accept", contractId: mintOfferCid },

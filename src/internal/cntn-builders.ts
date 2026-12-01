@@ -37,7 +37,8 @@ import {
  */
 export interface CantonRegistryChoiceContext {
   readonly choiceContextData: {
-    readonly values: Readonly<Record<string, unknown>>;
+    /** Absent when the choice needs no context values, as node-sdk reads it. */
+    readonly values?: Readonly<Record<string, unknown>>;
   };
   readonly disclosedContracts: readonly Cip103DisclosedContract[];
 }
@@ -139,15 +140,20 @@ export function buildCntnRegistryCommand(
     throw invalid("buildCntnRegistryCommand takes { action, ... }.");
   }
   try {
-    const { command, context } = buildCommand(options);
+    // One read of every option: a getter that answers differently on a second read changes nothing built or said.
+    const snapshot = { ...options };
+    const { command, context } = buildCommand(snapshot);
     const read = parseCantonTokenCommand(command);
     if (
       read === null ||
-      read.action !== options.action ||
-      !actsAs(read, options)
+      read.action !== snapshot.action ||
+      !actsAs(read, snapshot)
     ) {
+      // Never the caller's action: only one the reader accepted is named.
       throw invalid(
-        `The ${options.action} options do not make a command the SDK accepts.`,
+        read === null
+          ? "The options do not make a command the SDK accepts."
+          : `The ${read.action} options do not make a command the SDK accepts.`,
       );
     }
     if (context === undefined) return { commands: [command] };
@@ -310,19 +316,18 @@ function exercise(
 function extraArgs(
   context: CantonRegistryChoiceContext,
 ): Record<string, unknown> {
-  if (
-    !isRecord(context as unknown) ||
-    !isRecord(context.choiceContextData as unknown) ||
-    !isRecord(context.choiceContextData.values as unknown)
-  ) {
+  const data: unknown = isRecord(context as unknown)
+    ? context.choiceContextData
+    : undefined;
+  // A missing `values` is no values, as node-sdk 0.0.301 reads the registry's answer (`values ?? {}`).
+  const raw: unknown = isRecord(data) ? (data.values ?? {}) : undefined;
+  if (!isRecord(raw)) {
     throw invalid(
       "choiceContext must be the registry's { choiceContextData: { values }, disclosedContracts }.",
     );
   }
   // A JSON copy: what is signed is plain data the caller can no longer change.
-  const values = JSON.parse(
-    JSON.stringify(context.choiceContextData.values),
-  ) as Record<string, unknown>;
+  const values = JSON.parse(JSON.stringify(raw)) as Record<string, unknown>;
   return { context: { values }, meta: { values: {} } };
 }
 

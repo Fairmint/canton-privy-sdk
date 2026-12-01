@@ -314,9 +314,10 @@ timestamp }` is `INVALID_SIGNING_REQUEST`). The actor hook receives `approver: {
   (`transfer`, `transfer.accept`/`reject`/`withdraw`, `mintOffer.accept`/`reject`, `burn.request`/`cancel`,
   `preapproval.create`/`remove`) byte-identical to `@fairmint/canton-node-sdk` 0.0.301's builders (golden vector
   `test/vectors/submissions/node-sdk.json`), so an app on DA's wallet SDK never writes a template ID (D9). No I/O: the
-  app passes the registry's choice-context answer (`CantonRegistryChoiceContext`, its `debug*` fields dropped). Each
-  command is read back with `parseCantonTokenCommand` before it is returned; anything the reader refuses, or a
-  command not acting as `partyId`, is `INVALID_SIGNING_REQUEST` and the message never echoes the input. Returns a
+  app passes the registry's choice-context answer (`CantonRegistryChoiceContext`, its `debug*` fields dropped; a
+  missing `values` is no values, as node-sdk reads it). Each option is read once, and each command is read back with
+  `parseCantonTokenCommand` before it is returned; anything the reader refuses, or a command not acting as
+  `partyId`, is `INVALID_SIGNING_REQUEST` and the message never echoes the input. Returns a
   `CntnRegistrySubmission` to pass as an organization proposal's `submission`.
 - `CantonTokenActionRequest` moved to the root entry (`src/core/token-actions.ts`), so a browser can build
   an action proposal; `/server` still exports it.

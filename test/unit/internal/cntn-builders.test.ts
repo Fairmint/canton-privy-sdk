@@ -181,6 +181,29 @@ describe("buildCntnRegistryCommand", () => {
     expect(JSON.stringify(argument.extraArgs)).toContain(cid("11"));
   });
 
+  it("reads a registry answer with no values as node-sdk 0.0.301 does (values ?? {})", () => {
+    const fixture = golden.fixtures.find(
+      (entry) => entry.name === "mintOffer.accept",
+    );
+    // node-sdk's parseChoiceContext takes `values ?? {}`, then acceptMintOfferCommand writes that empty context.
+    const expected = JSON.parse(JSON.stringify(fixture?.submission)) as {
+      commands: { ExerciseCommand: { choiceArgument: unknown } }[];
+    };
+    expected.commands[0]!.ExerciseCommand.choiceArgument = {
+      extraArgs: { context: { values: {} }, meta: { values: {} } },
+    };
+    for (const choiceContextData of [{}, { values: null }]) {
+      const built = buildCntnRegistryCommand({
+        ...OPTIONS["mintOffer.accept"],
+        choiceContext: {
+          ...choiceContext,
+          choiceContextData,
+        } as unknown as CantonRegistryChoiceContext,
+      } as BuildCntnRegistryCommandOptions);
+      expect(JSON.stringify(built)).toBe(JSON.stringify(expected));
+    }
+  });
+
   it.each<[string, Record<string, unknown>]>([
     ["an unknown action", { action: "lock.release", contractId: cid("41") }],
     ["a malformed contract id", { contractId: "not-hex" }],
@@ -190,6 +213,15 @@ describe("buildCntnRegistryCommand", () => {
     ["a burn reference with personal data", { reference: "Jane Doe" }],
     ["an invalid deadline", { executeBefore: new Date(Number.NaN) }],
     ["no choice context", { choiceContext: undefined }],
+    [
+      "context values that are no object",
+      {
+        choiceContext: {
+          ...choiceContext,
+          choiceContextData: { values: ["a"] },
+        },
+      },
+    ],
     [
       "a malformed disclosed contract",
       {
@@ -234,6 +266,37 @@ describe("buildCntnRegistryCommand", () => {
       buildCntnRegistryCommand(hostile);
     } catch (error) {
       expect(String((error as Error).message)).not.toContain("secret");
+    }
+  });
+
+  it("never echoes an action whose getter answers differently on a second read", () => {
+    let reads = 0;
+    const hostile = {
+      ...OPTIONS["burn.cancel"],
+      get action(): string {
+        reads += 1;
+        return reads === 1 ? "burn.cancel" : "eyJhbGciOiJ-SECRET-JWT";
+      },
+    } as unknown as BuildCntnRegistryCommandOptions;
+    // Read once: the command is the one the first answer asked for.
+    expect(buildCntnRegistryCommand(hostile)).toEqual(
+      golden.fixtures.find((entry) => entry.name === "burn.cancel")?.submission,
+    );
+    expect(reads).toBe(1);
+    const refused = {
+      ...OPTIONS["burn.cancel"],
+      contractId: "not-hex",
+      get action(): string {
+        reads += 1;
+        return reads % 2 === 0 ? "burn.cancel" : "eyJhbGciOiJ-SECRET-JWT";
+      },
+    } as unknown as BuildCntnRegistryCommandOptions;
+    try {
+      buildCntnRegistryCommand(refused);
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+      expect(String((error as Error).message)).not.toContain("SECRET");
     }
   });
 });
