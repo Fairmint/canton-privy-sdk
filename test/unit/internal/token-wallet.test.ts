@@ -37,6 +37,7 @@ import { RPC_PROTOCOL } from "../../../src/core/wire.js";
 import { MAX_PREPARED_TTL_MS } from "../../../src/internal/lifetime.js";
 import { base64ToBytes, bytesToBase64 } from "../../../src/core/encoding.js";
 import { DEDUPLICATION_MARGIN_MS } from "../../../src/server/backend/options.js";
+import { loadTokenStandardFixtures } from "../../fixtures/token-standard/index.js";
 
 const NOW = Date.parse("2026-11-20T12:00:00.000Z");
 const iso = (offsetMs: number) => new Date(NOW + offsetMs).toISOString();
@@ -71,7 +72,9 @@ const extraArgs = () => ({
   meta: { values: {} },
 });
 
-// The commands `@fairmint/canton-node-sdk` 0.0.286's `wallets/commands.js` builds, field for field.
+// Hand-copied from `@fairmint/canton-node-sdk` 0.0.286's `wallets/commands.js`, kept as the base the refusal tests
+// mutate. The reference is node-sdk 0.0.301's generated output (`test/fixtures/token-standard`); delete this copy with
+// the reader rewrite (D8), deriving the mutations from the generated fixtures.
 const nodeSdk = {
   transfer: (
     overrides: { transfer?: Record<string, unknown> } & Record<
@@ -253,20 +256,26 @@ const allowed = (command: Cip103Command) =>
   allow({ command, account: ACCOUNT });
 
 describe("token-wallet rules", () => {
-  it("allow every action node-sdk's createWallet builds, exactly as it builds it", () => {
+  it("allow every action node-sdk's createWallet builds, exactly as it builds it", async () => {
+    // node-sdk 0.0.301's own builder output (generated fixtures), acting as the party that submits it, at their clock.
+    const generated = loadTokenStandardFixtures().filter(
+      (entry) => entry.source === "node-sdk",
+    );
+    expect(generated).toHaveLength(11);
+    for (const entry of generated) {
+      const [command] = entry.commands;
+      const [partyId] = entry.actAs;
+      if (command === undefined || partyId === undefined) {
+        throw new Error(`${entry.id}: no command or party`);
+      }
+      expect([
+        entry.id,
+        await allow({ command, account: { partyId, publicKeyDer: "unused" } }),
+      ]).toEqual([entry.id, true]);
+    }
+    // Variants of the same builders: preapproval of every instrument, a self-transfer, a transfer with no memo.
     const commands = {
-      transfer: nodeSdk.transfer(),
-      accept: nodeSdk.instruction("TransferInstruction_Accept"),
-      reject: nodeSdk.instruction("TransferInstruction_Reject"),
-      withdraw: nodeSdk.instruction("TransferInstruction_Withdraw"),
-      acceptMint: nodeSdk.acceptMintOffer(),
-      rejectMint: nodeSdk.rejectMintOffer(),
-      burn: nodeSdk.requestBurn(),
-      cancelBurn: nodeSdk.cancelBurn(),
-      preapprove: nodeSdk.createPreapproval(),
       preapproveAll: nodeSdk.createPreapproval({ instrumentAllowances: [] }),
-      unpreapprove: nodeSdk.withdrawPreapproval(),
-      "lock.release": nodeSdk.ownerExpireLock(),
       selfTransfer: nodeSdk.transfer({ transfer: { receiver: ALICE } }),
       noMemo: nodeSdk.transfer({ transfer: { meta: { values: {} } } }),
     };
