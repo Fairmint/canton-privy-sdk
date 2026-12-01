@@ -1,0 +1,24 @@
+{
+  // Doc lint for the public declarations: typedoc must parse every entry's TSDoc without a warning.
+  // Run by `npm run check:docs-dts` with the TypeScript 6 in tools/docs-lint (typedoc has no TypeScript 7 support).
+  // Switched off today, to switch on once the exports settle (each reports on code that other streams are still
+  // changing): notDocumented (about 560 undocumented members), notExported (13 option types a signature names but
+  // the entries do not export) and invalidLink ({@link} to three names the entries do not export).
+  "$schema": "https://typedoc.org/schema.json",
+  "entryPoints": [
+    "src/index.ts",
+    "src/browser.ts",
+    "src/server.ts",
+    "src/node-sdk.ts",
+    "src/privy-node.ts"
+  ],
+  "tsconfig": "tsconfig.json",
+  "readme": "none",
+  "emit": "none",
+  "treatWarningsAsErrors": true,
+  "validation": {
+    "notExported": false,
+    "invalidLink": false,
+    "notDocumented": false
+  }
+}

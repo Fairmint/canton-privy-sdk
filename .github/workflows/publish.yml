@@ -18,7 +18,11 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main' && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip ci]'))
+    # Nothing goes public until the owner has cleared the repository's history and visibility: set the repository
+    # variable PUBLIC_RELEASE_APPROVED to "true" (Settings, Secrets and variables, Actions, Variables). The
+    # `npm-public` environment should also require a reviewer's approval.
+    if: github.ref == 'refs/heads/main' && vars.PUBLIC_RELEASE_APPROVED == 'true' && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip ci]'))
+    environment: npm-public
     permissions:
       contents: write
       id-token: write
@@ -58,19 +62,31 @@ jobs:
         env:
           CONFIRM_PUBLISHED_VERSION: ${{ inputs.confirm_published_version || '' }}
 
+      - name: Check the generated version constant
+        run: npm run check:version
+
+      - name: Check package metadata and types
+        run: |
+          npm run check:publint
+          npm run check:attw
+
       - name: Smoke package exports
         run: npm run smoke:package
 
-      # Publishes via npm Trusted Publisher (OIDC); do not set NODE_AUTH_TOKEN here.
+      # Publishes via npm Trusted Publisher (OIDC) with provenance; do not set NODE_AUTH_TOKEN here.
+      # A stable version (1.0.0) is published as `latest`; a prerelease (1.0.0-rc.1) as `next`, so it never becomes
+      # what `npm install` picks.
       - name: Publish to NPM
         if: steps.release.outputs.should_publish == 'true'
         run: |
           VERSION=$(node -p "require('./package.json').version")
           if [[ "$VERSION" == *-* ]]; then
-            npm publish --tag next
+            TAG=next
           else
-            npm publish
+            TAG=latest
           fi
+          echo "Publishing $VERSION with dist-tag $TAG"
+          npm publish --provenance --access public --tag "$TAG"
 
       - name: Create and push git tag
         if: steps.release.outputs.should_tag == 'true'
