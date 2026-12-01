@@ -281,6 +281,93 @@ const TOKEN_WALLET_RULES: readonly CantonRule[] = Object.freeze(
   DEFAULT_TOKEN_ACTIONS.map((action) => TOKEN_WALLET_ACTIONS[action]),
 );
 
+/** Brands the SDK's own packs: an app cannot build a value of this type without a cast. */
+declare const cantonRulePackBrand: unique symbol;
+
+/**
+ * A named rule pack: a frozen list of token actions with their rules from {@link TOKEN_WALLET_ACTIONS}, in order.
+ * `tokenStandardPolicy({ packs })` adds a pack's actions to its `actions`. Only the SDK's own packs
+ * (`tokenStandardPack`, `cntnRegistryPack`, `amuletPack`) are accepted: the type is branded, so an app cannot build
+ * one, and the policy refuses any other object at runtime.
+ */
+export interface CantonRulePack {
+  readonly [cantonRulePackBrand]: true;
+  readonly name: string;
+  readonly actions: readonly CantonTokenAction[];
+  /** `TOKEN_WALLET_ACTIONS[action]` for each of `actions`, in the same order. */
+  readonly rules: readonly CantonRule[];
+}
+
+function rulePack(
+  name: string,
+  actions: readonly DefaultTokenAction[],
+): CantonRulePack {
+  // The brand is type-only: no runtime property carries it.
+  return Object.freeze({
+    name,
+    actions: Object.freeze([...actions]),
+    rules: Object.freeze(actions.map((action) => TOKEN_WALLET_ACTIONS[action])),
+  }) as unknown as CantonRulePack;
+}
+
+/** The CIP-56 token standard: a transfer and a transfer offer's accept, reject and withdraw (V1 today). Default. */
+export const tokenStandardPack: CantonRulePack = rulePack("tokenStandard", [
+  "transfer",
+  "transfer.accept",
+  "transfer.reject",
+  "transfer.withdraw",
+]);
+
+/**
+ * The DA Utility Registry (CNTN): mint offer accept and reject, burn request and cancel, preapproval create and
+ * remove. Default.
+ */
+export const cntnRegistryPack: CantonRulePack = rulePack("cntnRegistry", [
+  "mintOffer.accept",
+  "mintOffer.reject",
+  "burn.request",
+  "burn.cancel",
+  "preapproval.create",
+  "preapproval.remove",
+]);
+
+/**
+ * Splice Amulet: the owner's release of its own expired lock (`lock.release`). In the backend default, never in an
+ * organization's (`CNTN_TOKEN_ACTIONS`).
+ */
+export const amuletPack: CantonRulePack = rulePack("amulet", ["lock.release"]);
+
+/** The packs `tokenStandardPolicy({ packs })` accepts: these objects only, so an app cannot pass rules as a pack. */
+const PUBLISHED_PACKS: ReadonlySet<unknown> = new Set<unknown>([
+  tokenStandardPack,
+  cntnRegistryPack,
+  amuletPack,
+]);
+
+/** The actions of `packs`, refusing anything but the SDK's own packs. */
+function packActions(packs: unknown): readonly DefaultTokenAction[] {
+  if (packs === undefined) return [];
+  if (!Array.isArray(packs)) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "packs must be an array of the SDK's rule packs.",
+    );
+  }
+  const actions: DefaultTokenAction[] = [];
+  for (const pack of packs as readonly unknown[]) {
+    if (!PUBLISHED_PACKS.has(pack)) {
+      throw new CantonPrivyError(
+        "INVALID_SIGNING_REQUEST",
+        "input",
+        "Unknown rule pack: pass tokenStandardPack, cntnRegistryPack or amuletPack. For the app's own commands, use rules.",
+      );
+    }
+    actions.push(...((pack as CantonRulePack).actions as DefaultTokenAction[]));
+  }
+  return actions;
+}
+
 const PACKAGE_NAME_REFERENCE_PATTERN = /^#[^:\s]+:[^:\s]+:[^:\s]+$/u;
 
 function ruleKey(rule: CantonRule): string {
@@ -547,7 +634,14 @@ export interface CantonLedgerReader {
 
 /** The options of {@link tokenStandardPolicy}. */
 export interface TokenStandardPolicyOptions<TCaller = unknown> {
+  /** The actions to allow, each with its published rule. Defaults to `DEFAULT_TOKEN_ACTIONS`. */
   readonly actions?: readonly CantonTokenAction[];
+  /**
+   * Named packs whose actions are added to `actions` (see {@link CantonRulePack}). Only the SDK's own packs are
+   * accepted: anything else throws when the policy is built. Packs only add: since `actions` defaults to every
+   * default action, `packs` alone changes nothing. To build the list from packs, pass `actions: []` with them.
+   */
+  readonly packs?: readonly CantonRulePack[];
   readonly rules?: readonly CantonRule[];
   readonly burn?: CantonBurnPolicy;
   /** The app's last check of each command; only exactly true (returned or resolved) allows. */
@@ -577,7 +671,7 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
  * argument check, deny by default. The server uses it when `policy.commands` is left out. Every command of a
  * submission must pass, in order.
  *
- * - `actions` narrows it to some actions (all by default).
+ * - `actions` narrows it to some actions (all by default), and `packs` adds named packs' actions to them.
  * - `rules` adds the app's own rules (with their own `allows`).
  * - Before a `TransferPreapproval` create it reads the server's ledger (`input.ledger`): refused while the party
  *   already holds a preapproval covering it (as node-sdk's wallet checks in the browser), and refused when the read
@@ -594,7 +688,7 @@ export interface TokenStandardPolicyOptions<TCaller = unknown> {
 export function tokenStandardPolicy<TCaller = unknown>(
   options: TokenStandardPolicyOptions<TCaller> = {},
 ): CantonPrivyCommandPolicy<TCaller> {
-  const actions: DefaultTokenAction[] = [];
+  const actions = new Set<DefaultTokenAction>();
   for (const action of options.actions ?? DEFAULT_TOKEN_ACTIONS) {
     if (!isDefaultTokenAction(action)) {
       throw new CantonPrivyError(
@@ -603,8 +697,9 @@ export function tokenStandardPolicy<TCaller = unknown>(
         `Unknown token-wallet action: ${String(action)}.`,
       );
     }
-    actions.push(action);
+    actions.add(action);
   }
+  for (const action of packActions(options.packs)) actions.add(action);
   if (
     options.authorize !== undefined &&
     typeof options.authorize !== "function"
@@ -629,7 +724,7 @@ export function tokenStandardPolicy<TCaller = unknown>(
   const now = options.now ?? Date.now;
   const match = ruleMatcher(
     [
-      ...actions.map((action) => TOKEN_WALLET_ACTIONS[action]),
+      ...[...actions].map((action) => TOKEN_WALLET_ACTIONS[action]),
       ...(options.rules ?? []),
     ],
     options.now ? { now: options.now } : {},

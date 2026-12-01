@@ -1,0 +1,214 @@
+# Token standard
+
+The token actions the backend's default command policy allows, the packs they come in, and how an app adds its own
+choices. It describes `src/core/token-actions.ts`, `src/internal/rules.ts`, `src/internal/token-wallet.ts` and
+`src/internal/disclosed-contracts.ts`; where this page and the code disagree, the code wins and this page is wrong.
+For what the backend checks around the policy, see [Signing boundary](signing-boundary.md).
+
+## Actions
+
+Each action (`CantonTokenAction`, frozen) is one choice, read back from a CIP-0103 command by
+`parseCantonTokenCommand`. Its rule is `TOKEN_WALLET_ACTIONS[action]` (`./server`): the template or interface, the
+choice, and an argument check that accepts exactly the shape `@fairmint/canton-node-sdk`'s wallet builds, acting for
+the caller's own party.
+
+| Action               | Template or interface (choice)                                                  | The rule also checks                                                                                           | Disclosed |
+| -------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | --------- |
+| `transfer`           | CIP-56 `TransferFactory` (`TransferFactory_Transfer`)                           | The sender is the caller; `expectedAdmin` is the instrument's admin; `requestedAt` fresh, `executeBefore` sane | Registry  |
+| `transfer.accept`    | CIP-56 `TransferInstruction` (`TransferInstruction_Accept`)                     | The argument's shape                                                                                           | Registry  |
+| `transfer.reject`    | CIP-56 `TransferInstruction` (`TransferInstruction_Reject`)                     | The argument's shape                                                                                           | Registry  |
+| `transfer.withdraw`  | CIP-56 `TransferInstruction` (`TransferInstruction_Withdraw`)                   | The argument's shape                                                                                           | Registry  |
+| `mintOffer.accept`   | DA `MintOffer` (`MintOffer_Accept`)                                             | The argument's shape                                                                                           | Registry  |
+| `mintOffer.reject`   | DA `MintOffer` (`MintOffer_Reject`)                                             | A bounded reason (at most 280 characters)                                                                      | None      |
+| `burn.request`       | DA `AllocationFactory` (`AllocationFactory_RequestBurn`)                        | The holder is the caller; `expectedAdmin` is the instrument's admin; times sane; the app's `burn` policy       | Registry  |
+| `burn.cancel`        | DA `BurnRequest` (`BurnRequest_Cancel`)                                         | The argument's shape                                                                                           | None      |
+| `preapproval.create` | DA `TransferPreapproval` (create)                                               | The receiver is the caller; no active preapproval already covers it (a ledger read; a failed read refuses)     | None      |
+| `preapproval.remove` | DA `TransferPreapproval` (`TransferPreapproval_Withdraw`)                       | The actor is the caller                                                                                        | None      |
+| `lock.release`       | Splice `LockedAmulet` (`LockedAmulet_OwnerExpireLockV2`)                        | The empty argument; the ledger checks the owner and the lock's expiry                                          | None      |
+| `allocation.*`       | CIP-56 allocations (`allocate`, `withdraw`, `execute`): names only, no rule yet | Refused: `tokenStandardPolicy({ actions })` throws for them                                                    | -         |
+
+The CIP-56 interfaces are the package-name references
+`#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory` and
+`...:TransferInstruction`. The DA templates are in `#utility-registry-app-v0:Utility.Registry.App.V0.*`.
+
+**V1 today, V2 after D8.** The reader reads only the token standard's V1 commands, so a V2 command is not a token
+action and is refused unless an app rule allows it. The V1 + V2 reader (V2 `actors`, account-shaped sender and receiver) and the allocation reader move to
+canton-protocol's `./token-standard` entry (owner decision D8); privy's actions are then implemented over it, with the
+same names.
+
+**Disclosed: Registry** means the rule expects the choice-context templates of Canton Coin's registry and of the DA
+Utility Registry (`AMULET_REGISTRY_DISCLOSURES`, `DA_UTILITY_REGISTRY_DISCLOSURES`, `./server`). **None** means a
+submission of only those actions may disclose nothing. Any other disclosed contract, or one with no `templateId`, is
+refused with `DISCLOSED_CONTRACT_REFUSED` before the ledger (owner decision D6). A contract in package-id form matches
+on `Module:Entity`.
+
+## Packs and defaults
+
+A `CantonRulePack` (`./server`) is a named, frozen list of actions with their rules from `TOKEN_WALLET_ACTIONS`
+(`{ name, actions, rules }`).
+
+| Pack                | Actions                                                                                                           |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `tokenStandardPack` | `transfer`, `transfer.accept`, `transfer.reject`, `transfer.withdraw`                                             |
+| `cntnRegistryPack`  | `mintOffer.accept`, `mintOffer.reject`, `burn.request`, `burn.cancel`, `preapproval.create`, `preapproval.remove` |
+| `amuletPack`        | `lock.release`                                                                                                    |
+
+- The backend default (`tokenStandardPolicy()`, used when `policy.commands` is left out) is `DEFAULT_TOKEN_ACTIONS`:
+  `tokenStandardPack` + `cntnRegistryPack` + `amuletPack`, in that order (a test asserts it).
+- The organization default is `CNTN_TOKEN_ACTIONS`: `tokenStandardPack` + `cntnRegistryPack`, never `lock.release`.
+- `tokenStandardPolicy({ actions, packs })`: `actions` (default `DEFAULT_TOKEN_ACTIONS`) narrows the list, and each
+  pack's actions are added to it. Packs only add: `packs` without `actions` changes nothing, since the default already
+  holds every pack's actions. To build the list from packs, pass `actions: []` with them. Only the SDK's own pack
+  objects are accepted: `CantonRulePack` is a branded type, and anything else (a copy, a hand-made pack, a name)
+  throws `INVALID_SIGNING_REQUEST` when the policy is built. An action outside the default list throws the same way.
+  For the app's own commands, use `rules`.
+
+```ts
+// Transfers only, plus the CNTN registry actions.
+tokenStandardPolicy({
+  actions: [],
+  packs: [tokenStandardPack, cntnRegistryPack],
+});
+```
+
+Not built yet (follow-ups to D8, since the current reader cannot read them): `allocationPack`
+(`allocation.allocate`/`withdraw`/`execute`, opt-in, D10) and `amuletDevNetTapPack` (`AmuletRules_DevNet_Tap`,
+DevNet only, opt-in).
+
+## Burn policy
+
+`tokenStandardPolicy({ burn })` narrows `burn.request` beyond the default rule (any ISO-8601 times, `executeBefore`
+within a year). It can only narrow; an unknown key or a bad value throws when the policy is built.
+
+```ts
+tokenStandardPolicy({
+  burn: {
+    maxExecuteBeforeMs: 8 * 24 * 60 * 60_000, // node-sdk's 7 days plus a day of slack
+    requireUtcInstant: true, // only `YYYY-MM-DDTHH:mm:ss[.ffffff]Z`, as node-sdk writes
+  },
+});
+```
+
+## The disclosedContracts hook
+
+`tokenStandardPolicy({ disclosedContracts })` replaces the rule-level template check with the app's own. It is called
+once every command is allowed, as `(contracts, commands, defaults)`, where `defaults.expected` is the rules' templates
+and `defaults.accepts(list)` the default check. The list it returns is what the ledger gets
+(`replaceDisclosedContracts`). A throw, anything but an array, or an invalid list refuses with
+`DISCLOSED_CONTRACT_REFUSED`. Returning `contracts` unchanged forwards the caller's list unchecked, so keep the default
+check unless you mean that:
+
+```ts
+tokenStandardPolicy({
+  disclosedContracts: (contracts, _commands, defaults) => {
+    if (!defaults.accepts(contracts)) throw new Error("unexpected disclosure");
+    return contracts;
+  },
+});
+```
+
+To accept another registry, check its templates yourself next to `defaults.accepts`, or return a list fetched from
+the registry on the server.
+
+## App rules
+
+`allowChoices(rules)` is a deny-by-default policy over the app's rules; `tokenStandardPolicy({ rules })` adds them to
+the token actions. A rule (`CantonRule`) has:
+
+- `templateId`: the package-name reference `#pkg:Module:Entity` (the package-id form is refused);
+- `choice` (an `ExerciseCommand`), or `create: true` (a `CreateCommand`); `kind` allows
+  `CreateAndExerciseCommand` or `ExerciseByKeyCommand` instead;
+- `allows(input)`: only exactly `true` allows. Check the arguments here, including who acts: there is no `controller`
+  field, so compare the argument's party with `input.account.partyId`. A rule without `allows` allows every argument,
+  and one next to a published rule for the same choice throws;
+- `disclosed`: the `#pkg:Module:Entity` templates a submission of this command may disclose (default none);
+- `describe(argument)`: the approval prompt for the command (not used to allow or deny).
+
+Any non-empty `packageIdSelectionPreference` is refused.
+
+```ts
+const NOTE = "#notes:Notes.Note:Note";
+const noteRules = [
+  {
+    templateId: NOTE,
+    choice: "Note_Archive",
+    allows: ({ argument }) => JSON.stringify(argument) === "{}",
+    describe: () => ({
+      title: "Archive note",
+      description: "Archive this note.",
+      buttonText: "Archive",
+    }),
+  },
+] satisfies CantonRule[];
+
+createCantonPrivyServer({
+  policy: { commands: tokenStandardPolicy({ rules: noteRules }) } /* ... */,
+});
+```
+
+## Describing app choices
+
+`describeCantonPrivySigningIntent(intent, { describers })` (root entry) describes the app's own exercise commands in
+its words. A `CantonChoiceDescriber` is `{ templateId, choice, describe(argument) }`; `templateId` is a
+`#pkg:Module:Entity` reference or `{ packageId, module, entity }`, matched exactly against the command's. The rule list
+above can be passed as it is (`{ describers: noteRules }`). Describers never apply to a Splice or DA Utility Registry
+template or a token-standard choice, so an app cannot relabel a token action. A describer that throws or returns
+anything but a valid prompt is not used, and the command shows as raw JSON. `describe` must show amounts and parties
+in full: the app's dialog is the only consent.
+
+## Fetching a registry's choice context
+
+Registry actions need the registry's choice context and disclosed contracts, which the app fetches from the
+registry's token-standard API (Splice's `transfer-instruction` v1 OpenAPI). For a transfer instruction's accept,
+reject or withdraw:
+
+```ts
+// Canton Coin: Scan's token-standard base URL. CNTN: `${daApi}/api/token-standard/v0/registrars/${registrar}`.
+async function instructionChoice(
+  registry: string,
+  cid: string,
+  action: "accept" | "reject" | "withdraw",
+) {
+  const url = `${registry}/registry/transfer-instruction/v1/${encodeURIComponent(cid)}/choice-contexts/${action}`;
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ excludeDebugFields: true }),
+  });
+  if (!response.ok) throw new Error(`Registry answered ${response.status}.`);
+  const { choiceContextData, disclosedContracts } = await response.json();
+  const choice = `TransferInstruction_${action[0].toUpperCase()}${action.slice(1)}`;
+  const command = {
+    ExerciseCommand: {
+      templateId:
+        "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferInstruction",
+      contractId: cid,
+      choice,
+      choiceArgument: {
+        extraArgs: {
+          context: { values: choiceContextData.values ?? {} },
+          meta: { values: {} },
+        },
+      },
+    },
+  };
+  // Keep only the fields the backend accepts (registries add debug fields).
+  const disclosed = disclosedContracts.map(
+    ({ templateId, contractId, createdEventBlob, synchronizerId }) => ({
+      templateId,
+      contractId,
+      createdEventBlob,
+      synchronizerId,
+    }),
+  );
+  return { command, disclosedContracts: disclosed };
+}
+```
+
+A transfer is the same against `POST .../registry/transfer-instruction/v1/transfer-factory` with
+`{ choiceArguments: { expectedAdmin, transfer, extraArgs }, excludeDebugFields: true }`, which answers `factoryId` and
+`choiceContext: { choiceContextData, disclosedContracts }`. The DA Utility Registry's own actions use DA's endpoints
+(for example `POST /api/utilities/v0/registry/mint/v0/offer/{cid}/choice-contexts/accept` and
+`POST /api/utilities/v0/registry/burn/v0/request`). Pure builders for the registry actions
+(`buildCntnRegistryCommand`) land with D8/D9 in canton-protocol's `./token-standard` entry, not in this package; until
+then node-sdk's wallet builds them.
