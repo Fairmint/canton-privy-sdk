@@ -1,0 +1,31 @@
+-- | A note its owner alone can see, edit and archive: the canton-privy-sdk non-Canton-Coin example.
+-- No token, no amount, no other party.
+module Note where
+
+import qualified DA.Text as T
+
+-- | The longest note, in Unicode code points. The app's policy (examples/daml/note-policy.ts) checks the same bound
+-- before the wallet signs; the ledger checks it again here.
+maxNoteLength : Int
+maxNoteLength = 280
+
+-- | A note's text: 1 to 'maxNoteLength' code points.
+validNoteText : Text -> Bool
+validNoteText text = T.length text > 0 && T.length text <= maxNoteLength
+
+template Note
+  with
+    owner : Party
+    text : Text
+  where
+    signatory owner
+    ensure validNoteText text
+
+    -- | Replace the note's text. Consuming: the old note is archived and a new one created.
+    choice Note_Edit : ContractId Note
+      with
+        newText : Text
+      controller owner
+      do
+        assertMsg "The new text must be 1 to 280 code points." (validNoteText newText)
+        create this with text = newText
