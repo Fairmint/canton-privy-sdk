@@ -385,7 +385,10 @@ export function App() {
           </div>
 
           {mode === "browser" ? (
-            <div className="flow-strip four" aria-label="Browser approval flow">
+            <div
+              className="flow-strip with-mode"
+              aria-label="Browser approval flow"
+            >
               {browserSteps.map((step, index) => (
                 <div
                   className={`flow-step ${step.done ? "done" : ""}`}
