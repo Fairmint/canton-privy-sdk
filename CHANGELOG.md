@@ -235,6 +235,11 @@ Details:
   `examples/dapp-sdk-browser` no longer needs a shim.
 - **Breaking**: `CantonPrivyStorageLike` methods may answer with a promise, so React Native's `AsyncStorage` plugs in. A
   read that throws, rejects or takes over 2 seconds is empty.
+- **Breaking**: the session remembers each wallet's hint in its own storage entry, key
+  `${storageKey}.party-prefix:${address}` holding the hint as a plain string (was one JSON map under
+  `${storageKey}.party-prefix`, which is no longer read). A write never reads or merges another wallet's entry, so a
+  late write can never overwrite another wallet's hint, and writes are never awaited: a storage that never answers
+  blocks nothing. When a session's earlier write for a wallet lands after its newer one, the newest is written again.
 - **`/react`**: `useCantonPrivy({ url, confirm?, storageKey? })` returns `{ snapshot, connect, onboard, provider, error }`
   over `@privy-io/react-auth` 3.52; `useConfirmQueue()` returns `{ current, approve(id), reject(id) }`: each answer
   names the request it answers, so a click from a dialog whose request closed (an abort opened another in its place)

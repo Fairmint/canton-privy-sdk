@@ -542,8 +542,8 @@ describe("session: connect, restore, live and async storage", () => {
     unsubscribe();
     // The hint went to the asynchronous storage.
     await vi.waitFor(() => {
-      expect(JSON.parse(data.get("canton-privy.party-prefix") ?? "{}")).toEqual(
-        { [key.address]: "wallet" },
+      expect(data.get(`canton-privy.party-prefix:${key.address}`)).toBe(
+        "wallet",
       );
     });
     // Asked again once ready: the same provider, nothing approved.
@@ -712,7 +712,7 @@ describe("session: connect, restore, live and async storage", () => {
   it("restore() recovers the hint remembered in an asynchronous storage, silently", async () => {
     const key = await createEd25519Key();
     const { storage } = asyncStorage({
-      "canton-privy.party-prefix": JSON.stringify({ [key.address]: "carol" }),
+      [`canton-privy.party-prefix:${key.address}`]: "carol",
     });
     const { session, confirm, hook } = await sessionOver({
       key,

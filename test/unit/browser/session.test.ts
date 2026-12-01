@@ -1120,7 +1120,7 @@ describe("load and the returning visit", () => {
   it("recovers the app's stored party first, then the hint this wallet used last", async () => {
     const key = await createEd25519Key();
     const storage = memoryStorage({
-      "app.party-prefix": JSON.stringify({ [key.address]: "bob" }),
+      [`app.party-prefix:${key.address}`]: "bob",
     });
     const stored = await setup({
       keys: [key],
@@ -1343,7 +1343,7 @@ describe("load and the returning visit", () => {
   it("restores through restore() once logged in, once per session", async () => {
     const key = await createEd25519Key();
     const storage = memoryStorage({
-      "canton-privy.party-prefix": JSON.stringify({ [key.address]: "alice" }),
+      [`canton-privy.party-prefix:${key.address}`]: "alice",
     });
     const t = await setup({
       keys: [key],
@@ -1367,10 +1367,8 @@ describe("load and the returning visit", () => {
   it("restores the new wallet's parties after a switch, though the backend context is kept", async () => {
     const [a, b] = [await createEd25519Key("a"), await createEd25519Key("b")];
     const storage = memoryStorage({
-      "canton-privy.party-prefix": JSON.stringify({
-        [a!.address]: "alice",
-        [b!.address]: "bob",
-      }),
+      [`canton-privy.party-prefix:${a!.address}`]: "alice",
+      [`canton-privy.party-prefix:${b!.address}`]: "bob",
     });
     const t = await setup({
       keys: [a!, b!],
@@ -1392,7 +1390,7 @@ describe("load and the returning visit", () => {
   it("restores for a new login when a logout superseded the pending restore", async () => {
     const key = await createEd25519Key();
     const storage = memoryStorage({
-      "canton-privy.party-prefix": JSON.stringify({ [key.address]: "alice" }),
+      [`canton-privy.party-prefix:${key.address}`]: "alice",
     });
     const gate = deferred<CantonPrivySessionContext>();
     const t = await setup({
@@ -1420,7 +1418,7 @@ describe("load and the returning visit", () => {
   it("restores again after a logout and a new login, and when asked again after a failure", async () => {
     const key = await createEd25519Key();
     const storage = memoryStorage({
-      "canton-privy.party-prefix": JSON.stringify({ [key.address]: "alice" }),
+      [`canton-privy.party-prefix:${key.address}`]: "alice",
     });
     const t = await setup({
       keys: [key],
@@ -1638,9 +1636,9 @@ describe("the party step", () => {
       },
     });
     expect(t.purposes).toContain("choose-party");
-    expect(JSON.parse(storage.data.get("canton-privy.party-prefix")!)).toEqual({
-      [key.address]: oldHint,
-    });
+    expect(storage.data.get(`canton-privy.party-prefix:${key.address}`)).toBe(
+      oldHint,
+    );
     await waitForPhase(t.session, "ready");
     expect(t.session.getSnapshot().parties?.[0]?.current).toBe(true);
   });

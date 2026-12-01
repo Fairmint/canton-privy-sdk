@@ -148,9 +148,11 @@ export interface CantonPrivySessionOptions {
   /** The base of `listParties`' suggested hint. Defaults to `wallet`. Public and permanent: never personal data. */
   readonly hintBase?: string;
   /**
-   * Where the hint last used per wallet address is remembered (a JSON map under `${storageKey}.party-prefix`; public
-   * data). Defaults to `globalThis.localStorage`; null disables it. Pass React Native's `AsyncStorage` as is: each
-   * method may answer with a promise. A storage that throws, rejects or takes over 2 seconds to read behaves as empty.
+   * Where the hint last used per wallet address is remembered: one entry per wallet, key
+   * `${storageKey}.party-prefix:${address}`, value the hint as a plain string (public data). Recovery only preselects a
+   * listed, hosted party of the wallet's own key with that hint. Defaults to `globalThis.localStorage`; null disables
+   * it. Pass React Native's `AsyncStorage` as is: each method may answer with a promise. A read that throws, rejects or
+   * takes over 2 seconds behaves as empty; writes are never awaited.
    */
   readonly storage?: CantonPrivyStorageLike | null;
   /** Defaults to `canton-privy`. */

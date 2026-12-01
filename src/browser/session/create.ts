@@ -103,6 +103,8 @@ export function createCantonPrivySessionCore<
     storageKey,
     storage,
     latch,
+    rememberedHints: new Map(),
+    hintWrites: 0,
     restoreSettled: new Set(),
     disposed: false,
     hook: null,

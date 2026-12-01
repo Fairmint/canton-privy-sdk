@@ -1,6 +1,9 @@
 /** The session's contexts: wallet selection, login changes, the provider build and the restore, plus the remembered hint. */
 
-import { notifyListeners } from "../../internal/observable.js";
+import {
+  type CantonPrivyStorageLike,
+  notifyListeners,
+} from "../../internal/observable.js";
 import type { Cip103Provider } from "../../provider/core.js";
 import {
   type CantonPrivyUserWallet,
@@ -328,159 +331,125 @@ export function sessionUserWallet<TWallet extends PrivyCantonBrowserWallet>(
   });
 }
 
-/**
- * How long a storage read, one queued write, or the wait for pending writes before a read may take before the session
- * goes on without it.
- */
+/** How long a storage read may take before the session goes on without it (no remembered hint). */
 const STORAGE_TIMEOUT_MS = 2_000;
 
 /**
- * Each storage's pending read-merge-write per key, shared by every session on the page: sessions using the same storage
- * and key update one JSON map, so their writes run one after another, or one would overwrite another's hint. Keyed by
- * the storage object (weakly, so a dropped storage is not kept alive); an entry is removed once its last write settles.
- * This is the only module state of the session: it holds promises, never a user's data.
+ * The storage entry holding one wallet's remembered hint. The format: one entry per wallet address, key
+ * `${storageKey}:${address}` (`storageKey` is `${options.storageKey ?? "canton-privy"}.party-prefix`), value the hint
+ * itself as a plain string. A write never reads or merges another wallet's entry, so writes for different wallets
+ * (from any session, tab or app sharing the storage) can never overwrite each other, however late one lands.
  */
-const storageWriteChains = new WeakMap<object, Map<string, Promise<void>>>();
-
-/**
- * Runs `write` after every pending write to this storage and key, from any session; returns when it settles. Each write
- * holds the chain for at most {@link STORAGE_TIMEOUT_MS}: a storage that never answers must not block later writes (from
- * any session) or the chain's cleanup.
- */
-function chainStorageWrite(
-  storage: object,
-  key: string,
-  write: () => Promise<void>,
-): Promise<void> {
-  let chains = storageWriteChains.get(storage);
-  if (!chains) {
-    chains = new Map();
-    storageWriteChains.set(storage, chains);
-  }
-  const bounded = async (): Promise<void> => {
-    await settlesInTime(write());
-  };
-  const tail = (chains.get(key) ?? Promise.resolve()).then(bounded, bounded);
-  chains.set(key, tail);
-  const own = chains;
-  const cleanUp = (): void => {
-    if (own.get(key) === tail) own.delete(key);
-  };
-  void tail.then(cleanUp, cleanUp);
-  return tail;
-}
-
-/** Resolves `true` when `pending` settles, `false` when it takes longer than {@link STORAGE_TIMEOUT_MS}. */
-async function settlesInTime(pending: Promise<unknown>): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      pending.then(
-        () => true,
-        () => true,
-      ),
-      new Promise<false>((resolve) => {
-        timer = setTimeout(() => resolve(false), STORAGE_TIMEOUT_MS);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
-
-/**
- * A storage read's outcome: the stored string, `absent` when the key holds nothing, or `failed` when the storage threw,
- * rejected, answered something other than a string or null, or took longer than {@link STORAGE_TIMEOUT_MS}.
- */
-type StorageRead =
-  | { readonly status: "value"; readonly value: string }
-  | { readonly status: "absent" }
-  | { readonly status: "failed" };
-
-const READ_ABSENT: StorageRead = Object.freeze({ status: "absent" });
-const READ_FAILED: StorageRead = Object.freeze({ status: "failed" });
-
-async function readStorage<TWallet extends PrivyCantonBrowserWallet>(
+function hintStorageKey<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
-): Promise<StorageRead> {
-  const storage = session.storage;
-  if (!storage) return READ_ABSENT;
+  address: string,
+): string {
+  return `${session.storageKey}:${address}`;
+}
+
+/**
+ * Reads one storage entry: its string, or null when it holds nothing, the storage threw, rejected, answered something
+ * other than a string, or took longer than {@link STORAGE_TIMEOUT_MS}. Only reads: a failed read never changes the
+ * storage.
+ */
+async function readStorage(
+  storage: CantonPrivyStorageLike,
+  key: string,
+): Promise<string | null> {
   const timedOut = Symbol("timed out");
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const value: unknown = await Promise.race([
-      Promise.resolve().then(() => storage.getItem(session.storageKey)),
+      Promise.resolve().then(() => storage.getItem(key)),
       new Promise<typeof timedOut>((resolve) => {
         timer = setTimeout(() => resolve(timedOut), STORAGE_TIMEOUT_MS);
       }),
     ]);
-    if (typeof value === "string") return { status: "value", value };
-    if (value === null || value === undefined) return READ_ABSENT;
-    return READ_FAILED;
+    return typeof value === "string" ? value : null;
   } catch {
-    return READ_FAILED;
+    return null;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
 }
 
-/** The hint this wallet used last, from the session's storage (synchronous or asynchronous), or null. */
+/**
+ * The hint this wallet used last, or null: this session's own latest `rememberHint` for the wallet when it made one
+ * (so a hint just remembered is read back without waiting for the storage), else the wallet's storage entry
+ * (synchronous or asynchronous storage, the read bounded by {@link STORAGE_TIMEOUT_MS}).
+ *
+ * The hint is only a preselection: `load({ recoverPreferred })` takes it only through `preferredCantonPrivyParty`
+ * (the app's stored party wins; else a party of this wallet's key, listed and hosted here, with that hint) and then
+ * looks the party up before using it. A stale hint can therefore recover another of the user's own parties, or none
+ * (the user picks), never a party outside this key's listed, hosted ones.
+ */
 export async function rememberedHint<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
   address: string,
 ): Promise<string | null> {
+  const own = session.rememberedHints.get(address);
+  if (own) return own.hint;
   const storage = session.storage;
   if (!storage) return null;
-  // Wait for pending writes to this storage and key (this session's and others'), so a hint just remembered is read
-  // back. A write that never settles must not hold wallet setup: past the timeout, read what the storage holds now.
-  const pending = storageWriteChains.get(storage)?.get(session.storageKey);
-  if (pending) await settlesInTime(pending);
-  const read = await readStorage(session);
-  if (read.status !== "value") return null;
-  try {
-    const stored: unknown = JSON.parse(read.value);
-    if (typeof stored !== "object" || stored === null) return null;
-    const hint: unknown = Reflect.get(stored, address);
-    return typeof hint === "string" && hint !== "" ? hint : null;
-  } catch {
-    return null;
-  }
+  const hint = await readStorage(storage, hintStorageKey(session, address));
+  return hint === null || hint === "" ? null : hint;
 }
 
 /**
- * Remembers the hint this wallet used. Best effort and in the background: writes to the same storage and key run one
- * after another across every session (each reads, merges and writes the map), and a storage that throws, rejects or
- * does not answer in time is ignored. When the read fails, nothing is written: merging onto an empty map would delete
- * every other wallet's hint.
+ * Remembers the hint this wallet used: best effort, in the background, and never awaited, so a storage that throws,
+ * rejects or never answers blocks nothing (no later write, no read, no step).
+ *
+ * Each wallet has its own entry (see {@link hintStorageKey}), so nothing is read or merged and another wallet's hint is
+ * never touched. Within one wallet's entry, a plain key-value storage has no compare-and-set: a write that lands late
+ * replaces whatever is there. This session guards its own writes: each carries a per-session sequence number, and when
+ * an asynchronous write settles after this session remembered a newer hint for the same wallet, the newest is written
+ * again, so the entry ends on the session's latest choice once the storage answers. The residual case is two sessions
+ * (or tabs) remembering different hints for the same wallet at once, with the earlier write landing last: the entry
+ * keeps the earlier hint, and a later visit's recovery preselects that party of the user's own key (validated as
+ * {@link rememberedHint} says) instead of the latest one.
  */
 export function rememberHint<TWallet extends PrivyCantonBrowserWallet>(
   session: SessionContext<TWallet>,
   address: string,
   hint: string,
 ): void {
+  session.hintWrites += 1;
+  const seq = session.hintWrites;
+  session.rememberedHints.set(address, Object.freeze({ seq, hint }));
+  writeHint(session, address, seq, hint);
+}
+
+function writeHint<TWallet extends PrivyCantonBrowserWallet>(
+  session: SessionContext<TWallet>,
+  address: string,
+  seq: number,
+  hint: string,
+): void {
   const storage = session.storage;
   if (!storage) return;
-  const key = session.storageKey;
-  void chainStorageWrite(storage, key, async () => {
-    try {
-      const read = await readStorage(session);
-      if (read.status === "failed") return;
-      const stored: unknown =
-        read.status === "value" ? JSON.parse(read.value) : {};
-      const next: Record<string, string> = {};
-      if (
-        typeof stored === "object" &&
-        stored !== null &&
-        !Array.isArray(stored)
-      ) {
-        for (const [entry, value] of Object.entries(stored)) {
-          if (typeof value === "string") next[entry] = value;
-        }
-      }
-      next[address] = hint;
-      await storage.setItem(key, JSON.stringify(next));
-    } catch {
-      // Storage refused: a later visit recovers the stored party, or waits for the user's pick.
+  let written: unknown;
+  try {
+    written = storage.setItem(hintStorageKey(session, address), hint);
+  } catch {
+    // Storage refused: a later visit recovers the stored party, or waits for the user's pick.
+    return;
+  }
+  // A synchronous write landed in call order: nothing can land after a newer one.
+  if (!isThenable(written)) return;
+  const settled = (): void => {
+    const latest = session.rememberedHints.get(address);
+    // A newer hint for this wallet was remembered while this write was pending: this one may have landed over it.
+    if (latest && latest.seq > seq) {
+      writeHint(session, address, latest.seq, latest.hint);
     }
-  });
+  };
+  Promise.resolve(written).then(settled, settled);
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    typeof Reflect.get(value, "then") === "function"
+  );
 }
