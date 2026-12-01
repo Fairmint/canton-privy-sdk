@@ -176,9 +176,13 @@ export async function resolveDelegatedWallet(
 }
 
 /**
- * The user's wallet, exactly as configured: listed under that user (and, when Privy names an owner quorum, owned by
- * that user alone), its key the address's, the app's key quorum among its signers, with exactly the configured override
- * policy (none when none is configured). Other signers the user added are not the app's concern.
+ * The user's wallet, exactly as configured: when Privy names an owner quorum, owned by that user alone; its key the
+ * address's; the app's key quorum among its signers, with exactly the configured override policy (none when none is
+ * configured). Other signers the user added are not the app's concern.
+ *
+ * Ownership: Privy's wallet names no user, so the wallet must come from Privy's listing of that user's wallets
+ * (`findUserWallet`, which filters by `user_id` on Privy's side), plus the owner quorum check here. The live owner shape
+ * is checked by `scripts/live-privy-checks.ts`.
  */
 export function assertDelegatedWallet(
   wallet: PrivyUserWalletRecord,
@@ -196,7 +200,6 @@ export function assertDelegatedWallet(
     !wallet.walletId ||
     typeof wallet.address !== "string" ||
     typeof wallet.publicKeyDer !== "string" ||
-    typeof wallet.userId !== "string" ||
     !Array.isArray(wallet.additionalSigners)
   ) {
     throw invalid();
@@ -224,12 +227,11 @@ export function assertDelegatedWallet(
   }
   const owner = wallet.ownerKeyQuorum;
   if (
-    canonicalPrivyUserId(wallet.userId) !== spec.userId ||
-    (owner !== undefined &&
-      (!sameUserIds(owner.userIds, [spec.userId]) ||
-        owner.threshold !== 1 ||
-        owner.authorizationPublicKeysDer.length > 0 ||
-        (owner.nestedKeyQuorumIds ?? []).length > 0))
+    owner !== undefined &&
+    (!sameUserIds(owner.userIds, [spec.userId]) ||
+      owner.threshold !== 1 ||
+      owner.authorizationPublicKeysDer.length > 0 ||
+      (owner.nestedKeyQuorumIds ?? []).length > 0)
   ) {
     throw new CantonPrivyError(
       "WALLET_OWNERSHIP_MISMATCH",

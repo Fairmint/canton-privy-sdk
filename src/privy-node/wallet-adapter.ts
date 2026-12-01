@@ -87,8 +87,14 @@ export function privyServerWallets(
   return createPrivyNodeServerWalletAdapter({
     client,
     authorizationContext: () => context,
+    // Cached once it resolves; a failure (a KMS key that could not sign the probe) is asked again next time.
     appAuthorizationKey: () =>
-      (appKey ??= appAuthorizationKeyRef(authorizationKey)),
+      (appKey ??= appAuthorizationKeyRef(authorizationKey).catch(
+        (error: unknown) => {
+          appKey = undefined;
+          throw error;
+        },
+      )),
     ...(options.appId !== undefined ? { appId: options.appId } : {}),
   });
 }
@@ -332,7 +338,6 @@ export function createPrivyNodeServerWalletAdapter(
   /** A user's `canton` wallet for a delegated wallet: refusals as for a server wallet's key, owner read when named. */
   async function toUserRecord(
     wallet: Wallet,
-    userId: string,
     signal: AbortSignal | undefined,
   ): Promise<PrivyUserWalletRecord> {
     if (
@@ -389,7 +394,6 @@ export function createPrivyNodeServerWalletAdapter(
       walletId: wallet.id,
       address: wallet.address,
       publicKeyDer,
-      userId,
       ...(ownerKeyQuorum !== undefined ? { ownerKeyQuorum } : {}),
       additionalSigners,
     };
@@ -501,7 +505,7 @@ export function createPrivyNodeServerWalletAdapter(
         );
       }
       const [wallet] = found;
-      return wallet === undefined ? null : toUserRecord(wallet, userId, signal);
+      return wallet === undefined ? null : toUserRecord(wallet, signal);
     },
 
     async findWalletByExternalId({ externalId, signal }) {

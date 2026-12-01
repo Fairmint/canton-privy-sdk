@@ -154,23 +154,26 @@ generateAuthorizationSignature })` signs it after `verifyCantonPrivyOrganization
   `appId` (needed for `approvalRequest`). A user approval's `userId` is the caller's claim, so once Privy counted the
   approval its answer must show that member signed: a member relaying another member's token or signature under their
   own `userId` is `SIGNER_PARTY_MISMATCH` (outcome `unknown`). Signers changes have no browser signing helper yet.
-- `/server`, breaking: `server.serverWallet(spec)` takes `{ resourceKey, policy, networkId?, displayName?,
-additionalSignerIds? }`: the app's authorization key comes from the server's `privy` option
+- `/server`, breaking: `server.serverWallet(spec)` takes `{ resourceKey, policy, auth, networkId?, displayName?,
+additionalSignerIds? }`: `auth` is the caller the server's policy sees for the wallet (was each call's `caller`, as
+  for `server.organization`); the app's authorization key comes from the server's `privy` option
   (`privyServerWallets(client, { authorizationKey })`, the key passed once; its public key is derived internally), so
   the spec no longer takes `kind`, `authorizationKey` or `keyQuorum` (an organization's wallet goes to
-  `server.organization`). `onboard({ caller, partyHint?, create? })`: `create` replaces `allowCreate` (default false),
-  and without `partyHint` the key's hosted party is recovered, else a suggested hint is used. `provider({ caller,
-partyId })` no longer takes `approvals`. A `networkId` other than the server's is refused. Unknown fields are refused.
+  `server.organization`). `onboard({ partyHint?, create? })`: `create` replaces `allowCreate` (default false), and
+  without `partyHint` the key's hosted party is recovered, else a suggested hint is used. `provider({ partyId })` no
+  longer takes `approvals`. A `networkId` other than the server's is refused. Unknown fields are refused.
 - `/server`: delegated wallets, `server.serverWallet({ kind: "delegated", userId, address, signer: { keyQuorumId,
-policyIds? }, policy })`: the user's own `canton` wallet, which the user let the app's key quorum sign for. Found by
-  `wallets().list({ user_id, chain_type: "canton" })` and checked exactly before anything is signed: listed under that
-  user (an owner quorum Privy names must be that user alone), key equal to the address, the app's signer present
+policyIds? }, policy, auth })`: the user's own `canton` wallet, which the user let the app's key quorum sign for.
+  Found by `wallets().list({ user_id, chain_type: "canton" })` (Privy's wallet names no user, so that listing is the
+  ownership) and checked exactly before anything is signed: an owner quorum Privy names must be that user alone, key equal to the address, the app's signer present
   (`SIGNER_NOT_GRANTED`), its override policy exactly `signer.policyIds`, none when not given
   (`WALLET_POLICY_MISMATCH`); an exported, imported, derived or archived key is `WALLET_OWNERSHIP_MISMATCH`, an unknown
   wallet `NO_CANTON_WALLET`. It then runs the server wallet's path (the policy before every raw sign, every signature
   verified), reports `walletKind: "delegated"`, signs no message unless allowed and is never created
   (`create: true` is `INVALID_SIGNING_REQUEST`). `CantonPrivyWalletKind` gains `"delegated"`; the adapter gains
-  `appAuthorizationKey` and `findUserWallet`. A KMS authorization key names its `publicKeyDer` for server wallets.
+  `appAuthorizationKey` and `findUserWallet`. A KMS authorization key names its `publicKeyDer` for server wallets, and signs a fixed probe once to prove it holds
+  that key (`AUTHORIZATION_KEY_UNAVAILABLE` otherwise, retried on the next call), so no wallet is created owned by a
+  key the app cannot sign with.
 - `/server`, breaking: `server.organization({ wallet })` takes `CantonPrivyOrganizationWalletSpec` (`{ resourceKey,
 policy, keyQuorum, networkId?, displayName?, additionalSignerIds? }`), without `kind` or `authorizationKey`.
 - `/browser`: `grantCantonPrivyServerSigner({ wallet, addSigners, signerId, policyIds, confirm })` asks the app's

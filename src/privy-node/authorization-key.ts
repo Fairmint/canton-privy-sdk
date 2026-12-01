@@ -93,8 +93,11 @@ export type CantonPrivyAuthorizationKey =
 export const APP_AUTHORIZATION_KEY_REF = "app";
 
 /**
- * The {@link PrivyAuthorizationKeyRef} of the app's key: derived from a private key, or a KMS key's `publicKeyDer`
- * (checked by the core). `AUTHORIZATION_KEY_UNAVAILABLE` for a KMS key without one; never quotes the key.
+ * The {@link PrivyAuthorizationKeyRef} of the app's key: derived from a private key, or a KMS key's `publicKeyDer`,
+ * proven by `sign()` once: a fixed probe (not a Privy request, so it authorizes nothing) must verify under that public
+ * key, so a server wallet is never created owned by a key the app cannot sign with. `AUTHORIZATION_KEY_UNAVAILABLE` for
+ * a KMS key without one, a malformed one, a failing `sign()` or a signature the key does not verify; never quotes the
+ * key or the signature.
  */
 export async function appAuthorizationKeyRef(
   authorizationKey: CantonPrivyAuthorizationKey,
@@ -115,7 +118,70 @@ export async function appAuthorizationKeyRef(
       "A KMS authorization key needs its publicKeyDer (P-256 SPKI DER base64) for server and organization wallets.",
     );
   }
+  if (!(await signsFor(authorizationKey, publicKeyDer))) {
+    throw new CantonPrivyError(
+      "AUTHORIZATION_KEY_UNAVAILABLE",
+      "authorization-key",
+      "The KMS authorization key's sign() does not sign for its publicKeyDer.",
+    );
+  }
   return { keyRef: APP_AUTHORIZATION_KEY_REF, publicKeyDer };
+}
+
+/** What a KMS key signs once to prove it holds its `publicKeyDer`: not JSON, so never a Privy request. */
+const KMS_PROBE = new TextEncoder().encode(
+  "canton-privy-sdk: authorization key probe v1",
+);
+
+/**
+ * Whether `sign()` makes a P-256 ECDSA signature (DER, base64, over SHA-256 of the payload, as Privy's own key signing
+ * does) that `publicKeyDer` verifies. False for anything that fails along the way.
+ */
+async function signsFor(
+  key: { sign(payload: Uint8Array): Promise<string> },
+  publicKeyDer: string,
+): Promise<boolean> {
+  try {
+    const algorithm = { name: "ECDSA", namedCurve: "P-256" } as const;
+    const publicKey = await globalThis.crypto.subtle.importKey(
+      "spki",
+      Uint8Array.from(base64ToBytes(publicKeyDer)).buffer,
+      algorithm,
+      false,
+      ["verify"],
+    );
+    const signature: unknown = await key.sign(Uint8Array.from(KMS_PROBE));
+    if (typeof signature !== "string") return false;
+    const raw = derSignatureToRaw(base64ToBytes(signature));
+    if (raw === undefined) return false;
+    return await globalThis.crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      publicKey,
+      Uint8Array.from(raw).buffer,
+      Uint8Array.from(KMS_PROBE).buffer,
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** A DER ECDSA P-256 signature (`SEQUENCE { INTEGER r, INTEGER s }`) as WebCrypto's 64-byte `r || s`, or undefined. */
+function derSignatureToRaw(der: Uint8Array): Uint8Array | undefined {
+  const outer = readDer(der, 0);
+  if (outer?.tag !== 0x30 || outer.end !== der.length) return undefined;
+  const r = readDer(der, outer.start);
+  const s = r && readDer(der, r.end);
+  if (r?.tag !== 0x02 || s?.tag !== 0x02 || s.end !== outer.end) {
+    return undefined;
+  }
+  const raw = new Uint8Array(64);
+  for (const [index, element] of [r, s].entries()) {
+    let bytes = der.subarray(element.start, element.end);
+    while (bytes.length > 32 && bytes[0] === 0) bytes = bytes.subarray(1);
+    if (bytes.length === 0 || bytes.length > 32) return undefined;
+    raw.set(bytes, index * 32 + 32 - bytes.length);
+  }
+  return raw;
 }
 
 /**

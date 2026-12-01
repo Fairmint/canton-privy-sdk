@@ -22,6 +22,7 @@ import { createCantonPrivyProvider, managedProvider } from "./provider.js";
 import { createManagedSeam } from "./seam.js";
 import type {
   CantonPrivyOrganizationWalletSpec,
+  CantonPrivyManagedWalletSpec,
   CantonPrivyServerWalletAdapter,
   CantonPrivyServerWalletAuth,
   CantonPrivyServerWalletSpec,
@@ -45,12 +46,7 @@ const ORGANIZATION_SPEC_KEYS = [...SERVER_SPEC_KEYS, "keyQuorum"] as const;
 const DEFAULT_DISPLAY_NAME = "Canton server wallet";
 
 /** {@link CantonPrivyServerWallet.onboard}'s options. */
-export interface CantonPrivyServerWalletOnboardOptions<TCaller> {
-  /**
-   * The caller the server's policy sees for this wallet's party, or a function of the account that returns it (called
-   * only once the wallet passed every check). Never derive it from request input.
-   */
-  readonly caller: CantonPrivyServerWalletAuth<TCaller>;
+export interface CantonPrivyServerWalletOnboardOptions {
   /**
    * The party ID's hint, the part before `::`: public and permanent on the Canton ledger, so an app label
    * (`"treasury"`), never personal data. Without it, the key's party this participant hosts is recovered (the first by
@@ -75,9 +71,7 @@ export interface CantonPrivyServerWalletOnboardOptions<TCaller> {
 }
 
 /** {@link CantonPrivyServerWallet.provider}'s options. */
-export interface CantonPrivyServerWalletProviderOptions<TCaller> {
-  /** As for {@link CantonPrivyServerWalletOnboardOptions.caller}. */
-  readonly caller: CantonPrivyServerWalletAuth<TCaller>;
+export interface CantonPrivyServerWalletProviderOptions {
   /** The wallet's party: its namespace must be the wallet key's fingerprint (`WALLET_PUBLIC_KEY_MISMATCH`). */
   readonly partyId: string;
   /** Required to sign any message: a server or delegated wallet signs none by default. */
@@ -90,9 +84,10 @@ export interface CantonPrivyServerWalletProviderOptions<TCaller> {
 }
 
 /**
- * A server or delegated wallet bound to its server: its party's onboarding and its CIP-0103 provider, both in process.
- * Every signature is approved by the spec's policy first, then made by Privy with the app's authorization key and
- * verified against the wallet's key before it is used.
+ * A server or delegated wallet bound to its server: its party's onboarding and its CIP-0103 provider, both in process,
+ * as the spec's `auth` (the caller the server's policy sees). Every signature is approved by the spec's policy first,
+ * then made by Privy with the app's authorization key and verified against the wallet's key before it is used.
+ * `TCaller` is the server's caller type.
  */
 export interface CantonPrivyServerWallet<TCaller> {
   /**
@@ -101,14 +96,14 @@ export interface CantonPrivyServerWallet<TCaller> {
    * Privy's signature (verified) and `allocateParty`. Not asked: the server's `writes` (the app's own code acts here).
    */
   onboard(
-    options: CantonPrivyServerWalletOnboardOptions<TCaller>,
+    options: CantonPrivyServerWalletOnboardOptions,
   ): Promise<CantonPrivyPartyResult>;
   /**
    * A CIP-0103 provider for the wallet's party (`partyId`), reaching the server in process. It never creates a wallet.
    * Its `request` rejects with `CantonProviderError`, like any provider's.
    */
   provider(
-    options: CantonPrivyServerWalletProviderOptions<TCaller>,
+    options: CantonPrivyServerWalletProviderOptions,
   ): Promise<Cip103Provider>;
 }
 
@@ -151,7 +146,9 @@ function checkNetwork<TCaller>(
  */
 export function bindServerWallet<TCaller>(
   context: BackendContext<TCaller>,
-  spec: CantonPrivyServerWalletSpec | CantonPrivyOrganizationWalletSpec,
+  spec:
+    | Omit<CantonPrivyManagedWalletSpec, "auth">
+    | CantonPrivyOrganizationWalletSpec,
   label: string,
   keys: readonly string[] = ORGANIZATION_SPEC_KEYS,
 ): ManagedWalletConfig {
@@ -189,7 +186,6 @@ export function inProcessBackend<TCaller>(
 
 /** The keys onboard's options take. */
 const ONBOARD_KEYS = [
-  "caller",
   "partyHint",
   "create",
   "requestId",
@@ -200,7 +196,6 @@ const ONBOARD_KEYS = [
 
 /** The keys provider's options take. */
 const PROVIDER_KEYS = [
-  "caller",
   "partyId",
   "allowMessage",
   "maxPreparedTtlMs",
@@ -224,18 +219,39 @@ function readOptions<T>(
 }
 
 /**
- * `server.serverWallet(spec)`: a server wallet (`{ resourceKey, policy }`, owned by the app's key) or a delegated
- * wallet (`{ kind: "delegated", userId, address, signer, policy }`, the user's, signed for by the app's key quorum),
- * bound to the server. The spec is checked here, before Privy is asked anything.
+ * The spec's `auth` (the caller the server's policy sees for every call of this wallet), required, and the spec
+ * without it.
+ */
+function splitAuth<TCaller>(spec: unknown): {
+  readonly auth: CantonPrivyServerWalletAuth<TCaller>;
+  readonly wallet: Readonly<Record<string, unknown>>;
+} {
+  if (!isRecord(spec) || spec["auth"] === undefined) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      "serverWallet needs the spec's auth: the caller the server's policy sees for this wallet.",
+    );
+  }
+  const { auth, ...wallet } = spec;
+  return { auth: auth as CantonPrivyServerWalletAuth<TCaller>, wallet };
+}
+
+/**
+ * `server.serverWallet(spec)`: a server wallet (`{ resourceKey, policy, auth }`, owned by the app's key) or a delegated
+ * wallet (`{ kind: "delegated", userId, address, signer, policy, auth }`, the user's, signed for by the app's key
+ * quorum), bound to the server. The spec is checked here, before Privy is asked anything.
  */
 export function createServerWalletFacade<TCaller>(
   context: BackendContext<TCaller>,
+  // TODO(H1): CantonPrivyServer.serverWallet takes CantonPrivyServerWalletSpec<TCaller>; until then `auth` is the caller.
   spec: CantonPrivyServerWalletSpec,
 ): CantonPrivyServerWallet<TCaller> {
-  if (isRecord(spec) && spec["kind"] === "delegated") {
-    return createDelegatedWalletFacade(context, spec);
+  const { auth, wallet: walletSpec } = splitAuth<TCaller>(spec);
+  if (walletSpec["kind"] === "delegated") {
+    return createDelegatedWalletFacade(context, walletSpec, auth);
   }
-  if (isRecord(spec) && spec["keyQuorum"] !== undefined) {
+  if (walletSpec["keyQuorum"] !== undefined) {
     throw new CantonPrivyError(
       "INVALID_SIGNING_REQUEST",
       "input",
@@ -244,7 +260,7 @@ export function createServerWalletFacade<TCaller>(
   }
   const wallet = bindServerWallet(
     context,
-    spec,
+    walletSpec as Omit<CantonPrivyManagedWalletSpec, "auth">,
     "serverWallet",
     SERVER_SPEC_KEYS,
   );
@@ -253,7 +269,7 @@ export function createServerWalletFacade<TCaller>(
   const facade: CantonPrivyServerWallet<TCaller> = {
     onboard: (options) =>
       withCantonPrivyErrors(() => {
-        const { caller, create, partyHint, ...rest } = readOptions(
+        const { create, partyHint, ...rest } = readOptions(
           options,
           ONBOARD_KEYS,
           "onboard",
@@ -270,7 +286,7 @@ export function createServerWalletFacade<TCaller>(
           wallet,
           audience,
           backend,
-          auth: caller,
+          auth,
           allowCreate: create ?? false,
           ...(partyHint !== undefined
             ? { partyHint }
@@ -278,21 +294,16 @@ export function createServerWalletFacade<TCaller>(
         });
       }),
     provider: (options) =>
-      withCantonPrivyErrors(() => {
-        const { caller, ...rest } = readOptions(
-          options,
-          PROVIDER_KEYS,
-          "provider",
-        );
-        return createCantonPrivyProvider({
-          ...rest,
+      withCantonPrivyErrors(() =>
+        createCantonPrivyProvider({
+          ...readOptions(options, PROVIDER_KEYS, "provider"),
           wallet,
           audience,
           networkId,
           backend,
-          auth: caller,
-        });
-      }),
+          auth,
+        }),
+      ),
   };
   return Object.freeze(facade);
 }
@@ -301,6 +312,7 @@ export function createServerWalletFacade<TCaller>(
 function createDelegatedWalletFacade<TCaller>(
   context: BackendContext<TCaller>,
   spec: Readonly<Record<string, unknown>>,
+  auth: CantonPrivyServerWalletAuth<TCaller>,
 ): CantonPrivyServerWallet<TCaller> {
   const delegated = validateDelegatedSpec(
     spec,
@@ -312,15 +324,8 @@ function createDelegatedWalletFacade<TCaller>(
   const facade: CantonPrivyServerWallet<TCaller> = {
     onboard: (options) =>
       withCantonPrivyErrors(async () => {
-        const {
-          caller,
-          create,
-          partyHint,
-          requestId,
-          maxPreparedTtlMs,
-          now,
-          signal,
-        } = readOptions(options, ONBOARD_KEYS, "onboard");
+        const { create, partyHint, requestId, maxPreparedTtlMs, now, signal } =
+          readOptions(options, ONBOARD_KEYS, "onboard");
         if (create !== undefined && create !== false) {
           throw new CantonPrivyError(
             "INVALID_SIGNING_REQUEST",
@@ -347,7 +352,7 @@ function createDelegatedWalletFacade<TCaller>(
           ),
           audience,
           backend,
-          auth: caller,
+          auth,
           organization: false,
           ...(hint !== undefined ? { partyHint: hint } : {}),
           ...(requestId !== undefined ? { requestId } : {}),
@@ -358,7 +363,7 @@ function createDelegatedWalletFacade<TCaller>(
       }),
     provider: (options) =>
       withCantonPrivyErrors(async () => {
-        const { caller, partyId, allowMessage, maxPreparedTtlMs, now, signal } =
+        const { partyId, allowMessage, maxPreparedTtlMs, now, signal } =
           readOptions(options, PROVIDER_KEYS, "provider");
         const { wallet, authorizationKeyRef } = await resolveDelegatedWallet(
           delegated,
@@ -378,7 +383,7 @@ function createDelegatedWalletFacade<TCaller>(
           partyId,
           networkId,
           backend,
-          auth: caller,
+          auth,
           organization: false,
           ...(allowMessage !== undefined ? { allowMessage } : {}),
           ...(maxPreparedTtlMs !== undefined ? { maxPreparedTtlMs } : {}),

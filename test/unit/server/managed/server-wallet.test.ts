@@ -3,6 +3,8 @@
  * `delegated` kind (the user's own wallet with the app's key quorum as its signer), checked exactly, over a real
  * `PrivyClient` and the fake Privy API in its live shape.
  */
+import { createPrivateKey, sign } from "node:crypto";
+
 import { generateP256KeyPair, PrivyClient } from "@privy-io/node";
 import { describe, expect, it, vi } from "vitest";
 
@@ -127,13 +129,13 @@ describe("server.serverWallet(spec): a server wallet", () => {
     const treasury = s.server.serverWallet({
       resourceKey: "devnet/treasury",
       policy: allowPolicy(),
+      auth: caller,
     });
     const { partyId } = await treasury.onboard({
-      caller,
       partyHint: "treasury",
       create: true,
     });
-    const provider = await treasury.provider({ caller, partyId });
+    const provider = await treasury.provider({ partyId });
     await expect(
       provider.request({
         method: "prepareExecuteAndWait",
@@ -154,18 +156,22 @@ describe("server.serverWallet(spec): a server wallet", () => {
 
   it("recovers the key's hosted party without a partyHint, and never creates a wallet by default", async () => {
     const s = await setup();
-    const spec = { resourceKey: "devnet/treasury", policy: allowPolicy() };
-    await expect(
-      s.server.serverWallet(spec).onboard({ caller }),
-    ).rejects.toMatchObject({ code: "MANAGED_WALLET_REQUIRES_RECOVERY" });
+    const spec = {
+      resourceKey: "devnet/treasury",
+      policy: allowPolicy(),
+      auth: caller,
+    };
+    await expect(s.server.serverWallet(spec).onboard({})).rejects.toMatchObject(
+      { code: "MANAGED_WALLET_REQUIRES_RECOVERY" },
+    );
     expect(s.api.calls("POST", /^\/v1\/wallets$/u)).toHaveLength(0);
 
     await s.server
       .serverWallet(spec)
-      .onboard({ caller, partyHint: "treasury", create: true });
+      .onboard({ partyHint: "treasury", create: true });
     const signs = s.rawSigns().length;
     await expect(
-      s.server.serverWallet(spec).onboard({ caller }),
+      s.server.serverWallet(spec).onboard({}),
     ).resolves.toMatchObject({
       partyId: s.key.partyId,
       walletKind: "server",
@@ -174,15 +180,18 @@ describe("server.serverWallet(spec): a server wallet", () => {
     expect(s.rawSigns()).toHaveLength(signs);
   });
 
-  it("refuses a spec with a key, a quorum, another network or an unknown field before Privy is asked", async () => {
+  it("refuses a spec without auth, or with a key, a quorum, another network or an unknown field before Privy is asked", async () => {
     const s = await setup();
     const policy = allowPolicy();
     for (const spec of [
-      { resourceKey: "r", policy, authorizationKey: s.appKey },
-      { resourceKey: "r", policy, privy: {} },
+      { resourceKey: "r", policy },
+      { resourceKey: "r", policy, auth: undefined },
+      { resourceKey: "r", policy, auth: caller, authorizationKey: s.appKey },
+      { resourceKey: "r", policy, auth: caller, privy: {} },
       {
         resourceKey: "r",
         policy,
+        auth: caller,
         keyQuorum: {
           keyQuorumId: "kq",
           threshold: 1,
@@ -190,8 +199,8 @@ describe("server.serverWallet(spec): a server wallet", () => {
           authorizationPublicKeysDer: [],
         },
       },
-      { resourceKey: "r", policy, networkId: "canton:mainnet" },
-      { resourceKey: "r", policy, kind: "user" },
+      { resourceKey: "r", policy, auth: caller, networkId: "canton:mainnet" },
+      { resourceKey: "r", policy, auth: caller, kind: "user" },
     ]) {
       expect(() =>
         s.server.serverWallet(spec as unknown as CantonPrivyServerWalletSpec),
@@ -201,40 +210,108 @@ describe("server.serverWallet(spec): a server wallet", () => {
     }
     await expect(
       s.server
-        .serverWallet({ resourceKey: "r", policy })
-        .onboard({ caller, allowCreate: true } as never),
+        .serverWallet({ resourceKey: "r", policy, auth: caller })
+        .onboard({ allowCreate: true } as never),
+    ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    // The caller is the spec's, never an option of a call.
+    await expect(
+      s.server
+        .serverWallet({ resourceKey: "r", policy, auth: caller })
+        .onboard({ caller, create: true } as never),
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     await expect(
       s.server
-        .serverWallet({ resourceKey: "r", policy, networkId: NETWORK_ID })
-        .onboard({ caller, create: "yes" as never }),
+        .serverWallet({
+          resourceKey: "r",
+          policy,
+          auth: caller,
+          networkId: NETWORK_ID,
+        })
+        .onboard({ create: "yes" as never }),
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     expect(s.api.requests).toHaveLength(0);
   });
 
-  it("takes a KMS key with its public key, and refuses one without it, never quoting the key", async () => {
-    const signer = async () => "MEUCIQ";
-    const withKey = await setup((_key, publicKeyDer) => ({
-      sign: signer,
+  it("takes a KMS key that signs for its public key, and refuses one without it or signing for another, never quoting the key", async () => {
+    const kms = (privateKey: string) => async (payload: Uint8Array) =>
+      sign("sha256", payload, {
+        key: createPrivateKey({
+          key: Buffer.from(privateKey, "base64"),
+          format: "der",
+          type: "pkcs8",
+        }),
+        dsaEncoding: "der",
+      }).toString("base64");
+    const withKey = await setup((key, publicKeyDer) => ({
+      sign: kms(key),
       publicKeyDer,
     }));
-    await withKey.server
-      .serverWallet({ resourceKey: "devnet/kms", policy: allowPolicy() })
-      .onboard({ caller, partyHint: "kms", create: true })
-      .catch(() => undefined);
-    // The wallet is created for the KMS key's public key (its signature is the fake's to refuse).
+    await expect(
+      withKey.server
+        .serverWallet({
+          resourceKey: "devnet/kms",
+          policy: allowPolicy(),
+          auth: caller,
+        })
+        .onboard({ partyHint: "kms", create: true }),
+    ).resolves.toMatchObject({ partyId: `kms::${withKey.key.fingerprint}` });
+    // The wallet is created for the KMS key's public key.
     expect(
       withKey.api.calls("POST", /^\/v1\/wallets$/u)[0]?.body,
     ).toMatchObject({ owner: { public_key: withKey.appKey.publicKeyDer } });
 
-    const without = await setup(() => ({ sign: signer }));
-    const refused = await without.server
-      .serverWallet({ resourceKey: "devnet/kms", policy: allowPolicy() })
-      .onboard({ caller, partyHint: "kms", create: true })
-      .catch((error: unknown) => error);
-    expect(refused).toBeInstanceOf(CantonPrivyError);
-    expect(refused).toMatchObject({ code: "AUTHORIZATION_KEY_UNAVAILABLE" });
-    expect(without.api.requests).toHaveLength(0);
+    const stranger = await generateP256KeyPair();
+    for (const keyOf of [
+      () => ({ sign: kms(stranger.privateKey) }),
+      // Signs with another key than the one it names: Privy would create a wallet nobody can sign for.
+      (_key: string, publicKeyDer: string) => ({
+        sign: kms(stranger.privateKey),
+        publicKeyDer,
+      }),
+      (_key: string, publicKeyDer: string) => ({
+        sign: async () => "MEUCIQ",
+        publicKeyDer,
+      }),
+      (key: string) => ({ sign: kms(key), publicKeyDer: "not-a-key" }),
+    ]) {
+      const env = await setup(keyOf);
+      const wallet = env.server.serverWallet({
+        resourceKey: "devnet/kms",
+        policy: allowPolicy(),
+        auth: caller,
+      });
+      const refused = await wallet
+        .onboard({ partyHint: "kms", create: true })
+        .catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(CantonPrivyError);
+      expect(refused).toMatchObject({ code: "AUTHORIZATION_KEY_UNAVAILABLE" });
+      const text = JSON.stringify(refused) + String(refused);
+      expect(text).not.toContain(env.appKey.publicKeyDer);
+      expect(text).not.toContain(env.app.privateKey);
+      expect(env.api.requests).toHaveLength(0);
+    }
+
+    // A failing KMS is asked again on the next call, not cached as a refusal.
+    let down = true;
+    const flaky = await setup((key, publicKeyDer) => ({
+      sign: async (payload) => {
+        if (down) throw new Error(`kms down for ${publicKeyDer}`);
+        return kms(key)(payload);
+      },
+      publicKeyDer,
+    }));
+    const wallet = flaky.server.serverWallet({
+      resourceKey: "devnet/kms",
+      policy: allowPolicy(),
+      auth: caller,
+    });
+    await expect(
+      wallet.onboard({ partyHint: "kms", create: true }),
+    ).rejects.toMatchObject({ code: "AUTHORIZATION_KEY_UNAVAILABLE" });
+    down = false;
+    await expect(
+      wallet.onboard({ partyHint: "kms", create: true }),
+    ).resolves.toMatchObject({ partyId: `kms::${flaky.key.fingerprint}` });
   });
 });
 
@@ -280,6 +357,7 @@ async function delegatedSetup(
     address: wallet.address,
     signer: { keyQuorumId: quorum.keyQuorumId },
     policy,
+    auth: caller,
   };
   return { ...s, quorum, wallet, policy, spec };
 }
@@ -288,16 +366,13 @@ describe("server.serverWallet(spec): a delegated wallet", () => {
   it("onboards the user's party and transacts through the managed path, the policy asked before each signature", async () => {
     const d = await delegatedSetup();
     const delegated = d.server.serverWallet(d.spec);
-    const onboarded = await delegated.onboard({ caller, partyHint: "ada" });
+    const onboarded = await delegated.onboard({ partyHint: "ada" });
     expect(onboarded).toMatchObject({
       walletKind: "delegated",
       partyId: `ada::${d.key.fingerprint}`,
       outcome: "created",
     });
-    const provider = await delegated.provider({
-      caller,
-      partyId: onboarded.partyId,
-    });
+    const provider = await delegated.provider({ partyId: onboarded.partyId });
     await expect(
       provider.request({
         method: "prepareExecuteAndWait",
@@ -323,7 +398,7 @@ describe("server.serverWallet(spec): a delegated wallet", () => {
     ).rejects.toMatchObject({ code: -32602 });
 
     // The party is recovered by key alone, with nothing signed.
-    await expect(delegated.onboard({ caller })).resolves.toMatchObject({
+    await expect(delegated.onboard({})).resolves.toMatchObject({
       walletKind: "delegated",
       outcome: "recovered",
     });
@@ -334,7 +409,7 @@ describe("server.serverWallet(spec): a delegated wallet", () => {
     const d = await delegatedSetup();
     d.policy.authorize.mockResolvedValue({ allow: false, reason: "no" });
     await expect(
-      d.server.serverWallet(d.spec).onboard({ caller, partyHint: "ada" }),
+      d.server.serverWallet(d.spec).onboard({ partyHint: "ada" }),
     ).rejects.toMatchObject({ code: "MANAGED_POLICY_DENIED" });
     expect(d.rawSigns()).toHaveLength(0);
   });
@@ -342,7 +417,7 @@ describe("server.serverWallet(spec): a delegated wallet", () => {
   it("refuses a wallet without the app's signer, or whose signer has another override policy", async () => {
     const none = await delegatedSetup({ signer: false });
     await expect(
-      none.server.serverWallet(none.spec).onboard({ caller, partyHint: "ada" }),
+      none.server.serverWallet(none.spec).onboard({ partyHint: "ada" }),
     ).rejects.toMatchObject({
       code: "SIGNER_NOT_GRANTED",
       safeContext: { keyQuorumId: none.quorum.keyQuorumId },
@@ -353,7 +428,7 @@ describe("server.serverWallet(spec): a delegated wallet", () => {
     await expect(
       overridden.server
         .serverWallet(overridden.spec)
-        .onboard({ caller, partyHint: "ada" }),
+        .onboard({ partyHint: "ada" }),
     ).rejects.toMatchObject({ code: "WALLET_POLICY_MISMATCH" });
     // Another configured.
     await expect(
@@ -365,7 +440,7 @@ describe("server.serverWallet(spec): a delegated wallet", () => {
             policyIds: ["pol-y"],
           },
         })
-        .onboard({ caller, partyHint: "ada" }),
+        .onboard({ partyHint: "ada" }),
     ).rejects.toMatchObject({ code: "WALLET_POLICY_MISMATCH" });
     // Exactly the configured one.
     await expect(
@@ -377,7 +452,7 @@ describe("server.serverWallet(spec): a delegated wallet", () => {
             policyIds: ["pol-x"],
           },
         })
-        .onboard({ caller, partyHint: "ada" }),
+        .onboard({ partyHint: "ada" }),
     ).resolves.toMatchObject({ walletKind: "delegated" });
     for (const env of [none, overridden]) {
       expect(env.policy.authorize).toHaveBeenCalledTimes(
@@ -389,15 +464,16 @@ describe("server.serverWallet(spec): a delegated wallet", () => {
   it("refuses another user's wallet, an unknown address, and exported, imported, derived or archived keys", async () => {
     const d = await delegatedSetup();
     const other = await createEd25519Key("other");
+    // Ownership is Privy's listing of that user's wallets (Privy filters by user_id; its wallet names no user).
     await expect(
       d.server
         .serverWallet({ ...d.spec, userId: "did:privy:someone-else" })
-        .onboard({ caller, partyHint: "ada" }),
+        .onboard({ partyHint: "ada" }),
     ).rejects.toMatchObject({ code: "NO_CANTON_WALLET" });
     await expect(
       d.server
         .serverWallet({ ...d.spec, address: other.address })
-        .onboard({ caller, partyHint: "ada" }),
+        .onboard({ partyHint: "ada" }),
     ).rejects.toMatchObject({ code: "NO_CANTON_WALLET" });
 
     const stored = d.api.wallets[0] as unknown as Record<string, unknown>;
@@ -409,9 +485,7 @@ describe("server.serverWallet(spec): a delegated wallet", () => {
     ] as const) {
       stored[field] = value;
       await expect(
-        d.server
-          .serverWallet(d.spec)
-          .provider({ caller, partyId: d.key.partyId }),
+        d.server.serverWallet(d.spec).provider({ partyId: d.key.partyId }),
       ).rejects.toMatchObject({ code: "WALLET_OWNERSHIP_MISMATCH" });
       stored[field] = null;
     }
@@ -430,7 +504,7 @@ describe("server.serverWallet(spec): a delegated wallet", () => {
       stored["owner_id"] = "kq-owner";
       const opened = d.server
         .serverWallet(d.spec)
-        .provider({ caller, partyId: d.key.partyId });
+        .provider({ partyId: d.key.partyId });
       if (refused) {
         await expect(opened).rejects.toMatchObject({
           code: "WALLET_OWNERSHIP_MISMATCH",
@@ -459,6 +533,7 @@ describe("server.serverWallet(spec): a delegated wallet", () => {
       { ...d.spec, signer: { keyQuorumId: "kq", extra: 1 } },
       { ...d.spec, resourceKey: "r" },
       { ...d.spec, networkId: "canton:mainnet" },
+      { ...d.spec, auth: undefined },
     ]) {
       expect(() =>
         d.server.serverWallet(spec as unknown as CantonPrivyServerWalletSpec),
@@ -476,14 +551,14 @@ describe("server.serverWallet(spec): a delegated wallet", () => {
     );
     const delegated = d.server.serverWallet(d.spec);
     await expect(
-      delegated.onboard({ caller, partyHint: "ada", create: true }),
+      delegated.onboard({ partyHint: "ada", create: true }),
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     await expect(
-      delegated.onboard({ caller, partyHint: "a::b" }),
+      delegated.onboard({ partyHint: "a::b" }),
     ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
     expect(d.api.requests).toHaveLength(before);
     await expect(
-      delegated.provider({ caller, partyId: other.partyId }),
+      delegated.provider({ partyId: other.partyId }),
     ).rejects.toMatchObject({ code: "WALLET_PUBLIC_KEY_MISMATCH" });
     expect(d.rawSigns()).toHaveLength(0);
   });
@@ -496,7 +571,6 @@ describe("assertDelegatedWallet", () => {
       walletId: "w-1",
       address: key.address,
       publicKeyDer: key.publicKeyDer,
-      userId: "did:privy:ada",
       additionalSigners: [{ signerId: "kq-app", overridePolicyIds: [] }],
     };
     const spec = {
@@ -508,27 +582,26 @@ describe("assertDelegatedWallet", () => {
     return { key, record, spec };
   };
 
-  it("accepts the user's wallet listed in either id form, with or without the user's own owner quorum", async () => {
+  it("accepts the user's wallet with or without the user's own owner quorum (named in either id form)", async () => {
     const { record, spec } = await base();
     expect(() => assertDelegatedWallet(record, spec)).not.toThrow();
-    expect(() =>
-      assertDelegatedWallet({ ...record, userId: "ada" }, spec),
-    ).not.toThrow();
-    expect(() =>
-      assertDelegatedWallet(
-        {
-          ...record,
-          ownerKeyQuorum: {
-            keyQuorumId: "kq-user",
-            threshold: 1,
-            userIds: ["did:privy:ada"],
-            authorizationPublicKeysDer: [],
-            nestedKeyQuorumIds: [],
+    for (const userId of ["did:privy:ada", "ada"]) {
+      expect(() =>
+        assertDelegatedWallet(
+          {
+            ...record,
+            ownerKeyQuorum: {
+              keyQuorumId: "kq-user",
+              threshold: 1,
+              userIds: [userId],
+              authorizationPublicKeysDer: [],
+              nestedKeyQuorumIds: [],
+            },
           },
-        },
-        spec,
-      ),
-    ).not.toThrow();
+          spec,
+        ),
+      ).not.toThrow();
+    }
   });
 
   it("refuses each case with its own code", async () => {
@@ -542,7 +615,6 @@ describe("assertDelegatedWallet", () => {
       nestedKeyQuorumIds: [] as string[],
     };
     const cases: [PrivyUserWalletRecord, string][] = [
-      [{ ...record, userId: "did:privy:eve" }, "WALLET_OWNERSHIP_MISMATCH"],
       [
         { ...record, ownerKeyQuorum: { ...owner, userIds: ["did:privy:eve"] } },
         "WALLET_OWNERSHIP_MISMATCH",
