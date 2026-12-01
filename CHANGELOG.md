@@ -24,7 +24,7 @@ README's organization section lists what was verified ("Verified on DevNet").
 - **`rejectIntent` (`/privy-node`) always failed with HTTP 415**: `@privy-io/node` 0.42's `intents.reject` posts no
   body, which Privy refuses. The adapter now sends an empty JSON body. A 415 from Privy is reported as a request-shape
   error (`INVALID_SIGNING_REQUEST`, category `schema`, outcome `not-submitted`, not retryable), never as transient.
-  The JSON body has not yet run live.
+  Verified live on DevNet: a rejected intent reads back `rejected` (apiv2 preview 1871).
 - **Privy policy refusals are `PRIVY_POLICY_DENIED`** (the reserved code): a synchronous raw sign Privy answers with
   400, and an organization's raw-sign intent that ends `failed` with `action_result.status_code` 400 (Privy enforces a
   wallet's `policy_ids` on canton raw signing). Not retryable, nothing was signed; `safeContext.privyStatus` is 400.
