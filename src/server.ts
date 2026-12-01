@@ -61,6 +61,11 @@ export {
   type CantonRuleInput,
   type CantonBurnPolicy,
 } from "./internal/rules.js";
+export {
+  AMULET_REGISTRY_DISCLOSURES,
+  DA_UTILITY_REGISTRY_DISCLOSURES,
+  type CantonTemplateReference,
+} from "./internal/disclosed-contracts.js";
 
 // ---- H3: privy ----
 export {
