@@ -440,7 +440,7 @@ describe("disclosed contracts through the server", () => {
           account: { partyId: key.partyId, publicKeyDer: key.publicKeyDer },
           params: {
             commandId: `cmd-${disclosedContracts.length}`,
-            command: mintAccept(),
+            commands: [mintAccept()],
             disclosedContracts,
           },
         },
@@ -533,7 +533,7 @@ describe("assertCommandAllowed's refusal (an organization's execute)", () => {
     caller: "session",
     account: ACCOUNT,
     organization: true,
-    command: mintAccept(),
+    commands: [mintAccept()],
     disclosedContracts: [disclosed(NOTE)],
   };
 

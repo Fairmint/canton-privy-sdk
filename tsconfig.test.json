@@ -11,7 +11,7 @@
   "include": [
     "src/**/*.ts",
     "test/**/*.ts",
-    "examples/**/*.ts",
+    "examples/daml/**/*.ts",
     "vitest.config.ts"
   ]
 }

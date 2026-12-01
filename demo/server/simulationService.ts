@@ -209,19 +209,22 @@ export class SimulationLedger {
 
   readonly transactions: CantonLedgerPort = {
     prepareSubmission: async (input) => {
+      // The simulation runs one command per submission.
+      const [command] = input.commands;
+      if (command === undefined || input.commands.length !== 1) {
+        throw {
+          code: -32000,
+          message: "The simulation runs exactly one command per submission.",
+        };
+      }
       // Validated here (-32000 / -32001) and again, against the then-active contracts, at execution (-32003).
-      this.#plan(
-        input.partyId,
-        input.command,
-        input.disclosedContracts,
-        "prepare",
-      );
+      this.#plan(input.partyId, command, input.disclosedContracts, "prepare");
       this.#prepared += 1;
       this.#operations += 1;
       const payload: PreparedPayload = {
         partyId: input.partyId,
         commandId: input.commandId,
-        command: input.command,
+        command,
         disclosedContractIds: input.disclosedContracts.flatMap((contract) =>
           contract.contractId ? [contract.contractId] : [],
         ),
@@ -816,7 +819,7 @@ export class SimulationLedger {
     }
     if (input.resource === "/v2/state/active-contracts-page") {
       // Mirrors Canton 3.5 and later: the paged ACS is served as GET only, so a POST is 405, which the backend maps to
-      // 4200. node-sdk's wallets read the unpaged ACS.
+      // 4200. Wallets then read the unpaged ACS.
       throw { status: 405 };
     }
     const body = input.body as {

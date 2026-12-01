@@ -125,8 +125,13 @@ export async function runMultiSignerOrganization(
 
   // 6. The registrar offers the organization 250 tokens. Dave proposes accepting it, Alice approves, and the app's job
   //    sees it pending; Dave's own approval meets the threshold and executes it.
-  app.offerMint(org, 250);
-  const mint = await proposeAcceptMintOffer({ app, org, proposer: DAVE });
+  const offer = app.offerMint(org, 250);
+  const mint = await proposeAcceptMintOffer({
+    app,
+    org,
+    proposer: DAVE,
+    offer,
+  });
   log(
     `Dave proposed: ${mint.summary.title} (locks: ${mint.locks.join(", ")}).`,
   );

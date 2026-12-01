@@ -1,0 +1,520 @@
+/**
+ * The built-in party port: participant ID, external-party topology and allocation, and a bounded, cached directory of
+ * the participant's parties, over a {@link CantonLedgerApi}. Server only.
+ *
+ * The directory (the paged `GET /v2/parties` scan, its cache and the allocations recorded here) is ported from
+ * Fairmint's Canton node SDK, `src/external-parties/directory.ts` (MIT; see LICENSE). The backend's `listParties`
+ * runs it through `@fairmint/canton-protocol`'s `discoverExternalParties`, which adds the exact hint lookups.
+ */
+import {
+  type ExternalPartyListAnswer,
+  type ExternalPartyLookupAnswer,
+  parsePartyId,
+} from "@fairmint/canton-protocol/party";
+import { isParticipantUid } from "@fairmint/canton-protocol/topology";
+import { base64ToBytes } from "../../core/encoding.js";
+import { CantonPrivyError } from "../../core/errors.js";
+import { isRecord } from "../../internal/cip103.js";
+import { bytesToHex } from "../../provider/seam.js";
+import type { CantonPartyPort } from "../backend/ports.js";
+import { ledgerRequest } from "./ports.js";
+import type { CantonLedgerApi } from "./transport.js";
+
+/** What {@link createBuiltInPartyPort} takes. */
+export interface BuiltInPartyPortOptions {
+  readonly ledgerApi: CantonLedgerApi;
+  /** The identity provider parties are allocated and read under. Defaults to "" (the participant's default). */
+  readonly identityProviderId?: string;
+  /**
+   * The participant user granted `CanActAs` on each newly allocated party (the user that prepares and executes). "" or
+   * absent grants no rights, Canton's default. A party that already existed keeps the rights it has.
+   */
+  readonly userId?: string;
+  /** Parties per `GET /v2/parties` page. Defaults to 1000; 1 to 10000. */
+  readonly listPageSize?: number;
+  /** Pages one scan reads at most. Defaults to 10; 1 to 1000. */
+  readonly listMaxPages?: number;
+  /** How long one scan may take, in milliseconds, a stalled page included. Defaults to 10 seconds; 100 to 120000. */
+  readonly listTimeoutMs?: number;
+  /** How long one complete scan answers every key, in milliseconds. Defaults to 30 seconds; 0 (no cache) to 600000. */
+  readonly listCacheMs?: number;
+  /** The clock, for tests. */
+  readonly now?: () => number;
+}
+
+/** One read of the participant's party store: every `hint::namespace` party (hosted here or not), by namespace. */
+interface PartyScan {
+  readonly startedAt: number;
+  readonly byNamespace: ReadonlyMap<string, ReadonlyMap<string, boolean>>;
+  readonly complete: boolean;
+}
+
+/**
+ * The backend's {@link CantonPartyPort} over the transport:
+ *
+ * - `participantId` reads `GET /v2/parties/participant-id` once (a failure is asked again on the next call) and checks
+ *   it is a participant's unique identifier, `name::1220…`.
+ * - `generateTopology` posts `/v2/parties/external/generate-topology` for the party's Ed25519 key (DER SPKI), as a read,
+ *   and checks the participant answered for the same party and key. The backend then reads the transactions and
+ *   recomputes the multi-hash itself.
+ * - `allocate` posts `/v2/parties/external/allocate` with the signed multi-hash (`SIGNATURE_FORMAT_RAW`), as a
+ *   mutation, with `userId` when set (so the participant grants it `CanActAs`). A 409 `ALREADY_EXISTS` is never trusted
+ *   alone (an overloaded participant answers 409 too): `findParty` must find the party hosted here, else the error is
+ *   rethrown.
+ * - `findParty` reads `GET /v2/parties/{party}`: 404 (or Canton's `PARTY_NOT_FOUND`) is not found; else the party exists when the participant lists it,
+ *   and `hostedHere` is its `isLocal`.
+ * - `listParties` pages through `GET /v2/parties` and keeps the parties whose namespace is the key's fingerprint. The
+ *   participant API has no namespace filter, so this reads the whole party store: one complete scan serves every key
+ *   and caller for `listCacheMs` (concurrent calls share one scan), and parties this port allocated are added at once.
+ *   Each scan is bounded: at most `listMaxPages` pages of `listPageSize` and `listTimeoutMs` overall, a stalled page
+ *   included (its request is aborted at the deadline); when a bound stops it first the answer is `complete: false`,
+ *   and an incomplete scan is never cached. A caller's `signal` stops that caller's wait, not the shared scan.
+ */
+export function createBuiltInPartyPort(
+  options: BuiltInPartyPortOptions,
+): Required<CantonPartyPort> {
+  const invalidInput = (message: string) =>
+    new CantonPrivyError("INVALID_SIGNING_REQUEST", "input", message);
+  const { ledgerApi } = options;
+  const identityProviderId = options.identityProviderId ?? "";
+  if (typeof identityProviderId !== "string") {
+    throw invalidInput("identityProviderId must be a string.");
+  }
+  const rawUserId = options.userId ?? "";
+  if (typeof rawUserId !== "string")
+    throw invalidInput("userId must be a string.");
+  const userId = rawUserId.trim();
+  if (userId.length > 512 || /[\r\n]/u.test(userId)) {
+    throw invalidInput("userId is invalid.");
+  }
+  const pageSize = bounded(
+    options.listPageSize,
+    1_000,
+    1,
+    10_000,
+    "listPageSize",
+  );
+  const maxPages = bounded(options.listMaxPages, 10, 1, 1_000, "listMaxPages");
+  const timeoutMs = bounded(
+    options.listTimeoutMs,
+    10_000,
+    100,
+    120_000,
+    "listTimeoutMs",
+  );
+  const cacheMs = bounded(
+    options.listCacheMs,
+    30_000,
+    0,
+    600_000,
+    "listCacheMs",
+  );
+  const now = options.now ?? Date.now;
+  const invalidResponse = (message: string) =>
+    new CantonPrivyError("TRANSPORT_INVALID_RESPONSE", "transport", message);
+  const identityQuery =
+    identityProviderId.length > 0
+      ? { "identity-provider-id": identityProviderId }
+      : {};
+
+  let cachedScan: PartyScan | undefined;
+  let scanInFlight: Promise<PartyScan> | undefined;
+  /** Parties allocated (or confirmed) here, with when: a scan that started earlier may not hold them. */
+  const allocatedHere = new Map<string, number>();
+  /** Entries older than any scan that could still answer: a scan read after them holds those parties. */
+  const allocationHorizon = (): number => now() - cacheMs - timeoutMs;
+  const noteAllocated = (partyId: string) => {
+    if (listablePartyId(partyId) === null) return;
+    const horizon = allocationHorizon();
+    for (const [id, at] of allocatedHere) {
+      if (at < horizon) allocatedHere.delete(id);
+    }
+    allocatedHere.set(partyId, now());
+  };
+
+  async function scanParties(): Promise<PartyScan> {
+    const startedAt = now();
+    const deadline = startedAt + timeoutMs;
+    const byNamespace = new Map<string, Map<string, boolean>>();
+    const controller = new AbortController();
+    let expire: () => void = () => undefined;
+    const expired = new Promise<"expired">((resolve) => {
+      expire = () => resolve("expired");
+    });
+    const timer = setTimeout(() => {
+      expire();
+      controller.abort();
+    }, timeoutMs);
+    const finish = (complete: boolean): PartyScan => ({
+      startedAt,
+      byNamespace,
+      complete,
+    });
+    try {
+      let pageToken = "";
+      for (let page = 0; page < maxPages; page += 1) {
+        if (page > 0 && now() >= deadline) break;
+        const request = ledgerRequest(
+          ledgerApi,
+          {
+            requestMethod: "get",
+            resource: "/v2/parties",
+            query: {
+              pageSize,
+              ...(pageToken !== "" ? { pageToken } : {}),
+              ...identityQuery,
+            },
+          },
+          "read",
+          controller.signal,
+        );
+        // Read below when it wins; once the deadline wins, its (abort) failure is not ours to report.
+        request.catch(() => undefined);
+        const response = await Promise.race([request, expired]);
+        if (response === "expired") break;
+        const record = isRecord(response) ? response : undefined;
+        const details = Array.isArray(record?.["partyDetails"])
+          ? (record["partyDetails"] as unknown[])
+          : null;
+        const next = record?.["nextPageToken"];
+        if (
+          details === null ||
+          (next !== undefined && typeof next !== "string")
+        ) {
+          throw invalidResponse(
+            "The participant returned an invalid party list.",
+          );
+        }
+        for (const detail of details) {
+          if (!isRecord(detail)) continue;
+          const party = detail["party"];
+          // A listable party ID only, so one odd party in the store never fails every key's listing.
+          if (typeof party !== "string") continue;
+          const parsed = listablePartyId(party);
+          if (parsed === null) continue;
+          let parties = byNamespace.get(parsed.namespace);
+          if (parties === undefined) {
+            parties = new Map();
+            byNamespace.set(parsed.namespace, parties);
+          }
+          parties.set(
+            party,
+            (parties.get(party) ?? false) || detail["isLocal"] === true,
+          );
+        }
+        if (next === undefined || next === "") return finish(true);
+        if (next === pageToken) break;
+        pageToken = next;
+      }
+      return finish(false);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** The cached complete scan while it is fresh, else the scan in flight, else a new one. */
+  function currentScan(): Promise<PartyScan> {
+    if (cachedScan !== undefined && now() - cachedScan.startedAt < cacheMs) {
+      return Promise.resolve(cachedScan);
+    }
+    if (scanInFlight === undefined) {
+      const scan = scanParties().then((result) => {
+        // An incomplete scan is never cached: the next call scans again.
+        if (cacheMs > 0 && result.complete) cachedScan = result;
+        return result;
+      });
+      scanInFlight = scan;
+      const clear = (): void => {
+        if (scanInFlight === scan) scanInFlight = undefined;
+      };
+      scan.then(clear, clear);
+    }
+    return scanInFlight;
+  }
+
+  let participant: Promise<string> | undefined;
+  const port: Required<CantonPartyPort> = {
+    participantId() {
+      participant ??= (async () => {
+        const response = await ledgerRequest(
+          ledgerApi,
+          { requestMethod: "get", resource: "/v2/parties/participant-id" },
+          "read",
+        );
+        const participantId = isRecord(response)
+          ? response["participantId"]
+          : undefined;
+        if (!isParticipantUid(participantId)) {
+          throw invalidResponse(
+            "The participant returned an invalid participant id.",
+          );
+        }
+        return participantId;
+      })();
+      const pending = participant;
+      // A failure is not kept: the next call asks again.
+      pending.catch(() => {
+        if (participant === pending) participant = undefined;
+      });
+      return pending;
+    },
+
+    async generateTopology(input) {
+      const response = await ledgerRequest(
+        ledgerApi,
+        {
+          requestMethod: "post",
+          resource: "/v2/parties/external/generate-topology",
+          body: {
+            synchronizer: input.synchronizerId,
+            partyHint: input.partyHint,
+            publicKey: {
+              format: "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+              keyData: input.publicKeyDer,
+              keySpec: "SIGNING_KEY_SPEC_EC_CURVE25519",
+            },
+            localParticipantObservationOnly: false,
+            confirmationThreshold: 0,
+          },
+        },
+        "read",
+      );
+      const topology = isRecord(response) ? response : {};
+      const partyId = topology["partyId"];
+      const multiHash = topology["multiHash"];
+      const transactions = topology["topologyTransactions"];
+      if (
+        partyId !== `${input.partyHint}::${input.publicKeyFingerprint}` ||
+        // The party id already carries the fingerprint; a participant may leave the redundant field out.
+        (topology["publicKeyFingerprint"] !== undefined &&
+          topology["publicKeyFingerprint"] !== input.publicKeyFingerprint)
+      ) {
+        throw invalidResponse(
+          "The participant generated a topology for another party or key.",
+        );
+      }
+      if (
+        typeof multiHash !== "string" ||
+        !Array.isArray(transactions) ||
+        transactions.length === 0 ||
+        !transactions.every(
+          (transaction) =>
+            typeof transaction === "string" && transaction.length > 0,
+        )
+      ) {
+        throw invalidResponse("The participant returned an invalid topology.");
+      }
+      const hash = decodeBase64(multiHash);
+      if (hash.length === 0) {
+        throw invalidResponse("The participant returned an empty multi-hash.");
+      }
+      return {
+        partyId,
+        multiHashHex: bytesToHex(hash),
+        topologyTransactions: [...(transactions as string[])],
+      };
+    },
+
+    async allocate(input) {
+      let response: unknown;
+      try {
+        response = await ledgerRequest(
+          ledgerApi,
+          {
+            requestMethod: "post",
+            resource: "/v2/parties/external/allocate",
+            body: {
+              synchronizer: input.synchronizerId,
+              identityProviderId,
+              onboardingTransactions: input.topologyTransactions.map(
+                (transaction) => ({ transaction }),
+              ),
+              multiHashSignatures: [
+                {
+                  format: "SIGNATURE_FORMAT_RAW",
+                  signature: input.signatureBase64,
+                  signedBy: input.publicKeyFingerprint,
+                  signingAlgorithmSpec: "SIGNING_ALGORITHM_SPEC_ED25519",
+                },
+              ],
+              ...(userId !== "" ? { userId } : {}),
+            },
+          },
+          "mutation",
+        );
+      } catch (error) {
+        if (isAlreadyExists(error)) {
+          // A conflict alone proves nothing: the party must be there, hosted here.
+          let found: ExternalPartyLookupAnswer;
+          try {
+            found = await port.findParty(input);
+          } catch {
+            throw error;
+          }
+          if (found.exists && found.hostedHere !== false) {
+            noteAllocated(input.partyId);
+            return { outcome: "already-existed" };
+          }
+        }
+        throw error;
+      }
+      if (!isRecord(response) || response["partyId"] !== input.partyId) {
+        throw invalidResponse(
+          "The participant allocated another party than the one signed.",
+        );
+      }
+      noteAllocated(input.partyId);
+      return { outcome: "created" };
+    },
+
+    async findParty(input) {
+      const { partyId } = input;
+      if (typeof partyId !== "string" || partyId.trim() === "") {
+        throw invalidInput("partyId is required.");
+      }
+      let response: unknown;
+      try {
+        response = await ledgerRequest(
+          ledgerApi,
+          {
+            requestMethod: "get",
+            resource: "/v2/parties/{party}",
+            path: { party: partyId },
+            query: identityQuery,
+          },
+          "read",
+        );
+      } catch (error) {
+        // 404, or Canton's PARTY_NOT_FOUND from a transport that gives no status (DA's `LedgerProvider`).
+        if (
+          isRecord(error) &&
+          (error["status"] === 404 ||
+            (isRecord(error["cantonError"]) &&
+              error["cantonError"]["code"] === "PARTY_NOT_FOUND"))
+        ) {
+          return { exists: false };
+        }
+        throw error;
+      }
+      const record = isRecord(response) ? response : undefined;
+      const details = Array.isArray(record?.["partyDetails"])
+        ? (record["partyDetails"] as unknown[])
+        : null;
+      if (details === null) {
+        throw invalidResponse(
+          "The participant returned invalid party details.",
+        );
+      }
+      const entry = details.find(
+        (detail) => isRecord(detail) && detail["party"] === partyId,
+      );
+      if (!isRecord(entry)) return { exists: false };
+      return { exists: true, hostedHere: entry["isLocal"] === true };
+    },
+
+    async listParties(input): Promise<ExternalPartyListAnswer> {
+      const { publicKeyFingerprint, signal } = input;
+      signal?.throwIfAborted();
+      const scanned = currentScan().then((scan) => {
+        const parties = new Map(
+          scan.byNamespace.get(publicKeyFingerprint) ?? [],
+        );
+        const suffix = `::${publicKeyFingerprint}`;
+        const horizon = allocationHorizon();
+        for (const [partyId, at] of allocatedHere) {
+          if (at < horizon) {
+            allocatedHere.delete(partyId);
+          } else if (partyId.endsWith(suffix)) {
+            // Allocated here, so hosted here, whether or not this scan reached it yet.
+            parties.set(partyId, true);
+          }
+        }
+        return {
+          // Sorted, so an answer never depends on the participant's page order.
+          parties: [...parties]
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+            .map(([partyId, hostedHere]) => ({ partyId, hostedHere })),
+          complete: scan.complete,
+        };
+      });
+      if (signal === undefined) return scanned;
+      // The caller's signal stops its own wait, never the shared scan.
+      return new Promise<ExternalPartyListAnswer>((resolve, reject) => {
+        const onAbort = () =>
+          reject(
+            new CantonPrivyError(
+              "TRANSPORT_FAILED",
+              "transport",
+              "The party listing was aborted.",
+            ),
+          );
+        signal.addEventListener("abort", onAbort, { once: true });
+        // An abort raised while the scan was starting fired before the listener existed.
+        if (signal.aborted) onAbort();
+        scanned.then(
+          (answer) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve(answer);
+          },
+          (error: unknown) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(error);
+          },
+        );
+      });
+    },
+  };
+  return port;
+}
+
+/**
+ * A Canton `…ALREADY_EXISTS` error (HTTP 409, or no status from a transport that keeps none): a party that may already
+ * exist, to be confirmed by a lookup.
+ */
+function isAlreadyExists(error: unknown): boolean {
+  if (!isRecord(error)) return false;
+  const status = error["status"];
+  const cantonError = error["cantonError"];
+  const code = isRecord(cantonError) ? cantonError["code"] : undefined;
+  return (
+    (status === 409 || status === undefined) &&
+    typeof code === "string" &&
+    /(?:^|_)ALREADY_EXISTS$/u.test(code)
+  );
+}
+
+/**
+ * `value` parsed as a party ID a listing may answer: a Daml-LF party `hint::namespace` (canton-protocol's
+ * `parsePartyId`) without surrounding whitespace. Null for anything else.
+ */
+function listablePartyId(value: unknown): ReturnType<typeof parsePartyId> {
+  if (typeof value !== "string" || value.trim() !== value) return null;
+  return parsePartyId(value);
+}
+
+function bounded(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+  label: string,
+): number {
+  const resolved = value ?? fallback;
+  if (!Number.isSafeInteger(resolved) || resolved < min || resolved > max) {
+    throw new CantonPrivyError(
+      "INVALID_SIGNING_REQUEST",
+      "input",
+      `${label} must be an integer from ${String(min)} to ${String(max)}.`,
+    );
+  }
+  return resolved;
+}
+
+/** A participant's base64 field as bytes; unreadable is empty (the caller refuses it as an invalid answer). */
+function decodeBase64(value: string): Uint8Array {
+  try {
+    return base64ToBytes(value);
+  } catch {
+    return new Uint8Array();
+  }
+}

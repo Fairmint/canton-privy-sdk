@@ -52,7 +52,8 @@ const record = z.record(z.string(), z.unknown());
 const command = z
   .partialRecord(z.enum(COMMAND_KINDS), record)
   .refine((value) => Object.keys(value).length === 1, "one command kind")
-  .transform((value): Cip103Command => value);
+  // The refine leaves exactly one kind, which is what the union states.
+  .transform((value) => value as Cip103Command);
 
 const disclosedContract = z
   .object({
