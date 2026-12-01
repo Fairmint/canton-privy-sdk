@@ -192,6 +192,14 @@ const provider = await canton.connect(wallet, { partyId });
 For React Native, use `/expo`: the same hooks over `@privy-io/expo`. Call `installCantonPrivyExpoCrypto()` once at
 startup, and pass `storage: AsyncStorage` to remember the party.
 
+The minimum React Native setup, once, at the top of the app's entry file, before anything signs or verifies:
+
+1. `TextEncoder` and `TextDecoder`. Hermes has them since React Native 0.74. On an older engine, load a polyfill such
+   as `fast-text-encoding` first.
+2. `crypto.getRandomValues`. Import `react-native-get-random-values` first. Privy's Expo SDK needs it too.
+3. Call `installCantonPrivyExpoCrypto()` from `@fairmint/canton-privy-sdk/expo`. It adds SHA-256
+   `crypto.subtle.digest` and Ed25519 verification when they are missing, and never replaces an existing one.
+
 ### Using the provider
 
 The provider is a CIP-0103 provider. Send it what a dApp sends any CIP-0103 wallet:

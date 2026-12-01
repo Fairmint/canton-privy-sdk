@@ -104,7 +104,7 @@ jobs:
     name: README and docs TypeScript blocks
     runs-on: ubuntu-latest
     # Non-blocking until the final pass: some blocks show H1-H3 APIs that are not merged yet. They carry a
-    # `docs-typecheck: skip` marker (listed in docs/_todo-final-pass-readme.md). Remove continue-on-error after the
+    # `docs-typecheck: skip` marker (listed in docs/_todo-final-pass.md). Remove continue-on-error after the
     # final pass removes those markers.
     continue-on-error: true
 

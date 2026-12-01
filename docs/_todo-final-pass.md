@@ -1,7 +1,7 @@
 # Final-pass TODO (delete before 1.0)
 
-Names and facts in `docs/` that could not be verified against the code on branch `h4/p3-docs` (base
-`claude/elegant-bell-45muss` at `53a6fe3`), because H1, H2 and H3 had not merged yet. Each line says where the name is
+Names and facts in `README.md`, `docs/` and the H4 examples that could not be verified against the code on the H4
+integration branch, because H1, H2 and H3 had not merged yet. Each line says where the name is
 used and what the code has today. The final pass checks each one against the merged code, fixes the doc, and deletes
 this file.
 
@@ -76,8 +76,6 @@ this file.
 
 ## H4: this handoff
 
-- [ ] `examples/react-user-wallet/` is linked from `docs/README.md` and does not exist yet.
-- [ ] README rewrite (still names removed APIs and the private wiki). `docs/README.md` says the docs replace the wiki.
 - [ ] `devnet-evidence.md`: fill the five browser user-wallet rows (Connect, party allocation, CC receive, CC send,
       non-CC choice) from a browser run; add how an outside reviewer checks an update ID without access to a hosting
       participant (a public DevNet explorer or Scan, if it shows these updates).
@@ -97,3 +95,83 @@ this file.
 - [ ] `mainnet-checklist.md` traffic and validator-fee wording: review with whoever runs Fairmint's validator.
 - [ ] Typecheck the TypeScript blocks in `docs/integration-guide.md` with the README-blocks job once H1 to H3 merge.
 - [ ] dev-docs task doc: copy `differences-from-grant.md` into "Where we differ".
+
+## Link targets owned by H1, H2 and H3 that do not exist yet
+
+Every other relative link in `README.md`, `docs/`, `demo/README.md` and `examples/` resolves. These are linked ahead
+of their handoff's merge. Run a link check after the merge.
+
+| Target                                                      | Owner | Linked from                                                                             |
+| ----------------------------------------------------------- | ----- | --------------------------------------------------------------------------------------- |
+| `docs/ledger-clients.md`                                    | H1    | `README.md`, `docs/README.md`, integration guide, supported versions, differences       |
+| `docs/cip-0103.md`                                          | H1    | `docs/README.md`, integration guide, differences                                        |
+| `docs/replay-stores.md`                                     | H1    | `docs/README.md`, integration guide, MainNet checklist                                  |
+| `docs/devnet-funding.md`                                    | H1    | `docs/README.md`, integration guide, MainNet checklist                                  |
+| `examples/devnet-reference/`                                | H1    | `README.md`, `docs/README.md`, `examples/react-user-wallet/README.md` (text)            |
+| `examples/dapp-sdk-browser/`                                | H1    | `docs/README.md`                                                                        |
+| `docs/signing-boundary.md`                                  | H2    | `docs/README.md`, integration guide, differences                                        |
+| `docs/prompts.md`                                           | H2    | `docs/README.md`, integration guide, differences                                        |
+| `docs/token-standard.md`                                    | H2    | `docs/README.md`, integration guide, supported versions                                 |
+| `docs/privy-setup.md`                                       | H3    | `README.md`, `docs/README.md`, integration guide, supported versions, MainNet checklist |
+| `docs/organizations.md`                                     | H3    | `README.md`, `docs/README.md`, integration guide                                        |
+| `docs/recovery.md`                                          | H3    | `docs/README.md`, MainNet checklist                                                     |
+| `examples/wallet-sdk-server-wallet/`                        | H3    | `README.md`, `docs/README.md`                                                           |
+| `examples/organization-approvals/server.ts`, `package.json` | H3    | the browser page and its README assume its routes                                       |
+
+## README (from the README stream)
+
+### Blocks skipped by `npm run docs:typecheck`
+
+Each block carries a `<!-- docs-typecheck: skip ... -->` marker. Remove the marker once its APIs are merged, run
+`npm run docs:typecheck`, then drop `continue-on-error: true` from the `docs-typecheck` job in
+`.github/workflows/ci.yml`.
+
+| Block (README section)                     | Waiting for                                                                                                                                                                                            |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| "The server" (server setup)                | H1: `ledgerApi`, `userId` on `createCantonPrivyServer`. H3: `verifyPrivyRequest`, `privyServerWallets`. Add `@canton-network/wallet-sdk` 1.7.0 as an exact devDependency so `LedgerProvider` resolves. |
+| "Flow 2: a server wallet"                  | H3: `server.serverWallet({ resourceKey, policy })` (today the spec also needs `kind`, `displayName`, `authorizationKey`) and its signer policy type.                                                   |
+| "Flow 3: organization approvals" (server)  | H3: `server.organization({ wallet, partyId })` with `propose`, `approve`, `status`, `approvalRequest`.                                                                                                 |
+| "Flow 3: organization approvals" (browser) | H3: `signCantonPrivyOrganizationApproval` in `/browser`.                                                                                                                                               |
+
+A skipped block also needs its free names declared once it is checked: add a
+`<!-- docs-typecheck: prelude ... -->` marker (as the browser quick start does) for `appId`, `appSecret`, `baseUrl`,
+`accessTokenProvider`, `participantUserId`, `authorizationKey`, `isAllowedToTrade`, `server`, `treasuryPolicy`,
+`payout`, `acme`, `action`, `submission`, `saveTicket`, `member`, `signature`, `timestamp`, `ticket`, `intent`,
+`walletId`, `partyId`, `showPrompt`, `request` and `generateAuthorizationSignature`.
+
+### Names the README uses that are not verified
+
+- `createLedgerApiFetch({ url, token })` exported from `/server` (H1; the entry is a guess).
+- canton-node-sdk's `LedgerJsonApiClient` passed directly as `ledgerApi` (H1's node-sdk PR adds its `request`).
+- The sentence "Switching to canton-node-sdk changes only the `ledgerApi` line": check it against
+  `examples/devnet-reference` (H1 deliverable 9).
+- `verifyPrivyRequest`'s caller shape `{ subject, identity }`, and that `identity` fits
+  `assertPrivyIdentityLinkedCantonKey({ verifiedIdentity })` (H3).
+- The identity-token header `privy-id-token`, used by the browser quick start and by `useCantonPrivy` (H3's
+  `verifyPrivyRequest` default).
+- `tokenStandardPolicy()` as the default command policy, covering `DEFAULT_TOKEN_ACTIONS` (H2).
+- `org.status` states `pending`, `executed`, `rejected`, `expired`, `failed` (H3).
+- `useAuthorizationSignature` as the source of `generateAuthorizationSignature` (H3, Privy react-auth).
+
+### Moved out of the README: make sure a doc covers it
+
+The old README (2,009 lines) held these facts. The README now links to docs for them.
+
+- Production checklist: several instances (shared `limits.limiter` and `replayStore`, the participant's maximum
+  deduplication duration above `ttlMs` + 5 minutes), rate limits per `subject`, one 32-byte secret for every
+  instance, a strict CSP and `frame-ancestors`, `onError` logging. Target: `docs/integration-guide.md`.
+- Account model (one party per Privy identity is the app's choice), hashing schemes V2 and V3 and how
+  `maxRecordTime` bounds the operation, the 24-hour `requestedAt` clamp for transfers. Target: integration guide and
+  `docs/wire-spec.md`.
+- Organizations: who owns what, "one signer is discouraged", departed signers, what the ticket check verifies and its
+  limits (it needs `crypto.subtle.digest`; it loads canton-protocol's `/transaction` entry, about 47 kB gzip), the
+  setup steps. Target: `docs/organizations.md` (H3).
+- Privy facts: policy rule name at most 50 characters (policy name 100), a key-quorum update is a `PATCH`,
+  authorization keys are base64 DER SPKI returned byte for byte, the app secret alone gets 401 (403 on an owner
+  change), rejecting an intent needs a JSON body (415 otherwise). Target: `docs/privy-setup.md` (H3).
+- Why `@privy-io/react-auth` starts at 3.51.4 (the first `signRawHash` that runs Privy's MFA step) and the pinned
+  versions the types are tested against. Target: `docs/supported-versions.md`.
+- The playground's real-versus-simulated list and its organization command-line examples. Target: `demo/README.md`.
+- `CHANGELOG.md`, "Fixed: live checks on DevNet", says the README's organization section lists what was verified. The
+  README keeps a short "Verified on DevNet" list under "Flow 3"; update that sentence if the list moves to
+  `docs/organizations.md`.

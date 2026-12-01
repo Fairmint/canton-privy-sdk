@@ -48,9 +48,24 @@ README's organization section lists what was verified ("Verified on DevNet").
 
 ### Developer experience
 
-- **Examples**: `examples/react-user-wallet/` (real `@privy-io/react-auth`, `useCantonPrivy` and `useConfirmQueue`, one
-  page) and the member's browser page of `examples/organization-approvals/`. `npm run examples:typecheck` and a CI job
-  check them against the built package.
+Summary of H4 (developer experience, docs and release):
+
+- **Breaking**: the four wallet finders and `createCantonPrivyUserWallet` are removed; use `userWallet`. The session's
+  `asWalletOption()` and `CantonPrivyWalletOption` are removed; a session is a `CantonPrivySessionLike`. Storage may
+  be async. No aliases are kept.
+- **Added**: the browser facade (`connectCantonPrivy`, `userWallet`), the `/react` and `/expo` entries,
+  `installCantonPrivyExpoCrypto()` and the `./package.json` export.
+- **Peers**: new optional `react`, `@privy-io/expo` and `@noble/curves`. `@privy-io/react-auth` stays >=3.51.4 <4 and
+  `@privy-io/node` stays >=0.42.0 <0.43.0.
+- **Docs**: a shorter README with typechecked blocks, a public `docs/` index that replaces the wiki, the wire spec,
+  error table and vectors, and the integration guide, supported versions, MainNet checklist, versioning,
+  differences from the grant and DevNet evidence.
+- **Tooling**: a conformance runner with a Python reference server, the examples typecheck, the docs typecheck,
+  attw, publint, typedoc, a generated version constant, a gated publish workflow and a weekly Privy compatibility job.
+- **Demo**: relabelled "Playground (simulation)", and `demo/src` no longer uses `@fairmint/canton-node-sdk`.
+
+Details:
+
 - **Browser facade** (`/browser`): `connectCantonPrivy({ url, getHeaders?, fetch? })` reads the route's `GET` config
   (protocol, version, audience, network; cached) and gives `listParties`, `onboard` and `connect` from one URL.
   `userWallet({ user, signRawHash, confirm })` finds the user's Privy `canton` wallet (react-auth or Expo user), keeps
@@ -101,6 +116,9 @@ README's organization section lists what was verified ("Verified on DevNet").
 - **`npm run docs:typecheck`** typechecks every `ts` and `tsx` block of `README.md` and `docs/**/*.md` against the
   built package. A `<!-- docs-typecheck: skip ... -->` marker leaves a block out; a `prelude` marker declares the
   names a block takes as given. Its CI job does not block yet.
+- **Examples**: `examples/react-user-wallet/` (real `@privy-io/react-auth`, `useCantonPrivy` and `useConfirmQueue`, one
+  page) and the member's browser page of `examples/organization-approvals/`. `npm run examples:typecheck` and a CI job
+  check them against the built package.
 
 ## 0.2.0-rc.0
 
