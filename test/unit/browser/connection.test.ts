@@ -153,6 +153,104 @@ describe("connectCantonPrivy: config", () => {
     expect(fetch).toHaveBeenCalledTimes(7);
   });
 
+  it("bounds the GET with timeoutMs, aborting it, and reads again after a timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const signals: (AbortSignal | undefined)[] = [];
+      // A route that never answers and ignores its signal: only the deadline ends the read.
+      const fetch = vi.fn(async (_input: unknown, init?: RequestInit) => {
+        signals.push(init?.signal ?? undefined);
+        return new Promise<Response>(() => undefined);
+      });
+      const canton = connectCantonPrivy({
+        url: URL,
+        fetch: fetch as unknown as typeof globalThis.fetch,
+        timeoutMs: 50,
+      });
+      const pending = canton.config();
+      const settled = expect(pending).rejects.toMatchObject({
+        code: "TRANSPORT_FAILED",
+        phase: "transport",
+        category: "timeout",
+        outcome: "not-submitted",
+        retryable: true,
+        safeContext: { transport: "timeout" },
+      });
+      await vi.advanceTimersByTimeAsync(50);
+      await settled;
+      expect(signals[0]?.aborted).toBe(true);
+      // The failed read is not cached.
+      void canton.config().catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(50);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds a body read that outlives timeoutMs", async () => {
+    vi.useFakeTimers();
+    try {
+      const response = new Response("{}");
+      vi.spyOn(response, "json").mockReturnValue(new Promise(() => undefined));
+      const fetch = vi.fn(async () => response);
+      const canton = connectCantonPrivy({ url: URL, fetch, timeoutMs: 50 });
+      const settled = expect(canton.config()).rejects.toMatchObject({
+        code: "TRANSPORT_FAILED",
+        category: "timeout",
+      });
+      await vi.advanceTimersByTimeAsync(50);
+      await settled;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("onboard and connect pass their signal to the config read", async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    const fetch = vi.fn(
+      (_input: unknown, init?: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          signals.push(init?.signal ?? undefined);
+          init?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          );
+        }),
+    );
+    const canton = connectCantonPrivy({
+      url: URL,
+      fetch: fetch as unknown as typeof globalThis.fetch,
+    });
+    const key = await createEd25519Key();
+    const wallet = userWallet({
+      user: user(key),
+      signRawHash: signRawHashWith(key),
+      confirm: async () => true,
+    });
+    for (const call of [
+      (signal: AbortSignal) => canton.onboard(wallet, { signal }),
+      (signal: AbortSignal) =>
+        canton.connect(wallet, {
+          partyId: `wallet::${key.fingerprint}`,
+          signal,
+        }),
+    ]) {
+      const controller = new AbortController();
+      const pending = call(controller.signal);
+      await vi.waitFor(() =>
+        expect(signals).toHaveLength(fetch.mock.calls.length),
+      );
+      expect(signals.at(-1)).toBeDefined();
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({
+        code: "TRANSPORT_FAILED",
+        category: "unavailable",
+      });
+    }
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("refuses options without a url", () => {
     expect(() => connectCantonPrivy({} as never)).toThrow(CantonPrivyError);
   });

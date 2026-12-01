@@ -16,7 +16,8 @@ import {
   type CantonPrivyPartyChoice,
 } from "../internal/party-choice.js";
 import type { Cip103Provider } from "../provider/core.js";
-import { createCantonPrivyFetchTransport } from "./transport.js";
+import { linkAbortSignal } from "../provider/seam.js";
+import { createCantonPrivyFetchTransport, raceAbort } from "./transport.js";
 import {
   createCantonPrivyProvider,
   type CantonPrivyUserWallet,
@@ -49,7 +50,10 @@ export interface ConnectCantonPrivyOptions {
     | Promise<Readonly<Record<string, string>>>;
   /** Defaults to `globalThis.fetch`. */
   readonly fetch?: typeof fetch;
-  /** Per-call deadline in milliseconds. Unbounded by default. */
+  /**
+   * Per-call deadline in milliseconds, for the config `GET` and every `POST` alike, from dispatch to the answer read.
+   * Unbounded by default.
+   */
   readonly timeoutMs?: number;
 }
 
@@ -90,6 +94,8 @@ export interface CantonPrivyConnectOptions {
   readonly allowMessage?: (message: string) => boolean;
   /** The longest prepared-operation lifetime accepted. Defaults to 5 minutes; at most 24 hours. */
   readonly maxPreparedTtlMs?: number;
+  /** Aborts the config read `connect` may need (the provider's own calls take their own signals). */
+  readonly signal?: AbortSignal;
 }
 
 /** The app's route, as the browser uses it. Every method may be called any number of times. */
@@ -100,7 +106,8 @@ export interface CantonPrivyConnection {
   readonly transport: CantonPrivyTransport;
   /**
    * The server's config, read with `GET` once and cached (a failed read is not cached). Rejects with
-   * `TRANSPORT_FAILED` when the route cannot be reached, `BACKEND_REFUSED` when it refuses (`safeContext.status`), and
+   * `TRANSPORT_FAILED` when the route cannot be reached (category `timeout` and `safeContext.transport: "timeout"`
+   * when it did not answer within `timeoutMs`), `BACKEND_REFUSED` when it refuses (`safeContext.status`), and
    * `TRANSPORT_INVALID_RESPONSE` (category `schema`) when it answers another protocol or version.
    */
   config(options?: CantonPrivyConfigOptions): Promise<CantonPrivyServerConfig>;
@@ -220,7 +227,9 @@ export function connectCantonPrivy(
       wallet: CantonPrivyUserWallet,
       connectOptions: CantonPrivyConnectOptions,
     ) {
-      const { audience, networkId } = await config();
+      const { audience, networkId } = await config(
+        connectOptions.signal ? { signal: connectOptions.signal } : {},
+      );
       return createCantonPrivyProvider({
         wallet,
         audience,
@@ -255,22 +264,77 @@ async function readConfig(
       "A fetch implementation is required.",
     );
   }
-  let response: Response;
+  const timeoutMs = options.timeoutMs;
+  // One controller per read: the caller's signal aborts it, and so does the deadline (as for the POST transport).
+  const controller = new AbortController();
+  const unlink = linkAbortSignal(signal, controller);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const failed = (caught: unknown) =>
+    timedOut
+      ? new CantonPrivyError(
+          "TRANSPORT_FAILED",
+          "transport",
+          "The Canton backend did not answer in time.",
+          {
+            cause: caught,
+            retryable: true,
+            outcome: "not-submitted",
+            category: "timeout",
+            safeContext: { transport: "timeout" },
+          },
+        )
+      : new CantonPrivyError(
+          "TRANSPORT_FAILED",
+          "transport",
+          "The Canton backend could not be reached.",
+          { cause: caught, retryable: true, outcome: "not-submitted" },
+        );
   try {
-    const headers = { ...((await options.getHeaders?.()) ?? {}) };
-    response = await fetchImplementation(options.url, {
-      method: "GET",
-      headers,
-      ...(signal ? { signal } : {}),
-    });
-  } catch (caught) {
-    throw new CantonPrivyError(
-      "TRANSPORT_FAILED",
-      "transport",
-      "The Canton backend could not be reached.",
-      { cause: caught, retryable: true, outcome: "not-submitted" },
-    );
+    let response: Response;
+    try {
+      const headers = { ...((await options.getHeaders?.()) ?? {}) };
+      if (controller.signal.aborted) throw new Error("aborted");
+      if (timeoutMs !== undefined) {
+        timer = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs);
+      }
+      response = await raceAbort(
+        fetchImplementation(options.url, {
+          method: "GET",
+          headers,
+          // Only when something can abort it, so a fetch without signal support still works unbounded.
+          ...(signal || timeoutMs !== undefined
+            ? { signal: controller.signal }
+            : {}),
+        }),
+        controller.signal,
+      );
+    } catch (caught) {
+      throw failed(caught);
+    }
+    let body: unknown;
+    try {
+      // A body read that ignores the signal must not outlive the deadline either.
+      body = await raceAbort(response.json(), controller.signal);
+    } catch {
+      body = undefined;
+    }
+    if (controller.signal.aborted) throw failed(undefined);
+    return checkConfig(response, body);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    unlink();
   }
+}
+
+/** Checks the route's answer to `GET`. */
+function checkConfig(
+  response: Response,
+  body: unknown,
+): CantonPrivyServerConfig {
   if (!response.ok) {
     throw new CantonPrivyError(
       "BACKEND_REFUSED",
@@ -282,12 +346,6 @@ async function readConfig(
         safeContext: { status: response.status },
       },
     );
-  }
-  let body: unknown;
-  try {
-    body = await response.json();
-  } catch {
-    body = undefined;
   }
   const invalid = (message: string) =>
     new CantonPrivyError("TRANSPORT_INVALID_RESPONSE", "transport", message, {
