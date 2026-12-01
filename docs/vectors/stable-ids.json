@@ -1,0 +1,86 @@
+{
+  "description": "deriveCantonPrivyStableId(prefix, parts) = normalized prefix (trimmed, every run of characters outside [A-Za-z0-9_-] replaced by '_', cut to its first 20 characters) + '_' + base64url(SHA-256(for each part: uint32 big-endian byte length || UTF-8 bytes)), no padding. Used for operation IDs and Privy idempotency keys.",
+  "cases": [
+    {
+      "name": "operationId",
+      "prefix": "op",
+      "parts": [
+        "conformance.example",
+        "interactive-submission",
+        "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+        "abababababababababababababababababababababababababababababababab"
+      ],
+      "value": "op_5UjVbbUnHyYazZsiRSTkGHJaYVp7PpYnEzjj2vtQzLk"
+    },
+    {
+      "name": "privy raw sign (server wallet, transaction)",
+      "prefix": "privy_raw_sign",
+      "parts": [
+        "wallet-id",
+        "op_example",
+        "interactive-submission",
+        "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+        "1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+        "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "policy-id",
+        "abababababababababababababababababababababababababababababababab",
+        "2026-01-01T00:05:00.000Z"
+      ],
+      "value": "privy_raw_sign_x01yZOo56j8dOavg9gR4skysbATnymQX-lsIB57rVss"
+    },
+    {
+      "name": "privy raw sign (server wallet, message)",
+      "prefix": "privy_raw_sign_message",
+      "parts": [
+        "wallet-id",
+        "policy-id",
+        "48656c6c6f",
+        "2026-01-01T00:05:00.000Z"
+      ],
+      "value": "privy_raw_sign_messa_DTC-gpcCDm_Xg7s2EZVv1aaIX-SOzOQqWC7P2PL90R8"
+    },
+    {
+      "name": "privy raw sign intent (organization transaction)",
+      "prefix": "privy_raw_sign_intent",
+      "parts": [
+        "wallet-id",
+        "op_example",
+        "policy-id",
+        "abababababababababababababababababababababababababababababababab",
+        "2026-01-01T00:05:00.000Z"
+      ],
+      "value": "privy_raw_sign_inten_L-BeD83Uwged6-ust1SVZJ9Dh8EgQgZphhPH8q0OR1g"
+    },
+    {
+      "name": "privy raw sign intent (organization party)",
+      "prefix": "privy_raw_sign_party_intent",
+      "parts": [
+        "wallet-id",
+        "op_example",
+        "onboard-alice",
+        "policy-id",
+        "1220abababababababababababababababababababababababababababababababab",
+        "2026-01-01T00:05:00.000Z"
+      ],
+      "value": "privy_raw_sign_party_vqXnF62xzWFrNbPj4bTtdZDizKfxnNCTu9xhRYrDiz8"
+    },
+    {
+      "name": "privy wallet create",
+      "prefix": "privy_wallet",
+      "parts": ["resource-key", "external-id"],
+      "value": "privy_wallet_aNBh6zGQJubgqcIJdKukS-KsLLP-nK7Pv6vnZl-RfIg"
+    },
+    {
+      "name": "empty part",
+      "prefix": "op",
+      "parts": [""],
+      "value": "op_3z9hmASpL9tAVxktxD3XSOp3itxSvEmM6AUkwBS4ERk"
+    },
+    {
+      "name": "non-ASCII part",
+      "prefix": "op",
+      "parts": ["ünïcødé", "∑"],
+      "value": "op_FZ3fiH5hYgYMuIHKK4wXYBhmCBxARm48TpS6WT1qBwA"
+    }
+  ]
+}

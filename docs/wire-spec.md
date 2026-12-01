@@ -1,0 +1,623 @@
+# canton-privy-rpc v1: wire specification
+
+This is the protocol between a browser that holds a Privy `canton` wallet and the app's backend that talks to a
+Canton participant. A backend in any language (Python, Java, Go, Rust) can implement the server side from this page
+and the vectors in [`vectors/`](vectors/). The TypeScript server (`createCantonPrivyServer` in
+`@fairmint/canton-privy-sdk/server`) is one implementation; [`examples/conformance-python/`](../examples/conformance-python/)
+is another.
+
+The protocol name is `canton-privy-rpc` and its version is `1`. Version 1 is frozen for 1.0: fields and codes are only
+added, never renamed or removed. The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
+
+Supported Canton, protocol, hashing-scheme and Privy versions are in [supported-versions.md](supported-versions.md).
+Every SDK error code is in [errors.md](errors.md).
+
+## Contents
+
+- [Roles](#roles)
+- [Transport](#transport)
+- [Configuration (GET)](#configuration-get)
+- [Request envelope](#request-envelope)
+- [Accounts, keys and parties](#accounts-keys-and-parties)
+- [Responses and errors](#responses-and-errors)
+- [Operations](#operations)
+- [Prepared operation](#prepared-operation)
+- [Binding token](#binding-token)
+- [Identifiers and idempotency keys](#identifiers-and-idempotency-keys)
+- [Replay rejection](#replay-rejection)
+- [Times: expiry, clock skew and deduplication](#times-expiry-clock-skew-and-deduplication)
+- [Prepared-transaction checks](#prepared-transaction-checks)
+- [Retry and timeout](#retry-and-timeout)
+- [Error codes on the wire](#error-codes-on-the-wire)
+- [Vectors and conformance](#vectors-and-conformance)
+- [Grant negative tests](#grant-negative-tests)
+- [Verified on DevNet](#verified-on-devnet)
+
+## Roles
+
+- The **browser** holds the user's Privy `canton` wallet (an Ed25519 key). It proposes commands, shows the user what
+  will be signed, signs a 32-byte prepared-transaction hash (or a 34-byte topology multi-hash) with Privy's raw-hash
+  signing, and sends the signature back. It never talks to the participant.
+- The **backend** authenticates the caller, applies the app's policy, asks the participant to prepare, recomputes the
+  hash from the transaction bytes, binds the result to the caller in a binding token, verifies the signature, claims
+  the operation once and asks the participant to execute.
+- The **participant** is trusted for a transaction's ledger effects, never for its hash. See
+  [Prepared-transaction checks](#prepared-transaction-checks).
+
+## Transport
+
+- One HTTP route (for example `/api/canton`). `GET` returns the configuration; `POST` carries one call. Any other
+  method is `405` with `Allow: GET, POST` and error `-32600`.
+- Request and response bodies are JSON in UTF-8. A `POST` MUST have `Content-Type: application/json` (parameters such
+  as `; charset=utf-8` allowed); otherwise `415` and `-32600`.
+- Every response has `Content-Type: application/json; charset=utf-8` and SHOULD have `Cache-Control: no-store`.
+- Body limit: 4 MiB by default (configurable up to 16 MiB). A larger body, by `Content-Length` or as read, is `413`
+  and `-32600`. Stop reading at the limit.
+- Authentication is the app's: the SDK's browser transport sends whatever headers the app gives it (for example
+  `Authorization: Bearer <Privy access token>` and an identity-token header). A request the backend cannot
+  authenticate is `401` and `4100`. Every authenticated caller has a stable subject (for example the Privy DID).
+- Rate limits are per subject and per minute: 120 reads and 10 writes by default. Writes are `prepare`, `execute`,
+  `prepareParty`, `allocateParty`, and `findParty` when the backend records found parties. A refused call is `429`,
+  `-32005`, `Retry-After: 60` and `data: { category: "rate-limited", retryAfterMs: 60000, submitted: false }`. A
+  limiter that cannot answer refuses (`503`, `-32603`, `submitted: false`).
+
+A `POST` is checked in this order. The first failure answers.
+
+1. Method (`405`), body size (`413`), content type (`415`), JSON (`400`, `-32700`).
+2. `op` is one of the callable operations (`404`, `-32601`). `organizationAction` is not callable over HTTP.
+3. Authentication (`401`, `4100`).
+4. Rate limit (`429`, `-32005`), then the app's write gate for writes (`400`, `-32000`, `category: "not-allowed"`).
+5. The envelope (`400`, `-32600`), the operation's availability (`404`, `-32601`), the account (`401`, `4100`), then
+   the operation's params and its own checks.
+
+## Configuration (GET)
+
+`GET` with the caller's credentials answers `200` with exactly these five fields:
+
+```json
+{
+  "protocol": "canton-privy-rpc",
+  "version": 1,
+  "audience": "conformance.example",
+  "networkId": "canton:conformance",
+  "onboarding": false
+}
+```
+
+- `audience`: the binding audience. Every prepared operation carries it; the browser refuses any other.
+- `networkId`: `canton:<name>`, where `<name>` is 1-32 of `[A-Za-z0-9_-]` (for example `canton:devnet`).
+- `onboarding`: true when the backend offers the party ops (`findParty`, `listParties`, `prepareParty`,
+  `allocateParty`). Without them those ops are `404`, `-32601`.
+
+An unauthenticated `GET` is `401`, `4100`.
+
+## Request envelope
+
+A `POST` body is one object with exactly these five keys. Any other key, another `protocol` or another `version` is
+`400`, `-32600` "Invalid request.".
+
+```json
+{
+  "protocol": "canton-privy-rpc",
+  "version": 1,
+  "op": "prepare",
+  "account": { "partyId": "alice::1220…", "publicKeyDer": "MCowBQYDK2VwAyEA…" },
+  "params": {}
+}
+```
+
+| Field      | Type                 | Rule                                                                             |
+| ---------- | -------------------- | -------------------------------------------------------------------------------- |
+| `protocol` | string               | Exactly `canton-privy-rpc`.                                                      |
+| `version`  | number               | Exactly `1`.                                                                     |
+| `op`       | string               | One of the [operations](#operations).                                            |
+| `account`  | object               | Exactly `{ partyId, publicKeyDer }`. See [Accounts](#accounts-keys-and-parties). |
+| `params`   | object (op-specific) | Unknown keys are `-32602` with `submitted: false`.                               |
+
+The browser always sends the canonical DER form of the key as `publicKeyDer`.
+
+## Accounts, keys and parties
+
+- **Key.** An Ed25519 public key in base64 (standard or URL alphabet, padding optional). Either the raw 32 bytes or
+  the DER `SubjectPublicKeyInfo` (44 bytes: `302a300506032b6570032100` and the raw key). The canonical form, which the
+  backend emits, is the DER form in standard base64 with padding. A non-canonical point encoding, an off-curve or a
+  small-order key is refused.
+- **Fingerprint.** Canton's hash of the raw key under hash purpose 12: `1220` followed by the lowercase hex of
+  `SHA-256(int32be(12) || rawKey)` (68 characters).
+- **Party ID.** `hint::namespace`, with exactly one `::`. For this protocol the namespace MUST be the key's
+  fingerprint. A party hint is at most 185 characters, holds no `::` and does not end with `:`.
+- **Identifier.** Every other string identifier (party IDs, synchronizer IDs, request IDs) is 1-256 characters (512 for
+  the account fields), with no leading or trailing space and no CR or LF.
+
+The backend checks the account before any op-specific work: the fields above, then that the party's namespace is the
+key's fingerprint (else `401`, `4100`, "The account's party namespace is not its key's fingerprint."), then the app's
+account policy (for example that the key is a Privy `canton` wallet linked to the caller's verified identity; else
+`401`, `4100`). The backend acts only as that party: `prepare` acts as it alone, `execute` accepts only its own
+operations, and `ledgerApi` reads are filtered to it.
+
+## Responses and errors
+
+Success is `200`:
+
+```json
+{ "result": {} }
+```
+
+Failure is the HTTP status from the table in [Error codes on the wire](#error-codes-on-the-wire) and:
+
+```json
+{
+  "error": {
+    "code": -32602,
+    "message": "commandId is invalid.",
+    "data": { "submitted": false }
+  }
+}
+```
+
+- `code`: a CIP-0103 (EIP-1193 / EIP-1474) integer code.
+- `message`: one line, at most 300 characters, safe to show. Never a secret, a token, a signature or a key.
+- `data` (optional object). The fields a client reads:
+
+| Field           | Meaning                                                                                                                                                                                          |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `submitted`     | `false`: nothing reached the ledger; preparing again is safe. Never sent after the ledger was handed the operation, and never with `-32002`.                                                     |
+| `category`      | One of the categories in [errors.md](errors.md) (for example `not-allowed`, `integrity`, `ledger-rejected`).                                                                                     |
+| `backendCode`   | A finer reason: `MANAGED_POLICY_DENIED`, `PRIVY_POLICY_DENIED`, `QUORUM_APPROVALS_INSUFFICIENT`, `POLICY_DENIED`, `DISCLOSED_CONTRACT_REFUSED`, or (from a provider) the backend's numeric code. |
+| `cantonErrorId` | The Canton error ID the participant named (`[A-Z][A-Z0-9_]{2,79}`), for example `CONTRACT_NOT_FOUND`.                                                                                            |
+| `reason`        | The app's own reason for a refusal: one line, at most 300 characters.                                                                                                                            |
+| `retryAfterMs`  | How long to wait before retrying (0 to 86,400,000).                                                                                                                                              |
+| `commandId`     | The command a transaction failure is about.                                                                                                                                                      |
+| `superseded`    | `true` when an organization's signers changed after the operation was prepared (then `submitted: false`).                                                                                        |
+| `transport`     | Client side only: `network` or `timeout` (see [Retry and timeout](#retry-and-timeout)).                                                                                                          |
+
+What happened to the operation (the **outcome**) is read from the code and `submitted`:
+
+- `-32003`: `rejected`. The ledger refused it; nothing executed.
+- `-32002`: `unknown`. **It may have executed.** Never resubmit it automatically; look the outcome up (by command ID,
+  on the ledger's completions or updates). A server answers `-32002` for an operation already claimed (a replay), a
+  replay store that could not answer, an expired binding token at `execute` (expiry is checked before the claim, so the
+  server cannot know that an earlier submission did not execute), a lost or unreadable ledger answer, and a
+  `DUPLICATE_COMMAND`.
+- `4001`, `4100`, `4200`, `4900`, `4901`, `-32700`, `-32600`, `-32601`, `-32602`, `-32000`, `-32001`, `-32004`,
+  `-32005`: `not-submitted`.
+- Any other code (in practice `-32603`): `not-submitted` when `data.submitted` is `false`, else `unknown`.
+
+A backend MUST send `submitted: false` with every refusal it makes before handing the operation to the ledger, and
+MUST NOT send it afterwards or with `-32002`. The category is `data.category` when sent, else the code's (the table
+below).
+
+## Operations
+
+Callable over HTTP: `prepare`, `execute`, `ledgerApi`, `findParty`, `listParties`, `prepareParty`, `allocateParty`.
+In process only: `organizationAction`. Request and answer examples for each are in
+[`vectors/envelopes.json`](vectors/envelopes.json).
+
+### `prepare`
+
+Prepares one interactive submission as the account's party. Params:
+
+| Param                          | Type             | Rule                                                                                                                                                                                                                         |
+| ------------------------------ | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `commandId`                    | string           | Required. 1-255 of `[A-Za-z0-9._:-#/ ]`, no leading or trailing space. The idempotency key.                                                                                                                                  |
+| `command`                      | object           | Required. Exactly one of `CreateCommand`, `ExerciseCommand`, `CreateAndExerciseCommand`, `ExerciseByKeyCommand`, whose value is a JSON object (Ledger JSON API form), at most 262,144 characters of JSON and 64 levels deep. |
+| `disclosedContracts`           | array            | Optional. At most 100 of `{ contractId, createdEventBlob, templateId?, synchronizerId? }`; each blob at most 1 MiB, all blobs at most 2 MiB.                                                                                 |
+| `synchronizerId`               | string           | Optional. Else the synchronizer the disclosed contracts name (one only), else the backend's.                                                                                                                                 |
+| `packageIdSelectionPreference` | array of strings | Optional. At most 100 package IDs.                                                                                                                                                                                           |
+| `organization`                 | `{ ttlMs? }`     | Optional. An organization (key-quorum) wallet's operation; `ttlMs` from 1 s to the backend's `organization.maxTtlMs` (24 h at most). `-32602` on a backend without organization support.                                     |
+
+The backend MUST:
+
+1. Ask the app's command policy (deny by default; a denial is `-32000`, `category: "not-allowed"`, `submitted: false`,
+   with `backendCode` and `reason` when the policy gave them).
+2. Ask the participant to prepare with `actAs: [partyId]` and `readAs: []` (see
+   [Prepared-transaction checks](#prepared-transaction-checks)), the command ID, disclosed contracts, synchronizer,
+   package preference and hashing scheme. Under hashing scheme V3 it also sends `maxRecordTime` = the operation's
+   expiry.
+3. Recompute the hash from the transaction bytes and check the transaction's metadata and times. Any failure is
+   `-32603`, `category: "integrity"`, `submitted: false`, and nothing is signed.
+4. Issue a [prepared operation](#prepared-operation) with purpose `interactive-submission`, `requestId` = `commandId`,
+   `payloadHex` = the recomputed hash and `context: { commandId, hashingSchemeVersion }`.
+
+A ledger failure during prepare is `-32602` (the command is invalid), `-32003` (the ledger refused it), `-32005`
+(rate-limited) or `-32603`, each with `submitted: false` and the ledger's `category` and `cantonErrorId`.
+
+### `execute`
+
+Submits a signed prepared operation. Params, exactly:
+
+| Param             | Type   | Rule                                                               |
+| ----------------- | ------ | ------------------------------------------------------------------ |
+| `operationId`     | string | The prepared operation's.                                          |
+| `requestId`       | string | The prepared operation's.                                          |
+| `bindingToken`    | string | The prepared operation's, unchanged. At most 1,048,576 characters. |
+| `publicKeyDer`    | string | The signer's key (any accepted encoding).                          |
+| `signatureBase64` | string | The 64-byte Ed25519 signature over the payload bytes, base64.      |
+| `organization`    | `true` | Optional. Required for an organization operation's token.          |
+
+A missing, empty or extra field is `-32602`. The backend verifies the token
+([Binding token](#binding-token), verification order), then claims the operation once
+([Replay rejection](#replay-rejection)), then asks the participant to execute with the prepared transaction from the
+token's state, the signature, the key's fingerprint, `submissionId` = `operationId` and the deduplication period from
+[Times](#times-expiry-clock-skew-and-deduplication). The participant's answer is awaited. Result:
+
+```json
+{
+  "commandId": "conformance-ok-1",
+  "updateId": "1220…",
+  "completionOffset": 101
+}
+```
+
+`updateId` is a non-empty string and `completionOffset` a non-negative safe integer; anything else is `-32002`. The
+browser refuses a result whose `commandId` is not its own (`-32603`).
+
+After the claim, a definite ledger refusal (an invalid command, a contract not found, a Daml error) is `-32003` with
+`commandId`, `category` and `cantonErrorId`; a duplicate or any other failure is `-32002`.
+
+### `ledgerApi`
+
+A read relayed to the participant, filtered to the account's party. Params `{ requestMethod, resource, body? }`;
+`requestMethod` is `get` or `post` (any case); `query` or `path` keys are `4200`. Only three reads are served; anything
+else is `4200` "This ledger read is not offered.":
+
+| Method | Resource                          | Body                                                                                                       |
+| ------ | --------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `get`  | `/v2/state/ledger-end`            | None.                                                                                                      |
+| `post` | `/v2/state/active-contracts`      | `{ activeAtOffset, eventFormat: { filtersByParty: { <account party>: filter }, verbose? }, verbose? }`     |
+| `post` | `/v2/state/active-contracts-page` | As above, plus `maxPageSize?` (1 to the backend's maximum, 1000 by default; always sent) and `pageToken?`. |
+
+`activeAtOffset` is required (a non-negative integer). A filter for any other party, or `filter` /
+`filtersForAnyParty`, is `4100`. Unknown body fields are `-32602`. A participant answering `404`, `405` or `501` is
+`4200` (Canton 3.5 serves the paged read as `GET` only, so clients fall back to the unpaged read). The result is the
+participant's JSON, unchanged.
+
+### `findParty`
+
+Looks up the exact party `partyHint::fingerprint` of the account's key. Creates nothing. Params `{ partyHint }`; the
+account's `partyId` MUST be `partyHint::fingerprint` (else `-32602`). Result `{ partyId, exists }`. A party that
+exists but is not hosted on this participant is `-32000`, `category: "not-allowed"`. When the backend records parties,
+a hit is recorded and `findParty` counts as a write.
+
+### `listParties`
+
+Every party of the account's key this participant knows. Params `{ hints? }`, at most 8 hints, each looked up exactly
+as well. The account is any party in the key's namespace. Result:
+
+```json
+{
+  "parties": [
+    { "partyId": "alice::1220…", "partyHint": "alice", "hostedHere": true }
+  ],
+  "complete": true
+}
+```
+
+`parties` is sorted by hint. `complete` is false when the participant's list ran out of pages or time.
+
+### `prepareParty`
+
+Prepares an external party's topology for the account's key. Params `{ requestId, partyHint, organization? }`; the
+account's `partyId` MUST be `partyHint::fingerprint`. The backend asks the app's party policy, asks the participant to
+generate the topology, and checks it before anything is signed: exactly this party, hosted on this participant, with
+this key alone, and the multi-hash recomputed from the topology transactions' bytes. A failure is `-32603`,
+`category: "integrity"`, `submitted: false`. Result: a [prepared operation](#prepared-operation) with purpose
+`external-party-topology`, `requestId` as given, `payloadHex` = the 34-byte multi-hash (`1220…`) and
+`context: { partyHint }`. `organization: { ttlMs? }` makes it an organization's party proposal, up to 72 hours.
+
+### `allocateParty`
+
+Allocates the party once its multi-hash is signed. Params: the five `execute` fields, and `organization: true` for an
+organization's proposal. Result, the **receipt**:
+
+```json
+{
+  "operationId": "op_…",
+  "requestId": "onboard-alice",
+  "partyId": "alice::1220…",
+  "outcome": "created",
+  "completedAt": "2026-01-01T00:00:03.000Z"
+}
+```
+
+`outcome` is `created` or `already-existed`; `result` is optional. A plain allocation is not claimed in the replay
+store: the ledger's allocation of the same party is idempotent, so a retry learns a lost allocation's outcome
+(`already-existed`). An organization's proposal is claimed (once only).
+
+### `organizationAction`
+
+In process only (the organization functions call it; over HTTP it is `404`, `-32601`). Params
+`{ action, kind?, operationId, requestId, bindingToken, payloadHex?, intentStatus? }`, where `action` is `approve`,
+`reject`, `inspect` or `close`, `kind` is `party` for a party proposal, and `payloadHex` and `intentStatus` are for
+`close` only. The backend checks the binding token (this backend's, this account's, an organization operation; not
+expired unless `inspect` or `close`) and then the app's organization actor policy. `close` claims the operation in the
+replay store and answers only when that claim was the first (else `-32002`). Result
+`{ operationId, action, operation, claimed? }`, where `operation` is the prepared operation the token authenticates.
+
+## Prepared operation
+
+What `prepare` and `prepareParty` return. Exactly these fields; a browser refuses any other field.
+
+| Field                  | Type   | Value                                                                                                              |
+| ---------------------- | ------ | ------------------------------------------------------------------------------------------------------------------ |
+| `protocol`             | string | `canton-privy-rpc`                                                                                                 |
+| `version`              | number | `1`                                                                                                                |
+| `audience`             | string | The backend's audience.                                                                                            |
+| `operationId`          | string | See [Identifiers](#identifiers-and-idempotency-keys).                                                              |
+| `requestId`            | string | The `commandId` (prepare) or `requestId` (prepareParty).                                                           |
+| `purpose`              | string | `interactive-submission` or `external-party-topology`.                                                             |
+| `partyId`              | string | The account's party.                                                                                               |
+| `publicKeyDer`         | string | The account's key, canonical DER base64.                                                                           |
+| `publicKeyFingerprint` | string | The key's fingerprint (`1220…`, lowercase).                                                                        |
+| `synchronizerId`       | string | The synchronizer the transaction or topology is for.                                                               |
+| `payloadHex`           | string | The exact bytes to sign, lowercase hex: a 32-byte transaction hash or a 34-byte multi-hash.                        |
+| `payloadBase64`        | string | The same bytes, standard base64 with padding.                                                                      |
+| `issuedAt`             | string | ISO-8601 with offset; the SDK emits UTC with milliseconds (`2026-01-01T00:00:01.000Z`).                            |
+| `expiresAt`            | string | Same format; after `issuedAt`.                                                                                     |
+| `bindingToken`         | string | See [Binding token](#binding-token). At most 1,048,576 characters.                                                 |
+| `context`              | object | Optional. String, finite number, boolean or null values: `{ commandId, hashingSchemeVersion }` or `{ partyHint }`. |
+
+**What the browser verifies** before it shows anything or signs (and again before and after the signature):
+
+1. The shape above, strictly (no other field; bounded strings; even-length hex).
+2. `audience` is the configured audience; `publicKeyDer` is the wallet's key.
+3. `purpose`, `requestId` (the `commandId` it sent) and `partyId` (or, when onboarding, the party hint) are the
+   request's.
+4. `issuedAt` is no more than 30 seconds in the browser's future; `expiresAt` is after `issuedAt`; the lifetime is at
+   most the browser's `maxPreparedTtlMs` (5 minutes by default, 24 hours at most); and it has not expired.
+5. The party's namespace, `publicKeyFingerprint` and the key's own fingerprint are one value.
+6. `payloadBase64` and `payloadHex` are the same bytes.
+
+The browser signs `payloadHex`'s bytes as they are (no rehash, no prefix) and verifies its own signature against the key
+before it sends anything. The binding token is opaque to it: the browser cannot check the MAC. (The organization
+ticket check reads the token's body to compare it with the ticket; it trusts no field it cannot recompute.) The
+browser never sees the prepared transaction, so the backend, not the browser, recomputes the hash.
+
+## Binding token
+
+A binding token makes the backend stateless: any instance holding the secret can verify a submission. Format:
+
+```text
+bindingToken = "cpb1" "." body "." mac
+body         = base64url( UTF-8( JSON { "operation": operation, "state": state? } ) )
+mac          = base64url( HMAC-SHA256( secret, ASCII( "cpb1" "." body ) ) )
+```
+
+- base64url is RFC 4648 section 5, without padding.
+- `secret` is at least 32 bytes, shared by every instance of the backend. A string secret is its UTF-8 bytes.
+- The MAC input is the first two parts **exactly as sent**, joined by `.`. JSON key order and spacing do not matter
+  to a verifier, which MACs the received text.
+- `operation` is the prepared operation without `bindingToken`: exactly the other fields of the table above.
+- `state` is the backend's own data to finish the operation (the TypeScript server keeps
+  `{ preparedTransaction, hashingSchemeVersion, commandId }` for a transaction and
+  `{ topologyTransactions, partyHint }` for a party, plus organization fields). It is signed but **not encrypted**:
+  the browser can read it, so it never holds a secret.
+
+**What any server must emit:** a token in this format whose `operation` equals the prepared operation it returns,
+field for field. [`vectors/binding-token.json`](vectors/binding-token.json) holds an issued token, its signing input,
+its MAC and the decoded body.
+
+**Verification order** at `execute` and `allocateParty` (the first failure answers; every one before the claim
+carries `submitted: false`):
+
+1. The token has three parts, the first is `cpb1`, it is at most 1,048,576 characters, and the MAC verifies in
+   constant time. Else `4100` "The binding token is not valid for this account.".
+2. The body decodes to JSON, `operation` has the prepared-operation shape, its `audience` is this backend's, and the
+   submission's `operationId` and `requestId` equal the operation's. Else `4100`.
+3. The submitted `publicKeyDer` decodes. Else `4100`.
+4. Times: `issuedAt` no more than 30 seconds in the future and before `expiresAt`, and the lifetime at most 24 hours
+   (7 days for a topology). Else `4100`. **Expired** (`now >= expiresAt`): `-32002`, without `submitted`.
+5. The operation's party namespace, fingerprint and key, and the submitted key, are one key. Else `4100`.
+6. The signature verifies over the payload bytes with the operation's key. Else `-32602` "The signature does not
+   cover the prepared operation.".
+7. The operation's purpose, party and key are the account's. Else `4100` "The prepared operation belongs to another
+   account.".
+8. Defense in depth: the token's transaction (or topology) still hashes to `payloadHex` and still matches the
+   operation (party, command, synchronizer, times). Else `-32603`, `category: "integrity"`.
+9. The [claim](#replay-rejection). Already claimed: `-32002`. Expiry is checked again after the claim; expired then:
+   `-32002`.
+
+Every tamper case in [`vectors/binding-token.json`](vectors/binding-token.json) is answered before the claim, so the
+genuine submission still executes afterwards.
+
+## Identifiers and idempotency keys
+
+- **`requestId` / `commandId`.** The client's idempotency key. `prepare` binds `requestId` = `commandId`; the
+  participant's transaction carries the same command ID, which the ledger deduplicates.
+- **Stable ID.** `stableId(prefix, parts)` = normalized prefix + `_` + base64url(SHA-256(for each part: its UTF-8
+  length as a 4-byte big-endian unsigned integer, then its UTF-8 bytes)). The prefix is trimmed, each run of
+  characters outside `[A-Za-z0-9_-]` becomes `_`, and it is cut to its first 20 characters. Vectors:
+  [`vectors/stable-ids.json`](vectors/stable-ids.json).
+- **`operationId`** = `stableId("op", [audience, purpose, partyId, payloadHex])`. It does not depend on the request ID:
+  the signature covers only the payload, so one payload is one operation (one claim) however many requests name it.
+  Preparing the same `commandId` again therefore gives the same `operationId` with a new token.
+- **Privy idempotency keys.** The server-side wallets derive the key they send with every Privy raw-sign request
+  (`idempotency_key`), so a retry after a lost answer is the same request at Privy:
+  - server wallet, transaction: `stableId("privy_raw_sign", [walletId, operationId, purpose, partyId, publicKeyFingerprint, synchronizerId, policyId, payloadHex, expiresAt, ...approvers])`;
+  - server wallet, message: `stableId("privy_raw_sign_message", [walletId, policyId, payloadHex, expiresAt, ...approvers])`;
+  - organization transaction intent: `stableId("privy_raw_sign_intent", [walletId, operationId, policyId, payloadHex, expiresAt])`;
+  - organization party intent: `stableId("privy_raw_sign_party_intent", [walletId, operationId, requestId, policyId, payloadHex, expiresAt])`;
+  - wallet creation: `stableId("privy_wallet", [resourceKey, externalId])`.
+
+  `expiresAt` is the ISO form, so a retry derives the same key. `approvers` is empty, or `"quorum"`, one `"app-key"`
+  per authorization key and the sorted user IDs. Privy offers no idempotency key for intents, so opening the same
+  draft twice opens two intents over the same hash. Both sign one operation, which executes at most once, but
+  approvals may be split between them: open a draft once and store its ticket.
+
+## Replay rejection
+
+- A backend accepts each transaction operation **once**. After every check passes and just before handing it to the
+  ledger, it claims the operation's ID in a replay store; the claim MUST atomically return true the first time and
+  false every time after. False is `-32002`. A store that fails to answer is `-32002` too (the claim may have been
+  recorded).
+- Claims MUST NOT lapse when a token expires: a token issued later for the same payload would accept the old
+  signature again. Keep claims permanently, or at least while the ledger could still accept the payload.
+- A refusal before the claim (any step 1-8 above) leaves the operation unclaimed, so a correct submission still works.
+- On several instances, use one shared store (a unique database row, Redis `SET NX` without expiry), or rely on the
+  ledger's deduplication (below).
+- `allocateParty` without `organization` is not claimed (allocation is idempotent). An organization's party proposal
+  is claimed under `stableId("organization_party_proposal", [operationId, requestId, issuedAt])`, because every
+  proposal of one party has the same topology and so the same `operationId`.
+
+## Times: expiry, clock skew and deduplication
+
+| Rule                                   | Value                                                                                                                                                                      |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Prepared-operation lifetime (default)  | 5 minutes (`DEFAULT_PREPARED_TTL_MS`). Approval spends it.                                                                                                                 |
+| Prepared-operation lifetime (maximum)  | 24 hours (`MAX_PREPARED_TTL_MS`), inside CIP-0107's 24-hour window for end-user transactions and Canton's default `preparationTimeRecordTimeTolerance`. At least 1 second. |
+| Organization transaction               | Up to `organization.maxTtlMs`: 15 minutes to 24 hours, 24 hours by default.                                                                                                |
+| Organization party or signers proposal | Up to 72 hours (`PRIVY_INTENT_MAX_TTL_MS`), 15 minutes at least, with 30 seconds of clock skew allowed on the intent's expiry. Privy honours 72 hours and refused 7 days.  |
+| `issuedAt` in the future               | At most 30 seconds (browser and backend).                                                                                                                                  |
+| Participant clock skew                 | 5 minutes (`CLOCK_SKEW_MS`): the transaction's `preparationTime` lies in `[start of the prepare call - 5 min, end of the call + 5 min]`.                                   |
+| Ledger deduplication period            | max(backend `ttlMs`, the operation's `expiresAt - issuedAt`) + 5 minutes (`DEDUPLICATION_MARGIN_MS`).                                                                      |
+
+- **Expiry.** `expiresAt` = the earliest of: the start of the prepare call + the lifetime; a transfer's or burn
+  request's `executeBefore`; for a transfer, its `requestedAt` + 24 hours minus a safety margin (Splice 0.10.x refuses
+  an older `requestedAt`); and the transaction's `maxRecordTime` when it has one. Less than one second left is refused
+  (`-32602` when a command deadline caused it, else `-32603`; `submitted: false`). The lifetime is measured from the
+  start of the prepare call, so `expiresAt - issuedAt` is at most the lifetime.
+- **V3.** Under hashing scheme V3 the backend sends `maxRecordTime` = the expiry to the participant and requires the
+  transaction to carry it (no later than requested, after `preparationTime`), so the synchronizer refuses the
+  transaction after the operation expires too. V2 cannot carry it.
+- **Deduplication.** `execute` passes `submissionId` = `operationId` and the deduplication period above. The
+  participant then refuses a replay of the same signed command on any instance (`DUPLICATE_COMMAND`, answered as
+  `-32002`). The participant's maximum deduplication duration (Canton's default is 7 days) MUST stay above the longest
+  lifetime plus 5 minutes.
+- An operation that waits on several people (an organization's) is bounded by these maxima, not by the 5-minute
+  default.
+
+## Prepared-transaction checks
+
+The participant returns a prepared transaction and its hash. The backend never trusts that hash. Before anything is
+signed it:
+
+1. Refuses an answer under another hashing scheme than requested (V2 or V3; V4 is refused; see
+   [supported-versions.md](supported-versions.md)).
+2. Recomputes the hash from the transaction bytes (the TypeScript server uses `@fairmint/canton-protocol/transaction`
+   over DA's `@canton-network/core-tx-hashing`; another language uses its Canton hashing library) and refuses a
+   mismatch: a **substituted payload**.
+3. Checks the metadata: `actAs` is exactly the account's party, the command ID is the request's, the synchronizer is
+   the requested one.
+4. Checks the times above (`preparationTime` within the skew window; V3 `maxRecordTime`).
+
+Each failure is `-32603`, `category: "integrity"`, `submitted: false`. The issued `payloadHex` is the recomputed hash.
+
+Not compared, by design:
+
+- **`readAs` is always `[]` and not hashed.** The backend always sends `readAs: []`. `readAs` is not part of the
+  prepared transaction (only the prepare request carries it); it widens what interpretation may read and is never
+  confirmed or signed. A browser `prepareExecuteAndWait` may pass `readAs`/`actAs` only as the wallet's own party.
+- **Disclosed contracts** appear as the transaction's `inputContracts`, which both schemes hash; a contract ID
+  authenticates its contents on the synchronizer. Their `createdEventBlob` is not compared byte for byte.
+- **Ledger effects.** The transaction's nodes, `mediatorGroup` and `transactionUuid` are not compared with the command:
+  the participant is trusted for them. The app's command policy decides what may be prepared.
+
+[`vectors/prepared-transactions.json`](vectors/prepared-transactions.json) lists transactions (two captured from
+Canton 3.5.10 by Digital Asset, the rest conformance fixtures) with their recomputed hash and metadata.
+
+## Retry and timeout
+
+- The browser transport has no deadline by default; `timeoutMs` bounds one call from dispatch to the answer. A call
+  that runs out is aborted and is `-32603` with `data.transport: "timeout"`: it was sent, so a write's outcome is
+  unknown.
+- A network failure before the request was sent is `-32603` with `transport: "network"` and `submitted: false`; after
+  it was sent, without `submitted` (unknown).
+- An abort before dispatch is not submitted (`4900` when the provider disconnected).
+- `not-submitted`: preparing again is safe; a new prepare gives a new token (and, for the same payload, the same
+  `operationId`).
+- `-32002`: never resubmit automatically. Preparing the same `commandId` again is safe: the same payload has the same
+  `operationId`, which stays claimed (`-32002` again), and the ledger deduplicates the command.
+- `-32005` / `429`: retry after `retryAfterMs`.
+- Privy failures on the server side are retryable for a connection failure, 408, 429 and 5xx; a Privy 415, a 400 on
+  intent creation and a 400 on raw signing are not (see [Verified on DevNet](#verified-on-devnet)).
+
+## Error codes on the wire
+
+Each code's HTTP status and what the SDK's client reads from it when `data` adds nothing (generated from the built
+package into [`vectors/rpc-codes.json`](vectors/rpc-codes.json)). A server MUST use these HTTP statuses. The SDK codes,
+with their outcome, category, wire code and retry rule, are in [errors.md](errors.md).
+
+<!-- generated:rpc-codes (npm run docs:vectors) -->
+
+| Code     | Name                | HTTP | Outcome         | Category          | Client code               |
+| -------- | ------------------- | ---- | --------------- | ----------------- | ------------------------- |
+| `4001`   | userRejected        | 500  | `not-submitted` | `user-rejected`   | `USER_REJECTED`           |
+| `4100`   | unauthorized        | 401  | `not-submitted` | `not-allowed`     | `POLICY_DENIED`           |
+| `4200`   | unsupportedMethod   | 500  | `not-submitted` | `invalid-input`   | `BACKEND_REFUSED`         |
+| `4900`   | disconnected        | 500  | `not-submitted` | `aborted`         | `SIGNING_ABORTED`         |
+| `4901`   | chainDisconnected   | 500  | `not-submitted` | `aborted`         | `BACKEND_REFUSED`         |
+| `-32700` | parseError          | 400  | `not-submitted` | `invalid-input`   | `BACKEND_REFUSED`         |
+| `-32600` | invalidRequest      | 400  | `not-submitted` | `invalid-input`   | `BACKEND_REFUSED`         |
+| `-32601` | methodNotFound      | 404  | `not-submitted` | `invalid-input`   | `BACKEND_REFUSED`         |
+| `-32602` | invalidParams       | 400  | `not-submitted` | `invalid-input`   | `INVALID_SIGNING_REQUEST` |
+| `-32603` | internalError       | 500  | `unknown`       | `unknown`         | `BACKEND_REFUSED`         |
+| `-32000` | invalidInput        | 400  | `not-submitted` | `invalid-input`   | `BACKEND_REFUSED`         |
+| `-32001` | resourceNotFound    | 500  | `not-submitted` | `unknown`         | `BACKEND_REFUSED`         |
+| `-32002` | resourceUnavailable | 500  | `unknown`       | `unknown`         | `LEDGER_OUTCOME_UNKNOWN`  |
+| `-32003` | transactionRejected | 500  | `rejected`      | `ledger-rejected` | `LEDGER_REJECTED`         |
+| `-32004` | methodNotSupported  | 500  | `not-submitted` | `invalid-input`   | `BACKEND_REFUSED`         |
+| `-32005` | limitExceeded       | 429  | `not-submitted` | `rate-limited`    | `RATE_LIMITED`            |
+
+<!-- /generated:rpc-codes -->
+
+## Vectors and conformance
+
+`npm run docs:vectors` writes these from real computation (the built server, `@canton-network/core-tx-hashing`,
+`node:crypto`); `npm run docs:vectors:check` fails CI when they drift.
+
+| File                                                                                                       | Holds                                                                        |
+| ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| [`vectors/conformance.json`](vectors/conformance.json)                                                     | The conformance configuration and test keys (public seeds).                  |
+| [`vectors/envelopes.json`](vectors/envelopes.json)                                                         | Requests and the TypeScript server's exact answers, every op and refusal.    |
+| [`vectors/binding-token.json`](vectors/binding-token.json)                                                 | An issued token, its MAC inputs, and the answer to each tampered submission. |
+| [`vectors/stable-ids.json`](vectors/stable-ids.json)                                                       | Operation IDs and Privy idempotency keys.                                    |
+| [`vectors/prepared-transactions.json`](vectors/prepared-transactions.json)                                 | Prepared transactions, recomputed hashes and metadata.                       |
+| [`vectors/ledger-fixtures/conformance.json`](vectors/ledger-fixtures/conformance.json)                     | A participant's canned prepare, execute and read answers.                    |
+| [`vectors/rpc-codes.json`](vectors/rpc-codes.json), [`vectors/error-codes.json`](vectors/error-codes.json) | The code tables.                                                             |
+
+Organization ticket v1 and external-ID / default-hint derivation vectors land with H3 (`test/vectors/`).
+
+**Conformance runner.** `node scripts/conformance.mjs <url>` drives the package's own browser provider and raw HTTP
+against a backend and prints each check with its basis: `real` (the server must compute it: configuration, envelope
+validation, the binding token's MAC and fields, tamper refusals, expiry, claim-once replay, idempotency-key reuse, a
+random account) or `fixture` (the ledger's answer or the Canton hash comes from the vectors). The server under test:
+
+- uses the configuration in `vectors/conformance.json`: audience `conformance.example`, network
+  `canton:conformance`, the secret given there, `ttlMs` 4000, the synchronizer given there, and
+  `Authorization: Bearer conformance-caller` as its only credential;
+- answers the ledger from `vectors/ledger-fixtures/conformance.json` (by command ID) and the Canton hash and
+  metadata from `vectors/prepared-transactions.json` (by the transaction's base64), or computes them;
+- runs its clock from the fixture epoch (`2026-01-01T00:00:00.000Z`) at the moment it starts, so the fixture
+  transactions' `preparationTime` stays inside the 5-minute skew window for 5 minutes.
+
+`npm run conformance:ts` runs it against the TypeScript server. `examples/conformance-python/` is a Python
+standard-library server written from this page, and CI runs the runner against both.
+
+## Grant negative tests
+
+The grant (M1) asks for these refusals to be tested. Each has a stable test today; the conformance runner checks the
+wire side of the first three against any backend.
+
+| Refusal                                    | Test file                                | Test name                                                                                                                                    | Conformance check               |
+| ------------------------------------------ | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| Wrong linked key                           | `test/unit/server/handler.test.ts`       | "createCantonPrivyServer end to end › refuses a key that is not linked to the caller's identity with 4100"                                   | (app policy: not on the wire)   |
+| Wrong linked key                           | `test/integration/index.test.ts`         | "server identity › rejects an unlinked key, and a missing identity"                                                                          |                                 |
+| Party fingerprint mismatch                 | `test/integration/index.test.ts`         | "server wallet resolution and onboarding › refuses a canton wallet whose address is not exactly its key's fingerprint, before any signature" | `envelope.fingerprint-mismatch` |
+| Payload substitution                       | `test/integration/cip103.test.ts`        | "CIP-0103 provider › refuses execute when a transport substitutes the prepared transaction"                                                  | `hash.substitution`             |
+| Payload substitution (participant's hash)  | `test/unit/server/prepared-hash.test.ts` | "refuses a participant's hash of another transaction (a substituted transaction)"                                                            | `hash.substitution`             |
+| Managed path without the authorization key | `test/integration/index.test.ts`         | "server wallet resolution and onboarding › refuses onboarding with no authorization key, creating no wallet and allocating nothing"          | (server wallet: in process)     |
+| Managed path without the authorization key | `test/integration/cip103.test.ts`        | "server provider › refuses a wallet with no authorization key, before Privy, without leaking it"                                             | (server wallet: in process)     |
+
+## Verified on DevNet
+
+Checked live on DevNet on 30 November 2026 (through apiv2 #1871):
+
+- A prepared operation expires in 5 minutes by default and in at most 24 hours. An organization transaction lives at
+  most 24 hours. A party or signers proposal (a Privy intent) lives at most 72 hours (`PRIVY_INTENT_MAX_TTL_MS`, with
+  30 seconds of clock skew), because Privy honours 72 hours and refuses 7 days.
+- `PRIVY_POLICY_DENIED`: Privy's policy refused. A synchronous raw sign answered HTTP 400, or an intent ended
+  `failed` with `action_result.status_code` 400. A provider rejects with `-32000`, `data.backendCode:
+"PRIVY_POLICY_DENIED"` and `category: "not-allowed"`. Not retryable.
+- A Privy HTTP 415 and a Privy HTTP 400 on intent creation are `INVALID_SIGNING_REQUEST` (category `schema` for the
+  415), never transient.
+- Not verified live yet: the reject JSON body, record-time tolerance near 24 hours, webhooks.

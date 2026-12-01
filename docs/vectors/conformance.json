@@ -1,0 +1,33 @@
+{
+  "description": "The configuration every canton-privy-rpc v1 conformance server uses, and the test keys (public seeds: test only). Start the server with its clock at `epoch`; the fixture transactions were prepared then.",
+  "epoch": "2026-01-01T00:00:00.000Z",
+  "audience": "conformance.example",
+  "networkId": "canton:conformance",
+  "secretUtf8": "canton-privy-rpc v1 conformance secret: public, test only",
+  "ttlMs": 4000,
+  "synchronizerId": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+  "authorization": "Bearer conformance-caller",
+  "keys": {
+    "alice": {
+      "seedHex": "0101010101010101010101010101010101010101010101010101010101010101",
+      "rawPublicKeyHex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+      "fingerprint": "1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+      "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a"
+    },
+    "bob": {
+      "seedHex": "0202020202020202020202020202020202020202020202020202020202020202",
+      "rawPublicKeyHex": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "publicKeyDer": "MCowBQYDK2VwAyEAgTl3Dqh9F19Wo1Rmw0x+zMuNipG07jeiXfYPW4/Js5Q=",
+      "fingerprint": "12206c63093c7592399520a55baa8bb65b4521684c1a3eedec63bf58c965177636f6",
+      "partyId": "bob::12206c63093c7592399520a55baa8bb65b4521684c1a3eedec63bf58c965177636f6"
+    },
+    "mallory": {
+      "seedHex": "0303030303030303030303030303030303030303030303030303030303030303",
+      "rawPublicKeyHex": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+      "publicKeyDer": "MCowBQYDK2VwAyEA7UkoxijRwsbq6QM4kFmVYSlZJzpcY/k2NsFGFKyHN9E=",
+      "fingerprint": "1220f1eb50536b284966234fcedb1b6ff727b3d8d0fa32a2690e72aa319954fd3045",
+      "partyId": "mallory::1220f1eb50536b284966234fcedb1b6ff727b3d8d0fa32a2690e72aa319954fd3045"
+    }
+  }
+}
