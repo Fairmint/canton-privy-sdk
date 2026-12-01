@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -10,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { STUBBED_PEERS, stubSource } from "./api-snapshot.mjs";
 import {
   ALLOWED_CORE_DEPENDENCIES,
   OPTIONAL_ENTRY_PEERS,
@@ -44,6 +46,22 @@ const OPTIONAL_ENTRY_EXPORTS = {
   "privy-node": [
     "createPrivyNodeServerWalletAdapter",
     "privyNodeAuthorizationKey",
+  ],
+  react: ["useCantonPrivy", "useConfirmQueue"],
+  expo: ["useCantonPrivy", "useConfirmQueue", "installCantonPrivyExpoCrypto"],
+};
+/** Extra checks an optional entry's smoke script runs once it loaded. */
+const OPTIONAL_ENTRY_CHECKS = {
+  expo: [
+    "// React Native: crypto without subtle. The installer fills SHA-256 and Ed25519 and is idempotent.",
+    "const getRandomValues = globalThis.crypto.getRandomValues.bind(globalThis.crypto);",
+    'Object.defineProperty(globalThis, "crypto", { value: { getRandomValues }, configurable: true, writable: true });',
+    "const first = module.installCantonPrivyExpoCrypto();",
+    'if (first.digest !== "installed" || first.ed25519 !== "installed") throw new Error(`installCantonPrivyExpoCrypto: ${JSON.stringify(first)}`);',
+    "const second = module.installCantonPrivyExpoCrypto();",
+    'if (second.digest !== "present" || second.ed25519 !== "present") throw new Error("installCantonPrivyExpoCrypto is not idempotent.");',
+    'const abc = Buffer.from(await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode("abc"))).toString("hex");',
+    'if (abc !== "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") throw new Error("SHA-256 is wrong.");',
   ],
 };
 const packOutput = execFileSync("npm", ["pack", "--json", "--silent"], {
@@ -157,14 +175,12 @@ try {
       '    "privyCantonWalletPublicKeyDer",',
       "  ],",
       "  browser: [",
+      '    "connectCantonPrivy",',
+      '    "userWallet",',
       '    "createCantonPrivyProvider",',
       '    "createCantonPrivyFetchTransport",',
+      '    "listCantonPrivyParties",',
       '    "onboardCantonPrivyParty",',
-      '    "isPrivyCantonEmbeddedWallet",',
-      '    "pickPrivyCantonWallet",',
-      '    "privyCantonEmbeddedWallets",',
-      '    "hasLinkedPrivyCantonEmbeddedWallet",',
-      '    "createCantonPrivyUserWallet",',
       '    "createCantonPrivySession",',
       '    "createCantonPrivyConfirmQueue",',
       '    "createPrivyIdentityTokenReader",',
@@ -239,6 +255,12 @@ try {
       '    "pickPrivySolanaWallet",',
       '    "hasLinkedSolanaEmbeddedWallet",',
       '    "cantonPrivyApprovalState",',
+      "    // One way to find and build the user wallet in 1.0: userWallet.",
+      '    "isPrivyCantonEmbeddedWallet",',
+      '    "pickPrivyCantonWallet",',
+      '    "privyCantonEmbeddedWallets",',
+      '    "hasLinkedPrivyCantonEmbeddedWallet",',
+      '    "createCantonPrivyUserWallet",',
       "  ],",
       "  server: [",
       '    "ensurePrivyManagedCantonSigner",',
@@ -344,10 +366,15 @@ try {
         "--package-lock=false",
         "--no-save",
         tarballPath,
-        ...peers.map((peer) => `${peer}@${pkg.devDependencies[peer]}`),
+        ...peers
+          .filter((peer) => !(peer in STUBBED_PEERS))
+          .map((peer) => `${peer}@${pkg.devDependencies[peer]}`),
       ],
       { cwd: smokeDir, stdio: "inherit" },
     );
+    for (const peer of peers.filter((name) => name in STUBBED_PEERS)) {
+      writeStubPackage(smokeDir, peer, STUBBED_PEERS[peer]);
+    }
     const script = `smoke-${entry}.mjs`;
     writeFileSync(
       join(smokeDir, script),
@@ -356,6 +383,7 @@ try {
         `for (const name of ${JSON.stringify(OPTIONAL_ENTRY_EXPORTS[entry] ?? [])}) {`,
         `  if (typeof module[name] !== "function") throw new Error(\`Missing ${entry} export \${name}.\`);`,
         "}",
+        ...(OPTIONAL_ENTRY_CHECKS[entry] ?? []),
         "",
       ].join("\n"),
     );
@@ -366,6 +394,26 @@ try {
 } finally {
   rmSync(smokeDir, { force: true, recursive: true });
   rmSync(tarballPath, { force: true });
+}
+
+/** Writes a stub of `name` into `cwd`'s node_modules: each subpath an ES module of {@link stubSource}. */
+function writeStubPackage(cwd, name, subpaths) {
+  const dir = join(cwd, "node_modules", ...name.split("/"));
+  rmSync(dir, { force: true, recursive: true });
+  mkdirSync(dir, { recursive: true });
+  const exports = {};
+  for (const subpath of Object.keys(subpaths)) {
+    const file = `${subpath === "." ? "index" : subpath.slice(2)}.js`;
+    exports[subpath] = `./${file}`;
+    writeFileSync(
+      join(dir, file),
+      stubSource(subpath === "." ? name : `${name}${subpath.slice(1)}`),
+    );
+  }
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({ name, version: "0.0.0-stub", type: "module", exports }),
+  );
 }
 
 /** `npm ls --omit=dev --all --json` of `cwd`; npm exits non-zero on tree problems but still prints the tree. */

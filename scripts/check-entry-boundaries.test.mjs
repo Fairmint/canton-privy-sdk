@@ -469,19 +469,34 @@ const goodPackage = () => ({
   peerDependencies: {
     "@fairmint/canton-node-sdk": ">=0.0.301 <0.1.0",
     "@privy-io/node": ">=0.42.0 <0.43.0",
-    "@privy-io/react-auth": ">=3.51.4 <4",
+    "@privy-io/react-auth": ">=3.52.1 <4",
+    // H4: the /react and /expo entries' peers.
+    react: ">=18.0.0 <20",
+    "@privy-io/expo": ">=0.80.0 <0.81.0",
+    "@noble/curves": ">=1.9.7 <2",
   },
   peerDependenciesMeta: {
     "@fairmint/canton-node-sdk": { optional: true },
     "@privy-io/node": { optional: true },
     "@privy-io/react-auth": { optional: true },
+    react: { optional: true },
+    "@privy-io/expo": { optional: true },
+    "@noble/curves": { optional: true },
   },
   devDependencies: {
     "@fairmint/canton-node-sdk": "0.0.301",
     "@privy-io/node": "0.42.0",
     "@privy-io/react-auth": "3.52.1",
+    react: "19.2.3",
+    "@privy-io/expo": "0.80.0",
+    "@noble/curves": "1.9.7",
   },
-  exports: { "./node-sdk": {}, "./privy-node": {} },
+  exports: {
+    "./node-sdk": {},
+    "./privy-node": {},
+    "./react": {},
+    "./expo": {},
+  },
 });
 
 test("the dependency policy accepts the core dependencies and an optional node-sdk peer", () => {
