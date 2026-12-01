@@ -646,6 +646,34 @@ describe("listPrivyCantonWallets", () => {
         ?.search.get("user_id"),
     ).toBe("did:privy:user1");
   });
+
+  it("lists by an authorization key in canonical form, and refuses a key that is not P-256 before any request", async () => {
+    const s = await setup();
+    const key = await generateP256KeyPair();
+    const unpadded = key.publicKey.replace(/=+$/u, "");
+    await expect(
+      listPrivyCantonWallets({
+        client: s.client,
+        owner: { publicKeyDer: unpadded },
+      }),
+    ).resolves.toEqual({ wallets: [] });
+    expect(
+      s.api
+        .calls("GET", /^\/v1\/wallets$/u)
+        .at(-1)
+        ?.search.get("authorization_key"),
+    ).toBe(key.publicKey);
+    const before = s.api.requests.length;
+    for (const publicKeyDer of ["", "not base64!", "AAAA", 42]) {
+      await expect(
+        listPrivyCantonWallets({
+          client: s.client,
+          owner: { publicKeyDer } as never,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_SIGNING_REQUEST" });
+    }
+    expect(s.api.requests).toHaveLength(before);
+  });
 });
 
 describe("createPrivyNodeOrganizationQuorum with key members", () => {

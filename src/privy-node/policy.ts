@@ -107,6 +107,18 @@ interface PolicyRequest {
   readonly context: { readonly keyQuorumId?: string };
 }
 
+/**
+ * Checks a caller's allow rule name, as `option`, before any request: within {@link MAX_PRIVY_POLICY_RULE_NAME} and
+ * distinct from the deny rule's name.
+ */
+export function allowRuleName(value: unknown, option: string): string {
+  const ruleName = boundedName(value, MAX_PRIVY_POLICY_RULE_NAME, option);
+  if (ruleName === DENY_EXPORT_RULE_NAME) {
+    throw invalid(`${option} must differ from the deny rule's name.`);
+  }
+  return ruleName;
+}
+
 function readPolicyRequest(
   options: CreatePrivyCantonPolicyOptions,
 ): PolicyRequest {
@@ -122,7 +134,7 @@ function readPolicyRequest(
   const ruleName =
     options.ruleName === undefined
       ? shortenName(name, MAX_PRIVY_POLICY_RULE_NAME)
-      : boundedName(options.ruleName, MAX_PRIVY_POLICY_RULE_NAME, "ruleName");
+      : allowRuleName(options.ruleName, "ruleName");
   if (ruleName === DENY_EXPORT_RULE_NAME) {
     throw invalid("ruleName must differ from the deny rule's name.");
   }

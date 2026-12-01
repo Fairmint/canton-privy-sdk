@@ -11,6 +11,7 @@ import {
   privyCantonWalletPublicKeyDer,
 } from "../core/privy-keys.js";
 import type { PrivyNodeClient } from "./client.js";
+import { p256PublicKeyDer } from "./key-quorum.js";
 import { isRecord, privyErrorStatus, privyFailure } from "./records.js";
 
 /** The most canton wallets one user may hold before the SDK stops reading Privy's listing. */
@@ -301,11 +302,9 @@ export async function listPrivyCantonWallets(
   } else if (
     isRecord(owner) &&
     "publicKeyDer" in owner &&
-    !("userId" in owner) &&
-    typeof owner.publicKeyDer === "string" &&
-    owner.publicKeyDer.trim()
+    !("userId" in owner)
   ) {
-    filter = { authorization_key: owner.publicKeyDer.trim() };
+    filter = { authorization_key: p256PublicKeyDer(owner.publicKeyDer) };
   } else {
     throw invalid("owner must be { userId } or { publicKeyDer }.");
   }

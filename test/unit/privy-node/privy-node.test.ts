@@ -2962,6 +2962,8 @@ describe("createPrivyNodeOrganizationQuorum", () => {
       { userIds: ["did:privy:alice", "alice"] },
       { policyRuleName: "x".repeat(51) },
       { policyRuleName: "" },
+      // The deny rule's name is refused before the quorum exists.
+      { policyRuleName: "Deny private key export" },
       { userIds: ["did:privy:alice", ""] },
       { userIds: [" did:privy:alice"] },
       { threshold: 0 },

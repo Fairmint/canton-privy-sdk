@@ -10,9 +10,9 @@ import {
   MAX_KEY_QUORUM_DISPLAY_NAME,
 } from "./key-quorum.js";
 import {
+  allowRuleName,
   createPrivyCantonPolicy,
   MAX_PRIVY_POLICY_NAME,
-  MAX_PRIVY_POLICY_RULE_NAME,
 } from "./policy.js";
 import { isRecord } from "./records.js";
 
@@ -147,11 +147,7 @@ export async function createPrivyNodeOrganizationQuorum(
       : {}),
   });
   if (input.policyRuleName !== undefined) {
-    boundedName(
-      input.policyRuleName,
-      MAX_PRIVY_POLICY_RULE_NAME,
-      "policyRuleName",
-    );
+    allowRuleName(input.policyRuleName, "policyRuleName");
   }
   const keyQuorum = await createPrivyKeyQuorum(quorumOptions);
   const { policyId } = await createPrivyCantonPolicy(
