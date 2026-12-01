@@ -114,6 +114,15 @@ reason? }`), whenever a policy step refused the request. The trace holds no call
   an opt-in `devnet-reference-localnet` job (LocalNet through `@fairmint/canton-dev-tools`, a headless smoke on both
   wirings).
 - Docs: `docs/ledger-clients.md`, `docs/cip-0103.md`, `docs/replay-stores.md` and `docs/devnet-funding.md`.
+- `examples/devnet-reference`: a party step's evidence row now carries an update ID, the topology transaction that
+  hosted the party (`scripts/topology-update.ts`: `POST /v2/updates` with the party's participant-authorization
+  topology events only, paged and bounded, through either wiring); the recorder confirms a party only with it.
+- `examples/devnet-reference`: `npm run smoke:localnet` runs the backend against a real participant on both wirings with
+  a local Ed25519 key: external party allocation (and the repeated allocation, `already-existed`), its topology update,
+  the party's synchronizers, a DevNet tap through `prepare` and `execute`, the same execute on a second instance
+  (refused by the ledger's deduplication) and a lost execute answer resolved from `/v2/commands/completions`. The
+  opt-in `devnet-reference-localnet` job runs it, keeps its output as an artifact, and now reaches Scan and the
+  registry at `scan.localhost:4000`.
 
 ### Protocol and semantics
 
