@@ -13,6 +13,7 @@ import { classifyLedgerFailure } from "../../internal/ledger-errors.js";
 import { checkPartyTopology } from "../party-topology.js";
 import { readSubmission } from "./authenticate.js";
 import type { BackendContext } from "./context.js";
+import { recordDecision, tracedStep } from "./decisions.js";
 import {
   CantonPrivyPartyRefusedError,
   causeData,
@@ -116,13 +117,15 @@ export async function allocateParty<TAuth>(
                 throw superseded;
               }
               try {
-                await assertActor(ctx, organization!, {
-                  caller: auth,
-                  account,
-                  action: "execute",
-                  kind: "party",
-                  operationId: operation.operationId,
-                });
+                await tracedStep(ctx, "organization.actor", () =>
+                  assertActor(ctx, organization!, {
+                    caller: auth,
+                    account,
+                    action: "execute",
+                    kind: "party",
+                    operationId: operation.operationId,
+                  }),
+                );
               } catch (error) {
                 refusal =
                   error instanceof CantonProviderError
@@ -337,6 +340,8 @@ export async function allocateThroughHook<TAuth>(
     }
     if (allocation === undefined) {
       input.progress.handedToLedger = true;
+      // The hook allowed the party: it handed it to the ledger.
+      recordDecision(ctx, "party.allocate");
       // The hook sees only a checked outcome; anything else rejects, and the backend answers "outcome unknown".
       allocation = Promise.resolve()
         .then(input.ledgerAllocate)
@@ -368,6 +373,10 @@ export async function allocateThroughHook<TAuth>(
   } catch (error) {
     if (allocation === undefined) {
       if (error instanceof CantonPrivyPartyRefusedError) {
+        recordDecision(ctx, "party.allocate", {
+          code: "DENIED",
+          reason: error.reason,
+        });
         throw fail(
           CODES.invalidInput,
           "Party not allowed.",
@@ -375,6 +384,7 @@ export async function allocateThroughHook<TAuth>(
           error,
         );
       }
+      recordDecision(ctx, "party.allocate", { code: "THREW" });
       throw fail(
         CODES.internalError,
         "The party allocation hook failed.",
@@ -387,6 +397,7 @@ export async function allocateThroughHook<TAuth>(
     open = false;
   }
   if (allocation === undefined) {
+    recordDecision(ctx, "party.allocate", { code: "INVALID" });
     throw fail(
       CODES.internalError,
       "The party allocation hook returned without allocating the party.",

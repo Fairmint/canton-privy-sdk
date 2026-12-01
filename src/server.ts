@@ -44,6 +44,9 @@ export type {
   CantonPrivyPartyAllowInput,
   CantonPrivyPartyAllocateInput,
   CantonPrivyPartyAllocatedEvent,
+  CantonPrivyPolicyDecision,
+  CantonPrivyPolicyRefusalCode,
+  CantonPrivyPolicyStep,
 } from "./core/policy-types.js";
 export {
   createInMemoryCantonPrivyRateLimiter,

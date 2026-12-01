@@ -25,6 +25,7 @@ import {
   partyRefusalData,
 } from "./errors.js";
 import { assertActor, currentSignersDigest } from "./organization-op.js";
+import { recordDecision, tracedStep } from "./decisions.js";
 import type { CantonPartyPort } from "./ports.js";
 import { resolveSynchronizer } from "./prepare.js";
 
@@ -124,12 +125,14 @@ export async function prepareParty<TAuth>(
       );
     }
     requestedTtlMs = organizationParam["ttlMs"] as number | undefined;
-    await assertActor(ctx, organization, {
-      caller: auth,
-      account,
-      action: "propose",
-      kind: "party",
-    });
+    await tracedStep(ctx, "organization.actor", () =>
+      assertActor(ctx, organization, {
+        caller: auth,
+        account,
+        action: "propose",
+        kind: "party",
+      }),
+    );
     // The signers it is proposed under: its allocation is refused once they change.
     signers = await currentSignersDigest(
       ctx,
@@ -144,6 +147,10 @@ export async function prepareParty<TAuth>(
     allowed = await party.allow({ caller: auth, account, partyHint });
   } catch (error) {
     if (error instanceof CantonPrivyPartyRefusedError) {
+      recordDecision(ctx, "party.allow", {
+        code: "DENIED",
+        reason: error.reason,
+      });
       throw fail(
         CODES.invalidInput,
         "Party not allowed.",
@@ -151,6 +158,7 @@ export async function prepareParty<TAuth>(
         error,
       );
     }
+    recordDecision(ctx, "party.allow", { code: "THREW" });
     throw fail(
       CODES.internalError,
       "The party policy failed.",
@@ -159,8 +167,10 @@ export async function prepareParty<TAuth>(
     );
   }
   if (allowed !== true) {
+    recordDecision(ctx, "party.allow", { code: "DENIED" });
     throw fail(CODES.invalidInput, "Party not allowed.");
   }
+  recordDecision(ctx, "party.allow");
   const synchronizerId = await resolveSynchronizer(ctx, undefined, []);
   let topology: Awaited<ReturnType<CantonPartyPort["generateTopology"]>>;
   try {

@@ -17,7 +17,9 @@ import {
   authenticateAccount,
   requireOrganizationMark,
 } from "./authenticate.js";
+import type { CantonPrivyPolicyDecision } from "../../core/policy-types.js";
 import type { BackendContext, Trace } from "./context.js";
+import { newTrace, refusedDecisions } from "./decisions.js";
 import { cantonPrivyRpcHttpStatus, notSubmitted } from "./errors.js";
 import { execute } from "./execute.js";
 import { ledgerApi } from "./ledger-api.js";
@@ -28,27 +30,36 @@ import { prepare } from "./prepare.js";
 
 /**
  * The backend's `handle` for one backend context: an async function named `handle` of length 3, the function the
- * backend returns as it is.
+ * backend returns as it is. `decisions` are the policy decisions taken before it (`policy.writes`), which start the
+ * request's trace.
  */
-export function createHandle<TAuth>(
-  ctx: BackendContext<TAuth>,
-): (
+export function createHandle<TAuth>(ctx: BackendContext<TAuth>): (
   body: unknown,
   auth: TAuth,
-  handleOptions?: { readonly signal?: AbortSignal },
+  handleOptions?: {
+    readonly signal?: AbortSignal;
+    readonly decisions?: readonly CantonPrivyPolicyDecision[];
+  },
 ) => Promise<CantonPrivyRpcResponse> {
   return async function handle(
     body: unknown,
     auth: TAuth,
-    handleOptions?: { readonly signal?: AbortSignal },
+    handleOptions?: {
+      readonly signal?: AbortSignal;
+      readonly decisions?: readonly CantonPrivyPolicyDecision[];
+    },
   ): Promise<CantonPrivyRpcResponse> {
     const { fail } = ctx;
-    const trace: Trace = {};
+    const trace = newTrace(handleOptions?.decisions);
+    // The request's own context: the policy steps record their answers on its trace.
+    const requestCtx: BackendContext<TAuth> = { ...ctx, trace };
     const signal = handleOptions?.signal;
     try {
       return {
         status: 200,
-        body: { result: await dispatch(ctx, body, auth, trace, signal) },
+        body: {
+          result: await dispatch(requestCtx, body, auth, trace, signal),
+        },
       };
     } catch (error) {
       const failure =
@@ -80,6 +91,7 @@ export function report<TAuth>(
   const cantonErrorId = failure.data?.["cantonErrorId"];
   const cause = ctx.causes.get(failure);
   const subject = ctx.subjectOf(auth);
+  const decisions = refusedDecisions(trace.decisions);
   ctx.emit({
     ...(trace.op !== undefined ? { op: trace.op } : {}),
     ...(trace.partyId !== undefined ? { partyId: trace.partyId } : {}),
@@ -90,6 +102,7 @@ export function report<TAuth>(
     ...(typeof cantonErrorId === "string" ? { cantonErrorId } : {}),
     ...(subject !== undefined ? { subject } : {}),
     ...(cause !== undefined ? { cause } : {}),
+    ...(decisions !== undefined ? { decisions } : {}),
   });
 }
 
