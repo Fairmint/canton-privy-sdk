@@ -532,6 +532,10 @@ Canton 3.5.10 by Digital Asset, the rest conformance fixtures) with their recomp
 - The browser transport has no deadline by default; `timeoutMs` bounds one call from dispatch to the answer. A call
   that runs out is aborted and is `-32603` with `data.transport: "timeout"`: it was sent, so a write's outcome is
   unknown.
+- The browser's config `GET` (`connectCantonPrivy`) has the same `timeoutMs`, from the start of the read (`getHeaders`
+  included) to the answer. It runs out as the same `-32603` with `data.transport: "timeout"` and `submitted: false`
+  (a read submits nothing), exactly as a read `POST` of `onboard` does. Concurrent callers share one read; each
+  caller's signal ends only its own wait, as an abort before dispatch.
 - A network failure before the request was sent is `-32603` with `transport: "network"` and `submitted: false`; after
   it was sent, without `submitted` (unknown).
 - An abort before dispatch is not submitted (`4900` when the provider disconnected).
