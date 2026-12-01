@@ -20,6 +20,16 @@ const server = await createCantonPrivyServer({
 
 ## The clients
 
+The options take one of two shapes, and the compiler refuses any other (the server checks the same at runtime):
+
+- **`ledgerApi` and `userId`** (`identityProviderId` optional, default `""`): the server builds its ledger and party
+  ports over the transport. You may replace one of them, `ledger` or `parties` (`parties: false` turns onboarding off),
+  but not both: then `ledgerApi` would serve nothing.
+- **`ledger`, your own `CantonLedgerPort`, with no `ledgerApi`, `userId` or `identityProviderId`**. Onboarding is
+  offered only with a party port in `parties`.
+
+There is no default transport: a URL and a token are always the application's to give.
+
 | Client                                             | How you pass it                                                                                               | Notes                                                                                                                                                                                          |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Built-in fetch transport                           | `ledgerApi: createLedgerApiFetch({ url, token })` (`/server`)                                                 | A minimal `fetch` transport, no client library. `token` returns the participant user's bearer token per request. It never retries.                                                             |

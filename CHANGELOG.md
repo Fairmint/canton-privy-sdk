@@ -46,8 +46,14 @@ README's organization section lists what was verified ("Verified on DevNet").
   devDependency, entry or compatibility script.
 - **`createCantonPrivyServer({ ledgerApi, userId })`**: pass any Ledger JSON API client with a `request` method. DA's
   `LedgerProvider` (`@canton-network/wallet-sdk`) fits as it is; `createLedgerApiFetch({ url, token })` is the built-in
-  one. The server builds its ledger and party ports over it; `ledger` and `parties` still replace them, and
+  one. The server builds its ledger and party ports over it; `ledger` or `parties` replaces one of them, and
   `parties: false` turns onboarding off. `identityProviderId` is optional.
+- **Breaking: `CantonPrivyServerOptions` is a union the compiler checks**: `{ ledgerApi, userId, identityProviderId? }`
+  with at most one of `ledger` and `parties`, or `{ ledger, parties? }` with no `ledgerApi`, `userId` or
+  `identityProviderId`. Any other shape is a type error, not only a runtime one; the runtime check stays for JavaScript
+  callers.
+- **Breaking: a `prepare` that sends the old single `command`** is refused by the ordinary parameter check (-32602,
+  `submitted: false`), with no message about reloading the page. `PROTOCOL_VERSION` stays 1.
 - **`CantonLedgerPortError` and `isCantonLedgerPortError`** (`/server`): what a transport or port throws (`status`,
   Canton's error fields, `outcomeUnknown`). The built-in ports map anything a transport throws into one, including
   DA's bare Canton error bodies.
@@ -114,6 +120,21 @@ reason? }`), whenever a policy step refused the request. The trace holds no call
   an opt-in `devnet-reference-localnet` job (LocalNet through `@fairmint/canton-dev-tools`, a headless smoke on both
   wirings).
 - Docs: `docs/ledger-clients.md`, `docs/cip-0103.md`, `docs/replay-stores.md` and `docs/devnet-funding.md`.
+- The built-in party port also confirms a 400 `INVALID_ARGUMENT` from `/v2/parties/external/allocate` through the
+  party lookup (`already-existed` when the party is there, hosted here; else the error stands): Canton's
+  `allocateExternalParty` rewrites `EXTERNAL_PARTY_ALREADY_EXISTS` into it, so a repeated allocation never answered
+  409 there.
+- `examples/devnet-reference`: a party step's evidence row now carries an update ID, the topology transaction that
+  hosted the party (`scripts/topology-update.ts`: `POST /v2/updates` with the party's participant-authorization
+  topology events only, paged and bounded, through either wiring); the recorder confirms a party only with it.
+- `examples/devnet-reference`: `npm run smoke:localnet` runs the backend against a real participant on both wirings with
+  a local Ed25519 key: external party allocation (and the repeated allocation, `already-existed`), its topology
+  update, the party's synchronizers, a DevNet tap through `prepare` and `execute`, the same execute on a second
+  instance (refused by the ledger's deduplication) and a lost execute answer resolved from `/v2/commands/completions`.
+  The opt-in `devnet-reference-localnet` job runs it, keeps its output as an artifact, and reaches Scan and the
+  registry at `scan.localhost:4000`. Every step passed on both wirings on LocalNet (CI run 46712740124, 1 December
+  2026).
+- Disclosed contracts may carry a token-standard registry's optional `debugPackageName`, `debugPayload` and `debugCreatedAt` (what DA's wallet-sdk passes through from a choice context, the DevNet tap's included). They are accepted and dropped, never sent to the ledger or shown in an approval; any other unknown key is still refused. Found by the first LocalNet run, where every wallet-sdk tap was refused as `disclosedContracts is invalid`.
 
 ### Protocol and semantics
 
