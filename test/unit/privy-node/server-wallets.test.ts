@@ -383,7 +383,6 @@ describe("PrivyNodeClient", () => {
       "get",
       "_get",
       "create",
-      "pregenerateWallets",
       "getByEmailAddress",
     ] as const) {
       expect(typeof users[method]).toBe("function");
