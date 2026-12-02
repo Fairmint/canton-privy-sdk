@@ -3,7 +3,7 @@
  * synchronizer (one v30 `PartyToParticipant` transaction in its `UntypedVersionedMessage`, and Canton's multi-hash of
  * it), so the SDK's backend can bind and recompute it as it does a participant's. Browser-safe (WebCrypto only).
  */
-import { TopologyTransaction } from "@canton-network/core-ledger-proto";
+import { v30_topology } from "@canton-network/core-ledger-proto";
 import { base64ToBytes, bytesToBase64 } from "../src/base64.js";
 
 /** The simulated participant every party is hosted on. */
@@ -56,8 +56,8 @@ export async function encodePartyTopology(input: {
   const key = base64ToBytes(input.publicKeyDer);
   const der =
     key.length === 32 ? Uint8Array.from([...ED25519_SPKI_PREFIX, ...key]) : key;
-  const data = TopologyTransaction.toBinary(
-    TopologyTransaction.create({
+  const data = v30_topology.TopologyTransaction.toBinary(
+    v30_topology.TopologyTransaction.create({
       operation: 1, // ADD_REPLACE
       serial: 1,
       mapping: {

@@ -10,6 +10,17 @@
   400 on DevNet).
 - The test fake Privy now refuses both requests the way DevNet does.
 
+### Changed: dependency upgrades
+
+- The devnet-reference example and the demo use `@fairmint/canton-node-sdk` 0.0.306 (was 0.0.301), which depends on
+  canton-protocol 0.3.1. The demo pins `@canton-network/core-ledger-proto` 1.19.0 and `core-tx-hashing` 2.0.0 (was
+  1.17.0 and 1.2.0), the versions canton-protocol pins; its simulated topology encoder takes `TopologyTransaction`
+  from core-ledger-proto 1.19.0's `v30_topology`. DA's `@canton-network/wallet-sdk` 1.7.0 (the latest) still pins
+  core-tx-hashing 1.2.0 and core-ledger-proto 1.17.0, so the demo and the example install those copies beside it.
+- Dev dependency `@canton-network/core-tx-visualizer` 2.0.0 (was 1.18.0), so one copy of core-ledger-proto and of
+  core-tx-hashing installs. The tests' topology multi-hash oracle now comes from core-tx-hashing (core-tx-visualizer
+  2.0.0 dropped it).
+
 ### Changed: transactions read back through canton-protocol 0.3.1
 
 - **Prepared transactions are read back with `@fairmint/canton-protocol` 0.3.1's `decodePreparedTransaction`** (was

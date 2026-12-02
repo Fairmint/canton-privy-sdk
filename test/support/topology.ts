@@ -1,13 +1,13 @@
 /**
  * A test-only encoder of external-party onboarding topology, byte for byte what a Canton 3.7 participant's
  * generate-topology returns (canonical proto3: fields ascending, defaults omitted, `usage` packed), with knobs to build
- * the variants the backend must refuse. The multi-hash comes from `@canton-network/core-tx-visualizer` (the oracle), not
- * from the code under test.
+ * the variants the backend must refuse. The multi-hash comes from `@canton-network/core-tx-hashing` (the oracle), not from
+ * the code under test.
  */
 import {
   computeMultiHashForTopology,
   computeSha256CantonHash,
-} from "@canton-network/core-tx-visualizer";
+} from "@canton-network/core-tx-hashing";
 import { base64ToBytes, bytesToBase64 } from "../../src/core/encoding.js";
 
 /** One encoded field: a varint, or a length-delimited value. */
@@ -164,7 +164,7 @@ export function encodePartyTopology(input: PartyTopologyInput): string {
   );
 }
 
-/** The oracle's multi-hash (`@canton-network/core-tx-visualizer`), lowercase hex. Distinct transactions only. */
+/** The oracle's multi-hash (`@canton-network/core-tx-hashing`), lowercase hex. Distinct transactions only. */
 export async function oracleMultiHashHex(
   transactionsBase64: readonly string[],
 ): Promise<string> {
