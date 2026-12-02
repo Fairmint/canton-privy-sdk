@@ -3,7 +3,8 @@
  * quorum of its members) whose members propose CNTN token actions, approve them by signature in their own browser,
  * and see them execute without refreshing (a Privy webhook route and a sweep cron). The browser page lives next to it.
  *
- * Routes (every one but the webhook needs the member's Privy access token and identity token):
+ * Routes, under `/api/organization` (every one but the webhook needs the member's Privy access token and identity
+ * token):
  *
  *   POST /proposals                         { action, submission }  propose a token action (client-built command)
  *   GET  /proposals/:id                                             its status (and executes it once approved)
@@ -12,13 +13,15 @@
  *   POST /proposals/:id/approve             { signature, timestamp } the caller's own approval, by signature
  *   POST /proposals/:id/reject                                      reject it at Privy; it never executes
  *   GET  /intents/mine                                              the proposals waiting for this member
- *   POST /privy/webhook                                             Privy's intent.* and wallet.* deliveries
+ *   POST /privy/webhook                                             Privy's intent.* and wallet.* deliveries (no base)
  *
  * and `sweep()`, which a cron runs every few minutes (here a timer).
  *
  * Environment: PRIVY_APP_ID, PRIVY_APP_SECRET, PRIVY_AUTHORIZATION_KEY (the app's P-256 key, PKCS#8 base64),
  * PRIVY_WEBHOOK_SECRET, PRIVY_POLICY_ID (the wallet's Privy policy: createPrivyCantonPolicy), CANTON_BINDING_SECRET
- * (32 bytes or more), LEDGER_API_URL and LEDGER_API_TOKEN (the participant's Ledger JSON API), LEDGER_USER_ID, ORGANIZATION (JSON: { partyHint, partyId, keyQuorum }), PORT.
+ * (32 bytes or more), LEDGER_API_URL and LEDGER_API_TOKEN (the participant's Ledger JSON API), LEDGER_USER_ID,
+ * ORGANIZATION (JSON: { partyHint, partyId, keyQuorum }), PORT (default 8787), PAGE_ORIGIN (the member page's origin,
+ * the only one CORS allows: default http://localhost:5173). See README.md.
  *
  * Every store here is in memory for brevity. A real app keeps tickets and the replay store in its database, shared by
  * every instance.
@@ -46,6 +49,11 @@ import {
   type PrivyKeyQuorumOwner,
 } from "@fairmint/canton-privy-sdk/server";
 import { PrivyClient } from "@privy-io/node";
+
+/** Where the member routes are served (the page's `VITE_ORG_API` is this server's origin plus this path). */
+const BASE = "/api/organization";
+/** The member page's origin: the only one CORS lets call the routes from a browser. */
+const PAGE_ORIGIN = process.env["PAGE_ORIGIN"] ?? "http://localhost:5173";
 
 function env(name: string): string {
   const value = process.env[name];
@@ -170,7 +178,10 @@ interface ProposeBody {
 
 async function route(request: Request, caller: Caller): Promise<Response> {
   const url = new URL(request.url);
-  const [, head, id, verb] = url.pathname.split("/");
+  if (!url.pathname.startsWith(`${BASE}/`)) {
+    return new Response(null, { status: 404 });
+  }
+  const [, head, id, verb] = url.pathname.slice(BASE.length).split("/");
   const members = org(caller);
   if (request.method === "POST" && head === "proposals" && id === undefined) {
     const body = (await request.json()) as ProposeBody;
@@ -281,15 +292,51 @@ export async function sweep(): Promise<void> {
 
 const authenticate = verifyPrivyRequest({ client: privy });
 
+/** CORS for the member page: its origin only, with the two Privy token headers it sends. */
+function cors(request: Request, response: Response): Response {
+  if (request.headers.get("origin") !== PAGE_ORIGIN) return response;
+  const headers = new Headers(response.headers);
+  headers.set("access-control-allow-origin", PAGE_ORIGIN);
+  headers.set("vary", "origin");
+  return new Response(response.body, { status: response.status, headers });
+}
+
 /** One request: the webhook route, or a member's route. Errors carry their safe fields only. */
 export async function handle(request: Request): Promise<Response> {
-  try {
-    if (new URL(request.url).pathname === "/privy/webhook") {
-      return await webhook(request);
+  if (new URL(request.url).pathname === "/privy/webhook") {
+    return answer(() => webhook(request));
+  }
+  // The browser's preflight carries no token: it is answered before authentication, for the page's origin only.
+  if (request.method === "OPTIONS") {
+    if (request.headers.get("origin") !== PAGE_ORIGIN) {
+      return new Response(null, { status: 403 });
     }
-    const verified = await authenticate(request);
-    if (verified === null) return new Response(null, { status: 401 });
-    return await route(request, { userId: verified.subject });
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "access-control-allow-origin": PAGE_ORIGIN,
+        "access-control-allow-methods": "GET, POST",
+        "access-control-allow-headers":
+          "authorization, privy-id-token, content-type",
+        "access-control-max-age": "600",
+        vary: "origin",
+      },
+    });
+  }
+  return cors(
+    request,
+    await answer(async () => {
+      const verified = await authenticate(request);
+      if (verified === null) return new Response(null, { status: 401 });
+      return route(request, { userId: verified.subject });
+    }),
+  );
+}
+
+/** Runs one route; a failure is answered with its safe fields only. */
+async function answer(run: () => Promise<Response>): Promise<Response> {
+  try {
+    return await run();
   } catch (error) {
     const safe = toSafeCantonPrivyError(error);
     const status = !isCantonPrivyError(error)

@@ -44,14 +44,15 @@ export interface CantonRegistryChoiceContext {
 }
 
 /**
- * What {@link buildCntnRegistryCommand} builds, by `action` (a CNTN token action). `partyId` is the organization's or
+ * What {@link buildCntnRegistryCommand} builds, by `type` (a CNTN token action, named as `CantonTokenActionRequest`
+ * names it, so a proposal's `action` and its `submission` read alike). `partyId` is the organization's or
  * holder's own party, which the command acts as: the transfer's sender, the burn's holder, the preapproval's receiver
  * or withdrawing actor. A choice that takes the registry's context needs `choiceContext`; the others take none.
  * `requestedAt` defaults to now.
  */
 export type BuildCntnRegistryCommandOptions =
   | {
-      readonly action: "transfer";
+      readonly type: "transfer";
       readonly partyId: string;
       /** The registry's transfer factory. */
       readonly factoryId: string;
@@ -68,7 +69,7 @@ export type BuildCntnRegistryCommandOptions =
       readonly choiceContext: CantonRegistryChoiceContext;
     }
   | {
-      readonly action:
+      readonly type:
         | "transfer.accept"
         | "transfer.reject"
         | "transfer.withdraw"
@@ -78,12 +79,12 @@ export type BuildCntnRegistryCommandOptions =
       readonly choiceContext: CantonRegistryChoiceContext;
     }
   | {
-      readonly action: "mintOffer.reject";
+      readonly type: "mintOffer.reject";
       readonly contractId: string;
       readonly reason: string;
     }
   | {
-      readonly action: "burn.request";
+      readonly type: "burn.request";
       readonly partyId: string;
       /** The registry's allocation factory. */
       readonly factoryId: string;
@@ -97,9 +98,9 @@ export type BuildCntnRegistryCommandOptions =
       readonly executeBefore: Date;
       readonly choiceContext: CantonRegistryChoiceContext;
     }
-  | { readonly action: "burn.cancel"; readonly contractId: string }
+  | { readonly type: "burn.cancel"; readonly contractId: string }
   | {
-      readonly action: "preapproval.create";
+      readonly type: "preapproval.create";
       readonly partyId: string;
       /** DA's operator party, the preapproval's observer. */
       readonly operator: string;
@@ -108,7 +109,7 @@ export type BuildCntnRegistryCommandOptions =
       readonly instrumentIds: readonly string[];
     }
   | {
-      readonly action: "preapproval.remove";
+      readonly type: "preapproval.remove";
       readonly partyId: string;
       readonly contractId: string;
     };
@@ -130,14 +131,14 @@ const invalid = (message: string) =>
  * with more than 10 places, a burn reference with personal data), is `INVALID_SIGNING_REQUEST`.
  *
  * ```ts
- * const submission = buildCntnRegistryCommand({ action: "mintOffer.accept", contractId, choiceContext });
+ * const submission = buildCntnRegistryCommand({ type: "mintOffer.accept", contractId, choiceContext });
  * ```
  */
 export function buildCntnRegistryCommand(
   options: BuildCntnRegistryCommandOptions,
 ): CntnRegistrySubmission {
   if (!isRecord(options as unknown)) {
-    throw invalid("buildCntnRegistryCommand takes { action, ... }.");
+    throw invalid("buildCntnRegistryCommand takes { type, ... }.");
   }
   try {
     // One read of every option: a getter that answers differently on a second read changes nothing built or said.
@@ -146,7 +147,7 @@ export function buildCntnRegistryCommand(
     const read = parseCantonTokenCommand(command);
     if (
       read === null ||
-      read.action !== snapshot.action ||
+      read.action !== snapshot.type ||
       !actsAs(read, snapshot)
     ) {
       // Never the caller's action: only one the reader accepted is named.
@@ -172,7 +173,7 @@ function buildCommand(options: BuildCntnRegistryCommandOptions): {
   command: Cip103Command;
   context?: CantonRegistryChoiceContext;
 } {
-  switch (options.action) {
+  switch (options.type) {
     case "transfer": {
       const { choiceContext: context } = options;
       return {
@@ -206,7 +207,7 @@ function buildCommand(options: BuildCntnRegistryCommandOptions): {
     case "transfer.accept":
     case "transfer.reject":
     case "transfer.withdraw": {
-      const verb = options.action.slice("transfer.".length);
+      const verb = options.type.slice("transfer.".length);
       return {
         context: options.choiceContext,
         command: exercise(
@@ -297,7 +298,7 @@ function buildCommand(options: BuildCntnRegistryCommandOptions): {
         ),
       };
     default:
-      throw invalid("action must be a CNTN token action.");
+      throw invalid("type must be a CNTN token action.");
   }
 }
 
@@ -373,23 +374,20 @@ function actsAs(
   switch (read.action) {
     case "transfer":
       return (
-        options.action === "transfer" &&
+        options.type === "transfer" &&
         read.sender === options.partyId &&
         read.memo === options.memo
       );
     case "burn.request":
-      return (
-        options.action === "burn.request" && read.holder === options.partyId
-      );
+      return options.type === "burn.request" && read.holder === options.partyId;
     case "preapproval.create":
       return (
-        options.action === "preapproval.create" &&
+        options.type === "preapproval.create" &&
         read.receiver === options.partyId
       );
     case "preapproval.remove":
       return (
-        options.action === "preapproval.remove" &&
-        read.actor === options.partyId
+        options.type === "preapproval.remove" && read.actor === options.partyId
       );
     default:
       return true;

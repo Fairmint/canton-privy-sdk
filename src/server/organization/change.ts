@@ -45,16 +45,14 @@ import {
 } from "../managed/wallet.js";
 import {
   type AdapterApproval,
-  approvalAttribution,
-  assertApproverSigned,
   assertApproverUnsigned,
   bindApprovalCredential,
   type CantonPrivyOrganizationApproval,
+  type RetainApproval,
   serializeApproval,
 } from "./approval.js";
 import {
   approvalCounts,
-  authorizeAtPrivy,
   callIntentAdapter,
   callIntentAdapterRaw,
   type IntentAdapterMethod,
@@ -66,8 +64,8 @@ import {
   organizationSpec,
   hookApprover,
   readSignersApproval,
-  attributeLostWalletApproval,
-  refuseMisattributedWalletApproval,
+  authorizeWalletApproval,
+  refuseFinalSignatureApproval,
   refuseUncheckedApproval,
   requireFoundWallet,
   sameQuorum,
@@ -296,7 +294,9 @@ export type ApproveCantonPrivyOrganizationChangeOptions =
  * `authorizeActor` is asked for `approve` before Privy is asked anything; the intent is read and must be exactly the
  * ticket's change (`SIGNER_PARTY_MISMATCH` otherwise) before the approval is counted. A signature approval Privy counts
  * as another member's than its `userId` is refused (`APPROVAL_ATTRIBUTION_MISMATCH`, the intent rejected while
- * pending); one that met the threshold was already applied by Privy itself, which the SDK cannot undo.
+ * pending). Privy applies the change itself once the threshold is met, so a signature approval that could meet it is
+ * refused before Privy is asked (`INVALID_SIGNING_REQUEST`, outcome `not-submitted`): the final approval is a token or
+ * the app's key, which the SDK binds to its member before relay.
  */
 export async function approveCantonPrivyOrganizationChange(
   options: ApproveCantonPrivyOrganizationChangeOptions,
@@ -327,7 +327,7 @@ export async function approveCantonPrivyOrganizationChange(
     signal,
   );
   // One approval of the intent at a time in this process, so Privy's answer differs from this read by it alone.
-  const record = await serializeApproval(ticket.intentId, async () => {
+  const record = await serializeApproval(ticket.intentId, async (retain) => {
     const current = await readChangeIntent(ctx, ticket, signal);
     if (
       current.status !== "pending" ||
@@ -336,7 +336,7 @@ export async function approveCantonPrivyOrganizationChange(
       return current;
     }
     await refuseUncheckedApproval(ctx, current, "change");
-    return countChangeApproval(ctx, ticket, approval, current, signal);
+    return countChangeApproval(ctx, ticket, approval, current, signal, retain);
   });
   return changeStatus(ctx, ticket, record, signal);
 }
@@ -348,10 +348,13 @@ async function countChangeApproval(
   approval: ReturnType<typeof readSignersApproval>,
   current: PrivyChangeIntentRecord,
   signal: AbortSignal | undefined,
+  retain: RetainApproval,
 ): Promise<PrivyIntentRecord> {
   if (!("authorizationKey" in approval)) {
     assertApproverUnsigned(current, approval.approver);
   }
+  // Privy applies the change itself once the threshold is met: a signature that could meet it is refused unrelayed.
+  refuseFinalSignatureApproval(current, ticket.from, approval);
   // Privy holds `from` now, and the wallet is the ticket's, before the approval is counted.
   const resolved = await resolveManagedWallet(ctx.spec, {
     allowCreate: false,
@@ -377,49 +380,16 @@ async function countChangeApproval(
     }
     approver = { authorizationKeyRef: resolved.authorizationKeyRef };
   }
-  let record: PrivyIntentRecord;
-  try {
-    record = await authorizeAtPrivy(signal, "wallet", async () => {
-      const answer = await callIntentAdapter(
-        () =>
-          ctx.adapter.authorizeIntent!.call(ctx.spec.privy, {
-            intentId: ticket.intentId,
-            ...approver,
-            ...(signal ? { signal } : {}),
-          }),
-        signal,
-        "Privy could not record the approval.",
-        "wallet",
-      );
-      if (!("authorizationKey" in approval)) {
-        assertApproverSigned(answer, approval.approver, "wallet");
-      }
-      return answer;
-    });
-  } catch (error) {
-    // The answer is lost: Privy may have counted the approval all the same. Attributed from a fresh read.
-    if ("authorizationKey" in approval) throw error;
-    return attributeLostWalletApproval(
-      ctx,
-      ticket.intentId,
-      current,
-      approval.approver,
-      () => readChangeIntent(ctx, ticket, undefined),
-      error,
-      "change",
-    );
-  }
-  if (
-    !("authorizationKey" in approval) &&
-    approvalAttribution(current, record, approval.approver) === "mismatch"
-  ) {
-    return refuseMisattributedWalletApproval(
-      ctx,
-      ticket.intentId,
-      record,
-      "change",
-    );
-  }
+  const record = await authorizeWalletApproval(ctx, {
+    intentId: ticket.intentId,
+    before: current,
+    approval,
+    adapter: approver,
+    reread: () => readChangeIntent(ctx, ticket, undefined),
+    subject: "change",
+    signal,
+    retain,
+  });
   return record;
 }
 

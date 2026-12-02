@@ -57,7 +57,9 @@ made. The SDK reads the command with `parseCantonTokenCommand` and refuses it be
 A raw `{ kind: "transaction", submission }` (no `action`, 1 to 8 commands, one transaction: all of them execute or
 none) is for the app's own templates. It is judged by the server's command policy only, about every command, at prepare
 and again at execute; nine or more are `INVALID_SIGNING_REQUEST`. A CNTN command among them is refused: propose it as
-its action, on its own (an action proposal is always exactly one command). The member's browser check
+its action, on its own (an action proposal is always exactly one command). So is any command that names a token
+template or choice in a form the SDK does not read (its template by package ID, or an argument of another shape):
+`SUBMISSION_MISMATCH`, and a ticket carrying one is refused at `status` and `approve` too. The member's browser check
 (`verifyCantonPrivyOrganizationTicket`) returns every command the transaction performs, in order, as `commands`.
 
 Accepting a CNTN mint offer with node-sdk (`wallet.prepare` comes with node-sdk's next release):
@@ -95,7 +97,7 @@ const ticket = await org.propose({
   kind: "transaction",
   action: { type: "mintOffer.accept", contractId: mintOfferCid },
   submission: buildCntnRegistryCommand({
-    action: "mintOffer.accept",
+    type: "mintOffer.accept",
     contractId: mintOfferCid,
     choiceContext, // { choiceContextData: { values }, disclosedContracts }
   }),
@@ -385,16 +387,18 @@ attached a policy that allows it (`exportPrivyCantonKey`, [Exporting a key](reco
 `approve(ticket, approval)` takes one member's approval. Each binds the approval to the member the actor hook judges,
 but not at the same moment:
 
-| Approval                                         | Who signs                                              | What crosses the network     | Bound to the named member                                                                            |
-| ------------------------------------------------ | ------------------------------------------------------ | ---------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `{ userId, signature, timestamp }` (recommended) | a member, in their browser                             | a signature over one request | after relay: Privy's intent must show exactly that member newly signed, else the proposal is refused |
-| `{ userId, jwt, mfaToken? }`                     | Privy, with the member's key exchanged for their token | the member's access token    | before relay: the token is verified locally to name `userId`, and is never relayed otherwise         |
-| `{ authorizationKey: true }`                     | the app's key, when it is a quorum member              | nothing                      | the app's own key                                                                                    |
+| Approval                                         | Who signs                                              | What crosses the network     | Bound to the named member                                                                                                                                                                         |
+| ------------------------------------------------ | ------------------------------------------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{ userId, signature, timestamp }` (recommended) | a member, in their browser                             | a signature over one request | after relay: Privy's intent must show exactly that member newly signed, else the proposal is refused. Not taken as the final approval of a signers or wallet/policy change (refused before relay) |
+| `{ userId, jwt, mfaToken? }`                     | Privy, with the member's key exchanged for their token | the member's access token    | before relay: the token is verified locally to name `userId`, and is never relayed otherwise                                                                                                      |
+| `{ authorizationKey: true }`                     | the app's key, when it is a quorum member              | nothing                      | the app's own key                                                                                                                                                                                 |
 
 Prefer signatures. A member's Privy access token alone lets whoever holds it raw-sign with every Canton wallet that
 member owns (Privy's only other gate on that exchange is an `Origin` header, which a server can set), so relaying
 tokens hands the app's server the members' signing power. A signature signs one request for one intent, within 5
-minutes.
+minutes. The browser sends only `{ signature, timestamp }`; the server sets `userId` from the member's verified session
+(`verifyPrivyRequest`'s `subject`), never from the request body, since the actor hook judges that user ID before Privy
+counts the signature.
 
 By signature: the server hands the browser `org.approvalRequest(ticket)`; the browser checks the ticket against the
 intent it reads from Privy, shows what it does, signs, and relays only the member's user ID, the signature and its
@@ -451,14 +455,18 @@ Privy refuses a signature more than 5 minutes from its clock: sign and relay bef
     operation while any of its holds is undecided (`STATE_CONFLICT`, retryable, outcome `not-submitted`, from
     `status`, `resumeByIntent` and the sweep), on every instance, and for good once a mismatch was recorded. After
     Privy answered (or, when its answer was lost or the caller aborted, after reading the intent again, detached from
-    the caller's signal), the SDK releases the hold (exactly the named member, or nobody, was newly counted) or, on a
+    the caller's signal, once the request itself settled: the held approval's request is not given the caller's
+    signal, and an abort while it is still at Privy is thrown at once and decided in the background afterwards), the
+    SDK releases the hold (exactly the named member, or nobody, was newly counted) or, on a
     mismatch, rejects a still-pending intent at Privy (a failing reject is tolerated) and has the backend record the
     mismatch and close the operation (`close` with `reason: "attribution-mismatch"`; it needs the hold, asks no actor
     hook and does not depend on the caller's signal). So it never executes or allocates through the SDK, even when
     that approval met the threshold: Privy's signature comes back to the SDK, which never submits it. Outcome
     `not-submitted`, also when the close failed (`closed: false`: the undecided hold keeps the operation from
     executing until it expires); `unknown` only when the operation had already been closed or submitted before the
-    hold. A hold the SDK could not decide (Privy's answer lost and the intent unreadable) keeps the operation from
+    hold. Until an aborted approval's request settled and its hold was decided, no other approval of the intent
+    through that server process starts (see the serialization below). A hold the SDK could not decide (Privy's
+    answer lost and the intent unreadable) keeps the operation from
     executing until it expires: propose it again. Signature approvals of a transaction or party need the replay
     store's `isClaimed` (the in-memory store has it); without it they are refused before relay, outcome
     `not-submitted`, and token approvals still work. A member may relay 4 signature approvals per operation;
@@ -466,14 +474,29 @@ Privy refuses a signature more than 5 minutes from its clock: sign and relay bef
     caller's signal. While that reject has not succeeded, the server process remembers the intent and refuses every
     later approval of it (trying the reject again first), so no correct approval is counted on top of the
     misattributed one; another process does not know, so reject the intent yourself when the error says it is still
-    pending. Privy applies these changes itself when the threshold is met, so a misattributed approval that met it has
-    already been applied, and the SDK can only report it (`intentStatus: "executed"`, outcome `unknown`). This is the
-    residual limitation: review the signers, and use token approvals where the hook must bind the final approver of a
-    change.
-    When Privy's answer is lost (a failure, an unparsable answer, or the caller's abort once the request may have
-    left), the SDK reads the intent again, detached from the caller's signal, and attributes the approval the same
-    way: nobody or exactly the named member newly counted throws the lost answer (outcome `unknown`), anyone else
-    rejects a still-pending intent (`APPROVAL_ATTRIBUTION_MISMATCH`). When that read fails too, the approval is
+    pending. Privy applies these changes itself when the threshold is met, with nothing coming back to the SDK first,
+    so an attribution after relay could only report a misattributed final approval, never stop it. The SDK therefore
+    never relays a signature that could be the final approval: before relaying one, it counts the current members'
+    approvals in the intent it just read (canonically, every quorum Privy lists, nested ones included, each member
+    once, never a non-member) against the current quorum's threshold. When this approval would reach it, when one
+    more approval would meet any threshold Privy itself reports, or when the count cannot be determined, the approval
+    is refused before Privy is asked (`INVALID_SIGNING_REQUEST`, outcome `not-submitted`): the final approval of a
+    signers or wallet/policy change must be a token or `{ authorizationKey: true }`, which the SDK binds to its member
+    before relay. The same member may approve again with a token. Earlier signatures are still relayed and attributed
+    after relay as above, and a misattributed one is caught while the change is pending, so it is rejected and never
+    applied. Transactions and parties are unaffected: Privy's signature comes back to the SDK, which holds the
+    operation. Counting and relaying run inside the per-process serialization below, so the count sees every approval
+    through this process; an approval counted meanwhile through another instance or at Privy directly can still make a
+    relayed signature the final one, which the SDK then reports (`intentStatus: "executed"`, outcome `unknown`).
+    Route the approvals of one organization to a single instance, as below, to close that race too.
+    When Privy's answer is lost (a failure or an unparsable answer), the SDK reads the intent again, detached from
+    the caller's signal, and attributes the approval the same way: nobody or exactly the named member newly counted
+    throws the lost answer (outcome `unknown`), anyone else rejects a still-pending intent
+    (`APPROVAL_ATTRIBUTION_MISMATCH`). A signature approval's request is not given the caller's signal: when the
+    caller aborts while it is still at Privy, the abort is thrown at once (outcome `unknown`), and the read and
+    attribution run in the background only once the request settled, never before (a read showing nobody new while
+    Privy may still count the signature proves nothing). Until then the approval is remembered as unattributed, and
+    no other approval of the intent through that server process starts. When that read fails too, the approval is
     refused with outcome `unknown`, and the server process remembers the intent as read before it: the next approval
     of the intent through that process first compares it with the intent as read then, and on any other member newly
     signed (including one who approved through another instance or at Privy meanwhile, which cannot be told apart:
@@ -485,7 +508,14 @@ Privy refuses a signature more than 5 minutes from its clock: sign and relay bef
 
 For a user approval, check the member is the caller. A member approves once: naming a member who already signed is
 `STATE_CONFLICT` before Privy is asked. Approvals of one intent are serialized in each server process, so the
-before-and-after comparison sees only this approval. They are not serialized across processes or instances: two
+before-and-after comparison sees only this approval. A signature approval whose caller aborted while its request was
+still at Privy keeps that serialization held (the caller still gets its abort at once) until the request settled and
+the approval was attributed (the hold decided, or the mismatch handled), so another member's approval is never counted
+in between: a correct late signature is not closed as misattributed, and a misattributed one is never applied
+unreported. The wait is bounded by the signature's validity: Privy refuses a signature more than 5 minutes from its
+`timestamp`, so a request that never settles holds the intent's approvals only until `timestamp` plus 6 minutes (a
+minute for clock skew), and the attribution after it for at most one more minute; then it is attributed from a fresh
+read and the next approval runs. They are not serialized across processes or instances: two
 approvals of one intent racing on different instances (whether by mistake or by a member approving at the same moment
 on purpose) can show two new members, and a signature approval that sees two is refused as a mismatch (fail safe). The
 proposal is then rejected at Privy, or, once the threshold was met, closed for good: a transaction both members
@@ -495,7 +525,7 @@ instance, or queue them, when that matters.
 A signers change has no browser helper yet: `signCantonPrivyOrganizationApproval` takes a transaction or party
 proposal's `verifyCantonPrivyOrganizationTicket` result and refuses a signers change's `PATCH` request. Approve a
 signers change with `{ userId, jwt, mfaToken? }`, `{ authorizationKey: true }` or a signature made with Privy's own
-`generateAuthorizationSignature` over `approvalRequest(ticket)` on the server.
+`generateAuthorizationSignature` over `approvalRequest(ticket)` on the server (not for its final approval, above).
 
 ## An organization backend over HTTP
 

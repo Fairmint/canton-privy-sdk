@@ -411,8 +411,8 @@ Every wallet kind runs the same two calls against the backend.
 **Prepare** (`prepare` on the wire):
 
 1. The server authenticates the caller and asks `policy.writes`, then `policy.account`.
-2. `policy.commands` checks the commands (1 to 8, prepared in order as one transaction; an organization operation
-   carries exactly one) and disclosed contracts. A refusal never reaches the ledger.
+2. `policy.commands` checks the commands (1 to 8, prepared in order as one transaction; an organization's action
+   proposal carries exactly one, its raw submission 1 to 8) and disclosed contracts. A refusal never reaches the ledger.
 3. The server asks the participant to prepare, with `actAs` the caller's party and `readAs` `[]`.
 4. It recomputes the prepared transaction's hash from its bytes and refuses a mismatch. It checks the party, command ID,
    synchronizer and times.

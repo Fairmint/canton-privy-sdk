@@ -17,7 +17,8 @@ import { createRoot } from "react-dom/client";
 
 import { loadProposal, verifyProposal, type VerifiedProposal } from "./verify";
 
-const API = import.meta.env.VITE_ORG_API ?? "/api/organization";
+const API =
+  import.meta.env.VITE_ORG_API ?? "http://localhost:8787/api/organization";
 const APP_ID = import.meta.env.VITE_PRIVY_APP_ID ?? "";
 const PARTICIPANT_UID = import.meta.env.VITE_PARTICIPANT_UID;
 // The organization this page approves for, from the page's own configuration: the server's word is never trusted.
@@ -71,30 +72,43 @@ function Approval() {
 
   async function approve() {
     if (!proposal || !user) return;
-    // Signs only the request verifyProposal accepted (the intent read from Privy, over the verified hash), with the
-    // member's own key. The helper checks it against `verified` again. The server takes the member from the verified
-    // session, never the body, and the SDK checks Privy counted exactly that member, so only { signature, timestamp }
-    // is sent.
-    const { signature, timestamp } = await signCantonPrivyOrganizationApproval({
-      request: proposal.approvalRequest,
-      verified: proposal.check,
-      userId: user.id,
-      generateAuthorizationSignature,
-    });
-    const response = await fetch(
-      `${API}/proposals/${encodeURIComponent(proposalId)}/approve`,
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          ...(await headers((await getAccessToken()) ?? "")),
+    // One attempt per verified request: whatever happens next, it is not signed again without loading it again.
+    const verified = proposal;
+    setProposal(null);
+    try {
+      // Signs only the request verifyProposal accepted (the intent read from Privy, over the verified hash), with the
+      // member's own key. The helper checks it against `verified` again, and throws once the request no longer
+      // matches it or Privy's 5-minute window (`signBeforeMs`) has passed. The server takes the member from the
+      // verified session, never the body, and the SDK checks Privy counted exactly that member, so only
+      // { signature, timestamp } is sent.
+      const { signature, timestamp } =
+        await signCantonPrivyOrganizationApproval({
+          request: verified.approvalRequest,
+          verified: verified.check,
+          userId: user.id,
+          generateAuthorizationSignature,
+        });
+      const response = await fetch(
+        `${API}/proposals/${encodeURIComponent(proposalId)}/approve`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(await headers((await getAccessToken()) ?? "")),
+          },
+          body: JSON.stringify({ signature, timestamp }),
         },
-        body: JSON.stringify({ signature, timestamp }),
-      },
-    );
-    setStatus(
-      response.ok ? "Approved." : `Server answered ${response.status}.`,
-    );
+      );
+      setStatus(
+        response.ok ? "Approved." : `Server answered ${response.status}.`,
+      );
+    } catch (error) {
+      // An expired or changed request, a cancelled Privy prompt or a failed request: load and verify again.
+      setLines([]);
+      setStatus(
+        `Not approved: ${error instanceof Error ? error.message : "unknown"}. Load and verify again.`,
+      );
+    }
   }
 
   if (!ready) return <p>Loading</p>;

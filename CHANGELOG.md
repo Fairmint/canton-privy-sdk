@@ -378,13 +378,25 @@ userId, credential: "token" | "signature" }`, never the token or signature). Sig
   `unknown` only when the operation was claimed before the hold). Hold, release, close and reject run detached from
   the caller's signal, and a lost Privy answer is decided by reading the intent again. **Breaking:** signature
   approvals of a transaction or party need the replay store's `isClaimed` (refused before relay otherwise). A signers
-  or wallet/policy change Privy applies itself at the threshold, so a misattributed final approval of one stays
-  applied (residual limitation, documented); a pending one whose reject failed is remembered per process, which
+  or wallet/policy change Privy applies itself at the threshold, so its final approval is never a signature (below);
+  a pending one whose misattributed approval could not be rejected is remembered per process, which
   refuses later approvals of it after trying the reject again. Approvals of one intent are serialized per process; a
   race across processes that shows more than one new member is refused as a mismatch and closes the proposal (fail
   safe; docs say to route one organization's approvals to one instance or queue them). Docs:
   relaying a member's access token hands the server raw-sign power over all of that member's Canton wallets (Privy's
   only other gate is an `Origin` header): prefer signatures.
+- **Breaking: the final approval of a signers or wallet/policy change is a token or the app's key.** Privy applies
+  these changes itself once the threshold is met, so a misattributed signature approval that met it could only be
+  reported after relay (the residual of the approval-binding finding on PR 112). Before relaying a signature approval
+  of one, inside the per-process serialization, the SDK now counts the current members' approvals in the intent it
+  just read (canonically, every quorum Privy lists, nested ones included, as the status counts them) against the
+  current quorum's threshold: when this approval would reach it, when one more approval would meet any threshold
+  Privy reports, or when the count cannot be determined, the approval is refused before Privy is asked
+  (`INVALID_SIGNING_REQUEST`, outcome `not-submitted`; "the final approval of a signers or wallet/policy change must
+  be a token or authorization-key approval"). The same member's token approval then succeeds. Earlier signatures are
+  relayed and attributed after relay as before; transactions and parties are unchanged (the SDK holds the operation).
+  Only an approval counted meanwhile through another instance or at Privy directly can still make a relayed signature
+  final, which is reported as before.
 - A signature approval of a signers or wallet/policy change whose Privy answer is lost (a failure, an unparsable answer
   or the caller's abort) is now attributed too: the SDK reads the intent again, detached from the caller's signal, and
   on a mismatch rejects it while pending (`APPROVAL_ATTRIBUTION_MISMATCH`). Before, only an answered approval was
@@ -404,12 +416,30 @@ userId, credential: "token" | "signature" }`, never the token or signature). Sig
 - Tickets have one `kind` (`transaction`, `party`, `signers`, `change`) and `version: 1`; golden vectors freeze them
   (`test/vectors/tickets/`) and the internal derivations (`test/vectors/derivations/`). The adapter gains the intent,
   key-quorum and policy methods these need (`PrivyChangeIntentRecord`, `PrivyListedIntentType`).
+- A signature approval of a transaction or party whose caller aborts while the request is still at Privy no longer
+  releases its hold on a read that shows nobody new: the held approval's request is not given the caller's signal, the
+  abort is thrown at once, and the hold is decided only once the request settled (in the background), so an approval
+  Privy counts late is still attributed and a misattributed one never executes.
+- An aborted signature approval whose request is still at Privy now keeps the intent's per-process serialization held
+  until the request settled and the approval was attributed (transaction, party, signers and change). Before, the abort
+  released it at once: another member's approval through the same process could be counted in between, so a correct
+  late signature closed a valid transaction or party as misattributed (two new members), or a misattributed signature
+  on a signers or wallet/policy change was applied unreported once another member's token met the threshold. Signers
+  and change signature approvals no longer pass the caller's signal to Privy either, and their lost-answer read waits
+  for the request too (the approval is remembered as unattributed until then). The wait is bounded by the signature's
+  validity: Privy refuses it more than 5 minutes from its timestamp, so a request that never settles holds the barrier
+  until its timestamp plus 6 minutes (a minute of skew), plus at most a minute for the attribution itself.
+- A raw organization submission (and a ticket carrying one, at `status` and `approve`) is refused with
+  `SUBMISSION_MISMATCH` when a command names a token template or choice in a form the SDK does not read (its template
+  by package ID, or an argument of another shape), alone or among other commands. Before, only a command the token
+  reader read exactly was kept out of raw submissions, so such a command skipped the declared actions and deadlines.
 
 **Root entry (browser-safe)**
 
 - `buildCntnRegistryCommand(options: BuildCntnRegistryCommandOptions)` builds the one command of every CNTN action
   (`transfer`, `transfer.accept`/`reject`/`withdraw`, `mintOffer.accept`/`reject`, `burn.request`/`cancel`,
-  `preapproval.create`/`remove`) byte-identical to `@fairmint/canton-node-sdk` 0.0.301's builders (golden vector
+  `preapproval.create`/`remove`), named by `type` as `CantonTokenActionRequest` names it (so a proposal's `action` and
+  its `submission` read alike), byte-identical to `@fairmint/canton-node-sdk` 0.0.301's builders (golden vector
   `test/vectors/submissions/node-sdk.json`), so an app on DA's wallet SDK never writes a template ID (D9). No I/O: the
   app passes the registry's choice-context answer (`CantonRegistryChoiceContext`, its `debug*` fields dropped; a
   missing `values` is no values, as node-sdk reads it). Each option is read once, and each command is read back with

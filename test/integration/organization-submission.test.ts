@@ -121,7 +121,7 @@ function builtFixtures(partyId: string): FixtureFile {
         memo: "Invoice 2026-114",
       },
       {
-        action: "transfer",
+        type: "transfer",
         partyId,
         factoryId: cid("22"),
         expectedAdmin: DA_ADMIN,
@@ -140,7 +140,7 @@ function builtFixtures(partyId: string): FixtureFile {
         [
           { type: `transfer.${verb}`, contractId: cid("42") },
           {
-            action: `transfer.${verb}`,
+            type: `transfer.${verb}`,
             contractId: cid("42"),
             choiceContext: DA_CHOICE_CONTEXT,
           },
@@ -149,7 +149,7 @@ function builtFixtures(partyId: string): FixtureFile {
     [
       { type: "mintOffer.accept", contractId: cid("52") },
       {
-        action: "mintOffer.accept",
+        type: "mintOffer.accept",
         contractId: cid("52"),
         choiceContext: DA_CHOICE_CONTEXT,
       },
@@ -161,7 +161,7 @@ function builtFixtures(partyId: string): FixtureFile {
         reason: "Declined by the board",
       },
       {
-        action: "mintOffer.reject",
+        type: "mintOffer.reject",
         contractId: cid("52"),
         reason: "Declined by the board",
       },
@@ -175,7 +175,7 @@ function builtFixtures(partyId: string): FixtureFile {
         reference: "redemption-0042",
       },
       {
-        action: "burn.request",
+        type: "burn.request",
         partyId,
         factoryId: cid("62"),
         expectedAdmin: DA_ADMIN,
@@ -190,7 +190,7 @@ function builtFixtures(partyId: string): FixtureFile {
     ],
     [
       { type: "burn.cancel", contractId: cid("72") },
-      { action: "burn.cancel", contractId: cid("72") },
+      { type: "burn.cancel", contractId: cid("72") },
     ],
     [
       {
@@ -199,7 +199,7 @@ function builtFixtures(partyId: string): FixtureFile {
         instrumentIds: [],
       },
       {
-        action: "preapproval.create",
+        type: "preapproval.create",
         partyId,
         operator: `da-operator::1220${"dd".repeat(32)}`,
         instrumentAdmin: DA_ADMIN,
@@ -208,13 +208,13 @@ function builtFixtures(partyId: string): FixtureFile {
     ],
     [
       { type: "preapproval.remove", contractId: cid("82") },
-      { action: "preapproval.remove", partyId, contractId: cid("82") },
+      { type: "preapproval.remove", partyId, contractId: cid("82") },
     ],
   ];
   return {
     organization: partyId,
     fixtures: entries.map(([action, options]) => ({
-      name: options.action,
+      name: options.type,
       action,
       submission: buildCntnRegistryCommand(options),
     })),
@@ -546,7 +546,7 @@ describe("a buildCntnRegistryCommand submission that is not the declared action"
       [
         "mintOffer.accept",
         {
-          action: "mintOffer.accept",
+          type: "mintOffer.accept",
           contractId: cid("51"),
           choiceContext: DA_CHOICE_CONTEXT,
         },
@@ -554,16 +554,16 @@ describe("a buildCntnRegistryCommand submission that is not the declared action"
       [
         "mintOffer.reject",
         {
-          action: "mintOffer.reject",
+          type: "mintOffer.reject",
           contractId: cid("52"),
           reason: "Another reason",
         },
       ],
-      ["burn.cancel", { action: "burn.cancel", contractId: cid("73") }],
+      ["burn.cancel", { type: "burn.cancel", contractId: cid("73") }],
       [
         "preapproval.remove",
         {
-          action: "preapproval.remove",
+          type: "preapproval.remove",
           partyId: mallory,
           contractId: cid("82"),
         },
@@ -571,7 +571,7 @@ describe("a buildCntnRegistryCommand submission that is not the declared action"
       [
         "preapproval.create",
         {
-          action: "preapproval.create",
+          type: "preapproval.create",
           partyId: env.partyId,
           operator: `da-operator::1220${"dd".repeat(32)}`,
           instrumentAdmin: DA_ADMIN,
@@ -581,7 +581,7 @@ describe("a buildCntnRegistryCommand submission that is not the declared action"
       [
         "transfer",
         {
-          action: "transfer",
+          type: "transfer",
           partyId: env.partyId,
           factoryId: cid("22"),
           expectedAdmin: DA_ADMIN,
@@ -598,7 +598,7 @@ describe("a buildCntnRegistryCommand submission that is not the declared action"
       [
         "burn.request",
         {
-          action: "burn.request",
+          type: "burn.request",
           partyId: mallory,
           factoryId: cid("62"),
           expectedAdmin: DA_ADMIN,
@@ -615,7 +615,7 @@ describe("a buildCntnRegistryCommand submission that is not the declared action"
       [
         "transfer.accept",
         {
-          action: "transfer.reject",
+          type: "transfer.reject",
           contractId: cid("42"),
           choiceContext: DA_CHOICE_CONTEXT,
         },
