@@ -1,7 +1,7 @@
 interface ImportMetaEnv {
   /** Your Privy dev app's id. */
   readonly VITE_PRIVY_APP_ID?: string;
-  /** Where the example's server serves the organization routes. Defaults to `/api/organization`. */
+  /** Where the example's server serves the organization routes. Defaults to `http://localhost:8787/api/organization`. */
   readonly VITE_ORG_API?: string;
   /** The organization's Privy wallet id, as the app knows it (the page never takes it from the server). */
   readonly VITE_ORG_WALLET_ID?: string;

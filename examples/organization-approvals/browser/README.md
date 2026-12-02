@@ -30,12 +30,13 @@ The server never holds a member's session or key, and a hash or intent the membe
 
 ## Run it
 
-1. Start the backend of this example against LocalNet (see its README) and note the proposal id it prints.
+1. Start the backend of this example (`../server.ts`, see [its README](../README.md)) and propose a token action with
+   its `POST /api/organization/proposals`: note the `proposalId` it answers.
 2. Create a Privy dev app and allow `http://localhost:5173`. Put its id in `.env.local` next to this file:
 
    ```sh
    VITE_PRIVY_APP_ID=<your dev app id>
-   VITE_ORG_API=http://localhost:3000/api/organization
+   VITE_ORG_API=http://localhost:8787/api/organization   # the backend's PORT and base path (the default)
    VITE_ORG_WALLET_ID=<the organization's Privy wallet id>   # pinned here, never taken from the server
    VITE_ORG_PARTY_ID=<the organization's party id>
    VITE_PARTICIPANT_UID=<participant::1220…>        # hosts a party being created: party proposals only
@@ -55,5 +56,6 @@ The server never holds a member's session or key, and a hash or intent the membe
 ## Typecheck
 
 `npm run examples:typecheck` at the repository root checks this folder with `../tsconfig.browser.json`. The page
-calls `../server.ts`'s `GET /proposals/:id/review` and `POST /proposals/:id/approve`, with the member's access token
-and identity token (the server's `verifyPrivyRequest` reads both).
+calls `../server.ts`'s `GET /api/organization/proposals/:id/review` and `POST /api/organization/proposals/:id/approve`,
+with the member's access token and identity token (the server's `verifyPrivyRequest` reads both). The page runs on
+another origin than the backend, so the backend answers the browser's CORS preflight for `PAGE_ORIGIN` only.

@@ -119,7 +119,9 @@ export type CantonPrivyOrganizationApprover =
    * - `signature`: their own signature of `approvalRequest(ticket)`, made in their browser. Its key is one Privy holds
    *   for the member and never exposes, so nothing can check whose it is before Privy counts it: the SDK checks Privy's
    *   answer afterwards (exactly this member's approval must be newly counted) and otherwise refuses the proposal
-   *   (`APPROVAL_ATTRIBUTION_MISMATCH`). A signers or wallet change Privy applies itself on that approval stays applied.
+   *   (`APPROVAL_ATTRIBUTION_MISMATCH`). A signers or wallet/policy change Privy applies itself once its threshold is
+   *   met, so a signature that could be its final approval is refused before Privy is asked: that one is a token or
+   *   the app's key.
    */
   | {
       readonly kind: "user";

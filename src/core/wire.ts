@@ -67,8 +67,8 @@ export interface CantonPrivyRpcOps {
     readonly params: {
       readonly commandId: string;
       /**
-       * 1 to `MAX_COMMANDS_PER_SUBMISSION` (8) Ledger API commands, in order, prepared as one transaction. An
-       * organization operation carries exactly one.
+       * 1 to `MAX_COMMANDS_PER_SUBMISSION` (8) Ledger API commands, in order, prepared as one transaction, for an
+       * organization operation too: an organization's action proposal carries exactly one, its raw submission 1 to 8.
        */
       readonly commands: readonly Cip103Command[];
       readonly disclosedContracts?: readonly Cip103DisclosedContract[];

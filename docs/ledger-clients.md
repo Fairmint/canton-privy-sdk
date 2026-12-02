@@ -144,7 +144,7 @@ every command, as it judges any write, at prepare and again at execute.
 - **canton-node-sdk:** pending. A `wallet.prepare(action, options)` that returns the submission without sending it is
   proposed upstream. Until it is published, build the command with node-sdk's command builders.
 - **DA Utility Registry actions** (mint offers, burns, preapprovals) that wallet-sdk does not build:
-  `buildCntnRegistryCommand({ action, contractId, choiceContext })` (root entry, browser-safe, no I/O) builds the
+  `buildCntnRegistryCommand({ type, contractId, choiceContext })` (root entry, browser-safe, no I/O) builds the
   command and its disclosed contracts from the registry's choice-context answer. See
   [Organizations](organizations.md#token-actions-over-client-built-submissions).
 

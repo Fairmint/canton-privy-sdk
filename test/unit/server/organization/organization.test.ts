@@ -3322,6 +3322,105 @@ describe("server.organization(spec)", () => {
     expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
   });
 
+  it("refuses a raw submission with a token command the SDK cannot read (a package ID, another argument), alone or among others", async () => {
+    const env = await setup();
+    const pkg = "ab".repeat(32);
+    const offer = mintOfferCommand("00d2") as {
+      ExerciseCommand: Record<string, unknown>;
+    };
+    const transfer = {
+      ExerciseCommand: {
+        templateId: TRANSFER_FACTORY,
+        contractId: "00d3",
+        choice: "TransferFactory_Transfer",
+        choiceArgument: { expectedAdmin: env.partyId, transfer: {} },
+      },
+    } as unknown as Cip103Command;
+    const variants: Cip103Command[] = [
+      // The same mint offer accept, its template named by package ID.
+      {
+        ExerciseCommand: {
+          ...offer.ExerciseCommand,
+          templateId: `${pkg}:Utility.Registry.App.V0.Model.Mint:MintOffer`,
+        },
+      } as unknown as Cip103Command,
+      // The canonical template with an extra key in its argument.
+      {
+        ExerciseCommand: {
+          ...offer.ExerciseCommand,
+          choiceArgument: {
+            extraArgs: {
+              context: { values: {} },
+              meta: { values: { x: "y" } },
+            },
+            more: true,
+          },
+        },
+      } as unknown as Cip103Command,
+      // A transfer by package ID, with an argument the SDK cannot read.
+      {
+        ExerciseCommand: {
+          ...(transfer as { ExerciseCommand: Record<string, unknown> })
+            .ExerciseCommand,
+          templateId: `${pkg}:Splice.Api.Token.TransferInstructionV1:TransferFactory`,
+        },
+      } as unknown as Cip103Command,
+      transfer,
+      // A token choice on a template of another name.
+      {
+        ExerciseCommand: {
+          templateId: `${pkg}:Some.Module:Wrapper`,
+          contractId: "00d4",
+          choice: "AllocationFactory_RequestBurn",
+          choiceArgument: {},
+        },
+      } as unknown as Cip103Command,
+    ];
+    for (const command of variants) {
+      for (const commands of [[command], [appCommand(), command]]) {
+        await expect(
+          orgFor(env, ALICE).propose({
+            kind: "transaction",
+            submission: { commands: commands as never },
+          }),
+        ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
+      }
+    }
+    expect(env.ledger.prepareSubmission).not.toHaveBeenCalled();
+    // A ticket whose binding token carries such a command (an older SDK proposed it) is refused at status and approve,
+    // before the backend or Privy is asked.
+    const ticket = (await orgFor(env, ALICE).propose({
+      kind: "transaction",
+      submission: { commands: [appCommand("00e0"), appCommand("00e1")] },
+      ttlMs: HOUR,
+    })) as CantonPrivyOrganizationTransactionTicket;
+    const [prefix, body = "", mac] = ticket.prepared.bindingToken.split(".");
+    const decoded = JSON.parse(
+      Buffer.from(body, "base64url").toString("utf8"),
+    ) as { state: { commands: Cip103Command[] } };
+    decoded.state.commands[1] = variants[0] as Cip103Command;
+    const carrying = {
+      ...ticket,
+      prepared: {
+        ...ticket.prepared,
+        bindingToken: `${String(prefix)}.${Buffer.from(JSON.stringify(decoded), "utf8").toString("base64url")}.${String(mac)}`,
+      },
+    };
+    const authorizations = env.privy.adapter.authorizeIntent.mock.calls.length;
+    await expect(orgFor(env, "job").status(carrying)).rejects.toMatchObject({
+      code: "SUBMISSION_MISMATCH",
+    });
+    await expect(
+      orgFor(env, CAROL).approve(carrying, {
+        userId: CAROL,
+        jwt: JWTS[CAROL] as string,
+      }),
+    ).rejects.toMatchObject({ code: "SUBMISSION_MISMATCH" });
+    expect(env.privy.adapter.authorizeIntent.mock.calls.length).toBe(
+      authorizations,
+    );
+  });
+
   it("refuses a ticket with one of its commands swapped, before Privy counts the approval or the ledger runs", async () => {
     const { asked, commands } = recordingCommands();
     const env = await setup({ appKeyMember: false, commands });

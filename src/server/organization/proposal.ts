@@ -27,6 +27,7 @@ import {
   DA_MINT_OFFER_TEMPLATE,
   TRANSFER_INSTRUCTION_INTERFACE,
   parseCantonTokenCommand,
+  targetsCantonToken,
 } from "../../internal/token-wallet.js";
 import type { CantonLedgerPort } from "../backend/ports.js";
 import {
@@ -115,7 +116,8 @@ export function organizationDeadline(
  * proposal, the declared list (`POLICY_DENIED`), the one command read back and bound to the action and the party
  * (`SUBMISSION_MISMATCH`), and the approval window from the action's deadline. A raw submission (no `action`) is judged
  * by the server's command policy only, at prepare and again at execute; it may not carry a CNTN token command
- * (`POLICY_DENIED` when undeclared, else `SUBMISSION_MISMATCH`: propose it as its action).
+ * (`POLICY_DENIED` when undeclared, else `SUBMISSION_MISMATCH`: propose it as its action), nor a command that targets
+ * a token template or choice in a form the SDK does not read (by package ID, other arguments: `SUBMISSION_MISMATCH`).
  */
 export async function checkOrganizationSubmission(
   ctx: OrganizationProposalContext,
@@ -136,7 +138,16 @@ export async function checkOrganizationSubmission(
     // limits always apply: a raw submission cannot carry one past them, alone or among other commands.
     for (const command of commands) {
       const token = parseCantonTokenCommand(command);
-      if (token === null) continue;
+      if (token === null) {
+        // A token template or choice in a form the SDK does not read (a package ID, another argument shape) is a
+        // token command all the same: never let it through as an ordinary one.
+        if (targetsCantonToken(command)) {
+          throw mismatch(
+            "The submission carries a token command in a form the SDK does not read: propose it with its action, in the SDK's form; nothing was proposed.",
+          );
+        }
+        continue;
+      }
       if (!(ctx.actions as readonly string[]).includes(token.action)) {
         throw new CantonPrivyError(
           "POLICY_DENIED",

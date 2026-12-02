@@ -159,6 +159,62 @@ export function parseCantonTokenCommand(
   }
 }
 
+/** The `Module:Entity` of the token templates and interfaces above, whatever package reference names them. */
+const TOKEN_TARGETS: ReadonlySet<string> = new Set(
+  [
+    TRANSFER_FACTORY_INTERFACE,
+    TRANSFER_INSTRUCTION_INTERFACE,
+    DA_MINT_OFFER_TEMPLATE,
+    DA_ALLOCATION_FACTORY_TEMPLATE,
+    DA_BURN_REQUEST_TEMPLATE,
+    DA_TRANSFER_PREAPPROVAL_TEMPLATE,
+  ].map((templateId) => qualifiedName(templateId) as string),
+);
+
+/** The choices of the token actions, on whatever template or interface they are exercised. */
+const TOKEN_CHOICES: ReadonlySet<string> = new Set([
+  "TransferFactory_Transfer",
+  "TransferInstruction_Accept",
+  "TransferInstruction_Reject",
+  "TransferInstruction_Withdraw",
+  "MintOffer_Accept",
+  "MintOffer_Reject",
+  "AllocationFactory_RequestBurn",
+  "BurnRequest_Cancel",
+  "TransferPreapproval_Withdraw",
+  AMULET_OWNER_EXPIRE_LOCK_CHOICE,
+]);
+
+/** A template ID's `Module:Entity`, after its package reference (`#name` or a package ID); undefined otherwise. */
+function qualifiedName(templateId: unknown): string | undefined {
+  if (typeof templateId !== "string") return undefined;
+  const at = templateId.indexOf(":");
+  return at < 0 ? undefined : templateId.slice(at + 1);
+}
+
+/**
+ * Whether a CIP-0103 command targets a token action by what it names, whatever its shape: any command kind whose
+ * template's `Module:Entity` is a token template or interface (by package name or package ID), or whose choice is a
+ * token action's. Broader than {@link parseCantonTokenCommand} on purpose: a command this is true of and that reader
+ * cannot read is a token command in another form, never an ordinary one. Throws nothing.
+ */
+export function targetsCantonToken(command: unknown): boolean {
+  try {
+    if (!isRecord(command)) return false;
+    for (const body of Object.values(command)) {
+      if (!isRecord(body)) continue;
+      const name = qualifiedName(body["templateId"]);
+      if (name !== undefined && TOKEN_TARGETS.has(name)) return true;
+      const choice = body["choice"];
+      if (typeof choice === "string" && TOKEN_CHOICES.has(choice)) return true;
+    }
+    return false;
+  } catch {
+    // A throwing getter or proxy: treated as a token command (refused), never as an ordinary one.
+    return true;
+  }
+}
+
 function readTransfer(
   factoryId: string,
   argument: unknown,

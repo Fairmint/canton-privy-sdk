@@ -64,7 +64,7 @@ const requestedAt = new Date(NOW - 60_000);
 
 const OPTIONS: Readonly<Record<string, BuildCntnRegistryCommandOptions>> = {
   transfer: {
-    action: "transfer",
+    type: "transfer",
     partyId: ORGANIZATION,
     factoryId: cid("21"),
     expectedAdmin: ADMIN,
@@ -77,32 +77,32 @@ const OPTIONS: Readonly<Record<string, BuildCntnRegistryCommandOptions>> = {
     choiceContext,
   },
   "transfer.accept": {
-    action: "transfer.accept",
+    type: "transfer.accept",
     contractId: cid("41"),
     choiceContext,
   },
   "transfer.reject": {
-    action: "transfer.reject",
+    type: "transfer.reject",
     contractId: cid("41"),
     choiceContext,
   },
   "transfer.withdraw": {
-    action: "transfer.withdraw",
+    type: "transfer.withdraw",
     contractId: cid("41"),
     choiceContext,
   },
   "mintOffer.accept": {
-    action: "mintOffer.accept",
+    type: "mintOffer.accept",
     contractId: cid("51"),
     choiceContext,
   },
   "mintOffer.reject": {
-    action: "mintOffer.reject",
+    type: "mintOffer.reject",
     contractId: cid("51"),
     reason: "Not expected",
   },
   "burn.request": {
-    action: "burn.request",
+    type: "burn.request",
     partyId: ORGANIZATION,
     factoryId: cid("61"),
     expectedAdmin: ADMIN,
@@ -114,16 +114,16 @@ const OPTIONS: Readonly<Record<string, BuildCntnRegistryCommandOptions>> = {
     executeBefore: burnDeadline,
     choiceContext,
   },
-  "burn.cancel": { action: "burn.cancel", contractId: cid("71") },
+  "burn.cancel": { type: "burn.cancel", contractId: cid("71") },
   "preapproval.create": {
-    action: "preapproval.create",
+    type: "preapproval.create",
     partyId: ORGANIZATION,
     operator: OPERATOR,
     instrumentAdmin: ADMIN,
     instrumentIds: ["CNTN"],
   },
   "preapproval.remove": {
-    action: "preapproval.remove",
+    type: "preapproval.remove",
     partyId: ORGANIZATION,
     contractId: cid("81"),
   },
@@ -156,7 +156,7 @@ describe("buildCntnRegistryCommand", () => {
     const before = Date.now();
     const { requestedAt: _omitted, ...transfer } = OPTIONS[
       "transfer"
-    ] as Extract<BuildCntnRegistryCommandOptions, { action: "transfer" }>;
+    ] as Extract<BuildCntnRegistryCommandOptions, { type: "transfer" }>;
     const built = buildCntnRegistryCommand({
       ...transfer,
       memo: "Invoice 7",
@@ -205,7 +205,7 @@ describe("buildCntnRegistryCommand", () => {
   });
 
   it.each<[string, Record<string, unknown>]>([
-    ["an unknown action", { action: "lock.release", contractId: cid("41") }],
+    ["an unknown action", { type: "lock.release", contractId: cid("41") }],
     ["a malformed contract id", { contractId: "not-hex" }],
     ["a party that is no party", { partyId: "nobody" }],
     ["an amount with 11 places", { amount: "1.00000000001" }],
