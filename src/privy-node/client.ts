@@ -25,7 +25,6 @@ import type {
   PolicyListParams,
   UserCreateParams,
   UserGetByEmailAddressParams,
-  UserPregenerateWalletsParams,
   WalletExportParams,
   WalletExportResponseBody,
   WalletGetParams,
@@ -176,11 +175,6 @@ export interface PrivyNodeUsers {
   _get(userId: string, options?: PrivyNodeRequestOptions): PromiseLike<User>;
   create(
     body: UserCreateParams,
-    options?: PrivyNodeRequestOptions,
-  ): PromiseLike<User>;
-  pregenerateWallets(
-    userId: string,
-    body: UserPregenerateWalletsParams,
     options?: PrivyNodeRequestOptions,
   ): PromiseLike<User>;
   getByEmailAddress(

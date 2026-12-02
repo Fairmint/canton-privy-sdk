@@ -3,8 +3,9 @@
  * {@link resolvePrivyUserIds} and {@link listPrivyCantonWallets}.
  */
 
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import type { User, Wallet } from "@privy-io/node";
-import type { WalletCreationInput } from "@privy-io/node/resources";
 import { CantonPrivyError } from "../core/errors.js";
 import {
   canonicalPrivyUserId,
@@ -61,12 +62,14 @@ export interface PrivyUserCantonWallet {
 /**
  * The user's Privy `canton` embedded wallet, created before the user ever signs in when it does not exist yet:
  * `users().getByEmailAddress` or `users()._get` finds the user, `users().create({ linked_accounts: [email] })` creates
- * one for an unknown email (without wallets, which Privy refuses there), and `users().pregenerateWallets` adds the
- * wallet to a user without one.
+ * one for an unknown email (without wallets, which Privy refuses there), and `wallets().create({ chain_type: "canton",
+ * owner: { user_id } })` adds the wallet to a user without one (Privy refuses `users().pregenerateWallets` too).
  *
  * Idempotent: a user who already has a `canton` wallet (in their linked accounts or in `wallets().list({ user_id,
- * chain_type: "canton" })`) gets that wallet back, never a second; two are `STATE_CONFLICT`. Calls for one user must not
- * run concurrently (Privy offers no idempotency key for pregeneration): serialize them per user.
+ * chain_type: "canton" })`) gets that wallet back, never a second; two are `STATE_CONFLICT`. The wallet creation carries
+ * one idempotency key per user, so concurrent calls for one user get the same wallet within Privy's 24-hour idempotency
+ * window (a call with another `delegatedSigner` then fails the signer check below). Serialize calls per user anyway:
+ * the user's creation by email has no such key.
  *
  * With `delegatedSigner`, a new wallet gets the app's key quorum as its additional signer (`additional_signers`, with
  * `override_policy_ids` when `policyIds` is given); an existing wallet must already have exactly that signer and
@@ -87,21 +90,17 @@ export async function pregenerateCantonPrivyUserWallet(
   const { client } = options;
   const reference = readUserReference(options.user);
   const signer = readDelegatedSigner(options.delegatedSigner);
-  const walletInput: WalletCreationInput = {
-    chain_type: "canton",
-    ...(signer === undefined
-      ? {}
-      : {
-          additional_signers: [
-            {
-              signer_id: signer.signerId,
-              ...(signer.policyIds.length > 0
-                ? { override_policy_ids: [...signer.policyIds] }
-                : {}),
-            },
-          ],
-        }),
-  };
+  const additionalSigners =
+    signer === undefined
+      ? undefined
+      : [
+          {
+            signer_id: signer.signerId,
+            ...(signer.policyIds.length > 0
+              ? { override_policy_ids: [...signer.policyIds] }
+              : {}),
+          },
+        ];
 
   let user: User;
   if ("userId" in reference) {
@@ -138,15 +137,42 @@ export async function pregenerateCantonPrivyUserWallet(
 
   let wallets = await userCantonWallets(client, user, userId);
   if (wallets.length === 0) {
+    // `wallets().create` owned by the user: Privy refuses `wallets` on `users().create` and on
+    // `users().pregenerateWallets` (400 invalid_data, seen live on DevNet; its TEE wallet migration guide). The
+    // idempotency key, one per user, makes concurrent calls for one user answer the same wallet for 24 hours.
+    let created: Wallet;
     try {
-      user = await client
-        .users()
-        .pregenerateWallets(privyDid(userId), { wallets: [walletInput] });
+      created = await client.wallets().create({
+        chain_type: "canton",
+        owner: { user_id: privyDid(userId) },
+        ...(additionalSigners === undefined
+          ? {}
+          : { additional_signers: additionalSigners }),
+        idempotency_key: userWalletIdempotencyKey(userId),
+      });
     } catch (error) {
-      throw privyFailure(error, "wallet", "wallet pregeneration");
+      throw privyFailure(error, "wallet", "wallet creation");
     }
-    if (readUserId(user) !== userId) throw invalidUser();
+    if (
+      !isRecord(created) ||
+      created.chain_type !== "canton" ||
+      created.archived_at != null ||
+      typeof created.id !== "string" ||
+      !created.id ||
+      typeof created.address !== "string" ||
+      !created.address
+    ) {
+      throw new CantonPrivyError(
+        "PRIVY_INVALID_RESPONSE",
+        "wallet",
+        "Privy returned an invalid canton wallet.",
+      );
+    }
     wallets = await userCantonWallets(client, user, userId);
+    // Privy's listing may not name the new wallet yet: the created one is the user's.
+    if (wallets.length === 0) {
+      wallets = [{ address: created.address, walletId: created.id }];
+    }
   }
   if (wallets.length !== 1) {
     throw new CantonPrivyError(
@@ -583,6 +609,17 @@ function readUserId(user: unknown): string {
 }
 
 /** The `did:privy:` form Privy's user routes and quorums carry. */
+/** The idempotency key of a user's canton wallet creation: one per user, so concurrent calls create one wallet. */
+function userWalletIdempotencyKey(userId: string): string {
+  return `cpsdk-user-canton-wallet-${bytesToHex(
+    sha256(
+      utf8ToBytes(
+        `canton-privy-sdk:user-canton-wallet:v1:${canonicalPrivyUserId(userId)}`,
+      ),
+    ),
+  ).slice(0, 32)}`;
+}
+
 function privyDid(userId: string): string {
   return `did:privy:${canonicalPrivyUserId(userId)}`;
 }

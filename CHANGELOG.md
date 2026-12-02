@@ -2,12 +2,16 @@
 
 ## Unreleased
 
-### Fixed: a new user's canton wallet is pregenerated after the user is created
+### Fixed: a user's canton wallet is created owned by the user
 
-- **`pregenerateCantonPrivyUserWallet` creates an unknown email's user without `wallets`**, then pregenerates the canton
-  wallet (`users().pregenerateWallets`), as for an existing user without one. Privy refuses `wallets` on user creation
-  (400 `invalid_data`, seen live on DevNet; its TEE wallet migration guide), so no new user got a wallet. The test fake
-  Privy refuses them the same way.
+- **`pregenerateCantonPrivyUserWallet` creates the canton wallet with `wallets().create({ chain_type: "canton", owner:
+{ user_id } })`** (with `additional_signers` for a `delegatedSigner`). Privy refuses `wallets` both on user creation
+  and on `users().pregenerateWallets` (400 `invalid_data`, seen live on DevNet; its TEE wallet migration guide), so no
+  user got a wallet. An unknown email's user is created without wallets first.
+- The creation carries one idempotency key per user, so concurrent calls for one user get the same wallet within
+  Privy's 24-hour window.
+- `PrivyNodeClient`'s `users()` no longer lists `pregenerateWallets`. The test fake Privy refuses wallets on user
+  creation and on pregeneration, as DevNet does.
 
 ### Fixed: archive and key-only key quorums against live Privy
 
