@@ -1,10 +1,9 @@
 /** Server-only constants and checks the backend and the built-in ledger ports (`./ledger/`) share. */
-import { HASHING_SCHEMES as PROTOCOL_HASHING_SCHEMES } from "@fairmint/canton-protocol/transaction";
-
 import { CantonPrivyError } from "../core/errors.js";
+import { PRIVY_HASHING_SCHEMES } from "../internal/hashing-schemes.js";
 
-/** The prepared-transaction hashing schemes the backend accepts: exactly the ones canton-protocol hashes. */
-export const HASHING_SCHEMES: readonly string[] = PROTOCOL_HASHING_SCHEMES;
+/** The prepared-transaction hashing schemes the backend accepts: the SDK's (V2 and V3; see `PRIVY_HASHING_SCHEMES`). */
+export const HASHING_SCHEMES: readonly string[] = PRIVY_HASHING_SCHEMES;
 /** Not found, method not allowed, not implemented: the participant does not serve the read. */
 export const UNSERVED_HTTP_STATUSES: ReadonlySet<number> = new Set([
   404, 405, 501,

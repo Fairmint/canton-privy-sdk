@@ -190,6 +190,7 @@ function nodeOf(nodeId: string, spec: NodeSpec, partyId: string) {
               choiceObservers: [],
               byKey: false,
               exerciseResult: v.unit(),
+              externalCallResults: [],
             },
           },
         },
@@ -512,11 +513,11 @@ describe("transaction tickets", () => {
     expect(checked.maxRecordTimeMs).toBeUndefined();
     expect(checked.description.title).toBe("Accept mint offer");
     expect(checked.description.description).toContain(
-      'Receive 100 of instrument "CNTN".',
+      'Receive 100.0000000000 of instrument "CNTN".',
     );
     expect(checked.description.details).toEqual(
       expect.arrayContaining([
-        { label: "Amount", value: "100" },
+        { label: "Amount", value: "100.0000000000" },
         { label: "Instrument admin", value: ISSUER },
         { label: "Reference", value: "mint-42" },
         { label: "Party", value: env.partyId },
@@ -581,7 +582,7 @@ describe("transaction tickets", () => {
       factoryId: FACTORY_CID,
       sender: env.partyId,
       receiver: BOB_PARTY,
-      amount: "12.5",
+      amount: "12.5000000000",
       instrumentId: { admin: ISSUER, id: "CNTN" },
       requestedAt: "2026-11-24T12:00:00Z",
       executeBefore: "2026-11-18T11:06:40.123456Z",
@@ -590,7 +591,7 @@ describe("transaction tickets", () => {
     });
     expect(checked.description.title).toBe("Send tokens");
     expect(checked.description.description).toContain(
-      `Send 12.5 of instrument "CNTN" to ${BOB_PARTY}.`,
+      `Send 12.5000000000 of instrument "CNTN" to ${BOB_PARTY}.`,
     );
     expectNothingWritten(env);
   });
@@ -667,7 +668,7 @@ describe("transaction tickets", () => {
           argument: extraArgs(),
         },
       }),
-    ).toContain(`Accept 5 of instrument "CNTN" from ${BOB_PARTY}.`);
+    ).toContain(`Accept 5.0000000000 of instrument "CNTN" from ${BOB_PARTY}.`);
     expect(
       await check({
         exercise: {
@@ -678,7 +679,7 @@ describe("transaction tickets", () => {
         },
       }),
     ).toContain(
-      'Cancel the burn of 3 of instrument "CNTN"; the amount is unlocked.',
+      'Cancel the burn of 3.0000000000 of instrument "CNTN"; the amount is unlocked.',
     );
     expectNothingWritten(env);
   });
@@ -1403,13 +1404,14 @@ describe("reading a prepared transaction back", () => {
           someSome: ["-5"],
           list: [true, {}],
           genMap: [["1", "one"]],
-          variant: { tag: "Left", value: "1.23" },
+          // Numerics exactly as the transaction writes them (canton-protocol's decoder; no trimming).
+          variant: { tag: "Left", value: "1.2300000000" },
           enum: "Red",
           date: "1969-12-31",
           epoch: "1970-01-01T00:00:00Z",
           before: "1969-12-31T23:59:59.999999Z",
           millis: "1970-01-01T00:00:01.500Z",
-          zero: "0",
+          zero: "-0.0000000000",
           whole: "7",
           proto: JSON.parse('{"__proto__":"kept"}') as unknown,
         },

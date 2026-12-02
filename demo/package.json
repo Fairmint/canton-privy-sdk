@@ -22,7 +22,7 @@
     "@canton-network/core-wallet-dapp-rpc-client": "1.18.0",
     "@canton-network/wallet-sdk": "1.7.0",
     "@fairmint/canton-node-sdk": "0.0.301",
-    "@fairmint/canton-protocol": "0.2.1",
+    "@fairmint/canton-protocol": "0.3.1",
     "decimal.js": "10.6.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"

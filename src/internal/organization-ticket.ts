@@ -29,6 +29,7 @@ import { hasOnlyKeys, isRecord } from "./cip103.js";
 import { cantonPublicKeyFingerprint } from "./keys.js";
 import { parseCantonPrivyPreparedOperation } from "./operation.js";
 import { checkPartyTopology } from "./party-topology.js";
+import { PRIVY_HASHING_SCHEMES } from "./hashing-schemes.js";
 import { readPreparedCommands } from "./prepared-command.js";
 import { checkPreparedTransaction } from "./prepared-transaction.js";
 import { BINDING_TOKEN_PREFIX, MAX_BINDING_TOKEN_LENGTH } from "./schemas.js";
@@ -116,10 +117,7 @@ export type CantonPrivyOrganizationTicketCheck =
       readonly description: CantonPrivyIntentDescription;
     };
 
-const HASHING_SCHEMES = Object.freeze([
-  "HASHING_SCHEME_VERSION_V2",
-  "HASHING_SCHEME_VERSION_V3",
-] as const);
+const HASHING_SCHEMES = PRIVY_HASHING_SCHEMES;
 const INTENT_HASH_HEX = /^(?:0x)?[0-9a-fA-F]{64}(?:[0-9a-fA-F]{4})?$/u;
 const MAX_IDENTIFIER_LENGTH = 512;
 

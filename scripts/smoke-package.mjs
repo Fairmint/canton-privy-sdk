@@ -26,12 +26,13 @@ const OPTIONAL_PEERS = [
   ...STRUCTURAL_PEERS,
 ];
 /**
- * Every package the installed production tree may hold: the core dependencies (`@canton-network/core-ledger-proto`
- * among them) and what `@fairmint/canton-protocol` depends on (`@canton-network/core-tx-hashing` and `core-ledger-proto`
- * for its `/transaction` entry, and their protobuf runtime).
+ * Every package the installed production tree may hold: the core dependencies and what `@fairmint/canton-protocol`
+ * depends on (`@canton-network/core-tx-hashing` and `core-ledger-proto` for its `/transaction` entry, and their
+ * protobuf runtime).
  */
 const PRODUCTION_TREE_PACKAGES = Object.freeze([
   ...ALLOWED_CORE_DEPENDENCIES,
+  "@canton-network/core-ledger-proto",
   "@canton-network/core-tx-hashing",
   "@protobuf-ts/runtime",
   "@protobuf-ts/runtime-rpc",
@@ -153,8 +154,8 @@ try {
       `The production tree holds ${unexpected.sort().join(", ")}, outside ${PRODUCTION_TREE_PACKAGES.join(", ")}.`,
     );
   }
-  // One version each of @noble/hashes and @canton-network/core-ledger-proto, canton-protocol's pins (this package pins
-  // the same: SHA-256, and the messages the browser reads back from the bytes canton-protocol hashed).
+  // One version each of @noble/hashes (this package pins canton-protocol's) and @canton-network/core-ledger-proto
+  // (canton-protocol's own, which both hashes and decodes the transaction).
   for (const name of ["@noble/hashes", "@canton-network/core-ledger-proto"]) {
     const versions = new Set(
       [...walkTree(tree)]
@@ -164,9 +165,14 @@ try {
         )
         .map(([, node]) => node.version),
     );
-    if (versions.size !== 1 || !versions.has(pkg.dependencies[name])) {
+    // @noble/hashes is ours to pin; core-ledger-proto is canton-protocol's, at whatever version it pins.
+    const pinned = pkg.dependencies[name];
+    if (
+      versions.size !== 1 ||
+      (pinned !== undefined && !versions.has(pinned))
+    ) {
       throw new Error(
-        `Expected one ${name} at ${pkg.dependencies[name]}; found ${[...versions].join(", ") || "none"}.`,
+        `Expected one ${name}${pinned === undefined ? "" : ` at ${pinned}`}; found ${[...versions].join(", ") || "none"}.`,
       );
     }
   }
