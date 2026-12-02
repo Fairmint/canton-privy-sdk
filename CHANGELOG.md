@@ -251,6 +251,9 @@ gone (use `privyServerWallets`). Stored tickets gain `kind` and `version: 1`.
 - `privySigningDriverMethods(...)`: a Wallet Gateway signing driver's nine methods, structurally
   `@canton-network/core-signing-lib` 1.18's `Methods` (type-tested). `getKeys` refuses rather than answer a partial list.
   An `extraParams.hashingSchemeVersion` it does not know is refused (`INVALID_SIGNING_REQUEST`), never read as unset.
+  A topology's party is read with `@fairmint/canton-protocol` 0.2.1's `decodePartyToParticipantTransaction` (the
+  driver's own protobuf walk is gone) before the strict `verifyPartyOnboardingTopology` check; an
+  `extraParams.partyId` that is not that party is refused (`INVALID_SIGNING_REQUEST`) before Privy.
 - `exportPrivyCantonKey({ client, appId, authorizationKey, walletId, recipient })` returns a wallet's key
   HPKE-encrypted to the caller's P-256 recipient (`PRIVY_KEY_EXPORT_HPKE_SUITE`), never decrypting it.
 - `PrivyNodeClient` is split per service and covers wallets, key quorums, intents (including the change intents and

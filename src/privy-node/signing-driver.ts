@@ -11,6 +11,7 @@
  * and verifies. A hash it cannot recompute is refused, never signed blind.
  */
 
+import { decodePartyToParticipantTransaction } from "@fairmint/canton-protocol/topology";
 import { CantonPrivyError } from "../core/errors.js";
 import { base64ToBytes } from "../core/encoding.js";
 import {
@@ -491,10 +492,12 @@ export function privySigningDriverMethods(
     let result: string | CantonPrivyPendingSignature;
     if (extra["txPurpose"] === "topology") {
       const topologyTransactions = decodeGatewayTopology(tx);
-      const partyId =
-        typeof extra["partyId"] === "string"
-          ? extra["partyId"]
-          : topologyPartyId(topologyTransactions[0] ?? "");
+      const partyId = topologyPartyId(topologyTransactions[0] ?? "");
+      if (extra["partyId"] !== undefined && extra["partyId"] !== partyId) {
+        throw invalid(
+          "extraParams.partyId is not the party the topology transaction onboards.",
+        );
+      }
       result = await signer.signTopology({
         partyId,
         topologyTransactions,
@@ -756,60 +759,14 @@ function decodeGatewayTopology(tx: string): string[] {
 }
 
 /**
- * The party a generated `PartyToParticipant` topology transaction names (`UntypedVersionedMessage.data` →
- * `TopologyTransaction.mapping` → `party_to_participant.party`), read only to state the expectation: the strict check
- * that follows refuses anything but exactly this party of the key, so a wrong read refuses, never signs more.
+ * The party a `PartyToParticipant` topology transaction onboards, as `decodePartyToParticipantTransaction` reads it
+ * (encoding only): the strict `verifyPartyOnboardingTopology` check that follows refuses anything but exactly this
+ * party of the key on the configured participant, so a wrong read refuses, never signs more.
  */
-export function topologyPartyId(transaction: string): string {
+function topologyPartyId(transaction: string): string {
   try {
-    const versioned = base64ToBytes(transaction);
-    const data = lengthDelimited(versioned, 1);
-    const mapping = data && lengthDelimited(data, 3);
-    const partyToParticipant = mapping && lengthDelimited(mapping, 9);
-    const party = partyToParticipant && lengthDelimited(partyToParticipant, 1);
-    if (party) return new TextDecoder("utf-8", { fatal: true }).decode(party);
+    return decodePartyToParticipantTransaction(transaction).party;
   } catch {
-    // Refused below.
+    throw invalid("The topology transaction names no party to onboard.");
   }
-  throw invalid("The topology transaction names no party to onboard.");
-}
-
-/** The first length-delimited field `field` of a protobuf message, or undefined. */
-function lengthDelimited(
-  bytes: Uint8Array,
-  field: number,
-): Uint8Array | undefined {
-  let offset = 0;
-  const varint = (): number => {
-    let value = 0;
-    for (let shift = 0; shift < 35; shift += 7) {
-      const byte = bytes[offset];
-      if (byte === undefined) throw new Error("truncated");
-      offset += 1;
-      value += (byte & 0x7f) * 2 ** shift;
-      if (byte < 0x80) return value;
-    }
-    throw new Error("varint too long");
-  };
-  while (offset < bytes.length) {
-    const tag = varint();
-    const wire = tag % 8;
-    const number = Math.floor(tag / 8);
-    if (wire === 0) {
-      varint();
-    } else if (wire === 2) {
-      const length = varint();
-      const end = offset + length;
-      if (end > bytes.length) throw new Error("truncated");
-      if (number === field) return bytes.subarray(offset, end);
-      offset = end;
-    } else if (wire === 1) {
-      offset += 8;
-    } else if (wire === 5) {
-      offset += 4;
-    } else {
-      throw new Error("unsupported wire type");
-    }
-  }
-  return undefined;
 }

@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 
 import { generateP256KeyPair, PrivyClient } from "@privy-io/node";
 import { verifyCantonHashSignature } from "@fairmint/canton-protocol/signature";
+import { decodePartyToParticipantTransaction } from "@fairmint/canton-protocol/topology";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -13,10 +14,7 @@ import {
   type PrivyDriverTransaction,
   type PrivySigningDriverPolicy,
 } from "../../../src/privy-node.js";
-import {
-  driverWalletExternalId,
-  topologyPartyId,
-} from "../../../src/privy-node/signing-driver.js";
+import { driverWalletExternalId } from "../../../src/privy-node/signing-driver.js";
 import {
   buildPreparedTransaction,
   createEd25519Key,
@@ -366,15 +364,67 @@ describe("privySigningDriverMethods", () => {
     });
   });
 
-  it("reads the party a generated topology onboards", () => {
+  it("reads the party a topology onboards with canton-protocol's decoder and refuses any other", async () => {
     for (const version of ["v30", "v31"] as const) {
       expect(
-        topologyPartyId(
+        decodePartyToParticipantTransaction(
           GENERATED_TOPOLOGY[version].topologyTransactions[0] ?? "",
-        ),
+        ).party,
       ).toBe(GENERATED_TOPOLOGY_PARTY_ID);
     }
-    expect(() => topologyPartyId("AAAA")).toThrow();
+    const s = await setup();
+    const key = await s.alice.createKey({ name: "main" });
+    if ("error" in key) throw new Error(key.error);
+    const request = (
+      topology: { topologyTransactions: string[]; multiHashHex: string },
+      extraParams: Record<string, unknown>,
+    ) => ({
+      tx: Buffer.from(JSON.stringify(topology.topologyTransactions)).toString(
+        "base64",
+      ),
+      txHash: base64OfHex(topology.multiHashHex),
+      keyIdentifier: { id: key.id },
+      extraParams: { txPurpose: "topology", ...extraParams },
+    });
+    const own = await generatedTopology({
+      partyId: s.key.partyId,
+      publicKeyDer: s.key.publicKeyDer,
+    });
+    // The gateway's party ID must be the one the transaction onboards.
+    await expect(
+      s.alice.signTransaction(
+        request(own, { partyId: GENERATED_TOPOLOGY_PARTY_ID }),
+      ),
+    ).resolves.toMatchObject({
+      error: "INVALID_SIGNING_REQUEST",
+      error_description:
+        "extraParams.partyId is not the party the topology transaction onboards.",
+    });
+    // Without one, the decoded party is the expectation: another party's topology is refused.
+    const bob = await createEd25519Key("bob");
+    const theirs = await generatedTopology({
+      partyId: bob.partyId,
+      publicKeyDer: bob.publicKeyDer,
+    });
+    await expect(
+      s.alice.signTransaction(request(theirs, {})),
+    ).resolves.toMatchObject({ error: "SIGNER_PARTY_MISMATCH" });
+    // Bytes that are not a PartyToParticipant transaction name no party.
+    await expect(
+      s.alice.signTransaction({
+        ...request(own, {}),
+        tx: Buffer.from(JSON.stringify(["AAAA"])).toString("base64"),
+      }),
+    ).resolves.toMatchObject({
+      error: "INVALID_SIGNING_REQUEST",
+      error_description: "The topology transaction names no party to onboard.",
+    });
+    expect(s.api.calls("POST", /\/raw_sign$/u)).toHaveLength(0);
+    // The same party, named or not, signs.
+    signed(
+      await s.alice.signTransaction(request(own, { partyId: s.key.partyId })),
+    );
+    expect(s.api.calls("POST", /\/raw_sign$/u)).toHaveLength(1);
   });
 
   it("signs messages only when the policy allows them", async () => {

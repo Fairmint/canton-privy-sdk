@@ -88,7 +88,7 @@
   },
   "dependencies": {
     "@canton-network/core-ledger-proto": "1.17.0",
-    "@fairmint/canton-protocol": "0.2.0",
+    "@fairmint/canton-protocol": "0.2.1",
     "@noble/hashes": "2.4.0",
     "zod": "4.6.7"
   },
