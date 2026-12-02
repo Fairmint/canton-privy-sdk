@@ -17,6 +17,7 @@ import type {
   CantonPrivyPreparedOperation,
   CantonSigningPurpose,
 } from "../core/wire.js";
+import { isLedgerString } from "@fairmint/canton-protocol/daml";
 import { parsePartyId } from "@fairmint/canton-protocol/party";
 import { canonicalCantonPublicKey } from "./keys.js";
 import { parseCantonPrivyPreparedOperation } from "./operation.js";
@@ -29,11 +30,6 @@ export const CIP103_COMMAND_KINDS: readonly Cip103CommandKind[] = [
   "ExerciseByKeyCommand",
 ];
 
-/**
- * Canton command IDs: 1-255 of letters, digits and `. _ : - # /` and space, with no leading or trailing space (the
- * issuer trims the request ID it binds, so a padded ID would not match the operation it prepared).
- */
-const COMMAND_ID_PATTERN = /^[A-Za-z0-9._:\-#/ ]{1,255}$/u;
 const MAX_IDENTIFIER_LENGTH = 512;
 const MAX_DISCLOSED_CONTRACTS = 100;
 const MAX_CREATED_EVENT_BLOB_LENGTH = 1_048_576;
@@ -55,11 +51,14 @@ export function hasOnlyKeys(
   return Object.keys(value).every((key) => allowed.includes(key));
 }
 
+/**
+ * A Canton command ID: a Daml-LF `LedgerString` (canton-protocol's `isLedgerString`: 1-255 ASCII letters, digits and
+ * `._:-#/ `) with no leading or trailing space (the issuer trims the request ID it binds, so a padded ID would not
+ * match the operation it prepared).
+ */
 export function isCip103CommandId(value: unknown): value is string {
   return (
-    typeof value === "string" &&
-    COMMAND_ID_PATTERN.test(value) &&
-    value.trim() === value
+    typeof value === "string" && isLedgerString(value) && value.trim() === value
   );
 }
 

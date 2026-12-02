@@ -86,7 +86,8 @@ const nodeSdk = {
     return {
       ExerciseCommand: {
         templateId: TRANSFER_FACTORY,
-        contractId: "00fac",
+        contractId:
+          "00fac0000000000000000000000000000000000000000000000000000000000000",
         choice: "TransferFactory_Transfer",
         choiceArgument: {
           expectedAdmin: ADMIN,
@@ -97,7 +98,10 @@ const nodeSdk = {
             instrumentId: { admin: ADMIN, id: "CNTN" },
             requestedAt: iso(-60_000),
             executeBefore: iso(DAY),
-            inputHoldingCids: ["00c1", "00c2"],
+            inputHoldingCids: [
+              "00c100000000000000000000000000000000000000000000000000000000000000",
+              "00c200000000000000000000000000000000000000000000000000000000000000",
+            ],
             meta: {
               values: { "splice.lfdecentralizedtrust.org/reason": "rent" },
             },
@@ -115,7 +119,8 @@ const nodeSdk = {
   ): Cip103Command => ({
     ExerciseCommand: {
       templateId: TRANSFER_INSTRUCTION,
-      contractId: "00ff",
+      contractId:
+        "00ff00000000000000000000000000000000000000000000000000000000000000",
       choice,
       choiceArgument: argument as Record<string, unknown>,
     },
@@ -125,7 +130,8 @@ const nodeSdk = {
   ): Cip103Command => ({
     ExerciseCommand: {
       templateId: MINT_OFFER,
-      contractId: "00d1",
+      contractId:
+        "00d100000000000000000000000000000000000000000000000000000000000000",
       choice: "MintOffer_Accept",
       choiceArgument: argument as Record<string, unknown>,
     },
@@ -135,7 +141,8 @@ const nodeSdk = {
   ): Cip103Command => ({
     ExerciseCommand: {
       templateId: MINT_OFFER,
-      contractId: "00d1",
+      contractId:
+        "00d100000000000000000000000000000000000000000000000000000000000000",
       choice: "MintOffer_Reject",
       choiceArgument: argument as Record<string, unknown>,
     },
@@ -150,7 +157,8 @@ const nodeSdk = {
     return {
       ExerciseCommand: {
         templateId: ALLOCATION_FACTORY,
-        contractId: "00a1",
+        contractId:
+          "00a100000000000000000000000000000000000000000000000000000000000000",
         choice: "AllocationFactory_RequestBurn",
         choiceArgument: {
           expectedAdmin: ADMIN,
@@ -164,7 +172,9 @@ const nodeSdk = {
             meta: { values: {} },
             ...burn,
           },
-          holdingCids: ["00c1"],
+          holdingCids: [
+            "00c100000000000000000000000000000000000000000000000000000000000000",
+          ],
           extraArgs: extraArgs(),
           ...rest,
         },
@@ -174,7 +184,8 @@ const nodeSdk = {
   cancelBurn: (argument: unknown = { extraArgs: null }): Cip103Command => ({
     ExerciseCommand: {
       templateId: BURN_REQUEST,
-      contractId: "00b0",
+      contractId:
+        "00b000000000000000000000000000000000000000000000000000000000000000",
       choice: "BurnRequest_Cancel",
       choiceArgument: argument as Record<string, unknown>,
     },
@@ -198,7 +209,8 @@ const nodeSdk = {
   ): Cip103Command => ({
     ExerciseCommand: {
       templateId: PREAPPROVAL,
-      contractId: "00e0",
+      contractId:
+        "00e000000000000000000000000000000000000000000000000000000000000000",
       choice: "TransferPreapproval_Withdraw",
       choiceArgument: argument as Record<string, unknown>,
     },
@@ -210,7 +222,8 @@ const nodeSdk = {
   ): Cip103Command => ({
     ExerciseCommand: {
       templateId: LOCKED_AMULET,
-      contractId: "00a0",
+      contractId:
+        "00a000000000000000000000000000000000000000000000000000000000000000",
       choice,
       choiceArgument: argument as Record<string, unknown>,
     },
@@ -304,8 +317,16 @@ describe("token-wallet rules", () => {
     const amuletContext = {
       context: {
         values: {
-          "amulet-rules": { tag: "AV_ContractId", value: "00aa" },
-          "open-round": { tag: "AV_ContractId", value: "00ab" },
+          "amulet-rules": {
+            tag: "AV_ContractId",
+            value:
+              "00aa00000000000000000000000000000000000000000000000000000000000000",
+          },
+          "open-round": {
+            tag: "AV_ContractId",
+            value:
+              "00ab00000000000000000000000000000000000000000000000000000000000000",
+          },
         },
       },
       meta: { values: {} },
@@ -323,17 +344,24 @@ describe("token-wallet rules", () => {
     expect(allowed(nodeSdk.ownerExpireLock())).toBe(true);
     expect(parseCantonTokenCommand(nodeSdk.ownerExpireLock())).toEqual({
       action: "lock.release",
-      contractId: "00a0",
+      contractId:
+        "00a000000000000000000000000000000000000000000000000000000000000000",
     });
     // Only that choice with its empty argument: no other LockedAmulet choice (the holders' unlock, the deprecated V1
     // expiry with its round, the DSO's expiry), no argument, no other template or command kind.
     const refused = [
-      nodeSdk.ownerExpireLock({ openRoundCid: "00ab" }),
+      nodeSdk.ownerExpireLock({
+        openRoundCid:
+          "00ab00000000000000000000000000000000000000000000000000000000000000",
+      }),
       nodeSdk.ownerExpireLock({ extra: 1 }),
       nodeSdk.ownerExpireLock(null),
       nodeSdk.ownerExpireLock([]),
       nodeSdk.ownerExpireLock(
-        { openRoundCid: "00ab" },
+        {
+          openRoundCid:
+            "00ab00000000000000000000000000000000000000000000000000000000000000",
+        },
         "LockedAmulet_OwnerExpireLock",
       ),
       nodeSdk.ownerExpireLock({}, "LockedAmulet_UnlockV2"),
@@ -342,7 +370,8 @@ describe("token-wallet rules", () => {
       {
         ExerciseCommand: {
           templateId: "#splice-amulet:Splice.Amulet:Amulet",
-          contractId: "00a0",
+          contractId:
+            "00a000000000000000000000000000000000000000000000000000000000000000",
           choice: "LockedAmulet_OwnerExpireLockV2",
           choiceArgument: {},
         },
@@ -625,7 +654,12 @@ describe("token-wallet rules", () => {
           },
         } as Cip103Command,
         holding: nodeSdk.transfer({
-          transfer: { inputHoldingCids: ["00c1", bad] },
+          transfer: {
+            inputHoldingCids: [
+              "00c100000000000000000000000000000000000000000000000000000000000000",
+              bad,
+            ],
+          },
         }),
         burnHolding: nodeSdk.requestBurn({ holdingCids: [bad] }),
         preapproval: {
@@ -787,12 +821,16 @@ describe("token-wallet rules", () => {
         amount: "12.5",
         instrumentId: { admin: ADMIN, id: "CNTN" },
         memo: "rent",
-        inputHoldingCids: ["00c1", "00c2"],
+        inputHoldingCids: [
+          "00c100000000000000000000000000000000000000000000000000000000000000",
+          "00c200000000000000000000000000000000000000000000000000000000000000",
+        ],
       }),
     );
     expect(parseCantonTokenCommand(nodeSdk.withdrawPreapproval())).toEqual({
       action: "preapproval.remove",
-      contractId: "00e0",
+      contractId:
+        "00e000000000000000000000000000000000000000000000000000000000000000",
       actor: ALICE,
     });
     expect(
@@ -1011,7 +1049,8 @@ describe("token-wallet policy", () => {
       contractEntry: {
         JsActiveContract: {
           createdEvent: {
-            contractId: "00e0",
+            contractId:
+              "00e000000000000000000000000000000000000000000000000000000000000000",
             signatories: [ALICE],
             createArgument: {
               operator: OPERATOR,
@@ -1742,7 +1781,8 @@ describe("describeCantonPrivySigningIntent", () => {
           knownContracts: {
             mintOffers: [
               {
-                contractId: "00d1",
+                contractId:
+                  "00d100000000000000000000000000000000000000000000000000000000000000",
                 amount: "100.0",
                 instrumentId: { admin: ADMIN, id },
                 reference: "issuance-1",
@@ -1825,7 +1865,8 @@ describe("describeCantonPrivySigningIntent", () => {
               transferOffers: {
                 [field === "receiver" ? "outgoing" : "incoming"]: [
                   {
-                    contractId: "00ff",
+                    contractId:
+                      "00ff00000000000000000000000000000000000000000000000000000000000000",
                     sender: field === "receiver" ? ALICE : BOB,
                     receiver: field === "receiver" ? BOB : ALICE,
                     amount: "5.0",
@@ -1846,7 +1887,8 @@ describe("describeCantonPrivySigningIntent", () => {
         knownContracts: {
           mintOffers: [
             {
-              contractId: "00d1",
+              contractId:
+                "00d100000000000000000000000000000000000000000000000000000000000000",
               amount: "100.0",
               instrumentId: { admin: ADMIN, id: "CNTN" },
               reference,
@@ -1860,7 +1902,8 @@ describe("describeCantonPrivySigningIntent", () => {
         knownContracts: {
           burnRequests: [
             {
-              contractId: "00b0",
+              contractId:
+                "00b000000000000000000000000000000000000000000000000000000000000000",
               amount: "3.0",
               instrumentId: { admin: ADMIN, id: "CNTN" },
               reference,
@@ -1899,7 +1942,8 @@ describe("describeCantonPrivySigningIntent", () => {
     const knownContracts = {
       mintOffers: [
         {
-          contractId: "00d1",
+          contractId:
+            "00d100000000000000000000000000000000000000000000000000000000000000",
           amount: "100.0",
           instrumentId: { admin: ADMIN, id: "CNTN" },
           reference: "issuance-1",
@@ -1908,7 +1952,8 @@ describe("describeCantonPrivySigningIntent", () => {
       transferOffers: {
         incoming: [
           {
-            contractId: "00ff",
+            contractId:
+              "00ff00000000000000000000000000000000000000000000000000000000000000",
             sender: BOB,
             receiver: ALICE,
             amount: "5.0",
@@ -1918,7 +1963,8 @@ describe("describeCantonPrivySigningIntent", () => {
         ],
         outgoing: [
           {
-            contractId: "00ff",
+            contractId:
+              "00ff00000000000000000000000000000000000000000000000000000000000000",
             sender: ALICE,
             receiver: BOB,
             amount: "5.0",
@@ -1929,14 +1975,20 @@ describe("describeCantonPrivySigningIntent", () => {
       },
       burnRequests: [
         {
-          contractId: "00b0",
+          contractId:
+            "00b000000000000000000000000000000000000000000000000000000000000000",
           amount: "3.0",
           instrumentId: { admin: ADMIN, id: "CNTN" },
           reference: "holder-burn-1",
         },
       ],
       transferPreapprovals: [
-        { contractId: "00e0", instrumentAdmin: ADMIN, instrumentIds: [] },
+        {
+          contractId:
+            "00e000000000000000000000000000000000000000000000000000000000000000",
+          instrumentAdmin: ADMIN,
+          instrumentIds: [],
+        },
       ],
     };
     const titles = (
@@ -1997,7 +2049,8 @@ describe("describeCantonPrivySigningIntent", () => {
     expect(titles).toHaveLength(9);
     // A lock release, by the signer's own locked holding when known, else by its contract only.
     const holding = {
-      contractId: "00a0",
+      contractId:
+        "00a000000000000000000000000000000000000000000000000000000000000000",
       owner: ALICE,
       amount: "7.5",
       instrumentId: { admin: DSO, id: "Amulet" },
@@ -2015,7 +2068,9 @@ describe("describeCantonPrivySigningIntent", () => {
     );
     expect(detail(release, "Lock expired")).toBe(iso(-DAY));
     expect(detail(release, "Instrument admin")).toBe(DSO);
-    expect(detail(release, "Locked holding")).toBe("00a0");
+    expect(detail(release, "Locked holding")).toBe(
+      "00a000000000000000000000000000000000000000000000000000000000000000",
+    );
     for (const known of [
       undefined,
       { holdings: [{ ...holding, owner: BOB }] },
@@ -2030,7 +2085,9 @@ describe("describeCantonPrivySigningIntent", () => {
         "Unlock your Canton Coin whose lock has expired",
       );
       expect(detail(bare, "Amount")).toBeUndefined();
-      expect(detail(bare, "Locked holding")).toBe("00a0");
+      expect(detail(bare, "Locked holding")).toBe(
+        "00a000000000000000000000000000000000000000000000000000000000000000",
+      );
     }
     titles.forEach((title, index) =>
       expect(title).toBe(
@@ -2261,7 +2318,12 @@ describe("describeCantonPrivySigningIntent", () => {
           {
             knownContracts: {
               transferPreapprovals: [
-                { contractId: "00e0", instrumentAdmin: ADMIN, instrumentIds },
+                {
+                  contractId:
+                    "00e000000000000000000000000000000000000000000000000000000000000000",
+                  instrumentAdmin: ADMIN,
+                  instrumentIds,
+                },
               ],
             },
           },
@@ -2380,7 +2442,13 @@ describe("describeCantonPrivySigningIntent", () => {
     );
     const transfers = [
       nodeSdk.transfer({ transfer: { requestedAt: iso(-120_000) } }),
-      nodeSdk.transfer({ transfer: { inputHoldingCids: ["00c1"] } }),
+      nodeSdk.transfer({
+        transfer: {
+          inputHoldingCids: [
+            "00c100000000000000000000000000000000000000000000000000000000000000",
+          ],
+        },
+      }),
       nodeSdk.transfer({
         extraArgs: {
           context: { values: { "other/key": { tag: "AV_Text", value: "y" } } },
@@ -2392,15 +2460,20 @@ describe("describeCantonPrivySigningIntent", () => {
       }),
     ];
     const factory = nodeSdk.transfer();
-    (factory.ExerciseCommand as { contractId: string }).contractId = "00fad";
+    (factory.ExerciseCommand as { contractId: string }).contractId =
+      "00fad0000000000000000000000000000000000000000000000000000000000000";
     transfers.push(factory);
     const shown = transfers.map((command) =>
       everything(describeCantonPrivySigningIntent(intent(command))),
     );
     expect(new Set([base, ...shown]).size).toBe(transfers.length + 1);
     const plain = describeCantonPrivySigningIntent(intent(nodeSdk.transfer()));
-    expect(detail(plain, "Factory")).toBe("00fac");
-    expect(detail(plain, "Input holdings")).toBe("00c1, 00c2");
+    expect(detail(plain, "Factory")).toBe(
+      "00fac0000000000000000000000000000000000000000000000000000000000000",
+    );
+    expect(detail(plain, "Input holdings")).toBe(
+      `${"00c1".padEnd(66, "0")}, ${"00c2".padEnd(66, "0")}`,
+    );
     expect(detail(plain, "Requested at")).toBe(iso(-60_000));
     expect(detail(plain, "Choice context")).toBe(
       JSON.stringify({ "some/key": { tag: "AV_Text", value: "x" } }),
@@ -2416,13 +2489,18 @@ describe("describeCantonPrivySigningIntent", () => {
     const burns = [
       nodeSdk.requestBurn(),
       nodeSdk.requestBurn({ burn: { requestedAt: iso(-120_000) } }),
-      nodeSdk.requestBurn({ holdingCids: ["00c9"] }),
+      nodeSdk.requestBurn({
+        holdingCids: [
+          "00c900000000000000000000000000000000000000000000000000000000000000",
+        ],
+      }),
       nodeSdk.requestBurn({
         extraArgs: { context: { values: {} }, meta: { values: {} } },
       }),
     ];
     const burnFactory = nodeSdk.requestBurn();
-    (burnFactory.ExerciseCommand as { contractId: string }).contractId = "00a2";
+    (burnFactory.ExerciseCommand as { contractId: string }).contractId =
+      "00a200000000000000000000000000000000000000000000000000000000000000";
     burns.push(burnFactory);
     expect(
       new Set(
@@ -2482,7 +2560,8 @@ describe("describeCantonPrivySigningIntent", () => {
         ...plain,
         disclosedContracts: [
           {
-            contractId: "00dc",
+            contractId:
+              "00dc00000000000000000000000000000000000000000000000000000000000000",
             templateId: "#a:B:C",
             createdEventBlob: "AA==",
           },
@@ -2501,7 +2580,8 @@ describe("describeCantonPrivySigningIntent", () => {
 
   it("describes a transfer offer only in the direction the action takes", () => {
     const offer = (sender: string, receiver: string) => ({
-      contractId: "00ff",
+      contractId:
+        "00ff00000000000000000000000000000000000000000000000000000000000000",
       sender,
       receiver,
       amount: "5.0",
@@ -2544,7 +2624,8 @@ describe("describeCantonPrivySigningIntent", () => {
       transferOffers: {
         incoming: [
           {
-            contractId: "00ff",
+            contractId:
+              "00ff00000000000000000000000000000000000000000000000000000000000000",
             sender: BOB,
             receiver: ALICE,
             amount: "5.0",

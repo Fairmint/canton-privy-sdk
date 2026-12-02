@@ -517,9 +517,18 @@ describe("an action proposal that is not exactly the declared action", () => {
       safeContext: { action: "mintOffer.accept" },
     });
     for (const action of [
-      { type: "lock.release", contractId: "00aa" },
+      {
+        type: "lock.release",
+        contractId:
+          "00aa00000000000000000000000000000000000000000000000000000000000000",
+      },
       { type: "mintOffer.accept", contractId: "not-hex" },
-      { type: "mintOffer.accept", contractId: "00aa", templateId: "x" },
+      {
+        type: "mintOffer.accept",
+        contractId:
+          "00aa00000000000000000000000000000000000000000000000000000000000000",
+        templateId: "x",
+      },
       { type: "transfer", receiver: "r::1", amount: "-1" },
     ]) {
       await expect(

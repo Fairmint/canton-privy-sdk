@@ -44,7 +44,8 @@ function mintAccept(): Cip103Command {
   return {
     ExerciseCommand: {
       templateId: MINT_OFFER,
-      contractId: "00d1",
+      contractId:
+        "00d100000000000000000000000000000000000000000000000000000000000000",
       choice: "MintOffer_Accept",
       choiceArgument: {
         extraArgs: { context: { values: {} }, meta: { values: {} } },
@@ -57,7 +58,8 @@ function mintReject(): Cip103Command {
   return {
     ExerciseCommand: {
       templateId: MINT_OFFER,
-      contractId: "00d1",
+      contractId:
+        "00d100000000000000000000000000000000000000000000000000000000000000",
       choice: "MintOffer_Reject",
       choiceArgument: { reason: "Rejected by the holder", extraArgs: null },
     },
@@ -77,7 +79,7 @@ function noteArchive(): Cip103Command {
 
 function disclosed(
   templateId: string | undefined,
-  contractId = "00c1",
+  contractId = "00c100000000000000000000000000000000000000000000000000000000000000",
 ): Cip103DisclosedContract {
   return {
     ...(templateId !== undefined ? { templateId } : {}),
@@ -147,7 +149,16 @@ describe("disclosed contracts, default token policy", () => {
       [disclosed("#not-da:Utility.Registry.App.V0.Model.Mint:MintOffer")],
       [disclosed("Utility.Registry.App.V0.Model.Mint:MintOffer")],
       [disclosed(`${PACKAGE_ID}:MintOffer`)],
-      [disclosed(MINT_OFFER, "00c1"), disclosed(NOTE, "00c2")],
+      [
+        disclosed(
+          MINT_OFFER,
+          "00c100000000000000000000000000000000000000000000000000000000000000",
+        ),
+        disclosed(
+          NOTE,
+          "00c200000000000000000000000000000000000000000000000000000000000000",
+        ),
+      ],
     ];
     for (const contracts of refusals) {
       await expect(check(policy, [mintAccept()], contracts)).resolves.toEqual(
@@ -318,8 +329,14 @@ describe("disclosed contracts, tokenStandardPolicy hook", () => {
       },
     });
     const caller = [
-      disclosed(MINT_OFFER, "00c1"),
-      disclosed(OTHER_RULES, "00c2"),
+      disclosed(
+        MINT_OFFER,
+        "00c100000000000000000000000000000000000000000000000000000000000000",
+      ),
+      disclosed(
+        OTHER_RULES,
+        "00c200000000000000000000000000000000000000000000000000000000000000",
+      ),
     ];
     await expect(check(policy, [mintAccept()], caller)).resolves.toEqual({
       allow: true,
@@ -500,8 +517,14 @@ describe("disclosed contracts, organization token actions", () => {
     );
     const withHook = actions.commandPolicy({ disclosedContracts: hook });
     const caller = [
-      disclosed(MINT_OFFER, "00c1"),
-      disclosed(OTHER_RULES, "00c2"),
+      disclosed(
+        MINT_OFFER,
+        "00c100000000000000000000000000000000000000000000000000000000000000",
+      ),
+      disclosed(
+        OTHER_RULES,
+        "00c200000000000000000000000000000000000000000000000000000000000000",
+      ),
     ];
     await expect(orgCheck(withHook, caller)).resolves.toEqual({
       allow: true,

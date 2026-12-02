@@ -341,7 +341,14 @@ describe("CIP-0103 conformance: DA's DappClient-style calls", () => {
     const { ledger, da } = await setup();
     const params: PrepareExecuteParams = {
       commandId: "dapp-1",
-      commands: [mintOfferAccept("00a1"), mintOfferAccept("00a2")],
+      commands: [
+        mintOfferAccept(
+          "00a100000000000000000000000000000000000000000000000000000000000000",
+        ),
+        mintOfferAccept(
+          "00a200000000000000000000000000000000000000000000000000000000000000",
+        ),
+      ],
     };
     await expect(
       da.request({ method: "prepareExecuteAndWait", params }),
@@ -381,7 +388,14 @@ describe("CIP-0103 conformance: DA's DappClient-style calls", () => {
     await expect(
       da.request({
         method: "prepareExecuteAndWait",
-        params: { commandId: "adapter-1", commands: [mintOfferAccept("00c1")] },
+        params: {
+          commandId: "adapter-1",
+          commands: [
+            mintOfferAccept(
+              "00c100000000000000000000000000000000000000000000000000000000000000",
+            ),
+          ],
+        },
       }),
     ).resolves.toEqual({
       tx: {
@@ -426,14 +440,32 @@ describe("CIP-0103 conformance: DA's DappClient-style calls", () => {
       return outcome;
     };
     await expect(
-      prepareExecuteAndWait({ commands: [mintOfferAccept("00b1")] }),
+      prepareExecuteAndWait({
+        commands: [
+          mintOfferAccept(
+            "00b100000000000000000000000000000000000000000000000000000000000000",
+          ),
+        ],
+      }),
     ).resolves.toMatchObject({
       tx: { status: "executed", payload: { updateId: "update-1" } },
     });
     // Two at once: the second waits its turn instead of being refused.
     const [first, second] = await Promise.all([
-      prepareExecuteAndWait({ commands: [mintOfferAccept("00b2")] }),
-      prepareExecuteAndWait({ commands: [mintOfferAccept("00b3")] }),
+      prepareExecuteAndWait({
+        commands: [
+          mintOfferAccept(
+            "00b200000000000000000000000000000000000000000000000000000000000000",
+          ),
+        ],
+      }),
+      prepareExecuteAndWait({
+        commands: [
+          mintOfferAccept(
+            "00b300000000000000000000000000000000000000000000000000000000000000",
+          ),
+        ],
+      }),
     ]);
     expect(
       [first.tx, second.tx].map((tx) =>

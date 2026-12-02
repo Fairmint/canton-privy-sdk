@@ -22,7 +22,8 @@ const acceptMintOffer: Cip103Command = {
   ExerciseCommand: {
     templateId:
       "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer",
-    contractId: "00d1",
+    contractId:
+      "00d100000000000000000000000000000000000000000000000000000000000000",
     choice: "MintOffer_Accept",
     choiceArgument: { extraArgs: EXTRA_ARGS },
   },
@@ -31,7 +32,8 @@ const transfer: Cip103Command = {
   ExerciseCommand: {
     templateId:
       "#splice-api-token-transfer-instruction-v1:Splice.Api.Token.TransferInstructionV1:TransferFactory",
-    contractId: "00fa",
+    contractId:
+      "00fa00000000000000000000000000000000000000000000000000000000000000",
     choice: "TransferFactory_Transfer",
     choiceArgument: {
       expectedAdmin: ADMIN,
@@ -42,7 +44,9 @@ const transfer: Cip103Command = {
         instrumentId: { admin: ADMIN, id: "CNTN" },
         requestedAt: "2026-11-24T12:00:00Z",
         executeBefore: "2026-11-25T12:00:00Z",
-        inputHoldingCids: ["00a1"],
+        inputHoldingCids: [
+          "00a100000000000000000000000000000000000000000000000000000000000000",
+        ],
         meta: { values: {} },
       },
       extraArgs: EXTRA_ARGS,

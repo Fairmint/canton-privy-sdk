@@ -68,10 +68,10 @@ The server reaches the participant through a transport the app supplies. See [le
 
 ## Runtime dependencies
 
-| Package                     | Version | Why                                                                                                                                                                                                          |
-| --------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `@fairmint/canton-protocol` | 0.3.1   | Canton's formats, hashes and cryptography, and the prepared-transaction decoder the SDK reads transactions back with. Brings DA's `@canton-network/core-tx-hashing` and `@canton-network/core-ledger-proto`. |
-| `@noble/hashes`             | 2.4.0   | Synchronous SHA-256 for stable IDs.                                                                                                                                                                          |
-| `zod`                       | 4.6.7   | Wire schema validation.                                                                                                                                                                                      |
+| Package                     | Version | Why                                                                                                                                                                                                                                                                        |
+| --------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@fairmint/canton-protocol` | 0.4.0   | Canton's formats, hashes and cryptography, the Daml-LF value checks (contract IDs, command IDs, amounts) and the prepared-transaction decoder the SDK reads transactions back with. Brings DA's `@canton-network/core-tx-hashing` and `@canton-network/core-ledger-proto`. |
+| `@noble/hashes`             | 2.4.0   | Synchronous SHA-256 for stable IDs.                                                                                                                                                                                                                                        |
+| `zod`                       | 4.6.7   | Wire schema validation.                                                                                                                                                                                                                                                    |
 
 [differences-from-grant.md](differences-from-grant.md) gives the gzip size each entry carries.

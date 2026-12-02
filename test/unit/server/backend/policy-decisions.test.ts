@@ -63,7 +63,8 @@ function prepareParams(organization: boolean) {
       {
         ExerciseCommand: {
           templateId: MINT_OFFER,
-          contractId: "00d1",
+          contractId:
+            "00d100000000000000000000000000000000000000000000000000000000000000",
           choice: "MintOffer_Accept",
           choiceArgument: {
             extraArgs: { context: { values: {} }, meta: { values: {} } },
@@ -189,7 +190,7 @@ function assertNoValues(
     "user-1",
     "cmd-trace-1",
     "req-trace-1",
-    "00d1",
+    "00d100000000000000000000000000000000000000000000000000000000000000",
     MINT_OFFER,
   ]) {
     expect(text).not.toContain(value);

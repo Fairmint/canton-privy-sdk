@@ -38,7 +38,9 @@ const MINT_OFFER =
   "#utility-registry-app-v0:Utility.Registry.App.V0.Model.Mint:MintOffer";
 const DAVE = "did:privy:dave";
 
-const mintOffer = (contractId = "00d1") => ({
+const mintOffer = (
+  contractId = "00d100000000000000000000000000000000000000000000000000000000000000",
+) => ({
   ExerciseCommand: {
     templateId: MINT_OFFER,
     contractId,
@@ -198,7 +200,8 @@ describe("organization tickets (golden vectors)", () => {
               contractEntry: {
                 JsActiveContract: {
                   createdEvent: {
-                    contractId: "00d1",
+                    contractId:
+                      "00d100000000000000000000000000000000000000000000000000000000000000",
                     createArgument: {
                       mint: {
                         executeBefore: new Date(NOW + 48 * HOUR).toISOString(),
@@ -218,12 +221,28 @@ describe("organization tickets (golden vectors)", () => {
     const fresh: Record<string, CantonPrivyOrganizationTicket> = {
       "transaction-action.json": await org.propose({
         kind: "transaction",
-        action: { type: "mintOffer.accept", contractId: "00d1" },
-        submission: { commands: [mintOffer("00d1")] },
+        action: {
+          type: "mintOffer.accept",
+          contractId:
+            "00d100000000000000000000000000000000000000000000000000000000000000",
+        },
+        submission: {
+          commands: [
+            mintOffer(
+              "00d100000000000000000000000000000000000000000000000000000000000000",
+            ),
+          ],
+        },
       }),
       "transaction-raw.json": await org.propose({
         kind: "transaction",
-        submission: { commands: [appCommand("00d2")] },
+        submission: {
+          commands: [
+            appCommand(
+              "00d200000000000000000000000000000000000000000000000000000000000000",
+            ),
+          ],
+        },
         ttlMs: HOUR,
       }),
       "signers.json": await org.propose({

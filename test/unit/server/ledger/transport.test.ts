@@ -157,7 +157,12 @@ describe("createLedgerApiFetch", () => {
     });
     expect(error).not.toHaveProperty("outcomeUnknown");
     const text = JSON.stringify(error) + String((error as Error).message);
-    for (const secret of [TOKEN, "alice", "value-123", "00abc"]) {
+    for (const secret of [
+      TOKEN,
+      "alice",
+      "value-123",
+      "00abc0000000000000000000000000000000000000000000000000000000000000",
+    ]) {
       expect(text).not.toContain(secret);
     }
   });

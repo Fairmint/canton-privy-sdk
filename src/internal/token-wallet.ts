@@ -2,11 +2,16 @@
  * The token-wallet commands `@fairmint/canton-node-sdk`'s `createWallet` builds, read back from a CIP-0103 command
  * as the frozen {@link CantonTokenCommand} (`../core/token-actions.ts`): the backend's default rules judge them, and the
  * approval describers show them. Pure and browser-safe: besides types it imports only canton-protocol's `parsePartyId`
+ * (`./party`) and its Daml-LF value checks (`./daml`),
  * (from `./party`, which the root entry already loads), so the root entry can use it.
  *
  * Each reader accepts exactly node-sdk's shape (the same keys, no extras) and returns null for anything else, so a
  * rule built on it is deny by default and a describer falls back to the raw command.
  */
+import {
+  isContractId as isDamlContractId,
+  parseNumeric,
+} from "@fairmint/canton-protocol/daml";
 import { parsePartyId } from "@fairmint/canton-protocol/party";
 import type {
   CantonInstrumentId,
@@ -59,13 +64,10 @@ export const SPLICE_REQUESTED_AT_SAFETY_MARGIN_MS = 5 * 60_000;
 
 const MAX_TEXT_LENGTH = 512;
 const NAMESPACE_PATTERN = /^[0-9a-f]+$/u;
-const CONTRACT_ID_PATTERN = /^[0-9a-f]+$/u;
 /** The longest transfer memo a rule accepts. */
 export const MAX_TRANSFER_MEMO_LENGTH = 280;
 /** The longest mint offer rejection reason a rule accepts. */
 export const MAX_MINT_OFFER_REJECT_REASON_LENGTH = 280;
-/** A Daml `Numeric 10` written as node-sdk writes amounts: digits, optionally a point and 1-10 decimals. */
-const DECIMAL_PATTERN = /^(?:0|[1-9][0-9]{0,27})(?:\.[0-9]{1,10})?$/u;
 const ISO_TIME_PATTERN =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/u;
 
@@ -456,12 +458,11 @@ function readContractIds(value: unknown): readonly string[] | null {
   return Object.freeze([...(value as string[])]);
 }
 
+/** A positive Daml `Numeric 10` (canton-protocol's `parseNumeric`: up to 10 decimals, 28 integer digits). */
 export function isAmount(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    DECIMAL_PATTERN.test(value) &&
-    /[1-9]/u.test(value)
-  );
+  if (typeof value !== "string") return false;
+  const numeric = parseNumeric(value);
+  return numeric !== null && numeric.units > 0n;
 }
 
 export function isTime(value: unknown): value is string {
@@ -531,9 +532,9 @@ function isPartyId(value: unknown): value is string {
   return parsed !== null && NAMESPACE_PATTERN.test(parsed.namespace);
 }
 
-/** A Canton contract id: lowercase hex (`00` + discriminator + suffix), never whitespace. */
+/** A Canton contract id, as canton-protocol's `isContractId` checks it (V1: `00`, 32 bytes, a 0-94 byte suffix). */
 function isContractId(value: unknown): value is string {
-  return isText(value) && CONTRACT_ID_PATTERN.test(value);
+  return isText(value) && isDamlContractId(value);
 }
 
 /** Exactly these keys: every one present, nothing else. */
