@@ -63,6 +63,9 @@ A `CantonRulePack` (`./server`) is a named, frozen list of actions with their ru
   throws `INVALID_SIGNING_REQUEST` when the policy is built. An action outside the default list throws the same way.
   For the app's own commands, use `rules`.
 
+<!-- docs-typecheck: prelude
+import { tokenStandardPolicy, tokenStandardPack, cntnRegistryPack } from "@fairmint/canton-privy-sdk/server"; -->
+
 ```ts
 // Transfers only, plus the CNTN registry actions.
 tokenStandardPolicy({
@@ -78,6 +81,9 @@ DevNet only, opt-in).
 
 `tokenStandardPolicy({ burn })` narrows `burn.request` beyond the default rule (any ISO-8601 times, `executeBefore`
 within a year). It can only narrow; an unknown key or a bad value throws when the policy is built.
+
+<!-- docs-typecheck: prelude
+import { tokenStandardPolicy } from "@fairmint/canton-privy-sdk/server"; -->
 
 ```ts
 tokenStandardPolicy({
@@ -96,6 +102,9 @@ and `defaults.accepts(list)` the default check. The list it returns is what the 
 (`replaceDisclosedContracts`). A throw, anything but an array, or an invalid list refuses with
 `DISCLOSED_CONTRACT_REFUSED`. Returning `contracts` unchanged forwards the caller's list unchecked, so keep the default
 check unless you mean that:
+
+<!-- docs-typecheck: prelude
+import { tokenStandardPolicy } from "@fairmint/canton-privy-sdk/server"; -->
 
 ```ts
 tokenStandardPolicy({
@@ -144,6 +153,10 @@ the token actions. A rule (`CantonRule`) has:
 
 Any non-empty `packageIdSelectionPreference` is refused.
 
+<!-- docs-typecheck: prelude
+import { createCantonPrivyServer, tokenStandardPolicy, type CantonRule } from "@fairmint/canton-privy-sdk/server";
+declare const options: Parameters<typeof createCantonPrivyServer>[0]; -->
+
 ```ts
 const NOTE = "#notes:Notes.Note:Note";
 const noteRules = [
@@ -159,8 +172,13 @@ const noteRules = [
   },
 ] satisfies CantonRule[];
 
+// `options`: the rest of your server options.
 createCantonPrivyServer({
-  policy: { commands: tokenStandardPolicy({ rules: noteRules }) } /* ... */,
+  ...options,
+  policy: {
+    ...options.policy,
+    commands: tokenStandardPolicy({ rules: noteRules }),
+  },
 });
 ```
 
@@ -173,6 +191,26 @@ above can be passed as it is (`{ describers: noteRules }`). Describers never app
 template or a token-standard choice, so an app cannot relabel a token action. A describer that throws or returns
 anything but a valid prompt is not used, and the command shows as raw JSON. `describe` must show amounts and parties
 in full: the app's dialog is the only consent.
+
+A describer applies only to an `ExerciseCommand` whose template and choice match exactly (a package-name reference is
+not resolved to a package id, nor the reverse) and that the SDK would otherwise show as raw JSON. The first matching
+describer that has a `describe` is used, so a rule list with entries that only `allows` still works as describers. Its
+prompt must have:
+
+- a `title` and a `buttonText`, each plain single-line text, shown exactly as written;
+- a `description`;
+- at most 32 `details` (`{ label, value }`), each label ASCII words separated by single spaces, ending in a letter or
+  digit, and not starting with a label the SDK writes itself: `Action`, `Warning`, `Party`, `Message`, `Expires`,
+  `Synchronizer`, `Package preference`, `Disclosed contracts`, `Command`, `Summary`, `JSON`, `Template`, `Choice`,
+  `Contract`, `Not described` (compared without case or punctuation, so `Party.` and `Command 2 of 2` are refused too).
+
+The SDK adds the `Template`, `Choice` and `Contract` lines itself. A prompt that breaks any of these is not used, not
+partly: the command shows as raw JSON.
+
+Whatever describes it, `describeCantonPrivySigningIntent` shows every value losslessly: hidden characters,
+right-to-left characters, unusual whitespace and invisible line breaks are marked `\u{XXXX}` with a `Warning` line, and
+nothing is trimmed or cut. `details` opens with an `Action` line. Every token-wallet action shows its amount,
+instrument and admin, the full counterparty, and the memo or burn reference.
 
 ## Fetching a registry's choice context
 
@@ -194,7 +232,15 @@ async function instructionChoice(
     body: JSON.stringify({ excludeDebugFields: true }),
   });
   if (!response.ok) throw new Error(`Registry answered ${response.status}.`);
-  const { choiceContextData, disclosedContracts } = await response.json();
+  const { choiceContextData, disclosedContracts } = (await response.json()) as {
+    choiceContextData: { values?: Record<string, unknown> };
+    disclosedContracts: {
+      templateId: string;
+      contractId: string;
+      createdEventBlob: string;
+      synchronizerId: string;
+    }[];
+  };
   const choice = `TransferInstruction_${action[0].toUpperCase()}${action.slice(1)}`;
   const command = {
     ExerciseCommand: {

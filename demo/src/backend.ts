@@ -1,11 +1,7 @@
 import type { CantonPrivyTransport } from "@fairmint/canton-privy-sdk";
 import { createCantonPrivyFetchTransport } from "@fairmint/canton-privy-sdk/browser";
-import type {
-  WalletOwnershipChallenge,
-  WalletOwnershipProof,
-} from "@fairmint/canton-node-sdk/wallets";
 
-import type { OwnershipVerdict } from "../server/ownershipChallenges.js";
+import type { AppFetch, SdkId } from "../integrations/tokenWallet.js";
 import {
   CANTON_BACKEND_URL,
   createManagedParty,
@@ -13,24 +9,23 @@ import {
   faucetMintOffer,
   getSimulationState,
   recordManagedNote,
-  requestOwnershipChallenge,
   resetSimulation,
-  verifyOwnershipOnServer,
 } from "./api";
+import { installSimulatedRegistryProxy } from "../server/simulatedNetwork.js";
 import { BrowserSimulation } from "./browserSimulation";
 import type { ManagedOperationResult, SimulationState } from "./types";
 
 /**
  * Abstracts where the simulation runs, so the page never branches on it. The local `npm run dev` server exposes the
- * backend route, the faucets, the ownership challenge and verification, and the managed-wallet routes (`server`
- * mode); the static Pages build runs the same backend in the page (`simulated` mode), where the server-only managed
- * wallet kind is unavailable.
+ * backend route, the faucets, each SDK path's app server routes and the managed-wallet routes
+ * (`server` mode); the static Pages build runs the same backend in the page (`simulated` mode), where the server-only
+ * managed wallet kind is unavailable.
  */
 export interface DemoBackend {
   readonly simulated: boolean;
   /** What the user provider and onboarding reach: the app server's one backend route. */
   readonly client: CantonPrivyTransport;
-  /** Bumped by every reset: a token wallet opened before it refuses its writes (`createWallet`'s `isActive`). */
+  /** Bumped by every reset: the provider and the token wallet are rebuilt, and the old wallet refuses its writes. */
   readonly generation: number;
   /** Managed wallets are server-only: absent in the static build. */
   readonly managed: {
@@ -50,13 +45,11 @@ export interface DemoBackend {
   faucetMintOffer(partyId: string, amount: number): Promise<void>;
   /** Simulation only, outside CIP-0103: simulated alice offers the party a transfer. */
   faucetIncomingTransfer(partyId: string, amount: number): Promise<void>;
-  /** A single-use ownership challenge from the app server. */
-  ownershipChallenge(partyId: string): Promise<WalletOwnershipChallenge>;
-  /** The app server's verdict on a proof (in the static build, the page's stand-in check). */
-  verifyOwnership(
-    proof: WalletOwnershipProof,
-    challenge: WalletOwnershipChallenge,
-  ): Promise<OwnershipVerdict>;
+  /**
+   * How an SDK path's page reaches that path's app server routes (`integrations/<sdk>/`): the global `fetch` on the
+   * local server, which mounts them; in the static build, the same routes answered in the page.
+   */
+  appFetch(sdk: SdkId): AppFetch;
 }
 
 /**
@@ -88,12 +81,12 @@ export function createDemoBackend(): DemoBackend {
         simulation.faucetMintOffer(partyId, amount),
       faucetIncomingTransfer: (partyId, amount) =>
         simulation.faucetIncomingTransfer(partyId, amount),
-      ownershipChallenge: (partyId) => simulation.ownershipChallenge(partyId),
-      verifyOwnership: (proof, challenge) =>
-        simulation.verifyOwnership(proof, challenge),
+      appFetch: (sdk) => simulation.appFetch(sdk),
     };
   }
 
+  // node-sdk's wallet calls the registry from the page: the local server answers it (a real app installs nothing).
+  installSimulatedRegistryProxy(window.location.origin);
   return {
     simulated: false,
     client: createCantonPrivyFetchTransport({ url: CANTON_BACKEND_URL }),
@@ -112,8 +105,6 @@ export function createDemoBackend(): DemoBackend {
     faucetIncomingTransfer: async (partyId, amount) => {
       await faucetIncomingTransfer({ partyId, amount });
     },
-    ownershipChallenge: requestOwnershipChallenge,
-    verifyOwnership: (proof, challenge) =>
-      verifyOwnershipOnServer(challenge.nonce, proof),
+    appFetch: () => (url, init) => fetch(url, init),
   };
 }

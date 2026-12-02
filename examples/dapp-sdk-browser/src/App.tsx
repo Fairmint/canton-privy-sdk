@@ -18,7 +18,6 @@ import {
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { loadBackendContext } from "./config";
-import { sessionForAdapter } from "./session-shim";
 
 // TODO(H2): replace with the Note choice from examples/daml once it lands (its package name, template and party).
 const SAMPLE = JSON.stringify(
@@ -123,7 +122,7 @@ function createPage(): Page {
     confirm: queue.confirm,
   });
   const adapter = createCantonPrivyProviderAdapter({
-    session: sessionForAdapter(session),
+    session,
     name: "Privy",
   });
   return {

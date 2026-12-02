@@ -410,8 +410,10 @@ test("the built entries pass every check", (context) => {
   const results = checkBuiltEntryBoundaries();
   assert.deepEqual(Object.keys(results).sort(), [
     "browser",
+    "expo",
     "index",
     "privy-node",
+    "react",
     "server",
   ]);
   assert.ok(

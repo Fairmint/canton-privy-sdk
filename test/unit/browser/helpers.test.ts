@@ -1,5 +1,5 @@
 /**
- * The app-facing helpers: party hints and party choices (root), canton wallet selection (browser), decline detection, approval lines, refusal reasons and the fetch client's deadline. Several cases are
+ * The app-facing helpers: party hints and party choices (root), `userWallet` (browser), decline detection, approval lines, refusal reasons and the fetch client's deadline. Several cases are
  * ported from apiv2's Canton Wallet playground model tests, which these helpers replace.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,11 +15,7 @@ import {
 import {
   createCantonPrivyProvider,
   createCantonPrivyFetchTransport,
-  createCantonPrivyUserWallet,
-  hasLinkedPrivyCantonEmbeddedWallet,
-  isPrivyCantonEmbeddedWallet,
-  pickPrivyCantonWallet,
-  privyCantonEmbeddedWallets,
+  userWallet,
 } from "../../../src/browser.js";
 import {
   createEd25519Key,
@@ -319,66 +315,122 @@ describe("browser wallet helpers", () => {
   const solana = { ...embedded, address: "solana", chainType: "solana" };
   const external = { ...embedded, address: "ext", walletClientType: "phantom" };
 
-  it("isPrivyCantonEmbeddedWallet accepts a canton wallet of Privy's, refusing another chain or client", () => {
-    expect(isPrivyCantonEmbeddedWallet(embedded)).toBe(true);
-    expect(isPrivyCantonEmbeddedWallet(bare)).toBe(true);
-    expect(isPrivyCantonEmbeddedWallet(solana)).toBe(false);
-    expect(isPrivyCantonEmbeddedWallet(external)).toBe(false);
-    expect(isPrivyCantonEmbeddedWallet(null)).toBe(false);
-    expect(isPrivyCantonEmbeddedWallet(undefined)).toBe(false);
-  });
+  const signRawHash = vi.fn(async () => ({ signature: "0x" as const }));
+  const confirm = vi.fn(async () => true);
+  const others = [
+    {
+      type: "wallet",
+      walletClientType: "privy",
+      chainType: "solana",
+      address: "s",
+    },
+    {
+      type: "wallet",
+      walletClientType: "privy",
+      chainType: "ethereum",
+      address: "e",
+    },
+    {
+      type: "wallet",
+      walletClientType: "phantom",
+      chainType: "canton",
+      address: "p",
+    },
+    { type: "email" },
+  ];
 
-  it("pickPrivyCantonWallet picks the first Privy canton wallet, never another chain or client", () => {
-    expect(pickPrivyCantonWallet([solana, external, embedded])).toBe(embedded);
-    expect(pickPrivyCantonWallet([solana, external])).toBeNull();
-    expect(pickPrivyCantonWallet([])).toBeNull();
-  });
-
-  it("privyCantonEmbeddedWallets and hasLinkedPrivyCantonEmbeddedWallet match only a Privy embedded canton wallet", () => {
-    const user = {
-      linkedAccounts: [
-        {
-          type: "wallet",
-          walletClientType: "privy",
-          chainType: "solana",
-          address: "s",
-        },
-        {
-          type: "wallet",
-          walletClientType: "privy",
-          chainType: "ethereum",
-          address: "e",
-        },
-        {
-          type: "wallet",
-          walletClientType: "phantom",
-          chainType: "canton",
-          address: "p",
-        },
-        { type: "email" },
-        embedded,
-      ],
-    };
-    expect(privyCantonEmbeddedWallets(user)).toEqual([embedded]);
-    expect(hasLinkedPrivyCantonEmbeddedWallet(user)).toBe(true);
+  it("userWallet finds the user's Privy canton embedded wallet and keeps its walletId", () => {
+    const withId = { ...embedded, id: "wallet-1" };
+    const built = userWallet({
+      user: { linkedAccounts: [...others, withId] },
+      signRawHash,
+      confirm,
+    });
+    expect(built).toEqual({
+      kind: "user",
+      privyWallet: withId,
+      walletId: "wallet-1",
+      signRawHash,
+      appConfirm: confirm,
+    });
+    expect(Object.isFrozen(built)).toBe(true);
+    // Privy gave no id: walletId is null, never derived.
     expect(
-      hasLinkedPrivyCantonEmbeddedWallet({
-        linkedAccounts: [
-          {
-            type: "wallet",
-            walletClientType: "privy",
-            chainType: "solana",
-            address: "s",
-          },
-        ],
-      }),
-    ).toBe(false);
-    expect(hasLinkedPrivyCantonEmbeddedWallet({ linkedAccounts: null })).toBe(
-      false,
+      userWallet({ user: { linkedAccounts: [embedded] }, signRawHash, confirm })
+        .walletId,
+    ).toBeNull();
+  });
+
+  it("userWallet picks the wallet at `address`, else the first one Privy lists", () => {
+    const second = { ...embedded, address: `1220${"04".repeat(32)}` };
+    const user = { linkedAccounts: [embedded, second] };
+    expect(userWallet({ user, signRawHash, confirm }).privyWallet.address).toBe(
+      embedded.address,
     );
-    expect(hasLinkedPrivyCantonEmbeddedWallet({})).toBe(false);
-    expect(hasLinkedPrivyCantonEmbeddedWallet(null)).toBe(false);
-    expect(hasLinkedPrivyCantonEmbeddedWallet(undefined)).toBe(false);
+    expect(
+      userWallet({ user, signRawHash, confirm, address: second.address })
+        .privyWallet.address,
+    ).toBe(second.address);
+  });
+
+  it("userWallet reads @privy-io/expo's snake_case linked accounts", () => {
+    const account = {
+      type: "wallet",
+      id: "wallet-2",
+      address: embedded.address,
+      chain_type: "canton",
+      wallet_client_type: "privy",
+      public_key: embedded.publicKey,
+    };
+    const built = userWallet({
+      user: { linked_accounts: [account] },
+      signRawHash,
+      confirm,
+      signingTimeoutMs: 30_000,
+    });
+    expect(built.privyWallet).toEqual({
+      address: embedded.address,
+      chainType: "canton",
+      walletClientType: "privy",
+      publicKey: embedded.publicKey,
+      id: "wallet-2",
+    });
+    expect(built.walletId).toBe("wallet-2");
+    expect(built.signingTimeoutMs).toBe(30_000);
+    // The same account always gives the same object.
+    expect(
+      userWallet({ user: { linked_accounts: [account] }, signRawHash, confirm })
+        .privyWallet,
+    ).toBe(built.privyWallet);
+  });
+
+  it("userWallet throws NO_CANTON_WALLET when the user has none (or none at `address`)", () => {
+    for (const user of [
+      { linkedAccounts: others },
+      { linkedAccounts: null },
+      {},
+      null,
+      undefined,
+    ]) {
+      expect(() => userWallet({ user, signRawHash, confirm })).toThrow(
+        expect.objectContaining({
+          code: "NO_CANTON_WALLET",
+          phase: "wallet",
+          category: "identity",
+        }),
+      );
+    }
+    expect(() =>
+      userWallet({
+        user: { linkedAccounts: [embedded] },
+        signRawHash,
+        confirm,
+        address: bare.address,
+      }),
+    ).toThrow(expect.objectContaining({ code: "NO_CANTON_WALLET" }));
+    expect(() => userWallet(null as never)).toThrow(
+      expect.objectContaining({ code: "INVALID_SIGNING_REQUEST" }),
+    );
   });
 
   it("builds a provider only for a canton wallet whose address is its key's fingerprint", async () => {
@@ -390,11 +442,12 @@ describe("browser wallet helpers", () => {
         partyId: key.partyId,
         networkId: "canton:devnet",
         transport: { call: vi.fn() } as never,
-        wallet: createCantonPrivyUserWallet({
+        wallet: {
+          kind: "user",
           privyWallet: { ...privyCantonWallet(key), ...privyWallet } as never,
           signRawHash: signRawHashWith(key),
           appConfirm: async () => true,
-        }),
+        },
       });
     await expect(build({})).resolves.toBeDefined();
     await expect(build({ chainType: "solana" })).rejects.toMatchObject({
@@ -406,23 +459,6 @@ describe("browser wallet helpers", () => {
     await expect(build({ address: other.address })).rejects.toMatchObject({
       code: "WALLET_PUBLIC_KEY_MISMATCH",
     });
-  });
-
-  it("createCantonPrivyUserWallet sets the kind", () => {
-    const signRawHash = vi.fn(async () => ({ signature: "0x" as const }));
-    const appConfirm = vi.fn(async () => true);
-    const built = createCantonPrivyUserWallet({
-      privyWallet: embedded,
-      signRawHash,
-      appConfirm,
-    });
-    expect(built).toEqual({
-      kind: "user",
-      privyWallet: embedded,
-      signRawHash,
-      appConfirm,
-    });
-    expect(Object.isFrozen(built)).toBe(true);
   });
 });
 

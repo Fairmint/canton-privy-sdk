@@ -1,0 +1,78 @@
+# Supported versions
+
+This page lists the Canton, Splice, Privy and runtime versions the package works with, and how each range is proven.
+"Tested" means the test suite runs against that exact version. A range wider than the tested versions is stated as such.
+
+The [Privy compatibility workflow](../.github/workflows/privy-compat.yml) installs the latest `@privy-io/node`,
+`@privy-io/react-auth`, `@privy-io/expo` and `@canton-network/core-tx-hashing` every Monday and on every pull request,
+and runs the whole suite. A peer range widens only after that job passes on the new version.
+
+## Canton
+
+| Item                  | Supported                                   | Notes                                                                                                                                                                                                                                                                                                               |
+| --------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Participant (Canton)  | 3.4 and later                               | 3.4 generates an external party's topology as one `PartyToParticipant` transaction. Canton 3.3 and earlier generate three; the backend refuses that shape before anything is signed.                                                                                                                                |
+| Ledger API            | JSON Ledger API v2                          | Interactive submission (`/v2/interactive-submission/prepare` and `/executeAndWait`, with `/v2/commands/completions` after a duplicate), external parties (`/v2/parties/external/generate-topology` and `/allocate`), party reads (`/v2/parties`), and the reads the provider relays (`/v2/state/*`, `/v2/updates`). |
+| Captured vectors      | Canton 3.5.10 and 3.7.2                     | Prepared transactions from a 3.5.10 participant (protocol version 35). Party topology from a 3.7.2 participant (protocol version 37 synchronizer), both proto versions.                                                                                                                                             |
+| Topology proto        | v30 and v31                                 | v31 is the default on protocol version 37; v30 comes from protocol version 36. Decoded strictly by `@fairmint/canton-protocol/topology`; anything else is refused.                                                                                                                                                  |
+| Hashing scheme        | `HASHING_SCHEME_VERSION_V2`, `_V3`          | V2 is the server default. V3 also signs `maxRecordTime`, so the synchronizer refuses the transaction after its expiry. **V4 is refused**, though DA's wallet-sdk 1.7.0 types include it.                                                                                                                            |
+| Preparation tolerance | Canton's default, 24 hours                  | A prepared operation lives at most 24 hours (`MAX_PREPARED_TTL_MS`), inside CIP-0107's window for end-user CC transactions. See [wire-spec.md](wire-spec.md#times-expiry-clock-skew-and-deduplication).                                                                                                             |
+| Command deduplication | Participant maximum above `ttl` + 5 minutes | Canton's default maximum is 7 days. Each execute asks for `ttl` or the operation's lifetime, whichever is longer, plus 5 minutes.                                                                                                                                                                                   |
+
+## Splice
+
+| Item                       | Supported                                          | Notes                                                                                                                                                        |
+| -------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Token standard (CIP-56)    | V1                                                 | Transfers and transfer-instruction accept, reject and withdraw. V2 follows the reader's move to canton-protocol. See [token-standard.md](token-standard.md). |
+| Transfer age               | Splice 0.10.x                                      | Splice 0.10.x refuses a transfer whose `requestedAt` is more than 24 hours old, so the backend ends a transfer's expiry 5 minutes before that point.         |
+| DA Utility Registry (CNTN) | Mint offers, burn requests, transfer pre-approvals | The registry actions the default policy allows. The app fetches the registry's choice context.                                                               |
+| Amulet                     | `lock.release`                                     | The owner releasing its own expired lock. The DevNet tap is not allowed; its opt-in pack is not built yet.                                                   |
+
+## Privy
+
+All Privy packages are optional peer dependencies. Install only the ones your entries use.
+
+| Package                | Peer range         | Tested             | Used by                                  | Notes                                                                                                                                                                |
+| ---------------------- | ------------------ | ------------------ | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@privy-io/node`       | `>=0.42.0 <0.43.0` | 0.42.0             | `/privy-node`                            | 0.42.0 is the latest release. 0.42's `intents.reject` posts no body and Privy answers 415, so the adapter sends `{}`; the compatibility job keeps that test.         |
+| `@privy-io/react-auth` | `>=3.51.4 <4`      | 3.52.1, and 3.51.4 | `/react`                                 | 3.51.4 is the first version whose `signRawHash` runs Privy's MFA step, so the first that can report the user cancelling it.                                          |
+| `@privy-io/expo`       | `>=0.80.0 <0.81.0` | 0.80.0             | `/expo`                                  | Same extended-chains hooks as react-auth: `useCreateWallet`, `useSignRawHash`.                                                                                       |
+| `react`                | `>=18.0.0 <20`     | 19.3.1             | `/react`, `/expo`                        | The hooks need `useSyncExternalStore` (React 18). React 18 itself is not tested.                                                                                     |
+| `@noble/curves`        | `>=1.9.7 <2`       | 1.9.7              | `/expo` (`installCantonPrivyExpoCrypto`) | Ed25519 verify where React Native has no WebCrypto (canton-protocol 0.2.0 still verifies with `crypto.subtle`). `@privy-io/expo` 0.80 already depends on this range. |
+
+The wallets must be Privy `canton` embedded wallets (chain type `canton`). The SDK refuses a wallet of another chain
+type or wallet client. Privy's limits the SDK stays inside are in [wire-spec.md](wire-spec.md#verified-on-devnet)
+and [privy-setup.md](privy-setup.md): intent expiry at most 72 hours, a policy rule name at most 50 characters.
+
+The SDK does not use the legacy `@privy-io/server-auth` package.
+
+## Ledger clients
+
+The server reaches the participant through a transport the app supplies. See [ledger-clients.md](ledger-clients.md).
+
+| Client                                             | Version                                                                                                             |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Built-in `createLedgerApiFetch`                    | Any runtime with `fetch`                                                                                            |
+| DA `@canton-network/wallet-sdk` (`LedgerProvider`) | 1.7.0                                                                                                               |
+| `@fairmint/canton-node-sdk`                        | 0.0.301, through a small adapter over its `LedgerJsonApiClient` (`examples/devnet-reference/node-sdk-transport.ts`) |
+
+## Runtime
+
+| Item          | Supported                     | Notes                                                                                                                                                                                                                                                                   |
+| ------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node          | 22.12 and later               | `engines.node` is `>=22.12.0`. CI runs Node 22.14; the publish job runs Node 24.                                                                                                                                                                                        |
+| Module format | ESM only                      | Every `exports` entry has an `import` condition only. There is no CommonJS build.                                                                                                                                                                                       |
+| Browsers      | WebCrypto SHA-256 and Ed25519 | The browser entry recomputes hashes and verifies Ed25519 signatures with `crypto.subtle`.                                                                                                                                                                               |
+| React Native  | Through `/expo`               | Call `installCantonPrivyExpoCrypto()` once at startup. It fills a missing `crypto.subtle.digest` (SHA-256 only) and Ed25519 verify, and never replaces an existing implementation. Also install `TextEncoder`/`TextDecoder` and `react-native-get-random-values` first. |
+| TypeScript    | Built with TypeScript 7.0.2   | `npm run check:attw` checks the packed declarations under the ESM-only profile. Older compilers are not tested.                                                                                                                                                         |
+
+## Runtime dependencies
+
+| Package                             | Version | Why                                                                                                                                      |
+| ----------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `@fairmint/canton-protocol`         | 0.2.0   | Canton's formats, hashes and cryptography. Brings DA's `@canton-network/core-tx-hashing` and `@canton-network/core-ledger-proto`.        |
+| `@canton-network/core-ledger-proto` | 1.17.0  | The prepared-transaction messages the organization-ticket check reads. Pinned to the version canton-protocol pins, so one copy installs. |
+| `@noble/hashes`                     | 2.4.0   | Synchronous SHA-256 for stable IDs.                                                                                                      |
+| `zod`                               | 4.6.7   | Wire schema validation.                                                                                                                  |
+
+[differences-from-grant.md](differences-from-grant.md) gives the gzip size each entry carries.

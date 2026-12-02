@@ -62,6 +62,8 @@ export const BROWSER_SAFE_ENTRIES = Object.freeze(["index", "browser"]);
  */
 export const OPTIONAL_ENTRY_PEERS = Object.freeze({
   "privy-node": Object.freeze(["@privy-io/node"]),
+  react: Object.freeze(["react", "@privy-io/react-auth"]),
+  expo: Object.freeze(["react", "@privy-io/expo", "@noble/curves"]),
 });
 
 /**
@@ -375,6 +377,8 @@ export function checkBuiltEntryBoundaries() {
   }
   // Every exported entry is checked here: a new one needs a row above.
   for (const subpath of Object.keys(pkg.exports ?? {})) {
+    // `./package.json` is metadata, not code.
+    if (subpath === "./package.json") continue;
     const entry = subpath === "." ? "index" : subpath.replace(/^\.\//u, "");
     if (results[entry] === undefined) {
       throw new Error(
@@ -382,8 +386,24 @@ export function checkBuiltEntryBoundaries() {
       );
     }
   }
+  // The React and Expo entries run in a browser or React Native: no `node:` builtin and nothing under server/.
+  for (const entry of CLIENT_HOOK_ENTRIES) {
+    checkEntryImportGraph({
+      distDir,
+      entry,
+      allowedPackages: [...core, ...OPTIONAL_ENTRY_PEERS[entry]],
+      allowNodeBuiltins: false,
+      browserSafe: true,
+    });
+  }
   return results;
 }
+
+/**
+ * Optional entries that run in the browser or React Native (`/react`, `/expo`): checked like the other optional
+ * entries (so never the prepared-transaction stack), and also refused any `node:` builtin and any module under `server/`.
+ */
+export const CLIENT_HOOK_ENTRIES = Object.freeze(["react", "expo"]);
 
 if (
   process.argv[1] &&

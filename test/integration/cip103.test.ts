@@ -18,11 +18,11 @@ import {
 import {
   createCantonPrivyFetchTransport,
   createCantonPrivyProvider,
-  isPrivyCantonEmbeddedWallet,
   type CantonPrivyAppConfirm,
   type PrivyCantonSignRawHashInput,
 } from "../../src/browser.js";
 import { ruleCheck } from "../../src/internal/rules.js";
+import { isCantonEmbeddedWallet } from "../../src/browser/user-wallet.js";
 import {
   TOKEN_WALLET_ACTIONS,
   allowChoices,
@@ -4343,7 +4343,7 @@ describe("app approval and Privy raw-hash signing", () => {
     expect(failing.signRawHash).not.toHaveBeenCalled();
   });
 
-  it("isCantonPrivyProvider knows the SDK's providers only; isPrivyCantonEmbeddedWallet reads chain and client", async () => {
+  it("isCantonPrivyProvider knows the SDK's providers only; isCantonEmbeddedWallet reads chain and client", async () => {
     const browserProvider = await (await approvalSetup()).create();
     expect(isCantonPrivyProvider(browserProvider)).toBe(true);
     const key = await createEd25519Key("treasury");
@@ -4372,24 +4372,24 @@ describe("app approval and Privy raw-hash signing", () => {
     }
 
     expect(
-      isPrivyCantonEmbeddedWallet({
+      isCantonEmbeddedWallet({
         address: "a",
         chainType: "canton",
         walletClientType: "privy",
       }),
     ).toBe(true);
-    expect(isPrivyCantonEmbeddedWallet({ address: "a" })).toBe(true);
+    expect(isCantonEmbeddedWallet({ address: "a" })).toBe(true);
+    expect(isCantonEmbeddedWallet({ address: "a", chainType: "solana" })).toBe(
+      false,
+    );
     expect(
-      isPrivyCantonEmbeddedWallet({ address: "a", chainType: "solana" }),
-    ).toBe(false);
-    expect(
-      isPrivyCantonEmbeddedWallet({
+      isCantonEmbeddedWallet({
         address: "a",
         walletClientType: "phantom",
       }),
     ).toBe(false);
-    expect(isPrivyCantonEmbeddedWallet(null)).toBe(false);
-    expect(isPrivyCantonEmbeddedWallet(undefined)).toBe(false);
+    expect(isCantonEmbeddedWallet(null)).toBe(false);
+    expect(isCantonEmbeddedWallet(undefined)).toBe(false);
   });
 });
 

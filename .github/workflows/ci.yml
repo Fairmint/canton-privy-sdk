@@ -39,6 +39,9 @@ jobs:
       - name: Check package contents
         run: npm run pack:check
 
+      - name: Check the generated version constant
+        run: npm run check:version
+
       - name: Smoke package exports
         run: npm run smoke:package
 
@@ -54,6 +57,7 @@ jobs:
   # H1: every example under examples/ typechecks against its own pinned dependencies (devnet-reference: DA's
   # wallet-sdk 1.7.0 and Fairmint's node SDK 0.0.301). The examples compile the SDK from src, so the root installs first.
   examples-typecheck:
+    name: Examples typecheck (every example, organization-approvals page)
     runs-on: ubuntu-latest
 
     steps:
@@ -70,6 +74,11 @@ jobs:
 
       - name: Install dependencies
         run: npm install --package-lock=false
+
+      # Builds the package, installs react-user-wallet (it links the repository root through dist/) and typechecks it
+      # and the organization-approvals browser page, which has no package.json of its own.
+      - name: Typecheck the examples against the built package
+        run: npm run examples:typecheck
 
       - name: Install and typecheck each example
         run: |
@@ -94,6 +103,158 @@ jobs:
           npm --prefix examples/devnet-reference/replay install --package-lock=false
           npm --prefix examples/devnet-reference/replay run typecheck
           npm --prefix examples/devnet-reference/replay test
+
+  docs-vectors:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      # docs/vectors/*.json and the code tables in docs/errors.md and docs/wire-spec.md come from the built package.
+      - name: Check wire-spec vectors and error tables
+        run: npm run docs:vectors:check
+
+  docs-typecheck:
+    name: README and docs TypeScript blocks
+    runs-on: ubuntu-latest
+    # Non-blocking until the final pass: some blocks show H3 APIs that are not merged yet. They carry a
+    # `docs-typecheck: skip` marker (listed in docs/_todo-final-pass.md). Remove continue-on-error after the
+    # final pass removes those markers.
+    continue-on-error: true
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      # Every ```ts and ```tsx block of README.md and docs/**/*.md, typechecked against the built package.
+      - name: Typecheck documentation blocks
+        run: npm run docs:typecheck
+
+  conformance:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      - name: Conformance against the TypeScript server
+        run: npm run conformance:ts
+
+      - name: Conformance against the Python stub (examples/conformance-python)
+        run: |
+          python3 examples/conformance-python/server.py --port 8788 &
+          for attempt in $(seq 1 30); do
+            curl -fsS -H "authorization: Bearer conformance-caller" http://127.0.0.1:8788/rpc >/dev/null && break
+            sleep 1
+          done
+          npm run conformance -- http://127.0.0.1:8788/rpc
+
+  # Package freeze checks: each its own job, so a failure names the check.
+  attw:
+    name: Are the types wrong (attw)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      # ESM-only package: node10 and CommonJS require() resolution are ignored by the esm-only profile.
+      - name: Check type resolution of the packed package
+        run: npm run check:attw
+
+  publint:
+    name: publint
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      - name: Lint package metadata
+        run: npm run check:publint
+
+  docs-dts:
+    name: Declaration doc lint (typedoc)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.14"
+
+      - name: Install pinned npm release client
+        run: npm install --global npm@11.12.1
+
+      - name: Install dependencies
+        run: npm install --package-lock=false
+
+      - name: Lint the TSDoc of the public declarations
+        run: npm run check:docs-dts
 
   # H1: opt-in (manual dispatch, or a push to a pull request labelled `localnet`). Starts Canton LocalNet with
   # @fairmint/canton-dev-tools (Docker) and runs the reference backend on both wirings, signing with a local Ed25519 key

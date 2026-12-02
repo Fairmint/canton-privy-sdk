@@ -267,7 +267,7 @@ export function createLedgerApiFetch(
   }
   const baseUrl = base.replace(/\/+$/u, "");
   const { token } = options;
-  const doFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
+  const appFetch = options.fetch;
 
   return {
     async request(args, requestOptions) {
@@ -308,21 +308,33 @@ export function createLedgerApiFetch(
       ) {
         throw new LedgerPortFailure({}, "The ledger API token is invalid.");
       }
+      // Without an app fetch, the global fetch is looked up at each call (one installed later is used) and called as
+      // `globalThis.fetch(...)`, with its own receiver.
+      if (appFetch === undefined && typeof globalThis.fetch !== "function") {
+        // Nothing was sent: never an unknown outcome.
+        throw new LedgerPortFailure(
+          {},
+          "There is no global fetch: pass fetch to createLedgerApiFetch.",
+        );
+      }
       const hasBody = method !== "GET" && method !== "DELETE";
+      const init: RequestInit = {
+        method,
+        headers: {
+          accept: "application/json",
+          authorization: `Bearer ${bearer}`,
+          ...(hasBody ? { "content-type": "application/json" } : {}),
+        },
+        ...(hasBody ? { body: JSON.stringify(params["body"] ?? {}) } : {}),
+        ...(requestOptions?.signal !== undefined
+          ? { signal: requestOptions.signal }
+          : {}),
+      };
       let response: Response;
       try {
-        response = await doFetch(url, {
-          method,
-          headers: {
-            accept: "application/json",
-            authorization: `Bearer ${bearer}`,
-            ...(hasBody ? { "content-type": "application/json" } : {}),
-          },
-          ...(hasBody ? { body: JSON.stringify(params["body"] ?? {}) } : {}),
-          ...(requestOptions?.signal !== undefined
-            ? { signal: requestOptions.signal }
-            : {}),
-        });
+        response = await (appFetch
+          ? appFetch(url, init)
+          : globalThis.fetch(url, init));
       } catch (error) {
         throw new LedgerPortFailure(
           semantics === "mutation" ? { outcomeUnknown: true } : {},

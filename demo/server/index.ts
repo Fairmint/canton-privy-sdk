@@ -13,7 +13,9 @@ import {
 } from "@fairmint/canton-privy-sdk";
 import { createServer as createViteServer, type ViteDevServer } from "vite";
 
+import { createLocalApi } from "./api.js";
 import { SimulationRuntime } from "./runtime.js";
+import { installSimulatedNetwork } from "./simulatedNetwork.js";
 import {
   SimulationHttpError,
   decodeSimulationPathname,
@@ -23,6 +25,9 @@ const root = process.cwd();
 const production = process.argv.includes("--production");
 const port = Number.parseInt(process.env.PORT ?? "5173", 10);
 const runtime = new SimulationRuntime();
+// The simulated participant and registry answer at their fixed URLs (a real app installs nothing).
+installSimulatedNetwork(() => runtime.ledger);
+const api = createLocalApi(runtime);
 let vite: ViteDevServer | null = null;
 
 if (!production) {
@@ -58,98 +63,32 @@ server.listen(port, "127.0.0.1", () => {
   );
 });
 
+/** Node's request to the Fetch API and back: `createLocalApi` answers it. */
 async function handleApi(
   request: IncomingMessage,
   response: ServerResponse,
 ): Promise<void> {
   const method = request.method ?? "GET";
-  const url = new URL(request.url ?? "/", "http://localhost");
-
-  if (method === "GET" && url.pathname === "/api/state") {
-    sendJson(response, 200, runtime.getState());
-    return;
+  const headers = new Headers();
+  for (let i = 0; i < request.rawHeaders.length; i += 2) {
+    headers.append(request.rawHeaders[i]!, request.rawHeaders[i + 1]!);
   }
-  if (method === "POST" && url.pathname === "/api/reset") {
-    await readJson(request);
-    sendJson(response, 200, runtime.reset());
-    return;
-  }
-
-  const body = await readJson(request);
-  // The one backend route the browser's fetch client posts to (both CIP-0103 and onboarding ops).
-  if (method === "POST" && url.pathname === "/api/canton") {
-    const reply = await runtime.handleCanton(body);
-    sendJson(response, reply.status, reply.body);
-    return;
-  }
-  // Simulation-only faucets: the simulated registrar or alice acts, outside CIP-0103 and outside the backend.
-  if (method === "POST" && url.pathname === "/api/faucet/mint-offer") {
-    sendJson(
-      response,
-      200,
-      runtime.faucetMintOffer(
-        readString(body, "partyId"),
-        readNumber(body, "amount"),
+  const body =
+    method === "GET" || method === "HEAD" ? undefined : await readBody(request);
+  const answer = await api(
+    new Request(
+      new URL(
+        request.url ?? "/",
+        `http://${request.headers.host ?? "127.0.0.1"}`,
       ),
-    );
-    return;
-  }
-  if (method === "POST" && url.pathname === "/api/faucet/incoming-transfer") {
-    sendJson(
-      response,
-      200,
-      runtime.faucetIncomingTransfer(
-        readString(body, "partyId"),
-        readNumber(body, "amount"),
-      ),
-    );
-    return;
-  }
-  // node-sdk's wallet ownership proof: the server issues a single-use challenge and verifies the signed proof.
-  if (method === "POST" && url.pathname === "/api/ownership/challenge") {
-    sendJson(response, 200, {
-      challenge: runtime.ownershipChallenge(readString(body, "partyId")),
-    });
-    return;
-  }
-  if (method === "POST" && url.pathname === "/api/ownership/verify") {
-    sendJson(
-      response,
-      200,
-      runtime.verifyOwnership(readString(body, "nonce"), body["proof"]),
-    );
-    return;
-  }
-  if (method === "POST" && url.pathname === "/api/managed/party") {
-    sendJson(
-      response,
-      200,
-      await runtime.createManagedParty({
-        requestId: readString(body, "requestId"),
-        partyHint: readString(body, "partyHint"),
-      }),
-    );
-    return;
-  }
-  if (method === "POST" && url.pathname === "/api/managed/note") {
-    sendJson(
-      response,
-      200,
-      await runtime.recordManagedNote({
-        requestId: readString(body, "requestId"),
-        partyId: readString(body, "partyId"),
-        note: readString(body, "note"),
-      }),
-    );
-    return;
-  }
-
-  throw new SimulationHttpError(404, "API route not found.");
+      { method, headers, ...(body ? { body: body.toString("utf8") } : {}) },
+    ),
+  );
+  response.writeHead(answer.status, Object.fromEntries(answer.headers));
+  response.end(Buffer.from(await answer.arrayBuffer()));
 }
 
-async function readJson(
-  request: IncomingMessage,
-): Promise<Record<string, unknown>> {
+async function readBody(request: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let length = 0;
   for await (const chunk of request) {
@@ -160,35 +99,7 @@ async function readJson(
     }
     chunks.push(buffer);
   }
-  if (chunks.length === 0) return {};
-  try {
-    const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    if (!isRecord(value)) throw new Error("Expected an object.");
-    return value;
-  } catch (cause) {
-    throw new SimulationHttpError(
-      400,
-      cause instanceof Error
-        ? `Invalid JSON: ${cause.message}`
-        : "Invalid JSON.",
-    );
-  }
-}
-
-function readString(body: Record<string, unknown>, key: string): string {
-  const value = body[key];
-  if (typeof value !== "string") {
-    throw new SimulationHttpError(400, `${key} must be a string.`);
-  }
-  return value;
-}
-
-function readNumber(body: Record<string, unknown>, key: string): number {
-  const value = body[key];
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new SimulationHttpError(400, `${key} must be a number.`);
-  }
-  return value;
+  return Buffer.concat(chunks);
 }
 
 function sendJson(
@@ -262,8 +173,4 @@ function contentType(extension: string): string {
       ".svg": "image/svg+xml",
     }[extension] ?? "application/octet-stream"
   );
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

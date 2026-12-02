@@ -18,8 +18,65 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { register } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+/**
+ * Peers that do not load in Node (Privy's React SDK needs a DOM, its Expo SDK React Native), with the names the
+ * `/react` and `/expo` entries import from each subpath. The snapshot (and the package smoke test) load those entries
+ * against stubs of these names; the real types are checked by `test/types/privy-hooks.types.test.ts`.
+ */
+export const STUBBED_PEERS = Object.freeze({
+  "@privy-io/react-auth": Object.freeze({
+    ".": Object.freeze([
+      "usePrivy",
+      "useIdentityToken",
+      "useLogin",
+      "getIdentityToken",
+    ]),
+    "./extended-chains": Object.freeze(["useCreateWallet", "useSignRawHash"]),
+  }),
+  "@privy-io/expo": Object.freeze({
+    ".": Object.freeze(["usePrivy", "useIdentityToken"]),
+    "./extended-chains": Object.freeze(["useCreateWallet", "useSignRawHash"]),
+  }),
+});
+
+/** The stub module of `specifier` (a {@link STUBBED_PEERS} package or subpath), or null. */
+export function stubSource(specifier) {
+  for (const [name, subpaths] of Object.entries(STUBBED_PEERS)) {
+    for (const [subpath, names] of Object.entries(subpaths)) {
+      const full = subpath === "." ? name : `${name}${subpath.slice(1)}`;
+      if (specifier === full) {
+        return names
+          .map((exported) => `export function ${exported}() {}`)
+          .join("\n");
+      }
+    }
+  }
+  return null;
+}
+
+/** Resolves every {@link STUBBED_PEERS} specifier to its stub for the rest of this process. */
+function registerPeerStubs() {
+  const table = {};
+  for (const [name, subpaths] of Object.entries(STUBBED_PEERS)) {
+    for (const subpath of Object.keys(subpaths)) {
+      const full = subpath === "." ? name : `${name}${subpath.slice(1)}`;
+      table[full] =
+        `data:text/javascript,${encodeURIComponent(stubSource(full))}`;
+    }
+  }
+  const hooks = [
+    `const table = ${JSON.stringify(table)};`,
+    "export async function resolve(specifier, context, next) {",
+    "  if (Object.hasOwn(table, specifier)) return { url: table[specifier], shortCircuit: true };",
+    "  return next(specifier, context);",
+    "}",
+  ].join("\n");
+  register(`data:text/javascript,${encodeURIComponent(hooks)}`);
+}
 
 const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const apiDir = join(packageRoot, "api");
@@ -119,6 +176,7 @@ async function snapshot(subpath, target) {
 }
 
 async function expectedSnapshots() {
+  registerPeerStubs();
   const files = new Map();
   for (const [subpath, target] of Object.entries(pkg.exports)) {
     if (

@@ -1,4 +1,5 @@
 dist/
+.docs-typecheck/
 node_modules/
 coverage/
 package-lock.json

@@ -17,11 +17,14 @@ export function notifyListeners(listeners: ReadonlySet<() => void>): void {
   }
 }
 
-/** `Pick<Storage, "getItem" | "setItem" | "removeItem">`, structurally: `localStorage`, `sessionStorage` or a fake. */
+/**
+ * Where the SDK keeps small public data (the hint each wallet last used), structurally: `localStorage`,
+ * `sessionStorage`, React Native's `AsyncStorage` or a fake. Each method may answer at once or with a promise.
+ */
 export interface CantonPrivyStorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
+  getItem(key: string): string | null | Promise<string | null>;
+  setItem(key: string, value: string): void | Promise<void>;
+  removeItem(key: string): void | Promise<void>;
 }
 
 /** `globalThis.localStorage`, or null where reading it throws or there is none. */

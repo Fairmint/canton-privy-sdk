@@ -1,73 +1,74 @@
-const BROWSER_CODE = `import { createWallet, proveWalletOwnership } from "@fairmint/canton-node-sdk/wallets";
+import nodeSdkPageVerifier from "../integrations/node-sdk/pageVerifier.ts?raw";
+import nodeSdkServer from "../integrations/node-sdk/server.ts?raw";
+import nodeSdkWallet from "../integrations/node-sdk/wallet.ts?raw";
+import walletSdkClient from "../integrations/wallet-sdk/client.ts?raw";
+import walletSdkRoutes from "../integrations/wallet-sdk/routes.ts?raw";
+import walletSdkServer from "../integrations/wallet-sdk/server.ts?raw";
+import walletSdkWallet from "../integrations/wallet-sdk/wallet.ts?raw";
 import {
-  createCantonPrivyProvider,
-  createCantonPrivyFetchTransport,
-  onboardCantonPrivyParty,
-  privyCantonEmbeddedWallets,
-  type CantonPrivyUserWallet,
-} from "@fairmint/canton-privy-sdk/browser";
-import { describeCantonPrivySigningIntent } from "@fairmint/canton-privy-sdk";
+  SDK_IDS,
+  SDK_LABELS,
+  type SdkId,
+} from "../integrations/tokenWallet.js";
+import { sdkChoiceHref } from "./sdkChoice";
 
+// TODO(H1,H2,H3): names below follow handoff-01..04 contracts; reconcile in the final pass.
+const BROWSER_CODE = `import { connectCantonPrivy, userWallet } from "@fairmint/canton-privy-sdk/browser";
+import { useCantonPrivy } from "@fairmint/canton-privy-sdk/react";
 import { useCreateWallet, useSignRawHash } from "@privy-io/react-auth/extended-chains";
+import { usePrivy } from "@privy-io/react-auth";
 
-// The user's Privy canton embedded wallet (create it once with createWallet({ chainType: "canton" })): its address is
-// the key's Canton fingerprint, and the party ID is <hint>::<address>.
-const [privyWallet] = privyCantonEmbeddedWallets(user); // usePrivy().user.linkedAccounts
-const { signRawHash } = useSignRawHash();
-// The annotation keeps the literal kind, and types the confirm callback's intent.
-const wallet: CantonPrivyUserWallet<typeof privyWallet> = {
-  kind: "user",
-  privyWallet,
-  signRawHash, // Privy shows no UI for a raw-hash signature...
-  appConfirm: (intent) => myConfirmDialog(describeCantonPrivySigningIntent(intent)), // ...so your dialog is the consent
-};
-const transport = createCantonPrivyFetchTransport({
-  url: "/api/canton",
+// With React: one hook runs sign-in, wallet, onboarding and the CIP-0103 provider.
+const canton = useCantonPrivy({ url: "/api/canton", confirm: myConfirmDialog });
+await canton.connect();
+const provider = canton.provider; // a CIP-0103 provider for the user's party
+
+// Without React: the same flow in four calls.
+const connection = connectCantonPrivy({
+  url: "/api/canton", // the route your server mounts; GET answers audience and networkId
   getHeaders: async () => ({ authorization: \`Bearer \${await getAccessToken()}\` }),
 });
+const { user } = usePrivy();
+const { signRawHash } = useSignRawHash();
+// Privy shows no UI for a raw-hash signature, so your dialog is the consent.
+const wallet = userWallet({ user, signRawHash, confirm: myConfirmDialog });
+const { partyId } = await connection.onboard(wallet); // once per user
+const provider = await connection.connect(wallet, { partyId });
 
-// 1. Once per user, outside CIP-0103: create the party whose key is the Privy wallet.
-const { partyId } = await onboardCantonPrivyParty({ wallet, audience, transport, requestId, partyHint });
+// Submit through any CIP-0103 client; the server's policy decides, Privy signs.
+await provider.request({ method: "prepareExecuteAndWait", params });`;
 
-// 2. The CIP-0103 provider for that party.
-const provider = await createCantonPrivyProvider({
-  wallet, audience, partyId, networkId: "canton:devnet", transport,
-});
+/** The one line that differs between the two wirings (as in `examples/devnet-reference/server.ts`). */
+const LEDGER_CLIENT: Readonly<
+  Record<SdkId, { readonly imports: string; readonly ledgerApi: string }>
+> = {
+  "wallet-sdk": {
+    imports: `import { LedgerProvider } from "@canton-network/wallet-sdk";`,
+    ledgerApi: `// DA's ledger client. createLedgerApiFetch is the zero-dependency alternative.
+  ledgerApi: new LedgerProvider({ baseUrl, accessTokenProvider }),`,
+  },
+  "node-sdk": {
+    imports: `// examples/devnet-reference/node-sdk-transport.ts (20 lines over canton-node-sdk's LedgerJsonApiClient)
+import { nodeSdkLedgerApi, nodeSdkLedgerClient } from "./node-sdk-transport.js";
 
-// 3. A token wallet over it: CIP-56 and DA Utility Registry actions.
-const tokenWallet = createWallet({ provider, partyId, network: "devnet" }); // DA's registry API for DevNet
-const state = await tokenWallet.loadState(); // holdings, balances, transfer offers, mint offers: one snapshot
-const mintOffer = state.mintOffers[0];
-if (mintOffer) await tokenWallet.acceptMintOffer(mintOffer.contractId);
+const client = nodeSdkLedgerClient({ network: "devnet", apiUrl: baseUrl, token });`,
+    ledgerApi: `// canton-node-sdk's ledger client. createLedgerApiFetch is the zero-dependency alternative.
+  ledgerApi: nodeSdkLedgerApi(client),`,
+  },
+};
 
-const plan = await tokenWallet.planTransfer({ receiver, instrumentId, amount: "10", memo: "Lunch" });
-// plan.kind is "direct" or "offer": show it, then submit exactly that plan once the user confirms.
-await plan.submit();
-
-// Each write changes the ledger: read a fresh snapshot before acting on offers.
-const { transferOffers } = await tokenWallet.loadState();
-const outgoing = transferOffers.outgoing[0];
-if (outgoing) await tokenWallet.withdrawTransferOffer(outgoing.contractId); // the sender takes it back
-const incoming = transferOffers.incoming[0];
-if (incoming) {
-  // The receiver either accepts or rejects; either one consumes the offer.
-  if (wantIt) await tokenWallet.acceptTransferOffer(incoming.contractId);
-  else await tokenWallet.rejectTransferOffer(incoming.contractId);
-}
-
-// Ownership: your server issues the challenge and verifies the proof (verifyWalletOwnership).
-const proof = await proveWalletOwnership({ provider, partyId, network: "devnet" }, { challenge });`;
-
-const SERVER_CODE = `import {
-  tokenStandardPolicy,
+function serverCode(sdk: SdkId): string {
+  const { imports, ledgerApi } = LEDGER_CLIENT[sdk];
+  return `${imports}
+import {
   createCantonPrivyServer,
   createInMemoryCantonPrivyReplayStore,
+  tokenStandardPolicy,
 } from "@fairmint/canton-privy-sdk/server";
-import { createNodeSdkLedgerPort } from "@fairmint/canton-privy-sdk/node-sdk"; // needs @fairmint/canton-node-sdk
 
 const server = await createCantonPrivyServer({
-  ledger: createNodeSdkLedgerPort({ ledgerClient, userId }), // forwards the replay-guarding deduplication period
-  parties: partyLedger,
+  ${ledgerApi}
+  userId,
   audience,
   networkId: "canton:devnet",
   secret, // 32+ bytes, shared by every instance
@@ -75,9 +76,7 @@ const server = await createCantonPrivyServer({
   authenticate, // the verified Privy session: { subject, identity }
   policy: {
     writes: (caller) => caller.signedIn, // deny by default
-    // The verified Privy identity's linked key (assertPrivyIdentityLinkedCantonKey) and your key-to-party record.
     account: async (caller, claimed) => accountOf(caller, claimed),
-    // Omit it for the token wallet alone; here the app adds its note.
     commands: tokenStandardPolicy({ rules: [noteRule] }),
     party: { allow: allowParty },
   },
@@ -86,27 +85,97 @@ const server = await createCantonPrivyServer({
 });
 // One route for GET and POST:
 app.all("/api/canton", (req) => server.handle(req));`;
+}
 
-/** The exact integrator code behind the panels above, for a real app (not the simulation). */
-export function CodePanel() {
+interface Source {
+  readonly file: string;
+  readonly source: string;
+  /** The static build's stand-in for the app server: shown, but not part of what a real app writes. */
+  readonly standIn?: true;
+}
+
+/**
+ * The token-wallet source of each path, page half then app server half, imported raw so the panel shows exactly the
+ * code that runs.
+ */
+const TOKEN_WALLET_SOURCES: Readonly<Record<SdkId, readonly Source[]>> = {
+  "node-sdk": [
+    { file: "demo/integrations/node-sdk/wallet.ts", source: nodeSdkWallet },
+    { file: "demo/integrations/node-sdk/server.ts", source: nodeSdkServer },
+    {
+      file: "demo/integrations/node-sdk/pageVerifier.ts",
+      source: nodeSdkPageVerifier,
+      standIn: true,
+    },
+  ],
+  "wallet-sdk": [
+    { file: "demo/integrations/wallet-sdk/wallet.ts", source: walletSdkWallet },
+    { file: "demo/integrations/wallet-sdk/client.ts", source: walletSdkClient },
+    { file: "demo/integrations/wallet-sdk/server.ts", source: walletSdkServer },
+    { file: "demo/integrations/wallet-sdk/routes.ts", source: walletSdkRoutes },
+  ],
+};
+
+/** Lines that are neither blank nor comments. */
+function codeLines(source: string): number {
+  let inBlock = false;
+  let count = 0;
+  for (const raw of source.split("\n")) {
+    const line = raw.trim();
+    if (inBlock) {
+      if (line.includes("*/")) inBlock = false;
+      continue;
+    }
+    if (line.startsWith("/*")) {
+      inBlock = !line.includes("*/");
+      continue;
+    }
+    if (line === "" || line.startsWith("//")) continue;
+    count += 1;
+  }
+  return count;
+}
+
+/** The exact integrator code behind the panels above, for a real app (not the playground). */
+export function CodePanel({ sdk }: { readonly sdk: SdkId }) {
+  const sources = TOKEN_WALLET_SOURCES[sdk];
+  const counted = sources.filter(({ standIn }) => !standIn);
+  const lines = counted.reduce((sum, { source }) => sum + codeLines(source), 0);
+  const other = SDK_IDS.find((id) => id !== sdk) ?? sdk;
   return (
     <details className="panel code-panel">
       <summary>
         <span className="section-number">{"</>"}</span>
         <span>
-          <strong>The integrator code</strong>
+          <strong>The integrator code ({SDK_LABELS[sdk]})</strong>
           <small>What these panels do, written for a real app</small>
         </span>
       </summary>
       <h3>Browser</h3>
       <pre>{BROWSER_CODE}</pre>
       <h3>App server</h3>
-      <pre>{SERVER_CODE}</pre>
+      <pre>{serverCode(sdk)}</pre>
+      <h3>Token wallet with {SDK_LABELS[sdk]}</h3>
+      <p className="code-caption">
+        {lines} lines of code (comments and blank lines left out) in{" "}
+        {counted.map(({ file }) => file).join(", ")}.{" "}
+        <a href={sdkChoiceHref(other)}>Open the {SDK_LABELS[other]} path</a> to
+        compare.
+      </p>
+      {sources.map(({ file, source, standIn }) => (
+        <div key={file}>
+          <p className="code-caption">
+            <code>{file}</code>
+            {standIn
+              ? " (static build only: a stand-in for the app server, not counted)"
+              : null}
+          </p>
+          <pre>{source}</pre>
+        </div>
+      ))}
       <p className="quiet-copy">
-        Also available, not simulated here: <code>tokenWallet.requestBurn</code>{" "}
-        (a DA burn request) and{" "}
-        <code>tokenWallet.createTransferPreapproval</code> (a DA transfer
-        preapproval), both allowed by the token-wallet rules.
+        This page is a playground (simulation). For runs against a real DevNet,
+        see <code>docs/devnet-evidence.md</code> in the repository.
       </p>
     </details>
   );

@@ -1,0 +1,1368 @@
+{
+  "description": "Real requests to the built TypeScript server (fixture ledger, clock at the epoch plus one second per step) and its exact answers. Party ops are not offered by this server (onboarding: false); their params and results are in docs/wire-spec.md.",
+  "url": "https://app.example/api/canton",
+  "exchanges": [
+    {
+      "name": "config",
+      "note": "GET answers the configuration a browser needs.",
+      "request": {
+        "method": "GET",
+        "headers": {
+          "authorization": "Bearer conformance-caller"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "audience": "conformance.example",
+          "networkId": "canton:conformance",
+          "onboarding": false
+        }
+      }
+    },
+    {
+      "name": "config-unauthenticated",
+      "request": {
+        "method": "GET",
+        "headers": {}
+      },
+      "response": {
+        "status": 401,
+        "body": {
+          "error": {
+            "code": 4100,
+            "message": "Unauthorized.",
+            "data": {
+              "submitted": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepare",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepare",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "commandId": "conformance-ok-1",
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-ok-1"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "protocol": "canton-privy-rpc",
+            "version": 1,
+            "audience": "conformance.example",
+            "operationId": "op_IVcnBGXe8h2kz8Pw8brfnnjAPHB9UrdwGYRg0hIjymk",
+            "requestId": "conformance-ok-1",
+            "purpose": "interactive-submission",
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+            "publicKeyFingerprint": "1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "synchronizerId": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "payloadHex": "c289459990833ba09ec230ec06dbafe92b383fd065e877be38a3490fbb487f38",
+            "payloadBase64": "wolFmZCDO6CewjDsBtuv6Ss4P9Bl6He+OKNJD7tIfzg=",
+            "issuedAt": "2026-01-01T00:00:03.000Z",
+            "expiresAt": "2026-01-01T00:00:07.000Z",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoiY29uZm9ybWFuY2Utb2stMSIsIm9wZXJhdGlvbklkIjoib3BfSVZjbkJHWGU4aDJrejhQdzhicmZubmpBUEhCOVVyZHdHWVJnMGhJanltayIsInB1cnBvc2UiOiJpbnRlcmFjdGl2ZS1zdWJtaXNzaW9uIiwicGFydHlJZCI6ImFsaWNlOjoxMjIwNjgwZmM3MzZiZmYzZGM5MTJkMzBhZjdkZDdiNTE1YmM3NTM3OTliNmIxZDIxOGIyM2IzNTkxMmY2YjgzMzg5YSIsInB1YmxpY0tleURlciI6Ik1Db3dCUVlESzJWd0F5RUFpb2pqM1hRSjhaWDlVdHN0UExwZGNzcG5DYjhkbEJJYjgzU0lBYlFQYjF3PSIsInB1YmxpY0tleUZpbmdlcnByaW50IjoiMTIyMDY4MGZjNzM2YmZmM2RjOTEyZDMwYWY3ZGQ3YjUxNWJjNzUzNzk5YjZiMWQyMThiMjNiMzU5MTJmNmI4MzM4OWEiLCJzeW5jaHJvbml6ZXJJZCI6Imdsb2JhbC1kb21haW46OjEyMjA1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGF5bG9hZEhleCI6ImMyODk0NTk5OTA4MzNiYTA5ZWMyMzBlYzA2ZGJhZmU5MmIzODNmZDA2NWU4NzdiZTM4YTM0OTBmYmI0ODdmMzgiLCJwYXlsb2FkQmFzZTY0Ijoid29sRm1aQ0RPNkNld2pEc0J0dXY2U3M0UDlCbDZIZStPS05KRDd0SWZ6Zz0iLCJpc3N1ZWRBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MDMuMDAwWiIsImV4cGlyZXNBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MDcuMDAwWiIsImNvbnRleHQiOnsiY29tbWFuZElkIjoiY29uZm9ybWFuY2Utb2stMSIsImhhc2hpbmdTY2hlbWVWZXJzaW9uIjoiSEFTSElOR19TQ0hFTUVfVkVSU0lPTl9WMiJ9fSwic3RhdGUiOnsicHJlcGFyZWRUcmFuc2FjdGlvbiI6IkN0TUVDZ015TGpFU0FUQWFwQVFLQVREQ1BwMEVDcG9FQ2dNeUxqRVNSREF3WTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa0dndGpiMjVtYjNKdFlXNWpaU0pWQ2tCaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaUVndERiMjVtYjNKdFlXNWpaUm9FVG05MFpTck9BWExMQVFwVkNrQmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlFZ3REYjI1bWIzSnRZVzVqWlJvRVRtOTBaUkpXQ2dWdmQyNWxjaEpOT2t0aGJHbGpaVG82TVRJeU1EWTRNR1pqTnpNMlltWm1NMlJqT1RFeVpETXdZV1kzWkdRM1lqVXhOV0pqTnpVek56azVZalppTVdReU1UaGlNak5pTXpVNU1USm1ObUk0TXpNNE9XRVNHZ29FYm05MFpSSVNRaEJqYjI1bWIzSnRZVzVqWlMxdmF5MHhNa3RoYkdsalpUbzZNVEl5TURZNE1HWmpOek0yWW1abU0yUmpPVEV5WkRNd1lXWTNaR1EzWWpVeE5XSmpOelV6TnprNVlqWmlNV1F5TVRoaU1qTmlNelU1TVRKbU5tSTRNek00T1dFNlMyRnNhV05sT2pveE1qSXdOamd3Wm1NM016WmlabVl6WkdNNU1USmtNekJoWmpka1pEZGlOVEUxWW1NM05UTTNPVGxpTm1JeFpESXhPR0l5TTJJek5Ua3hNbVkyWWpnek16ZzVZU0lpRWlBQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUkxsQVJKZkNrdGhiR2xqWlRvNk1USXlNRFk0TUdaak56TTJZbVptTTJSak9URXlaRE13WVdZM1pHUTNZalV4TldKak56VXpOems1WWpaaU1XUXlNVGhpTWpOaU16VTVNVEptTm1JNE16TTRPV0VTRUdOdmJtWnZjbTFoYm1ObExXOXJMVEVhVTJkc2IySmhiQzFrYjIxaGFXNDZPakV5TWpBMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaEtpUTJaakZrTkdNeFpTMHdZalJsTFRSbU4yVXRPV0UxTVMwell6RmhNbUkzWkRsbE1UQXdnSUNCc1lUcGtRTT0iLCJoYXNoaW5nU2NoZW1lVmVyc2lvbiI6IkhBU0hJTkdfU0NIRU1FX1ZFUlNJT05fVjIiLCJjb21tYW5kSWQiOiJjb25mb3JtYW5jZS1vay0xIn19.pnTnAQA0AWYwYdVFIZThVtGjnURi2rcEL9AjbDBPA1U",
+            "context": {
+              "commandId": "conformance-ok-1",
+              "hashingSchemeVersion": "HASHING_SCHEME_VERSION_V2"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "execute",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "execute",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "operationId": "op_IVcnBGXe8h2kz8Pw8brfnnjAPHB9UrdwGYRg0hIjymk",
+            "requestId": "conformance-ok-1",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoiY29uZm9ybWFuY2Utb2stMSIsIm9wZXJhdGlvbklkIjoib3BfSVZjbkJHWGU4aDJrejhQdzhicmZubmpBUEhCOVVyZHdHWVJnMGhJanltayIsInB1cnBvc2UiOiJpbnRlcmFjdGl2ZS1zdWJtaXNzaW9uIiwicGFydHlJZCI6ImFsaWNlOjoxMjIwNjgwZmM3MzZiZmYzZGM5MTJkMzBhZjdkZDdiNTE1YmM3NTM3OTliNmIxZDIxOGIyM2IzNTkxMmY2YjgzMzg5YSIsInB1YmxpY0tleURlciI6Ik1Db3dCUVlESzJWd0F5RUFpb2pqM1hRSjhaWDlVdHN0UExwZGNzcG5DYjhkbEJJYjgzU0lBYlFQYjF3PSIsInB1YmxpY0tleUZpbmdlcnByaW50IjoiMTIyMDY4MGZjNzM2YmZmM2RjOTEyZDMwYWY3ZGQ3YjUxNWJjNzUzNzk5YjZiMWQyMThiMjNiMzU5MTJmNmI4MzM4OWEiLCJzeW5jaHJvbml6ZXJJZCI6Imdsb2JhbC1kb21haW46OjEyMjA1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGF5bG9hZEhleCI6ImMyODk0NTk5OTA4MzNiYTA5ZWMyMzBlYzA2ZGJhZmU5MmIzODNmZDA2NWU4NzdiZTM4YTM0OTBmYmI0ODdmMzgiLCJwYXlsb2FkQmFzZTY0Ijoid29sRm1aQ0RPNkNld2pEc0J0dXY2U3M0UDlCbDZIZStPS05KRDd0SWZ6Zz0iLCJpc3N1ZWRBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MDMuMDAwWiIsImV4cGlyZXNBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MDcuMDAwWiIsImNvbnRleHQiOnsiY29tbWFuZElkIjoiY29uZm9ybWFuY2Utb2stMSIsImhhc2hpbmdTY2hlbWVWZXJzaW9uIjoiSEFTSElOR19TQ0hFTUVfVkVSU0lPTl9WMiJ9fSwic3RhdGUiOnsicHJlcGFyZWRUcmFuc2FjdGlvbiI6IkN0TUVDZ015TGpFU0FUQWFwQVFLQVREQ1BwMEVDcG9FQ2dNeUxqRVNSREF3WTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa0dndGpiMjVtYjNKdFlXNWpaU0pWQ2tCaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaUVndERiMjVtYjNKdFlXNWpaUm9FVG05MFpTck9BWExMQVFwVkNrQmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlFZ3REYjI1bWIzSnRZVzVqWlJvRVRtOTBaUkpXQ2dWdmQyNWxjaEpOT2t0aGJHbGpaVG82TVRJeU1EWTRNR1pqTnpNMlltWm1NMlJqT1RFeVpETXdZV1kzWkdRM1lqVXhOV0pqTnpVek56azVZalppTVdReU1UaGlNak5pTXpVNU1USm1ObUk0TXpNNE9XRVNHZ29FYm05MFpSSVNRaEJqYjI1bWIzSnRZVzVqWlMxdmF5MHhNa3RoYkdsalpUbzZNVEl5TURZNE1HWmpOek0yWW1abU0yUmpPVEV5WkRNd1lXWTNaR1EzWWpVeE5XSmpOelV6TnprNVlqWmlNV1F5TVRoaU1qTmlNelU1TVRKbU5tSTRNek00T1dFNlMyRnNhV05sT2pveE1qSXdOamd3Wm1NM016WmlabVl6WkdNNU1USmtNekJoWmpka1pEZGlOVEUxWW1NM05UTTNPVGxpTm1JeFpESXhPR0l5TTJJek5Ua3hNbVkyWWpnek16ZzVZU0lpRWlBQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUkxsQVJKZkNrdGhiR2xqWlRvNk1USXlNRFk0TUdaak56TTJZbVptTTJSak9URXlaRE13WVdZM1pHUTNZalV4TldKak56VXpOems1WWpaaU1XUXlNVGhpTWpOaU16VTVNVEptTm1JNE16TTRPV0VTRUdOdmJtWnZjbTFoYm1ObExXOXJMVEVhVTJkc2IySmhiQzFrYjIxaGFXNDZPakV5TWpBMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaEtpUTJaakZrTkdNeFpTMHdZalJsTFRSbU4yVXRPV0UxTVMwell6RmhNbUkzWkRsbE1UQXdnSUNCc1lUcGtRTT0iLCJoYXNoaW5nU2NoZW1lVmVyc2lvbiI6IkhBU0hJTkdfU0NIRU1FX1ZFUlNJT05fVjIiLCJjb21tYW5kSWQiOiJjb25mb3JtYW5jZS1vay0xIn19.pnTnAQA0AWYwYdVFIZThVtGjnURi2rcEL9AjbDBPA1U",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+            "signatureBase64": "b7GMJBuR+lN7nHwpAMdttkwrVqAYWKNmpq/xwMt868NqVT1qrjTCpXpG/2CjmnXadFOAy3/gjWdgAyViTx/hDQ=="
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "commandId": "conformance-ok-1",
+            "updateId": "12202d4b8937851bb49ea5018a3410d9eeb3fd43a57c4f008fae95395feef561d8e8",
+            "completionOffset": 101
+          }
+        }
+      }
+    },
+    {
+      "name": "execute-replayed",
+      "note": "The same signed submission again: claimed once, so -32002 (the first may have executed).",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "execute",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "operationId": "op_IVcnBGXe8h2kz8Pw8brfnnjAPHB9UrdwGYRg0hIjymk",
+            "requestId": "conformance-ok-1",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoiY29uZm9ybWFuY2Utb2stMSIsIm9wZXJhdGlvbklkIjoib3BfSVZjbkJHWGU4aDJrejhQdzhicmZubmpBUEhCOVVyZHdHWVJnMGhJanltayIsInB1cnBvc2UiOiJpbnRlcmFjdGl2ZS1zdWJtaXNzaW9uIiwicGFydHlJZCI6ImFsaWNlOjoxMjIwNjgwZmM3MzZiZmYzZGM5MTJkMzBhZjdkZDdiNTE1YmM3NTM3OTliNmIxZDIxOGIyM2IzNTkxMmY2YjgzMzg5YSIsInB1YmxpY0tleURlciI6Ik1Db3dCUVlESzJWd0F5RUFpb2pqM1hRSjhaWDlVdHN0UExwZGNzcG5DYjhkbEJJYjgzU0lBYlFQYjF3PSIsInB1YmxpY0tleUZpbmdlcnByaW50IjoiMTIyMDY4MGZjNzM2YmZmM2RjOTEyZDMwYWY3ZGQ3YjUxNWJjNzUzNzk5YjZiMWQyMThiMjNiMzU5MTJmNmI4MzM4OWEiLCJzeW5jaHJvbml6ZXJJZCI6Imdsb2JhbC1kb21haW46OjEyMjA1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGF5bG9hZEhleCI6ImMyODk0NTk5OTA4MzNiYTA5ZWMyMzBlYzA2ZGJhZmU5MmIzODNmZDA2NWU4NzdiZTM4YTM0OTBmYmI0ODdmMzgiLCJwYXlsb2FkQmFzZTY0Ijoid29sRm1aQ0RPNkNld2pEc0J0dXY2U3M0UDlCbDZIZStPS05KRDd0SWZ6Zz0iLCJpc3N1ZWRBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MDMuMDAwWiIsImV4cGlyZXNBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MDcuMDAwWiIsImNvbnRleHQiOnsiY29tbWFuZElkIjoiY29uZm9ybWFuY2Utb2stMSIsImhhc2hpbmdTY2hlbWVWZXJzaW9uIjoiSEFTSElOR19TQ0hFTUVfVkVSU0lPTl9WMiJ9fSwic3RhdGUiOnsicHJlcGFyZWRUcmFuc2FjdGlvbiI6IkN0TUVDZ015TGpFU0FUQWFwQVFLQVREQ1BwMEVDcG9FQ2dNeUxqRVNSREF3WTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa0dndGpiMjVtYjNKdFlXNWpaU0pWQ2tCaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaUVndERiMjVtYjNKdFlXNWpaUm9FVG05MFpTck9BWExMQVFwVkNrQmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlFZ3REYjI1bWIzSnRZVzVqWlJvRVRtOTBaUkpXQ2dWdmQyNWxjaEpOT2t0aGJHbGpaVG82TVRJeU1EWTRNR1pqTnpNMlltWm1NMlJqT1RFeVpETXdZV1kzWkdRM1lqVXhOV0pqTnpVek56azVZalppTVdReU1UaGlNak5pTXpVNU1USm1ObUk0TXpNNE9XRVNHZ29FYm05MFpSSVNRaEJqYjI1bWIzSnRZVzVqWlMxdmF5MHhNa3RoYkdsalpUbzZNVEl5TURZNE1HWmpOek0yWW1abU0yUmpPVEV5WkRNd1lXWTNaR1EzWWpVeE5XSmpOelV6TnprNVlqWmlNV1F5TVRoaU1qTmlNelU1TVRKbU5tSTRNek00T1dFNlMyRnNhV05sT2pveE1qSXdOamd3Wm1NM016WmlabVl6WkdNNU1USmtNekJoWmpka1pEZGlOVEUxWW1NM05UTTNPVGxpTm1JeFpESXhPR0l5TTJJek5Ua3hNbVkyWWpnek16ZzVZU0lpRWlBQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUkxsQVJKZkNrdGhiR2xqWlRvNk1USXlNRFk0TUdaak56TTJZbVptTTJSak9URXlaRE13WVdZM1pHUTNZalV4TldKak56VXpOems1WWpaaU1XUXlNVGhpTWpOaU16VTVNVEptTm1JNE16TTRPV0VTRUdOdmJtWnZjbTFoYm1ObExXOXJMVEVhVTJkc2IySmhiQzFrYjIxaGFXNDZPakV5TWpBMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaEtpUTJaakZrTkdNeFpTMHdZalJsTFRSbU4yVXRPV0UxTVMwell6RmhNbUkzWkRsbE1UQXdnSUNCc1lUcGtRTT0iLCJoYXNoaW5nU2NoZW1lVmVyc2lvbiI6IkhBU0hJTkdfU0NIRU1FX1ZFUlNJT05fVjIiLCJjb21tYW5kSWQiOiJjb25mb3JtYW5jZS1vay0xIn19.pnTnAQA0AWYwYdVFIZThVtGjnURi2rcEL9AjbDBPA1U",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+            "signatureBase64": "b7GMJBuR+lN7nHwpAMdttkwrVqAYWKNmpq/xwMt868NqVT1qrjTCpXpG/2CjmnXadFOAy3/gjWdgAyViTx/hDQ=="
+          }
+        }
+      },
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32002,
+            "message": "This operation may already have been submitted; its outcome is unknown."
+          }
+        }
+      }
+    },
+    {
+      "name": "prepare-same-command-id",
+      "note": "The same commandId (idempotency key) prepares the same payload: the same operationId, a new binding token.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepare",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "commandId": "conformance-ok-1",
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-ok-1"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "protocol": "canton-privy-rpc",
+            "version": 1,
+            "audience": "conformance.example",
+            "operationId": "op_IVcnBGXe8h2kz8Pw8brfnnjAPHB9UrdwGYRg0hIjymk",
+            "requestId": "conformance-ok-1",
+            "purpose": "interactive-submission",
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+            "publicKeyFingerprint": "1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "synchronizerId": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "payloadHex": "c289459990833ba09ec230ec06dbafe92b383fd065e877be38a3490fbb487f38",
+            "payloadBase64": "wolFmZCDO6CewjDsBtuv6Ss4P9Bl6He+OKNJD7tIfzg=",
+            "issuedAt": "2026-01-01T00:00:06.000Z",
+            "expiresAt": "2026-01-01T00:00:10.000Z",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoiY29uZm9ybWFuY2Utb2stMSIsIm9wZXJhdGlvbklkIjoib3BfSVZjbkJHWGU4aDJrejhQdzhicmZubmpBUEhCOVVyZHdHWVJnMGhJanltayIsInB1cnBvc2UiOiJpbnRlcmFjdGl2ZS1zdWJtaXNzaW9uIiwicGFydHlJZCI6ImFsaWNlOjoxMjIwNjgwZmM3MzZiZmYzZGM5MTJkMzBhZjdkZDdiNTE1YmM3NTM3OTliNmIxZDIxOGIyM2IzNTkxMmY2YjgzMzg5YSIsInB1YmxpY0tleURlciI6Ik1Db3dCUVlESzJWd0F5RUFpb2pqM1hRSjhaWDlVdHN0UExwZGNzcG5DYjhkbEJJYjgzU0lBYlFQYjF3PSIsInB1YmxpY0tleUZpbmdlcnByaW50IjoiMTIyMDY4MGZjNzM2YmZmM2RjOTEyZDMwYWY3ZGQ3YjUxNWJjNzUzNzk5YjZiMWQyMThiMjNiMzU5MTJmNmI4MzM4OWEiLCJzeW5jaHJvbml6ZXJJZCI6Imdsb2JhbC1kb21haW46OjEyMjA1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGF5bG9hZEhleCI6ImMyODk0NTk5OTA4MzNiYTA5ZWMyMzBlYzA2ZGJhZmU5MmIzODNmZDA2NWU4NzdiZTM4YTM0OTBmYmI0ODdmMzgiLCJwYXlsb2FkQmFzZTY0Ijoid29sRm1aQ0RPNkNld2pEc0J0dXY2U3M0UDlCbDZIZStPS05KRDd0SWZ6Zz0iLCJpc3N1ZWRBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MDYuMDAwWiIsImV4cGlyZXNBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MTAuMDAwWiIsImNvbnRleHQiOnsiY29tbWFuZElkIjoiY29uZm9ybWFuY2Utb2stMSIsImhhc2hpbmdTY2hlbWVWZXJzaW9uIjoiSEFTSElOR19TQ0hFTUVfVkVSU0lPTl9WMiJ9fSwic3RhdGUiOnsicHJlcGFyZWRUcmFuc2FjdGlvbiI6IkN0TUVDZ015TGpFU0FUQWFwQVFLQVREQ1BwMEVDcG9FQ2dNeUxqRVNSREF3WTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa0dndGpiMjVtYjNKdFlXNWpaU0pWQ2tCaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaUVndERiMjVtYjNKdFlXNWpaUm9FVG05MFpTck9BWExMQVFwVkNrQmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlFZ3REYjI1bWIzSnRZVzVqWlJvRVRtOTBaUkpXQ2dWdmQyNWxjaEpOT2t0aGJHbGpaVG82TVRJeU1EWTRNR1pqTnpNMlltWm1NMlJqT1RFeVpETXdZV1kzWkdRM1lqVXhOV0pqTnpVek56azVZalppTVdReU1UaGlNak5pTXpVNU1USm1ObUk0TXpNNE9XRVNHZ29FYm05MFpSSVNRaEJqYjI1bWIzSnRZVzVqWlMxdmF5MHhNa3RoYkdsalpUbzZNVEl5TURZNE1HWmpOek0yWW1abU0yUmpPVEV5WkRNd1lXWTNaR1EzWWpVeE5XSmpOelV6TnprNVlqWmlNV1F5TVRoaU1qTmlNelU1TVRKbU5tSTRNek00T1dFNlMyRnNhV05sT2pveE1qSXdOamd3Wm1NM016WmlabVl6WkdNNU1USmtNekJoWmpka1pEZGlOVEUxWW1NM05UTTNPVGxpTm1JeFpESXhPR0l5TTJJek5Ua3hNbVkyWWpnek16ZzVZU0lpRWlBQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUkxsQVJKZkNrdGhiR2xqWlRvNk1USXlNRFk0TUdaak56TTJZbVptTTJSak9URXlaRE13WVdZM1pHUTNZalV4TldKak56VXpOems1WWpaaU1XUXlNVGhpTWpOaU16VTVNVEptTm1JNE16TTRPV0VTRUdOdmJtWnZjbTFoYm1ObExXOXJMVEVhVTJkc2IySmhiQzFrYjIxaGFXNDZPakV5TWpBMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaEtpUTJaakZrTkdNeFpTMHdZalJsTFRSbU4yVXRPV0UxTVMwell6RmhNbUkzWkRsbE1UQXdnSUNCc1lUcGtRTT0iLCJoYXNoaW5nU2NoZW1lVmVyc2lvbiI6IkhBU0hJTkdfU0NIRU1FX1ZFUlNJT05fVjIiLCJjb21tYW5kSWQiOiJjb25mb3JtYW5jZS1vay0xIn19.lFHPphhygOkiEKBCA8vzx8jx80LeGNqRwLVtF-onuzk",
+            "context": {
+              "commandId": "conformance-ok-1",
+              "hashingSchemeVersion": "HASHING_SCHEME_VERSION_V2"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "execute-same-operation",
+      "note": "Another token for an operation already executed: -32002.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "execute",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "operationId": "op_IVcnBGXe8h2kz8Pw8brfnnjAPHB9UrdwGYRg0hIjymk",
+            "requestId": "conformance-ok-1",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoiY29uZm9ybWFuY2Utb2stMSIsIm9wZXJhdGlvbklkIjoib3BfSVZjbkJHWGU4aDJrejhQdzhicmZubmpBUEhCOVVyZHdHWVJnMGhJanltayIsInB1cnBvc2UiOiJpbnRlcmFjdGl2ZS1zdWJtaXNzaW9uIiwicGFydHlJZCI6ImFsaWNlOjoxMjIwNjgwZmM3MzZiZmYzZGM5MTJkMzBhZjdkZDdiNTE1YmM3NTM3OTliNmIxZDIxOGIyM2IzNTkxMmY2YjgzMzg5YSIsInB1YmxpY0tleURlciI6Ik1Db3dCUVlESzJWd0F5RUFpb2pqM1hRSjhaWDlVdHN0UExwZGNzcG5DYjhkbEJJYjgzU0lBYlFQYjF3PSIsInB1YmxpY0tleUZpbmdlcnByaW50IjoiMTIyMDY4MGZjNzM2YmZmM2RjOTEyZDMwYWY3ZGQ3YjUxNWJjNzUzNzk5YjZiMWQyMThiMjNiMzU5MTJmNmI4MzM4OWEiLCJzeW5jaHJvbml6ZXJJZCI6Imdsb2JhbC1kb21haW46OjEyMjA1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGF5bG9hZEhleCI6ImMyODk0NTk5OTA4MzNiYTA5ZWMyMzBlYzA2ZGJhZmU5MmIzODNmZDA2NWU4NzdiZTM4YTM0OTBmYmI0ODdmMzgiLCJwYXlsb2FkQmFzZTY0Ijoid29sRm1aQ0RPNkNld2pEc0J0dXY2U3M0UDlCbDZIZStPS05KRDd0SWZ6Zz0iLCJpc3N1ZWRBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MDYuMDAwWiIsImV4cGlyZXNBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MTAuMDAwWiIsImNvbnRleHQiOnsiY29tbWFuZElkIjoiY29uZm9ybWFuY2Utb2stMSIsImhhc2hpbmdTY2hlbWVWZXJzaW9uIjoiSEFTSElOR19TQ0hFTUVfVkVSU0lPTl9WMiJ9fSwic3RhdGUiOnsicHJlcGFyZWRUcmFuc2FjdGlvbiI6IkN0TUVDZ015TGpFU0FUQWFwQVFLQVREQ1BwMEVDcG9FQ2dNeUxqRVNSREF3WTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa0dndGpiMjVtYjNKdFlXNWpaU0pWQ2tCaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaUVndERiMjVtYjNKdFlXNWpaUm9FVG05MFpTck9BWExMQVFwVkNrQmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlFZ3REYjI1bWIzSnRZVzVqWlJvRVRtOTBaUkpXQ2dWdmQyNWxjaEpOT2t0aGJHbGpaVG82TVRJeU1EWTRNR1pqTnpNMlltWm1NMlJqT1RFeVpETXdZV1kzWkdRM1lqVXhOV0pqTnpVek56azVZalppTVdReU1UaGlNak5pTXpVNU1USm1ObUk0TXpNNE9XRVNHZ29FYm05MFpSSVNRaEJqYjI1bWIzSnRZVzVqWlMxdmF5MHhNa3RoYkdsalpUbzZNVEl5TURZNE1HWmpOek0yWW1abU0yUmpPVEV5WkRNd1lXWTNaR1EzWWpVeE5XSmpOelV6TnprNVlqWmlNV1F5TVRoaU1qTmlNelU1TVRKbU5tSTRNek00T1dFNlMyRnNhV05sT2pveE1qSXdOamd3Wm1NM016WmlabVl6WkdNNU1USmtNekJoWmpka1pEZGlOVEUxWW1NM05UTTNPVGxpTm1JeFpESXhPR0l5TTJJek5Ua3hNbVkyWWpnek16ZzVZU0lpRWlBQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUkxsQVJKZkNrdGhiR2xqWlRvNk1USXlNRFk0TUdaak56TTJZbVptTTJSak9URXlaRE13WVdZM1pHUTNZalV4TldKak56VXpOems1WWpaaU1XUXlNVGhpTWpOaU16VTVNVEptTm1JNE16TTRPV0VTRUdOdmJtWnZjbTFoYm1ObExXOXJMVEVhVTJkc2IySmhiQzFrYjIxaGFXNDZPakV5TWpBMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaEtpUTJaakZrTkdNeFpTMHdZalJsTFRSbU4yVXRPV0UxTVMwell6RmhNbUkzWkRsbE1UQXdnSUNCc1lUcGtRTT0iLCJoYXNoaW5nU2NoZW1lVmVyc2lvbiI6IkhBU0hJTkdfU0NIRU1FX1ZFUlNJT05fVjIiLCJjb21tYW5kSWQiOiJjb25mb3JtYW5jZS1vay0xIn19.lFHPphhygOkiEKBCA8vzx8jx80LeGNqRwLVtF-onuzk",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+            "signatureBase64": "b7GMJBuR+lN7nHwpAMdttkwrVqAYWKNmpq/xwMt868NqVT1qrjTCpXpG/2CjmnXadFOAy3/gjWdgAyViTx/hDQ=="
+          }
+        }
+      },
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32002,
+            "message": "This operation may already have been submitted; its outcome is unknown."
+          }
+        }
+      }
+    },
+    {
+      "name": "ledgerApi-ledger-end",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "ledgerApi",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "requestMethod": "get",
+            "resource": "/v2/state/ledger-end"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "offset": 110
+          }
+        }
+      }
+    },
+    {
+      "name": "ledgerApi-not-offered",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "ledgerApi",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "requestMethod": "post",
+            "resource": "/v2/commands/submit-and-wait"
+          }
+        }
+      },
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": 4200,
+            "message": "This ledger read is not offered."
+          }
+        }
+      }
+    },
+    {
+      "name": "findParty-not-offered",
+      "note": "This server has no party port (onboarding: false): every party op is -32601.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "findParty",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "partyHint": "alice"
+          }
+        }
+      },
+      "response": {
+        "status": 404,
+        "body": {
+          "error": {
+            "code": -32601,
+            "message": "Party lookup is not offered."
+          }
+        }
+      }
+    },
+    {
+      "name": "listParties-not-offered",
+      "note": "This server has no party port (onboarding: false): every party op is -32601.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "listParties",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "hints": ["alice"]
+          }
+        }
+      },
+      "response": {
+        "status": 404,
+        "body": {
+          "error": {
+            "code": -32601,
+            "message": "Party listing is not offered."
+          }
+        }
+      }
+    },
+    {
+      "name": "prepareParty-not-offered",
+      "note": "This server has no party port (onboarding: false): every party op is -32601.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepareParty",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "requestId": "onboard-alice",
+            "partyHint": "alice"
+          }
+        }
+      },
+      "response": {
+        "status": 404,
+        "body": {
+          "error": {
+            "code": -32601,
+            "message": "Party onboarding is not offered."
+          }
+        }
+      }
+    },
+    {
+      "name": "organizationAction-over-http",
+      "note": "organizationAction is in-process only: over HTTP it is an unknown operation.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "organizationAction",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {}
+        }
+      },
+      "response": {
+        "status": 404,
+        "body": {
+          "error": {
+            "code": -32601,
+            "message": "Unknown operation.",
+            "data": {
+              "submitted": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "version-2",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 2,
+          "op": "prepare",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "commandId": "conformance-ok-2",
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-ok-2"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": {
+            "code": -32600,
+            "message": "Invalid request."
+          }
+        }
+      }
+    },
+    {
+      "name": "other-protocol",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy",
+          "version": 1,
+          "op": "prepare",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "commandId": "conformance-ok-2",
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-ok-2"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": {
+            "code": -32600,
+            "message": "Invalid request."
+          }
+        }
+      }
+    },
+    {
+      "name": "unknown-envelope-field",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepare",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "commandId": "conformance-ok-2",
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-ok-2"
+                  }
+                }
+              }
+            ]
+          },
+          "id": 1
+        }
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": {
+            "code": -32600,
+            "message": "Invalid request."
+          }
+        }
+      }
+    },
+    {
+      "name": "unknown-op",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "submit",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "commandId": "conformance-ok-2",
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-ok-2"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 404,
+        "body": {
+          "error": {
+            "code": -32601,
+            "message": "Unknown operation.",
+            "data": {
+              "submitted": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "unknown-params-field",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepare",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "commandId": "conformance-ok-2",
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "x"
+                  }
+                }
+              }
+            ],
+            "actAs": [
+              "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a"
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": {
+            "code": -32602,
+            "message": "prepare takes { commandId, commands, disclosedContracts?, synchronizerId?, packageIdSelectionPreference?, organization? }.",
+            "data": {
+              "submitted": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "command-id-too-long",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepare",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "commandId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": {
+            "code": -32602,
+            "message": "commandId is invalid.",
+            "data": {
+              "submitted": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "not-json",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": "{"
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": {
+            "code": -32700,
+            "message": "The request body is not JSON.",
+            "data": {
+              "submitted": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "not-application-json",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "text/plain"
+        },
+        "body": "{}"
+      },
+      "response": {
+        "status": 415,
+        "body": {
+          "error": {
+            "code": -32600,
+            "message": "The request body must be application/json.",
+            "data": {
+              "submitted": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "method-not-allowed",
+      "request": {
+        "method": "PUT",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": "{}"
+      },
+      "response": {
+        "status": 405,
+        "headers": {
+          "allow": "GET, POST"
+        },
+        "body": {
+          "error": {
+            "code": -32600,
+            "message": "Use GET or POST.",
+            "data": {
+              "submitted": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "unauthenticated",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepare",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "commandId": "conformance-ok-2",
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-ok-2"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 401,
+        "body": {
+          "error": {
+            "code": 4100,
+            "message": "Unauthorized.",
+            "data": {
+              "submitted": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "party-fingerprint-mismatch",
+      "note": "The account's party namespace is not its key's fingerprint.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepare",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAgTl3Dqh9F19Wo1Rmw0x+zMuNipG07jeiXfYPW4/Js5Q="
+          },
+          "params": {
+            "commandId": "conformance-ok-2",
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-ok-2"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 401,
+        "body": {
+          "error": {
+            "code": 4100,
+            "message": "The account's party namespace is not its key's fingerprint.",
+            "data": {
+              "submitted": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "payload-substitution",
+      "note": "The participant's hash is not the hash of the transaction it returned: refused before anything is signed.",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepare",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "commandId": "conformance-substitution",
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-substitution"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The prepared transaction hash could not be verified against the transaction; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "transaction-of-another-party",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepare",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "commandId": "conformance-wrong-party",
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-wrong-party"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The prepared transaction is not the requested command's; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "preparation-time-too-old",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepare",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "commandId": "conformance-stale",
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-stale"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The prepared transaction is not the requested command's; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "preparation-time-too-new",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepare",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "commandId": "conformance-future",
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-future"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32603,
+            "message": "The prepared transaction is not the requested command's; nothing was signed.",
+            "data": {
+              "submitted": false,
+              "category": "integrity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepare-rejected",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepare",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "commandId": "conformance-rejected",
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-rejected"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "protocol": "canton-privy-rpc",
+            "version": 1,
+            "audience": "conformance.example",
+            "operationId": "op_mkCFToVO-uFAlv8Gl7le_QJpvpfmAYZpzTr2-egQRfY",
+            "requestId": "conformance-rejected",
+            "purpose": "interactive-submission",
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+            "publicKeyFingerprint": "1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "synchronizerId": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "payloadHex": "89506ccfe2c1dac4c054cdc1c89a76e94e29881dd3bae84fe8072f6ac96aec88",
+            "payloadBase64": "iVBsz+LB2sTAVM3ByJp26U4piB3TuuhP6Acvaslq7Ig=",
+            "issuedAt": "2026-01-01T00:00:29.000Z",
+            "expiresAt": "2026-01-01T00:00:33.000Z",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoiY29uZm9ybWFuY2UtcmVqZWN0ZWQiLCJvcGVyYXRpb25JZCI6Im9wX21rQ0ZUb1ZPLXVGQWx2OEdsN2xlX1FKcHZwZm1BWVpwelRyMi1lZ1FSZlkiLCJwdXJwb3NlIjoiaW50ZXJhY3RpdmUtc3VibWlzc2lvbiIsInBhcnR5SWQiOiJhbGljZTo6MTIyMDY4MGZjNzM2YmZmM2RjOTEyZDMwYWY3ZGQ3YjUxNWJjNzUzNzk5YjZiMWQyMThiMjNiMzU5MTJmNmI4MzM4OWEiLCJwdWJsaWNLZXlEZXIiOiJNQ293QlFZREsyVndBeUVBaW9qajNYUUo4Wlg5VXRzdFBMcGRjc3BuQ2I4ZGxCSWI4M1NJQWJRUGIxdz0iLCJwdWJsaWNLZXlGaW5nZXJwcmludCI6IjEyMjA2ODBmYzczNmJmZjNkYzkxMmQzMGFmN2RkN2I1MTViYzc1Mzc5OWI2YjFkMjE4YjIzYjM1OTEyZjZiODMzODlhIiwic3luY2hyb25pemVySWQiOiJnbG9iYWwtZG9tYWluOjoxMjIwNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsInBheWxvYWRIZXgiOiI4OTUwNmNjZmUyYzFkYWM0YzA1NGNkYzFjODlhNzZlOTRlMjk4ODFkZDNiYWU4NGZlODA3MmY2YWM5NmFlYzg4IiwicGF5bG9hZEJhc2U2NCI6ImlWQnN6K0xCMnNUQVZNM0J5SnAyNlU0cGlCM1R1dWhQNkFjdmFzbHE3SWc9IiwiaXNzdWVkQXQiOiIyMDI2LTAxLTAxVDAwOjAwOjI5LjAwMFoiLCJleHBpcmVzQXQiOiIyMDI2LTAxLTAxVDAwOjAwOjMzLjAwMFoiLCJjb250ZXh0Ijp7ImNvbW1hbmRJZCI6ImNvbmZvcm1hbmNlLXJlamVjdGVkIiwiaGFzaGluZ1NjaGVtZVZlcnNpb24iOiJIQVNISU5HX1NDSEVNRV9WRVJTSU9OX1YyIn19LCJzdGF0ZSI6eyJwcmVwYXJlZFRyYW5zYWN0aW9uIjoiQ3RjRUNnTXlMakVTQVRBYXFBUUtBVERDUHFFRUNwNEVDZ015TGpFU1JEQXdZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rR2d0amIyNW1iM0p0WVc1alpTSlZDa0JoWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpRWd0RGIyNW1iM0p0WVc1alpSb0VUbTkwWlNyU0FYTFBBUXBWQ2tCaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaUVndERiMjVtYjNKdFlXNWpaUm9FVG05MFpSSldDZ1Z2ZDI1bGNoSk5Pa3RoYkdsalpUbzZNVEl5TURZNE1HWmpOek0yWW1abU0yUmpPVEV5WkRNd1lXWTNaR1EzWWpVeE5XSmpOelV6TnprNVlqWmlNV1F5TVRoaU1qTmlNelU1TVRKbU5tSTRNek00T1dFU0hnb0VibTkwWlJJV1FoUmpiMjVtYjNKdFlXNWpaUzF5WldwbFkzUmxaREpMWVd4cFkyVTZPakV5TWpBMk9EQm1ZemN6Tm1KbVpqTmtZemt4TW1Rek1HRm1OMlJrTjJJMU1UVmlZemMxTXpjNU9XSTJZakZrTWpFNFlqSXpZak0xT1RFeVpqWmlPRE16T0RsaE9rdGhiR2xqWlRvNk1USXlNRFk0TUdaak56TTJZbVptTTJSak9URXlaRE13WVdZM1pHUTNZalV4TldKak56VXpOems1WWpaaU1XUXlNVGhpTWpOaU16VTVNVEptTm1JNE16TTRPV0VpSWhJZ0FRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVTNlFFU1l3cExZV3hwWTJVNk9qRXlNakEyT0RCbVl6Y3pObUptWmpOa1l6a3hNbVF6TUdGbU4yUmtOMkkxTVRWaVl6YzFNemM1T1dJMllqRmtNakU0WWpJellqTTFPVEV5WmpaaU9ETXpPRGxoRWhSamIyNW1iM0p0WVc1alpTMXlaV3BsWTNSbFpCcFRaMnh2WW1Gc0xXUnZiV0ZwYmpvNk1USXlNRFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0VxSkRabU1XUTBZekZsTFRCaU5HVXROR1kzWlMwNVlUVXhMVE5qTVdFeVlqZGtPV1V4TURDQWdJR3hoT21SQXc9PSIsImhhc2hpbmdTY2hlbWVWZXJzaW9uIjoiSEFTSElOR19TQ0hFTUVfVkVSU0lPTl9WMiIsImNvbW1hbmRJZCI6ImNvbmZvcm1hbmNlLXJlamVjdGVkIn19.JcRxSslwDrE85rlUTEBX7h79tCUk8Gh1VYiRlJxHjBU",
+            "context": {
+              "commandId": "conformance-rejected",
+              "hashingSchemeVersion": "HASHING_SCHEME_VERSION_V2"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "execute-ledger-rejected",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "execute",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "operationId": "op_mkCFToVO-uFAlv8Gl7le_QJpvpfmAYZpzTr2-egQRfY",
+            "requestId": "conformance-rejected",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoiY29uZm9ybWFuY2UtcmVqZWN0ZWQiLCJvcGVyYXRpb25JZCI6Im9wX21rQ0ZUb1ZPLXVGQWx2OEdsN2xlX1FKcHZwZm1BWVpwelRyMi1lZ1FSZlkiLCJwdXJwb3NlIjoiaW50ZXJhY3RpdmUtc3VibWlzc2lvbiIsInBhcnR5SWQiOiJhbGljZTo6MTIyMDY4MGZjNzM2YmZmM2RjOTEyZDMwYWY3ZGQ3YjUxNWJjNzUzNzk5YjZiMWQyMThiMjNiMzU5MTJmNmI4MzM4OWEiLCJwdWJsaWNLZXlEZXIiOiJNQ293QlFZREsyVndBeUVBaW9qajNYUUo4Wlg5VXRzdFBMcGRjc3BuQ2I4ZGxCSWI4M1NJQWJRUGIxdz0iLCJwdWJsaWNLZXlGaW5nZXJwcmludCI6IjEyMjA2ODBmYzczNmJmZjNkYzkxMmQzMGFmN2RkN2I1MTViYzc1Mzc5OWI2YjFkMjE4YjIzYjM1OTEyZjZiODMzODlhIiwic3luY2hyb25pemVySWQiOiJnbG9iYWwtZG9tYWluOjoxMjIwNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsInBheWxvYWRIZXgiOiI4OTUwNmNjZmUyYzFkYWM0YzA1NGNkYzFjODlhNzZlOTRlMjk4ODFkZDNiYWU4NGZlODA3MmY2YWM5NmFlYzg4IiwicGF5bG9hZEJhc2U2NCI6ImlWQnN6K0xCMnNUQVZNM0J5SnAyNlU0cGlCM1R1dWhQNkFjdmFzbHE3SWc9IiwiaXNzdWVkQXQiOiIyMDI2LTAxLTAxVDAwOjAwOjI5LjAwMFoiLCJleHBpcmVzQXQiOiIyMDI2LTAxLTAxVDAwOjAwOjMzLjAwMFoiLCJjb250ZXh0Ijp7ImNvbW1hbmRJZCI6ImNvbmZvcm1hbmNlLXJlamVjdGVkIiwiaGFzaGluZ1NjaGVtZVZlcnNpb24iOiJIQVNISU5HX1NDSEVNRV9WRVJTSU9OX1YyIn19LCJzdGF0ZSI6eyJwcmVwYXJlZFRyYW5zYWN0aW9uIjoiQ3RjRUNnTXlMakVTQVRBYXFBUUtBVERDUHFFRUNwNEVDZ015TGpFU1JEQXdZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rR2d0amIyNW1iM0p0WVc1alpTSlZDa0JoWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpRWd0RGIyNW1iM0p0WVc1alpSb0VUbTkwWlNyU0FYTFBBUXBWQ2tCaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaUVndERiMjVtYjNKdFlXNWpaUm9FVG05MFpSSldDZ1Z2ZDI1bGNoSk5Pa3RoYkdsalpUbzZNVEl5TURZNE1HWmpOek0yWW1abU0yUmpPVEV5WkRNd1lXWTNaR1EzWWpVeE5XSmpOelV6TnprNVlqWmlNV1F5TVRoaU1qTmlNelU1TVRKbU5tSTRNek00T1dFU0hnb0VibTkwWlJJV1FoUmpiMjVtYjNKdFlXNWpaUzF5WldwbFkzUmxaREpMWVd4cFkyVTZPakV5TWpBMk9EQm1ZemN6Tm1KbVpqTmtZemt4TW1Rek1HRm1OMlJrTjJJMU1UVmlZemMxTXpjNU9XSTJZakZrTWpFNFlqSXpZak0xT1RFeVpqWmlPRE16T0RsaE9rdGhiR2xqWlRvNk1USXlNRFk0TUdaak56TTJZbVptTTJSak9URXlaRE13WVdZM1pHUTNZalV4TldKak56VXpOems1WWpaaU1XUXlNVGhpTWpOaU16VTVNVEptTm1JNE16TTRPV0VpSWhJZ0FRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVTNlFFU1l3cExZV3hwWTJVNk9qRXlNakEyT0RCbVl6Y3pObUptWmpOa1l6a3hNbVF6TUdGbU4yUmtOMkkxTVRWaVl6YzFNemM1T1dJMllqRmtNakU0WWpJellqTTFPVEV5WmpaaU9ETXpPRGxoRWhSamIyNW1iM0p0WVc1alpTMXlaV3BsWTNSbFpCcFRaMnh2WW1Gc0xXUnZiV0ZwYmpvNk1USXlNRFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0VxSkRabU1XUTBZekZsTFRCaU5HVXROR1kzWlMwNVlUVXhMVE5qTVdFeVlqZGtPV1V4TURDQWdJR3hoT21SQXc9PSIsImhhc2hpbmdTY2hlbWVWZXJzaW9uIjoiSEFTSElOR19TQ0hFTUVfVkVSU0lPTl9WMiIsImNvbW1hbmRJZCI6ImNvbmZvcm1hbmNlLXJlamVjdGVkIn19.JcRxSslwDrE85rlUTEBX7h79tCUk8Gh1VYiRlJxHjBU",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+            "signatureBase64": "I+KVMoYQXfz40wEDrLPAGSyU+b20YUet8poDiTE1GaHyG5uc7kiwBw51ZLxEJRlTBA2xcFrIhy6Cg4011G7ADQ=="
+          }
+        }
+      },
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32003,
+            "message": "CONTRACT_NOT_FOUND",
+            "data": {
+              "commandId": "conformance-rejected",
+              "category": "ledger-rejected"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepare-unknown",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepare",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "commandId": "conformance-unknown",
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-unknown"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "protocol": "canton-privy-rpc",
+            "version": 1,
+            "audience": "conformance.example",
+            "operationId": "op_8_ZQ43e74A5estnMYKO45vsPHXB2KPVxJgc3OtrpNI4",
+            "requestId": "conformance-unknown",
+            "purpose": "interactive-submission",
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+            "publicKeyFingerprint": "1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "synchronizerId": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "payloadHex": "e0c6cbf198c49955aae85349d7023a041995ecd5292574ec81e43d1d8a0ca7c1",
+            "payloadBase64": "4MbL8ZjEmVWq6FNJ1wI6BBmV7NUpJXTsgeQ9HYoMp8E=",
+            "issuedAt": "2026-01-01T00:00:31.000Z",
+            "expiresAt": "2026-01-01T00:00:35.000Z",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoiY29uZm9ybWFuY2UtdW5rbm93biIsIm9wZXJhdGlvbklkIjoib3BfOF9aUTQzZTc0QTVlc3RuTVlLTzQ1dnNQSFhCMktQVnhKZ2MzT3RycE5JNCIsInB1cnBvc2UiOiJpbnRlcmFjdGl2ZS1zdWJtaXNzaW9uIiwicGFydHlJZCI6ImFsaWNlOjoxMjIwNjgwZmM3MzZiZmYzZGM5MTJkMzBhZjdkZDdiNTE1YmM3NTM3OTliNmIxZDIxOGIyM2IzNTkxMmY2YjgzMzg5YSIsInB1YmxpY0tleURlciI6Ik1Db3dCUVlESzJWd0F5RUFpb2pqM1hRSjhaWDlVdHN0UExwZGNzcG5DYjhkbEJJYjgzU0lBYlFQYjF3PSIsInB1YmxpY0tleUZpbmdlcnByaW50IjoiMTIyMDY4MGZjNzM2YmZmM2RjOTEyZDMwYWY3ZGQ3YjUxNWJjNzUzNzk5YjZiMWQyMThiMjNiMzU5MTJmNmI4MzM4OWEiLCJzeW5jaHJvbml6ZXJJZCI6Imdsb2JhbC1kb21haW46OjEyMjA1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGF5bG9hZEhleCI6ImUwYzZjYmYxOThjNDk5NTVhYWU4NTM0OWQ3MDIzYTA0MTk5NWVjZDUyOTI1NzRlYzgxZTQzZDFkOGEwY2E3YzEiLCJwYXlsb2FkQmFzZTY0IjoiNE1iTDhaakVtVldxNkZOSjF3STZCQm1WN05VcEpYVHNnZVE5SFlvTXA4RT0iLCJpc3N1ZWRBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MzEuMDAwWiIsImV4cGlyZXNBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MzUuMDAwWiIsImNvbnRleHQiOnsiY29tbWFuZElkIjoiY29uZm9ybWFuY2UtdW5rbm93biIsImhhc2hpbmdTY2hlbWVWZXJzaW9uIjoiSEFTSElOR19TQ0hFTUVfVkVSU0lPTl9WMiJ9fSwic3RhdGUiOnsicHJlcGFyZWRUcmFuc2FjdGlvbiI6IkN0WUVDZ015TGpFU0FUQWFwd1FLQVREQ1BxQUVDcDBFQ2dNeUxqRVNSREF3WTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa0dndGpiMjVtYjNKdFlXNWpaU0pWQ2tCaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaUVndERiMjVtYjNKdFlXNWpaUm9FVG05MFpTclJBWExPQVFwVkNrQmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlFZ3REYjI1bWIzSnRZVzVqWlJvRVRtOTBaUkpXQ2dWdmQyNWxjaEpOT2t0aGJHbGpaVG82TVRJeU1EWTRNR1pqTnpNMlltWm1NMlJqT1RFeVpETXdZV1kzWkdRM1lqVXhOV0pqTnpVek56azVZalppTVdReU1UaGlNak5pTXpVNU1USm1ObUk0TXpNNE9XRVNIUW9FYm05MFpSSVZRaE5qYjI1bWIzSnRZVzVqWlMxMWJtdHViM2R1TWt0aGJHbGpaVG82TVRJeU1EWTRNR1pqTnpNMlltWm1NMlJqT1RFeVpETXdZV1kzWkdRM1lqVXhOV0pqTnpVek56azVZalppTVdReU1UaGlNak5pTXpVNU1USm1ObUk0TXpNNE9XRTZTMkZzYVdObE9qb3hNakl3Tmpnd1ptTTNNelppWm1ZelpHTTVNVEprTXpCaFpqZGtaRGRpTlRFMVltTTNOVE0zT1RsaU5tSXhaREl4T0dJeU0ySXpOVGt4TW1ZMllqZ3pNemc1WVNJaUVpQUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVJMb0FSSmlDa3RoYkdsalpUbzZNVEl5TURZNE1HWmpOek0yWW1abU0yUmpPVEV5WkRNd1lXWTNaR1EzWWpVeE5XSmpOelV6TnprNVlqWmlNV1F5TVRoaU1qTmlNelU1TVRKbU5tSTRNek00T1dFU0UyTnZibVp2Y20xaGJtTmxMWFZ1YTI1dmQyNGFVMmRzYjJKaGJDMWtiMjFoYVc0Nk9qRXlNakExWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoS2lRMlpqRmtOR014WlMwd1lqUmxMVFJtTjJVdE9XRTFNUzB6WXpGaE1tSTNaRGxsTVRBd2dJQ0JzWVRwa1FNPSIsImhhc2hpbmdTY2hlbWVWZXJzaW9uIjoiSEFTSElOR19TQ0hFTUVfVkVSU0lPTl9WMiIsImNvbW1hbmRJZCI6ImNvbmZvcm1hbmNlLXVua25vd24ifX0.hK72PaYuwQMVXb-E1dsZb0byH_DH19Ovjs3THv-0ZDs",
+            "context": {
+              "commandId": "conformance-unknown",
+              "hashingSchemeVersion": "HASHING_SCHEME_VERSION_V2"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "execute-outcome-unknown",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "execute",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "operationId": "op_8_ZQ43e74A5estnMYKO45vsPHXB2KPVxJgc3OtrpNI4",
+            "requestId": "conformance-unknown",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoiY29uZm9ybWFuY2UtdW5rbm93biIsIm9wZXJhdGlvbklkIjoib3BfOF9aUTQzZTc0QTVlc3RuTVlLTzQ1dnNQSFhCMktQVnhKZ2MzT3RycE5JNCIsInB1cnBvc2UiOiJpbnRlcmFjdGl2ZS1zdWJtaXNzaW9uIiwicGFydHlJZCI6ImFsaWNlOjoxMjIwNjgwZmM3MzZiZmYzZGM5MTJkMzBhZjdkZDdiNTE1YmM3NTM3OTliNmIxZDIxOGIyM2IzNTkxMmY2YjgzMzg5YSIsInB1YmxpY0tleURlciI6Ik1Db3dCUVlESzJWd0F5RUFpb2pqM1hRSjhaWDlVdHN0UExwZGNzcG5DYjhkbEJJYjgzU0lBYlFQYjF3PSIsInB1YmxpY0tleUZpbmdlcnByaW50IjoiMTIyMDY4MGZjNzM2YmZmM2RjOTEyZDMwYWY3ZGQ3YjUxNWJjNzUzNzk5YjZiMWQyMThiMjNiMzU5MTJmNmI4MzM4OWEiLCJzeW5jaHJvbml6ZXJJZCI6Imdsb2JhbC1kb21haW46OjEyMjA1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGF5bG9hZEhleCI6ImUwYzZjYmYxOThjNDk5NTVhYWU4NTM0OWQ3MDIzYTA0MTk5NWVjZDUyOTI1NzRlYzgxZTQzZDFkOGEwY2E3YzEiLCJwYXlsb2FkQmFzZTY0IjoiNE1iTDhaakVtVldxNkZOSjF3STZCQm1WN05VcEpYVHNnZVE5SFlvTXA4RT0iLCJpc3N1ZWRBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MzEuMDAwWiIsImV4cGlyZXNBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MzUuMDAwWiIsImNvbnRleHQiOnsiY29tbWFuZElkIjoiY29uZm9ybWFuY2UtdW5rbm93biIsImhhc2hpbmdTY2hlbWVWZXJzaW9uIjoiSEFTSElOR19TQ0hFTUVfVkVSU0lPTl9WMiJ9fSwic3RhdGUiOnsicHJlcGFyZWRUcmFuc2FjdGlvbiI6IkN0WUVDZ015TGpFU0FUQWFwd1FLQVREQ1BxQUVDcDBFQ2dNeUxqRVNSREF3WTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa0dndGpiMjVtYjNKdFlXNWpaU0pWQ2tCaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaUVndERiMjVtYjNKdFlXNWpaUm9FVG05MFpTclJBWExPQVFwVkNrQmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlFZ3REYjI1bWIzSnRZVzVqWlJvRVRtOTBaUkpXQ2dWdmQyNWxjaEpOT2t0aGJHbGpaVG82TVRJeU1EWTRNR1pqTnpNMlltWm1NMlJqT1RFeVpETXdZV1kzWkdRM1lqVXhOV0pqTnpVek56azVZalppTVdReU1UaGlNak5pTXpVNU1USm1ObUk0TXpNNE9XRVNIUW9FYm05MFpSSVZRaE5qYjI1bWIzSnRZVzVqWlMxMWJtdHViM2R1TWt0aGJHbGpaVG82TVRJeU1EWTRNR1pqTnpNMlltWm1NMlJqT1RFeVpETXdZV1kzWkdRM1lqVXhOV0pqTnpVek56azVZalppTVdReU1UaGlNak5pTXpVNU1USm1ObUk0TXpNNE9XRTZTMkZzYVdObE9qb3hNakl3Tmpnd1ptTTNNelppWm1ZelpHTTVNVEprTXpCaFpqZGtaRGRpTlRFMVltTTNOVE0zT1RsaU5tSXhaREl4T0dJeU0ySXpOVGt4TW1ZMllqZ3pNemc1WVNJaUVpQUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVJMb0FSSmlDa3RoYkdsalpUbzZNVEl5TURZNE1HWmpOek0yWW1abU0yUmpPVEV5WkRNd1lXWTNaR1EzWWpVeE5XSmpOelV6TnprNVlqWmlNV1F5TVRoaU1qTmlNelU1TVRKbU5tSTRNek00T1dFU0UyTnZibVp2Y20xaGJtTmxMWFZ1YTI1dmQyNGFVMmRzYjJKaGJDMWtiMjFoYVc0Nk9qRXlNakExWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoS2lRMlpqRmtOR014WlMwd1lqUmxMVFJtTjJVdE9XRTFNUzB6WXpGaE1tSTNaRGxsTVRBd2dJQ0JzWVRwa1FNPSIsImhhc2hpbmdTY2hlbWVWZXJzaW9uIjoiSEFTSElOR19TQ0hFTUVfVkVSU0lPTl9WMiIsImNvbW1hbmRJZCI6ImNvbmZvcm1hbmNlLXVua25vd24ifX0.hK72PaYuwQMVXb-E1dsZb0byH_DH19Ovjs3THv-0ZDs",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+            "signatureBase64": "Xls+rupVGUzmNI1JIVDuQyxfTlYlu66A3ZVIBWZbl6PWfvfQylA4GvJT8q13cAv15AuHbprrcAovwxtWMjKeDw=="
+          }
+        }
+      },
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32002,
+            "message": "The transaction outcome is unknown; do not automatically resubmit.",
+            "data": {
+              "commandId": "conformance-unknown",
+              "category": "unknown"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "prepare-to-expire",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "prepare",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "commandId": "conformance-ok-3",
+            "commands": [
+              {
+                "CreateCommand": {
+                  "templateId": "#conformance:Conformance:Note",
+                  "createArguments": {
+                    "owner": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+                    "note": "conformance-ok-3"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "protocol": "canton-privy-rpc",
+            "version": 1,
+            "audience": "conformance.example",
+            "operationId": "op_3yGJ5UlLvVEocfFG6nd1Wuz7uPsJ1glgPIW69IaaIm0",
+            "requestId": "conformance-ok-3",
+            "purpose": "interactive-submission",
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+            "publicKeyFingerprint": "1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "synchronizerId": "global-domain::12205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "payloadHex": "36ce726071dfa50b371048b34022cd34d02cc8046bfc76fa9873fc6845e458ed",
+            "payloadBase64": "Ns5yYHHfpQs3EEizQCLNNNAsyARr/Hb6mHP8aEXkWO0=",
+            "issuedAt": "2026-01-01T00:00:33.000Z",
+            "expiresAt": "2026-01-01T00:00:37.000Z",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoiY29uZm9ybWFuY2Utb2stMyIsIm9wZXJhdGlvbklkIjoib3BfM3lHSjVVbEx2VkVvY2ZGRzZuZDFXdXo3dVBzSjFnbGdQSVc2OUlhYUltMCIsInB1cnBvc2UiOiJpbnRlcmFjdGl2ZS1zdWJtaXNzaW9uIiwicGFydHlJZCI6ImFsaWNlOjoxMjIwNjgwZmM3MzZiZmYzZGM5MTJkMzBhZjdkZDdiNTE1YmM3NTM3OTliNmIxZDIxOGIyM2IzNTkxMmY2YjgzMzg5YSIsInB1YmxpY0tleURlciI6Ik1Db3dCUVlESzJWd0F5RUFpb2pqM1hRSjhaWDlVdHN0UExwZGNzcG5DYjhkbEJJYjgzU0lBYlFQYjF3PSIsInB1YmxpY0tleUZpbmdlcnByaW50IjoiMTIyMDY4MGZjNzM2YmZmM2RjOTEyZDMwYWY3ZGQ3YjUxNWJjNzUzNzk5YjZiMWQyMThiMjNiMzU5MTJmNmI4MzM4OWEiLCJzeW5jaHJvbml6ZXJJZCI6Imdsb2JhbC1kb21haW46OjEyMjA1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGF5bG9hZEhleCI6IjM2Y2U3MjYwNzFkZmE1MGIzNzEwNDhiMzQwMjJjZDM0ZDAyY2M4MDQ2YmZjNzZmYTk4NzNmYzY4NDVlNDU4ZWQiLCJwYXlsb2FkQmFzZTY0IjoiTnM1eVlISGZwUXMzRUVpelFDTE5OTkFzeUFSci9IYjZtSFA4YUVYa1dPMD0iLCJpc3N1ZWRBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MzMuMDAwWiIsImV4cGlyZXNBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MzcuMDAwWiIsImNvbnRleHQiOnsiY29tbWFuZElkIjoiY29uZm9ybWFuY2Utb2stMyIsImhhc2hpbmdTY2hlbWVWZXJzaW9uIjoiSEFTSElOR19TQ0hFTUVfVkVSU0lPTl9WMiJ9fSwic3RhdGUiOnsicHJlcGFyZWRUcmFuc2FjdGlvbiI6IkN0TUVDZ015TGpFU0FUQWFwQVFLQVREQ1BwMEVDcG9FQ2dNeUxqRVNSREF3WTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa0dndGpiMjVtYjNKdFlXNWpaU0pWQ2tCaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaUVndERiMjVtYjNKdFlXNWpaUm9FVG05MFpTck9BWExMQVFwVkNrQmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlFZ3REYjI1bWIzSnRZVzVqWlJvRVRtOTBaUkpXQ2dWdmQyNWxjaEpOT2t0aGJHbGpaVG82TVRJeU1EWTRNR1pqTnpNMlltWm1NMlJqT1RFeVpETXdZV1kzWkdRM1lqVXhOV0pqTnpVek56azVZalppTVdReU1UaGlNak5pTXpVNU1USm1ObUk0TXpNNE9XRVNHZ29FYm05MFpSSVNRaEJqYjI1bWIzSnRZVzVqWlMxdmF5MHpNa3RoYkdsalpUbzZNVEl5TURZNE1HWmpOek0yWW1abU0yUmpPVEV5WkRNd1lXWTNaR1EzWWpVeE5XSmpOelV6TnprNVlqWmlNV1F5TVRoaU1qTmlNelU1TVRKbU5tSTRNek00T1dFNlMyRnNhV05sT2pveE1qSXdOamd3Wm1NM016WmlabVl6WkdNNU1USmtNekJoWmpka1pEZGlOVEUxWW1NM05UTTNPVGxpTm1JeFpESXhPR0l5TTJJek5Ua3hNbVkyWWpnek16ZzVZU0lpRWlBQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUkxsQVJKZkNrdGhiR2xqWlRvNk1USXlNRFk0TUdaak56TTJZbVptTTJSak9URXlaRE13WVdZM1pHUTNZalV4TldKak56VXpOems1WWpaaU1XUXlNVGhpTWpOaU16VTVNVEptTm1JNE16TTRPV0VTRUdOdmJtWnZjbTFoYm1ObExXOXJMVE1hVTJkc2IySmhiQzFrYjIxaGFXNDZPakV5TWpBMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaEtpUTJaakZrTkdNeFpTMHdZalJsTFRSbU4yVXRPV0UxTVMwell6RmhNbUkzWkRsbE1UQXdnSUNCc1lUcGtRTT0iLCJoYXNoaW5nU2NoZW1lVmVyc2lvbiI6IkhBU0hJTkdfU0NIRU1FX1ZFUlNJT05fVjIiLCJjb21tYW5kSWQiOiJjb25mb3JtYW5jZS1vay0zIn19.SSSVeY9v61n-ljQbhlnX9NTo1pDKz1_VdFN4jA1NH_A",
+            "context": {
+              "commandId": "conformance-ok-3",
+              "hashingSchemeVersion": "HASHING_SCHEME_VERSION_V2"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "execute-expired",
+      "note": "Executed at its expiresAt: -32002, never not-submitted (the operation may have executed earlier).",
+      "request": {
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer conformance-caller",
+          "content-type": "application/json"
+        },
+        "body": {
+          "protocol": "canton-privy-rpc",
+          "version": 1,
+          "op": "execute",
+          "account": {
+            "partyId": "alice::1220680fc736bff3dc912d30af7dd7b515bc753799b6b1d218b23b35912f6b83389a",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "params": {
+            "operationId": "op_3yGJ5UlLvVEocfFG6nd1Wuz7uPsJ1glgPIW69IaaIm0",
+            "requestId": "conformance-ok-3",
+            "bindingToken": "cpb1.eyJvcGVyYXRpb24iOnsicHJvdG9jb2wiOiJjYW50b24tcHJpdnktcnBjIiwidmVyc2lvbiI6MSwiYXVkaWVuY2UiOiJjb25mb3JtYW5jZS5leGFtcGxlIiwicmVxdWVzdElkIjoiY29uZm9ybWFuY2Utb2stMyIsIm9wZXJhdGlvbklkIjoib3BfM3lHSjVVbEx2VkVvY2ZGRzZuZDFXdXo3dVBzSjFnbGdQSVc2OUlhYUltMCIsInB1cnBvc2UiOiJpbnRlcmFjdGl2ZS1zdWJtaXNzaW9uIiwicGFydHlJZCI6ImFsaWNlOjoxMjIwNjgwZmM3MzZiZmYzZGM5MTJkMzBhZjdkZDdiNTE1YmM3NTM3OTliNmIxZDIxOGIyM2IzNTkxMmY2YjgzMzg5YSIsInB1YmxpY0tleURlciI6Ik1Db3dCUVlESzJWd0F5RUFpb2pqM1hRSjhaWDlVdHN0UExwZGNzcG5DYjhkbEJJYjgzU0lBYlFQYjF3PSIsInB1YmxpY0tleUZpbmdlcnByaW50IjoiMTIyMDY4MGZjNzM2YmZmM2RjOTEyZDMwYWY3ZGQ3YjUxNWJjNzUzNzk5YjZiMWQyMThiMjNiMzU5MTJmNmI4MzM4OWEiLCJzeW5jaHJvbml6ZXJJZCI6Imdsb2JhbC1kb21haW46OjEyMjA1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGF5bG9hZEhleCI6IjM2Y2U3MjYwNzFkZmE1MGIzNzEwNDhiMzQwMjJjZDM0ZDAyY2M4MDQ2YmZjNzZmYTk4NzNmYzY4NDVlNDU4ZWQiLCJwYXlsb2FkQmFzZTY0IjoiTnM1eVlISGZwUXMzRUVpelFDTE5OTkFzeUFSci9IYjZtSFA4YUVYa1dPMD0iLCJpc3N1ZWRBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MzMuMDAwWiIsImV4cGlyZXNBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MzcuMDAwWiIsImNvbnRleHQiOnsiY29tbWFuZElkIjoiY29uZm9ybWFuY2Utb2stMyIsImhhc2hpbmdTY2hlbWVWZXJzaW9uIjoiSEFTSElOR19TQ0hFTUVfVkVSU0lPTl9WMiJ9fSwic3RhdGUiOnsicHJlcGFyZWRUcmFuc2FjdGlvbiI6IkN0TUVDZ015TGpFU0FUQWFwQVFLQVREQ1BwMEVDcG9FQ2dNeUxqRVNSREF3WTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa1kyUmpaR05rWTJSalpHTmtZMlJqWkdOa0dndGpiMjVtYjNKdFlXNWpaU0pWQ2tCaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaUVndERiMjVtYjNKdFlXNWpaUm9FVG05MFpTck9BWExMQVFwVkNrQmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlFZ3REYjI1bWIzSnRZVzVqWlJvRVRtOTBaUkpXQ2dWdmQyNWxjaEpOT2t0aGJHbGpaVG82TVRJeU1EWTRNR1pqTnpNMlltWm1NMlJqT1RFeVpETXdZV1kzWkdRM1lqVXhOV0pqTnpVek56azVZalppTVdReU1UaGlNak5pTXpVNU1USm1ObUk0TXpNNE9XRVNHZ29FYm05MFpSSVNRaEJqYjI1bWIzSnRZVzVqWlMxdmF5MHpNa3RoYkdsalpUbzZNVEl5TURZNE1HWmpOek0yWW1abU0yUmpPVEV5WkRNd1lXWTNaR1EzWWpVeE5XSmpOelV6TnprNVlqWmlNV1F5TVRoaU1qTmlNelU1TVRKbU5tSTRNek00T1dFNlMyRnNhV05sT2pveE1qSXdOamd3Wm1NM016WmlabVl6WkdNNU1USmtNekJoWmpka1pEZGlOVEUxWW1NM05UTTNPVGxpTm1JeFpESXhPR0l5TTJJek5Ua3hNbVkyWWpnek16ZzVZU0lpRWlBQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUkxsQVJKZkNrdGhiR2xqWlRvNk1USXlNRFk0TUdaak56TTJZbVptTTJSak9URXlaRE13WVdZM1pHUTNZalV4TldKak56VXpOems1WWpaaU1XUXlNVGhpTWpOaU16VTVNVEptTm1JNE16TTRPV0VTRUdOdmJtWnZjbTFoYm1ObExXOXJMVE1hVTJkc2IySmhiQzFrYjIxaGFXNDZPakV5TWpBMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaE5XRTFZVFZoTldFMVlUVmhOV0UxWVRWaEtpUTJaakZrTkdNeFpTMHdZalJsTFRSbU4yVXRPV0UxTVMwell6RmhNbUkzWkRsbE1UQXdnSUNCc1lUcGtRTT0iLCJoYXNoaW5nU2NoZW1lVmVyc2lvbiI6IkhBU0hJTkdfU0NIRU1FX1ZFUlNJT05fVjIiLCJjb21tYW5kSWQiOiJjb25mb3JtYW5jZS1vay0zIn19.SSSVeY9v61n-ljQbhlnX9NTo1pDKz1_VdFN4jA1NH_A",
+            "publicKeyDer": "MCowBQYDK2VwAyEAiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+            "signatureBase64": "LqYBeel3IFTYo33hUNRqR6rgLChewV+0ToEL7OmQR0tUTYep005FQYs9MdUWsCp7aGAnQnLEtl520HBGH4/QCQ=="
+          }
+        }
+      },
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "code": -32002,
+            "message": "The prepared operation expired and may already have been submitted; its outcome is unknown."
+          }
+        }
+      }
+    }
+  ]
+}

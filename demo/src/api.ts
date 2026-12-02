@@ -1,9 +1,3 @@
-import type {
-  WalletOwnershipChallenge,
-  WalletOwnershipProof,
-} from "@fairmint/canton-node-sdk/wallets";
-
-import type { OwnershipVerdict } from "../server/ownershipChallenges.js";
 import type { ManagedOperationResult, SimulationState } from "./types";
 
 export const SIMULATION_AUDIENCE = "canton-privy-local-demo";
@@ -33,6 +27,7 @@ export async function recordManagedNote(input: {
   return requestJson<ManagedOperationResult>("/api/managed/note", input);
 }
 
+/** Simulation only, outside CIP-0103: the simulated registrar offers the party a mint. */
 export async function faucetMintOffer(input: {
   readonly partyId: string;
   readonly amount: number;
@@ -40,32 +35,12 @@ export async function faucetMintOffer(input: {
   return requestJson("/api/faucet/mint-offer", input);
 }
 
+/** Simulation only, outside CIP-0103: simulated alice offers the party a transfer. */
 export async function faucetIncomingTransfer(input: {
   readonly partyId: string;
   readonly amount: number;
 }): Promise<{ readonly contractId: string }> {
   return requestJson("/api/faucet/incoming-transfer", input);
-}
-
-export async function requestOwnershipChallenge(
-  partyId: string,
-): Promise<WalletOwnershipChallenge> {
-  return (
-    await requestJson<{ readonly challenge: WalletOwnershipChallenge }>(
-      "/api/ownership/challenge",
-      { partyId },
-    )
-  ).challenge;
-}
-
-export async function verifyOwnershipOnServer(
-  nonce: string,
-  proof: WalletOwnershipProof,
-): Promise<OwnershipVerdict> {
-  return requestJson<OwnershipVerdict>("/api/ownership/verify", {
-    nonce,
-    proof,
-  });
 }
 
 export function readApiError(value: unknown, status: number): string {

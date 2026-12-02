@@ -1,0 +1,59 @@
+# Organization approvals: the member's page
+
+An organization's wallet is owned by a key quorum of people. A proposal runs only after enough members approve it.
+This page is one member's side. The backend half (`../server.ts`) proposes and executes.
+
+What the page does:
+
+1. The member signs in with Privy.
+2. It loads the proposal from the app's server: the ticket and the approval request (`verify.ts`). Both are untrusted.
+3. It reads the ticket's Privy intent from Privy itself, `GET https://api.privy.io/v1/intents/<id>` with the member's
+   own access token (`privy-intent.ts`), so the server that built the proposal never supplies the intent. Privy's
+   Node SDK documents that a user's token retrieves only the intents that user created, must approve, or has signed
+   (others answer 404); this is not yet confirmed live from a browser. An intent that is not a pending raw signature
+   is refused.
+4. It calls `verifyCantonPrivyOrganizationTicket` with that intent. The hash is recomputed in the browser from the
+   ticket's bytes and compared with the intent's hash. A ticket that is not what the intent signs is refused and
+   nothing is shown.
+5. It accepts the approval request only if it is exactly that intent's: the same intent ID, Privy's own method, URL
+   and body (so it signs the verified hash), this app's ID and the intent's own expiry header, nothing else. Its
+   `payloadBase64` must be exactly the canonical bytes of that input (recomputed as Privy's
+   `formatRequestForAuthorizationSignature` does), its `timestamp` within Privy's 5-minute window and its
+   `signBeforeMs` still ahead. A server that pairs a harmless ticket with a request for another intent, or with other
+   bytes to sign, is refused before anything is shown.
+6. It shows the command the approval signs, every line in full.
+7. On approve, `signCantonPrivyOrganizationApproval` signs that request, and only that request, with the member's own
+   key (`useAuthorizationSignature`), checking it against the verified ticket again. Only `{ signature, timestamp }`
+   goes to the server.
+
+The server never holds a member's session or key, and a hash or intent the member did not see cannot be signed.
+
+## Run it
+
+1. Start the backend of this example against LocalNet (see its README) and note the proposal id it prints.
+2. Create a Privy dev app and allow `http://localhost:5173`. Put its id in `.env.local` next to this file:
+
+   ```sh
+   VITE_PRIVY_APP_ID=<your dev app id>
+   VITE_ORG_API=http://localhost:3000/api/organization
+   VITE_PARTICIPANT_UID=<participant::1220…>        # hosts a party being created: party proposals only
+   ```
+
+3. Install and start. This folder has no `package.json` (the example's is the backend's), so use the
+   `react-user-wallet` example's install:
+
+   ```sh
+   npm run build                                   # at the repository root
+   npm --prefix examples/react-user-wallet install --package-lock=false
+   examples/react-user-wallet/node_modules/.bin/vite examples/organization-approvals/browser
+   ```
+
+4. Open `http://localhost:5173/?proposal=<id>` as a member of the organization.
+
+## Typecheck
+
+`npm run examples:typecheck` at the repository root checks this folder with `../tsconfig.browser.json`.
+
+TODO(H3): `main.tsx` is excluded from that check until `signCantonPrivyOrganizationApproval` is in
+`src/browser`. The routes and field names in `verify.ts` and `main.tsx` follow handoff 03 and are marked `TODO(H3)`
+where `server.ts` must confirm them.

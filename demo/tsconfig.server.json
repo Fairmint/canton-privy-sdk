@@ -9,8 +9,7 @@
     "paths": {
       "@fairmint/canton-privy-sdk": ["../src/index.ts"],
       "@fairmint/canton-privy-sdk/browser": ["../src/browser.ts"],
-      "@fairmint/canton-privy-sdk/server": ["../src/server.ts"],
-      "@fairmint/canton-privy-sdk/node-sdk": ["../src/node-sdk.ts"]
+      "@fairmint/canton-privy-sdk/server": ["../src/server.ts"]
     },
     "rootDir": "..",
     "skipLibCheck": true,
@@ -19,6 +18,6 @@
     "types": ["node"],
     "verbatimModuleSyntax": true
   },
-  "include": ["server/**/*.ts", "../src/**/*.ts"],
-  "exclude": ["server/**/*.test.ts"]
+  "include": ["server/**/*.ts", "integrations/**/*.ts", "../src/**/*.ts"],
+  "exclude": ["server/**/*.test.ts", "integrations/**/*.test.ts"]
 }

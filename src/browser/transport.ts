@@ -27,7 +27,7 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
  * Settles with `pending`, or rejects as soon as `signal` aborts. `pending` is always observed (a later rejection is
  * not unhandled) and the abort listener is removed once either side settles.
  */
-function raceAbort<T>(
+export function raceAbort<T>(
   pending: T | Promise<T>,
   signal: AbortSignal,
 ): Promise<T> {

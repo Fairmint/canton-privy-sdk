@@ -11,8 +11,7 @@
     "paths": {
       "@fairmint/canton-privy-sdk": ["../src/index.ts"],
       "@fairmint/canton-privy-sdk/browser": ["../src/browser.ts"],
-      "@fairmint/canton-privy-sdk/server": ["../src/server.ts"],
-      "@fairmint/canton-privy-sdk/node-sdk": ["../src/node-sdk.ts"]
+      "@fairmint/canton-privy-sdk/server": ["../src/server.ts"]
     },
     "skipLibCheck": true,
     "strict": true,
@@ -21,5 +20,11 @@
     "useDefineForClassFields": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "vite.config.ts"]
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "vite.config.ts",
+    "integrations/**/*.ts"
+  ],
+  "exclude": ["integrations/**/*.test.ts", "integrations/testing.ts"]
 }

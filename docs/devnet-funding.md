@@ -20,17 +20,26 @@ Splice's `AmuletRules` on DevNet and LocalNet has the choice `AmuletRules_DevNet
 3. The default command policy refuses `AmuletRules_DevNet_Tap`. The reference adds an explicit rule
    (`devnetTapRule` in `examples/devnet-reference/policy.ts`, simplified here):
 
+   <!-- docs-typecheck: prelude declare const maxAmount: number; declare function isDecimal(value: unknown): value is string; -->
+
    ```ts
-   {
+   import type { CantonRule } from "@fairmint/canton-privy-sdk/server";
+
+   const devnetTapRule: CantonRule = {
      templateId: "#splice-amulet:Splice.AmuletRules:AmuletRules",
      choice: "AmuletRules_DevNet_Tap",
-     allows: ({ account, argument }) =>
-       argument.receiver === account.partyId && // only to the caller's own party
-       isDecimal(argument.amount) &&
-       Number(argument.amount) > 0 &&
-       Number(argument.amount) <= maxAmount && // MAX_TAP_AMOUNT, default 1000 CC
-       typeof argument.openRound === "string",
-   }
+     allows: ({ account, argument }) => {
+       if (typeof argument !== "object" || argument === null) return false;
+       const tap = argument as Record<string, unknown>;
+       return (
+         tap["receiver"] === account.partyId && // only to the caller's own party
+         isDecimal(tap["amount"]) &&
+         Number(tap["amount"]) > 0 &&
+         Number(tap["amount"]) <= maxAmount && // MAX_TAP_AMOUNT, default 1000 CC
+         typeof tap["openRound"] === "string"
+       );
+     },
+   };
    ```
 
    Never add this rule to a MainNet deployment. The choice does not exist on MainNet's `AmuletRules`; the rule only

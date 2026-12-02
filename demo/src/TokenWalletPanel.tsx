@@ -1,27 +1,30 @@
 import { useCallback, useEffect, useState } from "react";
 
 import type { Cip103Provider } from "@fairmint/canton-privy-sdk/browser";
-import {
-  proveWalletOwnership,
-  type TransferPlan,
-  type Wallet,
-  type WalletOwnershipProof,
-  type WalletState,
-} from "@fairmint/canton-node-sdk/wallets";
 
-import type { OwnershipVerdict } from "../server/ownershipChallenges.js";
-import { SIM_ALICE, SIM_INSTRUMENT } from "../server/simulatedRegistry.js";
+import {
+  SDK_LABELS,
+  type DemoTokenWallet,
+  type OwnershipVerdict,
+  type SdkId,
+  type TokenWalletSnapshot,
+} from "../integrations/tokenWallet.js";
+import { SIM_ALICE } from "../server/simulatedRegistry.js";
 import type { DemoBackend } from "./backend";
+import { describeError } from "./errors";
+import { loadTokenWallet } from "./integrations";
 import type { RunAction } from "./ProviderPanel";
 
-interface OwnershipResult {
-  readonly proof: WalletOwnershipProof;
-  readonly verdict: OwnershipVerdict;
-}
+const SDK_SUMMARY: Readonly<Record<SdkId, string>> = {
+  "node-sdk":
+    "createWallet({ provider, partyId, network, registry }) runs in the page: it reads holdings and offers through the provider's ledgerApi and submits through prepareExecuteAndWait.",
+  "wallet-sdk":
+    "The app server reads the participant and builds each command with DA's wallet-sdk; the page submits it through the provider's prepareExecuteAndWait.",
+};
 
 /**
- * node-sdk's `createWallet` over the CIP-0103 provider: the token wallet an integrator builds, here against the
- * simulated registry. Every write goes through the provider, so through the selected approval mode.
+ * The token wallet of the selected SDK path over the CIP-0103 provider, against the simulated registry. Pure UI: the
+ * path's code is in `integrations/<sdk>/`. Every write goes through the provider, so through the approval dialog.
  */
 export function TokenWalletPanel({
   backend,
@@ -30,42 +33,59 @@ export function TokenWalletPanel({
   partyId,
   provider,
   run,
-  wallet,
+  sdk,
 }: {
   readonly backend: DemoBackend;
   readonly busy: boolean;
-  /** The party exists and the token wallet is being (re)built, e.g. after an approval-mode change. */
+  /** The party exists and the provider is being (re)built. */
   readonly connecting: boolean;
   readonly partyId: string | null;
   readonly provider: Cip103Provider | null;
   readonly run: RunAction;
-  readonly wallet: Wallet | null;
+  readonly sdk: SdkId;
 }) {
-  const [state, setState] = useState<WalletState | null>(null);
-  const [ownership, setOwnership] = useState<OwnershipResult | null>(null);
+  const [wallet, setWallet] = useState<DemoTokenWallet | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [state, setState] = useState<TokenWalletSnapshot | null>(null);
+  const [verdict, setVerdict] = useState<OwnershipVerdict | null>(null);
+  /** The static build runs each path's app server in the page: say who checked the proof. */
+  const checkedBy = backend.simulated ? "page" : "server";
   const [amount, setAmount] = useState("10");
-  const [preview, setPreview] = useState<TransferPlan | null>(null);
   const ready = wallet !== null && partyId !== null && !busy;
+  const { generation } = backend;
 
+  // The path's wallet, rebuilt for each SDK, provider, party and reset. A rebuild or reset ends the old wallet:
+  // `isActive` refuses its in-flight writes.
   useEffect(() => {
+    setWallet(null);
     setState(null);
-    setOwnership(null);
-    setPreview(null);
-    if (!wallet) return;
-    let cancelled = false;
-    void wallet.loadState().then(
-      (loaded) => {
+    setVerdict(null);
+    setLoadError(null);
+    if (!provider || !partyId) return;
+    let live = true;
+    void (async () => {
+      try {
+        const built = await loadTokenWallet(sdk, {
+          backend,
+          provider,
+          partyId,
+          isActive: () => live && generation === backend.generation,
+        });
+        if (!live) return;
+        setWallet(built);
+        const loaded = await built.load();
         // A faucet or refresh may already have installed a newer snapshot: never overwrite it with this one.
-        if (!cancelled) setState((current) => current ?? loaded);
-      },
-      () => undefined,
-    );
+        if (live) setState((current) => current ?? loaded);
+      } catch (cause) {
+        if (live) setLoadError(describeError(cause));
+      }
+    })();
     return () => {
-      cancelled = true;
+      live = false;
     };
-  }, [wallet]);
+  }, [sdk, provider, partyId, backend, generation]);
 
-  /** Run an action, then read one fresh snapshot (`loadState`) whatever its outcome, while still busy. */
+  /** Run an action, then read one fresh snapshot whatever its outcome, while still busy. */
   const act = useCallback(
     async <T,>(
       label: string,
@@ -80,7 +100,7 @@ export function TokenWalletPanel({
             return await action();
           } finally {
             try {
-              setState(await wallet.loadState());
+              setState(await wallet.load());
             } catch {
               // A failed refresh keeps the last snapshot; the action's own error is shown.
             }
@@ -92,34 +112,30 @@ export function TokenWalletPanel({
     [run, wallet],
   );
 
-  const transferRequest = {
-    receiver: SIM_ALICE,
-    instrumentId: SIM_INSTRUMENT,
-    amount,
-    memo: "Sent from the Canton + Privy demo",
-  };
-  const balance = state?.balances[0];
+  const label = SDK_LABELS[sdk];
+  const updated = (result: { readonly updateId: string }) => result.updateId;
 
   return (
     <section className={`panel action-panel ${ready ? "" : "panel-muted"}`}>
       <div className="panel-heading">
         <span className="section-number">03</span>
         <div>
-          <h2>A token wallet: node-sdk createWallet</h2>
+          <h2>A token wallet with {label}</h2>
           <p>
-            <code>
-              createWallet({"{"} provider, partyId, network, registry {"}"})
-            </code>{" "}
-            reads holdings and offers through <code>ledgerApi</code> and submits
-            through <code>prepareExecuteAndWait</code>. The registry here is a
-            simulated stand-in for DA&apos;s Utility Registry.
+            {SDK_SUMMARY[sdk]} The registry here is a simulated stand-in for
+            DA&apos;s Utility Registry. The code is in the integrator code panel
+            below.
           </p>
         </div>
       </div>
-      {!wallet ? (
+      {loadError ? (
         <div className="empty-callout">
-          {connecting
-            ? "Connecting the token wallet for your party…"
+          The {label} wallet failed to load: {loadError}
+        </div>
+      ) : !wallet ? (
+        <div className="empty-callout">
+          {connecting || (provider && partyId)
+            ? `Connecting the ${label} wallet for your party…`
             : "Create a party first: the wallet acts as it."}
         </div>
       ) : null}
@@ -127,13 +143,11 @@ export function TokenWalletPanel({
       <div className="wallet-summary">
         <div>
           <span>Unlocked</span>
-          <strong>
-            {balance ? `${trimAmount(balance.unlocked)} DEMO` : "0 DEMO"}
-          </strong>
+          <strong>{`${trimAmount(state?.unlocked ?? "0")} DEMO`}</strong>
         </div>
         <div>
           <span>Holdings</span>
-          <strong>{state?.holdings.length ?? 0}</strong>
+          <strong>{state?.holdings ?? 0}</strong>
         </div>
         <div>
           <span>Mint offers</span>
@@ -142,8 +156,7 @@ export function TokenWalletPanel({
         <div>
           <span>Transfer offers</span>
           <strong>
-            {(state?.transferOffers.incoming.length ?? 0) +
-              (state?.transferOffers.outgoing.length ?? 0)}
+            {(state?.incoming.length ?? 0) + (state?.outgoing.length ?? 0)}
           </strong>
         </div>
         <button
@@ -151,71 +164,60 @@ export function TokenWalletPanel({
           disabled={!ready}
           onClick={() =>
             void run(
-              "loadState",
+              "Refresh",
               async () => {
-                const loaded = await wallet!.loadState();
+                const loaded = await wallet!.load();
                 setState(loaded);
                 return loaded;
               },
-              (loaded) =>
-                `one snapshot at offset ${String(loaded.offset)}: ${String(loaded.holdings.length)} holdings`,
+              (loaded) => `${String(loaded.holdings)} holdings`,
             )
           }
           type="button"
         >
-          loadState()
+          Refresh
         </button>
       </div>
 
       <h3 className="wallet-step">Prove ownership</h3>
       <p className="quiet-copy">
-        <code>
-          proveWalletOwnership(provider, {"{"} challenge {"}"})
-        </code>{" "}
-        signs the server&apos;s single-use challenge (a <code>message</code>{" "}
-        intent, through the approval mode);{" "}
-        {backend.simulated
-          ? "verified in the page (simulation — a real app verifies on its server with verifyWalletOwnership)."
-          : "the local server verifies it with node-sdk's verifyWalletOwnership."}
+        The wallet signs the app server&apos;s single-use challenge (a{" "}
+        <code>signMessage</code>, through the approval dialog), and{" "}
+        {sdk === "node-sdk"
+          ? backend.simulated
+            ? "a stand-in in the page checks it (simulation: node-sdk's challenger is Node-only by design; a real app verifies on its server)."
+            : "the server verifies it with node-sdk's challenger (createWalletOwnershipChallenger)."
+          : "the app server verifies it by hand (wallet-sdk has no ownership proof)."}
       </p>
       <button
         className="button button-secondary"
-        disabled={!ready || !provider}
-        onClick={() => {
-          if (!provider || !partyId) return;
+        disabled={!ready}
+        onClick={() =>
           void run(
             "Ownership proof",
             async () => {
-              const challenge = await backend.ownershipChallenge(partyId);
-              const proof = await proveWalletOwnership(
-                { provider, partyId, network: wallet?.network ?? "devnet" },
-                { challenge },
-              );
-              const verdict = await backend.verifyOwnership(proof, challenge);
-              setOwnership({ proof, verdict });
-              return verdict;
+              const result = await wallet!.proveOwnership();
+              setVerdict(result);
+              return result;
             },
-            (verdict) =>
-              verdict.verified
-                ? `verified by the ${verdict.verifiedBy}`
-                : `not verified: ${verdict.reason}`,
-          );
-        }}
+            (result) =>
+              result.verified
+                ? `verified by the ${checkedBy}`
+                : `not verified: ${result.reason}`,
+          )
+        }
         type="button"
       >
         Prove ownership
       </button>
-      {ownership ? (
+      {verdict ? (
         <div className="call-output">
           <span>
             Verdict:{" "}
-            {ownership.verdict.verified
-              ? `verified (${ownership.verdict.verifiedBy})`
-              : `${ownership.verdict.reason}: ${ownership.verdict.message}`}
+            {verdict.verified
+              ? `verified by the ${checkedBy}`
+              : `${verdict.reason} (checked by the ${checkedBy}): ${verdict.message}`}
           </span>
-          <pre>{ownership.proof.message}</pre>
-          <span>Signature</span>
-          <pre>{ownership.proof.signature}</pre>
         </div>
       ) : null}
 
@@ -237,25 +239,27 @@ export function TokenWalletPanel({
           Simulated registrar offers me 100 DEMO
         </button>
         <small>
-          The simulated registrar acts here — outside CIP-0103, not your wallet.
+          The simulated registrar acts here, outside CIP-0103, not your wallet.
         </small>
       </div>
       <OfferList
-        empty="No mint offers. listMintOffers() returns []."
+        disabled={!ready}
+        empty="No mint offers."
         items={(state?.mintOffers ?? []).map((offer) => ({
           id: offer.contractId,
-          text: `${trimAmount(offer.amount)} ${offer.instrumentId.id} from the registrar`,
+          text: `${trimAmount(offer.amount)} DEMO from the registrar`,
           actions: [
             {
               label: "Accept",
               onClick: () =>
-                void act("mintOffer.accept", () =>
-                  wallet!.acceptMintOffer(offer.contractId),
+                void act(
+                  "Accept mint offer",
+                  () => wallet!.acceptMintOffer(offer.contractId),
+                  updated,
                 ),
             },
           ],
         }))}
-        disabled={!ready}
       />
 
       <h3 className="wallet-step">Send to alice</h3>
@@ -265,45 +269,23 @@ export function TokenWalletPanel({
           <input
             disabled={!ready}
             inputMode="decimal"
-            onChange={(event) => {
-              setAmount(event.target.value);
-              setPreview(null);
-            }}
+            onChange={(event) => setAmount(event.target.value)}
             value={amount}
           />
         </label>
-        <button
-          className="button button-secondary"
-          disabled={!ready}
-          onClick={() =>
-            void run(
-              "planTransfer",
-              async () => {
-                const plan = await wallet!.planTransfer(transferRequest);
-                setPreview(plan);
-                return plan;
-              },
-              (plan) => `the registry would make an ${plan.kind}`,
-            )
-          }
-          type="button"
-        >
-          planTransfer
-        </button>
         <button
           className="button button-primary"
           disabled={!ready}
           onClick={() =>
             void act(
-              "transfer",
-              async () => {
-                // The confirmed plan when there is one (submit refuses it if the registry now answers another kind).
-                const plan =
-                  preview ?? (await wallet!.planTransfer(transferRequest));
-                setPreview(null);
-                return plan.submit();
-              },
-              (result) => `${result.kind} ${result.updateId}`,
+              "Transfer",
+              () =>
+                wallet!.sendTransfer({
+                  receiver: SIM_ALICE,
+                  amount,
+                  memo: "Sent from the Canton + Privy playground",
+                }),
+              (result) => `${result.detail}: ${result.updateId}`,
             )
           }
           type="button"
@@ -311,29 +293,28 @@ export function TokenWalletPanel({
           Transfer {amount || "?"} DEMO to alice
         </button>
       </div>
-      {preview ? (
-        <p className="quiet-copy">
-          Plan: the registry would make an <strong>{preview.kind}</strong>{" "}
-          (alice has no preapproval), so the tokens wait in a transfer offer
-          until she accepts, or you withdraw it.
-        </p>
-      ) : null}
+      <p className="quiet-copy">
+        Alice has no preapproval, so the tokens wait in a transfer offer until
+        she accepts, or you withdraw it.
+      </p>
       <OfferList
+        disabled={!ready}
         empty="No outgoing offers."
-        items={(state?.transferOffers.outgoing ?? []).map((offer) => ({
+        items={(state?.outgoing ?? []).map((offer) => ({
           id: offer.contractId,
-          text: `${trimAmount(offer.amount)} ${offer.instrumentId.id} to alice${offer.memo ? ` — “${offer.memo}”` : ""}`,
+          text: `${trimAmount(offer.amount)} DEMO to alice${offer.memo ? ` — “${offer.memo}”` : ""}`,
           actions: [
             {
               label: "Withdraw",
               onClick: () =>
-                void act("transfer.withdraw", () =>
-                  wallet!.withdrawTransferOffer(offer.contractId),
+                void act(
+                  "Withdraw transfer",
+                  () => wallet!.withdrawTransfer(offer.contractId),
+                  updated,
                 ),
             },
           ],
         }))}
-        disabled={!ready}
       />
 
       <h3 className="wallet-step">Incoming transfers</h3>
@@ -354,32 +335,36 @@ export function TokenWalletPanel({
           alice sends me 5 DEMO
         </button>
         <small>
-          Simulated alice acts here — outside CIP-0103, not your wallet.
+          Simulated alice acts here, outside CIP-0103, not your wallet.
         </small>
       </div>
       <OfferList
+        disabled={!ready}
         empty="No incoming offers."
-        items={(state?.transferOffers.incoming ?? []).map((offer) => ({
+        items={(state?.incoming ?? []).map((offer) => ({
           id: offer.contractId,
-          text: `${trimAmount(offer.amount)} ${offer.instrumentId.id} from alice${offer.memo ? ` — “${offer.memo}”` : ""}`,
+          text: `${trimAmount(offer.amount)} DEMO from alice`,
           actions: [
             {
               label: "Accept",
               onClick: () =>
-                void act("transfer.accept", () =>
-                  wallet!.acceptTransferOffer(offer.contractId),
+                void act(
+                  "Accept transfer",
+                  () => wallet!.acceptTransfer(offer.contractId),
+                  updated,
                 ),
             },
             {
               label: "Reject",
               onClick: () =>
-                void act("transfer.reject", () =>
-                  wallet!.rejectTransferOffer(offer.contractId),
+                void act(
+                  "Reject transfer",
+                  () => wallet!.rejectTransfer(offer.contractId),
+                  updated,
                 ),
             },
           ],
         }))}
-        disabled={!ready}
       />
     </section>
   );
