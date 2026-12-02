@@ -72,13 +72,13 @@ every hash, and on the **browser** entry, for the organization member's ticket c
 transaction they approve). The root, `/privy-node`, `/react` and `/expo` entries do not load it.
 
 Size of each entry with every runtime dependency bundled and minified, peers excluded (`npm run docs:sizes`: rolldown 1.3.4, gzip level 9,
-canton-protocol 0.2.0, measured on this branch after H2's merge):
+canton-protocol 0.3.1, measured after the move to canton-protocol 0.3.1):
 
 | Entry         | Gzip     | Of which the prepared-transaction stack |
 | ------------- | -------- | --------------------------------------- |
 | `.` (root)    | 34.3 kB  | none                                    |
-| `/browser`    | 109.0 kB | about 43 kB                             |
-| `/server`     | 135.3 kB | about 50 kB                             |
+| `/browser`    | 111.0 kB | about 45 kB                             |
+| `/server`     | 137.5 kB | about 52 kB                             |
 | `/privy-node` | 30.9 kB  | none                                    |
 | `/react`      | 59.6 kB  | none                                    |
 | `/expo`       | 60.3 kB  | none                                    |

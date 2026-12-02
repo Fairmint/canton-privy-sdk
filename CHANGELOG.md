@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Dependencies: canton-protocol 0.3.1
+
+- **`@fairmint/canton-protocol` 0.3.1** (was 0.2.0) and **`@canton-network/core-ledger-proto` 1.19.0** (was 1.17.0),
+  the version canton-protocol pins, so one copy installs. canton-protocol now hashes over
+  `@canton-network/core-tx-hashing` 2.0.0. Prepared-transaction hashes under V2 and V3 are unchanged. Nothing to do
+  unless your app pins either package itself: move it to the same version.
+- **Hashing schemes stay V2 and V3.** canton-protocol 0.3 also hashes `HASHING_SCHEME_VERSION_V4`; the server still
+  refuses it, as an option and in a participant's answer, until it is verified on a network.
+- The party-onboarding topology check takes canton-protocol 0.3's multi-hash, which no longer caps the list at 64
+  transactions (Canton has none). Onboarding still takes exactly one transaction of at most 4096 base64 characters.
+- The entry sizes in [differences-from-grant.md](docs/differences-from-grant.md) grow by about 2 kB (`/browser`,
+  `/server`).
+
 ### Fixed: live checks on DevNet (30 November 2026)
 
 Organization wallets ran end to end on Privy's dev app and Canton DevNet through apiv2's organizations (preview 1871):

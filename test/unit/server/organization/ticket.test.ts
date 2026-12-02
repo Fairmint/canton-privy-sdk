@@ -189,6 +189,7 @@ function nodeOf(nodeId: string, spec: NodeSpec, partyId: string) {
               choiceObservers: [],
               byKey: false,
               exerciseResult: v.unit(),
+              externalCallResults: [],
             },
           },
         },

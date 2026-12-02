@@ -86,8 +86,8 @@
     "prebuild": "node scripts/write-version.mjs"
   },
   "dependencies": {
-    "@canton-network/core-ledger-proto": "1.17.0",
-    "@fairmint/canton-protocol": "0.2.0",
+    "@canton-network/core-ledger-proto": "1.19.0",
+    "@fairmint/canton-protocol": "0.3.1",
     "@noble/hashes": "2.4.0",
     "zod": "4.6.7"
   },
@@ -117,9 +117,9 @@
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
-    "@canton-network/core-provider-ledger": "1.18.0",
-    "@canton-network/core-tx-hashing": "1.2.0",
-    "@canton-network/core-tx-visualizer": "1.18.0",
+    "@canton-network/core-provider-ledger": "1.20.0",
+    "@canton-network/core-tx-hashing": "2.0.0",
+    "@canton-network/core-tx-visualizer": "2.0.0",
     "@canton-network/core-wallet-dapp-rpc-client": "1.18.0",
     "@canton-network/core-wallet-discovery": "1.18.0",
     "@hpke/chacha20poly1305": "1.8.1",

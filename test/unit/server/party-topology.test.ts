@@ -172,14 +172,18 @@ describe("computeTopologyMultiHash", () => {
     }
   });
 
-  it("refuses an empty list, too many transactions and non-canonical base64", () => {
+  it("hashes more than 64 transactions, as Canton has no cap", async () => {
+    const set = Array.from({ length: 65 }, () =>
+      bytesToBase64(randomBytes(40)),
+    );
+    expect(computeTopologyMultiHash(set)).toBe(await oracleMultiHashHex(set));
+  });
+
+  it("refuses an empty list and non-canonical base64", () => {
     const refused = { name: "CantonProtocolError", code: "INVALID_INPUT" };
     expect(() => computeTopologyMultiHash([])).toThrow(
       expect.objectContaining(refused),
     );
-    expect(() =>
-      computeTopologyMultiHash(Array.from({ length: 65 }, () => "AA==")),
-    ).toThrow(expect.objectContaining(refused));
     for (const bad of ["AA", "A-==", " AA==", "AB==", "@@@@"]) {
       expect(() => computeTopologyMultiHash([bad])).toThrow(
         expect.objectContaining({ ...refused, field: "transactions[0]" }),
