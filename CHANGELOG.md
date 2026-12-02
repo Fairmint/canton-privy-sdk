@@ -10,7 +10,8 @@
   user got a wallet. An unknown email's user is created without wallets first.
 - The creation's idempotency key (`stableId("privy_user_wallet", ...)`, in docs/wire-spec.md and the stable-ID
   vectors) is derived from the user and the requested signer and override: a retry after a lost answer is the same
-  request at Privy.
+  request at Privy. The created wallet counts as the user's even before Privy's listing names it, and another wallet
+  the listing names next to it is `STATE_CONFLICT` (two wallets), never returned in its place.
 - The user's wallets are listed with archived ones (`include_archived`): an archived wallet Privy still keeps among the
   linked accounts is no longer taken for the user's wallet. A user whose only canton wallets are archived is
   `WALLET_OWNERSHIP_MISMATCH` (restore the wallet in Privy), never given a replacement: a new key is a new party, and

@@ -182,9 +182,18 @@ export async function pregenerateCantonPrivyUserWallet(
       );
     }
     ({ wallets } = await userCantonWallets(client, user, userId));
-    // Privy's listing may not name the new wallet yet: the created one is the user's.
-    if (wallets.length === 0) {
-      wallets = [{ address: created.address, walletId: created.id }];
+    // The created wallet is the user's whether or not Privy's listing names it yet; another wallet next to it is two
+    // (STATE_CONFLICT below), never one returned in its place.
+    if (
+      !wallets.some(
+        (wallet) =>
+          wallet.walletId === created.id || wallet.address === created.address,
+      )
+    ) {
+      wallets = [
+        ...wallets,
+        { address: created.address, walletId: created.id },
+      ];
     }
   }
   if (wallets.length !== 1) {

@@ -6,7 +6,10 @@
 import { generateP256KeyPair, PrivyClient } from "@privy-io/node";
 import { describe, expect, it } from "vitest";
 
-import { CantonPrivyError } from "../../../src/index.js";
+import {
+  CantonPrivyError,
+  deriveCantonPrivyStableId,
+} from "../../../src/index.js";
 import {
   createPrivyCantonPolicy,
   createPrivyKeyQuorum,
@@ -507,16 +510,72 @@ describe("pregenerateCantonPrivyUserWallet", () => {
       wallet,
     );
     expect(s.api.wallets).toHaveLength(1);
-    // Another user's creation carries another key.
+    // Another user's creation, with the same signer and override, carries another key: the documented derivation.
     await pregenerateCantonPrivyUserWallet({
-      client: s.client,
+      ...options,
       user: { userId: "user2" },
     });
     const keys = s.api
       .calls("POST", /^\/v1\/wallets$/u)
       .map((request) => request.headers.get("privy-idempotency-key"));
-    expect(keys).toHaveLength(2);
-    expect(new Set(keys).size).toBe(2);
+    expect(keys).toEqual([
+      deriveCantonPrivyStableId("privy_user_wallet", [
+        "user1",
+        "kq-app",
+        "policy-x",
+      ]),
+      deriveCantonPrivyStableId("privy_user_wallet", [
+        "user2",
+        "kq-app",
+        "policy-x",
+      ]),
+    ]);
+  });
+
+  it("reports two wallets when the listing after a creation names another wallet but not the new one", async () => {
+    const s = await setup();
+    const first = await pregenerateCantonPrivyUserWallet({
+      client: s.client,
+      user: { email: "ada@example.com" },
+    });
+    // The fake gives every wallet one key: the existing one gets another address, as a real one has.
+    s.api.wallets.find((wallet) => wallet.id === first.walletId)!.address =
+      "first-address";
+    // Privy's reads lag: the first listing and the user's linked accounts omit the existing wallet, and the listing
+    // after the creation names only that one, not the new wallet.
+    let listings = 0;
+    s.api.state.override = (request) => {
+      if (request.method === "GET" && request.path === "/v1/wallets") {
+        listings += 1;
+        if (listings === 1) return json(200, { data: [], next_cursor: null });
+        return json(200, {
+          data: s.api.wallets.filter((wallet) => wallet.id === first.walletId),
+          next_cursor: null,
+        });
+      }
+      if (
+        request.method === "GET" &&
+        decodeURIComponent(request.path) === "/v1/users/did:privy:user1"
+      ) {
+        const account = s.api.accounts.get("did:privy:user1")!;
+        return json(200, {
+          ...account,
+          linked_accounts: account.linked_accounts.filter(
+            (entry) => entry["type"] !== "wallet",
+          ),
+        });
+      }
+      return undefined;
+    };
+    // Another signer: another key, so Privy creates a second wallet.
+    await expect(
+      pregenerateCantonPrivyUserWallet({
+        client: s.client,
+        user: { userId: "user1" },
+        delegatedSigner: { signerId: "kq-app" },
+      }),
+    ).rejects.toMatchObject({ code: "STATE_CONFLICT" });
+    expect(s.api.wallets).toHaveLength(2);
   });
 
   it("replays a creation whose response was lost: the retry sends the same key and returns the one wallet", async () => {
