@@ -39,7 +39,7 @@ the docs say so; each needs its doc line updated when it lands:
 - [ ] Token standard **V2** reads (D8): `supported-versions.md` lists V1 only; add V2 when the reader moves.
 - [ ] `amuletDevNetTapPack` and `allocationPack` (D10): not built. `supported-versions.md` (Amulet row) and
       `mainnet-checklist.md` (funding row) say the tap is not allowed.
-- [ ] D2, Ed25519 without WebCrypto: canton-protocol 0.2.0 still verifies with `crypto.subtle`, so
+- [ ] D2, Ed25519 without WebCrypto: canton-protocol 0.2.1 still verifies with `crypto.subtle`, so
       `installCantonPrivyExpoCrypto` keeps its Ed25519 half and `@noble/curves` stays a peer. When canton-protocol
       ships the `@noble/curves` path, drop both and the `@noble/curves` row of `supported-versions.md`.
 - [ ] `docs/prompts.md` (generated from the describer fixtures): not delivered. `docs/README.md` lists it as

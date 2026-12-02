@@ -10,11 +10,7 @@ import { proposeCantonPrivyOrganizationParty } from "../../../src/server/organiz
 import { ALICE, HOUR, setup } from "../../support/privy-organization.js";
 import { TEST_PARTICIPANT_UID } from "../../support/topology.js";
 
-// The page imports the published entry point; the test runs it against this checkout's source.
-vi.mock(
-  "@fairmint/canton-privy-sdk/browser",
-  () => import("../../../src/browser.js"),
-);
+// The page imports the published entry point; vitest.config.ts resolves it to this checkout's source.
 
 const { loadProposal, verifyProposal } =
   await import("../../../examples/organization-approvals/browser/verify.js");
