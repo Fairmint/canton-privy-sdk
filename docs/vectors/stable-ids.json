@@ -73,14 +73,8 @@
     {
       "name": "privy user wallet create",
       "prefix": "privy_user_wallet",
-      "parts": [
-        "user-id",
-        "signer-id",
-        "policy-id",
-        "archived",
-        "archived-wallet-id"
-      ],
-      "value": "privy_user_wallet_YTdAxD83dib7Ts5BumYE7I__-Q7WlHzHG3dfXrsIWuA"
+      "parts": ["user-id", "signer-id", "policy-id"],
+      "value": "privy_user_wallet_IZOjKiFZlFQb7i6qbtqzFbtwOsSBVDWfD2n2KdKxoEA"
     },
     {
       "name": "empty part",

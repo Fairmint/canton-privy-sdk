@@ -572,39 +572,39 @@ describe("pregenerateCantonPrivyUserWallet", () => {
     expect(keys[1]).toBe(keys[0]);
   });
 
-  it("creates a replacement for an archived wallet at once, under a new idempotency key", async () => {
+  it("refuses a user whose canton wallet is archived, never creating a replacement", async () => {
     const s = await setup();
     const first = await pregenerateCantonPrivyUserWallet({
       client: s.client,
       user: { email: "ada@example.com" },
     });
-    // Archived; the fake gives every wallet one key, so the archived one gets another address (as a real one has).
-    const archivedWallet = s.api.wallets.find(
-      (wallet) => wallet.id === first.walletId,
-    )!;
-    archivedWallet.archived_at = 1_700_000_000_500;
-    archivedWallet.address = "archived-address";
-    const linked = s.api.accounts
-      .get("did:privy:user1")!
-      .linked_accounts.find((entry) => entry["id"] === first.walletId)!;
-    linked["address"] = "archived-address";
-    const second = await pregenerateCantonPrivyUserWallet({
+    // Archived, and still among the user's linked accounts (as Privy may keep it).
+    s.api.wallets.find((wallet) => wallet.id === first.walletId)!.archived_at =
+      1_700_000_000_500;
+    const refused = await pregenerateCantonPrivyUserWallet({
       client: s.client,
       user: { userId: "user1" },
+    }).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(CantonPrivyError);
+    expect(refused).toMatchObject({
+      code: "WALLET_OWNERSHIP_MISMATCH",
+      safeContext: { walletId: first.walletId },
     });
-    expect(second.walletId).not.toBe(first.walletId);
-    const keys = s.api
-      .calls("POST", /^\/v1\/wallets$/u)
-      .map((request) => request.headers.get("privy-idempotency-key"));
-    expect(keys).toHaveLength(2);
-    expect(keys[0]).not.toBe(keys[1]);
-    // The archived wallet stays among the linked accounts; the listing sets it aside.
+    // One creation only: the first.
+    expect(s.api.calls("POST", /^\/v1\/wallets$/u)).toHaveLength(1);
+    expect(s.api.wallets).toHaveLength(1);
+    // Restored in Privy, it is the user's wallet again.
+    delete (
+      s.api.wallets.find((wallet) => wallet.id === first.walletId) as {
+        archived_at?: unknown;
+      }
+    ).archived_at;
     await expect(
       pregenerateCantonPrivyUserWallet({
         client: s.client,
         user: { userId: "user1" },
       }),
-    ).resolves.toEqual(second);
+    ).resolves.toEqual(first);
   });
 
   it("finds a wallet Privy's listing names though the linked accounts do not", async () => {

@@ -591,13 +591,7 @@ const stableIdCases = [
   {
     name: "privy user wallet create",
     prefix: "privy_user_wallet",
-    parts: [
-      "user-id",
-      "signer-id",
-      "policy-id",
-      "archived",
-      "archived-wallet-id",
-    ],
+    parts: ["user-id", "signer-id", "policy-id"],
   },
   { name: "empty part", prefix: "op", parts: [""] },
   { name: "non-ASCII part", prefix: "op", parts: ["ünïcødé", "∑"] },

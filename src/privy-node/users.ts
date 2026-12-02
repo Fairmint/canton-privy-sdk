@@ -65,11 +65,13 @@ export interface PrivyUserCantonWallet {
  * owner: { user_id } })` adds the wallet to a user without one (Privy refuses `users().pregenerateWallets` too).
  *
  * Idempotent: a user who already has a `canton` wallet (in their linked accounts or in `wallets().list({ user_id,
- * chain_type: "canton" })`) gets that wallet back, never a second; two are `STATE_CONFLICT`. The wallet creation carries
- * an idempotency key derived from the user, the requested signer and override, and the user's archived canton wallets
- * (see docs/wire-spec.md), so a retry after a lost answer is the same request at Privy, while a replacement for an
- * archived wallet is a new one. Calls for one user must not run concurrently (Privy may refuse a key still in flight,
- * and the user's creation by email carries no key): serialize them per user.
+ * chain_type: "canton", include_archived: true })`) gets that wallet back, never a second; two are `STATE_CONFLICT`.
+ * A user whose only `canton` wallets are archived is `WALLET_OWNERSHIP_MISMATCH`: an archived wallet is restored in
+ * Privy, never replaced (a new key is a new party, and Privy may keep the archived wallet among the user's linked
+ * accounts, where the browser would still find it). The wallet creation carries an idempotency key derived from the
+ * user and the requested signer and override (see docs/wire-spec.md), so a retry after a lost answer is the same
+ * request at Privy. Calls for one user must not run concurrently (Privy may refuse a key still in flight, and the
+ * user's creation by email carries no key): serialize them per user.
  *
  * With `delegatedSigner`, a new wallet gets the app's key quorum as its additional signer (`additional_signers`, with
  * `override_policy_ids` when `policyIds` is given); an existing wallet must already have exactly that signer and
@@ -135,11 +137,19 @@ export async function pregenerateCantonPrivyUserWallet(
   }
   const userId = readUserId(user);
 
-  let { wallets, archivedWalletIds } = await userCantonWallets(
-    client,
-    user,
-    userId,
-  );
+  const listing = await userCantonWallets(client, user, userId);
+  const { archivedWalletIds } = listing;
+  let { wallets } = listing;
+  const [archivedWalletId] = [...archivedWalletIds].sort();
+  if (wallets.length === 0 && archivedWalletId !== undefined) {
+    // Never a replacement: a new key is a new party, and the archived wallet may stay among the linked accounts.
+    throw new CantonPrivyError(
+      "WALLET_OWNERSHIP_MISMATCH",
+      "wallet",
+      "The Privy user's canton wallet is archived; restore it in Privy (it is never replaced).",
+      { safeContext: { walletId: archivedWalletId } },
+    );
+  }
   if (wallets.length === 0) {
     // `wallets().create` owned by the user: Privy refuses `wallets` on `users().create` and on
     // `users().pregenerateWallets` (400 invalid_data, seen live on DevNet; its TEE wallet migration guide).
@@ -151,11 +161,7 @@ export async function pregenerateCantonPrivyUserWallet(
         ...(additionalSigners === undefined
           ? {}
           : { additional_signers: additionalSigners }),
-        idempotency_key: userWalletIdempotencyKey(
-          userId,
-          signer,
-          archivedWalletIds,
-        ),
+        idempotency_key: userWalletIdempotencyKey(userId, signer),
       });
     } catch (error) {
       throw privyFailure(error, "wallet", "wallet creation");
@@ -412,7 +418,7 @@ interface UserWalletRef {
  * The user's unarchived `canton` wallets: the linked accounts' (which may be incomplete, or lack an ID) merged by
  * address with Privy's wallet listing (archived ones included, then set aside). A linked wallet the listing does not
  * name is refused (no ID to sign with); one it names archived is not the user's wallet. `archivedWalletIds` are the
- * user's archived canton wallets, for the creation's idempotency key.
+ * user's archived canton wallets: with no unarchived one, the user's wallet is archived (never replaced).
  */
 async function userCantonWallets(
   client: Pick<PrivyNodeClient, "wallets">,
@@ -630,20 +636,17 @@ function readUserId(user: unknown): string {
 
 /**
  * The idempotency key of a user's canton wallet creation: `stableId("privy_user_wallet", [userId, signerId,
- * ...overridePolicyIds, "archived", ...archivedWalletIds])`, sorted. A retry of the same creation is the same request
- * at Privy; another signer or override, or a wallet archived since, is another request (a replacement wallet).
+ * ...overridePolicyIds])`, the policy IDs sorted. A retry of the same creation is the same request at Privy; another
+ * signer or override is another request. A user with an archived wallet never reaches a creation.
  */
 function userWalletIdempotencyKey(
   userId: string,
   signer: PrivyDelegatedSignerRequest | undefined,
-  archivedWalletIds: readonly string[],
 ): string {
   return deriveCantonPrivyStableId("privy_user_wallet", [
     canonicalPrivyUserId(userId),
     signer?.signerId ?? "",
     ...[...(signer?.policyIds ?? [])].sort(),
-    "archived",
-    ...[...archivedWalletIds].sort(),
   ]);
 }
 
