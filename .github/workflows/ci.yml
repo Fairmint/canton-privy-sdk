@@ -55,7 +55,7 @@ jobs:
         run: npm --prefix demo run build
 
   # H1: every example under examples/ typechecks against its own pinned dependencies (devnet-reference: DA's
-  # wallet-sdk 1.7.0 and Fairmint's node SDK 0.0.301). The examples compile the SDK from src, so the root installs first.
+  # wallet-sdk 1.7.0 and Fairmint's node SDK 0.0.306). The examples compile the SDK from src, so the root installs first.
   examples-typecheck:
     name: Examples typecheck (every example, organization-approvals page)
     runs-on: ubuntu-latest
