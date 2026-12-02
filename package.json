@@ -118,7 +118,7 @@
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
     "@canton-network/core-ledger-proto": "1.19.0",
-    "@canton-network/core-provider-ledger": "1.18.0",
+    "@canton-network/core-provider-ledger": "1.20.0",
     "@canton-network/core-signing-lib": "1.18.0",
     "@canton-network/core-tx-hashing": "2.0.0",
     "@canton-network/core-tx-visualizer": "1.18.0",
