@@ -35,6 +35,7 @@ import {
   readSignersIntent,
   attributeLostWalletApproval,
   refuseMisattributedWalletApproval,
+  refuseFinalSignatureApproval,
   refuseUncheckedApproval,
   requireFoundWallet,
   sameQuorum,
@@ -291,8 +292,11 @@ export type ApproveCantonPrivyOrganizationSignersOptions =
  * access token (`{ userId, jwt }`; a member being added cannot approve their own addition), a user's signature
  * (`{ userId, signature, timestamp }`) or the app's key (`{ authorizationKey: true }`, only when it is a member). A
  * signature Privy counts as another member's than `userId` is refused (`APPROVAL_ATTRIBUTION_MISMATCH`, the intent
- * rejected while pending); one that met the threshold was already applied by Privy, which the SDK cannot undo. `authorizeActor` is asked for `approve` before Privy is
- * asked anything; the intent is read and must be exactly the ticket's change (`SIGNER_PARTY_MISMATCH` otherwise)
+ * rejected while pending). Privy applies the change itself once the threshold is met, so a signature approval that
+ * could meet it (the current members' approvals counted canonically from the intent read just before) is refused before
+ * Privy is asked (`INVALID_SIGNING_REQUEST`, outcome `not-submitted`): the final approval is a token or the app's key,
+ * which the SDK binds to its member before relay. `authorizeActor` is asked for `approve` before Privy is asked
+ * anything; the intent is read and must be exactly the ticket's change (`SIGNER_PARTY_MISMATCH` otherwise)
  * before the approval is counted. The token goes to the adapter only. Server only.
  */
 export async function approveCantonPrivyOrganizationSigners(
@@ -351,6 +355,8 @@ async function countSignersApproval(
       { safeContext: { intentId: ticket.intentId } },
     );
   }
+  // Privy applies the change itself once the threshold is met: a signature that could meet it is refused unrelayed.
+  refuseFinalSignatureApproval(current, ticket.from, approval);
   // Privy holds `from` now, and the wallet is the ticket's, before the approval is counted.
   const resolved = await resolveManagedWallet(ctx.spec, {
     allowCreate: false,

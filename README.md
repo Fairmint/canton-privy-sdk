@@ -310,7 +310,9 @@ Relay `{ userId, signature, timestamp }`, never the member's access token: a tok
 all of that member's Canton wallets. Privy counts a signature before anyone can attribute it, so the SDK checks Privy's
 answer afterwards: if Privy counted another member, the approval is refused with `APPROVAL_ATTRIBUTION_MISMATCH`, a
 pending intent is rejected, and a transaction or party never executes (the operation is held in the replay store until
-the attribution is decided).
+the attribution is decided). Privy applies a signers or wallet/policy change itself once its threshold is met, so the
+approval that could meet it must be a token or the app's key, which the SDK binds to its member before relay: such a
+final signature is refused before Privy is asked (`INVALID_SIGNING_REQUEST`, outcome `not-submitted`).
 
 - `policy.organization.actor` decides, deny by default, who may `propose`, `approve`, `reject`, change the signers
   (`propose({ kind: "signers", to })`) or change the wallet and its policies (`propose({ kind: "change", change })`).

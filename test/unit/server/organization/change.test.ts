@@ -958,6 +958,72 @@ describe("organization changes: listing, sweep and recovery", () => {
   });
 });
 
+describe("organization changes: a signature approval that could apply the change", () => {
+  it("relays a non-final signature, refuses a final one before Privy, and takes the same member's token", async () => {
+    const env = await setupChanges();
+    const ticket = await propose(env, {
+      type: "additionalSigners",
+      signers: [BACKUP],
+    });
+    const org = orgFor(env, { actor: () => true });
+    const signatureOf = (userId: string) => {
+      const timestamp = env.now();
+      return org.approve(ticket, {
+        // Named without did:privy:, as Privy lists the member.
+        userId: userId.replace(/^did:privy:/u, ""),
+        signature: fakeApprovalSignature(userId, ticket.intentId, timestamp),
+        timestamp,
+      });
+    };
+    await expect(signatureOf(ALICE)).resolves.toMatchObject({
+      state: "pending",
+      approvals: 1,
+    });
+    expect(env.privy.adapter.authorizeIntent).toHaveBeenCalledTimes(1);
+    const error: unknown = await signatureOf(BOB).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
+      safeContext: { intentId: ticket.intentId },
+    });
+    expect(String((error as Error).message)).toContain("wallet/policy change");
+    expect(env.privy.adapter.authorizeIntent).toHaveBeenCalledTimes(1);
+    expect(env.privy.adapter.rejectIntent).not.toHaveBeenCalled();
+    expect(env.privy.intents.get(ticket.intentId)?.status).toBe("pending");
+    await expect(org.approve(ticket, approveAs(BOB))).resolves.toMatchObject({
+      state: "executed",
+      kind: "change",
+    });
+  });
+
+  it("refuses a misattributed final signature before Privy applies the policy change", async () => {
+    const env = await setupChanges();
+    const ticket = await propose(env, {
+      type: "rule.create",
+      policyId: "policy-1",
+      rule: RULE,
+    });
+    const org = orgFor(env, { actor: () => true });
+    await org.approve(ticket, approveAs(ALICE));
+    const timestamp = env.now();
+    env.privy.adapter.authorizeIntent.mockClear();
+    await expect(
+      org.approve(ticket, {
+        userId: CAROL,
+        signature: fakeApprovalSignature(BOB, ticket.intentId, timestamp),
+        timestamp,
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
+    });
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+    expect(env.privy.appliedChanges).toEqual([]);
+  });
+});
+
 describe("organization changes: a signature approval whose answer is lost", () => {
   const change: CantonPrivyOrganizationChange = {
     type: "additionalSigners",

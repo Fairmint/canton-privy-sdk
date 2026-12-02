@@ -359,13 +359,25 @@ userId, credential: "token" | "signature" }`, never the token or signature). Sig
   `unknown` only when the operation was claimed before the hold). Hold, release, close and reject run detached from
   the caller's signal, and a lost Privy answer is decided by reading the intent again. **Breaking:** signature
   approvals of a transaction or party need the replay store's `isClaimed` (refused before relay otherwise). A signers
-  or wallet/policy change Privy applies itself at the threshold, so a misattributed final approval of one stays
-  applied (residual limitation, documented); a pending one whose reject failed is remembered per process, which
+  or wallet/policy change Privy applies itself at the threshold, so its final approval is never a signature (below);
+  a pending one whose misattributed approval could not be rejected is remembered per process, which
   refuses later approvals of it after trying the reject again. Approvals of one intent are serialized per process; a
   race across processes that shows more than one new member is refused as a mismatch and closes the proposal (fail
   safe; docs say to route one organization's approvals to one instance or queue them). Docs:
   relaying a member's access token hands the server raw-sign power over all of that member's Canton wallets (Privy's
   only other gate is an `Origin` header): prefer signatures.
+- **Breaking: the final approval of a signers or wallet/policy change is a token or the app's key.** Privy applies
+  these changes itself once the threshold is met, so a misattributed signature approval that met it could only be
+  reported after relay (the residual of the approval-binding finding on PR 112). Before relaying a signature approval
+  of one, inside the per-process serialization, the SDK now counts the current members' approvals in the intent it
+  just read (canonically, every quorum Privy lists, nested ones included, as the status counts them) against the
+  current quorum's threshold: when this approval would reach it, when one more approval would meet any threshold
+  Privy reports, or when the count cannot be determined, the approval is refused before Privy is asked
+  (`INVALID_SIGNING_REQUEST`, outcome `not-submitted`; "the final approval of a signers or wallet/policy change must
+  be a token or authorization-key approval"). The same member's token approval then succeeds. Earlier signatures are
+  relayed and attributed after relay as before; transactions and parties are unchanged (the SDK holds the operation).
+  Only an approval counted meanwhile through another instance or at Privy directly can still make a relayed signature
+  final, which is reported as before.
 - A signature approval of a signers or wallet/policy change whose Privy answer is lost (a failure, an unparsable answer
   or the caller's abort) is now attributed too: the SDK reads the intent again, detached from the caller's signal, and
   on a mismatch rejects it while pending (`APPROVAL_ATTRIBUTION_MISMATCH`). Before, only an answered approval was

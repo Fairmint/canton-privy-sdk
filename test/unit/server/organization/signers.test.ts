@@ -82,10 +82,14 @@ async function signersSetup(
   options: {
     readonly appKeyMember?: boolean;
     readonly replayStore?: CantonPrivyReplayStore;
+    readonly threshold?: number;
   } = {},
 ) {
   const env = await setup({
     appKeyMember: options.appKeyMember ?? false,
+    ...(options.threshold !== undefined
+      ? { threshold: options.threshold }
+      : {}),
     ...(options.replayStore !== undefined
       ? { replayStore: options.replayStore }
       : {}),
@@ -854,27 +858,222 @@ describe("whose approval Privy counted", () => {
     expect(env.privy.quorum()).toEqual(env.quorum);
   });
 
-  it("reports a misattributed final approval that Privy already applied: the residual limitation", async () => {
+  it("refuses a misattributed signature that would meet the threshold before Privy counts it: nothing applied", async () => {
     const env = await signersSetup();
     const ticket = await propose(env);
     await approve(env, ticket, ALICE);
     const timestamp = env.now();
-    // Carol is named, but Bob's signature meets the threshold: Privy applies the change itself.
+    const bobs = fakeApprovalSignature(BOB, ticket.intentId, timestamp);
+    env.privy.adapter.authorizeIntent.mockClear();
+    // Carol is named, but Bob's signature would meet the threshold: Privy would apply the change itself, so it is
+    // never relayed.
     const error: unknown = await approveCantonPrivyOrganizationSigners({
       ...env.signers(),
       ticket,
-      approval: {
-        userId: CAROL,
-        signature: fakeApprovalSignature(BOB, ticket.intentId, timestamp),
-        timestamp,
-      },
+      approval: { userId: CAROL, signature: bobs, timestamp },
     }).catch((caught: unknown) => caught);
     expect(error).toMatchObject({
-      code: "APPROVAL_ATTRIBUTION_MISMATCH",
-      outcome: "unknown",
-      safeContext: { intentStatus: "executed", rejected: false },
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
     });
-    expect(env.privy.quorum()).toEqual(target(env, REPLACE_BOB));
+    expect(JSON.stringify(error) + String(error)).not.toContain(bobs);
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+    expect(env.privy.adapter.rejectIntent).not.toHaveBeenCalled();
+    expect(env.privy.intents.get(ticket.intentId)?.status).toBe("pending");
+    expect(env.privy.quorum()).toEqual(env.quorum);
+  });
+});
+
+describe("a signature approval that could apply the change", () => {
+  /** A member's own signature approval of the ticket's intent, made now. */
+  function signatureOf(
+    env: SignersEnv,
+    ticket: CantonPrivyOrganizationSignersTicket,
+    userId: string,
+    named: string = userId,
+  ) {
+    const timestamp = env.now();
+    return approveCantonPrivyOrganizationSigners({
+      ...env.signers(),
+      ticket,
+      approval: {
+        userId: named,
+        signature: fakeApprovalSignature(userId, ticket.intentId, timestamp),
+        timestamp,
+      },
+    });
+  }
+
+  it("refuses a final signature approval before any authorize call; the same member's token approval then applies it", async () => {
+    const env = await signersSetup();
+    const ticket = await propose(env);
+    await approve(env, ticket, ALICE);
+    env.privy.adapter.authorizeIntent.mockClear();
+    env.signersActor.mockClear();
+    // Carol's own signature, named without did:privy: (as Privy lists her): Alice's approval, counted canonically
+    // against the declared did:privy: IDs, makes it the one that meets 2 of 3.
+    const error: unknown = await signatureOf(env, ticket, CAROL, "carol").catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(CantonPrivyError);
+    expect(error).toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      category: "invalid-input",
+      phase: "input",
+      outcome: "not-submitted",
+      safeContext: { intentId: ticket.intentId },
+    });
+    expect(String((error as Error).message)).toContain(
+      "token or authorization-key approval",
+    );
+    expect(
+      JSON.stringify((error as { safeContext: unknown }).safeContext),
+    ).not.toMatch(/alice|carol/u);
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+    expect(env.privy.intents.get(ticket.intentId)?.status).toBe("pending");
+    expect(env.privy.quorum()).toEqual(env.quorum);
+    // The actor allowed the approval; the refusal is the SDK's, before Privy.
+    expect(env.signersActor).toHaveBeenCalledTimes(1);
+
+    await expect(approve(env, ticket, CAROL)).resolves.toMatchObject({
+      status: "executed",
+      keyQuorum: target(env, REPLACE_BOB),
+    });
+    expect(env.privy.adapter.authorizeIntent).toHaveBeenCalledTimes(1);
+  });
+
+  it("relays a signature approval that cannot meet the threshold, attributed after Privy counted it", async () => {
+    const env = await signersSetup();
+    const ticket = await propose(env);
+    await expect(signatureOf(env, ticket, ALICE)).resolves.toMatchObject({
+      status: "pending",
+      signed: 1,
+      required: 2,
+    });
+    expect(env.privy.adapter.authorizeIntent).toHaveBeenCalledTimes(1);
+    expect(env.privy.adapter.authorizeIntent.mock.calls[0]?.[0]).toHaveProperty(
+      "signature",
+    );
+    // Bob's signature would now be final: refused. His token applies the change.
+    await expect(signatureOf(env, ticket, BOB)).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
+    });
+    expect(env.privy.adapter.authorizeIntent).toHaveBeenCalledTimes(1);
+    await expect(approve(env, ticket, BOB)).resolves.toMatchObject({
+      status: "executed",
+    });
+  });
+
+  it("counts against the current threshold: 3 of 3 relays two signatures and needs a token for the third", async () => {
+    const env = await signersSetup({ threshold: 3 });
+    const ticket = await propose(env);
+    await expect(signatureOf(env, ticket, ALICE)).resolves.toMatchObject({
+      status: "pending",
+      signed: 1,
+      required: 3,
+    });
+    await expect(signatureOf(env, ticket, BOB)).resolves.toMatchObject({
+      status: "pending",
+      signed: 2,
+    });
+    await expect(signatureOf(env, ticket, CAROL)).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
+    });
+    expect(env.privy.adapter.authorizeIntent).toHaveBeenCalledTimes(2);
+    await expect(approve(env, ticket, CAROL)).resolves.toMatchObject({
+      status: "executed",
+    });
+  });
+
+  it("counts members who signed through a nested quorum, and never a non-member", async () => {
+    const env = await signersSetup();
+    const ticket = await propose(env);
+    // Privy lists the owner quorum and a nested quorum: Alice approved through the nested one.
+    const reportNested = (
+      signedUserIds: readonly string[],
+      threshold: number,
+    ) => {
+      const real = env.privy.adapter.getIntent.getMockImplementation()!;
+      env.privy.adapter.getIntent.mockImplementation(async (input) => {
+        const record = await real(input);
+        return record.intentType === "KEY_QUORUM"
+          ? {
+              ...record,
+              approvals: [
+                ...record.approvals,
+                {
+                  keyQuorumId: "kq-nested",
+                  threshold,
+                  approved: signedUserIds.length,
+                  signedUserIds,
+                  signedAuthorizationPublicKeysDer: [],
+                },
+              ],
+            }
+          : record;
+      });
+      return () => env.privy.adapter.getIntent.mockImplementation(real);
+    };
+    let restore = reportNested(["alice"], 2);
+    await expect(signatureOf(env, ticket, BOB)).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
+    });
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+    restore();
+    // A non-member's approval in a nested quorum Privy reports far from its threshold counts for nothing.
+    restore = reportNested(["mallory"], 3);
+    await expect(signatureOf(env, ticket, BOB)).resolves.toMatchObject({
+      status: "pending",
+    });
+    expect(env.privy.adapter.authorizeIntent).toHaveBeenCalledTimes(1);
+    restore();
+  });
+
+  it("treats an approval count it cannot determine as final", async () => {
+    const env = await signersSetup();
+    const ticket = await propose(env);
+    const real = env.privy.adapter.getIntent.getMockImplementation()!;
+    // Privy reports one more approval than the members who signed (someone the SDK cannot count): one more may meet it.
+    env.privy.adapter.getIntent.mockImplementation(async (input) => {
+      const record = await real(input);
+      return record.intentType === "KEY_QUORUM"
+        ? {
+            ...record,
+            approvals: record.approvals.map((entry) => ({
+              ...entry,
+              approved: entry.approved + 1,
+            })),
+          }
+        : record;
+    });
+    await expect(signatureOf(env, ticket, ALICE)).rejects.toMatchObject({
+      code: "INVALID_SIGNING_REQUEST",
+      outcome: "not-submitted",
+    });
+    expect(env.privy.adapter.authorizeIntent).not.toHaveBeenCalled();
+  });
+
+  it("lets the app's key make the final approval", async () => {
+    const env = await signersSetup({ appKeyMember: true });
+    // Members Alice, Bob, Carol and the app's key, threshold 2.
+    const ticket = await propose(env, {
+      threshold: 2,
+      userIds: [ALICE, BOB, DAVE],
+      authorizationPublicKeysDer: env.quorum.authorizationPublicKeysDer,
+    });
+    await expect(signatureOf(env, ticket, ALICE)).resolves.toMatchObject({
+      status: "pending",
+    });
+    await expect(
+      approveCantonPrivyOrganizationSigners({
+        ...env.signers(),
+        ticket,
+        approval: { authorizationKey: true },
+      }),
+    ).resolves.toMatchObject({ status: "executed" });
   });
 });
 

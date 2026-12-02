@@ -237,10 +237,11 @@ export function readSignersApproval(
 /**
  * Refuses a signers change or a wallet or policy change after Privy counted a signature approval as another member's
  * than the one it named (`approvalAttribution`). A still-pending intent is rejected at Privy (best effort: a failing
- * reject is tolerated, and the refusal stands). Privy applies these changes itself when the threshold is met, so a
- * misattributed approval that met it has already been applied: the SDK cannot undo that (the residual limitation), and
- * says so (`intentStatus` `executed`, outcome `unknown`); review the signers, and resume the ticket to adopt what Privy
- * holds. Throws `APPROVAL_ATTRIBUTION_MISMATCH`, outcome `not-submitted` only once Privy reports the intent rejected;
+ * reject is tolerated, and the refusal stands). Privy applies these changes itself when the threshold is met; a
+ * signature that could meet it is never relayed ({@link refuseFinalSignatureApproval}), so this answers a pending
+ * intent. Only an approval counted meanwhile outside this process (another instance, or a member at Privy directly)
+ * can make a relayed signature the final one: then the change was already applied, which the SDK cannot undo and says
+ * (`intentStatus` `executed`, outcome `unknown`); review the signers, and resume the ticket to adopt what Privy holds. Throws `APPROVAL_ATTRIBUTION_MISMATCH`, outcome `not-submitted` only once Privy reports the intent rejected;
  * `safeContext` never carries a credential or a user ID. The reject runs detached from the caller's signal. While it
  * has not succeeded, the intent is remembered in this process: every later approval of it through this process is
  * refused the same way, after trying the reject again, so no correct approval is counted on top of the misattributed
@@ -389,6 +390,69 @@ export async function refuseUncheckedApproval(
     record,
     subject,
   );
+}
+
+/**
+ * Before a signature approval of a pending signers or change intent is relayed (`record`, the intent as read just now
+ * inside the approval's serialization, `quorum` the current signers it is counted against): refuses it when it may be
+ * the approval that makes the intent meet its threshold. Privy applies a signers change or a wallet or policy change
+ * itself once the threshold is met, and a signature cannot be attributed to its member before Privy counts it
+ * (`approvalAttribution`), so a misattributed final signature would be applied before the SDK could refuse it. A
+ * token or the app's key is bound to its member before relay, so the final approval must be one of those.
+ *
+ * Final when the current members' approvals, counted canonically as the status counts them (every entry Privy lists,
+ * nested quorums included; each member once; non-members never), plus this one reach `quorum`'s threshold; when one
+ * more approval would meet any threshold Privy itself reports; or when the count cannot be determined (no approvals
+ * listed, or counts that are not whole numbers). `INVALID_SIGNING_REQUEST`, outcome `not-submitted`, nothing asked of
+ * Privy. Token approvals and the app's key pass unchanged.
+ */
+export function refuseFinalSignatureApproval(
+  record: PrivyIntentRecord,
+  quorum: PrivyKeyQuorumOwner,
+  approval: { readonly authorizationKey: true } | CheckedApproval,
+): void {
+  if (
+    "authorizationKey" in approval ||
+    approval.approver.kind !== "user" ||
+    approval.approver.credential !== "signature"
+  ) {
+    return;
+  }
+  if (!mayMeetThreshold(record, quorum)) return;
+  throw new CantonPrivyError(
+    "INVALID_SIGNING_REQUEST",
+    "input",
+    "The final approval of a signers or wallet/policy change must be a token or authorization-key approval, which the SDK binds to its member before relay: this signature approval could meet the threshold, and Privy would apply the change before the SDK could attribute it.",
+    { safeContext: { intentId: record.intentId }, outcome: "not-submitted" },
+  );
+}
+
+/**
+ * Whether one more approval may make `record` meet its threshold (see {@link refuseFinalSignatureApproval}); true when
+ * it cannot be told.
+ */
+export function mayMeetThreshold(
+  record: PrivyIntentRecord,
+  quorum: PrivyKeyQuorumOwner,
+): boolean {
+  const approvals = "approvals" in record ? record.approvals : [];
+  if (
+    approvals.length === 0 ||
+    !Number.isSafeInteger(quorum.threshold) ||
+    quorum.threshold < 1 ||
+    approvals.some(
+      ({ threshold, approved }) =>
+        !Number.isSafeInteger(threshold) ||
+        !Number.isSafeInteger(approved) ||
+        threshold < 0 ||
+        approved < 0,
+    )
+  ) {
+    return true;
+  }
+  if (signedMembers(quorum, approvals) + 1 >= quorum.threshold) return true;
+  // Privy's own count: an intent may execute once any quorum it lists (the owner or an additional signer) is met.
+  return approvals.some(({ threshold, approved }) => approved + 1 >= threshold);
 }
 
 /** What a signers or change actor hook is told about an approval (never the token or signature). */

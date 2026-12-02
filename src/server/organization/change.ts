@@ -68,6 +68,7 @@ import {
   readSignersApproval,
   attributeLostWalletApproval,
   refuseMisattributedWalletApproval,
+  refuseFinalSignatureApproval,
   refuseUncheckedApproval,
   requireFoundWallet,
   sameQuorum,
@@ -296,7 +297,9 @@ export type ApproveCantonPrivyOrganizationChangeOptions =
  * `authorizeActor` is asked for `approve` before Privy is asked anything; the intent is read and must be exactly the
  * ticket's change (`SIGNER_PARTY_MISMATCH` otherwise) before the approval is counted. A signature approval Privy counts
  * as another member's than its `userId` is refused (`APPROVAL_ATTRIBUTION_MISMATCH`, the intent rejected while
- * pending); one that met the threshold was already applied by Privy itself, which the SDK cannot undo.
+ * pending). Privy applies the change itself once the threshold is met, so a signature approval that could meet it is
+ * refused before Privy is asked (`INVALID_SIGNING_REQUEST`, outcome `not-submitted`): the final approval is a token or
+ * the app's key, which the SDK binds to its member before relay.
  */
 export async function approveCantonPrivyOrganizationChange(
   options: ApproveCantonPrivyOrganizationChangeOptions,
@@ -352,6 +355,8 @@ async function countChangeApproval(
   if (!("authorizationKey" in approval)) {
     assertApproverUnsigned(current, approval.approver);
   }
+  // Privy applies the change itself once the threshold is met: a signature that could meet it is refused unrelayed.
+  refuseFinalSignatureApproval(current, ticket.from, approval);
   // Privy holds `from` now, and the wallet is the ticket's, before the approval is counted.
   const resolved = await resolveManagedWallet(ctx.spec, {
     allowCreate: false,

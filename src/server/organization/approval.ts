@@ -29,10 +29,12 @@ import { validateRequiredString } from "../ledger-shared.js";
  *   the named `userId` (`{ kind: "user", userId, credential: "signature" }`), and after Privy counted the approval the
  *   SDK requires Privy's intent to show exactly that member newly signed ({@link approvalAttribution}). Otherwise the
  *   proposal is refused (`APPROVAL_ATTRIBUTION_MISMATCH`): a pending intent is rejected at Privy, and a transaction or
- *   party, held in the backend's replay store before the signature was relayed, is never executed through the SDK. A signers or wallet change Privy applied itself on that approval stays
- *   applied (the residual limitation). When Privy's answer is lost, the intent is read again and attributed the same
- *   way; a signers or wallet change it could not read again is attributed before the next approval of it through
- *   this process.
+ *   party, held in the backend's replay store before the signature was relayed, is never executed through the SDK. A
+ *   signers or wallet/policy change Privy applies itself once its threshold is met, so a signature approval of one
+ *   that could meet it (counted from the intent read just before) is refused before relay (`INVALID_SIGNING_REQUEST`,
+ *   outcome `not-submitted`): the final approval of such a change is a token or the app's key, bound to its member
+ *   before relay. When Privy's answer is lost, the intent is read again and attributed the same way; a signers or
+ *   wallet change it could not read again is attributed before the next approval of it through this process.
  *
  * Tokens and signatures go to Privy only, never into an error or the actor hook.
  */
