@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 
 import { isCip103CommandId } from "../../../src/internal/cip103.js";
+import { decimalUnits } from "../../../src/server/organization/token-actions.js";
 import {
   isAmount,
   parseCantonTokenCommand,
@@ -60,6 +61,17 @@ describe("Daml value checks from canton-protocol", () => {
       "9".repeat(29),
     ]) {
       expect(isAmount(amount), amount).toBe(false);
+    }
+  });
+
+  it("reads an organization proposal's amount as the token wallet does: 100, 100. and 100.0000000000 are one amount", () => {
+    const units = 1_000_000_000_000n;
+    for (const amount of ["100", "100.", "100.0000000000", " 100 "]) {
+      expect(decimalUnits(amount), amount).toBe(units);
+    }
+    for (const amount of ["0", "-1", "007", "1.00000000001", "1e3"]) {
+      expect(decimalUnits(amount), amount).toBeNull();
+      expect(isAmount(amount.trim()), amount).toBe(false);
     }
   });
 
