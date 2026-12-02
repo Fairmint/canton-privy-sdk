@@ -67,6 +67,14 @@ export async function verifyProposal(
   options: {
     readonly appId: string;
     readonly accessToken: string;
+    /**
+     * The organization's wallet and party as the page is configured (never as the server says): the ticket is checked
+     * against these, and a proposal the server presents for another wallet or party is refused.
+     */
+    readonly organization: {
+      readonly walletId: string;
+      readonly partyId: string;
+    };
     /** The participant that must host a party being created (`name::1220…`), as the page is configured: party tickets. */
     readonly participantUid?: string;
     readonly fetchImpl?: typeof fetch;
@@ -74,6 +82,15 @@ export async function verifyProposal(
     readonly now?: () => number;
   },
 ): Promise<VerifiedProposal> {
+  const { organization } = options;
+  if (
+    proposal.walletId !== organization.walletId ||
+    proposal.partyId !== organization.partyId
+  ) {
+    throw new Error(
+      "The proposal is not for this organization's wallet and party.",
+    );
+  }
   const ticket: unknown = proposal.ticket;
   const intentId =
     typeof ticket === "object" && ticket !== null && "intentId" in ticket
@@ -92,8 +109,8 @@ export async function verifyProposal(
   const check = await verifyCantonPrivyOrganizationTicket({
     ticket,
     intent: fromPrivy.intent,
-    walletId: proposal.walletId,
-    partyId: proposal.partyId,
+    walletId: organization.walletId,
+    partyId: organization.partyId,
     ...(options.participantUid === undefined
       ? {}
       : { participantUid: options.participantUid }),

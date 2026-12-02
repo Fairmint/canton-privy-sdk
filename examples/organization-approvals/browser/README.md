@@ -36,6 +36,8 @@ The server never holds a member's session or key, and a hash or intent the membe
    ```sh
    VITE_PRIVY_APP_ID=<your dev app id>
    VITE_ORG_API=http://localhost:3000/api/organization
+   VITE_ORG_WALLET_ID=<the organization's Privy wallet id>   # pinned here, never taken from the server
+   VITE_ORG_PARTY_ID=<the organization's party id>
    VITE_PARTICIPANT_UID=<participant::1220…>        # hosts a party being created: party proposals only
    ```
 

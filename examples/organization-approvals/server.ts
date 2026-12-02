@@ -198,6 +198,15 @@ async function route(request: Request, caller: Caller): Promise<Response> {
   if (request.method === "GET" && verb === undefined) {
     return Response.json(await members.status(ticket));
   }
+  // The prepared transaction (commands, amounts) is for members only: policy.account admits anyone who names the
+  // organization's party, and approvalRequest asks no actor hook.
+  if (
+    request.method === "GET" &&
+    (verb === "approval-request" || verb === "review") &&
+    !isMember(caller.userId)
+  ) {
+    return new Response(null, { status: 403 });
+  }
   if (request.method === "GET" && verb === "approval-request") {
     return Response.json(await members.approvalRequest(ticket));
   }

@@ -92,6 +92,7 @@ async function proposal() {
     verifyProposal(view(request), {
       appId: APP_ID,
       accessToken: "member-token",
+      organization: { walletId: "org-wallet", partyId: env.partyId },
       participantUid: TEST_PARTICIPANT_UID,
       fetchImpl: fetchImpl as unknown as typeof fetch,
       now: env.now,
@@ -173,5 +174,31 @@ describe("verifyProposal (organization-approvals example)", () => {
         }),
       ),
     ).rejects.toThrow(/not the request of the intent/u);
+  });
+
+  it("refuses a proposal the server presents for another wallet or party than the page is configured for, before Privy is read", async () => {
+    const { env, approvalRequest, fetchImpl } = await proposal();
+    const request = approvalRequest({});
+    for (const claimed of [
+      { walletId: "other-wallet", partyId: env.partyId },
+      {
+        walletId: "org-wallet",
+        partyId: `other::${env.partyId.split("::")[1]}`,
+      },
+    ]) {
+      fetchImpl.mockClear();
+      await expect(
+        verifyProposal(
+          { ticket: {}, approvalRequest: request, ...claimed },
+          {
+            appId: APP_ID,
+            accessToken: "member-token",
+            organization: { walletId: "org-wallet", partyId: env.partyId },
+            fetchImpl: fetchImpl as unknown as typeof fetch,
+          },
+        ),
+      ).rejects.toThrow(/not for this organization/u);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    }
   });
 });

@@ -34,7 +34,8 @@ export const TRANSACTION_SPECIFIERS = Object.freeze([
 
 /**
  * The entries that may reach the prepared-transaction stack: the server (the backend's own checks) and the browser (the
- * organization-ticket check a member's browser runs before approving). The root and `/privy-node` never do.
+ * organization-ticket check a member's browser runs before approving) and `/privy-node` (the standalone signer and the
+ * Wallet Gateway driver recompute hashes and read transactions back). The root never does.
  */
 export const TRANSACTION_ENTRIES = Object.freeze([
   "server",

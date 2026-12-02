@@ -20,6 +20,9 @@ import { loadProposal, verifyProposal, type VerifiedProposal } from "./verify";
 const API = import.meta.env.VITE_ORG_API ?? "/api/organization";
 const APP_ID = import.meta.env.VITE_PRIVY_APP_ID ?? "";
 const PARTICIPANT_UID = import.meta.env.VITE_PARTICIPANT_UID;
+// The organization this page approves for, from the page's own configuration: the server's word is never trusted.
+const ORG_WALLET_ID = import.meta.env.VITE_ORG_WALLET_ID ?? "";
+const ORG_PARTY_ID = import.meta.env.VITE_ORG_PARTY_ID ?? "";
 const proposalId = new URLSearchParams(location.search).get("proposal") ?? "";
 
 function Approval() {
@@ -46,9 +49,13 @@ function Approval() {
       const loaded = await loadProposal(API, proposalId, await headers(token));
       // Reads the intent from Privy with the member's own token, then throws when the ticket is not what that intent
       // signs or the approval request is not that intent's. Nothing is shown then, and nothing can be signed.
+      if (ORG_WALLET_ID === "" || ORG_PARTY_ID === "") {
+        throw new Error("Set VITE_ORG_WALLET_ID and VITE_ORG_PARTY_ID.");
+      }
       const verified = await verifyProposal(loaded, {
         appId: APP_ID,
         accessToken: token,
+        organization: { walletId: ORG_WALLET_ID, partyId: ORG_PARTY_ID },
         ...(PARTICIPANT_UID ? { participantUid: PARTICIPANT_UID } : {}),
       });
       setProposal(verified);
